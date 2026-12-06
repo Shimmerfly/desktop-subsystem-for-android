@@ -150,7 +150,11 @@ message ListTasks {}
 // Asks for the app tasks of the caller's Android, and for every change to them from then
 // on. The service answers with Tasks, then sends a TaskEvent for each change. The watch
 // lasts across restarts of the Android: when it stops, its tasks are removed.
-message WatchTasks {}
+message WatchTasks {
+  // The watcher is the caller's window manager: it shows the tasks as windows, so it is given
+  // WindowKeys and answers them. Other watchers are not given them.
+  bool window_manager = 1;
+}
 
 // Asks for the apps installed in the caller's Android that a launcher lists, as the host's
 // start menu shows them. With `refresh`, the caller's Android must be running: it reads the
@@ -3217,6 +3221,9 @@ enum ErrorCode {
   // The request acts on a window of an app, and the app has no open window. The detail names
   // the app.
   ERROR_CODE_NO_WINDOW = 11;
+  // The window refused keys pressed in it. The detail says why, such as its key map editor
+  // being open.
+  ERROR_CODE_KEYS_REFUSED = 12;
 }
 
 message Error {
@@ -3486,10 +3493,13 @@ message WatchKeyMaps {}
 // do, and become touches where the map takes them; the others go to the app as key events.
 // The key map's shortcuts are never taken from them. The keys go down together in the order
 // given, are held for `hold_ms` (0 releases them at once), and come up in the reverse order.
-// The window is the app's task that holds the focus in Android, else its newest. The service
-// answers Done once the keys are released, ERROR_CODE_NO_WINDOW when the app has no open
-// window, ERROR_CODE_NOT_RUNNING when the caller's Android is not running, or
-// ERROR_CODE_INVALID_SETTING for keys it cannot take.
+// The window is the app's task that holds the focus in Android, else its newest. The window
+// that shows it says how it took the keys (AnswerWindowKeys), and the service answers with
+// KeysPressed once the keys are released. It refuses with ERROR_CODE_NO_WINDOW when the app
+// has no open window: no task, no window manager of the caller's shows windows, or the window
+// manager shows none for the task. ERROR_CODE_KEYS_REFUSED says the window took no key (its
+// key map editor is open), ERROR_CODE_NOT_RUNNING that the caller's Android is not running,
+// and ERROR_CODE_INVALID_SETTING that the keys cannot be taken. A refused press holds nothing.
 message PressKeys {
   string package_name = 1;
   // The guest's key codes (android.view.KeyEvent.KEYCODE_*), each once: a modifier such as
@@ -3498,14 +3508,44 @@ message PressKeys {
   uint32 hold_ms = 3;
 }
 
-// Keys PressKeys presses in a task's window (`down`), or releases, in a TaskEvent. The window
-// that shows the task runs them through its app's key map as a keyboard's keys, without
-// activating itself: released in the reverse order of `key_codes`. A watcher that shows no
-// window for the task leaves them.
+// Keys PressKeys presses in a task's window (`down`), or releases, in a TaskEvent: only on a
+// watch of a window manager (WatchTasks `window_manager`). The window that shows the task runs
+// them through its app's key map as a keyboard's keys, without activating itself: released in
+// the reverse order of `key_codes`. The window manager answers each press (`down`) with
+// AnswerWindowKeys naming `press_id`, NO_WINDOW when it shows no window for the task.
 message WindowKeys {
   int32 task_id = 1;
   repeated uint32 key_codes = 2;
   bool down = 3;
+  uint64 press_id = 4;
+}
+
+// How a window took the keys of a press.
+enum WindowKeysOutcome {
+  WINDOW_KEYS_OUTCOME_UNSPECIFIED = 0;
+  // Pressed: `mapped` of them through the app's key map, `key_events` as key events.
+  WINDOW_KEYS_OUTCOME_PRESSED = 1;
+  // Refused: the key map editor is open over the window, and every key is the editor's.
+  WINDOW_KEYS_OUTCOME_EDITOR_OPEN = 2;
+  // Refused: no window shows the task.
+  WINDOW_KEYS_OUTCOME_NO_WINDOW = 3;
+}
+
+// The window manager's answer to a press of WindowKeys: how its window took the keys. Sent by
+// the caller's window manager; the service answers Done, and passes it to the PressKeys that
+// waits for it.
+message AnswerWindowKeys {
+  uint64 press_id = 1;
+  WindowKeysOutcome outcome = 2;
+  uint32 mapped = 3;
+  uint32 key_events = 4;
+}
+
+// The answer to PressKeys once the keys are released: how many of them went through the app's
+// key map, and how many to the app as key events.
+message KeysPressed {
+  uint32 mapped = 1;
+  uint32 key_events = 2;
 }
 
 // The user's window settings for one app.
@@ -3731,6 +3771,7 @@ message Request {
     WatchKeyMaps watch_key_maps = 765;
     WatchGamepadList watch_gamepad_list = 766;
     PressKeys press_keys = 767;
+    AnswerWindowKeys answer_window_keys = 768;
     ServeBluetooth serve_bluetooth = 800;
     ReportDevicePort report_device_port = 810;
     WatchStatus watch_status = 820;
@@ -3777,6 +3818,7 @@ message Response {
     WidgetPreviews widget_previews = 740;
     Gamepads gamepads = 760;
     KeyMaps key_maps = 763;
+    KeysPressed keys_pressed = 767;
   }
 }
 
