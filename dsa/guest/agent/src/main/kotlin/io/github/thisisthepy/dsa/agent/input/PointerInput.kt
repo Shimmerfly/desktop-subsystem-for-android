@@ -113,10 +113,18 @@ fun interface KeyMapTouchscreen {
  * The host sends one event per pointer as it happens. Android wants more than that, and
  * this class keeps what it needs to supply it:
  *
- * - The mouse is SOURCE_MOUSE. A press is ACTION_DOWN then ACTION_BUTTON_PRESS for the
- *   button, so the right button arrives as BUTTON_SECONDARY, which the framework treats as a
- *   context click, not as a long press. A second button while one is down is only a
- *   BUTTON_PRESS. Hovering begins with ACTION_HOVER_ENTER and stops before a press.
+ * - The mouse is SOURCE_MOUSE while it hovers, scrolls, and presses with any button but the
+ *   primary. A press is ACTION_DOWN then ACTION_BUTTON_PRESS for the button, so the right
+ *   button arrives as BUTTON_SECONDARY, which the framework treats as a context click, not as
+ *   a long press. A second button while one is down is only a BUTTON_PRESS. Hovering begins
+ *   with ACTION_HOVER_ENTER and stops before a press.
+ * - A press that begins with the primary button is a finger's touch (SOURCE_TOUCHSCREEN,
+ *   TOOL_TYPE_FINGER) from its down to the primary button's release, so a click is a tap and
+ *   a drag is a swipe in every app. A drag of the mouse's pointer type does not scroll a list
+ *   an app draws with Compose (its scrollables take no drag from PointerType.Mouse), which is
+ *   most of Settings' app lists and much of Google Play. Another button pressed during it adds
+ *   nothing; buttons still held when the primary goes up are let go before the mouse presses
+ *   again.
  * - The mouse's back and forward buttons are keys, not presses of the pointer: Back
  *   (KEYCODE_BACK) and Forward (KEYCODE_FORWARD) go down and up with the button
  *   ([onNavigationKey]), as the framework's input reader makes them of a real mouse's, and
@@ -187,6 +195,12 @@ class PointerInput(
         var downTime = 0L
         var down = false
         var hovering = false
+
+        /** The task a press that began with the primary button touches as a finger; null when none. */
+        var finger: Int? = null
+
+        /** Buttons still held after such a press ended: nothing until all are up. */
+        var spent = false
 
         /** Where the mouse last was on the display, for the event that ends its hover or press. */
         var x = 0f
@@ -279,6 +293,7 @@ class PointerInput(
             }
         }
         navigationHeld.keys.retainAll(taskIds)
+        mouse.finger?.let { taskId -> if (taskId !in taskIds) mouse.finger = null }
         touch?.let { gesture ->
             // A finger on a task that ended has nowhere to lift: the touch is called off, so
             // the next one begins cleanly.
@@ -421,6 +436,7 @@ class PointerInput(
                 sendTouch(gesture, MotionEvent.ACTION_CANCEL, 0)
                 touch = null
             }
+            mouse.finger = null
             mouse.taskId = taskId
             mouse.x = x
             mouse.y = y
@@ -446,6 +462,82 @@ class PointerInput(
             send(MotionEvent.ACTION_UP, 0)
             mouse.down = false
             mouse.buttons = 0
+        }
+        // The press that begins with the primary button, as a finger: its down, moves and lift.
+        fun finger(action: PointerAction) {
+            val touchOf = event.toBuilder()
+                .setAction(action)
+                .setPointerId(MOUSE_FINGER)
+                .setPressure(1f)
+                .setButtons(0)
+                .setTiltX(0f)
+                .setTiltY(0f)
+                .build()
+            contact(touchOf, x, y, InputDevice.SOURCE_TOUCHSCREEN, TOUCH_DEVICE, MotionEvent.TOOL_TYPE_FINGER)
+        }
+        fun fingerDown() {
+            // A finger left down in another window lost its release: it is called off first.
+            mouse.finger?.let { finger(PointerAction.POINTER_ACTION_CANCEL) }
+            mouse.finger = taskId
+            mouse.spent = false
+            // The touch ends the mouse's hover where it last was, then goes down here.
+            finger(PointerAction.POINTER_ACTION_DOWN)
+            mouse.taskId = taskId
+            mouse.x = x
+            mouse.y = y
+        }
+        fun fingerEnd(action: PointerAction) {
+            finger(action)
+            mouse.finger = null
+        }
+        val fingerTask = mouse.finger
+        if (fingerTask != null) {
+            when (event.action) {
+                PointerAction.POINTER_ACTION_MOVE -> {
+                    if (fingerTask != taskId) return
+                    mouse.x = x
+                    mouse.y = y
+                    if (wanted and MotionEvent.BUTTON_PRIMARY != 0) {
+                        finger(PointerAction.POINTER_ACTION_MOVE)
+                    } else {
+                        // The primary button went up first: the touch lifts, and what is
+                        // still held is let go before the mouse presses again.
+                        fingerEnd(PointerAction.POINTER_ACTION_UP)
+                        mouse.spent = wanted != 0
+                    }
+                    return
+                }
+                PointerAction.POINTER_ACTION_UP -> {
+                    if (fingerTask == taskId) fingerEnd(PointerAction.POINTER_ACTION_UP)
+                    return
+                }
+                PointerAction.POINTER_ACTION_CANCEL -> {
+                    if (fingerTask == taskId) fingerEnd(PointerAction.POINTER_ACTION_CANCEL)
+                    return
+                }
+                PointerAction.POINTER_ACTION_DOWN -> {
+                    if (fingerTask == taskId || wanted == 0) return
+                    // A press in another window: the one here lost its release.
+                    fingerEnd(PointerAction.POINTER_ACTION_CANCEL)
+                }
+                PointerAction.POINTER_ACTION_HOVER_MOVE -> {
+                    // A hover of the window it presses in is late; one elsewhere means the
+                    // press lost its release.
+                    if (fingerTask == taskId) return
+                    fingerEnd(PointerAction.POINTER_ACTION_CANCEL)
+                }
+                // A hover exit while it presses is late; a scroll goes on as the mouse's.
+                PointerAction.POINTER_ACTION_HOVER_EXIT -> return
+                else -> Unit
+            }
+        }
+        if (mouse.spent) {
+            if (event.action == PointerAction.POINTER_ACTION_MOVE) {
+                // The buttons held after the touch lifted change; the last going up ends it.
+                if (wanted == 0) mouse.spent = false
+                return
+            }
+            if (event.action != PointerAction.POINTER_ACTION_SCROLL) mouse.spent = false
         }
         when (event.action) {
             PointerAction.POINTER_ACTION_HOVER_MOVE -> {
@@ -485,13 +577,17 @@ class PointerInput(
             PointerAction.POINTER_ACTION_DOWN -> {
                 // Back or forward alone is a key, and presses nothing under the pointer.
                 if (wanted == 0 || (mouse.down && here)) return
-                begin()
+                if (wanted and MotionEvent.BUTTON_PRIMARY != 0) fingerDown() else begin()
             }
             PointerAction.POINTER_ACTION_MOVE -> {
                 // The host's press began with back or forward: the pointer's own press starts
                 // with the first other button, and ends when the last of them is let go.
                 if (!mouse.down || !here) {
-                    if (wanted != 0) begin()
+                    if (wanted and MotionEvent.BUTTON_PRIMARY != 0) {
+                        fingerDown()
+                    } else if (wanted != 0) {
+                        begin()
+                    }
                     return
                 }
                 mouse.x = x
@@ -825,7 +921,10 @@ class PointerInput(
             mouse.buttons = 0
             mouse.hovering = false
         }
-        if (owner != Owner.TOUCH) touch = null
+        if (owner != Owner.TOUCH) {
+            touch = null
+            mouse.finger = null
+        }
         if (owner != Owner.PEN) penHover = null
     }
 
@@ -841,6 +940,12 @@ class PointerInput(
          * IDs from 0x4b4d0000 up, far above any finger's.
          */
         const val KEY_MAP_POINTERS = 0x4b4d0000
+
+        /**
+         * The host's pointer ID this class gives the finger a press of the mouse's primary
+         * button is: far from any finger's and from the key map's.
+         */
+        const val MOUSE_FINGER = 0x4d530000
 
         /** Whether the host's pointer [pointerId] is a touch of the key map. */
         fun isKeyMapPointer(pointerId: Int): Boolean = pointerId ushr 16 == KEY_MAP_POINTERS ushr 16

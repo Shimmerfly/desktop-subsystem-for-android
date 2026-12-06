@@ -87,10 +87,9 @@ class PointerInputTest {
         input.handle(event(PointerAction.POINTER_ACTION_MOVE, 10f, 10f, buttons = MotionEvent.BUTTON_BACK))
         input.handle(event(PointerAction.POINTER_ACTION_UP, 10f, 10f, buttons = 0))
 
-        assertEquals(
-            listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE, MotionEvent.ACTION_UP),
-            actions(),
-        )
+        // The primary button is the first that presses the pointer: a finger's touch.
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), actions())
+        assertTrue(injector.injected.all { it.source == InputDevice.SOURCE_TOUCHSCREEN })
         assertEquals(2, navigation.size)
     }
 
@@ -119,9 +118,10 @@ class PointerInputTest {
 
     @Test
     fun fr5_a_mouse_click_is_a_down_a_button_press_a_button_release_and_an_up() {
-        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 10f, 10f, buttons = MotionEvent.BUTTON_PRIMARY))
+        // The middle button presses as the mouse; the primary is a finger (below).
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 10f, 10f, buttons = MotionEvent.BUTTON_TERTIARY))
         injector.clock += 80
-        input.handle(event(PointerAction.POINTER_ACTION_MOVE, 12f, 10f, buttons = MotionEvent.BUTTON_PRIMARY))
+        input.handle(event(PointerAction.POINTER_ACTION_MOVE, 12f, 10f, buttons = MotionEvent.BUTTON_TERTIARY))
         input.handle(event(PointerAction.POINTER_ACTION_UP, 12f, 10f))
 
         assertEquals(
@@ -139,11 +139,11 @@ class PointerInputTest {
         // The whole click is one gesture, from the time it began.
         assertTrue(injector.injected.all { it.downTime == 1000L })
         assertEquals(
-            listOf(MotionEvent.BUTTON_PRIMARY, MotionEvent.BUTTON_PRIMARY, MotionEvent.BUTTON_PRIMARY, 0, 0),
+            listOf(MotionEvent.BUTTON_TERTIARY, MotionEvent.BUTTON_TERTIARY, MotionEvent.BUTTON_TERTIARY, 0, 0),
             injector.injected.map { it.buttonState },
         )
-        assertEquals(MotionEvent.BUTTON_PRIMARY, injector.injected[1].actionButton)
-        assertEquals(MotionEvent.BUTTON_PRIMARY, injector.injected[3].actionButton)
+        assertEquals(MotionEvent.BUTTON_TERTIARY, injector.injected[1].actionButton)
+        assertEquals(MotionEvent.BUTTON_TERTIARY, injector.injected[3].actionButton)
     }
 
     @Test
@@ -162,10 +162,10 @@ class PointerInputTest {
 
     @Test
     fun fr5_a_second_button_while_one_is_down_is_only_a_button_press() {
-        val both = MotionEvent.BUTTON_PRIMARY or MotionEvent.BUTTON_SECONDARY
-        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 10f, 10f, buttons = MotionEvent.BUTTON_PRIMARY))
+        val both = MotionEvent.BUTTON_SECONDARY or MotionEvent.BUTTON_TERTIARY
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 10f, 10f, buttons = MotionEvent.BUTTON_SECONDARY))
         input.handle(event(PointerAction.POINTER_ACTION_MOVE, 10f, 10f, buttons = both))
-        input.handle(event(PointerAction.POINTER_ACTION_MOVE, 10f, 10f, buttons = MotionEvent.BUTTON_SECONDARY))
+        input.handle(event(PointerAction.POINTER_ACTION_MOVE, 10f, 10f, buttons = MotionEvent.BUTTON_TERTIARY))
         input.handle(event(PointerAction.POINTER_ACTION_UP, 10f, 10f))
 
         assertEquals(
@@ -181,11 +181,11 @@ class PointerInputTest {
         )
         assertEquals(
             listOf(
-                MotionEvent.BUTTON_PRIMARY,
-                MotionEvent.BUTTON_PRIMARY,
                 MotionEvent.BUTTON_SECONDARY,
-                MotionEvent.BUTTON_PRIMARY,
                 MotionEvent.BUTTON_SECONDARY,
+                MotionEvent.BUTTON_TERTIARY,
+                MotionEvent.BUTTON_SECONDARY,
+                MotionEvent.BUTTON_TERTIARY,
                 0,
             ),
             injector.injected.map { it.actionButton.takeIf { button -> button != 0 } ?: it.buttonState },
@@ -196,7 +196,7 @@ class PointerInputTest {
     fun fr5_the_mouse_hovers_enters_and_exits() {
         input.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 5f, 5f))
         input.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 6f, 5f))
-        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 6f, 5f, buttons = MotionEvent.BUTTON_PRIMARY))
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 6f, 5f, buttons = MotionEvent.BUTTON_TERTIARY))
         input.handle(event(PointerAction.POINTER_ACTION_UP, 6f, 5f))
         input.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 7f, 5f))
         input.handle(event(PointerAction.POINTER_ACTION_HOVER_EXIT, 7f, 5f))
@@ -250,7 +250,7 @@ class PointerInputTest {
 
     @Test
     fun fr5_a_cancelled_mouse_gesture_is_cancelled_in_the_guest() {
-        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 10f, 10f, buttons = MotionEvent.BUTTON_PRIMARY))
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 10f, 10f, buttons = MotionEvent.BUTTON_TERTIARY))
         input.handle(event(PointerAction.POINTER_ACTION_CANCEL, 10f, 10f))
         input.handle(event(PointerAction.POINTER_ACTION_UP, 10f, 10f))
 
@@ -299,6 +299,129 @@ class PointerInputTest {
         input.handle(event(PointerAction.POINTER_ACTION_DOWN, 5f, 5f, buttons = MotionEvent.BUTTON_SECONDARY))
         input.handle(event(PointerAction.POINTER_ACTION_UP, 5f, 5f))
         assertTrue(injector.injected.drop(1).none { it.deviceId == 0x51 })
+    }
+
+    @Test
+    fun fr5_a_primary_button_drag_is_a_finger_swipe_so_compose_lists_scroll() {
+        // Issue 1146: a drag of the mouse's pointer type never scrolls a Compose list (Settings'
+        // All apps, much of Google Play). The press is a finger's touch instead.
+        input.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 50f, 300f))
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 50f, 300f, buttons = MotionEvent.BUTTON_PRIMARY))
+        injector.clock += 16
+        input.handle(event(PointerAction.POINTER_ACTION_MOVE, 50f, 260f, buttons = MotionEvent.BUTTON_PRIMARY))
+        injector.clock += 16
+        input.handle(event(PointerAction.POINTER_ACTION_MOVE, 50f, 200f, buttons = MotionEvent.BUTTON_PRIMARY))
+        injector.clock += 16
+        input.handle(event(PointerAction.POINTER_ACTION_UP, 50f, 120f))
+        input.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 50f, 120f))
+
+        assertNothingRefused()
+        assertEquals(
+            listOf(
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE,
+                // The hover ends where it was before the finger goes down.
+                MotionEvent.ACTION_HOVER_EXIT,
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE,
+            ),
+            actions(),
+        )
+        val swipe = injector.injected.subList(3, 7)
+        assertTrue(swipe.all { it.source == InputDevice.SOURCE_TOUCHSCREEN })
+        assertTrue(swipe.all { it.pointers.single().toolType == MotionEvent.TOOL_TYPE_FINGER })
+        assertTrue(swipe.all { it.buttonState == 0 && it.actionButton == 0 })
+        assertTrue(swipe.all { it.pointers.single().pressure == 1f })
+        // One gesture from the time it began, at the mouse's places.
+        assertTrue(swipe.all { it.downTime == 1000L })
+        assertEquals(listOf(350f, 310f, 250f, 170f), swipe.map { it.pointers.single().y })
+    }
+
+    @Test
+    fun fr5_a_primary_click_is_a_tap_where_the_mouse_is() {
+        // Issue 1146: clicks that partly failed in WhatsApp land as taps, as on a phone.
+        input.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 40f, 40f))
+        injector.clock += 5
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 40f, 40f, buttons = MotionEvent.BUTTON_PRIMARY))
+        injector.clock += 90
+        input.handle(event(PointerAction.POINTER_ACTION_UP, 40f, 40f))
+
+        assertNothingRefused()
+        val tap = injector.injected.filter { it.source == InputDevice.SOURCE_TOUCHSCREEN }
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), tap.map { it.action })
+        assertTrue(tap.all { it.pointers.single().let { p -> p.x to p.y } == 140f to 90f })
+        assertTrue(tap.all { it.downTime == 1005L })
+        assertTrue(injector.injected.none { it.action == MotionEvent.ACTION_BUTTON_PRESS })
+        assertTrue(!injector.holdsAnything)
+    }
+
+    @Test
+    fun fr5_other_buttons_during_a_primary_press_add_nothing_and_are_let_go_first() {
+        val primary = MotionEvent.BUTTON_PRIMARY
+        val secondary = MotionEvent.BUTTON_SECONDARY
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 10f, 10f, buttons = primary))
+        input.handle(event(PointerAction.POINTER_ACTION_MOVE, 10f, 20f, buttons = primary or secondary))
+        // The primary goes up first: the touch lifts, and the right button still held is let go.
+        input.handle(event(PointerAction.POINTER_ACTION_MOVE, 10f, 30f, buttons = secondary))
+        input.handle(event(PointerAction.POINTER_ACTION_MOVE, 10f, 40f, buttons = secondary))
+        input.handle(event(PointerAction.POINTER_ACTION_UP, 10f, 40f))
+        // Then a right click is the mouse's again.
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 10f, 40f, buttons = secondary))
+        input.handle(event(PointerAction.POINTER_ACTION_UP, 10f, 40f))
+
+        assertNothingRefused()
+        assertEquals(
+            listOf(
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_BUTTON_PRESS,
+                MotionEvent.ACTION_BUTTON_RELEASE,
+                MotionEvent.ACTION_UP,
+            ),
+            actions(),
+        )
+        assertTrue(injector.injected.take(3).all { it.source == InputDevice.SOURCE_TOUCHSCREEN })
+        assertTrue(injector.injected.drop(3).all { it.source == InputDevice.SOURCE_MOUSE })
+        assertEquals(secondary, injector.injected[4].actionButton)
+    }
+
+    @Test
+    fun fr5_a_primary_press_whose_release_was_lost_is_called_off_by_the_next() {
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 1f, 1f, buttons = MotionEvent.BUTTON_PRIMARY, taskId = 7))
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 1f, 1f, buttons = MotionEvent.BUTTON_PRIMARY, taskId = 8))
+        // The first press's release, late, ends nothing.
+        input.handle(event(PointerAction.POINTER_ACTION_UP, 1f, 1f, taskId = 7))
+        input.handle(event(PointerAction.POINTER_ACTION_UP, 1f, 1f, taskId = 8))
+
+        assertNothingRefused()
+        assertEquals(
+            listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP),
+            actions(),
+        )
+        assertEquals(listOf(101f, 601f), injector.injected.filter { it.action == MotionEvent.ACTION_DOWN }.map { it.pointers.single().x })
+        assertTrue(!injector.holdsAnything)
+    }
+
+    @Test
+    fun fr5_a_task_that_ends_under_a_primary_press_calls_it_off() {
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 1f, 1f, buttons = MotionEvent.BUTTON_PRIMARY))
+        input.retainTasks(setOf(8))
+        // Its release, should the host still send it, ends nothing more.
+        input.handle(event(PointerAction.POINTER_ACTION_UP, 2f, 1f))
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 1f, 1f, buttons = MotionEvent.BUTTON_PRIMARY, taskId = 8))
+        input.handle(event(PointerAction.POINTER_ACTION_UP, 1f, 1f, taskId = 8))
+
+        assertNothingRefused()
+        assertEquals(
+            listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP),
+            actions(),
+        )
     }
 
     private fun touch(action: PointerAction, pointerId: Int, x: Float, y: Float) =
@@ -531,8 +654,8 @@ class PointerInputTest {
 
     @Test
     fun fr5_a_press_in_another_window_calls_off_the_one_whose_release_was_lost() {
-        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 1f, 1f, buttons = MotionEvent.BUTTON_PRIMARY, taskId = 7))
-        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 1f, 1f, buttons = MotionEvent.BUTTON_PRIMARY, taskId = 8))
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 1f, 1f, buttons = MotionEvent.BUTTON_TERTIARY, taskId = 7))
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 1f, 1f, buttons = MotionEvent.BUTTON_TERTIARY, taskId = 8))
         // The release of the first press, should it come now, is too late to end anything.
         input.handle(event(PointerAction.POINTER_ACTION_UP, 1f, 1f, taskId = 7))
         input.handle(event(PointerAction.POINTER_ACTION_UP, 1f, 1f, taskId = 8))
@@ -559,8 +682,9 @@ class PointerInputTest {
 
     private fun assertNothingRefused() = assertEquals(emptyList<String>(), injector.rejected.map { it.second })
 
+    /** A click of the middle button, which presses as the mouse (the primary is a finger's touch). */
     private fun click(x: Float, y: Float, taskId: Int) {
-        input.handle(event(PointerAction.POINTER_ACTION_DOWN, x, y, buttons = MotionEvent.BUTTON_PRIMARY, taskId = taskId))
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, x, y, buttons = MotionEvent.BUTTON_TERTIARY, taskId = taskId))
         input.handle(event(PointerAction.POINTER_ACTION_UP, x, y, taskId = taskId))
     }
 
@@ -755,7 +879,7 @@ class PointerInputTest {
 
     @Test
     fun fr5_a_task_that_ends_takes_its_gesture_with_it() {
-        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 1f, 1f, buttons = MotionEvent.BUTTON_PRIMARY))
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 1f, 1f, buttons = MotionEvent.BUTTON_TERTIARY))
         input.retainTasks(setOf(8))
         input.handle(event(PointerAction.POINTER_ACTION_UP, 1f, 1f))
         // The framework does not hold the mouse down where the task was: a click elsewhere lands.
@@ -833,7 +957,7 @@ class PointerInputTest {
         // The mouse moves and clicks while they are down.
         mapped.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 5f, 5f))
         mapped.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 6f, 5f))
-        mapped.handle(event(PointerAction.POINTER_ACTION_DOWN, 6f, 5f, buttons = MotionEvent.BUTTON_PRIMARY))
+        mapped.handle(event(PointerAction.POINTER_ACTION_DOWN, 6f, 5f, buttons = MotionEvent.BUTTON_TERTIARY))
         mapped.handle(event(PointerAction.POINTER_ACTION_UP, 6f, 5f))
         mapped.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 7f, 5f))
 
@@ -959,7 +1083,7 @@ class PointerInputTest {
         val restarted = PointerInput(injector, { bounds[it] }, log)
 
         restarted.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 5f, 5f))
-        restarted.handle(event(PointerAction.POINTER_ACTION_DOWN, 5f, 5f, buttons = MotionEvent.BUTTON_PRIMARY))
+        restarted.handle(event(PointerAction.POINTER_ACTION_DOWN, 5f, 5f, buttons = MotionEvent.BUTTON_TERTIARY))
         restarted.handle(event(PointerAction.POINTER_ACTION_UP, 5f, 5f))
 
         val cancel = injector.injected.first()
