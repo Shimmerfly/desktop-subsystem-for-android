@@ -4482,8 +4482,8 @@ Google의 가상 환경용 라벨 MEETS_VIRTUAL_INTEGRITY는 지금 Google Play 
 ### GPU 점수
 
 - Windows: 26803(Vulkan, `Intel(R) Arc(TM) Graphics`). 결과 `https://browser.geekbench.com/v7/gpu/473442`(2026-12-06 01:43 UTC 올림). 항목별: Background Blur 28866, Face Tracking 22815, Super Resolution 41997, Horizon Detection 25654, Photo Filter 30839, Video Filter 23123, RAW 27771, Feature Matching 29121, Path Tracer 27867, Particle Physics 40607, Fluid Simulation 11076.
-- DSA: 21787(Vulkan, 게스트의 원격 Vulkan이 같은 Arc에서 돈다). Windows의 81%다. 항목별 점수는 옮겨 적지 못했다.
-- 같은 GPU와 같은 드라이버에서 19%가 빠진다. 원격 경로(명령 스트림 인코딩과 디코딩, 게스트와 호스트 사이 메모리 복사, 동기화)의 비용으로 보이지만, 항목별 수치가 없어 어디서 빠지는지는 아직 모른다. 다음 측정에서 DSA의 항목별 점수를 함께 남긴다.
+- DSA: 21787(Vulkan, 게스트의 원격 Vulkan이 같은 Arc에서 돈다). Windows의 81%다. 항목별(괄호는 Windows 대비): Background Blur 21016(73%), Face Tracking 17070(75%), Super Resolution 33567(80%), Horizon Detection 19594(76%), Photo Filter 25076(81%), Video Filter 21966(95%), RAW 20425(74%), Feature Matching 25680(88%), Path Tracer 24608(88%), Particle Physics 32518(80%), Fluid Simulation 9627(87%).
+- 같은 GPU와 같은 드라이버에서 19%가 빠진다. 원격 경로의 비용으로 보인다. 그림을 GPU에 올리고 결과를 다시 읽는 항목(Background Blur, RAW, Face Tracking, Horizon Detection)이 73~76%로 가장 많이 빠지고, GPU 안에서 오래 계산하는 항목(Video Filter, Path Tracer, Feature Matching, Fluid Simulation)은 87~95%다. 그래서 손실의 큰 몫은 게스트와 호스트 사이의 버퍼 전송과 제출, 기다림의 왕복에 있는 것으로 읽는다. 측정이 아니라 항목의 성격에서 끌어낸 판단이다.
 
 ### 읽은 것
 
