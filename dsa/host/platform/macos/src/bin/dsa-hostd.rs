@@ -159,6 +159,8 @@ mod macos {
             network: config.network,
             mac_address: None,
             listen_ports: vec![config.control_port],
+            // The check only validates the configuration; it starts no VM to print from.
+            print_memory: None,
         };
         println!("kernel command line: {}", vm.cmdline);
         match dsa_host_macos::vz::validate(&vm) {
