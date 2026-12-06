@@ -219,6 +219,22 @@ public class GamesControlsTests
     }
 
     [Fact]
+    public async Task Fr44_a_left_button_control_says_it_works_with_the_mouse_view()
+    {
+        var map = "{\"package\":\"com.example.shooter\",\"label\":\"Shooter\",\"icon_png\":\"\",\"on\":true," +
+            "\"controls\":[{\"kind\":\"repeat\",\"label\":\"LMB\",\"mouse_button\":1}," +
+            "{\"kind\":\"tap\",\"label\":\"RMB\",\"mouse_button\":2}," +
+            "{\"kind\":\"mouse-view\",\"label\":\"Ctrl+Shift+M\",\"sensitivity\":1}]}";
+        var cli = new FakeCli()
+            .Answer("gamepads list --json", Pads(true))
+            .Answer("keymap list --json", Maps(map));
+        var vm = new GamesViewModel(new DsaService(cli), new KeyText());
+        await vm.RefreshControlsAsync();
+        var row = Assert.Single(vm.KeyMaps);
+        Assert.Equal("3 controls: LMB with the mouse view, RMB, mouse view Ctrl+Shift+M x1", row.Detail);
+    }
+
+    [Fact]
     public async Task Fr44_a_refused_import_shows_why()
     {
         var cli = Cli().Fail("keymap import C:\\bad.json --json", "dsa: this is not a DSA key map file");

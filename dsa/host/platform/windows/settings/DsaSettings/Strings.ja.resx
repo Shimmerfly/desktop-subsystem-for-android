@@ -2949,6 +2949,9 @@ Android はこれを拒否します。</value>
   <data name="GamesKeyMap_MouseView" xml:space="preserve">
     <value>マウス視点（{0}、感度 ×{1}）</value>
   </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0}（マウス視点がオンのときのみ）</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>キー割り当てのエクスポート</value>
   </data>

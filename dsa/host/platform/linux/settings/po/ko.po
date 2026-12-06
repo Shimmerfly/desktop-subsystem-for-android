@@ -2038,6 +2038,9 @@ msgstr "컨트롤 {0}개: {1}"
 msgid "Mouse view ({0}, sensitivity {1})"
 msgstr "마우스 시점({0}, 감도 {1})"
 
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0}(마우스 시점이 켜져 있을 때만)"
+
 msgid "Left out {0} controls with no key or mouse button, which would do nothing."
 msgstr "키나 마우스 단추가 없어 아무 일도 하지 않는 컨트롤 {0}개는 가져오지 않았습니다."
 

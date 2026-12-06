@@ -2034,6 +2034,9 @@ msgstr "Элементов: {0}: {1}"
 msgid "Mouse view ({0}, sensitivity {1})"
 msgstr "Обзор мышью ({0}, чувствительность {1})"
 
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0} (только при включенном обзоре мышью)"
+
 msgid "Left out {0} controls with no key or mouse button, which would do nothing."
 msgstr "Пропущено элементов без клавиши или кнопки мыши: {0}. Они ничего бы не делали."
 

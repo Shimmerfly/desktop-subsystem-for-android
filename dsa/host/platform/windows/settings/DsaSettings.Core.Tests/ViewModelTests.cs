@@ -65,6 +65,7 @@ internal sealed class KeyText : ITextSource
         "GamesKeyMap_LeftOut" => "left out {0}",
         "GamesKeyMap_Detail" => "{0} controls: {1}",
         "GamesKeyMap_MouseView" => "mouse view {0} x{1}",
+        "GamesKeyMap_LeftButton" => "{0} with the mouse view",
         "Backup_LastError" => "problem {0}",
         "Certificate_IssuedBy" => "issued by {0}",
         "Graphics_WithDetail" => "{0} ({1})",

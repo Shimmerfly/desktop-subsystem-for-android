@@ -2949,6 +2949,9 @@ Android его отклонит.</value>
   <data name="GamesKeyMap_MouseView" xml:space="preserve">
     <value>Обзор мышью ({0}, чувствительность ×{1})</value>
   </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (только при включенном обзоре мышью)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Экспорт назначения клавиш</value>
   </data>

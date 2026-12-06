@@ -2949,6 +2949,9 @@ Khi chơi, Ctrl+Shift+K bật hoặc tắt gán phím và Ctrl+Shift+H hiện ho
   <data name="GamesKeyMap_MouseView" xml:space="preserve">
     <value>Góc nhìn bằng chuột ({0}, độ nhạy ×{1})</value>
   </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (chỉ khi đã bật góc nhìn bằng chuột)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Xuất gán phím</value>
   </data>

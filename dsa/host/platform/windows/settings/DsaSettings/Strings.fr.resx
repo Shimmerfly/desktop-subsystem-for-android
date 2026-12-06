@@ -2949,6 +2949,9 @@ Mappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le ma
   <data name="GamesKeyMap_MouseView" xml:space="preserve">
     <value>Vue à la souris ({0}, sensibilité ×{1})</value>
   </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (seulement avec la vue à la souris activée)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Exporter le mappage des touches</value>
   </data>

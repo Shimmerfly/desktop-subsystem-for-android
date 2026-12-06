@@ -2034,6 +2034,9 @@ msgstr "{0} điều khiển: {1}"
 msgid "Mouse view ({0}, sensitivity {1})"
 msgstr "Góc nhìn bằng chuột ({0}, độ nhạy {1})"
 
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0} (chỉ khi đã bật góc nhìn bằng chuột)"
+
 msgid "Left out {0} controls with no key or mouse button, which would do nothing."
 msgstr "Đã bỏ qua {0} điều khiển chưa gán phím hoặc nút chuột vì chúng không làm gì."
 

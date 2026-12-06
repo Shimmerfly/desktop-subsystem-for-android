@@ -110,11 +110,17 @@ public sealed partial class GamesViewModel
         .ToList();
 
     /// <summary>How a control is named in its map's line: its key, or for a mouse view, which
-    /// takes no key, what it is with the shortcut that turns it on and its sensitivity.</summary>
+    /// takes no key, what it is with the shortcut that turns it on and its sensitivity. A
+    /// control the left button works says it does so only while the mouse view is on.</summary>
     private string ControlLabel(KeyMapControl control) => control.Kind == "mouse-view"
         ? string.Format(CultureInfo.CurrentCulture, _text.Get("GamesKeyMap_MouseView"), control.Label,
             control.Sensitivity.ToString("0.##", CultureInfo.CurrentCulture))
-        : control.Label;
+        : control.MouseButton == LeftButton
+            ? string.Format(CultureInfo.CurrentCulture, _text.Get("GamesKeyMap_LeftButton"), control.Label)
+            : control.Label;
+
+    /// <summary>The left mouse button, as a key map names it.</summary>
+    private const ulong LeftButton = 1;
 
     public bool HasNoKeyMaps => _keyMaps is { Count: 0 };
 

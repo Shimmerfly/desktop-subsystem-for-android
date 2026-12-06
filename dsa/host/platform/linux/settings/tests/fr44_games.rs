@@ -432,6 +432,27 @@ fn fr44_an_import_that_left_out_controls_without_a_key_says_how_many() {
 }
 
 #[test]
+fn fr44_a_left_button_control_says_it_works_with_the_mouse_view() {
+    let fake = Fake::new(&[(
+        "keymap list --json",
+        json!({"maps": [{"package": "com.example.shooter", "label": "Shooter",
+                         "icon_png": "", "on": true,
+                         "controls": [{"kind": "repeat", "label": "LMB", "mouse_button": 1},
+                                      {"kind": "tap", "label": "RMB", "mouse_button": 2},
+                                      {"kind": "mouse-view", "label": "Ctrl+Shift+M",
+                                       "sensitivity": 1.0}]}]}),
+    )]);
+    let maps = client(fake).key_maps().unwrap();
+    let shooter = &maps[0];
+    assert_eq!(shooter.controls[0].mouse_button, 1);
+    assert_eq!(
+        view::key_map_detail(shooter),
+        "3 controls: LMB (only while the mouse view is on), RMB, \
+         Mouse view (Ctrl+Shift+M, sensitivity \u{d7}1)"
+    );
+}
+
+#[test]
 fn fr44_a_mouse_view_is_listed_with_its_shortcut_and_sensitivity() {
     let fake = Fake::new(&[(
         "keymap list --json",

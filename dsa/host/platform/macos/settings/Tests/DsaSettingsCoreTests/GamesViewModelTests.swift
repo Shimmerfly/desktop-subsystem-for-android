@@ -324,6 +324,17 @@ final class GamesViewModelTests: XCTestCase {
         XCTAssertEqual(KeyMapControl(kind: "mouse-view", label: "", sensitivity: 2).sensitivityText, "2")
     }
 
+    func test_fr44_a_left_button_control_says_it_works_with_the_mouse_view() async throws {
+        let controls = #"{"kind":"repeat","label":"LMB","mouse_button":1},{"kind":"tap","label":"RMB","mouse_button":2},"#
+            + #"{"kind":"mouse-view","label":"⇧⌘M","sensitivity":1}"#
+        let cli = FakeCli()
+        cli.answer("keymap list --json", maps(map("com.example.shooter", "Shooter", on: true, controls: controls)))
+        let vm = model(cli, text: try LanguageText("en"))
+        await vm.refresh()
+        XCTAssertEqual(vm.keyMaps[0].detail,
+                       "3 controls: LMB (only while the mouse view is on), RMB, Mouse view (⇧⌘M, sensitivity ×1)")
+    }
+
     func test_fr44_key_maps_are_imported_exported_and_deleted_through_dsa_keymap() async {
         let file = "/Users/me/Documents/com.example.chess.keymap.json"
         let cli = FakeCli()

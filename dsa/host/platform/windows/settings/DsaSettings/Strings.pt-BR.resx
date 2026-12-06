@@ -2949,6 +2949,9 @@ no menu da janela. Durante o jogo, Ctrl+Shift+K liga ou desliga o mapeamento e C
   <data name="GamesKeyMap_MouseView" xml:space="preserve">
     <value>Visão com o mouse ({0}, sensibilidade ×{1})</value>
   </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (só com a visão com o mouse ativada)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Exportar o mapeamento de teclas</value>
   </data>

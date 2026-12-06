@@ -18,7 +18,10 @@ public sealed record GamepadList(bool Watched, IReadOnlyList<Gamepad> Controller
 /// <summary>One control of a key map, as the Games page names it.</summary>
 /// <param name="Sensitivity">A mouse view's touch pixels for each count of the mouse; 0 for the
 /// other kinds.</param>
-public sealed record KeyMapControl(string Kind, string Label, double Sensitivity = 0);
+/// <summary>One control of a key map: its kind, its label (its key, mouse button or shortcut),
+/// a mouse view's sensitivity, and the mouse button that works it (1 is the left one, which
+/// works it only while the mouse view is on; 0 for a key).</summary>
+public sealed record KeyMapControl(string Kind, string Label, double Sensitivity = 0, ulong MouseButton = 0);
 
 /// <summary>One app's keyboard to touch map.</summary>
 public sealed record KeyMapEntry(string Package, string Label, byte[] IconPng, bool On, IReadOnlyList<KeyMapControl> Controls);
@@ -94,7 +97,8 @@ public sealed partial class DsaService
             Items(m, "controls")
                 .Where(c => c.ValueKind == JsonValueKind.Object)
                 .Select(c => new KeyMapControl(String(c, "kind"), String(c, "label"),
-                    c.TryGetProperty("sensitivity", out var s) && s.ValueKind == JsonValueKind.Number ? s.GetDouble() : 0))
+                    c.TryGetProperty("sensitivity", out var s) && s.ValueKind == JsonValueKind.Number ? s.GetDouble() : 0,
+                    Number(c, "mouse_button")))
                 .ToList()))
         .Where(m => m.Package.Length > 0)
         .ToList();

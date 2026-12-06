@@ -2949,6 +2949,9 @@ Tuş eşleme'yi seçin. Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shif
   <data name="GamesKeyMap_MouseView" xml:space="preserve">
     <value>Fareyle bakış ({0}, hassasiyet ×{1})</value>
   </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (yalnızca fareyle bakış açıkken)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Tuş eşlemesini dışa aktar</value>
   </data>

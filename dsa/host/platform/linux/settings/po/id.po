@@ -2034,6 +2034,9 @@ msgstr "{0} kontrol: {1}"
 msgid "Mouse view ({0}, sensitivity {1})"
 msgstr "Pandangan mouse ({0}, sensitivitas {1})"
 
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0} (hanya saat pandangan mouse aktif)"
+
 msgid "Left out {0} controls with no key or mouse button, which would do nothing."
 msgstr "{0} kontrol tanpa tombol keyboard atau mouse dilewati karena tidak akan melakukan apa pun."
 

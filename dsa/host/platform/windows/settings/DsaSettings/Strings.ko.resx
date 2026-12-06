@@ -2947,6 +2947,9 @@ Android가 설치를 거부합니다.</value>
   <data name="GamesKeyMap_MouseView" xml:space="preserve">
     <value>마우스 시점({0}, 감도 ×{1})</value>
   </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0}(마우스 시점이 켜져 있을 때만)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>키 매핑 내보내기</value>
   </data>

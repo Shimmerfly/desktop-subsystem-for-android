@@ -154,11 +154,13 @@ public final class GamesViewModel: ObservableObject {
     }
 
     /// How a control is named in its map's line: its key, or for a mouse view, which takes no
-    /// key, what it is with the shortcut that turns it on and its sensitivity.
+    /// key, what it is with the shortcut that turns it on and its sensitivity. A control the
+    /// left button works says it does so only while the mouse view is on.
     private func controlLabel(_ control: KeyMapControl) -> String {
-        control.kind == "mouse-view"
-            ? text.format("GamesKeyMap_MouseView", control.label, control.sensitivityText)
-            : control.label
+        if control.kind == "mouse-view" {
+            return text.format("GamesKeyMap_MouseView", control.label, control.sensitivityText)
+        }
+        return control.isLeftButton ? text.format("GamesKeyMap_LeftButton", control.label) : control.label
     }
 
     public var hasNoKeyMaps: Bool { keyMapList?.isEmpty == true }

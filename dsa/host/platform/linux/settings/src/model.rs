@@ -1211,6 +1211,9 @@ pub struct KeyMapControl {
     /// A mouse view's sensitivity in hundredths of a touch pixel for each count of the mouse;
     /// 0 for the other kinds.
     pub sensitivity: u32,
+    /// The mouse button that works it, as a bit (1 is the left one, which works it only while
+    /// the mouse view is on); 0 for a key.
+    pub mouse_button: u32,
 }
 
 /// One app's keyboard to touch map, as `dsa keymap` prints it.
@@ -1241,6 +1244,10 @@ impl KeyMapEntry {
                         sensitivity: dsa_host_core::key_map::sensitivity_hundredths(
                             c["sensitivity"].as_f64().unwrap_or(0.0) as f32,
                         ),
+                        mouse_button: c["mouse_button"]
+                            .as_u64()
+                            .and_then(|button| u32::try_from(button).ok())
+                            .unwrap_or(0),
                     })
                     .collect(),
             })

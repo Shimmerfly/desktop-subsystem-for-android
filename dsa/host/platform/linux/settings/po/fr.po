@@ -2034,6 +2034,9 @@ msgstr "{0} commandes : {1}"
 msgid "Mouse view ({0}, sensitivity {1})"
 msgstr "Vue à la souris ({0}, sensibilité {1})"
 
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0} (seulement avec la vue à la souris activée)"
+
 msgid "Left out {0} controls with no key or mouse button, which would do nothing."
 msgstr "{0} commandes sans touche ni bouton de souris ont été ignorées, car elles ne feraient rien."
 

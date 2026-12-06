@@ -70689,6 +70689,95 @@
         }
       }
     },
+    "GamesKeyMap_LeftButton": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (only while the mouse view is on)"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (nur bei eingeschaltetem Mausblick)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (solo con la vista con el ratón activada)"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (seulement avec la vue à la souris activée)"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (hanya saat pandangan mouse aktif)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (solo con la visuale con il mouse attivata)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0}（マウス視点がオンのときのみ）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0}(마우스 시점이 켜져 있을 때만)"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (só com a visão com o mouse ativada)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (только при включенном обзоре мышью)"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (yalnızca fareyle bakış açıkken)"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (chỉ khi đã bật góc nhìn bằng chuột)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0}（仅在鼠标视角开启时）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0}（僅在滑鼠視角開啟時）"
+          }
+        }
+      }
+    },
     "GamesKeyMap_MouseView": {
       "extractionState": "manual",
       "localizations": {

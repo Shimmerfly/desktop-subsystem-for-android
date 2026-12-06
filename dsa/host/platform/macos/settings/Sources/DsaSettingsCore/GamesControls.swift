@@ -28,12 +28,19 @@ public struct KeyMapControl: Equatable, Sendable {
     public var kind, label: String
     /// A mouse view's touch pixels for each count of the mouse; 0 for the other kinds.
     public var sensitivity: Double = 0
+    /// The mouse button that works it, as a bit (1 is the left one, which works it only while
+    /// the mouse view is on); 0 for a key.
+    public var mouseButton: Int = 0
 
-    public init(kind: String, label: String, sensitivity: Double = 0) {
+    public init(kind: String, label: String, sensitivity: Double = 0, mouseButton: Int = 0) {
         self.kind = kind
         self.label = label
         self.sensitivity = sensitivity
+        self.mouseButton = mouseButton
     }
+
+    /// Whether the left button works it, which it does only while the mouse view is on.
+    public var isLeftButton: Bool { mouseButton == 1 }
 
     /// The sensitivity as the page writes it: "1.5", with no needless zeros.
     public var sensitivityText: String {
@@ -194,7 +201,8 @@ extension DsaService {
                             iconPng: map.base64("icon_png"), on: map.bool("on"),
                             controls: map["controls"].items.filter(\.isObject).map {
                                 KeyMapControl(kind: $0.string("kind"), label: $0.string("label"),
-                                              sensitivity: $0["sensitivity"].number?.doubleValue ?? 0)
+                                              sensitivity: $0["sensitivity"].number?.doubleValue ?? 0,
+                                              mouseButton: $0["mouse_button"].number?.intValue ?? 0)
                             })
             }
             .filter { !$0.package.isEmpty }

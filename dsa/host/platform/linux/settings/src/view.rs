@@ -661,7 +661,8 @@ pub fn key_map_label(map: &KeyMapEntry) -> String {
 
 /// The line under a key map: how many controls it has and the keys of each. A mouse view,
 /// which takes no key, is named as what it is, with the shortcut that turns it on and its
-/// sensitivity.
+/// sensitivity. A control the left button works says it does so only while the mouse view is
+/// on.
 pub fn key_map_detail(map: &KeyMapEntry) -> String {
     let labels: Vec<String> = map
         .controls
@@ -674,6 +675,8 @@ pub fn key_map_detail(map: &KeyMapEntry) -> String {
                     "Mouse view ({0}, sensitivity {1})",
                     &[&c.label, &sensitivity],
                 )
+            } else if c.mouse_button == dsa_host_core::key_map::LEFT_BUTTON {
+                trf("{0} (only while the mouse view is on)", &[&c.label])
             } else {
                 c.label.clone()
             }

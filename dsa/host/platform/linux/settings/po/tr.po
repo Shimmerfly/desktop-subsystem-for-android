@@ -2034,6 +2034,9 @@ msgstr "{0} denetim: {1}"
 msgid "Mouse view ({0}, sensitivity {1})"
 msgstr "Fareyle bakış ({0}, hassasiyet {1})"
 
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0} (yalnızca fareyle bakış açıkken)"
+
 msgid "Left out {0} controls with no key or mouse button, which would do nothing."
 msgstr "Tuşu veya fare düğmesi olmayan {0} denetim, hiçbir şey yapmayacağı için alınmadı."
 

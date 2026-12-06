@@ -2949,6 +2949,9 @@ en su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ct
   <data name="GamesKeyMap_MouseView" xml:space="preserve">
     <value>Vista con el ratón ({0}, sensibilidad ×{1})</value>
   </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (solo con la vista con el ratón activada)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Exportar la asignación de teclas</value>
   </data>

@@ -2034,6 +2034,9 @@ msgstr "{0} controles: {1}"
 msgid "Mouse view ({0}, sensitivity {1})"
 msgstr "Vista con el ratón ({0}, sensibilidad {1})"
 
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0} (solo con la vista con el ratón activada)"
+
 msgid "Left out {0} controls with no key or mouse button, which would do nothing."
 msgstr "Se omitieron {0} controles sin tecla ni botón del ratón, que no harían nada."
 
