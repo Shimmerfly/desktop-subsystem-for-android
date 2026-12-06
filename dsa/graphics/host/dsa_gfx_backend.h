@@ -116,6 +116,9 @@ DSA_GFX_EXPORT int dsa_gfx_serve_stream(dsa_stream_read_fn read_cb,
 /* Serves a process pipe connection (port 5567) by performing the puid
  * handshake (expecting confirm code 100, replying with a unique 64-bit puid)
  * and waiting for client disconnect before destroying process objects.
+ * A connection that starts with 101 instead is the guest kernel's: each
+ * "DSR1" word on it says it let go of graphics memory the renderer revoked,
+ * and wakes the trim (dsa_graphics_memory.h).
  */
 DSA_GFX_EXPORT int dsa_gfx_process_pipe(dsa_stream_read_fn read_cb,
                                        dsa_stream_write_fn write_cb,

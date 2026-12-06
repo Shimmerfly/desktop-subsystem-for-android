@@ -181,6 +181,43 @@ class AndroidKernelConfigTests(unittest.TestCase):
                       "_IOW('D', 0x52, struct dsa_graphics_memory_grant)", "_IOW('D', 0x53, __u64)"]:
             self.assertIn(ioctl, body)
 
+    def test_nfr3_the_driver_tells_the_renderer_when_it_lets_go_of_a_revoked_grant(self):
+        # A grant the renderer revoked while an app still held it comes back once the release
+        # slot says so, and the regions carry no event: the renderer's trim looked every second
+        # while any was held. The driver now says so on the renderer's process pipe port.
+        patch = (PATCHES / "dsa-shared-memory.patch").read_text()
+        body = patch[patch.index("+++ b/drivers/misc/dsa_graphics_memory.c"):
+                     patch.index("+++ b/drivers/misc/dsa_print_documents.c")]
+        header = (Path(__file__).parent.parent / "graphics" / "include" / "dsa_graphics_memory.h").read_text()
+        # The words the renderer reads, and the port it serves processes on.
+        self.assertIn("+#define DSA_GFX_NOTE_HELLO 101", body)
+        self.assertIn("inline constexpr int32_t kReleaseNotesHello = 101;", header)
+        self.assertIn('+#define DSA_GFX_NOTE_RELEASED 0x31525344 /* "DSR1" */', body)
+        self.assertIn("inline constexpr uint32_t kReleasedNote = 0x31525344;", header)
+        self.assertIn("+#define DSA_GFX_NOTE_PORT 5567", body)
+        self.assertIn("+\t\t.svm_cid = VMADDR_CID_HOST,", body)
+        # Letting go writes "released", fences, then reads the key, and only a revoked grant
+        # (key zero) is told, from a work item, so letting go never waits on a socket.
+        let_go = body[body.index("+static void dsa_gfx_let_go("):body.index("+static long dsa_gfx_bind(")]
+        released = let_go.index("| DSA_SLOT_RELEASED);")
+        fence = let_go.index("+\tsmp_mb();", released)
+        key = let_go.index("if (!dsa_gfx_load(dsa_gfx_entry(binding->start) + DSA_GRANT_KEY_AT))", fence)
+        self.assertLess(key, let_go.index("schedule_work(&dsa_gfx_note_work);", key))
+        self.assertNotIn("kernel_sendmsg", let_go)
+        # One short connection for each note: hello, the note, closed. None is kept open, which
+        # would hold a renderer thread for as long as Android runs, and nothing retries on a timer.
+        note = body[body.index("+static void dsa_gfx_note(struct work_struct *work)"):
+                    body.index("+static DECLARE_WORK(dsa_gfx_note_work, dsa_gfx_note);")]
+        self.assertLess(note.index("DSA_GFX_NOTE_HELLO"), note.index("DSA_GFX_NOTE_RELEASED"))
+        self.assertLess(note.index("DSA_GFX_NOTE_RELEASED"), note.index("sock_release(sock);"))
+        self.assertIn("sock_create_kern(&init_net, AF_VSOCK, SOCK_STREAM, 0, &sock)", note)
+        self.assertIn(".msg_flags = MSG_NOSIGNAL", body)
+        for absent in ("msleep", "schedule_delayed_work", "mod_timer", "static struct socket *"):
+            self.assertNotIn(absent, body)
+        # The vsock transports are built in on both architectures.
+        for config in (CONFIG, CONFIG.with_name("android-arm64.config")):
+            self.assertIn("CONFIG_VSOCKETS=y", config.read_text())
+
     def test_fr26_the_agent_maps_the_memory_the_host_shares_for_print_documents(self):
         # The agent reads an app's PDF straight into the slot the host named, and the host reads
         # it there: the driver maps the region for reading and writing, page by page on a fault,

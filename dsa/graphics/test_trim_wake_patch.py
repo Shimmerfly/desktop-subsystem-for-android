@@ -99,8 +99,12 @@ class TrimWakeTests(unittest.TestCase):
         self.assertIn("dsa_gfx_name_thread(\"dsa-gfx-trim\");", memory)
         look = function(memory, "bool trim_look() {")
         for question in ("fb->hasDelayedColorBuffers()", "emu->hasRetiredOrStaging()",
-                         "dsa::graphicsMemory().stats().heldBytes > 0", "s_gone.pending()"):
+                         "s_gone.pending()"):
             self.assertIn(question, look)
+        # Shared graphics memory a guest file still holds waits for no time: the guest kernel's
+        # note wakes the look that takes it back.
+        self.assertIn("dsa::graphicsMemory().reclaim();", look)
+        self.assertNotIn("heldBytes", look)
         # What can leave it work says so.
         self.assertIn("dsa_gfx_trim_work();",
                       function(memory, "VKAPI_ATTR void VKAPI_CALL counted_destroy_through_decoder("))
@@ -111,6 +115,27 @@ class TrimWakeTests(unittest.TestCase):
         wake = read(WAKE)
         self.assertIn("static constexpr std::chrono::milliseconds kInterval{1000};", wake)
         self.assertIn("trim_wake_test.cpp", read(HERE / "tests" / "test.sh"))
+
+    def test_nfr3_a_revoke_of_shared_graphics_memory_wakes_the_trim(self):
+        memory = read(MEMORY)
+        install = function(memory, "void dsa_gfx_memory_install(")
+        self.assertIn("dsa::graphicsMemory().setRevokeWake([] { dsa_gfx_trim_work(); });", install)
+        uninstall = function(memory, "void dsa_gfx_memory_uninstall(void) {")
+        self.assertLess(uninstall.index("setRevokeWake(nullptr);"), uninstall.index("stop_trim();"))
+
+    def test_nfr3_the_guest_kernels_release_notes_wake_the_trim(self):
+        pipe = function(read(BACKEND), "extern \"C\" DSA_GFX_EXPORT int dsa_gfx_process_pipe(")
+        # Its connection is told apart by its first word, before a process's confirm is checked.
+        self.assertLess(pipe.index("confirm == dsa::kReleaseNotesHello"), pipe.index("confirm != 100"))
+        notes = pipe[pipe.index("confirm == dsa::kReleaseNotesHello"):pipe.index("confirm != 100")]
+        self.assertIn("note == dsa::kReleasedNote", notes)
+        self.assertIn("dsa_gfx_trim_work();", notes)
+        # It is no process: no puid, no registration, nothing written back.
+        self.assertNotIn("puid", notes)
+        self.assertNotIn("write_cb", notes)
+        header = read(HERE / "include" / "dsa_graphics_memory.h")
+        self.assertIn("inline constexpr int32_t kReleaseNotesHello = 101;", header)
+        self.assertIn("inline constexpr uint32_t kReleasedNote = 0x31525344;  // \"DSR1\"", header)
 
 
 if __name__ == "__main__":

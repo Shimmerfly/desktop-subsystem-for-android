@@ -278,7 +278,7 @@ new file mode 100644
 index 00000000..5d1a0c3e
 --- /dev/null
 +++ b/drivers/misc/dsa_graphics_memory.c
-@@ -0,0 +1,493 @@
+@@ -0,0 +1,571 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * DSA graphics memory: the region of host memory the Desktop Subsystem for
@@ -353,6 +353,13 @@ index 00000000..5d1a0c3e
 +#include <linux/sysfs.h>
 +#include <linux/uaccess.h>
 +#include <linux/xarray.h>
++#include <linux/net.h>
++#include <linux/socket.h>
++#include <linux/uio.h>
++#include <linux/vm_sockets.h>
++#include <linux/workqueue.h>
++#include <net/net_namespace.h>
++#include <net/sock.h>
 +
 +#define DSA_GRAPHICS_GRANULE 0x10000ULL
 +#define DSA_GRANTS_MAGIC "DSAGRNT1"
@@ -536,6 +543,69 @@ index 00000000..5d1a0c3e
 +MODULE_PARM_DESC(graphics_memory,
 +		 "Where the host's graphics memory is: <grants>,<length>,<data>,<length>");
 +
++/*
++ * Telling the renderer. A grant the renderer revoked while a file still held
++ * it comes back only once its slot says "released", and the regions carry no
++ * event of their own, so the renderer would have to keep looking. Instead,
++ * when the driver lets go of a grant whose key the renderer has zeroed, it
++ * says so on the renderer's process pipe port: it connects, writes
++ * DSA_GFX_NOTE_HELLO where a process writes its confirm word, then
++ * DSA_GFX_NOTE_RELEASED, and closes. The note wakes the renderer's trim,
++ * which reads the slots and takes back every grant they say is released. A
++ * grant the renderer has not revoked needs no note: it reads the slot when it
++ * revokes the grant.
++ *
++ * The note goes from a work item, so letting go never waits on a socket, and
++ * let-gos that come while one is queued share its note. Such let-gos are
++ * rare (a process that ends before the renderer hears of it, a renderer that
++ * started again), so a connection for each costs less than one kept open,
++ * which would hold a thread of the renderer's for as long as Android runs.
++ * With no renderer to reach the note is dropped: a renderer that starts later
++ * takes back every grant whose slot says "released" when it takes the regions
++ * over.
++ */
++#define DSA_GFX_NOTE_PORT 5567
++#define DSA_GFX_NOTE_HELLO 101
++#define DSA_GFX_NOTE_RELEASED 0x31525344 /* "DSR1" */
++
++static int dsa_gfx_note_send(struct socket *sock, u32 word)
++{
++	struct msghdr msg = { .msg_flags = MSG_NOSIGNAL };
++	struct kvec vec = { .iov_base = &word, .iov_len = sizeof(word) };
++	int sent = kernel_sendmsg(sock, &msg, &vec, 1, sizeof(word));
++
++	if (sent == sizeof(word))
++		return 0;
++	return sent < 0 ? sent : -EIO;
++}
++
++static void dsa_gfx_note(struct work_struct *work)
++{
++	struct sockaddr_vm addr = {
++		.svm_family = AF_VSOCK,
++		.svm_cid = VMADDR_CID_HOST,
++		.svm_port = DSA_GFX_NOTE_PORT,
++	};
++	struct socket *sock;
++	int err;
++
++	err = sock_create_kern(&init_net, AF_VSOCK, SOCK_STREAM, 0, &sock);
++	if (err)
++		goto out;
++	err = kernel_connect(sock, (struct sockaddr *)&addr, sizeof(addr), 0);
++	if (!err)
++		err = dsa_gfx_note_send(sock, DSA_GFX_NOTE_HELLO);
++	if (!err)
++		err = dsa_gfx_note_send(sock, DSA_GFX_NOTE_RELEASED);
++	sock_release(sock);
++out:
++	if (err)
++		pr_info_ratelimited("dsa_graphics_memory: the renderer was not told of released memory: %d\n",
++			err);
++}
++
++static DECLARE_WORK(dsa_gfx_note_work, dsa_gfx_note);
++
 +/* Whether `file` holds a grant covering `size` bytes at `offset`. Under dsa_gfx_lock. */
 +static bool dsa_gfx_holds(struct dsa_gfx_file *file, u64 offset, u64 size)
 +{
@@ -565,6 +635,14 @@ index 00000000..5d1a0c3e
 +	bitmap_clear(dsa_gfx_bound, binding->start, binding->count);
 +	smp_mb();
 +	WRITE_ONCE(dsa_gfx_slots[binding->start], (binding->seq << 2) | DSA_SLOT_RELEASED);
++	/*
++	 * Then the key, after a full barrier: the renderer zeroes the key, then
++	 * reads the slot. Either it sees "released", or this sees the key gone
++	 * and tells it, so a revoked grant never waits for a look on a timer.
++	 */
++	smp_mb();
++	if (!dsa_gfx_load(dsa_gfx_entry(binding->start) + DSA_GRANT_KEY_AT))
++		schedule_work(&dsa_gfx_note_work);
 +	kfree(binding);
 +}
 +

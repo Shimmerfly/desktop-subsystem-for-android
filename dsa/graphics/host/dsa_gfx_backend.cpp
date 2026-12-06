@@ -451,6 +451,18 @@ extern "C" DSA_GFX_EXPORT int dsa_gfx_process_pipe(dsa_stream_read_fn read_cb,
         received += static_cast<size_t>(n);
     }
 
+    if (confirm == dsa::kReleaseNotesHello) {
+        /* Not a process: the guest kernel, which says on this connection each time it let go
+         * of graphics memory the renderer had revoked (dsa_graphics_memory.h). Each note wakes
+         * the trim, which takes the memory back; between notes it sleeps. Nothing is answered. */
+        uint32_t note = 0;
+        while (read_fully(read_cb, user_data, &note)) {
+            if (note == dsa::kReleasedNote) {
+                dsa_gfx_trim_work();
+            }
+        }
+        return 0;
+    }
     if (confirm != 100) {
         return -2;
     }
