@@ -33,13 +33,30 @@ pub struct GamepadList {
 impl HostApiService {
     /// What the caller chose on the Games page, or the answer to give when the service keeps
     /// no settings or cannot read them.
+    ///
+    /// A key map control with no key or mouse button, which would do nothing, is left out and
+    /// the settings kept without it, so every client and window reads maps without one.
     fn games_of(&self, peer: &Peer) -> Result<GameSettings, Box<response::Body>> {
         let Some((store, _)) = &self.settings else {
             return Err(Box::new(Self::no_settings()));
         };
-        store
+        let games = store
             .games(&peer.user)
-            .map_err(|why| Box::new(error(ErrorCode::Unavailable, why)))
+            .map_err(|why| Box::new(error(ErrorCode::Unavailable, why)))?;
+        let (games, left_out) = games.without_broken_controls();
+        if left_out > 0 {
+            eprintln!(
+                "local API: left out {left_out} key map control(s) of {} with no key or mouse                  button, which would do nothing",
+                peer.user
+            );
+            if let Err(why) = store.set_games(&peer.user, &games) {
+                eprintln!(
+                    "local API: keeping {}'s key maps without them failed: {why}",
+                    peer.user
+                );
+            }
+        }
+        Ok(games)
     }
 
     fn save_games(&self, peer: &Peer, games: &GameSettings) -> Result<(), Box<response::Body>> {
