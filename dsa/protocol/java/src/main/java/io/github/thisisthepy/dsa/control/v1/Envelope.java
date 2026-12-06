@@ -43,6 +43,8 @@ public  final class Envelope extends
     IME_EDITOR(408),
     IME_SET_SELECTION(409),
     IME_SET_COMPOSING_REGION(410),
+    POINTER_CAPTURE(417),
+    CAPTURED_POINTER(418),
     REQUEST_GUEST_MEMORY(20),
     GUEST_MEMORY(21),
     INSTALLED_APP(22),
@@ -311,6 +313,8 @@ public  final class Envelope extends
         case 408: return IME_EDITOR;
         case 409: return IME_SET_SELECTION;
         case 410: return IME_SET_COMPOSING_REGION;
+        case 417: return POINTER_CAPTURE;
+        case 418: return CAPTURED_POINTER;
         case 20: return REQUEST_GUEST_MEMORY;
         case 21: return GUEST_MEMORY;
         case 22: return INSTALLED_APP;
@@ -1707,6 +1711,106 @@ public  final class Envelope extends
    */
   private void clearImeSetComposingRegion() {
     if (bodyCase_ == 410) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int POINTER_CAPTURE_FIELD_NUMBER = 417;
+  /**
+   * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+   */
+  @java.lang.Override
+  public boolean hasPointerCapture() {
+    return bodyCase_ == 417;
+  }
+  /**
+   * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.PointerCapture getPointerCapture() {
+    if (bodyCase_ == 417) {
+       return (io.github.thisisthepy.dsa.control.v1.PointerCapture) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.PointerCapture.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+   */
+  private void setPointerCapture(io.github.thisisthepy.dsa.control.v1.PointerCapture value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 417;
+  }
+  /**
+   * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+   */
+  private void mergePointerCapture(io.github.thisisthepy.dsa.control.v1.PointerCapture value) {
+    value.getClass();
+  if (bodyCase_ == 417 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.PointerCapture.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.PointerCapture.newBuilder((io.github.thisisthepy.dsa.control.v1.PointerCapture) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 417;
+  }
+  /**
+   * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+   */
+  private void clearPointerCapture() {
+    if (bodyCase_ == 417) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int CAPTURED_POINTER_FIELD_NUMBER = 418;
+  /**
+   * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+   */
+  @java.lang.Override
+  public boolean hasCapturedPointer() {
+    return bodyCase_ == 418;
+  }
+  /**
+   * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.CapturedPointer getCapturedPointer() {
+    if (bodyCase_ == 418) {
+       return (io.github.thisisthepy.dsa.control.v1.CapturedPointer) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.CapturedPointer.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+   */
+  private void setCapturedPointer(io.github.thisisthepy.dsa.control.v1.CapturedPointer value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 418;
+  }
+  /**
+   * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+   */
+  private void mergeCapturedPointer(io.github.thisisthepy.dsa.control.v1.CapturedPointer value) {
+    value.getClass();
+  if (bodyCase_ == 418 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.CapturedPointer.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.CapturedPointer.newBuilder((io.github.thisisthepy.dsa.control.v1.CapturedPointer) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 418;
+  }
+  /**
+   * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+   */
+  private void clearCapturedPointer() {
+    if (bodyCase_ == 418) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -14428,6 +14532,102 @@ public  final class Envelope extends
     }
 
     /**
+     * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+     */
+    @java.lang.Override
+    public boolean hasPointerCapture() {
+      return instance.hasPointerCapture();
+    }
+    /**
+     * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.PointerCapture getPointerCapture() {
+      return instance.getPointerCapture();
+    }
+    /**
+     * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+     */
+    public Builder setPointerCapture(io.github.thisisthepy.dsa.control.v1.PointerCapture value) {
+      copyOnWrite();
+      instance.setPointerCapture(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+     */
+    public Builder setPointerCapture(
+        io.github.thisisthepy.dsa.control.v1.PointerCapture.Builder builderForValue) {
+      copyOnWrite();
+      instance.setPointerCapture(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+     */
+    public Builder mergePointerCapture(io.github.thisisthepy.dsa.control.v1.PointerCapture value) {
+      copyOnWrite();
+      instance.mergePointerCapture(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+     */
+    public Builder clearPointerCapture() {
+      copyOnWrite();
+      instance.clearPointerCapture();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+     */
+    @java.lang.Override
+    public boolean hasCapturedPointer() {
+      return instance.hasCapturedPointer();
+    }
+    /**
+     * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.CapturedPointer getCapturedPointer() {
+      return instance.getCapturedPointer();
+    }
+    /**
+     * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+     */
+    public Builder setCapturedPointer(io.github.thisisthepy.dsa.control.v1.CapturedPointer value) {
+      copyOnWrite();
+      instance.setCapturedPointer(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+     */
+    public Builder setCapturedPointer(
+        io.github.thisisthepy.dsa.control.v1.CapturedPointer.Builder builderForValue) {
+      copyOnWrite();
+      instance.setCapturedPointer(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+     */
+    public Builder mergeCapturedPointer(io.github.thisisthepy.dsa.control.v1.CapturedPointer value) {
+      copyOnWrite();
+      instance.mergeCapturedPointer(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+     */
+    public Builder clearCapturedPointer() {
+      copyOnWrite();
+      instance.clearCapturedPointer();
+      return this;
+    }
+
+    /**
      * <code>.dsa.control.v1.RequestGuestMemory request_guest_memory = 20;</code>
      */
     @java.lang.Override
@@ -25650,6 +25850,8 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.AddonImageRead.class,
             io.github.thisisthepy.dsa.control.v1.AddonImagePart.class,
             io.github.thisisthepy.dsa.control.v1.DisplaySize.class,
+            io.github.thisisthepy.dsa.control.v1.PointerCapture.class,
+            io.github.thisisthepy.dsa.control.v1.CapturedPointer.class,
             io.github.thisisthepy.dsa.control.v1.InstallCheck.class,
             io.github.thisisthepy.dsa.control.v1.InstallVerdict.class,
             io.github.thisisthepy.dsa.control.v1.InstallPolicyState.class,
@@ -25740,7 +25942,7 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize.class,
           };
           java.lang.String info =
-              "\u0000\u00fd\u0001\u0000\u0001\u0343\u00fd\u0000\u0000\u0000\u0001<\u0000\u0002<" +
+              "\u0000\u00ff\u0001\u0000\u0001\u0343\u00ff\u0000\u0000\u0000\u0001<\u0000\u0002<" +
               "\u0000\u0003<\u0000\u0004<\u0000\u0005<\u0000\u0006<\u0000\u0007<\u0000\b<\u0000" +
               "\t<\u0000\n<\u0000\u000b<\u0000\f<\u0000\r<\u0000\u000e<\u0000\u000f<\u0000\u0010" +
               "<\u0000\u0011<\u0000\u0012<\u0000\u0013<\u0000\u0014<\u0000\u0015<\u0000\u0016<\u0000" +
@@ -25762,21 +25964,21 @@ public  final class Envelope extends
               "<\u0000\u0161<\u0000\u0162<\u0000\u0179<\u0000\u017c<\u0000\u017d<\u0000\u017e<\u0000" +
               "\u017f<\u0000\u0192<\u0000\u0193<\u0000\u0194<\u0000\u0195<\u0000\u0196<\u0000\u0197" +
               "<\u0000\u0198<\u0000\u0199<\u0000\u019a<\u0000\u019b<\u0000\u019c<\u0000\u019d<\u0000" +
-              "\u019e<\u0000\u019f<\u0000\u01a0<\u0000\u01c2<\u0000\u01c3<\u0000\u01c4<\u0000\u01d6" +
-              "<\u0000\u01d7<\u0000\u01d8<\u0000\u01d9<\u0000\u026c<\u0000\u026d<\u0000\u026e<\u0000" +
-              "\u026f<\u0000\u0270<\u0000\u0271<\u0000\u0272<\u0000\u0273<\u0000\u0274<\u0000\u0275" +
-              "<\u0000\u0276<\u0000\u0277<\u0000\u0280<\u0000\u0281<\u0000\u0282<\u0000\u0283<\u0000" +
-              "\u0284<\u0000\u0285<\u0000\u0286<\u0000\u0287<\u0000\u0288<\u0000\u0289<\u0000\u028a" +
-              "<\u0000\u028b<\u0000\u028c<\u0000\u028d<\u0000\u028e<\u0000\u028f<\u0000\u0290<\u0000" +
-              "\u0291<\u0000\u0292<\u0000\u02a8<\u0000\u02a9<\u0000\u02aa<\u0000\u02ab<\u0000\u02ac" +
-              "<\u0000\u02b2<\u0000\u02b3<\u0000\u02c6<\u0000\u02cb<\u0000\u02cc<\u0000\u02da<\u0000" +
-              "\u02db<\u0000\u02e4<\u0000\u02e5<\u0000\u0320<\u0000\u0321<\u0000\u0322<\u0000\u0323" +
-              "<\u0000\u0324<\u0000\u0325<\u0000\u0326<\u0000\u0327<\u0000\u0328<\u0000\u0329<\u0000" +
-              "\u032a<\u0000\u032b<\u0000\u032c<\u0000\u032d<\u0000\u032e<\u0000\u032f<\u0000\u0330" +
-              "<\u0000\u0331<\u0000\u0332<\u0000\u0333<\u0000\u0334<\u0000\u0335<\u0000\u0336<\u0000" +
-              "\u0337<\u0000\u0338<\u0000\u0339<\u0000\u033a<\u0000\u033b<\u0000\u033c<\u0000\u033d" +
-              "<\u0000\u033e<\u0000\u033f<\u0000\u0340<\u0000\u0341<\u0000\u0342<\u0000\u0343<\u0000" +
-              "";
+              "\u019e<\u0000\u019f<\u0000\u01a0<\u0000\u01a1<\u0000\u01a2<\u0000\u01c2<\u0000\u01c3" +
+              "<\u0000\u01c4<\u0000\u01d6<\u0000\u01d7<\u0000\u01d8<\u0000\u01d9<\u0000\u026c<\u0000" +
+              "\u026d<\u0000\u026e<\u0000\u026f<\u0000\u0270<\u0000\u0271<\u0000\u0272<\u0000\u0273" +
+              "<\u0000\u0274<\u0000\u0275<\u0000\u0276<\u0000\u0277<\u0000\u0280<\u0000\u0281<\u0000" +
+              "\u0282<\u0000\u0283<\u0000\u0284<\u0000\u0285<\u0000\u0286<\u0000\u0287<\u0000\u0288" +
+              "<\u0000\u0289<\u0000\u028a<\u0000\u028b<\u0000\u028c<\u0000\u028d<\u0000\u028e<\u0000" +
+              "\u028f<\u0000\u0290<\u0000\u0291<\u0000\u0292<\u0000\u02a8<\u0000\u02a9<\u0000\u02aa" +
+              "<\u0000\u02ab<\u0000\u02ac<\u0000\u02b2<\u0000\u02b3<\u0000\u02c6<\u0000\u02cb<\u0000" +
+              "\u02cc<\u0000\u02da<\u0000\u02db<\u0000\u02e4<\u0000\u02e5<\u0000\u0320<\u0000\u0321" +
+              "<\u0000\u0322<\u0000\u0323<\u0000\u0324<\u0000\u0325<\u0000\u0326<\u0000\u0327<\u0000" +
+              "\u0328<\u0000\u0329<\u0000\u032a<\u0000\u032b<\u0000\u032c<\u0000\u032d<\u0000\u032e" +
+              "<\u0000\u032f<\u0000\u0330<\u0000\u0331<\u0000\u0332<\u0000\u0333<\u0000\u0334<\u0000" +
+              "\u0335<\u0000\u0336<\u0000\u0337<\u0000\u0338<\u0000\u0339<\u0000\u033a<\u0000\u033b" +
+              "<\u0000\u033c<\u0000\u033d<\u0000\u033e<\u0000\u033f<\u0000\u0340<\u0000\u0341<\u0000" +
+              "\u0342<\u0000\u0343<\u0000";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

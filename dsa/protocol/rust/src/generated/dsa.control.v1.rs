@@ -995,6 +995,54 @@ pub struct ImeSetComposingRegion {
     #[prost(uint32, tag = "3")]
     pub end: u32,
 }
+/// Both ways: whether a view of an app in the task holds pointer capture
+/// (View.requestPointerCapture), as a game that turns its view with the mouse asks for.
+///
+/// Guest to host, from the agent: the app asked for capture and the framework granted it
+/// (`captured` set), or the capture ended (`captured` clear): the app let go, or the guest's focus
+/// left the task, which ends it in Android. While the task holds it, the host hides the pointer
+/// over the task's window, keeps it inside the window, reads the mouse's own motion without the
+/// host's pointer acceleration, and sends it as CapturedPointer instead of PointerEvent. The agent
+/// sends it on each change.
+///
+/// Host to guest, with `captured` clear only: the host let the capture go, because the task's
+/// window lost the focus (the user switched to another window), was minimized or closed. The agent
+/// releases the app's capture as Android does when its window loses the focus, so the app is told
+/// (View.onPointerCaptureChange with false), and the user always gets the pointer back.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PointerCapture {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(bool, tag = "2")]
+    pub captured: bool,
+}
+/// Host to guest: the mouse in a task's window while the task holds pointer capture
+/// (PointerCapture). One message per event of the mouse, sent as it happens. The agent injects it
+/// into the task as Android's own mouse driver reports a captured mouse: a relative mouse event
+/// (InputDevice.SOURCE_MOUSE_RELATIVE) with the motion in AXIS_RELATIVE_X and AXIS_RELATIVE_Y,
+/// which the framework hands to the capturing view's onCapturedPointerEvent. It is dropped while
+/// the task does not hold capture.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct CapturedPointer {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    /// How far the mouse moved since the previous message, in the mouse's own counts, without the
+    /// host's pointer acceleration: positive `dx` is to the right, positive `dy` toward the user.
+    #[prost(float, tag = "2")]
+    pub dx: f32,
+    #[prost(float, tag = "3")]
+    pub dy: f32,
+    /// The buttons held down after this event, as PointerEvent.buttons counts them.
+    #[prost(uint32, tag = "4")]
+    pub buttons: u32,
+    /// How far the wheel turned, in notches, as PointerEvent.scroll_x and scroll_y count them:
+    /// positive `scroll_y` scrolls up, positive `scroll_x` scrolls right. A part of a notch is sent
+    /// as it comes.
+    #[prost(float, tag = "5")]
+    pub scroll_x: f32,
+    #[prost(float, tag = "6")]
+    pub scroll_y: f32,
+}
 /// Host to guest: whether the guest's screen is on. The host turns it off once no task window
 /// has been shown (every window closed or minimized) for the time the host is configured to
 /// wait, and on again as soon as a window is shown. While it is off the agent turns the
@@ -4597,7 +4645,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4651,6 +4699,10 @@ pub mod envelope {
         ImeSetSelection(super::ImeSetSelection),
         #[prost(message, tag = "410")]
         ImeSetComposingRegion(super::ImeSetComposingRegion),
+        #[prost(message, tag = "417")]
+        PointerCapture(super::PointerCapture),
+        #[prost(message, tag = "418")]
+        CapturedPointer(super::CapturedPointer),
         #[prost(message, tag = "20")]
         RequestGuestMemory(super::RequestGuestMemory),
         #[prost(message, tag = "21")]
