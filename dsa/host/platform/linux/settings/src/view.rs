@@ -659,9 +659,26 @@ pub fn key_map_label(map: &KeyMapEntry) -> String {
     }
 }
 
-/// The line under a key map: how many controls it has and the keys of each.
+/// The line under a key map: how many controls it has and the keys of each. A mouse view,
+/// which takes no key, is named as what it is, with the shortcut that turns it on and its
+/// sensitivity.
 pub fn key_map_detail(map: &KeyMapEntry) -> String {
-    let labels: Vec<&str> = map.controls.iter().map(|c| c.label.as_str()).collect();
+    let labels: Vec<String> = map
+        .controls
+        .iter()
+        .map(|c| {
+            if c.kind == dsa_host_core::key_map::ControlKind::MouseView.name() {
+                let sensitivity =
+                    dsa_host_core::key_map::sensitivity_label(c.sensitivity as f32 / 100.0);
+                trf(
+                    "Mouse view ({0}, sensitivity {1})",
+                    &[&c.label, &sensitivity],
+                )
+            } else {
+                c.label.clone()
+            }
+        })
+        .collect();
     trf(
         "{0} controls: {1}",
         &[&map.controls.len().to_string(), &labels.join(", ")],

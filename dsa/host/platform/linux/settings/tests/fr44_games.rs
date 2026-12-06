@@ -430,3 +430,24 @@ fn fr44_an_import_that_left_out_controls_without_a_key_says_how_many() {
         Some("Left out 2 controls with no key or mouse button, which would do nothing.")
     );
 }
+
+#[test]
+fn fr44_a_mouse_view_is_listed_with_its_shortcut_and_sensitivity() {
+    let fake = Fake::new(&[(
+        "keymap list --json",
+        json!({"maps": [{"package": "com.example.shooter", "label": "Shooter",
+                         "icon_png": "", "on": true,
+                         "controls": [{"kind": "tap", "label": "Space"},
+                                      {"kind": "mouse-view", "label": "Ctrl+Shift+M",
+                                       "sensitivity": 1.5}]}]}),
+    )]);
+    let maps = client(fake).key_maps().unwrap();
+    let shooter = &maps[0];
+    assert_eq!(shooter.controls[1].kind, "mouse-view");
+    assert_eq!(shooter.controls[1].sensitivity, 150);
+    assert_eq!(shooter.controls[0].sensitivity, 0);
+    assert_eq!(
+        view::key_map_detail(shooter),
+        "2 controls: Space, Mouse view (Ctrl+Shift+M, sensitivity \u{d7}1.5)"
+    );
+}

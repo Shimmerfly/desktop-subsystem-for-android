@@ -1197,8 +1197,12 @@ impl GamepadList {
 pub struct KeyMapControl {
     /// What it does on the screen, such as `tap` or `joystick`.
     pub kind: String,
-    /// The keys it takes, as the map's hints show them.
+    /// The keys it takes, as the map's hints show them; for a `mouse-view`, which takes no
+    /// key, the shortcut that turns it on.
     pub label: String,
+    /// A mouse view's sensitivity in hundredths of a touch pixel for each count of the mouse;
+    /// 0 for the other kinds.
+    pub sensitivity: u32,
 }
 
 /// One app's keyboard to touch map, as `dsa keymap` prints it.
@@ -1226,6 +1230,9 @@ impl KeyMapEntry {
                     .map(|c| KeyMapControl {
                         kind: text(c, "kind"),
                         label: text(c, "label"),
+                        sensitivity: dsa_host_core::key_map::sensitivity_hundredths(
+                            c["sensitivity"].as_f64().unwrap_or(0.0) as f32,
+                        ),
                     })
                     .collect(),
             })

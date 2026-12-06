@@ -2025,6 +2025,9 @@ msgstr "还没有游戏设置按键映射。"
 msgid "{0} controls: {1}"
 msgstr "{0} 个控件: {1}"
 
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "鼠标视角（{0}，灵敏度 {1}）"
+
 msgid "Left out {0} controls with no key or mouse button, which would do nothing."
 msgstr "已略过 {0} 个未分配按键或鼠标按钮的控件，它们不会起作用。"
 
