@@ -70511,6 +70511,95 @@
         }
       }
     },
+    "GamesKeyMap_MouseView": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mouse view ({0}, sensitivity ×{1})"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mausblick ({0}, Empfindlichkeit ×{1})"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vista con el ratón ({0}, sensibilidad ×{1})"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vue à la souris ({0}, sensibilité ×{1})"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pandangan mouse ({0}, sensitivitas ×{1})"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visuale con il mouse ({0}, sensibilità ×{1})"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マウス視点（{0}、感度 ×{1}）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "마우스 시점({0}, 감도 ×{1})"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visão com o mouse ({0}, sensibilidade ×{1})"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обзор мышью ({0}, чувствительность ×{1})"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fareyle bakış ({0}, hassasiyet ×{1})"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Góc nhìn bằng chuột ({0}, độ nhạy ×{1})"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鼠标视角（{0}，灵敏度 ×{1}）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "滑鼠視角（{0}，靈敏度 ×{1}）"
+          }
+        }
+      }
+    },
     "GamesKeyMap_LeftOut": {
       "extractionState": "manual",
       "localizations": {

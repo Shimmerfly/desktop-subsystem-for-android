@@ -313,6 +313,17 @@ final class GamesViewModelTests: XCTestCase {
         XCTAssertNil(vm.error)
     }
 
+    func test_fr44_a_mouse_view_is_listed_with_its_shortcut_and_sensitivity() async throws {
+        let controls = #"{"kind":"tap","label":"Space"},{"kind":"mouse-view","label":"⇧⌘M","sensitivity":1.5}"#
+        let cli = FakeCli()
+        cli.answer("keymap list --json", maps(map("com.example.shooter", "Shooter", on: true, controls: controls)))
+        let vm = model(cli, text: try LanguageText("en"))
+        await vm.refresh()
+        XCTAssertEqual(vm.keyMaps[0].detail, "2 controls: Space, Mouse view (⇧⌘M, sensitivity ×1.5)")
+        XCTAssertEqual(KeyMapControl(kind: "mouse-view", label: "", sensitivity: 0.25).sensitivityText, "0.25")
+        XCTAssertEqual(KeyMapControl(kind: "mouse-view", label: "", sensitivity: 2).sensitivityText, "2")
+    }
+
     func test_fr44_key_maps_are_imported_exported_and_deleted_through_dsa_keymap() async {
         let file = "/Users/me/Documents/com.example.chess.keymap.json"
         let cli = FakeCli()

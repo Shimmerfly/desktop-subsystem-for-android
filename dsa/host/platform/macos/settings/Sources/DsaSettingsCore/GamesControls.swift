@@ -22,9 +22,31 @@ public struct GamepadList: Equatable, Sendable {
     public var controllers: [Gamepad]
 }
 
-/// One control of a key map, as the Games page names it.
+/// One control of a key map, as the Games page names it. A `mouse-view` takes no key: its
+/// label is the shortcut that turns it on.
 public struct KeyMapControl: Equatable, Sendable {
     public var kind, label: String
+    /// A mouse view's touch pixels for each count of the mouse; 0 for the other kinds.
+    public var sensitivity: Double = 0
+
+    public init(kind: String, label: String, sensitivity: Double = 0) {
+        self.kind = kind
+        self.label = label
+        self.sensitivity = sensitivity
+    }
+
+    /// The sensitivity as the page writes it: "1.5", with no needless zeros.
+    public var sensitivityText: String {
+        let hundredths = max(0, Int((sensitivity * 100).rounded()))
+        let (whole, part) = (hundredths / 100, hundredths % 100)
+        if part == 0 {
+            return "\(whole)"
+        }
+        if part % 10 == 0 {
+            return "\(whole).\(part / 10)"
+        }
+        return "\(whole)." + (part < 10 ? "0\(part)" : "\(part)")
+    }
 }
 
 /// One app's keyboard to touch map.
@@ -171,7 +193,8 @@ extension DsaService {
                 KeyMapEntry(package: map.string("package"), label: map.string("label"),
                             iconPng: map.base64("icon_png"), on: map.bool("on"),
                             controls: map["controls"].items.filter(\.isObject).map {
-                                KeyMapControl(kind: $0.string("kind"), label: $0.string("label"))
+                                KeyMapControl(kind: $0.string("kind"), label: $0.string("label"),
+                                              sensitivity: $0["sensitivity"].number?.doubleValue ?? 0)
                             })
             }
             .filter { !$0.package.isEmpty }

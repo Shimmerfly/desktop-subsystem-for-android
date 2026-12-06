@@ -148,9 +148,17 @@ public final class GamesViewModel: ObservableObject {
         (keyMapList ?? []).map {
             KeyMapRow(package: $0.package, label: $0.label.isEmpty ? $0.package : $0.label,
                       detail: text.format("GamesKeyMap_Detail", $0.controls.count,
-                                          $0.controls.map(\.label).joined(separator: ", ")),
+                                          $0.controls.map(controlLabel).joined(separator: ", ")),
                       on: $0.on, icon: $0.iconPng.isEmpty ? nil : $0.iconPng)
         }
+    }
+
+    /// How a control is named in its map's line: its key, or for a mouse view, which takes no
+    /// key, what it is with the shortcut that turns it on and its sensitivity.
+    private func controlLabel(_ control: KeyMapControl) -> String {
+        control.kind == "mouse-view"
+            ? text.format("GamesKeyMap_MouseView", control.label, control.sensitivityText)
+            : control.label
     }
 
     public var hasNoKeyMaps: Bool { keyMapList?.isEmpty == true }
