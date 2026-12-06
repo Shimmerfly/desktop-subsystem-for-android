@@ -382,8 +382,8 @@ impl Desktop {
         self.state.key_map_tick(now);
     }
 
-    /// When the loop must run next for the key maps (a tap's lift, a swipe's step, a
-    /// repeat's tap, a note's end), if before its own tick.
+    /// When the loop must run next for the key maps (a swipe's step, a repeat's tap,
+    /// a note's end), if before its own tick.
     pub fn next_due(&self) -> Option<Instant> {
         self.state.key_map_due()
     }

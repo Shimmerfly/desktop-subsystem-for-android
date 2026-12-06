@@ -13,8 +13,8 @@
 //! The hints, the editor and the notes are drawn on a subsurface over the window, painted by
 //! core with Pango's text, which exists only while something shows on it. It lets the pointer
 //! through (an empty input region) except while the editor is open. The touches that come
-//! later (a tap's lift, a swipe's steps, a repeat's taps) and a note's end are due at the times
-//! core says, which the compositor's loop waits for ([`State::key_map_due`]).
+//! later (a swipe's steps, a repeat's taps) and a note's end are due at the times core says,
+//! which the compositor's loop waits for ([`State::key_map_due`]).
 
 use std::collections::HashMap;
 use std::time::Instant;

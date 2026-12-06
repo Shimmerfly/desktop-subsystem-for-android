@@ -70,8 +70,8 @@ pub use dsa_host_core::key_map_windows::TaskFrame;
 /// (which end at 0xE060), with its low four bits zero as Windows wants.
 pub const MENU_COMMAND: u32 = 0xE070;
 
-/// The task window's timer that sends the touches that come later (a tap's lift, a swipe's
-/// moves, a repeat's taps).
+/// The task window's timer that sends the touches that come later (a swipe's moves, a
+/// repeat's taps).
 const TOUCH_TIMER: usize = 0x4b4d;
 
 /// The overlay's timer that ends a note.

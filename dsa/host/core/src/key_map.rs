@@ -45,10 +45,6 @@ pub const MAX_INTERVAL_MS: u32 = 10_000;
 /// The time a new repeat control waits between taps.
 pub const DEFAULT_INTERVAL_MS: u32 = 100;
 
-/// How long a tap holds its touch down: long enough for a game that waits a frame or two to
-/// see the touch, short enough to read as a tap.
-pub const TAP_HOLD: Duration = Duration::from_millis(40);
-
 /// How long a swipe takes from its point to its end.
 pub const SWIPE_TIME: Duration = Duration::from_millis(150);
 
@@ -732,7 +728,7 @@ pub struct Touch {
     pub y: f32,
 }
 
-/// A touch to send later: a tap's lift, a swipe's moves and lift.
+/// A touch to send later: a swipe's moves and lift.
 #[derive(Debug, Clone, Copy)]
 struct Pending {
     at: Instant,
@@ -774,10 +770,16 @@ enum Held {
 /// [`TouchMapper::next_due`] for the touches that come later. A key the mapper takes never
 /// reaches the app as a key: neither its press, its repeats nor its release.
 ///
-/// Every touch the mapper puts down is lifted exactly once: by its own key's release, by its
-/// own time (a tap, a swipe), or by an event that ends the map's touches ([`MapEnd`], a new
-/// map, the map turned off, a text field taking the focus). After such an event a key still
-/// held works nothing until it is pressed again, since its release may never come.
+/// Every touch the mapper puts down is lifted exactly once: by its own key's release, at once
+/// (a tap, each of a repeat's taps), by its own time (a swipe), or by an event that ends the
+/// map's touches ([`MapEnd`], a new map, the map turned off, a text field taking the focus).
+/// After such an event a key still held works nothing until it is pressed again, since its
+/// release may never come.
+///
+/// A tap's press and lift, and a joystick's press and first move, go out together. The guest
+/// holds a contact's later events back until the app has had its press in a frame of its
+/// own, so a game that reads its touches once a frame sees the press; a fixed wait here would
+/// be either too short for a slow frame or a delay on every tap for a fast one.
 #[derive(Debug, Clone)]
 pub struct TouchMapper {
     map: KeyMap,
@@ -892,21 +894,13 @@ impl TouchMapper {
         }
     }
 
-    /// A tap at control `index`'s point: down now, up after [`TAP_HOLD`] (or `hold` when that
-    /// is shorter).
-    fn tap(&mut self, index: usize, now: Instant, hold: Duration, out: &mut Vec<Touch>) {
+    /// A tap at control `index`'s point: down and up together. The guest puts the lift in a
+    /// later frame of the app than the press.
+    fn tap(&mut self, index: usize, out: &mut Vec<Touch>) {
         self.lift_now(index, out);
         let point = self.point(index);
         out.push(self.touch(index, TouchPhase::Down, point));
-        self.pending.push(Pending {
-            at: now + hold,
-            touch: Touch {
-                pointer_id: Self::pointer(index),
-                phase: TouchPhase::Up,
-                x: point.0,
-                y: point.1,
-            },
-        });
+        out.push(self.touch(index, TouchPhase::Up, point));
     }
 
     fn swipe(&mut self, index: usize, now: Instant, out: &mut Vec<Touch>) {
@@ -1009,7 +1003,7 @@ impl TouchMapper {
         self.down.push(trigger);
         let mut out = Vec::new();
         match self.map.controls[index].kind {
-            ControlKind::Tap => self.tap(index, now, TAP_HOLD, &mut out),
+            ControlKind::Tap => self.tap(index, &mut out),
             ControlKind::Hold => {
                 self.lift_now(index, &mut out);
                 let point = self.point(index);
@@ -1022,7 +1016,7 @@ impl TouchMapper {
             ControlKind::Swipe => self.swipe(index, now, &mut out),
             ControlKind::Repeat => {
                 let interval = self.interval(index);
-                self.tap(index, now, TAP_HOLD.min(interval / 2), &mut out);
+                self.tap(index, &mut out);
                 self.held[index] = Some(Held::Repeating {
                     next: now + interval,
                 });
@@ -1062,7 +1056,7 @@ impl TouchMapper {
                 self.lift_now(index, out);
             }
             ControlKind::Repeat => {
-                // The last tap lifts on time; no new one starts.
+                // The last tap has lifted; no new one starts.
                 self.held[index] = None;
             }
             ControlKind::Joystick => {
@@ -1085,7 +1079,7 @@ impl TouchMapper {
         }
     }
 
-    /// The touches that are due by `now`: a tap's lift, a swipe's steps, a repeat's next tap.
+    /// The touches that are due by `now`: a swipe's steps, a repeat's next tap.
     pub fn tick(&mut self, now: Instant) -> Vec<Touch> {
         let mut out = Vec::new();
         self.pending.sort_by_key(|pending| pending.at);
@@ -1104,7 +1098,7 @@ impl TouchMapper {
             if let Some(Held::Repeating { next }) = self.held[index] {
                 if next <= now {
                     let interval = self.interval(index);
-                    self.tap(index, now, TAP_HOLD.min(interval / 2), &mut out);
+                    self.tap(index, &mut out);
                     // A late tick does not make up the taps it missed.
                     let base = now
                         .checked_sub(interval)
@@ -1129,8 +1123,8 @@ impl TouchMapper {
     }
 
     /// Ends the map's touches for `why`: the touches to send now. Every event but
-    /// [`MapEnd::MouseLost`] lifts every touch, drops what was still to come (a tap's lift, a
-    /// swipe's steps, a repeat's taps) and lets go of every key and button the mapper holds:
+    /// [`MapEnd::MouseLost`] lifts every touch, drops what was still to come (a swipe's steps,
+    /// a repeat's taps) and lets go of every key and button the mapper holds:
     /// their releases, if they come, are still the mapper's, but a key works nothing again
     /// until it is pressed again. [`MapEnd::MouseLost`] does that for the mouse buttons alone,
     /// whose releases will not come.
@@ -1573,25 +1567,38 @@ mod tests {
     fn fr44_a_tap_key_sends_one_touch_down_and_up_at_its_point() {
         let mut mapper = mapper();
         let now = Instant::now();
-        let down = mapper.press(Trigger::Key(SPACE), true, now).unwrap();
-        assert_eq!(
-            down,
-            vec![Touch {
-                pointer_id: FIRST_POINTER_ID,
-                phase: TouchPhase::Down,
-                x: 900.0,
-                y: 400.0
-            }]
-        );
+        let tapped = mapper.press(Trigger::Key(SPACE), true, now).unwrap();
+        let at = |phase| Touch {
+            pointer_id: FIRST_POINTER_ID,
+            phase,
+            x: 900.0,
+            y: 400.0,
+        };
+        assert_eq!(tapped, vec![at(TouchPhase::Down), at(TouchPhase::Up)]);
         // Its repeats and its release are the mapper's and send nothing more.
         assert_eq!(mapper.press(Trigger::Key(SPACE), true, now), Some(vec![]));
         assert_eq!(mapper.press(Trigger::Key(SPACE), false, now), Some(vec![]));
-        assert_eq!(mapper.next_due(), Some(now + TAP_HOLD));
-        let up = mapper.tick(now + TAP_HOLD);
-        assert_eq!(up.len(), 1);
-        assert_eq!(up[0].phase, TouchPhase::Up);
-        assert_eq!((up[0].x, up[0].y), (900.0, 400.0));
-        assert_eq!(mapper.next_due(), None);
+        assert!(!mapper.touching());
+    }
+
+    #[test]
+    fn fr44_a_tap_sends_its_press_and_its_lift_together_with_no_timer() {
+        // The host waits for nothing: the guest puts the lift in a later frame of the app.
+        let mut mapper = mapper();
+        let now = Instant::now();
+        let tapped = mapper.press(Trigger::Key(SPACE), true, now).unwrap();
+        let phases: Vec<TouchPhase> = tapped.iter().map(|touch| touch.phase).collect();
+        assert_eq!(phases, vec![TouchPhase::Down, TouchPhase::Up]);
+        assert_eq!(mapper.next_due(), None, "no lift is left for a timer");
+        // A repeat's every tap is a press and a lift together too.
+        let first = mapper.press(Trigger::Key(key('r')), true, now).unwrap();
+        let phases: Vec<TouchPhase> = first.iter().map(|touch| touch.phase).collect();
+        assert_eq!(phases, vec![TouchPhase::Down, TouchPhase::Up]);
+        assert_eq!(mapper.next_due(), Some(now + Duration::from_millis(100)));
+        let next = mapper.tick(now + Duration::from_millis(100));
+        let phases: Vec<TouchPhase> = next.iter().map(|touch| touch.phase).collect();
+        assert_eq!(phases, vec![TouchPhase::Down, TouchPhase::Up]);
+        assert!(!mapper.touching());
     }
 
     #[test]
@@ -1687,7 +1694,6 @@ mod tests {
             assert!((touch.x / width - 0.9).abs() < 1e-6);
             assert!((touch.y / height - 0.8).abs() < 1e-6);
             mapper.press(Trigger::Key(SPACE), false, now);
-            mapper.tick(now + TAP_HOLD);
         }
     }
 
@@ -1779,7 +1785,7 @@ mod tests {
     }
 
     /// The mapper with a hold on F, the WASD joystick, a repeat on R and a swipe on Q down,
-    /// and a tap on Space whose lift is still to come.
+    /// and a tap on Space.
     fn everything_held(mapper: &mut TouchMapper, sink: &mut Sink, now: Instant) {
         for trigger in [
             Trigger::Key(key('f')),
@@ -1908,13 +1914,13 @@ mod tests {
     }
 
     #[test]
-    fn fr44_a_tap_lifted_by_an_ending_event_is_not_lifted_again_by_its_time() {
+    fn fr44_a_tap_is_lifted_once_whatever_ends_the_map_after_it() {
         let mut mapper = mapper();
         let mut sink = Sink::default();
         let now = Instant::now();
         sink.take(&mapper.press(Trigger::Key(SPACE), true, now).unwrap());
         sink.take(&mapper.end(MapEnd::FocusLost));
-        sink.take(&mapper.tick(now + TAP_HOLD * 2));
+        sink.take(&mapper.tick(now + Duration::from_secs(1)));
         sink.all_lifted();
         assert_eq!(sink.downs, 1);
     }

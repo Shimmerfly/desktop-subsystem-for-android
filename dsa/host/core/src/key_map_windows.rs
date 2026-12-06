@@ -523,7 +523,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             .is_some_and(|mapped| mapped.mapper.holds_mouse())
     }
 
-    /// When the window's next touch is due (a tap's lift, a swipe's step, a repeat's tap).
+    /// When the window's next touch is due (a swipe's step, a repeat's tap).
     pub fn touch_due(&self, window: W) -> Option<Instant> {
         self.windows.get(&window)?.mapper.next_due()
     }
@@ -1020,15 +1020,17 @@ mod tests {
         let now = Instant::now();
         let (taken, out) = windows.key(1, keycode::SPACE, true, Modifiers::default(), &frame, now);
         assert!(taken);
-        assert_eq!(out.input.len(), 1);
-        assert_eq!(out.input[0].action, PointerAction::Down);
-        assert_eq!((out.input[0].x, out.input[0].y), (500.0, 250.0));
-        assert_eq!(out.input[0].task_id, 7);
-        let due = windows.due(1).expect("the tap lifts later");
-        let out = windows.tick(1, &frame, due);
-        assert_eq!(out.input[0].action, PointerAction::Up);
-        let (taken, _) = windows.key(1, keycode::SPACE, false, Modifiers::default(), &frame, due);
+        // The press and the lift go together; the guest gives the lift a frame of its own.
+        let actions: Vec<PointerAction> = out.input.iter().map(|event| event.action).collect();
+        assert_eq!(actions, vec![PointerAction::Down, PointerAction::Up]);
+        for event in &out.input {
+            assert_eq!((event.x, event.y), (500.0, 250.0));
+            assert_eq!(event.task_id, 7);
+        }
+        assert_eq!(windows.due(1), None, "nothing waits on a timer");
+        let (taken, out) = windows.key(1, keycode::SPACE, false, Modifiers::default(), &frame, now);
         assert!(taken);
+        assert!(out.input.is_empty());
     }
 
     #[test]
@@ -1048,7 +1050,7 @@ mod tests {
         assert!(windows.key(1, k, false, ctrl_shift(), &frame, now).0);
         // The service's echo of the same map lifts nothing.
         let (_, out) = windows.key(1, keycode::SPACE, true, Modifiers::default(), &frame, now);
-        assert_eq!(out.input.len(), 1);
+        assert_eq!(out.input.len(), 2);
         let echoed = windows.set_maps(&[space_tap(true)], &frame);
         assert!(echoed.input.is_empty());
     }

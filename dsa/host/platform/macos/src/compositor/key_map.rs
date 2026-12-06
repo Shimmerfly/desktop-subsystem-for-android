@@ -20,8 +20,8 @@
 //!
 //! The hints, the editor and the notes are painted by core into a layer over the task's frame,
 //! with Core Text's text, which exists only while something shows on it. The touches that come
-//! later (a tap's lift, a swipe's steps, a repeat's taps) and a note's end are due at the times
-//! core says, and the main queue is woken for the earliest of them, never on a timer of its own.
+//! later (a swipe's steps, a repeat's taps) and a note's end are due at the times core says,
+//! and the main queue is woken for the earliest of them, never on a timer of its own.
 //!
 //! While a text field of the app has the focus, the map takes no key, so the user can type.
 
