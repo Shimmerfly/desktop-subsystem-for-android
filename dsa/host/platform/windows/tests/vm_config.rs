@@ -66,6 +66,7 @@ fn config() -> AndroidVmConfig {
         addon_disk: None,
         zram_disk: None,
         socket_sids: vec![USER_SID.into()],
+        socket_ports: dsa_host_windows::vm::SocketPorts::default(),
         page_reporting_order: 5,
         console_pipe: Some(r"\\.\pipe\dsa-console-dsa-android-S-1-5-21-1".into()),
         image_version: Some("17.0.0-1".into()),
@@ -675,33 +676,153 @@ fn fr21_the_kernel_keeps_its_last_log_on_the_pstore_disk_not_in_ram() {
     assert!(doc["VirtualMachine"]["Devices"]["Scsi"]["0"]["Attachments"]["2"].is_null());
 }
 
+const SYSTEM_ONLY: &str = "D:P(A;;FA;;;SY)";
+
+/// The service table entry of vsock `port` in `doc`.
+fn socket_entry(doc: &Value, port: u32) -> Value {
+    let guid = Guid::vsock_service(port).to_string();
+    doc["VirtualMachine"]["Devices"]["HvSocket"]["HvSocketConfig"]["ServiceTable"][&guid].clone()
+}
+
 #[test]
-fn pr1_only_system_and_the_vms_user_may_use_its_hyper_v_sockets() {
+fn pr1_a_port_the_table_does_not_name_is_systems_alone() {
     let doc = document(&config());
     let sockets = &doc["VirtualMachine"]["Devices"]["HvSocket"]["HvSocketConfig"];
-    let expected = format!("D:P(A;;FA;;;SY)(A;;FA;;;{USER_SID})");
-    assert_eq!(sockets["DefaultBindSecurityDescriptor"], expected.as_str());
+    assert_eq!(sockets["DefaultBindSecurityDescriptor"], SYSTEM_ONLY);
+    assert_eq!(sockets["DefaultConnectSecurityDescriptor"], SYSTEM_ONLY);
+}
+
+#[test]
+fn pr1_only_system_binds_the_services_ports() {
+    let doc = document(&config());
+    // Control, log, folder sharing, KeyMint and DNS.
+    for port in [5000, 5001, 5590, 5604, 5605] {
+        let entry = socket_entry(&doc, port);
+        assert_eq!(entry["BindSecurityDescriptor"], SYSTEM_ONLY, "port {port}");
+        assert_eq!(
+            entry["ConnectSecurityDescriptor"], SYSTEM_ONLY,
+            "port {port}"
+        );
+    }
+}
+
+#[test]
+fn pr1_the_vms_user_binds_the_window_managers_and_renderers_ports() {
+    let doc = document(&config());
+    let user = format!("D:P(A;;FA;;;SY)(A;;FA;;;{USER_SID})");
+    // Graphics command stream and process pipe, audio, video, camera, sensors.
+    for port in [5566, 5567, 5568, 5569, 5572, 5580] {
+        let entry = socket_entry(&doc, port);
+        assert_eq!(
+            entry["BindSecurityDescriptor"],
+            user.as_str(),
+            "port {port}"
+        );
+        // The guest dials these; nobody on the host does.
+        assert_eq!(
+            entry["ConnectSecurityDescriptor"], SYSTEM_ONLY,
+            "port {port}"
+        );
+    }
+}
+
+#[test]
+fn pr1_only_system_dials_the_guests_own_ports() {
+    let doc = document(&config());
+    // adb in developer mode, and Android's shared storage.
+    for port in [5555, 5591] {
+        let entry = socket_entry(&doc, port);
+        assert_eq!(
+            entry["ConnectSecurityDescriptor"], SYSTEM_ONLY,
+            "port {port}"
+        );
+        assert_eq!(entry["BindSecurityDescriptor"], SYSTEM_ONLY, "port {port}");
+    }
+}
+
+#[test]
+fn pr1_the_table_names_every_port_dsa_uses_and_no_other() {
+    let doc = document(&config());
+    let table = doc["VirtualMachine"]["Devices"]["HvSocket"]["HvSocketConfig"]["ServiceTable"]
+        .as_object()
+        .expect("a service table");
+    let mut ports: Vec<u32> = table
+        .keys()
+        .map(|guid| {
+            guid.parse::<Guid>()
+                .ok()
+                .and_then(|g| g.vsock_port())
+                .unwrap_or_else(|| panic!("{guid} is not a vsock port's service ID"))
+        })
+        .collect();
+    ports.sort_unstable();
     assert_eq!(
-        sockets["DefaultConnectSecurityDescriptor"],
-        expected.as_str()
+        ports,
+        [5000, 5001, 5555, 5566, 5567, 5568, 5569, 5572, 5580, 5590, 5591, 5604, 5605]
     );
 }
 
 #[test]
-fn fr3_default_bind_security_descriptor_grants_user_sid_bind_access() {
+fn pr1_moved_control_and_log_ports_keep_their_rights() {
+    let mut cfg = config();
+    cfg.socket_ports.control_port = 6000;
+    cfg.socket_ports.log_port = 6001;
+    let doc = document(&cfg);
+    for port in [6000, 6001] {
+        assert_eq!(
+            socket_entry(&doc, port)["BindSecurityDescriptor"],
+            SYSTEM_ONLY
+        );
+    }
+    assert!(socket_entry(&doc, 5000).is_null());
+}
+
+#[test]
+fn pr1_dsa_hostd_run_by_hand_binds_the_services_ports_as_its_own_account() {
+    let admin = "S-1-5-21-1004336348-1177238915-682003330-500";
+    let mut cfg = config();
+    cfg.socket_ports.service_sid = Some(admin.into());
+    let doc = document(&cfg);
+    let service = format!("D:P(A;;FA;;;SY)(A;;FA;;;{admin})");
+    assert_eq!(
+        socket_entry(&doc, 5000)["BindSecurityDescriptor"],
+        service.as_str()
+    );
+    assert_eq!(
+        doc["VirtualMachine"]["Devices"]["HvSocket"]["HvSocketConfig"]
+            ["DefaultBindSecurityDescriptor"],
+        service.as_str()
+    );
+    assert_eq!(
+        socket_entry(&doc, 5566)["BindSecurityDescriptor"],
+        format!("{service}(A;;FA;;;{USER_SID})").as_str()
+    );
+    // Running for themselves, the account is named once.
+    cfg.socket_ports.service_sid = Some(USER_SID.into());
+    let doc = document(&cfg);
+    assert_eq!(
+        socket_entry(&doc, 5566)["BindSecurityDescriptor"],
+        format!("D:P(A;;FA;;;SY)(A;;FA;;;{USER_SID})").as_str()
+    );
+}
+
+#[test]
+fn fr3_every_user_of_the_vm_binds_the_window_managers_ports() {
     let mut cfg = config();
     let second_sid = "S-1-5-21-999999999-888888888-777777777-1002";
     cfg.socket_sids.push(second_sid.to_string());
     let doc = document(&cfg);
-    let sockets = &doc["VirtualMachine"]["Devices"]["HvSocket"]["HvSocketConfig"];
-    let bind_sddl = sockets["DefaultBindSecurityDescriptor"]
+    let bind_sddl = socket_entry(&doc, 5566)["BindSecurityDescriptor"]
         .as_str()
-        .expect("DefaultBindSecurityDescriptor string");
-
-    // The bind security descriptor must grant the user full access so user-session listeners can bind.
+        .expect("BindSecurityDescriptor string")
+        .to_string();
     assert!(bind_sddl.contains(&format!("(A;;FA;;;{USER_SID})")));
     assert!(bind_sddl.contains(&format!("(A;;FA;;;{second_sid})")));
-    assert!(bind_sddl.contains("(A;;FA;;;SY)"));
+    assert!(bind_sddl.starts_with(SYSTEM_ONLY));
+    assert_eq!(
+        socket_entry(&doc, 5000)["BindSecurityDescriptor"],
+        SYSTEM_ONLY
+    );
 }
 
 #[test]
@@ -734,6 +855,10 @@ fn fr2_configurations_that_cannot_make_a_vm_are_refused_with_the_reason() {
         (
             "not a SID",
             Box::new(|c| c.socket_sids = vec!["S-1-5-x)(A;;FA;;;WD".into()]),
+        ),
+        (
+            "not a SID",
+            Box::new(|c| c.socket_ports.service_sid = Some("S-1-5-x)(A;;FA;;;WD".into())),
         ),
         ("outside 0 to 10", Box::new(|c| c.page_reporting_order = 12)),
     ];

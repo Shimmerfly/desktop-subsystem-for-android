@@ -101,7 +101,7 @@ mod windows_host {
                          dsa-hostd remove-machine-data <folder> | dsa-hostd remove-user-data | \
                          dsa-hostd stop-programs <folder> | dsa-hostd start-window-managers | \
                          dsa-hostd hold-service | dsa-hostd release-service [--start] | \
-                         dsa-hostd restart-service | \
+                         dsa-hostd restart-service | dsa-hostd remove-hvsocket-registrations | \
                          dsa-hostd install-image <folder> [<config.json>] | \
                          dsa-hostd check-setup <folder> [<config.json>]";
 
@@ -176,6 +176,28 @@ mod windows_host {
                 use dsa_host_windows::installer_actions::stop_dsa_programs;
                 use dsa_host_windows::uninstall::installer_folder;
                 for why in stop_dsa_programs(&installer_folder(path)) {
+                    eprintln!("{why}");
+                }
+                Ok(())
+            }
+            // Earlier versions registered their Hyper-V socket ports for the whole machine;
+            // each VM's own document says who may use them now.
+            [mode] if mode == "remove-hvsocket-registrations" => {
+                use dsa_host_windows::hvsocket_registration::{
+                    remove_earlier_registrations, Removal,
+                };
+                let (done, failed) = remove_earlier_registrations();
+                for removal in done {
+                    match removal {
+                        Removal::Removed(guid) => eprintln!("removed the registration of {guid}"),
+                        Removal::NotOurs(guid, name) => eprintln!(
+                            "left the registration of {guid}: another program's ({})",
+                            name.as_deref().unwrap_or("no name")
+                        ),
+                        Removal::Absent(_) => {}
+                    }
+                }
+                for why in failed {
                     eprintln!("{why}");
                 }
                 Ok(())

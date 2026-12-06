@@ -1350,32 +1350,16 @@ jobs:
           if ($runVal -notmatch 'dsa-wm\.exe') {
             throw "DsaWindowManager Run value does not point to dsa-wm.exe: $runVal"
           }
-          $cmdKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015be-facb-11e6-bd58-64006a7986d3'
-          $pipeKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015bf-facb-11e6-bd58-64006a7986d3'
-          if (-not (Test-Path $cmdKey)) {
-            throw "Command stream GuestCommunicationServices key does not exist: $cmdKey"
-          }
-          $cmdName = (Get-ItemProperty $cmdKey).ElementName
-          Write-Host "Command stream ElementName: $cmdName"
-          if ($cmdName -ne 'Desktop Subsystem for Android Graphics Command Stream') {
-            throw "Command stream ElementName mismatch: $cmdName"
-          }
-          if (-not (Test-Path $pipeKey)) {
-            throw "Process pipe GuestCommunicationServices key does not exist: $pipeKey"
-          }
-          $pipeName = (Get-ItemProperty $pipeKey).ElementName
-          Write-Host "Process pipe ElementName: $pipeName"
-          if ($pipeName -ne 'Desktop Subsystem for Android Graphics Process Pipe') {
-            throw "Process pipe ElementName mismatch: $pipeName"
-          }          $audioKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015c0-facb-11e6-bd58-64006a7986d3'
-          if (-not (Test-Path $audioKey)) {
-            throw "Audio GuestCommunicationServices key does not exist: $audioKey"
-          }
-          $audioName = (Get-ItemProperty $audioKey).ElementName
-          Write-Host "Audio ElementName: $audioName"
-          if ($audioName -ne 'Desktop Subsystem for Android Audio') {
-            throw "Audio ElementName mismatch: $audioName"
-          }
+
+      # fr19: nothing is registered for the VM's Hyper-V sockets in the machine's registry,
+      # by the package or by the service it started; each VM's document says who may use each
+      # port.
+      - name: fr19_no_guest_communication_services_registration_after_install
+        run: |
+          $base = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices'
+          $ours = 5566, 5567, 5568, 5569, 5572, 5580, 5604, 5605 | ForEach-Object { '{0:x8}-facb-11e6-bd58-64006a7986d3' -f $_ }
+          $left = $ours | Where-Object { Test-Path "$base\$_" }
+          if ($left) { throw "DSA's service IDs are registered: $($left -join ', ')" }
 
       - name: nfr5_service_recovery_and_start_type
         run: |
@@ -1636,6 +1620,30 @@ jobs:
           $edited = Get-Content -Raw $configPath | ConvertFrom-Json
           $edited.update | Add-Member -NotePropertyName check_interval_hours -NotePropertyValue 48
           $edited | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM $configPath
+          # fr19: the Hyper-V socket registrations an earlier DSA left (the package's and the
+          # service's, under DSA's names) go with the upgrade. Another program's key under one
+          # of the same service IDs, and a service ID DSA never used, stay.
+          $gcs = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices'
+          $earlier = [ordered]@{
+            5566 = 'Desktop Subsystem for Android Graphics Command Stream'
+            5567 = 'Desktop Subsystem for Android Graphics Process Pipe'
+            5568 = 'Desktop Subsystem for Android Audio'
+            5569 = 'Desktop Subsystem for Android Video Decoding'
+            5572 = 'Desktop Subsystem for Android Camera'
+            5580 = 'Desktop Subsystem for Android Sensors'
+            5604 = 'Desktop Subsystem for Android KeyMint Root Key'
+          }
+          foreach ($entry in $earlier.GetEnumerator()) {
+            $key = "$gcs\{0:x8}-facb-11e6-bd58-64006a7986d3" -f $entry.Key
+            New-Item -Force $key | Out-Null
+            New-ItemProperty -Path $key -Name ElementName -Value $entry.Value -Force | Out-Null
+          }
+          $foreignSamePort = "$gcs\{0:x8}-facb-11e6-bd58-64006a7986d3" -f 5605
+          $foreignOtherPort = "$gcs\{0:x8}-facb-11e6-bd58-64006a7986d3" -f 5700
+          foreach ($key in $foreignSamePort, $foreignOtherPort) {
+            New-Item -Force $key | Out-Null
+            New-ItemProperty -Path $key -Name ElementName -Value 'Another Program' -Force | Out-Null
+          }
           Copy-Item .scratch\update-staged\program.json, .scratch\update-staged\program.json.sig $env:MIRROR
           $out = & "$env:PROGRAM_DIR\dsa.exe" update --wait --timeout 600 2>&1
           $code = $LASTEXITCODE
@@ -1699,6 +1707,12 @@ jobs:
           foreach ($kept in 'apps\org.example\Example.exe', 'logs\dsa-wm.log', 'monitors.txt', 'start-menu.json') {
             if (-not (Test-Path "$userRoot\$kept")) { throw "the upgrade removed $kept from the user's folder" }
           }
+          $left = $earlier.Keys | ForEach-Object { "$gcs\{0:x8}-facb-11e6-bd58-64006a7986d3" -f $_ } | Where-Object { Test-Path $_ }
+          if ($left) { throw "the upgrade left DSA's Hyper-V socket registrations: $($left -join ', ')" }
+          foreach ($key in $foreignSamePort, $foreignOtherPort) {
+            if (-not (Test-Path $key)) { throw "the upgrade removed another program's registration $key" }
+            Remove-Item -Force $key
+          }
           # The switch files turned the traces on; the rest of the run does not need them.
           & "$env:PROGRAM_DIR\dsa.exe" settings set input-trace off | Out-Null
           & "$env:PROGRAM_DIR\dsa.exe" settings set resize-trace off | Out-Null
@@ -1725,9 +1739,14 @@ jobs:
           $filesShortcut = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\DSA Files.lnk"
           if (Test-Path $filesShortcut) { throw "the upgrade left the DSA Files Start menu shortcut" }
           Set-Content $filesShortcut 'left by an earlier version'
+          # fr19: a Hyper-V socket registration an earlier DSA made goes with the uninstall too.
+          $gcsKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015e5-facb-11e6-bd58-64006a7986d3'
+          New-Item -Force $gcsKey | Out-Null
+          New-ItemProperty -Path $gcsKey -Name ElementName -Value 'Desktop Subsystem for Android DNS' -Force | Out-Null
           $p = Start-Process 'dsa\target\installer\setup-test-0.0.10.exe' -Wait -PassThru -ArgumentList '/uninstall', '/quiet', '/log', 'uninstall.log'
           if ($p.ExitCode -ne 0) { Get-ChildItem uninstall*.log | ForEach-Object { Get-Content $_ -Tail 80 }; throw "uninstall failed ($($p.ExitCode))" }
           if (Test-Path $filesShortcut) { throw "uninstalling left the DSA Files Start menu shortcut" }
+          if (Test-Path $gcsKey) { throw "uninstalling left DSA's Hyper-V socket registration $gcsKey" }
           if (Get-Service DsaHost -ErrorAction SilentlyContinue) { throw "the service is still there" }
           if (Test-Path "$env:PROGRAM_DIR\dsa.exe") { throw "the program is still there" }
           if (Test-Path "$env:PROGRAM_DIR\dsa-wm.exe") { throw "dsa-wm.exe is still there" }
@@ -1762,17 +1781,10 @@ jobs:
           if ($runVal) {
             throw "DsaWindowManager Run value is still present after uninstall: $runVal"
           }
-          $cmdKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015be-facb-11e6-bd58-64006a7986d3'
-          $pipeKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015bf-facb-11e6-bd58-64006a7986d3'
-          if (Test-Path $cmdKey) {
-            throw "Command stream GuestCommunicationServices key is still present after uninstall"
-          }
-          if (Test-Path $pipeKey) {
-            throw "Process pipe GuestCommunicationServices key is still present after uninstall"
-          }          $audioKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015c0-facb-11e6-bd58-64006a7986d3'
-          if (Test-Path $audioKey) {
-            throw "Audio GuestCommunicationServices key is still present after uninstall"
-          }
+          $base = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices'
+          $ours = 5566, 5567, 5568, 5569, 5572, 5580, 5604, 5605 | ForEach-Object { '{0:x8}-facb-11e6-bd58-64006a7986d3' -f $_ }
+          $left = $ours | Where-Object { Test-Path "$base\$_" }
+          if ($left) { throw "DSA's service IDs are still registered after uninstall: $($left -join ', ')" }
 
       # A program file left from another version, or changed by hand after it was installed,
       # is replaced all the same: Windows Installer's own rules would keep a file whose version

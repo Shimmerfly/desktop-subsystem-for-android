@@ -57,7 +57,6 @@ use dsa_transport::{Listener, Stop};
 
 use crate::android_vm::AndroidVmLauncher;
 use crate::compositor::log::PerformanceCounterClock;
-use crate::guest_communication_services::register_graphics_service_guids;
 use crate::guid::Guid;
 use crate::host_config::{local_app_data, HostConfig};
 use crate::host_memory::WindowsHostMemory;
@@ -1057,25 +1056,15 @@ pub fn serve(config: HostConfig, build: &str, stop: Stop) -> Result<(), String> 
     if let Err(why) = crate::scheduling::raise_this_process() {
         eprintln!("{why}");
     }
-    serve_with(config, build, stop, register_graphics_service_guids)
+    serve_local_api(config, build, stop)
 }
 
-/// Serves the local API with custom graphics service GUID registration.
-pub fn serve_with<F>(
-    config: HostConfig,
-    build: &str,
-    stop_signal: Stop,
-    register_graphics_services: F,
-) -> Result<(), String>
-where
-    F: FnOnce() -> Result<(), String>,
-{
+/// [`serve`] once the process is set up. Nothing is registered in the machine's registry for
+/// the VMs' Hyper-V sockets: each VM's own HCS document says who may use each port.
+fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), String> {
     // The workers below read the flag between pieces of work; the local API's accept is
     // ended by `stop_signal` itself, at once.
     let stop = stop_signal.shared_flag();
-    if let Err(error) = register_graphics_services() {
-        eprintln!("{build}: registering graphics service GUIDs: {error}");
-    }
     let sddl = config.pipe_sddl.as_deref().unwrap_or(DEFAULT_PIPE_SDDL);
     let listener = NamedPipeListener::bind(&config.pipe_name, sddl)
         .map_err(|e| format!("opening the pipe {:?}: {e}", config.pipe_name))?;
