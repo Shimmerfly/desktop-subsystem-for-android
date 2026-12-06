@@ -7,7 +7,9 @@ use dsa_host_core::compositor::caption::{
     scaled, shown_tone, BandSample, CaptionButton, CaptionLayout, CaptionState, CaptionTone,
     TITLE_TEXT_AT_100,
 };
-use dsa_host_core::compositor::caption_icon::caption_icon_source;
+use dsa_host_core::compositor::caption_icon::{
+    background_luminance, caption_icon_source, IconLook,
+};
 use dsa_host_core::compositor::task_windows::WindowChange;
 use dsa_host_core::compositor::window_hosts::FromHost;
 use dsa_host_core::compositor::window_mode::{picture_in_picture_place, WindowMode};
@@ -109,6 +111,8 @@ struct BandKey {
     title_bar: TitleBar,
     title: String,
     fill: Option<u32>,
+    /// How the icon is drawn: as it is, or on a plate over a band it would vanish into.
+    icon: Option<IconLook>,
 }
 
 /// What a window shows of its app besides its frames.
@@ -607,6 +611,9 @@ impl Window {
         self.shown_tone = shown_tone(self.tone, sample, self.title_bar.app_drawn, self.shown_tone);
         let tone = self.shown_tone.unwrap_or_default();
         let fill = sample.fill;
+        // How the icon is drawn follows the band, which may have changed under it.
+        let background = background_luminance(sample, self.title_bar.app_drawn, tone);
+        let icon_look = self.icon.look_on_band(layout.icon, background);
         let key = BandKey {
             layout,
             dpi,
@@ -619,6 +626,7 @@ impl Window {
             title_bar: self.title_bar.clone(),
             title: self.model.title.clone(),
             fill,
+            icon: icon_look,
         };
         if self.band.as_ref().map(|(drawn, _)| drawn) != Some(&key) {
             self.update_title_text(&layout, dpi, text);
@@ -626,7 +634,7 @@ impl Window {
                 .title_text
                 .as_ref()
                 .map(|(_, _, coverage)| coverage.as_slice());
-            let icon = self.icon.at(layout.icon);
+            let icon = icon_look.and_then(|look| self.icon.drawn(look));
             let pixels = self.title_bar.paint(
                 &layout,
                 dpi,
