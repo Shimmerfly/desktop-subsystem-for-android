@@ -474,6 +474,57 @@ fn pr7_a_host_with_fixed_regions_tells_the_guest_both_in_one_kernel_parameter() 
     );
 }
 
+#[test]
+fn pr7_a_refused_device_falls_back_to_fixed_regions_the_guest_maps_not_to_copies() {
+    use dsa_host_core::graphics_memory::{
+        fixed_regions, FIXED_DEFAULT_DATA_BYTES, FIXED_MAX_DATA_BYTES, FIXED_SLOT_BYTES,
+        FIXED_TABLE_UNITS, SHARED_REGION_GRANULARITY,
+    };
+    // No cap: 512 MiB, the size the region had before the device.
+    let window = data_window(None, 32 * GIB).unwrap();
+    let fixed = fixed_regions(&window);
+    assert_eq!(fixed.data_bytes, FIXED_DEFAULT_DATA_BYTES);
+    assert_eq!(fixed.data_bytes, 512 * MIB);
+    // Every unit of the table the kernel reads, committed; the region in whole HCS units.
+    assert_eq!(fixed.table_bytes, FIXED_TABLE_UNITS * UNIT_TABLE_BYTES);
+    assert_eq!(fixed.grants_bytes, 2 * MIB);
+    assert_eq!(fixed.grants_bytes % SHARED_REGION_GRANULARITY, 0);
+    // The release slots the guest kernel reads at the start of a fixed data region.
+    assert_eq!(FIXED_SLOT_BYTES, 0x20000);
+    assert_eq!(FIXED_SLOT_BYTES, FIXED_TABLE_UNITS * UNIT_SLOT_BYTES);
+    let kernel = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../kernel/patches/dsa-shared-memory.patch"),
+    )
+    .unwrap();
+    assert!(kernel.contains("+#define DSA_FIXED_SLOT_BYTES 0x20000ULL"));
+    // A cap is kept in whole units; one past what two units of slots cover is held to it, and
+    // every size's table fits the units the guest reads, so no grant is refused for the table.
+    let capped = fixed_regions(&data_window(Some(100), 32 * GIB).unwrap());
+    assert_eq!(capped.data_bytes, 100 * MIB);
+    let odd = fixed_regions(&data_window(Some(101), 32 * GIB).unwrap());
+    assert_eq!(odd.data_bytes, 102 * MIB);
+    let large = fixed_regions(&data_window(Some(4096), 32 * GIB).unwrap());
+    assert_eq!(large.data_bytes, FIXED_MAX_DATA_BYTES);
+    for data in [capped.data_bytes, fixed.data_bytes, large.data_bytes] {
+        let window = DataWindow {
+            window_bytes: data,
+            cap_bytes: None,
+        };
+        assert!(table_units_max(&window) <= FIXED_TABLE_UNITS, "{data}");
+        assert!(data / GRANULE <= table_slots(FIXED_TABLE_UNITS), "{data}");
+    }
+    // The header names the slots, which is how the renderer knows the regions are fixed.
+    let mut table = vec![0u8; 64];
+    assert!(write_grants_header(
+        &mut table,
+        7,
+        fixed.data_bytes,
+        FIXED_SLOT_BYTES
+    ));
+    assert_eq!(&table[32..40], &FIXED_SLOT_BYTES.to_le_bytes());
+}
+
 /// A VM whose host refused the graphics memory device this boot: it started without it, and
 /// says what refused it.
 struct DeviceRefusedLauncher;

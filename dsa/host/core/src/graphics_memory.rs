@@ -185,6 +185,59 @@ pub fn write_grants_header(table: &mut [u8], id: u64, data_len: u64, ack_bytes: 
     true
 }
 
+/// The release slots at the start of a fixed data region, which are never granted: two units'
+/// worth, as the guest kernel reads them there.
+pub const FIXED_SLOT_BYTES: u64 = 2 * UNIT_SLOT_BYTES;
+
+/// The units of the table a fixed grants region holds, all of them there from the start: as
+/// many as the slots at the start of the data region have room for.
+pub const FIXED_TABLE_UNITS: u64 = 2;
+
+/// The granularity a VM's shared memory region is made in.
+pub const SHARED_REGION_GRANULARITY: u64 = 2 * 1024 * 1024;
+
+/// A fixed data region's size when the settings set no cap: the size the region had before the
+/// window grew and shrank with use.
+pub const FIXED_DEFAULT_DATA_BYTES: u64 = 512 * 1024 * 1024;
+
+/// The largest fixed data region: the largest whole number of shared region units whose table
+/// needs no more than [`FIXED_TABLE_UNITS`] units ([`table_units_max`]).
+pub const FIXED_MAX_DATA_BYTES: u64 =
+    FIXED_TABLE_UNITS * UNIT_SLOTS * GRANULE - SHARED_REGION_GRANULARITY;
+
+/// The sizes of the two regions of a host that names fixed regions (`GuestSharedMemory`
+/// [`GRANTS_NAME`] and [`DATA_NAME`]): the grants table, which the guest only reads, and the data
+/// region, which starts with the release slots ([`FIXED_SLOT_BYTES`]). Both are reserved whole
+/// and committed only where used: the table's units and the slots from the start, each grant's
+/// pages before its key is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixedRegions {
+    /// The grants region's size, in whole shared region units.
+    pub grants_bytes: u64,
+    /// The part of the grants region the table's units take, committed from the start.
+    pub table_bytes: u64,
+    /// The data region's size, in whole shared region units.
+    pub data_bytes: u64,
+}
+
+/// The fixed regions that carry the graphics memory of `window` on a host that cannot give it as
+/// a device that grows and shrinks: the cap the user set, or [`FIXED_DEFAULT_DATA_BYTES`] with
+/// none, in whole shared region units, and no larger than [`FIXED_MAX_DATA_BYTES`], the most the
+/// guest kernel's two units of release slots cover.
+pub fn fixed_regions(window: &DataWindow) -> FixedRegions {
+    let wanted = window.cap_bytes.unwrap_or(FIXED_DEFAULT_DATA_BYTES);
+    let data_bytes = wanted
+        .div_ceil(SHARED_REGION_GRANULARITY)
+        .saturating_mul(SHARED_REGION_GRANULARITY)
+        .min(FIXED_MAX_DATA_BYTES);
+    let table_bytes = FIXED_TABLE_UNITS * UNIT_TABLE_BYTES;
+    FixedRegions {
+        grants_bytes: table_bytes.div_ceil(SHARED_REGION_GRANULARITY) * SHARED_REGION_GRANULARITY,
+        table_bytes,
+        data_bytes,
+    }
+}
+
 /// The value `vendor.dsa.graphics_memory` and the kernel's parameter take once both regions of
 /// a host that names fixed regions are known: `0x<grants address>,<grants length>,0x<data
 /// address>,<data length>`, the addresses as the host reported them. The release slots are

@@ -28,6 +28,17 @@
 //! cannot be added while the VM runs either, so the window is a device bar, where HCS maps and
 //! unmaps sections at run time.
 //!
+//! When the device cannot start (a Windows build without the device virtualization API, or one
+//! that refuses the service as its host), the memory goes the way it went before the device:
+//! two shared memory regions of a fixed size in the VM's document
+//! ([`GraphicsRegion::in_fixed_regions`]), the grants table and the data region, whose first
+//! bytes are the release slots. Both only reserve their size. The service tells the guest where
+//! they are on the control channel, and the renderer, which finds the slots named in the table's
+//! header, commits each grant's pages in its view before it writes the grant's key and zeroes and
+//! gives them back once the guest lets go; the commit stays until the VM stops, as it did then.
+//! Only when those regions cannot be made either is host-visible memory copied through the
+//! graphics stream.
+//!
 //! The sections admit SYSTEM, the VM worker processes (S-1-5-83-0) and the user the VM belongs
 //! to, whose renderer maps them; their names carry that user's SID and the boot's id, so each
 //! user's VM has its own, and no piece of a boot before is ever taken for one of this boot.
@@ -35,7 +46,8 @@
 //! What this module decides (the names, the document's entries) is tested on every platform;
 //! making and mapping the sections is Windows only.
 
-use dsa_host_core::graphics_memory::{self, DataWindow};
+use crate::picture_region::hcs_section_name;
+use dsa_host_core::graphics_memory::{self, DataWindow, FixedRegions};
 use serde_json::{json, Value};
 
 /// The name of the section of the grants table's first unit (the header, then the first
@@ -64,6 +76,12 @@ pub const EMULATOR_ID: &str = "8e3b5c1d-4a72-4f0e-9d16-2b7c5e0a9f41";
 /// The device's instance, the key of its `Devices.FlexibleIov` entry.
 pub const INSTANCE_ID: &str = "d5a64447-6d2c-4b8e-a1f3-7e0b9c2d5f18";
 
+/// The data section's name, when the graphics memory goes through fixed shared memory regions
+/// ([`GraphicsRegion::in_fixed_regions`]), for the VM of the user `user_sid`.
+pub fn data_section_name(user_sid: &str) -> String {
+    format!(r"Global\DSA-GraphicsMemory-{user_sid}")
+}
+
 /// What a VM's graphics memory is: its window, and the section of its table's first unit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphicsRegion {
@@ -71,6 +89,9 @@ pub struct GraphicsRegion {
     pub window: DataWindow,
     /// The user the VM belongs to, whose renderer opens the sections.
     pub user_sid: String,
+    /// The sizes of the two shared memory regions it goes through instead of the device, when
+    /// the device cannot start ([`GraphicsRegion::in_fixed_regions`]); `None` for the device.
+    pub fixed: Option<FixedRegions>,
 }
 
 /// The graphics memory of the VM of `user_sid`, for a setting of `mb` MiB (`None`: no cap but
@@ -87,10 +108,56 @@ pub fn graphics_region(
         grants_section: grants_section_name(user),
         window,
         user_sid: user.to_string(),
+        fixed: None,
     })
 }
 
 impl GraphicsRegion {
+    /// The same graphics memory through two shared memory regions of a fixed size instead of
+    /// the device, for a VM whose host cannot host the device: the grants table, which the guest
+    /// only reads, and the data region, which starts with the release slots
+    /// (`dsa_host_core::graphics_memory::fixed_regions`). Both only reserve their size; each
+    /// grant's pages are committed before the guest sees it, and given back when it lets go.
+    pub fn in_fixed_regions(mut self) -> GraphicsRegion {
+        self.fixed = Some(graphics_memory::fixed_regions(&self.window));
+        self
+    }
+
+    /// Whether it goes through the device (`Devices.FlexibleIov`), not fixed regions.
+    pub fn is_device(&self) -> bool {
+        self.fixed.is_none()
+    }
+
+    /// The data section's name, for fixed regions.
+    pub fn data_section(&self) -> String {
+        data_section_name(&self.user_sid)
+    }
+
+    /// The entries of the document's `Devices.SharedMemory.Regions` for fixed regions: the data
+    /// region, which the guest writes, and the grants table, which it must not. Each section goes
+    /// by its kernel object path, as HCS takes it. None for the device.
+    pub fn to_hcs_regions(&self) -> Vec<Value> {
+        let Some(fixed) = &self.fixed else {
+            return Vec::new();
+        };
+        vec![
+            json!({
+                "SectionName": hcs_section_name(&self.data_section()),
+                "StartOffset": 0,
+                "Length": fixed.data_bytes,
+                "AllowGuestWrite": true,
+                "HiddenFromGuest": false,
+            }),
+            json!({
+                "SectionName": hcs_section_name(&self.grants_section),
+                "StartOffset": 0,
+                "Length": fixed.grants_bytes,
+                "AllowGuestWrite": false,
+                "HiddenFromGuest": false,
+            }),
+        ]
+    }
+
     /// The document's `Devices.FlexibleIov`: the emulated device, hosted by the service
     /// (`External`: in a process of its own, which calls `HdvInitializeDeviceHost` before the VM
     /// starts).
@@ -103,16 +170,23 @@ impl GraphicsRegion {
         })
     }
 
-    /// The room the device's bars need in the VM's high MMIO window, in MiB.
+    /// The room the device's bars need in the VM's high MMIO window, in MiB; none for fixed
+    /// regions, which HCS places after the VM's memory.
     pub fn high_mmio_gap_mb(&self) -> u64 {
-        graphics_memory::high_mmio_gap_mb(&self.window)
+        if self.is_device() {
+            graphics_memory::high_mmio_gap_mb(&self.window)
+        } else {
+            0
+        }
     }
 }
 
-/// The document's `Devices.SharedMemory` for the regions a VM has: the video pictures' and the
-/// print documents'. `None` when it has none.
+/// The document's `Devices.SharedMemory` for the regions a VM has: the video pictures', the
+/// graphics memory's when it goes through fixed regions, and the print documents'. `None` when
+/// it has none.
 pub fn shared_memory_device(
     pictures: Option<&crate::picture_region::PictureRegion>,
+    graphics: Option<&GraphicsRegion>,
     print: Option<&crate::print_section::PrintRegion>,
 ) -> Option<Value> {
     let mut regions = Vec::new();
@@ -124,23 +198,28 @@ pub fn shared_memory_device(
             regions.extend(entries.iter().cloned());
         }
     }
+    if let Some(graphics) = graphics {
+        regions.extend(graphics.to_hcs_regions());
+    }
     (!regions.is_empty()).then(|| json!({ "Regions": regions }))
 }
 
 #[cfg(windows)]
 pub use system::{
-    create_section, GraphicsSections, RendererGraphicsMemory, Section, SectionMemory,
+    create_section, FixedGraphicsSections, GraphicsSections, RendererGraphicsMemory, Section,
+    SectionMemory,
 };
 
 #[cfg(windows)]
 mod system {
     use std::collections::BTreeMap;
     use std::io;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use dsa_host_core::graphics_memory::{
-        table_units_max, write_grants_header, DataWindow, GRANTS_MAGIC, TABLE_UNIT_BYTES,
-        UNIT_SLOT_BYTES, UNIT_TABLE_BYTES,
+        table_slots, table_units_max, write_grants_header, DataWindow, FIXED_SLOT_BYTES,
+        FIXED_TABLE_UNITS, GRANTS_ACK_BYTES_AT, GRANTS_DATA_LENGTH_AT, GRANTS_MAGIC,
+        GRANT_ENTRY_BYTES, TABLE_UNIT_BYTES, UNIT_SLOT_BYTES, UNIT_TABLE_BYTES,
     };
     use dsa_host_core::video_slots::{new_region_id, SharedRegion};
     use windows_sys::Win32::Foundation::{
@@ -160,7 +239,7 @@ mod system {
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
     use super::GraphicsRegion;
-    use crate::picture_region::SectionView;
+    use crate::picture_region::{PictureSection, SectionView};
 
     /// `VirtualFree`'s flag that joins adjacent placeholders into one (`winnt.h`), which
     /// windows-sys does not name.
@@ -349,13 +428,80 @@ mod system {
         }
     }
 
-    /// The renderer's side: its reservations of the grants table, of the release slots and of
-    /// the whole data window, where each unit's and each piece's section is mapped at its own
-    /// offset, so that an offset in a bar is the same offset from its reservation's start.
+    /// The two sections the service makes for a VM whose graphics memory goes through fixed
+    /// shared memory regions ([`super::GraphicsRegion::in_fixed_regions`]), held for as long as
+    /// the VM runs.
+    pub struct FixedGraphicsSections {
+        _grants: PictureSection,
+        _data: PictureSection,
+        pub id: u64,
+    }
+
+    impl FixedGraphicsSections {
+        /// Makes both sections of `region`, which `sddl` admits and which only reserve their
+        /// size, commits what the guest and the renderer read from the start (the table's units
+        /// and the release slots at the start of the data region), and writes the table's header
+        /// with a new id, naming the slots' bytes. A section a renderer still holds from a boot
+        /// before is taken as it is: its committed pages are zeroed and given back first, so no
+        /// grant or byte of that boot reaches this one. Fails, and the boot goes without them,
+        /// when a section of that name is open with a smaller size or the system will not
+        /// commit those pages.
+        pub fn create(region: &GraphicsRegion, sddl: &str) -> io::Result<FixedGraphicsSections> {
+            let fixed = region
+                .fixed
+                .ok_or_else(|| io::Error::other("the graphics memory is not in fixed regions"))?;
+            let data = PictureSection::create_committing(
+                &region.data_section(),
+                sddl,
+                fixed.data_bytes,
+                FIXED_SLOT_BYTES as usize,
+                &mut |_, _| true,
+            )?;
+            let grants = PictureSection::create_committing(
+                &region.grants_section,
+                sddl,
+                fixed.grants_bytes,
+                fixed.table_bytes as usize,
+                &mut |table, id| write_grants_header(table, id, fixed.data_bytes, FIXED_SLOT_BYTES),
+            )?;
+            Ok(FixedGraphicsSections {
+                id: grants.id,
+                _grants: grants,
+                _data: data,
+            })
+        }
+    }
+
+    /// The renderer's side of the graphics memory, as the service gives it: through the device,
+    /// or through fixed regions.
     pub struct RendererGraphicsMemory {
+        layout: Layout,
+    }
+
+    enum Layout {
+        Device(DeviceViews),
+        Fixed(FixedViews),
+    }
+
+    /// Its reservations of the grants table, of the release slots and of the whole data window,
+    /// where each unit's and each piece's section is mapped at its own offset, so that an offset
+    /// in a bar is the same offset from its reservation's start.
+    struct DeviceViews {
         table: Mutex<Window>,
         slots: Mutex<Window>,
         window: Mutex<Window>,
+    }
+
+    /// Its views of the two fixed regions, mapped whole: the grants table and the data region,
+    /// whose first bytes are the release slots. Each grant's pages are committed before the
+    /// allocator writes its key, and zeroed and given back once the guest has let go of it; the
+    /// grants committed now, by offset, are their lengths.
+    struct FixedViews {
+        grants: Arc<SectionView>,
+        data: Arc<SectionView>,
+        window_len: u64,
+        slots_len: u64,
+        committed: Mutex<BTreeMap<u64, u64>>,
     }
 
     /// The reservation of the window: placeholders where no piece is mapped, and the pieces.
@@ -550,32 +696,64 @@ mod system {
     }
 
     impl RendererGraphicsMemory {
-        /// Opens the first unit of the table the service made for the VM of `user_sid` and
-        /// reserves address space for the table, the slots and the window as large as the
-        /// table's header says they may grow. Nothing past the first unit, and nothing of the
-        /// window, is mapped until it is backed.
+        /// Opens what the service made for the VM of `user_sid`. Through the device: the first
+        /// unit of the table, and address space for the table, the slots and the window as large
+        /// as the table's header says they may grow; nothing past the first unit, and nothing of
+        /// the window, is mapped until it is backed. Through fixed regions (the header names
+        /// release slots in the data region): both regions, mapped whole, of which only the
+        /// table's units and the slots are committed.
         pub fn open(user_sid: &str) -> io::Result<RendererGraphicsMemory> {
             let first = super::grants_section_name(user_sid);
-            let window_len = {
-                let header = SectionView::open(&first)?;
-                header_field(header.as_ptr(), header.len(), 16)
-                    .filter(|&len| len > 0)
-                    .ok_or_else(|| io::Error::other("the grants table has no header"))?
-            };
+            let header = SectionView::open(&first)?;
+            let window_len = header_field(header.as_ptr(), header.len(), GRANTS_DATA_LENGTH_AT)
+                .filter(|&len| len > 0)
+                .ok_or_else(|| io::Error::other("the grants table has no header"))?;
+            let slots_len =
+                header_field(header.as_ptr(), header.len(), GRANTS_ACK_BYTES_AT).unwrap_or(0);
+            if slots_len != 0 {
+                let data = SectionView::open(&super::data_section_name(user_sid))?;
+                if (data.len() as u64) < window_len || slots_len >= window_len {
+                    return Err(io::Error::other(
+                        "the graphics memory's data region is smaller than its table says",
+                    ));
+                }
+                return Ok(RendererGraphicsMemory {
+                    layout: Layout::Fixed(FixedViews {
+                        grants: header,
+                        data,
+                        window_len,
+                        slots_len,
+                        committed: Mutex::new(BTreeMap::new()),
+                    }),
+                });
+            }
+            drop(header);
+            Self::open_device(&first, window_len)
+        }
+
+        fn open_device(first: &str, window_len: u64) -> io::Result<RendererGraphicsMemory> {
             let units = table_units_max(&DataWindow {
                 window_bytes: window_len,
                 cap_bytes: None,
             });
             let mut table = Window::reserve(units * UNIT_TABLE_BYTES)?;
             let mut slots = Window::reserve(units * UNIT_SLOT_BYTES)?;
-            table.map(&first, 0, UNIT_TABLE_BYTES, 0)?;
-            slots.map(&first, 0, UNIT_SLOT_BYTES, UNIT_TABLE_BYTES)?;
+            table.map(first, 0, UNIT_TABLE_BYTES, 0)?;
+            slots.map(first, 0, UNIT_SLOT_BYTES, UNIT_TABLE_BYTES)?;
             let window = Window::reserve(window_len)?;
             Ok(RendererGraphicsMemory {
-                table: Mutex::new(table),
-                slots: Mutex::new(slots),
-                window: Mutex::new(window),
+                layout: Layout::Device(DeviceViews {
+                    table: Mutex::new(table),
+                    slots: Mutex::new(slots),
+                    window: Mutex::new(window),
+                }),
             })
+        }
+
+        /// Whether the memory goes through fixed regions: every unit of the table is there from
+        /// the start, and a grant's pages are committed here rather than backed by the service.
+        pub fn is_fixed(&self) -> bool {
+            matches!(self.layout, Layout::Fixed(_))
         }
 
         /// The id in the grants table's header, which changes with each boot; `None` when the
@@ -587,44 +765,138 @@ mod system {
 
         /// The table's reservation in this process and its length.
         pub fn table(&self) -> (*mut u8, u64) {
-            let table = self.table.lock().unwrap_or_else(|e| e.into_inner());
-            (table.base, table.len)
+            match &self.layout {
+                Layout::Device(views) => {
+                    let table = views.table.lock().unwrap_or_else(|e| e.into_inner());
+                    (table.base, table.len)
+                }
+                Layout::Fixed(views) => (views.grants.as_ptr(), views.grants.len() as u64),
+            }
         }
 
-        /// The release slots' reservation in this process and its length.
+        /// The release slots' reservation in this process and its length: for fixed regions,
+        /// the start of the data region.
         pub fn slots(&self) -> (*mut u8, u64) {
-            let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-            (slots.base, slots.len)
+            match &self.layout {
+                Layout::Device(views) => {
+                    let slots = views.slots.lock().unwrap_or_else(|e| e.into_inner());
+                    (slots.base, slots.len)
+                }
+                Layout::Fixed(views) => (views.data.as_ptr(), views.slots_len),
+            }
         }
 
         /// The window's start in this process and its length.
         pub fn window(&self) -> (*mut u8, u64) {
-            let window = self.window.lock().unwrap_or_else(|e| e.into_inner());
-            (window.base, window.len)
+            match &self.layout {
+                Layout::Device(views) => {
+                    let window = views.window.lock().unwrap_or_else(|e| e.into_inner());
+                    (window.base, window.len)
+                }
+                Layout::Fixed(views) => (views.data.as_ptr(), views.window_len),
+            }
+        }
+
+        /// The units of the table there now: for fixed regions, every unit.
+        pub fn fixed_table_units(&self) -> Option<u64> {
+            self.is_fixed().then_some(FIXED_TABLE_UNITS)
         }
 
         /// Maps the section `name` that backs the piece at `offset` of the window; its start.
         pub fn map_piece(&self, name: &str, offset: u64, length: u64) -> io::Result<*mut u8> {
-            self.window
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .map(name, offset, length, 0)
+            match &self.layout {
+                Layout::Device(views) => views
+                    .window
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .map(name, offset, length, 0),
+                Layout::Fixed(_) => Err(io::Error::other(
+                    "fixed regions have no pieces of their own to map",
+                )),
+            }
         }
 
-        /// Unmaps the piece at `offset` and closes its section.
+        /// Unmaps the piece at `offset` and closes its section; for fixed regions, zeroes the
+        /// grant's pages and gives them back ([`RendererGraphicsMemory::commit_piece`]).
         pub fn unmap_piece(&self, offset: u64) {
-            self.window
+            match &self.layout {
+                Layout::Device(views) => views
+                    .window
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .unmap(offset),
+                Layout::Fixed(views) => views.release(offset),
+            }
+        }
+
+        /// Commits the pages of the grant of `length` bytes at `offset` of a fixed data region,
+        /// before the allocator writes its key, so the guest maps only committed pages. Pages
+        /// committed by an earlier grant cost nothing more. Fails when the system will not
+        /// commit them (its commit limit is reached), or for the device's window.
+        pub fn commit_piece(&self, offset: u64, length: u64) -> Result<(), String> {
+            let Layout::Fixed(views) = &self.layout else {
+                return Err("the device's window is backed by the service".into());
+            };
+            match offset.checked_add(length) {
+                Some(end) if offset >= views.slots_len && end <= views.window_len => {}
+                _ => return Err("the grant lies outside the data region".into()),
+            }
+            views.data.commit(offset as usize, length as usize)?;
+            views
+                .committed
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .unmap(offset)
+                .insert(offset, length);
+            Ok(())
+        }
+
+        /// The grants the table of fixed regions names now, as `(offset, length)`: what a
+        /// renderer before this one granted, whose pages are committed. The allocator keeps the
+        /// ones the guest holds and lets the others go. Empty for the device.
+        pub fn fixed_pieces(&self) -> Vec<(u64, u64)> {
+            let Layout::Fixed(views) = &self.layout else {
+                return Vec::new();
+            };
+            let table = views.grants.as_ptr();
+            let entries = table_slots(FIXED_TABLE_UNITS)
+                .min((views.grants.len() as u64 / GRANT_ENTRY_BYTES).saturating_sub(1));
+            let mut committed = views.committed.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pieces = Vec::new();
+            for slot in 0..entries {
+                let at = (slot + 1) * GRANT_ENTRY_BYTES;
+                // SAFETY: inside the committed table's view; the guest only reads it and no
+                // renderer writes it while this one has not attached yet.
+                let (offset, length) = unsafe {
+                    (
+                        std::ptr::read_volatile(table.add(at as usize + 8).cast::<u64>()),
+                        std::ptr::read_volatile(table.add(at as usize + 16).cast::<u64>()),
+                    )
+                };
+                let fits = offset
+                    .checked_add(length)
+                    .is_some_and(|end| end <= views.window_len);
+                if length == 0 || offset < views.slots_len || !fits {
+                    continue;
+                }
+                committed.insert(offset, length);
+                pieces.push((offset, length));
+            }
+            pieces
         }
 
         /// Maps the section `name` that backs the unit `unit` of the table: its part of the
         /// table where the table's reservation has the unit, and its part of the slots where
-        /// the slots' reservation has it.
+        /// the slots' reservation has it. Fixed regions hold every unit already.
         pub fn map_table_unit(&self, name: &str, unit: u64) -> io::Result<()> {
-            let mut table = self.table.lock().unwrap_or_else(|e| e.into_inner());
-            let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            let Layout::Device(views) = &self.layout else {
+                return if unit < FIXED_TABLE_UNITS {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("fixed regions hold no more units"))
+                };
+            };
+            let mut table = views.table.lock().unwrap_or_else(|e| e.into_inner());
+            let mut slots = views.slots.lock().unwrap_or_else(|e| e.into_inner());
             table.map(name, unit * UNIT_TABLE_BYTES, UNIT_TABLE_BYTES, 0)?;
             if let Err(error) = slots.map(
                 name,
@@ -638,16 +910,43 @@ mod system {
             Ok(())
         }
 
-        /// Unmaps the unit `unit` of the table and closes its section.
+        /// Unmaps the unit `unit` of the table and closes its section; fixed regions keep it.
         pub fn unmap_table_unit(&self, unit: u64) {
-            self.table
+            let Layout::Device(views) = &self.layout else {
+                return;
+            };
+            views
+                .table
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .unmap(unit * UNIT_TABLE_BYTES);
-            self.slots
+            views
+                .slots
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .unmap(unit * UNIT_SLOT_BYTES);
+        }
+    }
+
+    impl FixedViews {
+        /// Zeroes the pages of the grant at `offset` and gives them back to Windows, once the
+        /// guest has let go of it: the next grant there reads zeros, and the memory goes back
+        /// while the section keeps its commit until the VM stops.
+        fn release(&self, offset: u64) {
+            let Some(length) = self
+                .committed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&offset)
+            else {
+                return;
+            };
+            // SAFETY: a committed grant of this view, which neither the guest (it let go) nor
+            // the renderer (it dropped the grant) uses now.
+            unsafe {
+                std::ptr::write_bytes(self.data.as_ptr().add(offset as usize), 0, length as usize)
+            };
+            self.data.discard(offset as usize, length as usize);
         }
     }
 

@@ -192,7 +192,23 @@ pub fn prepare_section_with(
     length: u64,
     write: fn(&mut [u8], u64, u64) -> bool,
 ) -> io::Result<u64> {
-    if (pages.len() as u64) < length || pages.len() < SLOTS_START {
+    prepare_section_committing(pages, existed, length, SLOTS_START, &mut |bytes, id| {
+        write(&mut bytes[..24], id, length)
+    })
+}
+
+/// [`prepare_section`] for a region whose first `committed` bytes are committed from the start
+/// and handed to `write` with the new id: the graphics memory's fixed regions
+/// (`crate::graphics_region`) are made the same way. `write` is not asked for a header when it
+/// returns true without writing one.
+pub fn prepare_section_committing(
+    pages: &mut dyn SectionPages,
+    existed: bool,
+    length: u64,
+    committed: usize,
+    write: &mut dyn FnMut(&mut [u8], u64) -> bool,
+) -> io::Result<u64> {
+    if (pages.len() as u64) < length || pages.len() < committed || committed < 24 {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!(
@@ -206,14 +222,16 @@ pub fn prepare_section_with(
             pages.scrub(offset, len);
         }
     }
-    pages.commit(0, SLOTS_START).map_err(|why| {
+    pages.commit(0, committed).map_err(|why| {
         io::Error::new(
             why.kind(),
             format!("the region's header could not be committed ({why})"),
         )
     })?;
     let id = new_region_id();
-    write(pages.bytes_mut(0, 24), id, length);
+    if !write(pages.bytes_mut(0, committed), id) {
+        return Err(io::Error::other("the region has no room for its header"));
+    }
     Ok(id)
 }
 
@@ -287,6 +305,22 @@ mod system {
             length: u64,
             write: fn(&mut [u8], u64, u64) -> bool,
         ) -> io::Result<PictureSection> {
+            Self::create_committing(name, sddl, length, super::SLOTS_START, &mut |bytes, id| {
+                write(&mut bytes[..24], id, length)
+            })
+        }
+
+        /// [`PictureSection::create`] for a region whose first `committed` bytes are committed
+        /// from the start and handed to `write` with the new id
+        /// ([`super::prepare_section_committing`]): the graphics memory's fixed regions
+        /// (`crate::graphics_region`) are made the same way.
+        pub fn create_committing(
+            name: &str,
+            sddl: &str,
+            length: u64,
+            committed: usize,
+            write: &mut dyn FnMut(&mut [u8], u64) -> bool,
+        ) -> io::Result<PictureSection> {
             let sddl_w = wide(sddl);
             let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
             // SAFETY: a NUL-terminated SDDL string; the descriptor is freed below.
@@ -329,8 +363,9 @@ mod system {
             }
             let handle = Handle(handle);
             let mut view = View::map(handle.0)?;
-            let id = super::prepare_section_with(&mut view, existed, length, write)
-                .map_err(|why| io::Error::new(why.kind(), format!("{name}: {why}")))?;
+            let id =
+                super::prepare_section_committing(&mut view, existed, length, committed, write)
+                    .map_err(|why| io::Error::new(why.kind(), format!("{name}: {why}")))?;
             drop(view);
             Ok(PictureSection {
                 _handle: handle,
