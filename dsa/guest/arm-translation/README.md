@@ -85,6 +85,7 @@ before the patches changed. Each patch begins with what it changes and why.
 | `0002-name-the-host-function-in-bad-proxy-lines.patch` | Digitalis' `BAD proxy PRE-EXTRACT` debug line gave only an address; it now names the host function and its library |
 | `0003-report-a-bad-first-pointer-argument-once-per-process.patch` | The trampoline logged two lines on every call that passed a small value as its first pointer argument; a game that does it every frame wrote them every frame. It now logs one line, once per process. The call always goes ahead with the value unchanged |
 | `0004-lite-translator-compile-the-mte-tag-loads-and-stores.patch` | LDG and the other MTE tag loads and stores ended every region at the interpreter. Without tag storage they compile to what the interpreter does (a tag reads as 0, a tag store keeps nothing) |
+| `0005-lite-translator-store-exclusive-pair-within-the-temp-reserve.patch` | STXP/STLXP took more temps than the lite translator reserves for one instruction, so in a busy LL/SC loop they failed the region and ran in the interpreter on every pass. They now fit the reserve |
 
 `native_bridge_support` (the generated proxy tables) carries one patch:
 

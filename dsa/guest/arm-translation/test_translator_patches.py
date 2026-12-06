@@ -28,11 +28,13 @@ SHA512_PATCH = "0001-interpreter-sha512h-and-sha512h2-as-the-arm-arm-defines-the
 PROXY_LOG_PATCH = "0002-name-the-host-function-in-bad-proxy-lines.patch"
 PROXY_ONCE_PATCH = "0003-report-a-bad-first-pointer-argument-once-per-process.patch"
 MTE_PATCH = "0004-lite-translator-compile-the-mte-tag-loads-and-stores.patch"
+STXP_PATCH = "0005-lite-translator-store-exclusive-pair-within-the-temp-reserve.patch"
 TRANSLATOR_PATCHES = [
     SHA512_PATCH,
     PROXY_LOG_PATCH,
     PROXY_ONCE_PATCH,
     MTE_PATCH,
+    STXP_PATCH,
 ]
 NATIVE_BRIDGE_SUPPORT = "frameworks/libs/native_bridge_support"
 GL_SYNC_PATCH = "0001-gles-proxies-pass-sync-object-handles-as-integers.patch"
@@ -48,6 +50,8 @@ SYNC_FIRST = sorted(SYNC_FIRST + [n + "APPLE" for n in SYNC_FIRST[:5]]
 GL_TABLES = ["android_api/libGLESv2/proxy/trampolines_arm64_to_x86_64-inl.h",
              "android_api/libGLESv3/proxy/trampolines_arm64_to_x86_64-inl.h",
              "android_api/libEGL/proxy/opengl_trampolines-inl.h"]
+# The lite translator reserves this many temps for one instruction (allocator.h).
+RESERVED_TEMPS = 6
 
 # The lines of the SHA512H and SHA512H2 cases, as the patch writes them and as the pinned
 # translator had them.
@@ -230,6 +234,27 @@ def file_lines(patch, path_end, sign):
     return found
 
 
+def file_side(patch, path_end, sign):
+    """One side of a patch's hunks in the file whose path ends with `path_end`: the context
+    lines and the lines that side has (`-` for before the patch, `+` for after), in order."""
+    found, current, in_hunk = [], None, False
+    for line in patch.read_text(encoding="utf-8").splitlines():
+        if line.startswith("diff --git "):
+            current, in_hunk = line.split(" b/", 1)[1], False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and current.endswith(path_end) and line[:1] in (" ", sign):
+            found.append(line[1:].rstrip())
+    return found
+
+
+def between(lines, start, end):
+    """The lines after the first that contains `start`, up to the next that contains `end`."""
+    first = next(i for i, line in enumerate(lines) if start in line)
+    last = next(i for i in range(first + 1, len(lines)) if end in lines[i])
+    return lines[first + 1:last]
+
+
 def project_patches(android):
     """{(project path, patch name): patch file} for one Android version."""
     return {(project, patch.name): patch for project, patch in digitalis_lock.patch_files(android)}
@@ -277,6 +302,13 @@ def decode_ldg(insn):
     imm9 = (insn >> 12) & 0x1FF
     imm9 -= (imm9 & 0x100) << 1
     return insn & 0x1F, (insn >> 5) & 0x1F, imm9 * 16
+
+
+def decode_stlxp_x(insn):
+    """(rs, rt, rt2, rn) of a 64-bit STLXP, or None: 1 1 001000 0 0 1 Rs 1 Rt2 Rn Rt."""
+    if insn & 0xFFE08000 != 0xC8208000:
+        return None
+    return (insn >> 16) & 0x1F, insn & 0x1F, (insn >> 10) & 0x1F, (insn >> 5) & 0x1F
 
 
 class TranslatorPatchTests(unittest.TestCase):
@@ -412,6 +444,36 @@ class TranslatorPatchTests(unittest.TestCase):
             for opcode in ("kLdg", "kLdgm", "kStg", "kSt2g", "kStzg", "kStz2g", "kStgm", "kStzgm"):
                 self.assertIn(f"case Op::{opcode}:", body, opcode)
             self.assertNotIn("success_ = false", body)
+
+    def test_fr25_the_logged_stlxp_jit_breaks_are_tested_compiled(self):
+        # The owner's log named these two instructions as "JIT break".
+        self.assertEqual(decode_stlxp_x(0xC82BA801), (11, 1, 10, 0))  # stlxp w11, x1, x10, [x0]
+        self.assertEqual(decode_stlxp_x(0xC830BC0D), (16, 13, 15, 0))  # stlxp w16, x13, x15, [x0]
+        for version in self.lock["versions"]:
+            stxp = project_patches(version["android"])[(digitalis_lock.TRANSLATOR_PATH, STXP_PATCH)]
+            tests = "\n".join(file_lines(stxp, "exec_tests.cc", "+"))
+            self.assertIn("0xc82ba801", tests)
+            self.assertIn("0xc830bc0d", tests)
+            self.assertIn("Fr25StlxpCompilesUnderRegisterPressure", tests)
+
+    def test_fr25_store_exclusive_pair_fits_the_temp_reserve(self):
+        for version in self.lock["versions"]:
+            patch = project_patches(version["android"])[(digitalis_lock.TRANSLATOR_PATH, STXP_PATCH)]
+            after = file_side(patch, "lite_translator_int_carry_excl.inc", "+")
+            before = file_side(patch, "lite_translator_int_carry_excl.inc", "-")
+            pair32 = between(after, "if (args.size == 2) {", "} else if (args.size == 3) {")
+            pair64 = between(after, "} else if (args.size == 3) {", "// endregion")
+            # Besides its own temps an instruction may hold a spilled base and the TBI'd base;
+            # GetReg could add a temp per spilled Rt and Rt2, so the store does not call it.
+            for block, own in ((pair32, 1), (pair64, 3)):
+                self.assertEqual(sum("AllocTempReg()" in line for line in block), own, version)
+                self.assertFalse(any("GetReg(" in line for line in block), version)
+                self.assertLessEqual(own + 2, RESERVED_TEMPS)
+            # The code it replaces took five temps for the 64-bit pair, plus two more for a
+            # spilled Rt and Rt2: past the reserve, so the region failed under pressure.
+            old64 = between(before, "} else if (args.size == 3) {", "as_.Movq(base_save, base);")
+            self.assertEqual(sum("AllocTempReg()" in line for line in old64), 5)
+            self.assertGreater(5 + 2 + 2, RESERVED_TEMPS)
 
     def test_fr25_patch_texts_cite_no_planning_ids(self):
         # The patches end up in a tree outside this repository, where those IDs mean nothing.
