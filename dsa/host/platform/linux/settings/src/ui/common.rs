@@ -761,12 +761,12 @@ pub fn follow_status(widget: &impl IsA<gtk::Widget>, told: impl Fn(&News) + 'sta
                 Ok(connector) => connector,
                 Err(why) => {
                     let line = serde_json::json!({ "event": "unreachable", "reason": why });
-                    context.invoke(move || tell(&line));
+                    context.invoke(move || tell_followers(&line));
                     return;
                 }
             };
             dsa_cli::follow_status_json(None, &mut *connector, |line| {
-                context.invoke(move || tell(&line));
+                context.invoke(move || tell_followers(&line));
             });
         });
     if started.is_err() {
@@ -775,7 +775,7 @@ pub fn follow_status(widget: &impl IsA<gtk::Widget>, told: impl Fn(&News) + 'sta
 }
 
 /// Hands one line of the watch to every page that follows it.
-fn tell(line: &serde_json::Value) {
+fn tell_followers(line: &serde_json::Value) {
     let news = match line["event"].as_str() {
         Some("status") => News::Status(crate::model::Status::read(line)),
         Some("settings") => News::Settings,
