@@ -134,6 +134,12 @@ mkdir -p "$out"
     "$here/stencil_format_test.cpp" -o "$out/stencil_format_test"
 "$out/stencil_format_test"
 
+# What the renderer does when the GPU driver refuses a guest's pipeline: made again without the
+# app's pipeline cache, or the app's device reported lost, and one log line per process.
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$here/../include" \
+    "$here/pipeline_failure_test.cpp" -o "$out/pipeline_failure_test"
+"$out/pipeline_failure_test"
+
 # The upstream headers are not ours to warn about.
 upstream=(
     -isystem "$scratch/gfxstream/guest/OpenglSystemCommon"

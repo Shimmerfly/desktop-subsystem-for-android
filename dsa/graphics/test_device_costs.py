@@ -39,11 +39,13 @@ class DeviceCostTests(unittest.TestCase):
         self.assertIn("dispatch->vkCreateComputePipelines = counted_compute_pipelines;", wrap)
         for name in ("counted_graphics_pipelines(", "counted_compute_pipelines("):
             body = function(self.memory, "VKAPI_ATTR VkResult VKAPI_CALL " + name)
-            # Measured around the driver's call, and the driver's result returned as it is.
-            self.assertLess(body.index("const uint64_t before = dsa_gfx_private_bytes();"),
-                            body.index("const VkResult result = entries."))
-            self.assertIn("count_pipelines(count, before, dsa_gfx_private_bytes());", body)
-            self.assertIn("return result;", body)
+            self.assertIn("return create_pipelines(", body)
+        # Measured around the driver's calls (a refused pipeline may be tried twice).
+        create = function(self.memory, "VkResult create_pipelines(")
+        self.assertLess(create.index("const uint64_t before = dsa_gfx_private_bytes();"),
+                        create.index("dsa::createPipelines("))
+        self.assertLess(create.index("dsa::createPipelines("),
+                        create.index("count_pipelines(count, before, dsa_gfx_private_bytes());"))
 
     def test_nfr1_a_guest_device_is_noted_on_its_own_process_only(self):
         wrap = function(self.memory, "void wrap_device_table(VkDevice device, VulkanDispatch* dispatch)")
