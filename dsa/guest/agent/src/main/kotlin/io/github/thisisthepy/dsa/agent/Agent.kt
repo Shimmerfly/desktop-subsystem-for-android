@@ -87,6 +87,7 @@ import io.github.thisisthepy.dsa.agent.settings.SystemSettingsSync
 import io.github.thisisthepy.dsa.agent.tasks.AppInfoSource
 import io.github.thisisthepy.dsa.agent.tasks.BackStacks
 import io.github.thisisthepy.dsa.agent.tasks.FullScreenHolds
+import io.github.thisisthepy.dsa.agent.tasks.ReturnSizes
 import io.github.thisisthepy.dsa.agent.tasks.WindowingChange
 import io.github.thisisthepy.dsa.agent.tasks.InstalledAppReporter
 import io.github.thisisthepy.dsa.agent.tasks.LauncherApp
@@ -107,11 +108,13 @@ import io.github.thisisthepy.dsa.agent.widgets.WidgetManager
 import io.github.thisisthepy.dsa.agent.widgets.WidgetPlatform
 import io.github.thisisthepy.dsa.agent.widgets.WidgetStore
 import io.github.thisisthepy.dsa.agent.windowing.ForcedDensity
+import io.github.thisisthepy.dsa.agent.windowing.FrameworkReturnSizes
 import io.github.thisisthepy.dsa.agent.windowing.KeepFocus
 import io.github.thisisthepy.dsa.agent.windowing.FreeformSetup
 import io.github.thisisthepy.dsa.agent.windowing.GestureExclusion
 import io.github.thisisthepy.dsa.agent.windowing.BelowTitleBar
 import io.github.thisisthepy.dsa.agent.windowing.CaptionInsets
+import io.github.thisisthepy.dsa.agent.windowing.Size
 import io.github.thisisthepy.dsa.agent.windowing.TaskArranger
 import io.github.thisisthepy.dsa.agent.windowing.WindowingControl
 import io.github.thisisthepy.dsa.agent.backup.BackupManagerPort
@@ -556,6 +559,11 @@ class Agent(
     private val belowTitleBar = BelowTitleBar()
     private val forcedDensity = ForcedDensity(actions, log)
     private val keepFocus = KeepFocus(actions, log)
+
+    // The size each task returns to as an activity on top of it finishes, which the framework
+    // gives it before the activity below resumes, and the agent where the framework cannot.
+    private val returnSizes = ReturnSizes()
+    private val frameworkReturnSizes = FrameworkReturnSizes(actions, log)
     private val fullScreenHolds = FullScreenHolds()
     private val installed = InstalledAppReporter(ownPackage) { frame -> channel.send(frame) }
     private val shortcutReporter = ShortcutReporter(ownPackage) { frame -> channel.send(frame) }
@@ -1132,6 +1140,19 @@ class Agent(
                 fullScreenHolds.hostSays(result.taskId, result.inWindow)
                 requestRefresh()
             }
+            is RequestResult.ReturnSize -> {
+                log.info(
+                    if (result.width == 0) {
+                        "task ${result.taskId} has no size to return to when its top activity finishes"
+                    } else {
+                        "task ${result.taskId} returns to ${result.width}x${result.height} when its top activity finishes"
+                    },
+                )
+                if (!returnSizes.hostSays(result.taskId, result.width, result.height)) {
+                    log.warn("task ${result.taskId}'s activities were not read yet; its size to return to is the framework's alone")
+                }
+                frameworkReturnSizes.give(result.taskId, result.width, result.height)
+            }
             is RequestResult.CaptionCompat -> {
                 log.info("${result.belowTitleBar.size} apps start below the title bar")
                 belowTitleBar.hostSays(result.belowTitleBar)
@@ -1473,6 +1494,12 @@ class Agent(
         // A task whose app left freeform goes back to its window when the host says so, and is
         // reported at its window's bounds from the start.
         val (running, windowing) = fullScreenHolds.apply(stacked)
+        // An activity the task's window took another size for has finished: the task takes its
+        // size from before, if the framework has not given it already.
+        for (back in returnSizes.apply(stacked)) {
+            log.info("task ${back.taskId} returns to ${back.width}x${back.height}: the activity it was sized for has finished")
+            arranger.resize(back.taskId, Size(back.width, back.height), live = false)
+        }
         // Bluetooth is on while an app that uses it has a window (or works without one, which
         // BluetoothUse follows itself), connected or not.
         try {
