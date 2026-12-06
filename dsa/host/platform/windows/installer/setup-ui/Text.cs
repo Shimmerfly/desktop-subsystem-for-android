@@ -811,6 +811,69 @@ namespace Dsa.Setup
             "Komputer ini sudah memiliki Desktop Subsystem for Android yang lebih baru, jadi penyiapan tidak perlu melakukan apa pun.",
             "Bu bilgisayarda zaten daha yeni bir Desktop Subsystem for Android var, bu yüzden kurulumun yapacağı bir şey yok.");
 
+        // The ARM64 package on an ARM64 PC without .NET Framework 4.8.1: what is needed, then
+        // the sentence around the link to Microsoft's download page (before it, the link, after).
+        public static string NetFrameworkHeader => Pick(
+            ".NET Framework 4.8.1 is needed",
+            ".NET Framework 4.8.1이 필요합니다",
+            ".NET Framework 4.8.1 が必要です",
+            "需要 .NET Framework 4.8.1",
+            "需要 .NET Framework 4.8.1",
+            "Se necesita .NET Framework 4.8.1",
+            ".NET Framework 4.8.1 est requis",
+            ".NET Framework 4.8.1 wird benötigt",
+            "É necessário o .NET Framework 4.8.1",
+            "Требуется .NET Framework 4.8.1",
+            "È necessario .NET Framework 4.8.1",
+            "Cần .NET Framework 4.8.1",
+            ".NET Framework 4.8.1 diperlukan",
+            ".NET Framework 4.8.1 gerekiyor");
+        public static string NetFrameworkBefore => Pick(
+            "The ARM64 version of Desktop Subsystem for Android needs .NET Framework 4.8.1 or later, which this PC does not have. Setup has changed nothing. Get it through Windows Update or from ",
+            "ARM64용 Desktop Subsystem for Android에는 .NET Framework 4.8.1 이상이 필요한데, 이 PC에는 없습니다. 설치 프로그램은 아무것도 바꾸지 않았습니다. Windows 업데이트나 ",
+            "ARM64 版の Desktop Subsystem for Android には .NET Framework 4.8.1 以降が必要ですが、この PC にはありません。セットアップは何も変更していません。Windows Update または ",
+            "ARM64 版 Desktop Subsystem for Android 需要 .NET Framework 4.8.1 或更高版本，而这台电脑上没有。安装程序未做任何更改。请通过 Windows 更新或 ",
+            "ARM64 版 Desktop Subsystem for Android 需要 .NET Framework 4.8.1 或更新版本，而這台電腦上沒有。安裝程式未做任何變更。請透過 Windows Update 或 ",
+            "La versión ARM64 de Desktop Subsystem for Android necesita .NET Framework 4.8.1 o posterior, y este equipo no lo tiene. La instalación no ha cambiado nada. Consígalo en Windows Update o en ",
+            "La version ARM64 de Desktop Subsystem for Android nécessite .NET Framework 4.8.1 ou version ultérieure, absent de ce PC. L'installation n'a rien modifié. Obtenez-le via Windows Update ou sur ",
+            "Die ARM64-Version von Desktop Subsystem for Android benötigt .NET Framework 4.8.1 oder höher, das auf diesem PC fehlt. Das Setup hat nichts geändert. Installieren Sie es über Windows Update oder von ",
+            "A versão ARM64 do Desktop Subsystem for Android precisa do .NET Framework 4.8.1 ou posterior, que este PC não tem. A instalação não alterou nada. Obtenha-o pelo Windows Update ou na ",
+            "Версии Desktop Subsystem for Android для ARM64 нужна платформа .NET Framework 4.8.1 или новее, а на этом компьютере её нет. Установка ничего не изменила. Установите её через Центр обновления Windows или со ",
+            "La versione ARM64 di Desktop Subsystem for Android richiede .NET Framework 4.8.1 o versione successiva, che questo PC non ha. L'installazione non ha modificato nulla. Ottienilo tramite Windows Update o dalla ",
+            "Phiên bản ARM64 của Desktop Subsystem for Android cần .NET Framework 4.8.1 trở lên, nhưng máy tính này chưa có. Trình cài đặt chưa thay đổi gì. Hãy cài đặt qua Windows Update hoặc từ ",
+            "Versi ARM64 Desktop Subsystem for Android memerlukan .NET Framework 4.8.1 atau yang lebih baru, yang tidak ada di PC ini. Penyiapan belum mengubah apa pun. Dapatkan melalui Windows Update atau dari ",
+            "Desktop Subsystem for Android'in ARM64 sürümü .NET Framework 4.8.1 veya üstünü gerektirir ve bu bilgisayarda yok. Kurulum hiçbir şeyi değiştirmedi. Windows Update üzerinden ya da ");
+        public static string NetFrameworkLink => Pick(
+            "Microsoft's .NET Framework 4.8.1 download page",
+            "Microsoft의 .NET Framework 4.8.1 다운로드 페이지",
+            "Microsoft の .NET Framework 4.8.1 ダウンロード ページ",
+            "Microsoft 的 .NET Framework 4.8.1 下载页面",
+            "Microsoft 的 .NET Framework 4.8.1 下載頁面",
+            "la página de descarga de .NET Framework 4.8.1 de Microsoft",
+            "la page de téléchargement de .NET Framework 4.8.1 de Microsoft",
+            "Microsofts Downloadseite für .NET Framework 4.8.1",
+            "página de download do .NET Framework 4.8.1 da Microsoft",
+            "страницы загрузки .NET Framework 4.8.1 на сайте Microsoft",
+            "pagina di download di .NET Framework 4.8.1 di Microsoft",
+            "trang tải xuống .NET Framework 4.8.1 của Microsoft",
+            "halaman unduhan .NET Framework 4.8.1 dari Microsoft",
+            "Microsoft'un .NET Framework 4.8.1 indirme sayfasından");
+        public static string NetFrameworkAfter => Pick(
+            ", then run setup again.",
+            "에서 받아 설치한 뒤 설치 프로그램을 다시 실행하세요.",
+            " から入手してインストールし、セットアップをもう一度実行してください。",
+            "获取并安装，然后再次运行安装程序。",
+            "取得並安裝，然後再次執行安裝程式。",
+            " y vuelva a ejecutar la instalación.",
+            ", puis relancez l'installation.",
+            " und führen Sie das Setup dann erneut aus.",
+            " e execute a instalação novamente.",
+            ", затем снова запустите установку.",
+            ", quindi esegui di nuovo l'installazione.",
+            ", rồi chạy lại trình cài đặt.",
+            ", lalu jalankan penyiapan lagi.",
+            " yükleyin, ardından kurulumu yeniden çalıştırın.");
+
         public static string HelpHeader => Pick(
             "Setup help",
             "설치 도움말",

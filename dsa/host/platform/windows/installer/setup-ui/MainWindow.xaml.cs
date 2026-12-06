@@ -86,6 +86,27 @@ namespace Dsa.Setup
             this.Announce(ScreenReader.Announcement(Text.NewerHeader, Text.NewerText));
         }
 
+        /// <summary>
+        /// The ARM64 package on an ARM64 PC without .NET Framework 4.8.1: setup has changed
+        /// nothing and stops here. It says what is needed and how to get it (Windows Update, or
+        /// Microsoft's download page as a link), and offers only Close.
+        /// </summary>
+        internal void ShowNetFrameworkNeeded()
+        {
+            this.SetResult(Badge.Error, Text.NetFrameworkHeader, null, false);
+            var text = this.ResultText.Inlines;
+            text.Add(new Run(Text.NetFrameworkBefore));
+            var link = this.Link(Text.NetFrameworkLink, () => SetupApplication.Open(NetFrameworkCheck.DownloadUrl));
+            // The address, for a mouse pointer and a screen reader, beside the words the link shows.
+            link.ToolTip = NetFrameworkCheck.DownloadUrl;
+            AutomationProperties.SetHelpText(link, NetFrameworkCheck.DownloadUrl);
+            text.Add(link);
+            text.Add(new Run(Text.NetFrameworkAfter));
+            this.Show(Screen.Result, close: true);
+            this.Announce(ScreenReader.Announcement(Text.NetFrameworkHeader,
+                Text.NetFrameworkBefore + Text.NetFrameworkLink + Text.NetFrameworkAfter));
+        }
+
         internal void ShowHelp()
         {
             this.Show(Screen.Help, close: true);

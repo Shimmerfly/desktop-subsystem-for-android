@@ -7,6 +7,7 @@ namespace Dsa.Setup
     using System.Windows;
     using System.Windows.Interop;
     using System.Windows.Threading;
+    using Microsoft.Win32;
     using WixToolset.BootstrapperApplicationApi;
     using ErrorEventArgs = WixToolset.BootstrapperApplicationApi.ErrorEventArgs;
     using StartupEventArgs = WixToolset.BootstrapperApplicationApi.StartupEventArgs;
@@ -27,6 +28,8 @@ namespace Dsa.Setup
         private const int ErrorSuccessRebootRequired = 3010;
         private const int HresultUserExit = unchecked((int)0x80070642);
         private const int HresultCancelled = unchecked((int)0x800704C7);
+        /// <summary>ERROR_INSTALL_FAILURE as an HRESULT: setup ends with exit code 1603.</summary>
+        private const int HresultInstallFailure = unchecked((int)0x80070643);
 
         private static readonly Regex ActionStart = new Regex(
             @"^Action\s+\d+:\d+:\d+:\s+(?<name>[^.]*)\.\s*(?<text>.*)$",
@@ -126,23 +129,41 @@ namespace Dsa.Setup
 
             try
             {
-                if (this.command.Display == Display.Full || this.command.Display == Display.Passive)
+                if (this.NetFrameworkMissing())
                 {
-                    this.window = new MainWindow(this);
-                    this.window.Closed += (sender, e) => this.dispatcher.InvokeShutdown();
-                    this.window.Show();
-                    this.parentWindow = this.window.Handle;
-                    this.Log("window manager answered: " + Palette.BackdropResult);
+                    // Nothing is detected, planned or offered. The full screens say what is
+                    // missing and where to get it, with only a Close button; quiet and passive
+                    // runs show nothing and end with the log line and this failure.
+                    this.result = HresultInstallFailure;
+                    if (this.command.Display == Display.Full)
+                    {
+                        this.window = new MainWindow(this);
+                        this.window.Closed += (sender, e) => this.dispatcher.InvokeShutdown();
+                        this.window.ShowNetFrameworkNeeded();
+                        this.window.Show();
+                        Dispatcher.Run();
+                    }
                 }
                 else
                 {
-                    // The engine wants a parent window for apply even when nothing is shown.
-                    this.hiddenWindow = new HwndSource(new HwndSourceParameters("DsaSetup") { Width = 0, Height = 0, WindowStyle = 0 });
-                    this.parentWindow = this.hiddenWindow.Handle;
-                }
+                    if (this.command.Display == Display.Full || this.command.Display == Display.Passive)
+                    {
+                        this.window = new MainWindow(this);
+                        this.window.Closed += (sender, e) => this.dispatcher.InvokeShutdown();
+                        this.window.Show();
+                        this.parentWindow = this.window.Handle;
+                        this.Log("window manager answered: " + Palette.BackdropResult);
+                    }
+                    else
+                    {
+                        // The engine wants a parent window for apply even when nothing is shown.
+                        this.hiddenWindow = new HwndSource(new HwndSourceParameters("DsaSetup") { Width = 0, Height = 0, WindowStyle = 0 });
+                        this.parentWindow = this.hiddenWindow.Handle;
+                    }
 
-                this.engine.Detect(this.parentWindow);
-                Dispatcher.Run();
+                    this.engine.Detect(this.parentWindow);
+                    Dispatcher.Run();
+                }
             }
             catch (Exception e)
             {
@@ -232,6 +253,75 @@ namespace Dsa.Setup
             var value = VirtualizationOffer.PropertyValue(interactive, commandLine, offered, agreed);
             this.engine.SetVariableString(VirtualizationOffer.Variable, value, false);
             this.Log(VirtualizationOffer.Variable + " is " + value);
+        }
+
+        /// <summary>
+        /// Whether this is the ARM64 package on an ARM64 PC without .NET Framework 4.8.1, which
+        /// the settings app and the APK Installer of this package need to start. Checked once,
+        /// before anything is detected, planned or changed. The registry is read only when the
+        /// rule applies (never for the x64 package), and once.
+        /// </summary>
+        private bool NetFrameworkMissing()
+        {
+            var action = this.command.Action.ToString();
+            if (NetFrameworkCheck.Exempt(action))
+            {
+                return false;
+            }
+
+            var package = this.ReadVariable("PackageArchitecture");
+            if (!string.Equals(package, NetFrameworkCheck.PackageArm64, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            // The machine's own processor, from the engine's built-in variable: setup runs as an
+            // x64 program, which ARM64 Windows emulates, so its own process would say x64.
+            long? machine = null;
+            try
+            {
+                machine = this.engine.GetVariableNumeric("NativeMachine");
+            }
+            catch (Exception e)
+            {
+                this.Log("could not read the machine's processor: " + e.Message);
+            }
+
+            if (!NetFrameworkCheck.Applies(machine, package))
+            {
+                return false;
+            }
+
+            int? release = null;
+            try
+            {
+                // The 64-bit view is the machine's native one, which x64 and ARM64 programs share
+                // on ARM64 Windows.
+                using (var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                using (var key = root.OpenSubKey(NetFrameworkCheck.Key))
+                {
+                    if (key?.GetValue(NetFrameworkCheck.ValueName) is int value)
+                    {
+                        release = value;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                this.Log("could not read the .NET Framework version: " + e.Message);
+            }
+
+            var found = release.HasValue ? release.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "none";
+            if (!NetFrameworkCheck.Stops(machine, package, release))
+            {
+                this.Log(".NET Framework Release " + found + " is 4.8.1 or later, as the ARM64 package needs");
+                return false;
+            }
+
+            this.Log("stopped before changing anything: this ARM64 package needs .NET Framework 4.8.1 or later (Release " +
+                     NetFrameworkCheck.Release481 + " or higher under HKLM\\" + NetFrameworkCheck.Key + "), and this PC has Release " +
+                     found + ". Get it through Windows Update or from " + NetFrameworkCheck.DownloadUrl + ", then run setup again.");
+            return true;
         }
 
         /// <summary>Cancel during apply. Returns false when the user chose to keep going.</summary>

@@ -1897,6 +1897,12 @@ jobs:
           # whose "o" keeps files of an equal version.
           $applied = Select-String -Path bundle-install.log -Pattern 'Applying execute package: DsaPackage' | Select-Object -First 1
           if (-not $applied) { throw "bundle-install.log does not say how the package was run" }
+          # The arm64 setup.exe read .NET Framework's version on this ARM64 runner (which has
+          # 4.8.1) and went on; the x64 one never reads it.
+          $netfx = Select-String -Path bundle-install.log -SimpleMatch -Pattern 'is 4.8.1 or later, as the ARM64 package needs' | Select-Object -First 1
+          if ($env:DSA_ARCH -eq 'arm64' -and -not $netfx) { throw "the arm64 setup.exe did not check .NET Framework 4.8.1" }
+          if ($env:DSA_ARCH -ne 'arm64' -and $netfx) { throw "the x64 setup.exe checked .NET Framework 4.8.1: $($netfx.Line)" }
+          if (Select-String -Path bundle-install.log -SimpleMatch -Pattern 'stopped before changing anything' -Quiet) { throw "setup.exe stopped for .NET Framework 4.8.1 on a runner that has it" }
           if ($applied.Line -notmatch 'REINSTALLMODE="[b-z]*a[b-z]*"') { throw "setup.exe ran the package without the a of REINSTALLMODE: $($applied.Line)" }
           $service = Get-Service DsaHost
           if ($service.Status -ne 'Running') { throw "DsaHost is $($service.Status)" }
