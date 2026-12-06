@@ -3,9 +3,10 @@ top activity finishes, before the activity below resumes (0019, in services.jar)
 
 The DSA agent gives the size through the window manager's shell command dsa-return-size, for
 the task's top activity, as the host says: the window's size before it filled its monitor for
-that activity, or before it turned to the orientation the activity declares. When the app
-finishes that activity and it is still the top of its freeform task with an activity below, the
-task takes the size before the activity is made finishing, so the activity below resumes at the
+that activity, or before it turned to the orientation the activity declares. When that activity
+finishes in any way (ActivityRecord.finishIfPossible, which every finish goes through) and it is
+still the top of its freeform task with an activity below, the task takes the size before the
+activity is made finishing, so the activity below resumes at the
 size it had and is not relaunched. Whether the patch applies to the pinned source, after 0012,
 is checked by .github/scripts/framework/check-patches.sh in the framework build; these tests
 check what it changes and that it changes nothing for a task the agent gave no size."""
@@ -19,10 +20,10 @@ BASE = HERE / "patches/frameworks/base"
 VERSIONS = ("android16", "android17")
 COMMITS = {"android16": "45034f0663f960d9ee5fb0a101a4732b71f6e2f4",
            "android17": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d"}
-CONTROLLER = "services/core/java/com/android/server/wm/ActivityClientController.java"
+RECORD = "services/core/java/com/android/server/wm/ActivityRecord.java"
 HELPER = "services/core/java/com/android/server/wm/DsaReturnSizes.java"
 SHELL = "services/core/java/com/android/server/wm/WindowManagerShellCommand.java"
-FILES = [CONTROLLER, HELPER, SHELL]
+FILES = [RECORD, HELPER, SHELL]
 
 
 def patch(android):
@@ -70,25 +71,38 @@ class ReturnSizePatchTests(unittest.TestCase):
     def test_fr30_the_patch_changes_the_window_manager_only(self):
         for android in VERSIONS:
             headers = [l for l in patch(android).splitlines() if l.startswith(("--- ", "+++ "))]
-            expected = [f"--- a/{CONTROLLER}", f"+++ b/{CONTROLLER}",
+            expected = [f"--- a/{RECORD}", f"+++ b/{RECORD}",
                         "--- /dev/null", f"+++ b/{HELPER}",
                         f"--- a/{SHELL}", f"+++ b/{SHELL}"]
             self.assertEqual(headers, expected, android)
-            self.assertEqual(lines(patch(android), "-", CONTROLLER), [], android)
+            self.assertEqual(lines(patch(android), "-", RECORD), [], android)
             self.assertEqual(lines(patch(android), "-", SHELL), [], android)
 
     def test_fr30_the_task_returns_before_the_activity_is_made_finishing(self):
         for android in VERSIONS:
             text = patch(android)
-            hunk = lines(text, " ", CONTROLLER) + lines(text, "+", CONTROLLER)
-            self.assertIn("                    DsaReturnSizes.beforeFinish(r);", hunk, android)
-            # The call stands right before the app's finish of the activity, in the branch that
-            # keeps the task, so a finish that removes the task returns nothing.
-            joined = "\n".join(l for l in text.splitlines())
-            call = joined.index("+                    DsaReturnSizes.beforeFinish(r);")
-            finish = joined.index(' r.finishIfPossible(resultCode, resultData, resultGrants, "app-request",')
-            self.assertLess(call, finish, android)
-            self.assertIn("                } else {", lines(text, " ", CONTROLLER), android)
+            context = lines(text, " ", RECORD)
+            hunk = [l for l in text.splitlines()]
+            # The call stands in ActivityRecord.finishIfPossible, which every way an activity
+            # finishes goes through (finish, Back, finishAffinity, a parent's
+            # finishActivity(requestCode), navigateUpTo, a cleared task), after its checks for a
+            # finish already under way and inside the layout it defers, right before the
+            # activity is made finishing.
+            call = hunk.index("+            DsaReturnSizes.beforeFinish(this);")
+            self.assertEqual(hunk[call - 3], "         mAtmService.deferWindowLayout();", android)
+            self.assertEqual(hunk[call - 2], "         try {", android)
+            self.assertEqual(hunk[call + 1], "             makeFinishingLocked();", android)
+            self.assertIn("            mTaskSupervisor.mNoHistoryActivities.remove(this);", context,
+                          android)
+            # Not only the app's own finish: nothing is added to ActivityClientController.
+            self.assertNotIn("ActivityClientController.java", text, android)
+
+    def test_fr30_the_hook_stands_where_the_pinned_source_has_it(self):
+        # The hunk's lines are counted after 0010 and 0011, which add 17 and 19 lines above it.
+        starts = {"android16": 3660, "android17": 3682}
+        for android, start in starts.items():
+            headers = [l for l in patch(android).splitlines() if l.startswith("@@")]
+            self.assertTrue(headers[0].startswith(f"@@ -{start},6 +{start},9 @@"), android)
 
     def test_fr30_only_the_top_activity_of_a_freeform_task_with_one_below_returns_it(self):
         for android in VERSIONS:
@@ -99,6 +113,8 @@ class ReturnSizePatchTests(unittest.TestCase):
             self.assertIn("if (size == null) {\n            return;", before, android)
             self.assertIn("!task.inFreeformWindowingMode()", before, android)
             self.assertIn("task.getTopNonFinishingActivity() != r", before, android)
+            # A task cleared to start another activity in it has nothing below to come back.
+            self.assertIn("task.isClearingToReuseTask()", before, android)
             self.assertIn("task.getActivity(a -> !a.finishing && a != r) == null", before, android)
             # The left and top stay; only the size changes, and only the task's bounds.
             self.assertIn("bounds.right = bounds.left + size[0];", before, android)

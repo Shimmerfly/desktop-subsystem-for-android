@@ -1148,10 +1148,14 @@ class Agent(
                         "task ${result.taskId} returns to ${result.width}x${result.height} when its top activity finishes"
                     },
                 )
-                if (!returnSizes.hostSays(result.taskId, result.width, result.height)) {
-                    log.warn("task ${result.taskId}'s activities were not read yet; its size to return to is the framework's alone")
+                // DSA's framework returns the task itself, whichever way the activity finishes,
+                // before the one below resumes. Only an image without that change leaves it to
+                // the agent, which can do it only once it reads that the activity has gone.
+                if (frameworkReturnSizes.available) {
+                    frameworkReturnSizes.give(result.taskId, result.width, result.height)
+                } else if (!returnSizes.hostSays(result.taskId, result.width, result.height)) {
+                    log.warn("task ${result.taskId}'s activities were not read yet; it cannot return to its size when its top activity finishes")
                 }
-                frameworkReturnSizes.give(result.taskId, result.width, result.height)
             }
             is RequestResult.CaptionCompat -> {
                 log.info("${result.belowTitleBar.size} apps start below the title bar")
@@ -1494,8 +1498,8 @@ class Agent(
         // A task whose app left freeform goes back to its window when the host says so, and is
         // reported at its window's bounds from the start.
         val (running, windowing) = fullScreenHolds.apply(stacked)
-        // An activity the task's window took another size for has finished: the task takes its
-        // size from before, if the framework has not given it already.
+        // An activity the task's window took another size for has finished on an image whose
+        // framework cannot return the task: the task takes its size from before.
         for (back in returnSizes.apply(stacked)) {
             log.info("task ${back.taskId} returns to ${back.width}x${back.height}: the activity it was sized for has finished")
             arranger.resize(back.taskId, Size(back.width, back.height), live = false)

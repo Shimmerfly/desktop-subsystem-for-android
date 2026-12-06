@@ -462,9 +462,9 @@ message SetTaskFullScreen {
 //
 // The agent ties the size to the task's top activity when the message arrives, and gives it to
 // the framework (the window manager's shell command dsa-return-size), which gives the task that
-// size while the activity finishes, before the activity below resumes. On an image whose
-// framework lacks that change, or for an activity that leaves in a way the framework does not
-// see, the agent gives the task the size as soon as it reads that the activity has gone.
+// size while the activity finishes, in whatever way it finishes, before the activity below
+// resumes. Only on an image whose framework lacks that change does the agent give the task the
+// size itself, as soon as it reads that the activity has gone.
 message SetTaskReturnSize {
   int32 task_id = 1;
   uint32 width = 2;

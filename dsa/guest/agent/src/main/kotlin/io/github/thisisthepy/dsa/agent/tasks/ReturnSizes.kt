@@ -9,13 +9,11 @@ data class ReturnTo(val taskId: Int, val width: Int, val height: Int)
  * clear request to fill the screen, or the fixed orientation the activity declares). The
  * activity below then comes back at the size it had, and Android does not relaunch it.
  *
- * DSA's framework gives the task the size itself while the activity finishes, before the one
- * below resumes (the window manager's dsa-return-size, given the same sizes). This is the same
- * rule from the agent's side, for whatever the framework does not see: an image without that
- * change, or an activity that leaves by another way than finishing on its own. The agent reads
- * that the activity has gone only after the one below resumed, so the task takes the size
- * late there, and it is the same size. Where the framework did it, the task has the size
- * already and nothing is asked.
+ * DSA's framework gives the task the size itself while the activity finishes, in whatever way
+ * it finishes, before the one below resumes (the window manager's dsa-return-size, given the
+ * same sizes). This is the same rule from the agent's side, used only on an image without that
+ * change: the agent reads that the activity has gone only after the one below resumed, so the
+ * task takes the size late there. A task that has the size already is asked for nothing.
  *
  * Each size belongs to the activity on top when the host gave it, and to how deep the task's
  * stack was then: the activity has finished once the stack is less deep and another activity

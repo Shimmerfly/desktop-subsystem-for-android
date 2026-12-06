@@ -16,34 +16,38 @@ says; without arguments the command prints "supported", which is how the agent t
 with this change from one without it. The size is kept with the activity, in a weak map, and
 ends with it.
 
-When the app finishes that activity (ActivityClientController.finishActivity, the call behind
-Activity.finish and Back), and it is still the top activity of its freeform task with another
-activity below it, the task takes the size before the activity is made finishing: its left and
-top stay. Only the task's bounds change there. Nothing ensures the activity's configuration
-before it finishes, and a finishing activity is not relaunched, so the activity that finishes
-is not relaunched for the size either. The activity below is stopped and invisible until then,
-so it resumes with its configuration unchanged, and is not relaunched.
+When that activity finishes in any way (ActivityRecord.finishIfPossible, which Activity.finish,
+Back, finishAffinity, a parent's finishActivity(requestCode), navigateUpTo, a task cleared to
+an activity below and the window manager's own finishes all go through), and it is still the
+top activity of its freeform task with another activity below it, the task takes the size
+before the activity is made finishing: its left and top stay. Only the task's bounds change
+there, inside the layout the finish defers. Nothing ensures the activity's configuration before
+it finishes, and a finishing activity is not relaunched, so the activity that finishes is not
+relaunched for the size either. The activity below is stopped and invisible until then, so it
+resumes with its configuration unchanged, and is not relaunched.
 
 Nothing changes for a task the agent gave no size, for an activity that is not on top, for the
-last activity of a task (the task ends), for a finish that removes the task, and for a task
-that is not freeform.
+last activity of a task (the task ends), for a task cleared to start another activity in it,
+and for a task that is not freeform.
 
 It applies after 0012, whose shell command it is listed after; check-patches.sh checks that
 it applies to the pinned source.
 
 Applies to frameworks/base at 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
 ---
-diff --git a/services/core/java/com/android/server/wm/ActivityClientController.java b/services/core/java/com/android/server/wm/ActivityClientController.java
---- a/services/core/java/com/android/server/wm/ActivityClientController.java
-+++ b/services/core/java/com/android/server/wm/ActivityClientController.java
-@@ -600,4 +600,7 @@
-                     r.mRelaunchReason = RELAUNCH_REASON_NONE;
-                 } else {
-+                    // DSA: the task returns to the size the DSA agent gave it for this
-+                    // activity, before the activity below resumes and could be relaunched.
-+                    DsaReturnSizes.beforeFinish(r);
-                     r.finishIfPossible(resultCode, resultData, resultGrants, "app-request",
-                             true /* oomAdj */);
+diff --git a/services/core/java/com/android/server/wm/ActivityRecord.java b/services/core/java/com/android/server/wm/ActivityRecord.java
+--- a/services/core/java/com/android/server/wm/ActivityRecord.java
++++ b/services/core/java/com/android/server/wm/ActivityRecord.java
+@@ -3682,6 +3682,9 @@
+         mAtmService.deferWindowLayout();
+         try {
+             mTaskSupervisor.mNoHistoryActivities.remove(this);
++            // DSA: the task returns to the size the DSA agent gave it for this activity,
++            // before the activity below resumes and could be relaunched.
++            DsaReturnSizes.beforeFinish(this);
+             makeFinishingLocked();
+             // Make a local reference to its task since this.task could be set to null once this
+             // activity is destroyed and detached from task.
 diff --git a/services/core/java/com/android/server/wm/DsaReturnSizes.java b/services/core/java/com/android/server/wm/DsaReturnSizes.java
 new file mode 100644
 --- /dev/null
@@ -81,11 +85,11 @@ new file mode 100644
 +    }
 +
 +    /**
-+     * Called under the global lock when the app asks to finish {@code r}, before it is made
-+     * finishing. When {@code r} has a size and is still the top activity of its freeform task
-+     * with another activity below it, the task takes the size, keeping its left and top. Only
-+     * the task's bounds change: nothing ensures {@code r}'s configuration before it finishes,
-+     * and the activity below, stopped until now, resumes at the size it had.
++     * Called under the global lock whenever {@code r} is to finish, in any way, before it is
++     * made finishing. When {@code r} has a size and is still the top activity of its freeform
++     * task with another activity below it, the task takes the size, keeping its left and top.
++     * Only the task's bounds change: nothing ensures {@code r}'s configuration before it
++     * finishes, and the activity below, stopped until now, resumes at the size it had.
 +     */
 +    static void beforeFinish(ActivityRecord r) {
 +        final int[] size = sSizes.remove(r);
@@ -94,7 +98,7 @@ new file mode 100644
 +        }
 +        final Task task = r.getTask();
 +        if (task == null || !task.inFreeformWindowingMode()
-+                || task.getTopNonFinishingActivity() != r) {
++                || task.getTopNonFinishingActivity() != r || task.isClearingToReuseTask()) {
 +            return;
 +        }
 +        // The last activity of a task ends the task: there is nothing below to come back.

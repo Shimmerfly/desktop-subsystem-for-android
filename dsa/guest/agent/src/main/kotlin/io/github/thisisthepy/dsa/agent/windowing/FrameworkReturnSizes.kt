@@ -10,8 +10,8 @@ import io.github.thisisthepy.dsa.agent.requests.TaskActions
  * size it no longer has. The agent learns that an activity finished only after the one below
  * resumed (the task stack listener hears of it a moment later), too late for that.
  *
- * An image whose framework lacks the change is not asked, and says so once; the agent then
- * gives the task its size once it reads that the activity has gone
+ * An image whose framework lacks the change is not asked, and says so once; only there the
+ * agent gives the task its size once it reads that the activity has gone
  * ([io.github.thisisthepy.dsa.agent.tasks.ReturnSizes]).
  *
  * Not thread safe: the agent calls it from one thread.
