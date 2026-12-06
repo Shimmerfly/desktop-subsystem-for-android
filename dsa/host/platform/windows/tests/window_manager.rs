@@ -943,7 +943,7 @@ fn nfr5_unknown_vulkan_image_is_rejected_without_reaching_the_driver() {
 /// `DSA_GFX_BACKEND_DIR` naming the renderer's static library).
 #[cfg(feature = "gfxstream")]
 fn test_renderer() -> Option<Arc<GfxstreamAdapter>> {
-    let adapter = Arc::new(GfxstreamAdapter::new(dsa_gfx_sys::linked()));
+    let adapter = Arc::new(GfxstreamAdapter::new(dsa_gfx_sys::linked!()));
     assert!(
         adapter.is_available(),
         "the host renderer starts: {:?}",

@@ -351,7 +351,7 @@ fn serve_port(
 }
 
 /// Runs the renderer for the window manager `args` names, with `renderer` the gfxstream
-/// renderer linked into this program (`dsa_gfx_sys::linked`); a program built without it passes
+/// renderer linked into this program (`dsa_gfx_sys::linked!`); a program built without it passes
 /// `None`, and its task windows show no frames. Never returns: the process ends when its window
 /// manager does.
 pub fn run(args: &[String], renderer: Option<&'static dsa_gfx_sys::EntryPoints>) -> ! {

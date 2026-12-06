@@ -947,7 +947,7 @@ pub struct GfxstreamAdapter {
 
 impl GfxstreamAdapter {
     /// Starts the renderer `entry` points at (the one linked into this program,
-    /// `dsa_gfx_sys::linked`), letting it rank the GPUs itself.
+    /// `dsa_gfx_sys::linked!`), letting it rank the GPUs itself.
     pub fn new(entry: &'static EntryPoints) -> GfxstreamAdapter {
         Self::on_gpu(entry, &GpuRequest::Ranking)
     }

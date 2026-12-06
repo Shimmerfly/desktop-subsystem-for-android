@@ -87,7 +87,13 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertNotIn("cargo:rustc-link-lib", rule)
         self.assertNotIn("cargo:rustc-link-lib", build)
         lib = (sys_dir / "src" / "lib.rs").read_text(encoding="utf-8")
-        self.assertIn('#[cfg(feature = "link")]\npub fn linked()', lib)
+        # The table naming the renderer's symbols is made by a macro, so it is compiled into
+        # dsa-gfx and the tests that expand it, never into this crate: an object of this crate
+        # holding it would make every other program that uses the crate (the service, the
+        # window manager) need those symbols in its link.
+        self.assertIn('#[cfg(feature = "link")]\n#[macro_export]\nmacro_rules! linked {', lib)
+        self.assertNotIn('extern "C" {', lib[:lib.index("macro_rules! linked {")])
+        self.assertNotIn("pub fn linked()", lib)
         for host in ("windows", "linux", "macos"):
             platform = HERE.parents[2] / "host" / "platform" / host
             with self.subTest(host):
@@ -96,7 +102,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
                 self.assertIn('gfxstream = ["dsa-gfx-sys/link"]',
                               (platform / "Cargo.toml").read_text(encoding="utf-8"))
                 main = (platform / "src" / "bin" / "dsa-gfx.rs").read_text(encoding="utf-8")
-                self.assertIn("Some(dsa_gfx_sys::linked())", main)
+                self.assertIn("Some(dsa_gfx_sys::linked!())", main)
                 # The run-time loading is gone: no library is opened or looked up.
                 for source in (platform / "src").rglob("*.rs"):
                     text = source.read_text(encoding="utf-8")

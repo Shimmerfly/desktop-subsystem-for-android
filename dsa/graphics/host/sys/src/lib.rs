@@ -3,9 +3,9 @@
 //!
 //! The renderer (gfxstream with DSA's entry points) is one static library linked into
 //! `dsa-gfx`; nothing is loaded at run time. Its entry points reach the platform crates as an
-//! [`EntryPoints`] table: `dsa-gfx` takes [`linked`] (built with the `link` feature) and hands
-//! it to the renderer's start. The platform crates' own code never names a renderer symbol, so
-//! the other programs built from the same crate (the service, the window manager) link none of
+//! [`EntryPoints`] table: `dsa-gfx` makes it with [`linked!`] (built with the `link` feature) and
+//! hands it to the renderer's start. The platform crates' own code never names a renderer symbol,
+//! so the other programs built from the same crate (the service, the window manager) link none of
 //! the renderer and run none of its static initialisers.
 //!
 //! What the renderer's counts mean in the host's terms (its memory by kind and by owner, the
@@ -283,124 +283,127 @@ impl EntryPoints {
     }
 }
 
-/// The renderer linked into this program.
+/// The renderer linked into this program, as `&'static EntryPoints`.
 ///
-/// Only `dsa-gfx` and the tests that play it name this: whatever names it links the renderer,
-/// and with it the renderer's static initialisers.
+/// A macro rather than a function: the table it makes names every renderer entry point, so it
+/// is compiled into the program that expands it (`dsa-gfx` and the tests that play it), which
+/// are the only programs given the renderer's archive. Compiled into this crate, the table
+/// would share an object file with the code the service and the window manager use from here,
+/// and the linker, taking that object for them, would then need every renderer symbol in their
+/// links too.
 #[cfg(feature = "link")]
-pub fn linked() -> &'static EntryPoints {
-    &linked::ENTRY_POINTS
-}
+#[macro_export]
+macro_rules! linked {
+    () => {{
+        use ::std::ffi::{c_char, c_int, c_void};
 
-#[cfg(feature = "link")]
-mod linked {
-    use super::*;
+        extern "C" {
+            fn dsa_gfx_select_gpu(rule: u32, luid: *const u8, name: *const c_char) -> c_int;
+            fn dsa_gfx_get_gpu_info(info: *mut $crate::GpuInfo) -> c_int;
+            fn dsa_gfx_set_log_callback(cb: Option<$crate::LogFn>, context: *mut c_void);
+            fn dsa_gfx_simulate_device_loss() -> c_int;
+            fn dsa_gfx_device_generation() -> u64;
+            fn dsa_gfx_device_losses() -> u64;
+            fn dsa_gfx_set_renderer_features(features: *const c_char) -> c_int;
+            fn dsa_gfx_init(width: u32, height: u32) -> c_int;
+            fn dsa_gfx_teardown();
+            fn dsa_gfx_serve_stream(
+                read: $crate::StreamReadFn,
+                write: $crate::StreamWriteFn,
+                user: *mut c_void,
+            ) -> c_int;
+            fn dsa_gfx_process_pipe(
+                read: $crate::StreamReadFn,
+                write: $crate::StreamWriteFn,
+                user: *mut c_void,
+            ) -> c_int;
+            fn dsa_gfx_on_process_create() -> u64;
+            fn dsa_gfx_on_process_destroy(puid: u64);
+            fn dsa_gfx_set_display_callbacks2(
+                target: Option<$crate::DisplayTargetFn>,
+                frame: Option<$crate::DisplayFrameFn>,
+                context: *mut c_void,
+            ) -> c_int;
+            fn dsa_gfx_set_display_pixels_callback(
+                pixels: Option<$crate::PixelsFn>,
+                context: *mut c_void,
+            ) -> c_int;
+            fn dsa_gfx_set_display_dmabuf_callbacks(
+                dmabuf: Option<$crate::DmabufFn>,
+                frame: Option<$crate::DmabufFrameFn>,
+                fallback: Option<$crate::PixelsFn>,
+                context: *mut c_void,
+            ) -> c_int;
+            fn dsa_gfx_set_display_iosurface_callbacks(
+                target: Option<$crate::IosurfaceFn>,
+                frame: Option<$crate::IosurfaceFrameFn>,
+                fallback: Option<$crate::PixelsFn>,
+                context: *mut c_void,
+            ) -> c_int;
+            fn dsa_gfx_forget_display(display_id: u32);
+            fn dsa_gfx_get_adapter_luid(luid: *mut u8) -> c_int;
+            fn dsa_gfx_get_memory_stats(stats: *mut $crate::MemoryStats) -> c_int;
+            fn dsa_gfx_get_memory_owners(owners: *mut $crate::MemoryOwners) -> c_int;
+            fn dsa_gfx_get_guest_devices(
+                devices: *mut $crate::GuestDeviceCounts,
+                capacity: u32,
+                total: *mut u32,
+            ) -> c_int;
+            fn dsa_gfx_describe_color_buffers(out: *mut c_char, capacity: usize) -> usize;
+            fn dsa_gfx_describe_guest_allocations(out: *mut c_char, capacity: usize) -> usize;
+            fn dsa_gfx_describe_device_costs(out: *mut c_char, capacity: usize) -> usize;
+            fn dsa_gfx_give_back_spare(before: *mut u64, after: *mut u64) -> c_int;
+            #[allow(clippy::too_many_arguments)]
+            fn dsa_gfx_set_shared_graphics_memory3(
+                grants: *mut u8,
+                grants_length: u64,
+                slots: *mut u8,
+                slots_length: u64,
+                table_units: u64,
+                window: *mut u8,
+                window_length: u64,
+                piece_offsets: *const u64,
+                piece_lengths: *const u64,
+                piece_count: u32,
+                grow: Option<$crate::GrowPieceFn>,
+                shrink: Option<$crate::ShrinkPieceFn>,
+                grow_table: Option<$crate::GrowTableFn>,
+                shrink_table: Option<$crate::ShrinkTableFn>,
+                context: *mut c_void,
+            ) -> c_int;
+        }
 
-    extern "C" {
-        fn dsa_gfx_select_gpu(rule: u32, luid: *const u8, name: *const c_char) -> c_int;
-        fn dsa_gfx_get_gpu_info(info: *mut GpuInfo) -> c_int;
-        fn dsa_gfx_set_log_callback(cb: Option<LogFn>, context: *mut c_void);
-        fn dsa_gfx_simulate_device_loss() -> c_int;
-        fn dsa_gfx_device_generation() -> u64;
-        fn dsa_gfx_device_losses() -> u64;
-        fn dsa_gfx_set_renderer_features(features: *const c_char) -> c_int;
-        fn dsa_gfx_init(width: u32, height: u32) -> c_int;
-        fn dsa_gfx_teardown();
-        fn dsa_gfx_serve_stream(
-            read: StreamReadFn,
-            write: StreamWriteFn,
-            user: *mut c_void,
-        ) -> c_int;
-        fn dsa_gfx_process_pipe(
-            read: StreamReadFn,
-            write: StreamWriteFn,
-            user: *mut c_void,
-        ) -> c_int;
-        fn dsa_gfx_on_process_create() -> u64;
-        fn dsa_gfx_on_process_destroy(puid: u64);
-        fn dsa_gfx_set_display_callbacks2(
-            target: Option<DisplayTargetFn>,
-            frame: Option<DisplayFrameFn>,
-            context: *mut c_void,
-        ) -> c_int;
-        fn dsa_gfx_set_display_pixels_callback(
-            pixels: Option<PixelsFn>,
-            context: *mut c_void,
-        ) -> c_int;
-        fn dsa_gfx_set_display_dmabuf_callbacks(
-            dmabuf: Option<DmabufFn>,
-            frame: Option<DmabufFrameFn>,
-            fallback: Option<PixelsFn>,
-            context: *mut c_void,
-        ) -> c_int;
-        fn dsa_gfx_set_display_iosurface_callbacks(
-            target: Option<IosurfaceFn>,
-            frame: Option<IosurfaceFrameFn>,
-            fallback: Option<PixelsFn>,
-            context: *mut c_void,
-        ) -> c_int;
-        fn dsa_gfx_forget_display(display_id: u32);
-        fn dsa_gfx_get_adapter_luid(luid: *mut u8) -> c_int;
-        fn dsa_gfx_get_memory_stats(stats: *mut MemoryStats) -> c_int;
-        fn dsa_gfx_get_memory_owners(owners: *mut MemoryOwners) -> c_int;
-        fn dsa_gfx_get_guest_devices(
-            devices: *mut GuestDeviceCounts,
-            capacity: u32,
-            total: *mut u32,
-        ) -> c_int;
-        fn dsa_gfx_describe_color_buffers(out: *mut c_char, capacity: usize) -> usize;
-        fn dsa_gfx_describe_guest_allocations(out: *mut c_char, capacity: usize) -> usize;
-        fn dsa_gfx_describe_device_costs(out: *mut c_char, capacity: usize) -> usize;
-        fn dsa_gfx_give_back_spare(before: *mut u64, after: *mut u64) -> c_int;
-        #[allow(clippy::too_many_arguments)]
-        fn dsa_gfx_set_shared_graphics_memory3(
-            grants: *mut u8,
-            grants_length: u64,
-            slots: *mut u8,
-            slots_length: u64,
-            table_units: u64,
-            window: *mut u8,
-            window_length: u64,
-            piece_offsets: *const u64,
-            piece_lengths: *const u64,
-            piece_count: u32,
-            grow: Option<GrowPieceFn>,
-            shrink: Option<ShrinkPieceFn>,
-            grow_table: Option<GrowTableFn>,
-            shrink_table: Option<ShrinkTableFn>,
-            context: *mut c_void,
-        ) -> c_int;
-    }
-
-    pub(super) static ENTRY_POINTS: EntryPoints = EntryPoints {
-        select_gpu: dsa_gfx_select_gpu,
-        get_gpu_info: dsa_gfx_get_gpu_info,
-        set_log_callback: dsa_gfx_set_log_callback,
-        simulate_device_loss: dsa_gfx_simulate_device_loss,
-        device_generation: dsa_gfx_device_generation,
-        device_losses: dsa_gfx_device_losses,
-        set_renderer_features: dsa_gfx_set_renderer_features,
-        init: dsa_gfx_init,
-        teardown: dsa_gfx_teardown,
-        serve_stream: dsa_gfx_serve_stream,
-        process_pipe: dsa_gfx_process_pipe,
-        on_process_create: dsa_gfx_on_process_create,
-        on_process_destroy: dsa_gfx_on_process_destroy,
-        set_display_callbacks: dsa_gfx_set_display_callbacks2,
-        set_display_pixels_callback: dsa_gfx_set_display_pixels_callback,
-        set_display_dmabuf_callbacks: dsa_gfx_set_display_dmabuf_callbacks,
-        set_display_iosurface_callbacks: dsa_gfx_set_display_iosurface_callbacks,
-        forget_display: dsa_gfx_forget_display,
-        get_adapter_luid: dsa_gfx_get_adapter_luid,
-        get_memory_stats: dsa_gfx_get_memory_stats,
-        get_memory_owners: dsa_gfx_get_memory_owners,
-        get_guest_devices: dsa_gfx_get_guest_devices,
-        describe_color_buffers: dsa_gfx_describe_color_buffers,
-        describe_guest_allocations: dsa_gfx_describe_guest_allocations,
-        describe_device_costs: dsa_gfx_describe_device_costs,
-        give_back_spare: dsa_gfx_give_back_spare,
-        set_shared_graphics_memory: dsa_gfx_set_shared_graphics_memory3,
-    };
+        static ENTRY_POINTS: $crate::EntryPoints = $crate::EntryPoints {
+            select_gpu: dsa_gfx_select_gpu,
+            get_gpu_info: dsa_gfx_get_gpu_info,
+            set_log_callback: dsa_gfx_set_log_callback,
+            simulate_device_loss: dsa_gfx_simulate_device_loss,
+            device_generation: dsa_gfx_device_generation,
+            device_losses: dsa_gfx_device_losses,
+            set_renderer_features: dsa_gfx_set_renderer_features,
+            init: dsa_gfx_init,
+            teardown: dsa_gfx_teardown,
+            serve_stream: dsa_gfx_serve_stream,
+            process_pipe: dsa_gfx_process_pipe,
+            on_process_create: dsa_gfx_on_process_create,
+            on_process_destroy: dsa_gfx_on_process_destroy,
+            set_display_callbacks: dsa_gfx_set_display_callbacks2,
+            set_display_pixels_callback: dsa_gfx_set_display_pixels_callback,
+            set_display_dmabuf_callbacks: dsa_gfx_set_display_dmabuf_callbacks,
+            set_display_iosurface_callbacks: dsa_gfx_set_display_iosurface_callbacks,
+            forget_display: dsa_gfx_forget_display,
+            get_adapter_luid: dsa_gfx_get_adapter_luid,
+            get_memory_stats: dsa_gfx_get_memory_stats,
+            get_memory_owners: dsa_gfx_get_memory_owners,
+            get_guest_devices: dsa_gfx_get_guest_devices,
+            describe_color_buffers: dsa_gfx_describe_color_buffers,
+            describe_guest_allocations: dsa_gfx_describe_guest_allocations,
+            describe_device_costs: dsa_gfx_describe_device_costs,
+            give_back_spare: dsa_gfx_give_back_spare,
+            set_shared_graphics_memory: dsa_gfx_set_shared_graphics_memory3,
+        };
+        &ENTRY_POINTS
+    }};
 }
 
 /// The text one of the renderer's `dsa_gfx_describe_*` calls writes, or `None` when the

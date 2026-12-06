@@ -107,7 +107,7 @@ fn memory(renderer: Option<&Renderer>) -> RendererProcessMemory {
 }
 
 /// Runs the renderer for the compositor `args` names, with `renderer` the gfxstream renderer
-/// linked into this program (`dsa_gfx_sys::linked`); a program built without it passes `None`,
+/// linked into this program (`dsa_gfx_sys::linked!`); a program built without it passes `None`,
 /// and its task windows show no frames. Never returns: the process ends with its compositor.
 pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
     let Some(fd) = address_from(args).and_then(|address| address.parse::<RawFd>().ok()) else {
