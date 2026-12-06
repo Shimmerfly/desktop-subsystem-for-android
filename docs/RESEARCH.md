@@ -4599,3 +4599,29 @@ Google의 가상 환경용 라벨 MEETS_VIRTUAL_INTEGRITY는 지금 Google Play 
 - 원인을 가르지 못했다(위). 다음에 같은 거절이 나오면 렌더러 로그의 한 줄에서 장치의 파이프라인 수와 드라이버의 사용량 대 예산을 본다. 사용량이 예산을 넘었으면 메모리 쪽이고, 넘지 않았는데 파이프라인이 수천이면 장치의 파이프라인 자원 쪽이다.
 - 소유자 PC에서 고친 빌드로 같은 재생을 하지 않았다.
 - 20초 주기의 원인을 코드에서 찾지 못했다.
+
+## R71. 앱 방식 태스크의 밀도가 Chromium 웹 콘텐츠에 닿지 않는 까닭 (FR-4)
+
+**질문.** 2026-12-06 소유자 PC(DSA 1.1.1-dev.76, Android 17 x86_64, Chrome 158.0.8127.107)에서 주 모니터는 200%(262 dpi), 보조 모니터는 125%(164 dpi)다. 보조 모니터의 Chrome 태스크 구성은 `164dpi`이고 툴바 아이콘도 164 dpi 크기였지만, 모바일 YouTube의 32 CSS px 칩이 52 px(1.625배), 20 CSS px 로고가 33 px(1.65배)로 262 dpi의 배율로 그려졌다. 앱 방식(FR-4)인 앱이 태스크 밀도를 웹 콘텐츠에서 읽지 못하는 까닭은 무엇이고, 어디를 고치면 되는가.
+
+**기준.** 소스만 읽었다(2026-12-06). 이 PC에서 빌드하거나 실행하지 않았다. Chromium은 `refs/branch-heads/8127`(Chrome 158), AOSP `frameworks/base`는 `framework-lock.json`의 고정 리비전(Android 16 `45034f0`, Android 17 `94b4c16`)이다. 줄 번호는 Android 17이고, 괄호 안은 Android 16이다.
+
+### 찾은 것
+
+1. Chromium은 Android 12 이상에서 웹 콘텐츠 배율을 애플리케이션 컨텍스트로 만든 창 컨텍스트에서 읽는다. `ui/android/java/src/org/chromium/ui/display/PhysicalDisplayAndroid.java`의 `USE_CONFIGURATION`(50행, `SDK_INT >= S`)이 참이면 186행에서 `appContext.createWindowContext(display, TYPE_APPLICATION, null)`을 만들고, 196행의 `onConfigurationChanged`와 `DisplayAndroidManager.java` 83행의 `onDisplayChanged`(`updateDisplay`를 거쳐 `updateFromDisplay`, 다시 `updateFromConfiguration`)에서, 243행 `mWindowContext.getResources().getDisplayMetrics().density`를 읽어 308행 `updateCommon`으로 넘긴다. 이 값이 `ui/android/display_android_manager.cc` 142행 `set_device_scale_factor`가 되고, `WindowAndroid`의 디스플레이(`DisplayAndroid.getNonMultiDisplay`, `DisplayAndroid.java` 150행)를 거쳐 `RenderWidgetHostViewAndroid`의 `view_.GetDipScale()`로 렌더러에 간다. Android 12 전에는 `display.getRealMetrics`(339행)를 읽는다. 디스플레이 객체는 프로세스마다 디스플레이 id 하나에 하나다.
+2. 창 관리자는 창 컨텍스트에 그것이 듣는 DisplayArea의 구성을 보낸다(`WindowContextListenerController.java` 379행(379행), `mContainer.getConfiguration()`). DisplayArea의 밀도는 모든 태스크가 함께 쓰는 디스플레이 0의 262 dpi이고, 태스크의 밀도(`WindowContainerTransaction.setDensityDpi`)는 거기 닿지 않는다. 그래서 Chrome의 뷰(액티비티 리소스, 164)와 웹 콘텐츠(창 컨텍스트, 262)가 갈렸다. 프로세스 구성은 마지막에 붙은 액티비티의 구성을 따르므로(`WindowProcessController.updateActivityConfigurationListener` 1835행(1694행)) 애플리케이션 리소스는 이미 164였다.
+3. `Display.getMetrics`(2011행(1920행))와 `getRealMetrics`(2135행(2044행))는 컨텍스트 구성의 앱 경계와 최대 경계를 크기에 반영하지만, 밀도는 언제나 `DisplayInfo.getMetricsWithSize`(903행(909행))의 `logicalDensityDpi`다.
+4. 구성 변경 뒤 앱 프로세스가 `onDisplayChanged`를 보내는 길은 이미 있다. `ClientTransactionListenerController.shouldReportDisplayChange`(229행(229행))가 참이면 `DisplayManagerGlobal.handleDisplayChangeFromWindowManager`(608행(518행))가 바뀐 것이 없어도 리스너를 부른다. 그런데 판단 기준 `WindowConfiguration.areConfigurationsEqualForDisplay`(885행(885행))는 최대 경계와 회전만 보고 밀도를 보지 않는다.
+5. Android System WebView도 같은 `ui/android` 코드를 앱 프로세스 안에서 쓰므로, 앱 방식인 WebView 앱도 보조 모니터에서 같은 1.6배가 된다(코드로 본 것이고 PC에서 재지 않았다).
+
+### 결정과 구현
+
+프레임워크 패치 0021(Android 16, 17)로 앱이 밀도를 읽는 곳마다 태스크의 밀도를 준다. 정책(어느 태스크에 어떤 밀도를 주는가)은 그대로 호스트 코어에 있다. 시스템 방식 태스크는 밀도를 받지 않으므로 바뀌는 것이 없다.
+
+- 창 관리자는 앱 창 종류(`FIRST_APPLICATION_WINDOW`에서 `LAST_APPLICATION_WINDOW`)의 창 컨텍스트에, 그 프로세스가 같은 디스플레이의 액티비티를 따르면 프로세스에 마지막으로 준 밀도와 그 밀도의 dp 크기를 준다. 프로세스에 다른 밀도를 줄 때(`setLastReportedConfiguration`) 그 창 컨텍스트들에 구성을 다시 보낸다.
+- `Display.getMetrics`와 `getRealMetrics`는 디스플레이를 얻어 온 컨텍스트의 구성 밀도를 보고한다.
+- 앱 프로세스는 컨텍스트 밀도의 변화도 디스플레이 변화로 알린다. 그래서 `DisplayManager` 리스너가 클라이언트 트랜잭션마다 한 번 `onDisplayChanged`를 듣는다.
+
+남는 한계: 한 프로세스가 배율이 다른 두 모니터에 창을 띄우면 Chromium은 디스플레이 객체 하나만 가지므로, 웹 콘텐츠는 프로세스가 따르는 액티비티(마지막에 붙은 것)의 밀도를 따른다. 프로세스 구성과 애플리케이션 리소스도 이미 그렇다. 이것을 없애려면 Chromium을 고치거나 모니터마다 안드로이드 디스플레이를 따로 둬야 한다.
+
+확인할 것: Framework build와 Test의 `framework.test.sh`, 그리고 설치한 빌드에서 보조 모니터의 Chrome과 WebView 앱으로 같은 칩(32 CSS px)이 약 33 px로 보이는지 잰다.
