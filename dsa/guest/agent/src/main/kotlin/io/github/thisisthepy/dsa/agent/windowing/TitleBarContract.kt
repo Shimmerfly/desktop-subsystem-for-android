@@ -15,7 +15,7 @@ package io.github.thisisthepy.dsa.agent.windowing
  * host's built-in list) forces the contract on ([hostSays]); a task of one of them gets no top
  * inset at all ([CaptionInsets.update]'s `forced`), so its top bar starts at the window's top
  * edge under the band, and the host is told the task draws its own title bar, with its controls
- * in the band read from its accessibility nodes ([io.github.thisisthepy.dsa.agent.accessibility.CaptionNodes]).
+ * in the band found by its own windows in the band the framework tells them of ([CaptionBands]).
  *
  * The choice is settled when the agent first sees a task ([tasks]) and stays for as long as
  * the task lives, for the reason [BelowTitleBar] gives: an app lays a screen out for the insets

@@ -56,10 +56,13 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   settled when the task starts, and is reported with `below_title_bar`. Its
   `title_bar_contract` names the apps that draw in the title bar (Firefox by default): a task
   of one of them, settled when it starts, gets no top inset, so its top bar starts under the
-  band, and is reported as drawing its own title bar, with its controls in the band read from
-  its accessibility nodes (the agent's accessibility service is on while such a task is open).
-  The band is read again at the next display frame after a content or windows event of the
-  task's window, a move of its band, or the service binding, and not otherwise. Its
+  band, and is reported as drawing its own title bar. The agent tells the framework the band's
+  height over the task (the window manager's `dsa-caption-band` command), when the task starts
+  and when the height changes; each activity window of the task then finds what can be pressed
+  in the band from its own views and their virtual views, in the app's process, after a frame
+  that changed a view in the band, and reports it as its system gesture exclusion there, which
+  gives the task its controls as for an app that asked itself. No accessibility service is
+  turned on for it. An image whose framework lacks the command forces no app. Its
   `desktop_caption` names the apps that draw in the title bar by Android's desktop caption
   contract themselves (Chrome by default): a task of one of them, settled when it starts, gets
   the insets Android's own desktop windows give, a caption bar inset whose bounding rectangles

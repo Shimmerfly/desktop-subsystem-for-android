@@ -377,6 +377,23 @@ class FakeActions : TaskActions {
         return marksTaken
     }
 
+    /** Whether the framework tells a task's windows their title bar band. */
+    var captionBand = true
+    var captionBandAsked = 0
+
+    /** Each band given, as the task and its height. */
+    val captionBands = mutableListOf<Pair<Int, Int>>()
+
+    override fun captionBandSupported(): Boolean {
+        captionBandAsked++
+        return captionBand
+    }
+
+    override fun setCaptionBand(taskId: Int, height: Int): Boolean {
+        captionBands += taskId to height
+        return captionBand
+    }
+
     /** Whether the framework can keep an app's focus, and how often that was asked. */
     var keepFocus = false
     var keepFocusAsked = 0

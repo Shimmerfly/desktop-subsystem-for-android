@@ -116,6 +116,7 @@ import io.github.thisisthepy.dsa.agent.windowing.GestureExclusion
 import io.github.thisisthepy.dsa.agent.windowing.BelowTitleBar
 import io.github.thisisthepy.dsa.agent.windowing.TitleBarContract
 import io.github.thisisthepy.dsa.agent.windowing.CaptionInsets
+import io.github.thisisthepy.dsa.agent.windowing.CaptionBands
 import io.github.thisisthepy.dsa.agent.windowing.Size
 import io.github.thisisthepy.dsa.agent.windowing.TaskArranger
 import io.github.thisisthepy.dsa.agent.windowing.WindowingControl
@@ -240,8 +241,6 @@ class Agent(
         (widgets as? io.github.thisisthepy.dsa.agent.accessibility.WidgetNodes)
             ?: io.github.thisisthepy.dsa.agent.accessibility.WidgetNodes.NONE,
     clock: () -> Long = { System.nanoTime() / 1_000_000 },
-    /** The display's frames, at which the title bars read through accessibility are read again. */
-    frames: FrameClock = FrameClock.immediate(scheduler),
     diagnostics: DiagnosticsSource = DiagnosticsSource.NONE,
     diagnosticsRunner: (Runnable) -> Unit = { Thread(it, "dsa-diagnostics").start() },
     systemSettings: SystemSettingsPort = SystemSettingsPort.NONE,
@@ -643,14 +642,11 @@ class Agent(
         clock = clock,
     )
     private val geocoder = HostGeocoder({ frame -> channel.send(frame) }, log, isConnected = { channel.connected }, scheduler)
-    /**
-     * Where the apps that have the title bar contract forced have controls in their title bar
-     * band, by task, in display pixels, as their accessibility nodes last said.
-     */
-    private val captionNodes = HashMap<Int, List<TaskBounds>>()
-
     /** The tasks that drew in the title bar with the contract forced, as last read. */
     private var forcedTasks: Set<Int> = emptySet()
+
+    /** The title bar bands the forced tasks' windows find their controls in themselves. */
+    private val captionBands = CaptionBands(actions, log)
     private val accessibilityExport = AccessibilityExport(
         accessibility,
         scheduler,
@@ -663,13 +659,6 @@ class Agent(
         reporter::reportedPackage,
         accessibilityFocusReader,
         focusTrace,
-        captionControls = { taskId, controls ->
-            if (captionNodes[taskId] != controls) {
-                captionNodes[taskId] = controls
-                requestRefresh()
-            }
-        },
-        frames = frames,
     )
     /** Where the apps on the display keep system gestures out, as last heard. */
     private var exclusion: List<TaskBounds> = emptyList()
@@ -1152,8 +1141,8 @@ class Agent(
                     result.startWidth,
                     result.endWidth,
                 )
-                // A task that draws in the title bar with the contract forced has its band read
-                // for controls, which needs the band's new place.
+                // A task that draws in the title bar with the contract forced tells its windows
+                // the band's new height, where they find their controls.
                 if (result.taskId in forcedTasks) requestRefresh()
             }
             is RequestResult.FullScreen -> {
@@ -1578,13 +1567,18 @@ class Agent(
         // Below the title bar wins over the forced contract, and an app that asks for the
         // transparent caption itself keeps what it asked for, its own controls included.
         val contract = titleBarContract.tasks(taskPackages) - below
-        val forced = running.filter { it.taskId in contract && !it.transparentCaption }.map { it.taskId }.toSet()
+        // A framework that cannot find a window's controls in its band leaves the app as it is:
+        // forced, its tabs would sit in a band that only drags the window.
+        val forced = if (contract.isEmpty() || !captionBands.available) {
+            emptySet()
+        } else {
+            running.filter { it.taskId in contract && !it.transparentCaption }.map { it.taskId }.toSet()
+        }
         forcedTasks = forced
         // An app that draws in the title bar by the contract itself gets the insets of
         // Android's own desktop windows, and is then like any app that asks for the transparent
-        // caption: its own controls, no nodes read. A forced or below title bar choice wins.
+        // caption: its own controls. A forced or below title bar choice wins.
         val desktop = desktopCaption.tasks(taskPackages) - below - contract
-        captionNodes.keys.retainAll(forced)
         forcedDensity.running(running.map { it.taskId }.toSet())
         val forcedDensityAvailable = forcedDensity.available
         val placedTasks = running.map { task ->
@@ -1597,9 +1591,9 @@ class Agent(
                 return@map moved.copy(belowTitleBar = true, transparentCaption = false, captionInteractive = emptyList())
             }
             if (moved.taskId in forced) {
-                // Drawn as if the app had asked: its controls are what its nodes say.
-                val nodes = captionNodes[moved.taskId].orEmpty()
-                val controls = captions.controls(moved.taskId, moved.bounds, true, nodes)
+                // Drawn as if the app had asked: its controls are what its windows found in the
+                // band and reported as their system gesture exclusion there.
+                val controls = captions.controls(moved.taskId, moved.bounds, true, exclusion)
                 return@map moved.copy(transparentCaption = true, captionInteractive = controls)
             }
             val controls = captions.controls(moved.taskId, moved.bounds, moved.transparentCaption, exclusion)
@@ -1620,11 +1614,13 @@ class Agent(
             forced = forced,
             desktop = desktop,
         )
-        // The bands of the forced tasks are read for their controls while they have one.
-        accessibilityExport.captions(
-            forced.mapNotNull { taskId ->
-                told[taskId]?.let { at -> captions.bandOf(taskId, at) }?.let { band -> taskId to band }
-            }.toMap(),
+        // The windows of the forced tasks find their controls in the band, as high as it is now;
+        // a task with no band (full screen) has none.
+        captionBands.update(
+            forced.associateWith { taskId ->
+                told[taskId]?.let { at -> captions.bandOf(taskId, at) }?.let { band -> band.bottom - band.top } ?: 0
+            },
+            running.map { it.taskId }.toSet(),
         )
         // The overlays go with every report of the tasks: after a new connection, and with the
         // display's size once it is known.

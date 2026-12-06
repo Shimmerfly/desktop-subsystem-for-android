@@ -481,6 +481,33 @@ class AndroidTaskActions(
     }
 
     /**
+     * Asks the window manager's dsa-caption-band shell command, which DSA's framework adds, to
+     * answer. An image without that change answers "Unknown command", which [serviceShell]
+     * turns into a failure.
+     */
+    override fun captionBandSupported(): Boolean = try {
+        serviceShell(WINDOW_SERVICE, CAPTION_BAND_COMMAND) == "supported"
+    } catch (e: Exception) {
+        log.info("the window manager has no $CAPTION_BAND_COMMAND command (${e.message})")
+        false
+    }
+
+    /**
+     * Gives the task the height of the host's title bar band, or takes it away with 0, through
+     * the window manager's dsa-caption-band shell command (`cmd window dsa-caption-band <task>
+     * <pixels>`), which needs the MANAGE_ACTIVITY_TASKS permission the agent holds. The window
+     * manager tells the task's activity windows, which then find their app's controls in the
+     * band themselves. The framework keeps the band with the task, so it ends with the task.
+     */
+    override fun setCaptionBand(taskId: Int, height: Int): Boolean = try {
+        serviceShell(WINDOW_SERVICE, CAPTION_BAND_COMMAND, taskId.toString(), height.toString())
+        true
+    } catch (e: Exception) {
+        log.warn("the window manager did not take the title bar band of task $taskId", e)
+        false
+    }
+
+    /**
      * Asks the window manager's dsa-keep-focus shell command, which DSA's framework adds, to
      * answer. An image without that change answers "Unknown command", which [serviceShell]
      * turns into a failure.
@@ -706,6 +733,7 @@ class AndroidTaskActions(
         // framework adds to it.
         const val WINDOW_SERVICE = "window"
         const val FORCED_DENSITY_COMMAND = "dsa-forced-density"
+        const val CAPTION_BAND_COMMAND = "dsa-caption-band"
         const val KEEP_FOCUS_COMMAND = "dsa-keep-focus"
         const val OVERLAY_DENSITY_COMMAND = "dsa-overlay-density"
         const val RETURN_SIZE_COMMAND = "dsa-return-size"

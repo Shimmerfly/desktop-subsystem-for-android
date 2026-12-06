@@ -1,6 +1,5 @@
 package io.github.thisisthepy.dsa.agent.accessibility
 
-import io.github.thisisthepy.dsa.agent.FrameClock
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.agent.Scheduler
 import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
@@ -151,31 +150,7 @@ data class AccessibilityChange(
     val eventAt: Long = 0,
     /** When the service received it, in milliseconds of the export's clock; 0 when unknown. */
     val receivedAt: Long = 0,
-    /**
-     * Which change a title bar read ([AccessibilityExport.captions]) follows this event is, when
-     * it is one: a window's content changed (TYPE_WINDOW_CONTENT_CHANGED), the windows changed
-     * (TYPE_WINDOWS_CHANGED), or Android bound the service. Null for any other event.
-     */
-    val caption: CaptionCause? = null,
-    /**
-     * The task of the window the event came from, for a title bar read; null when not known.
-     * Unlike [taskId] it does not narrow which watched trees are read again, so the tree export
-     * reads as it does without it.
-     */
-    val windowTask: Int? = null,
 ) {
-    /** What a title bar read follows. */
-    enum class CaptionCause {
-        /** A window's content changed: TYPE_WINDOW_CONTENT_CHANGED of [windowTask]'s window. */
-        CONTENT,
-
-        /** A window came, went or moved: TYPE_WINDOWS_CHANGED of [windowTask]'s window. */
-        WINDOWS,
-
-        /** Android bound the service: every band can be read now. */
-        CONNECTED,
-    }
-
     enum class Kind {
         /** The input focus, the accessibility focus or the selection moved. */
         FOCUS,
@@ -222,15 +197,6 @@ interface AccessibilitySource {
      * accessibility focus, announcements); otherwise it keeps its usual set and batching.
      */
     fun setListening(listening: Boolean) = Unit
-
-    /**
-     * Whether the export reads the title bar band of a task ([AccessibilityExport.captions]).
-     * While it does, the service says of each content and windows event which task's window it
-     * came from ([AccessibilityChange.caption], [AccessibilityChange.windowTask]), so only that
-     * task's band is read again; otherwise it says only that something changed, as it always
-     * has.
-     */
-    fun followCaptions(follow: Boolean) = Unit
 
     /** Whether Android has bound the service, so it can read windows. */
     val connected: Boolean
@@ -423,11 +389,6 @@ data class TreeTarget(val taskId: Int, val widgetId: Int) {
  * as the task is watched. When the service has not come up by then, the agent says why it can
  * see and asks Android to bind it again, at most every [RECONNECT_MILLIS].
  *
- * The service has one more use: an app that draws in the title bar without saying where its
- * controls are (the title bar contract forced on it) has its title bar band read for them
- * ([captions], [CaptionNodes]). The service is on while such a task is open too, and only the
- * nodes near the band are read, nothing is sent to the host from here.
- *
  * Every method runs on the agent's scheduler thread.
  */
 class AccessibilityExport(
@@ -451,13 +412,6 @@ class AccessibilityExport(
     private val focusReader: Scheduler = reader,
     /** Keeps the focus trace lines for the diagnostics archive, beyond Android's log. */
     private val focusTrace: FocusTraceLog? = null,
-    /**
-     * Hears, on the scheduler thread, where a task given to [captions] has controls in its title
-     * bar band (display pixels, [CaptionNodes]), each time that changes.
-     */
-    private val captionControls: (Int, List<TaskBounds>) -> Unit = { _, _ -> },
-    /** The display's frames, at which the title bar bands that changed are read ([captions]). */
-    private val frames: FrameClock = FrameClock.immediate(scheduler),
 ) {
     private class TaskState {
         var epoch = 0
@@ -548,167 +502,6 @@ class AccessibilityExport(
     val watchedWidgets: Set<Int>
         get() = watched.keys.filter { it.isWidget }.map { it.widgetId }.toSet()
 
-    /** How the title bar band of one task given to [captions] is read. */
-    private class CaptionRead(var band: TaskBounds) {
-        /** Whether something changed in the band since it was last read, so it is read at the next frame. */
-        var dirty = true
-
-        /** Whether a read is under way on [reader]. */
-        var reading = false
-
-        /** Whether the last read found the service not bound yet, which was said in the log. */
-        var unreadSaid = false
-
-        /** The controls [captionControls] was last told of; null before the first read. */
-        var told: List<TaskBounds>? = null
-    }
-
-    private val captionReads = HashMap<Int, CaptionRead>()
-
-    /** Whether a frame was asked for to read the bands that changed. */
-    private var captionFrameAsked = false
-
-    /** Whether the source was last told to say which task's window each event came from. */
-    private var captionsFollowed = false
-
-    /**
-     * The tasks whose title bar band is read for controls, each with its band now, in display
-     * pixels: the tasks of apps that draw in the title bar without saying where their controls
-     * are (the title bar contract forced on them). The map replaces the one before. While it
-     * holds a task the accessibility service is on, and the task's band is read when the task
-     * comes, when its band moves, when Android binds the service, and when its windows' content
-     * or the windows themselves change (TYPE_WINDOW_CONTENT_CHANGED, TYPE_WINDOWS_CHANGED of
-     * that task's window). The changes of one frame are read once, at the next frame
-     * ([frames]), so a page that changes on every frame costs one read per frame at most, and
-     * nothing is read while nothing changes. [captionControls] hears each new result. Empty, and
-     * with no task watched by the host, the service goes off again, so an app is not made to
-     * report its accessibility events for nothing.
-     */
-    fun captions(bands: Map<Int, TaskBounds>) {
-        captionReads.keys.retainAll(bands.keys)
-        for ((taskId, band) in bands) {
-            val read = captionReads[taskId]
-            if (read == null) {
-                captionReads[taskId] = CaptionRead(band)
-                log.info(
-                    "the app of task $taskId draws in the title bar without saying where its controls are; " +
-                        "they are read from its accessibility nodes",
-                )
-            } else if (read.band != band) {
-                read.band = band
-                read.dirty = true
-            }
-        }
-        followCaptions()
-        if (captionReads.isNotEmpty()) {
-            turnOn("an app that draws in the title bar is open")
-        } else if (watched.keys.none { !it.isWidget }) {
-            turnOff()
-        }
-        askCaptionFrame()
-    }
-
-    /** Tells the source whether a band is read, when that changed. */
-    private fun followCaptions() {
-        val follow = captionReads.isNotEmpty()
-        if (follow == captionsFollowed) return
-        captionsFollowed = follow
-        try {
-            source.followCaptions(follow)
-        } catch (e: Exception) {
-            log.warn("could not change what the accessibility service says of its events", e)
-        }
-    }
-
-    /** What an event means for the bands read: the band of the event's task changed. */
-    private fun captionChanged(change: AccessibilityChange) {
-        if (captionReads.isEmpty()) return
-        val cause = change.caption ?: return
-        val taskId = change.windowTask ?: change.taskId
-        if (cause == AccessibilityChange.CaptionCause.CONNECTED ||
-            (cause == AccessibilityChange.CaptionCause.WINDOWS && taskId == null)
-        ) {
-            // The service came up, or a window that is no task's now (one that went) changed:
-            // any band may show something else.
-            for (read in captionReads.values) read.dirty = true
-        } else {
-            captionReads[taskId ?: return]?.dirty = true
-        }
-        askCaptionFrame()
-    }
-
-    /** Asks for the next frame, once, while a band that changed waits to be read. */
-    private fun askCaptionFrame() {
-        if (captionFrameAsked || captionReads.values.none { it.dirty && !it.reading }) return
-        captionFrameAsked = true
-        frames.nextFrame {
-            captionFrameAsked = false
-            for ((taskId, read) in captionReads) {
-                if (!read.dirty || read.reading) continue
-                read.dirty = false
-                readCaption(taskId, read)
-            }
-        }
-    }
-
-    /** Reads the band on the reader thread, which may wait on the app, and hears back here. */
-    private fun readCaption(taskId: Int, read: CaptionRead) {
-        read.reading = true
-        val band = read.band
-        reader.post {
-            val controls = try {
-                source.roots(taskId)?.let { roots -> CaptionNodes.controls(roots, band) }
-            } catch (e: Exception) {
-                log.warn("reading the title bar of task $taskId through accessibility failed", e)
-                null
-            }
-            scheduler.post { captionRead(taskId, read, controls) }
-        }
-    }
-
-    private fun captionRead(taskId: Int, read: CaptionRead, controls: List<TaskBounds>?) {
-        if (captionReads[taskId] !== read) return
-        read.reading = false
-        if (controls == null) {
-            // The service is not bound yet. Android binding it is an event of its own
-            // (CaptionCause.CONNECTED), which reads every band again.
-            if (!read.unreadSaid) {
-                read.unreadSaid = true
-                log.info(
-                    "the title bar of task $taskId cannot be read through accessibility yet (${describeSource()}); " +
-                        "its whole band drags the window until Android binds the service",
-                )
-            }
-            askBindAgain()
-        } else {
-            read.unreadSaid = false
-            if (controls != read.told) {
-                read.told = controls
-                log.info("task $taskId has ${controls.size} controls in its title bar band")
-                captionControls(taskId, controls)
-            }
-        }
-        // A change that came during the read is read at the next frame.
-        askCaptionFrame()
-    }
-
-    /** Asks Android again to bind the service that is on but not bound, at most so often. */
-    private fun askBindAgain() {
-        val connected = try {
-            source.connected
-        } catch (e: Exception) {
-            false
-        }
-        if (!enabled || connected || clock() < reconnectAt) return
-        reconnectAt = clock() + RECONNECT_MILLIS
-        log.info("asking Android again to bind the agent's accessibility service (${describeSource()})")
-        try {
-            source.reconnect()
-        } catch (e: Exception) {
-            log.warn("could not ask Android again to bind the accessibility service", e)
-        }
-    }
-
     /** At boot: a service left on by an agent that died is turned off. */
     fun start() {
         try {
@@ -758,7 +551,6 @@ class AccessibilityExport(
      */
     fun changed(change: AccessibilityChange) {
         val taskId = change.taskId
-        captionChanged(change)
         if (taskId != null && TreeTarget.task(taskId) !in watched) return
         when (change.kind) {
             AccessibilityChange.Kind.ANNOUNCEMENT, AccessibilityChange.Kind.TOAST -> {
@@ -861,8 +653,15 @@ class AccessibilityExport(
             // A widget's views are the agent's own: no service is needed to read them.
             log.info("a host accessibility client watches $target; reading its views")
             followWidgets()
-        } else {
-            turnOn("a host accessibility client watches $target")
+        } else if (!enabled) {
+            enabled = true
+            reconnectAt = clock() + RECONNECT_MILLIS
+            log.info("a host accessibility client watches $target; the accessibility service is on")
+            try {
+                source.enableEvents(::delivered)
+            } catch (e: Exception) {
+                log.warn("could not turn the accessibility service on", e)
+            }
         }
         sayListening()
         schedule(target, state, 0)
@@ -962,26 +761,8 @@ class AccessibilityExport(
         retired.entries.removeAll { now - it.value.retiredAt > RETIRED_MILLIS }
     }
 
-    /** Turns the service on, unless it is on already, saying [why] in the log. */
-    private fun turnOn(why: String) {
-        if (enabled) return
-        enabled = true
-        reconnectAt = clock() + RECONNECT_MILLIS
-        log.info("$why; the accessibility service is on")
-        try {
-            source.enableEvents(::delivered)
-        } catch (e: Exception) {
-            log.warn("could not turn the accessibility service on", e)
-        }
-    }
-
-    /**
-     * Turns the service off, unless the title bar of an app that draws in it is still read
-     * ([captions]): only then is it needed besides the host's watches.
-     */
     private fun turnOff() {
         if (!enabled) return
-        if (captionReads.isNotEmpty()) return
         enabled = false
         listeningSaid = false
         log.info("no host accessibility client watches a task; the accessibility service is off")

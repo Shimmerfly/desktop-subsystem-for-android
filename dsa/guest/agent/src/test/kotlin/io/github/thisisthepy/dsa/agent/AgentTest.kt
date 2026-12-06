@@ -1429,24 +1429,6 @@ class AgentTest {
         )
         .build().toByteArray()
 
-    private fun startedWith(
-        service: io.github.thisisthepy.dsa.agent.accessibility.FakeAccessibility,
-        frames: FrameClock = FrameClock.immediate(scheduler),
-    ): Agent {
-        locator.up = daemon
-        val agent = Agent(
-            AGENT, tasks, actions, locator, windowing, injector, scheduler, log,
-            editor = { editor },
-            inputMethods = { hostInputMethodSelected++ },
-            accessibility = service,
-            clock = { scheduler.now },
-            frames = frames,
-        )
-        agent.start()
-        scheduler.runDue()
-        return agent
-    }
-
     @Test
     fun fr22_a_task_with_the_contract_forced_gets_no_top_inset_and_draws_its_own_title_bar() {
         actions.statusBarHeights = mapOf(262 to 58)
@@ -1647,123 +1629,131 @@ class AgentTest {
         assertFalse(actions.captionStatusBar[actions.captionInsets.indexOfLast { it.first == 2 }])
     }
 
-    /** The display's frames, which come only when the test says. */
-    private class HeldFrames(private val scheduler: FakeScheduler) : FrameClock {
-        private val waiting = ArrayList<() -> Unit>()
-
-        /** How many frames were asked for and have not come yet. */
-        val asked: Int
-            get() = waiting.size
-
-        override fun nextFrame(work: () -> Unit) {
-            waiting += work
-        }
-
-        /** The next frame comes. */
-        fun frame() {
-            val due = waiting.toList()
-            waiting.clear()
-            for (work in due) scheduler.post(work)
-            scheduler.runDue()
-        }
-    }
-
     @Test
-    fun fr22_the_clickable_nodes_in_the_band_are_the_controls_of_a_forced_task() {
+    fun fr22_a_forced_tasks_windows_find_their_controls_in_the_band_the_framework_tells_them() {
         val service = io.github.thisisthepy.dsa.agent.accessibility.FakeAccessibility()
-        val frames = HeldFrames(scheduler)
-        startedWith(service, frames)
+        var exclusionChanged: ((List<TaskBounds>) -> Unit)? = null
+        locator.up = daemon
+        Agent(
+            AGENT, tasks, actions, locator, windowing, injector, scheduler, log,
+            editor = { editor },
+            inputMethods = { hostInputMethodSelected++ },
+            accessibility = service,
+            clock = { scheduler.now },
+            gestureExclusion = { onChange ->
+                exclusionChanged = onChange
+                true
+            },
+        ).start()
+        scheduler.runDue()
         daemon.deliver(captionLists(drawIn = listOf("org.mozilla.firefox")))
         scheduler.runDue()
-        tasks.change(listOf(appTask(1, packageName = "org.mozilla.firefox", bounds = TaskBounds(100, 50, 1100, 750))))
+        val firefox = appTask(1, packageName = "org.mozilla.firefox", bounds = TaskBounds(100, 50, 1100, 750))
+        val notes = appTask(2, packageName = "com.example.notes")
+        tasks.change(listOf(firefox, notes))
         scheduler.runDue()
         val at = taskUpdates().last { it.taskId == 1 }.bounds
-        assertTrue("no band is known yet, so nothing is read", !service.on)
-
-        // Firefox's tab strip as its nodes give it: two tabs and the new tab button that can be
-        // clicked, the tab counter at the right end, in a row that cannot; the page below.
-        fun node(key: String, left: Int, right: Int, top: Int = 0, bottom: Int = 31, clickable: Boolean = true, visible: Boolean = true) =
-            io.github.thisisthepy.dsa.agent.accessibility.FakeNode(
-                key,
-                io.github.thisisthepy.dsa.agent.accessibility.NodeInfo(
-                    bounds = TaskBounds(at.left + left, at.top + top, at.left + right, at.top + bottom),
-                    clickable = clickable,
-                    visible = visible,
-                ),
-            )
-        val firstTab = node("tab1", 60, 260)
-        val secondTab = node("tab2", 264, 464)
-        val newTab = node("new tab", 468, 508)
-        val counter = node("tab counter", 820, 870)
-        val scrolledAway = node("tab3", 900, 1000, visible = false)
-        val strip = node("strip", 0, 1000, clickable = false).apply { children = listOf(firstTab, secondTab, newTab, counter, scrolledAway) }
-        val page = node("page", 0, 1000, top = 31, bottom = 700)
-        service.windows[1] = listOf(node("root", 0, 1000, bottom = 700, clickable = false).apply { children = listOf(strip, page) })
 
         // The window's title bar: 31 pixels high, its icon 48 pixels in, its buttons 138. The
-        // band is read at the next frame.
+        // framework is told the band's height over Firefox's task, and over no other.
         daemon.deliver(titleBar(1, 31, 48, 138))
         scheduler.runDue()
-        assertEquals(1, frames.asked)
-        frames.frame()
+        assertEquals(1 to 31, actions.captionBands.last())
+        assertTrue(actions.captionBands.none { it.first == 2 })
 
-        // The service is on, and the controls are the pressable nodes in the band, less the
-        // caption buttons; the strip's empty space, the page and a hidden tab are not.
-        assertTrue(service.on)
+        // Firefox's window finds its two tabs, its new tab button and its tab counter in the
+        // band and reports them as its system gesture exclusion there, with what the app keeps
+        // clear below the band (its page's edges): the controls are those in the band, less
+        // the caption buttons, and the strip's empty space drags the window.
+        exclusionChanged!!.invoke(
+            listOf(
+                TaskBounds(at.left + 60, at.top, at.left + 260, at.top + 31),
+                TaskBounds(at.left + 264, at.top, at.left + 464, at.top + 31),
+                TaskBounds(at.left + 468, at.top, at.left + 508, at.top + 31),
+                TaskBounds(at.left + 820, at.top, at.left + 870, at.top + 31),
+                TaskBounds(at.left, at.top + 200, at.left + 20, at.top + 400),
+            ),
+        )
+        scheduler.runDue()
         fun controls() = taskUpdates().last { it.taskId == 1 }.captionInteractiveList.map { listOf(it.left, it.top, it.right, it.bottom) }
+        assertTrue(taskUpdates().last { it.taskId == 1 }.transparentCaption)
         assertEquals(
             listOf(listOf(60, 0, 260, 31), listOf(264, 0, 464, 31), listOf(468, 0, 508, 31), listOf(820, 0, 862, 31)),
             controls(),
         )
-
-        // While nothing changes nothing is read and no frame is asked for, however long.
-        val read = service.reads
-        scheduler.advance(60_000)
-        assertEquals(0, frames.asked)
-        assertEquals(read, service.reads)
-
-        // An event of another task's window, or one that is no content or windows change,
-        // reads nothing.
-        fun content(taskId: Int?) = io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange(
-            io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange.Kind.CONTENT,
-            caption = io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange.CaptionCause.CONTENT,
-            windowTask = taskId,
-        )
-        service.onEvent!!.invoke(content(7))
-        service.onEvent!!.invoke(io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange.ANY)
-        scheduler.runDue()
-        assertEquals(0, frames.asked)
-
-        // A tab closes: the content events of its window in one frame are one read, at the
-        // frame, and the space the tab leaves drags the window.
-        strip.children = listOf(firstTab, newTab.apply { info = info.copy(bounds = TaskBounds(at.left + 264, at.top, at.left + 304, at.top + 31)) }, counter)
-        repeat(3) { service.onEvent!!.invoke(content(1)) }
-        scheduler.runDue()
-        assertEquals(1, frames.asked)
-        assertEquals(read, service.reads)
-        frames.frame()
-        assertEquals(read + 1, service.reads)
-        assertEquals(
-            listOf(listOf(60, 0, 260, 31), listOf(264, 0, 304, 31), listOf(820, 0, 862, 31)),
-            controls(),
-        )
-
-        // A window that went (a menu over the strip) may have shown anything: the band is read
-        // again at the next frame.
-        service.onEvent!!.invoke(
-            io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange(
-                io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange.Kind.CONTENT,
-                caption = io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange.CaptionCause.WINDOWS,
-            ),
-        )
-        scheduler.runDue()
-        frames.frame()
-        assertEquals(read + 2, service.reads)
-
-        // Firefox closes: nothing is read any more, and the service goes off.
-        tasks.change(emptyList())
-        scheduler.runDue()
+        // No accessibility service is turned on for it, and no node is read.
         assertFalse(service.on)
+        assertEquals(0, service.reads)
+
+        // Nothing is asked again while the band stays as it is, however long.
+        val given = actions.captionBands.size
+        tasks.change(listOf(firefox.copy(label = "Firefox, another page"), notes))
+        scheduler.runDue()
+        scheduler.advance(60_000)
+        assertEquals(given, actions.captionBands.size)
+
+        // A band of another height is told again; a full screen, where the host says the band
+        // is 0 high, has none.
+        daemon.deliver(titleBar(1, 40, 60, 180))
+        scheduler.runDue()
+        assertEquals(1 to 40, actions.captionBands.last())
+        daemon.deliver(titleBar(1, 0, 0, 0))
+        scheduler.runDue()
+        assertEquals(1 to 0, actions.captionBands.last())
+
+        // Firefox closes: its band ends with its task, and nothing more is asked.
+        val before = actions.captionBands.size
+        tasks.change(listOf(notes))
+        scheduler.runDue()
+        assertEquals(before, actions.captionBands.size)
+        assertFalse(service.on)
+    }
+
+    @Test
+    fun fr22_no_app_is_forced_where_the_framework_cannot_find_its_controls() {
+        actions.statusBarHeights = mapOf(262 to 58)
+        actions.captionBand = false
+        started()
+        daemon.deliver(captionLists(drawIn = listOf("org.mozilla.firefox")))
+        scheduler.runDue()
+        tasks.change(listOf(appTask(1, packageName = "org.mozilla.firefox", densityDpi = 262)))
+        scheduler.runDue()
+
+        // Its tabs could not be pressed in a band that only drags, so Firefox stays as it is
+        // without the switch: under the unified title bar with its band, drawing nothing there.
+        assertFalse(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+        assertTrue(actions.captionInsets.any { it.first == 1 && it.second != null })
+        assertTrue(actions.captionBands.isEmpty())
+        // The framework is asked once.
+        tasks.change(listOf(appTask(2, packageName = "org.mozilla.firefox", densityDpi = 262)))
+        scheduler.runDue()
+        assertEquals(1, actions.captionBandAsked)
+    }
+
+    @Test
+    fun fr18_drawing_a_forced_app_in_the_title_bar_turns_no_accessibility_service_on() {
+        val service = io.github.thisisthepy.dsa.agent.accessibility.FakeAccessibility()
+        locator.up = daemon
+        Agent(
+            AGENT, tasks, actions, locator, windowing, injector, scheduler, log,
+            editor = { editor },
+            inputMethods = { hostInputMethodSelected++ },
+            accessibility = service,
+            clock = { scheduler.now },
+        ).start()
+        scheduler.runDue()
+        daemon.deliver(captionLists(drawIn = listOf("org.mozilla.firefox")))
+        scheduler.runDue()
+        tasks.change(listOf(appTask(1, packageName = "org.mozilla.firefox")))
+        scheduler.runDue()
+        daemon.deliver(titleBar(1, 31, 48, 138))
+        scheduler.runDue()
+        assertTrue(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+        // With no accessibility client on the host, every app in the guest stays as it is
+        // without accessibility: the service is never turned on.
+        assertFalse(service.on)
+        assertEquals(0, service.reads)
+        assertEquals(null, service.onEvent)
     }
 
     @Test

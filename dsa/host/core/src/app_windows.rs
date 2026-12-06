@@ -492,7 +492,7 @@ pub const TITLE_BAR_CONTRACT_BY_DEFAULT: &[&str] = &[
 /// bounding rectangles are the host's icon cell and caption buttons, and no status bar inset.
 /// When such an app draws in the title bar ([`draws_in_title_bar`]) its tasks get those insets
 /// instead of having the contract forced, so the app asks for the transparent caption bar
-/// background itself and marks its own controls; no accessibility nodes are read for it.
+/// background itself and marks its own controls.
 ///
 /// Chrome (and Chromium, from the same source) decides at run time whether its window is a
 /// desktop window, from its caption bar insets alone: it draws its tab strip in the caption bar

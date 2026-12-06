@@ -135,6 +135,21 @@ interface TaskActions {
     fun markForcedDensity(taskId: Int, forced: Boolean): Boolean = false
 
     /**
+     * Whether the framework can tell a task's windows the title bar band over them so that they
+     * find the controls of their app's top bar in it themselves ([setCaptionBand]). Only an
+     * image whose framework carries that change can. False when it cannot, or this cannot tell.
+     */
+    fun captionBandSupported(): Boolean = false
+
+    /**
+     * Tells the activity windows of the task, now and when one is added later, that the host's
+     * title bar band over them is [height] pixels high, or with 0 that there is none. Each window
+     * then reports what can be pressed in the band as its system gesture exclusion there. False
+     * when the framework has no such change or refused.
+     */
+    fun setCaptionBand(taskId: Int, height: Int): Boolean = false
+
+    /**
      * Whether the framework can keep an app's focus while another app's window has it
      * ([setKeepFocus]). Only an image whose framework carries that change can. False when it
      * cannot, or this cannot tell.

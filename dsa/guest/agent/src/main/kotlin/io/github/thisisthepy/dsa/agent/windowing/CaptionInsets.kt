@@ -47,7 +47,8 @@ import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
  * bar's among them, and Android gives a visible caption bar source's whole height as a top
  * inset (InsetsSource.calculateInsets), so any band given here would keep its top bar below the
  * title bar. Its bounding rectangles cannot go either: they reach an app only with a caption bar
- * source. The band's place is still known ([bandOf]), so its controls can be found there.
+ * source. The band's place is still known ([bandOf]), so the framework can tell the task's windows
+ * how high it is, and they find their controls there themselves ([CaptionBands]).
  *
  * A task whose app draws in the title bar by Android's desktop caption contract itself
  * ([update]'s `desktop`, the host's desktop caption list: Chrome) gets the insets Android's own
