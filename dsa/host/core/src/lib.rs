@@ -85,6 +85,8 @@
 //! - [`ui_language`]: the fourteen languages DSA's own user interface is shown in, and how the
 //!   system's display language picks one.
 //! - [`ui_text`]: the words the host shows itself, kept with the policy they belong to.
+//! - [`vsock_ports`]: every vsock port of the guest's VM, and whether the service, the user's
+//!   session or the guest listens on it and dials it.
 
 pub mod accessibility;
 pub mod adb_bridge;
@@ -217,6 +219,7 @@ pub mod video_layout;
 pub mod video_restore;
 pub mod video_slots;
 pub mod virtualization_fix;
+pub mod vsock_ports;
 pub mod widevine;
 pub mod widget_stacks;
 pub mod widget_windows;
