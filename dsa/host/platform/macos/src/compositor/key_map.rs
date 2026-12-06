@@ -12,7 +12,9 @@
 //!
 //! On a Mac, Command takes Ctrl's place in the shortcuts, as in every Mac app: Command+Shift+K
 //! turns the map on or off, Command+Shift+H shows or hides the key hints, and Command+Shift+E
-//! (or the Window menu's Key Mapping) opens the editor over the game. The events after which a
+//! (or the Window menu's Key Mapping) opens the editor over the game, and Command+Shift+M turns
+//! the mouse view on or off: the task view then locks its pointer (the same lock an app's
+//! pointer capture takes) and hands the mouse's motion back here. The events after which a
 //! window can no longer count on hearing a release (it stops being the key window, the user
 //! moves or resizes it, a menu of the window takes the pointer, it closes) lift the map's
 //! touches once. AppKit gives a button's release to the view that saw its press, wherever the
@@ -301,6 +303,18 @@ pub fn ended(task_id: i32, why: MapEnd) {
     call(|host, frame| host.ended(task_id, why, frame));
 }
 
+/// The mouse moved by (`dx`, `dy`) of its own counts while the window's pointer is locked for
+/// the mouse view: the view's touch drags by it.
+pub fn view_motion(task_id: i32, dx: f32, dy: f32) {
+    call(|host, frame| host.view_motion(task_id, dx, dy, frame));
+}
+
+/// The window's pointer lock took the mouse's motion from the mouse view (an app took pointer
+/// capture): the view's touch lifts, and the view stays on.
+pub fn view_lost(task_id: i32) {
+    call(|host, frame| host.view_lost(task_id, frame));
+}
+
 /// The window changed size or scale, or was minimized or shown again: its overlay follows.
 pub fn window_changed(task_id: i32) {
     with_state(|state| {
@@ -497,6 +511,12 @@ impl State {
         self.send(&out);
         if let Some(map) = out.save {
             self.saver.save(map);
+        }
+        // The touches the mouse view lifted are out first; then its pointer lock follows.
+        for (task_id, on) in &out.view_lock {
+            if let Some(window) = self.windows.get(task_id) {
+                view::mouse_view(&window.view, *on);
+            }
         }
         if !out.timers.is_empty() || !out.redraw.is_empty() {
             self.schedule();

@@ -8,7 +8,10 @@
 //!
 //! While a pointer capture of the task's app holds the mouse ([`PointerLock`], with the
 //! system's calls in [`super::pointer_lock`]), the mouse's motion, buttons and wheel go to the
-//! app as a captured mouse, and none of them as pointer events. A pen goes on as before.
+//! app as a captured mouse, and none of them as pointer events. A pen goes on as before. The
+//! key map's mouse view locks the pointer the same way while no app holds capture: its motion
+//! then goes to the key map, which drags a touch by it, and the buttons the map works still
+//! touch the game.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -224,13 +227,24 @@ fn locked(view: &AnyObject) -> bool {
     with_state(view, |state| state.lock.locked()).unwrap_or(false)
 }
 
-/// The mouse while the pointer is locked: to the app's capture, never as a pointer event.
+/// Whether the pointer is locked for the key map's mouse view now (and not for an app).
+fn view_has_mouse(view: &AnyObject) -> bool {
+    with_state(view, |state| state.lock.view_has_mouse()).unwrap_or(false)
+}
+
+/// The mouse while the pointer is locked: to the app's capture, or its motion to the key map's
+/// mouse view; never as a pointer event.
 fn raw(view: &AnyObject, report: RawMouse) {
-    with_state(view, |state| {
+    let motion = with_state(view, |state| {
         for event in state.lock.raw(report) {
             send(state, event);
         }
-    });
+        state.lock.view_motion(&report)
+    })
+    .flatten();
+    if let (Some((dx, dy)), Some(task_id)) = (motion, task_of(view)) {
+        key_map::view_motion(task_id, dx, dy);
+    }
 }
 
 /// Takes a step of the view's pointer lock, sends what it sends Android, and does what it asks
@@ -239,24 +253,40 @@ fn lock_step(
     view: &AnyObject,
     step: impl FnOnce(&mut PointerLock, &mut PointerMapper) -> LockStep,
 ) {
-    let lock = with_state(view, |state| {
+    let taken = with_state(view, |state| {
         let step = step(&mut state.lock, &mut state.pointer);
         for event in step.send {
             send(state, event);
         }
-        step.lock
-    })
-    .flatten();
+        (step.lock, step.view_lost)
+    });
+    let Some((lock, view_lost)) = taken else {
+        return;
+    };
     match lock {
         Some(true) => unsafe { super::pointer_lock::lock(view) },
         Some(false) => unsafe { super::pointer_lock::unlock() },
         None => {}
+    }
+    // The app took the mouse's motion from the key map's mouse view (or the lock ended): its
+    // touch lifts. A step the key map itself asked for finds it busy, and it has already lifted
+    // the touch.
+    if view_lost {
+        if let Some(task_id) = task_of(view) {
+            key_map::view_lost(task_id);
+        }
     }
 }
 
 /// Whether a view of the task's app holds pointer capture now, as the guest says.
 pub fn pointer_capture(view: &AnyObject, captured: bool) {
     lock_step(view, |lock, mapper| lock.guest_capture(captured, mapper));
+}
+
+/// The key map's mouse view turned on or off: the pointer is locked for it while no app holds
+/// capture.
+pub fn mouse_view(view: &AnyObject, on: bool) {
+    lock_step(view, |lock, mapper| lock.mouse_view(on, mapper));
 }
 
 /// The view's window became the key window, or stopped being it.
@@ -267,6 +297,12 @@ pub fn activated(view: &AnyObject, active: bool) {
 /// The view's window was minimized into the Dock, or came back.
 pub fn minimized(view: &AnyObject, minimized: bool) {
     lock_step(view, |lock, mapper| lock.minimized(minimized, mapper));
+    // The key map's mouse view turns off with it, and its touches lift.
+    if minimized {
+        if let Some(task_id) = task_of(view) {
+            key_map::ended(task_id, MapEnd::Minimized);
+        }
+    }
 }
 
 /// The user asked the view's window to close: a pointer capture it held the pointer for is
@@ -315,6 +351,14 @@ unsafe fn mouse_button(view: &AnyObject, event: *mut AnyObject, down: bool) {
         return;
     }
     let number: isize = msg_send![event, buttonNumber];
+    // While the pointer is locked for the key map's mouse view, the buttons the map works
+    // touch the game, and the others go nowhere: the pointer is hidden.
+    if view_has_mouse(view) {
+        if let (Some(task_id), Some(mapped)) = (task_of(view), key_map::map_button(number)) {
+            key_map::mouse(task_id, mapped, down);
+        }
+        return;
+    }
     // While the pointer is locked the buttons are the app's capture's, Control or not.
     if locked(view) {
         if let Some(button) = button(number, false) {
