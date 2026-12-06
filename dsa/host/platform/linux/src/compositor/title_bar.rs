@@ -20,6 +20,7 @@ use dsa_host_core::compositor::caption::{
     title_bar_hit, BackButton, BandSample, CaptionLayout, CaptionPalette, CaptionState,
     CaptionTone, TitleBarContent, TitleBarHit, TitleBarMode,
 };
+use dsa_host_core::compositor::caption_icon::{IconLook, TitleIcon};
 use dsa_host_core::tasks::{Bounds, StatusBarAppearance};
 
 use crate::shell::png::{self, Rgba};
@@ -31,7 +32,10 @@ pub struct CaptionIcon {
     /// Whether it is an adaptive icon's foreground alone, which is enlarged to the size of a
     /// whole icon ([`caption_icon`]).
     logo: bool,
-    scaled: Option<(u32, Vec<u8>)>,
+    /// The icon at the side it was last drawn at, read once for that side.
+    scaled: Option<TitleIcon>,
+    /// How the icon was last drawn: as it is, or on a plate over a band it would vanish into.
+    shown: Option<IconLook>,
 }
 
 impl CaptionIcon {
@@ -42,6 +46,7 @@ impl CaptionIcon {
             image: (!png.is_empty()).then(|| png::decode(png).ok()).flatten(),
             logo: false,
             scaled: None,
+            shown: None,
         }
     }
 
@@ -58,22 +63,43 @@ impl CaptionIcon {
         self.image.is_none()
     }
 
-    /// The icon `side` pixels square, as premultiplied BGRA rows.
+    /// The icon `side` pixels square, as it is, as premultiplied BGRA rows.
     pub fn at(&mut self, side: u32) -> Option<&[u8]> {
+        self.read(side).map(|icon| icon.pixels(IconLook::Bare))
+    }
+
+    /// How the icon, `side` pixels square, is drawn over a band of luminance `background`
+    /// ([`dsa_host_core::compositor::caption_icon::background_luminance`]): as it is while its
+    /// picture stands out against the band, else on a borderless plate at its own size
+    /// ([`TitleIcon::look`]). The icon is read once for each side.
+    pub fn look_on_band(&mut self, side: u32, background: f64) -> Option<IconLook> {
+        let shown = self.shown;
+        let look = self.read(side)?.look(background, shown);
+        self.shown = Some(look);
+        Some(look)
+    }
+
+    /// The icon as last read, drawn as `look`, as premultiplied BGRA rows.
+    pub fn drawn(&self, look: IconLook) -> Option<&[u8]> {
+        self.scaled.as_ref().map(|icon| icon.pixels(look))
+    }
+
+    /// The icon read at `side`, read again only when the side changes.
+    fn read(&mut self, side: u32) -> Option<&TitleIcon> {
         let image = self.image.as_ref()?;
         if side == 0 {
             return None;
         }
-        if self.scaled.as_ref().map(|(at, _)| *at) != Some(side) {
+        if self.scaled.as_ref().map(TitleIcon::side) != Some(side) {
             let pixels = if self.logo {
                 let bgra = premultiplied_bgra(image);
                 caption_icon(&bgra, image.width, image.height, side, true)
             } else {
                 scale_premultiplied(image, side)
             };
-            self.scaled = Some((side, pixels));
+            self.scaled = TitleIcon::new(pixels, side);
         }
-        self.scaled.as_ref().map(|(_, pixels)| pixels.as_slice())
+        self.scaled.as_ref()
     }
 }
 
@@ -387,6 +413,46 @@ mod tests {
             },
             true,
         )
+    }
+
+    #[test]
+    fn fr22_a_title_bar_icon_gets_a_plate_only_where_its_picture_vanishes() {
+        // A white square with a dark picture in its middle, as Calculator's launcher icon.
+        let side = 16;
+        let mut pixels = [0xff, 0xff, 0xff, 0xff].repeat((side * side) as usize);
+        for y in 3..13 {
+            for x in 4..12 {
+                let at = ((y * side + x) * 4) as usize;
+                pixels[at..at + 4].copy_from_slice(&[0x45, 0x5A, 0x64, 0xff]);
+            }
+        }
+        let calculator = png::encode(
+            &Rgba {
+                width: side,
+                height: side,
+                pixels,
+            },
+            true,
+        );
+        let mut icon = CaptionIcon::new(&calculator);
+        let bare = icon.at(side).unwrap().to_vec();
+        // Over a white band and a dark one it is drawn as it is.
+        for background in [1.0, 0.0] {
+            assert_eq!(icon.look_on_band(side, background), Some(IconLook::Bare));
+            assert_eq!(icon.drawn(IconLook::Bare), Some(bare.as_slice()));
+        }
+        // A white square with nothing on it vanishes into a white band only, and its plate
+        // keeps its size.
+        let mut blank = CaptionIcon::new(&solid_png(side, side, [0xff; 4]));
+        assert_eq!(blank.look_on_band(side, 0.0), Some(IconLook::Bare));
+        assert_eq!(blank.look_on_band(side, 1.0), Some(IconLook::Plate));
+        let plated = blank.drawn(IconLook::Plate).unwrap();
+        assert_eq!(plated.len(), (side * side * 4) as usize);
+        assert!(plated
+            .chunks_exact(4)
+            .all(|pixel| pixel[3] == 0xff && pixel[0] < 0xff));
+        // A cell with no icon has no look.
+        assert_eq!(CaptionIcon::new(&[]).look_on_band(side, 1.0), None);
     }
 
     #[test]

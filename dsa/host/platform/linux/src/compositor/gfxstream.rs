@@ -260,6 +260,9 @@ pub struct Renderer {
     /// How many streams are being served now, and its change.
     serving: Mutex<usize>,
     served: Condvar,
+    /// The descriptors of the streams being served, kept under `serving`'s lock: a shutdown
+    /// shuts each down, which ends a read that waits on it with no time limit.
+    open: Mutex<Vec<RawFd>>,
     path: FramePath,
     notes: Vec<String>,
 }
@@ -270,13 +273,18 @@ struct StreamContext {
     stopping: *const AtomicBool,
 }
 
-/// Counts a served stream down when its serving ends.
-struct Serving<'a>(&'a Renderer);
+/// Counts a served stream down, and forgets its descriptor, when its serving ends.
+struct Serving<'a>(&'a Renderer, RawFd);
 
 impl Drop for Serving<'_> {
     fn drop(&mut self) {
         let mut serving = self.0.serving.lock().unwrap_or_else(|e| e.into_inner());
         *serving -= 1;
+        self.0
+            .open
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|fd| *fd != self.1);
         self.0.served.notify_all();
     }
 }
@@ -425,6 +433,7 @@ impl Renderer {
                 torn_down: AtomicBool::new(false),
                 serving: Mutex::new(0),
                 served: Condvar::new(),
+                open: Mutex::new(Vec::new()),
                 path,
                 notes,
             })
@@ -506,17 +515,23 @@ impl Renderer {
     /// destructors, the Vulkan loader and the driver unloading): a backend thread still
     /// running then uses what they free, and the process dies with SIGSEGV.
     ///
-    /// Every stream ends at its next read or write (a read waits at most 50 ms), and no new
-    /// one is served. Once all of them have ended within `limit`, the backend is torn down:
-    /// that joins its render threads, its presentation thread and the thread that makes a
-    /// lost device again, and destroys its Vulkan devices (and the driver's threads with
-    /// them). A stream that does not end within `limit` leaves the backend running, since
+    /// Every stream ends at once (its socket is shut down, which ends a read waiting on it),
+    /// and no new one is served. Once all of them have ended within `limit`, the backend is
+    /// torn down: that joins its render threads, its presentation thread and the thread that
+    /// makes a lost device again, and destroys its Vulkan devices (and the driver's threads
+    /// with them). A stream that does not end within `limit` leaves the backend running, since
     /// tearing it down under a stream would free what the stream uses; the error says so.
     /// Calling it again does nothing more.
     pub fn shutdown(&self, limit: Duration) -> Result<(), String> {
-        self.stopping.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + limit;
         let mut serving = self.serving.lock().unwrap_or_else(|e| e.into_inner());
+        // Under `serving`'s lock, so a stream either sees the stop before it starts or is
+        // registered and shut down here.
+        self.stopping.store(true, Ordering::SeqCst);
+        for fd in self.open.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            // SAFETY: a descriptor its stream keeps open until it is forgotten here.
+            unsafe { libc::shutdown(*fd, libc::SHUT_RDWR) };
+        }
         while *serving > 0 {
             let now = Instant::now();
             if now >= deadline {
@@ -552,8 +567,12 @@ impl Renderer {
                 return;
             }
             *serving += 1;
+            self.open
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(stream.as_raw_fd());
         }
-        let _serving = Serving(self);
+        let _serving = Serving(self, stream.as_raw_fd());
         let mut context = StreamContext {
             fd: stream.as_raw_fd(),
             stopping: &self.stopping,
@@ -591,8 +610,10 @@ unsafe fn stream_fd(user: *mut c_void) -> Option<RawFd> {
     Some(context.fd)
 }
 
-/// The backend's read: some bytes, 0 when none came within a moment (it asks again), -1
-/// when the stream ended or the renderer is shutting down.
+/// The backend's read: some bytes, or -1 when the stream ended, was closed by the backend or
+/// the renderer is shutting down. It waits for the guest with no time limit, so an idle stream
+/// wakes nothing; a shutdown or the backend's close shuts the socket down, which ends the wait.
+/// A signal that interrupts the wait answers 0, and the backend asks again.
 unsafe extern "C" fn read_stream(user: *mut c_void, buf: *mut c_void, count: usize) -> c_int {
     if user.is_null() || buf.is_null() || count == 0 {
         return 0;
@@ -601,37 +622,30 @@ unsafe extern "C" fn read_stream(user: *mut c_void, buf: *mut c_void, count: usi
     let Some(fd) = (unsafe { stream_fd(user) }) else {
         return -1;
     };
-    let mut poll = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: one valid pollfd.
-    let ready = unsafe { libc::poll(&mut poll, 1, 50) };
-    if ready == 0 {
-        return 0;
-    }
-    if ready < 0 {
-        return if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-            0
-        } else {
-            -1
-        };
-    }
     let count = count.min(c_int::MAX as usize);
     // SAFETY: `buf` has room for `count` bytes.
     let read = unsafe { libc::read(fd, buf, count) };
     match read {
         n if n > 0 => n as c_int,
+        n if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => 0,
         _ => -1,
     }
 }
 
 /// The backend's write: all of `count` bytes, or -1 (also once the renderer is shutting
-/// down).
+/// down). A write of nothing from a null `buf` is the backend closing the stream: the socket is
+/// shut down, so a read waiting on it ends.
 unsafe extern "C" fn write_stream(user: *mut c_void, buf: *const c_void, count: usize) -> c_int {
     if user.is_null() {
         return -1;
+    }
+    if buf.is_null() && count == 0 {
+        // SAFETY: `user` is the context `serve` keeps, whose descriptor stays open until it
+        // returns.
+        let fd = unsafe { &*(user as *const StreamContext) }.fd;
+        // SAFETY: a descriptor of this stream.
+        unsafe { libc::shutdown(fd, libc::SHUT_RDWR) };
+        return 0;
     }
     if buf.is_null() || count == 0 {
         return 0;

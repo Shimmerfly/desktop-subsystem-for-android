@@ -44,10 +44,12 @@ class FreeRetiredPatchTests(unittest.TestCase):
 
     def test_nfr2_the_trim_thread_calls_it_while_the_renderer_runs(self):
         source = MEMORY.read_text(encoding="utf-8")
-        run = source[source.index("void trim_run() {"):]
+        run = source[source.index("bool trim_look() {"):]
         run = run[:run.index("\n}\n")]
         self.assertIn("emu->freeFinishedRetired();", run)
-        self.assertIn("constexpr std::chrono::seconds kTrimInterval{1};", source)
+        # The trim thread looks whenever work came, and a second later while some waits.
+        self.assertIn("s_trim_wake.run(trim_look);", source)
+        self.assertIn("waiting |= emu->hasRetiredOrStaging();", run)
         install = source[source.index("void dsa_gfx_memory_install(void) {"):]
         self.assertIn("start_trim();", install[:install.index("\n}\n")])
         # It ends before the renderer is torn down.

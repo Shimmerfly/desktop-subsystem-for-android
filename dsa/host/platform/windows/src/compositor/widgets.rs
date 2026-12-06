@@ -54,7 +54,6 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
 
 use dsa_host_core::widget_windows;
 pub use dsa_host_core::widget_windows::geometry::*;
@@ -112,12 +111,52 @@ pub fn z_place(desktop: Option<isize>, above_desktop: Option<isize>, own: isize)
     }
 }
 
-/// How often the widget windows are checked to be right above the desktop. The shell
-/// restacks its own windows without telling anyone: "show desktop", a wallpaper slideshow
-/// and an Explorer restart raise the window that holds the desktop icons and paints the
-/// wallpaper, and a widget window that only fixed its place when it moved itself stayed under
-/// it, drawn but hidden behind the desktop.
-pub const RESTACK_CHECK: Duration = Duration::from_millis(500);
+/// The window events after which the widget windows are checked to be right above the
+/// desktop, as `(first, last)` ranges for `SetWinEventHook`: a window came to the front
+/// (`EVENT_SYSTEM_FOREGROUND`), a move or resize by the user ended
+/// (`EVENT_SYSTEM_MOVESIZEEND`), a window was minimized or restored
+/// (`EVENT_SYSTEM_MINIMIZESTART`, `EVENT_SYSTEM_MINIMIZEEND`), and a window was shown or hidden
+/// or the top-level windows were put in another order (`EVENT_OBJECT_SHOW`,
+/// `EVENT_OBJECT_HIDE`, `EVENT_OBJECT_REORDER`).
+///
+/// The shell restacks its own windows without telling the widget windows: "show desktop"
+/// brings the desktop to the front, a wallpaper slideshow shows a window of its own that paints
+/// the wallpaper, and an Explorer restart shows a new desktop. A widget window that fixed its
+/// place only when it moved itself stayed under them, drawn but hidden behind the desktop. These
+/// events are how Windows says any of that happened; nothing is checked while none comes.
+pub const RESTACK_EVENTS: [(u32, u32); 4] = [
+    (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+    (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+    (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+    (EVENT_OBJECT_SHOW, EVENT_OBJECT_REORDER),
+];
+
+const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+const EVENT_SYSTEM_MOVESIZEEND: u32 = 0x000B;
+const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
+const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
+const EVENT_OBJECT_SHOW: u32 = 0x8002;
+const EVENT_OBJECT_REORDER: u32 = 0x8004;
+
+/// Whether the window event `event` about object `object`, child `child` of a window calls for
+/// a check of the widget windows' place ([`RESTACK_EVENTS`]). `top_level` says the window is a
+/// top-level window, `desktop` that it is the desktop window itself, which is what a change in
+/// the order of the top-level windows names. Events about a window's parts (its caret, its
+/// cursor, its controls) and about child windows change nothing in the order of the windows
+/// on the desktop, and are let pass without a look.
+pub fn restack_wanted(event: u32, object: i32, child: i32, top_level: bool, desktop: bool) -> bool {
+    const OBJID_WINDOW: i32 = 0;
+    const CHILDID_SELF: i32 = 0;
+    if event == EVENT_OBJECT_REORDER {
+        return desktop;
+    }
+    RESTACK_EVENTS
+        .iter()
+        .any(|(first, last)| (*first..=*last).contains(&event))
+        && object == OBJID_WINDOW
+        && child == CHILDID_SELF
+        && top_level
+}
 
 /// One window below a widget window, as [`right_above_desktop`] reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,7 +406,7 @@ impl Drop for WindowsWidgetWindows {
 
 #[cfg(windows)]
 mod win {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicIsize, Ordering};
@@ -426,21 +465,25 @@ mod win {
 
     use super::{
         appear_progress, context_menu_at, draw_edited, edit_layout, edit_look, edit_margin,
-        frame_overdue, hit_test, hold_timer_ms, keep_clickable, key_of_vk, key_use,
+        frame_check_at, frame_overdue, hit_test, hold_timer_ms, keep_clickable, key_of_vk, key_use,
         max_window_size, menu_anchor, menu_closed_by, min_window_size, placed_report, placement_of,
-        press_threshold, reachable_origin, right_above_desktop, to_frame, window_size,
-        window_styles, z_place, Below, Cursor, Gesture, Hit, KeyUse, MenuAt, MenuClosed, Press,
-        ResizePoll, ResizeReports, Step, WindowCommand, WindowReport, ZPlace, HOLD_TO_MOVE,
-        NO_FRAME, NO_FRAME_CHECK, RESIZE_POLL, RESTACK_CHECK,
+        press_threshold, reachable_origin, restack_wanted, right_above_desktop, to_frame,
+        window_size, window_styles, z_place, Below, Cursor, Gesture, Hit, KeyUse, MenuAt,
+        MenuClosed, Press, ResizePoll, ResizeReports, Step, WindowCommand, WindowReport, ZPlace,
+        HOLD_TO_MOVE, NO_FRAME, RESIZE_POLL, RESTACK_EVENTS,
     };
     use crate::compositor::fluent::{read_theme, Theme};
     use crate::compositor::log::{note, CompositorLogger};
     use crate::compositor::widget_automation::{
-        self, TreeConnect, WidgetTree, WidgetView, WM_WIDGET_FOCUS, WM_WIDGET_TREE,
+        self, TreeConnect, WidgetTree, WidgetView, WM_WIDGET_FOCUS, WM_WIDGET_LOOK, WM_WIDGET_TREE,
     };
     use crate::compositor::widget_card;
     use crate::compositor::widget_menu::{self, MenuChoice};
     use windows::Win32::UI::Accessibility::IRawElementProviderSimple;
+    use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetDesktopWindow, GA_PARENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    };
 
     /// The message that tells the controller window commands are waiting.
     const WM_COMMANDS: u32 = WM_APP + 1;
@@ -520,11 +563,29 @@ mod win {
     /// The window's timer that draws the frame of a widget that just lifted as it fades in.
     const FADE_TIMER: usize = 6;
 
-    /// The controller's timer that checks for windows still without an image.
-    const NO_FRAME_TIMER: usize = 1;
+    /// The controller's timer for the moment a window still without an image is logged. It
+    /// is set for that moment alone, and only while a window waits for its first image.
+    pub(super) const NO_FRAME_TIMER: usize = 1;
 
-    /// The controller's timer that keeps the windows right above the desktop.
-    const RESTACK_TIMER: usize = 2;
+    /// The window's timer for the moment its accessibility tree's watch may stop, set only
+    /// while a watch runs for clients that no longer listen.
+    const TREE_TIMER: usize = 7;
+
+    /// Posted to the controller when a window event calls for a look at the windows' place
+    /// above the desktop: once for any number of events that came meanwhile.
+    const WM_RESTACK: u32 = WM_APP + 2;
+
+    thread_local! {
+        /// The controller window, for the window event hook, which runs on this thread.
+        static CONTROLLER: Cell<isize> = const { Cell::new(0) };
+        /// Whether a look at the windows' place is posted and not done yet.
+        static RESTACK_POSTED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// The controller's timers armed now, for a test: which, and for how long.
+    #[cfg(test)]
+    pub(super) static ARMED: std::sync::Mutex<Vec<(usize, u32)>> =
+        std::sync::Mutex::new(Vec::new());
 
     /// What the last drawing of a window handed the system, so a test can tell a window that
     /// shows something from one that shows nothing.
@@ -1034,21 +1095,39 @@ mod win {
             )));
             return;
         }
-        // SAFETY: a timer of the controller window, killed when it closes.
-        unsafe {
-            SetTimer(
-                controller,
-                NO_FRAME_TIMER,
-                NO_FRAME_CHECK.as_millis() as u32,
-                None,
-            );
-            SetTimer(
-                controller,
-                RESTACK_TIMER,
-                RESTACK_CHECK.as_millis() as u32,
-                None,
-            );
-        }
+        CONTROLLER.with(|cell| cell.set(controller as isize));
+        // The window events that can leave a widget window under the desktop or above an
+        // app's window. Out of context, they come through this thread's message loop; this
+        // process's own events (the widget windows placing themselves) are left out.
+        let hooks: Vec<HWINEVENTHOOK> = RESTACK_EVENTS
+            .iter()
+            .filter_map(|&(first, last)| {
+                // SAFETY: an out-of-context hook with a callback of this module, on this
+                // thread, unhooked below before the thread ends.
+                let hook = unsafe {
+                    SetWinEventHook(
+                        first,
+                        last,
+                        null_mut(),
+                        Some(restack_event),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    )
+                };
+                if hook.is_null() {
+                    note(
+                        with_state(|s| s.logger.clone()).flatten().as_deref(),
+                        &format!(
+                            "the widgets cannot hear window events {first:#x} to {last:#x}: {}; \
+                             after those, a widget may stay under the desktop until it moves",
+                            std::io::Error::last_os_error()
+                        ),
+                    );
+                }
+                (!hook.is_null()).then_some(hook)
+            })
+            .collect();
         slot.store(controller as isize, Ordering::SeqCst);
         let _ = ready.send(Ok(()));
         // SAFETY: the usual message loop of this thread's windows.
@@ -1060,8 +1139,112 @@ mod win {
                 check_holds();
             }
         }
+        for hook in hooks {
+            // SAFETY: a hook this thread set.
+            unsafe { UnhookWinEvent(hook) };
+        }
+        CONTROLLER.with(|cell| cell.set(0));
         slot.store(0, Ordering::SeqCst);
         STATE.with(|state| *state.borrow_mut() = None);
+    }
+
+    /// A window event, on this thread: a look at the windows' place is posted once for the
+    /// events that call for one ([`restack_wanted`]), however many come before it is done.
+    unsafe extern "system" fn restack_event(
+        _hook: HWINEVENTHOOK,
+        event: u32,
+        hwnd: HWND,
+        object: i32,
+        child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        // SAFETY: plain reads of the window tree; a window gone meanwhile only answers null.
+        let desktop = unsafe { GetDesktopWindow() };
+        let top_level = !hwnd.is_null() && unsafe { GetAncestor(hwnd, GA_PARENT) } == desktop;
+        if !restack_wanted(event, object, child, top_level, hwnd == desktop) {
+            return;
+        }
+        if RESTACK_POSTED.with(|posted| posted.replace(true)) {
+            return;
+        }
+        let controller = CONTROLLER.with(Cell::get);
+        // SAFETY: posting to this thread's controller window; a closed one only fails.
+        if controller == 0 || unsafe { PostMessageW(controller as HWND, WM_RESTACK, 0, 0) } == 0 {
+            RESTACK_POSTED.with(|posted| posted.set(false));
+        }
+    }
+
+    /// Sets the controller's timer for the moment the first window still without an image is
+    /// to be logged, or kills it when no window waits for one.
+    fn arm_frame_check() {
+        let controller = CONTROLLER.with(Cell::get);
+        if controller == 0 {
+            return;
+        }
+        let due = with_state(|s| {
+            s.windows
+                .values()
+                .filter_map(|window| frame_check_at(window.waiting_since, window.noted))
+                .min()
+        })
+        .flatten();
+        // SAFETY: a timer of the controller window, which is this thread's.
+        unsafe {
+            match due {
+                Some(at) => {
+                    let ms = timer_ms(at, Instant::now());
+                    SetTimer(controller as HWND, NO_FRAME_TIMER, ms, None);
+                    #[cfg(test)]
+                    armed(NO_FRAME_TIMER, Some(ms));
+                }
+                None => {
+                    KillTimer(controller as HWND, NO_FRAME_TIMER);
+                    #[cfg(test)]
+                    armed(NO_FRAME_TIMER, None);
+                }
+            }
+        }
+    }
+
+    /// Lets the accessibility tree of window `hwnd` do what is due (a watch whose clients went
+    /// stops, a watch that ended is let go), and sets the window's timer for the next moment it
+    /// is due, or kills it when nothing is: no timer runs while no watch does or a client
+    /// listens.
+    fn look_at_tree(hwnd: HWND) {
+        let due = with_state(|s| {
+            let window = s.windows.get_mut(&(hwnd as isize))?;
+            window.tree.tick(&window.view)
+        })
+        .flatten();
+        // SAFETY: a timer of a window of this thread.
+        unsafe {
+            match due {
+                Some(at) => {
+                    SetTimer(hwnd, TREE_TIMER, timer_ms(at, Instant::now()), None);
+                }
+                None => {
+                    KillTimer(hwnd, TREE_TIMER);
+                }
+            }
+        }
+    }
+
+    /// The milliseconds a timer waits from `now` until `at`: at least one, and at most what a
+    /// timer takes.
+    fn timer_ms(at: Instant, now: Instant) -> u32 {
+        at.saturating_duration_since(now)
+            .as_millis()
+            .clamp(1, u128::from(u32::MAX - 1)) as u32
+    }
+
+    #[cfg(test)]
+    fn armed(timer: usize, ms: Option<u32>) {
+        let mut armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
+        armed.retain(|(id, _)| *id != timer);
+        if let Some(ms) = ms {
+            armed.push((timer, ms));
+        }
     }
 
     type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
@@ -1079,16 +1262,12 @@ mod win {
             }
             WM_TIMER if wparam == NO_FRAME_TIMER => {
                 note_missing_frames();
+                arm_frame_check();
                 0
             }
-            WM_TIMER if wparam == RESTACK_TIMER => {
+            WM_RESTACK => {
+                RESTACK_POSTED.with(|posted| posted.set(false));
                 keep_above_desktop();
-                // Android stops reading a widget's nodes once no client reads its window.
-                with_state(|s| {
-                    for window in s.windows.values_mut() {
-                        window.tree.tick(&window.view);
-                    }
-                });
                 0
             }
             WM_CLOSE => {
@@ -1106,9 +1285,10 @@ mod win {
                 // SAFETY: the controller is this thread's, and so are its timers.
                 unsafe {
                     KillTimer(hwnd, NO_FRAME_TIMER);
-                    KillTimer(hwnd, RESTACK_TIMER);
                     DestroyWindow(hwnd);
                 }
+                #[cfg(test)]
+                armed(NO_FRAME_TIMER, None);
                 0
             }
             WM_DESTROY => {
@@ -1124,6 +1304,9 @@ mod win {
     fn apply_commands() {
         loop {
             let Some(Some(command)) = with_state(|s| s.commands.try_recv().ok()) else {
+                // A window placed or gone, or a first image come: the check for windows still
+                // without one follows.
+                arm_frame_check();
                 return;
             };
             match command {
@@ -2482,6 +2665,14 @@ mod win {
                 }
                 0
             }
+            WM_WIDGET_LOOK => {
+                look_at_tree(hwnd);
+                0
+            }
+            WM_TIMER if wparam == TREE_TIMER => {
+                look_at_tree(hwnd);
+                0
+            }
             WM_WIDGET_FOCUS => {
                 // SAFETY: a window of this thread takes the keyboard, as UI Automation asked.
                 unsafe {
@@ -2504,6 +2695,10 @@ mod win {
                     Some(provider.clone())
                 })
                 .flatten();
+                if tree_asked {
+                    // The watch's grace runs from this request.
+                    look_at_tree(hwnd);
+                }
                 match provider.and_then(|p| widget_automation::answer(key, wparam, lparam, &p)) {
                     Some(result) => result,
                     // SAFETY: the default handling of every other object.
@@ -3106,7 +3301,7 @@ pub(crate) mod png {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use dsa_host_core::host_api::HostApiClient;
     use dsa_host_core::session::SessionState;
@@ -4741,6 +4936,8 @@ mod tests {
             WS_EX_LAYERED,
         };
 
+        let _only = REAL_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+        win::PRESENTED.lock().unwrap().clear();
         let mut windows =
             WindowsWidgetWindows::open(None, None).expect("opening the widget windows");
         let placement = Placement {
@@ -4937,6 +5134,143 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(200));
         windows.command(WindowCommand::Remove(4242));
+    }
+
+    /// The tests that open real widget windows, one at a time: each reads the drawings from
+    /// the start of the one record they share.
+    #[cfg(windows)]
+    static REAL_WINDOWS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn nfr3_only_window_events_that_change_the_desktops_order_wake_the_widgets() {
+        const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800B;
+        const EVENT_OBJECT_HIDE: u32 = 0x8003;
+        const OBJID_CARET: i32 = -8;
+        const OBJID_CURSOR: i32 = -9;
+        const OBJID_CLIENT: i32 = -4;
+        // A window coming to the front, shown, hidden, minimized or restored, or a user's move
+        // ending: a look at the widgets' place.
+        for event in [0x0003, 0x000B, 0x0016, 0x0017, 0x8002, EVENT_OBJECT_HIDE] {
+            assert!(restack_wanted(event, 0, 0, true, false), "{event:#x}");
+            // The same about a child window, a part of a window, or one of its items: none.
+            assert!(!restack_wanted(event, 0, 0, false, false), "{event:#x}");
+            assert!(
+                !restack_wanted(event, OBJID_CARET, 0, true, false),
+                "{event:#x}"
+            );
+            assert!(
+                !restack_wanted(event, OBJID_CURSOR, 0, true, false),
+                "{event:#x}"
+            );
+            assert!(!restack_wanted(event, 0, 3, true, false), "{event:#x}");
+        }
+        // The top-level windows put in another order: the desktop window names it.
+        assert!(restack_wanted(0x8004, OBJID_CLIENT, 0, false, true));
+        assert!(!restack_wanted(0x8004, OBJID_CLIENT, 0, true, false));
+        // The pointer moving, or anything else, wakes nothing.
+        assert!(!restack_wanted(
+            EVENT_OBJECT_LOCATIONCHANGE,
+            OBJID_CURSOR,
+            0,
+            true,
+            false
+        ));
+        assert!(!restack_wanted(
+            EVENT_OBJECT_LOCATIONCHANGE,
+            0,
+            0,
+            true,
+            false
+        ));
+        assert!(!restack_wanted(0x8005, 0, 0, true, false));
+    }
+
+    /// With the widgets' images unchanged, the widget windows draw nothing and keep no timer:
+    /// the only timer is the one for the moment a window still without its first image would
+    /// be logged, gone once the image comes. Each change of a widget's image draws its window
+    /// exactly once.
+    #[cfg(windows)]
+    #[test]
+    fn nfr3_unchanged_widgets_draw_nothing_and_arm_no_timer_and_a_change_draws_once() {
+        use windows_sys::Win32::Foundation::HWND;
+
+        let _only = REAL_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+        win::PRESENTED.lock().unwrap().clear();
+        win::ARMED.lock().unwrap().clear();
+        let mut windows =
+            WindowsWidgetWindows::open(None, None).expect("opening the widget windows");
+        windows.command(WindowCommand::Place(Widget {
+            widget_id: 4343,
+            provider: clock(),
+            placement: Placement {
+                x: 60,
+                y: 60,
+                width_dp: 180,
+                height_dp: 110,
+                resized: false,
+                stack: None,
+            },
+        }));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let placeholder = next_presented(0, deadline);
+        let hwnd = placeholder.hwnd as HWND;
+        let armed = || win::ARMED.lock().unwrap().clone();
+        // Waiting for its first image, the window has one timer: for the moment its wait would
+        // be logged, no later than that. It is set as the placing ends, right after the drawing.
+        while armed().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let waiting = armed();
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        assert_eq!(waiting[0].0, win::NO_FRAME_TIMER);
+        assert!(u128::from(waiting[0].1) <= NO_FRAME.as_millis());
+
+        let (width, height) = (placeholder.width as u32, placeholder.height as u32);
+        let image = |shade: u8| {
+            let pixels = vec![[shade, shade, shade, 255u8]; (width * height) as usize];
+            WindowCommand::Frame(WidgetFrame {
+                widget_id: 4343,
+                width,
+                height,
+                png: rgba_png(width, height, &pixels),
+            })
+        };
+        windows.command(image(200));
+        next_presented(1, deadline);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            win::PRESENTED.lock().unwrap().len(),
+            2,
+            "the image drew more than once"
+        );
+        assert!(
+            armed().is_empty(),
+            "a timer runs once the image came: {:?}",
+            armed()
+        );
+
+        // Nothing changes for a while (the old check ran every half second): nothing is drawn,
+        // and no timer is set.
+        std::thread::sleep(Duration::from_millis(1600));
+        assert_eq!(
+            win::PRESENTED.lock().unwrap().len(),
+            2,
+            "an unchanged widget was drawn again"
+        );
+        assert!(armed().is_empty(), "{:?}", armed());
+
+        // Its content changes: one drawing, of the new image.
+        windows.command(image(40));
+        let changed = next_presented(2, deadline);
+        assert_eq!(changed.hwnd, hwnd as isize);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            win::PRESENTED.lock().unwrap().len(),
+            3,
+            "a change of the widget's image drew it more than once"
+        );
+        assert!(armed().is_empty(), "{:?}", armed());
+        windows.command(WindowCommand::Remove(4343));
     }
 
     /// The window's next drawing after the first `seen` ones.
