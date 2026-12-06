@@ -76,6 +76,11 @@ INTENT D33이 허물기로 한 경계를 하나씩 줄인다. 순서는 소유�
 | Q13 | `rkp_only=0` 키 생성을 SPEC 항목으로 둘지 | RESEARCH R66 |
 | Q14 | 프레임워크 소스 빌드를 CI로 하는 메모리 3단계 | RESEARCH R7 |
 | Q15 | 포인터 입력 기준이 첫 화면 변화인지 새 화면인지 | RESEARCH (FR-5) |
+| Q16 | Android 호스트에서 사용자가 `pm grant`(`USE_CUSTOM_VIRTUAL_MACHINE`)를 한 번 하는 것을 받아들일지 | RESEARCH R76 |
+| Q17 | 게스트는 Mac, PC, 폰에서 돌고 iPad는 창만 맡는 원격 모양을 iOS 호스트로 인정할지 | RESEARCH R76 |
+| Q18 | WebAssembly 호스트가 항상 켜져 있지 못하는 것을 받아들일지, 받아들이면 그 호스트의 목표는 무엇인지 | RESEARCH R76, INTENT D33 |
+| Q19 | WebAssembly에서 Vulkan을 WebGPU 위에서 실행하는 것이 D4에 맞는지 | RESEARCH R76, INTENT D4 |
+| Q20 | Android, iOS, WebAssembly 호스트와 폰 VM 백엔드(D26)의 순서 | RESEARCH R76 |
 
 ## 지난 마일스톤
 
