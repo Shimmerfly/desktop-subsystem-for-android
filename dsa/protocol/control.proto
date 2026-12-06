@@ -471,6 +471,25 @@ message SetTaskReturnSize {
   uint32 height = 3;
 }
 
+// Host to guest: the size the task takes when an activity that declares a fixed orientation the
+// task's size does not have starts on top of it, in guest display pixels: the window's client
+// area turned on its side, within what the guest can draw and within its monitor's work area.
+// The host gives it while the window may turn (it is not maximised, snapped, full screen,
+// dragged or in picture-in-picture, and its app does not ask to fill the screen) and takes it
+// away (0 by 0) otherwise.
+//
+// The agent gives it to the framework (the window manager's shell command dsa-turn-size), which
+// gives the task that size when such an activity starts in it, before the activity is first
+// laid out, so the activity starts at that size and is not relaunched when the window turns.
+// The host then turns the window to the size the guest reports. On an image whose framework
+// lacks that change the host turns the window when the guest reports the activity, and the
+// task takes the turned size after the activity has started.
+message SetTaskTurnSize {
+  int32 task_id = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+}
+
 // Guest to host, from the agent: the name and launcher icon of an app the host shows a task
 // of. The host's window for the app carries them, in the taskbar and the task list. The
 // agent sends it before the first TaskUpdated of the app's package on each connection, and
@@ -4347,6 +4366,7 @@ message Envelope {
     SetTaskCaption set_task_caption = 155;
     SetTaskFullScreen set_task_full_screen = 156;
     SetTaskReturnSize set_task_return_size = 834;
+    SetTaskTurnSize set_task_turn_size = 835;
     SystemSettings system_settings = 340;
     DeviceName device_name = 383;
     GamepadConnected gamepad_connected = 341;
