@@ -41,7 +41,7 @@ use crate::ime::{ImeCursor, ImeEvent};
 use crate::input::{
     buttons, CaptureInput, CapturedPointer, PointerAction, PointerEvent, PointerTool,
 };
-use crate::keys::{keycode, meta, KeyAction, KeyEvent, WindowKeys};
+use crate::keys::{keycode, meta, KeyAction, KeyEvent, KeysOutcome, PressedKeys, WindowKeys};
 use crate::notifications::{
     Notification, NotificationAction, NotificationButton, NotificationEvent,
 };
@@ -1225,14 +1225,21 @@ impl UserAndroid for FakeAndroid {
         self.captured.lock().unwrap().push(*event);
         Ok(())
     }
-    fn window_keys(&self, keys: &WindowKeys) -> Result<(), TaskRequestError> {
+    fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
         // As a session does: through the watches of the tasks, in any state.
         self.window_keys
             .lock()
             .unwrap()
             .push((keys.clone(), Instant::now()));
-        self.publish(TaskEvent::WindowKeys(keys.clone()));
-        Ok(())
+        let event = TaskEvent::WindowKeys(keys.clone());
+        let mut tasks = self.tasks.lock().unwrap();
+        if !tasks.0.apply(&event) {
+            return Ok(false);
+        }
+        tasks
+            .1
+            .retain(|watcher| watcher.send(event.clone()).is_ok());
+        Ok(true)
     }
 }
 
@@ -1483,6 +1490,18 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr44_dsa_key_reaches_the_window_of_the_apps_focused_task_and_releases_after_the_hold() {
             $crate::host_api_conformance::press_keys_reach_the_apps_window(&mut || $make);
+        }
+        #[test]
+        fn fr44_dsa_key_is_refused_while_the_key_map_editor_is_open() {
+            $crate::host_api_conformance::press_keys_refused_while_the_editor_is_open(
+                &mut || $make,
+            );
+        }
+        #[test]
+        fn fr44_dsa_key_is_refused_when_the_window_manager_goes_before_it_answers() {
+            $crate::host_api_conformance::press_keys_refused_when_the_window_manager_goes(
+                &mut || $make,
+            );
         }
         #[test]
         fn fr5_a_captured_mouse_and_its_release_reach_the_callers_android() {
@@ -2334,7 +2353,7 @@ pub fn watcher_that_sends_is_disconnected(make: MakeLocal<'_>) {
     let watch = dsa_protocol::host_api::types::Request {
         id: 1,
         body: Some(dsa_protocol::host_api::types::request::Body::WatchTasks(
-            dsa_protocol::host_api::types::WatchTasks {},
+            dsa_protocol::host_api::types::WatchTasks::default(),
         )),
     };
     dsa_protocol::host_api::send(
@@ -2699,44 +2718,127 @@ pub fn watcher_receives_pointer_capture(make: MakeLocal<'_>) {
     );
 }
 
+/// A window manager of the caller's for the presses of `dsa key`: it watches the tasks as the
+/// window manager and answers each press with `answer`, on a thread of its own, until the
+/// service goes away. With `None` it goes away at the first press instead, without answering.
+pub fn fake_window_manager(connector: &mut dyn Connector, answer: Option<KeysOutcome>) {
+    let mut watch = connect(connector)
+        .watch_tasks_as_window_manager()
+        .expect("watching as the window manager");
+    let mut answers = connect(connector);
+    thread::spawn(move || loop {
+        match watch.next(WAIT) {
+            Ok(Some(TaskEvent::WindowKeys(keys))) if keys.down => match answer {
+                Some(outcome) => {
+                    if answers.answer_window_keys(keys.press_id, outcome).is_err() {
+                        return;
+                    }
+                }
+                None => return,
+            },
+            Ok(_) => {}
+            Err(_) => return,
+        }
+    });
+}
+
+/// The refusal a press got: its code and its reason.
+fn press_refusal(outcome: Result<PressedKeys, ClientError>) -> (ErrorCode, String) {
+    match outcome {
+        Err(ClientError::Service { code, detail }) => (code, detail),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
 pub fn press_keys_needs_an_open_window(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let androids = Arc::new(FakeAndroids::default());
     let _service = RunningService::start(listener, androids.clone());
     let w = keycode::letter('w').unwrap();
     // Android is not running: the app has no window, and the reason says why.
-    match connect(&mut *connector).press_keys("com.example.app", &[w], 0) {
-        Err(ClientError::Service { code, detail }) => {
-            assert_eq!(code, ErrorCode::NotRunning);
-            assert!(detail.contains("com.example.app"), "{detail}");
-        }
-        other => panic!("expected a refusal, got {other:?}"),
-    }
+    let (code, detail) =
+        press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w], 0));
+    assert_eq!(code, ErrorCode::NotRunning);
+    assert!(detail.contains("com.example.app"), "{detail}");
     connect(&mut *connector).start().unwrap();
     let android = androids.of(&user).unwrap();
     android.publish(TaskEvent::Updated(sample_task(4, "Notes")));
-    // Running, with a window of another app only.
-    match connect(&mut *connector).press_keys("com.example.game", &[w], 500) {
-        Err(ClientError::Service { code, detail }) => {
-            assert_eq!(code, ErrorCode::NoWindow);
-            assert!(
-                detail.contains("com.example.game") && detail.contains("no open window"),
-                "{detail}"
-            );
-        }
-        other => panic!("expected a refusal, got {other:?}"),
-    }
+    // Running, with a task of another app only.
+    let (code, detail) =
+        press_refusal(connect(&mut *connector).press_keys("com.example.game", &[w], 500));
+    assert_eq!(code, ErrorCode::NoWindow);
+    assert!(
+        detail.contains("com.example.game") && detail.contains("no open window"),
+        "{detail}"
+    );
     assert!(android.window_keys.lock().unwrap().is_empty());
+    // The app has a task, but no window manager of the user's shows windows.
+    let (code, detail) =
+        press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w], 0));
+    assert_eq!(code, ErrorCode::NoWindow);
+    assert!(detail.contains("no window manager"), "{detail}");
+    assert!(
+        android.window_keys.lock().unwrap().is_empty(),
+        "nothing is pressed without a window manager"
+    );
+    // A watcher that is not the window manager does not count.
+    let _list = connect(&mut *connector).watch_tasks().expect("watching");
+    let (code, _) = press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w], 0));
+    assert_eq!(code, ErrorCode::NoWindow);
+    // The window manager shows no window for the task.
+    fake_window_manager(&mut *connector, Some(KeysOutcome::NoWindow));
+    let (code, detail) =
+        press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w], 0));
+    assert_eq!(code, ErrorCode::NoWindow);
+    assert!(
+        detail.contains("com.example.app has no open window") && detail.contains("task 4"),
+        "{detail}"
+    );
+    // Given the press, but nothing was released: nothing was held.
+    let given = android.window_keys.lock().unwrap().clone();
+    assert_eq!(given.len(), 1);
+    assert!(given[0].0.down);
     // Keys Android has no code for are refused before anything is pressed.
-    match connect(&mut *connector).press_keys("com.example.app", &[0], 0) {
-        Err(ClientError::Service { code, .. }) => assert_eq!(code, ErrorCode::InvalidSetting),
-        other => panic!("expected a refusal, got {other:?}"),
-    }
-    match connect(&mut *connector).press_keys("com.example.app", &[w, w], 0) {
-        Err(ClientError::Service { code, .. }) => assert_eq!(code, ErrorCode::InvalidSetting),
-        other => panic!("expected a refusal, got {other:?}"),
-    }
-    assert!(android.window_keys.lock().unwrap().is_empty());
+    let (code, _) = press_refusal(connect(&mut *connector).press_keys("com.example.app", &[0], 0));
+    assert_eq!(code, ErrorCode::InvalidSetting);
+    let (code, _) =
+        press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w, w], 0));
+    assert_eq!(code, ErrorCode::InvalidSetting);
+    assert_eq!(android.window_keys.lock().unwrap().len(), 1);
+}
+
+pub fn press_keys_refused_while_the_editor_is_open(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    fake_window_manager(&mut *connector, Some(KeysOutcome::EditorOpen));
+    let w = keycode::letter('w').unwrap();
+    let (code, detail) =
+        press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w], 300));
+    assert_eq!(code, ErrorCode::KeysRefused);
+    assert!(detail.contains("key map editor is open"), "{detail}");
+    // Refused at once: no release follows, since nothing was pressed.
+    let given = android.window_keys.lock().unwrap().clone();
+    assert_eq!(given.len(), 1);
+    assert!(given[0].0.down);
+}
+
+pub fn press_keys_refused_when_the_window_manager_goes(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    fake_window_manager(&mut *connector, None);
+    let w = keycode::letter('w').unwrap();
+    let (code, detail) =
+        press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w], 0));
+    assert_eq!(code, ErrorCode::NoWindow);
+    assert!(detail.contains("went away"), "{detail}");
 }
 
 pub fn press_keys_reach_the_apps_window(make: MakeLocal<'_>) {
@@ -2750,45 +2852,42 @@ pub fn press_keys_reach_the_apps_window(make: MakeLocal<'_>) {
     android.publish(TaskEvent::Updated(sample_task(4, "Game")));
     android.publish(TaskEvent::Updated(focused));
     android.publish(TaskEvent::Updated(sample_task(9, "Game")));
-    let mut watch = connect(&mut *connector).watch_tasks().expect("watching");
+    let taken = PressedKeys {
+        mapped: 1,
+        key_events: 1,
+    };
+    fake_window_manager(&mut *connector, Some(KeysOutcome::Pressed(taken)));
+    // A watcher that is not the window manager is never given the keys.
+    let mut list = connect(&mut *connector).watch_tasks().expect("watching");
     let w = keycode::letter('w').unwrap();
     let keys = [keycode::SHIFT_LEFT, w];
     let started = Instant::now();
-    connect(&mut *connector)
+    let pressed = connect(&mut *connector)
         .press_keys("com.example.app", &keys, 300)
         .expect("pressed");
-    // The answer comes once the keys are released, after the hold.
+    // The window's answer comes back, once the keys are released after the hold.
+    assert_eq!(pressed, taken);
     assert!(started.elapsed() >= Duration::from_millis(300));
-    let pressed = |down| WindowKeys {
-        task_id: 6,
-        key_codes: keys.to_vec(),
-        down,
-    };
     let given = android.window_keys.lock().unwrap().clone();
+    assert_eq!(given.len(), 2);
+    let (down, up) = (&given[0].0, &given[1].0);
     assert_eq!(
-        given
-            .iter()
-            .map(|(keys, _)| keys.clone())
-            .collect::<Vec<_>>(),
-        vec![pressed(true), pressed(false)],
-        "the focused task's window, pressed then released"
+        (down.task_id, down.key_codes.as_slice(), down.down),
+        (6, &keys[..], true),
+        "the focused task's window"
+    );
+    assert_eq!(
+        (up.task_id, up.down, up.press_id),
+        (6, false, down.press_id)
     );
     assert!(given[1].1.duration_since(given[0].1) >= Duration::from_millis(300));
-    // The window manager hears them on its watch of the tasks.
     loop {
-        match next_event(&mut watch) {
-            TaskEvent::WindowKeys(keys) => {
-                assert_eq!(keys, pressed(true));
-                break;
-            }
-            TaskEvent::Updated(_) | TaskEvent::App(_) | TaskEvent::Frames { .. } => {}
-            other => panic!("unexpected {other:?}"),
+        match list.next(Duration::from_millis(200)) {
+            Ok(Some(TaskEvent::WindowKeys(_))) => panic!("not the window manager's watch"),
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
         }
     }
-    assert_eq!(
-        next_event(&mut watch),
-        TaskEvent::WindowKeys(pressed(false))
-    );
     // Nothing else was asked of Android: no focus, no launch.
     assert!(android.requests.lock().unwrap().is_empty());
     assert!(android.keys.lock().unwrap().is_empty());

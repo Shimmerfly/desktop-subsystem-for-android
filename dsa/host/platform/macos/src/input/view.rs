@@ -26,7 +26,7 @@ use dsa_host_core::input::{
 };
 use dsa_host_core::key_map::MapEnd;
 use dsa_host_core::key_map_windows::TaskFrame;
-use dsa_host_core::keys::{chord_events, keycode, KeyInput, KeyMapper};
+use dsa_host_core::keys::{chord_events, keycode, KeyInput, KeyMapper, KeysOutcome, PressedKeys};
 use dsa_host_core::pointer_lock::{LockStep, PointerLock, RawMouse};
 use dsa_host_core::tasks::Bounds;
 use objc2::msg_send;
@@ -286,12 +286,13 @@ pub fn pointer_capture(view: &AnyObject, captured: bool) {
 /// Keys `dsa key` presses in the view's window (`down`), or releases: through the app's key map
 /// as the keyboard's keys, or, where no key map runs, to the app as key events with the
 /// modifiers among them held. The window is neither made the key window nor brought forward.
-pub fn press_keys(view: &AnyObject, key_codes: &[u32], down: bool) {
+/// How the window took them, for the press's answer.
+pub fn press_keys(view: &AnyObject, key_codes: &[u32], down: bool) -> KeysOutcome {
     let Some(task_id) = task_of(view) else {
-        return;
+        return KeysOutcome::NoWindow;
     };
-    if key_map::press_keys(task_id, key_codes, down) {
-        return;
+    if let Some(outcome) = key_map::press_keys(task_id, key_codes, down) {
+        return outcome;
     }
     // SAFETY: reads the process's information object on the main thread.
     let time = unsafe { uptime_ms() };
@@ -299,7 +300,12 @@ pub fn press_keys(view: &AnyObject, key_codes: &[u32], down: bool) {
         for event in chord_events(state.task_id, key_codes, down, time) {
             send(state, event);
         }
-    });
+        KeysOutcome::Pressed(PressedKeys {
+            mapped: 0,
+            key_events: key_codes.len() as u32,
+        })
+    })
+    .unwrap_or(KeysOutcome::NoWindow)
 }
 
 /// The system's uptime in milliseconds, which wraps: the clock of AppKit's events.

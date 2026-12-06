@@ -533,6 +533,13 @@ pub enum TaskRequest {
     /// the guest presents once and sends the task's current frame even when nothing in it
     /// changed, so a still app's window shows it at once.
     RequestFrame { task_id: i32 },
+    /// The window manager's answer to a press of `dsa key` (a [`TaskEvent::WindowKeys`] going
+    /// down): how the window took the keys, or that no window shows the task. It goes to the
+    /// service, which passes it to the press that waits for it; Android never sees it.
+    AnswerKeys {
+        press_id: u64,
+        outcome: crate::keys::KeysOutcome,
+    },
 }
 
 impl TaskRequest {
@@ -625,6 +632,9 @@ impl TaskRequest {
             } => format!("decline the shortcut of request {request_id}"),
             TaskRequest::RequestFrame { task_id } => {
                 format!("send the current frame of task {task_id}")
+            }
+            TaskRequest::AnswerKeys { press_id, outcome } => {
+                format!("answer key press {press_id}: {outcome:?}")
             }
         }
     }
@@ -1658,6 +1668,7 @@ mod tests {
             task_id: 7,
             key_codes: vec![crate::keys::keycode::SPACE],
             down: true,
+            press_id: 1,
         });
         assert!(!table.apply(&keys), "no such task");
         table.apply(&TaskEvent::Updated(task(7, "Game")));

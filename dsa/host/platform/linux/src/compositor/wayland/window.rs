@@ -389,7 +389,8 @@ impl State {
                 task_id,
                 key_codes,
                 down,
-            } => self.key_map_press_keys(*task_id, key_codes, *down),
+                press_id,
+            } => self.key_map_press_keys(*task_id, key_codes, *down, *press_id),
         }
     }
 

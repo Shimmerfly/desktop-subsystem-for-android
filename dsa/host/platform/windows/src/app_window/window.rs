@@ -2854,13 +2854,39 @@ impl Ui {
                         task_id,
                         key_codes,
                         down,
+                        press_id,
                     } => {
-                        if let Some(hwnd) = self.open.get(&task_id) {
-                            if !super::key_mapping::press_keys(*hwnd as isize, &key_codes, down) {
-                                if let Some(data) = window_data(*hwnd) {
-                                    data.keys.press_chord(data.task_id, &key_codes, down);
+                        use dsa_host_core::keys::{KeysOutcome, PressedKeys};
+                        let outcome = match self.open.get(&task_id) {
+                            None => KeysOutcome::NoWindow,
+                            Some(hwnd) => {
+                                match super::key_mapping::press_keys(
+                                    *hwnd as isize,
+                                    &key_codes,
+                                    down,
+                                ) {
+                                    Some(outcome) => outcome,
+                                    // No key map runs: the keys go to the app as key events.
+                                    None => match window_data(*hwnd) {
+                                        Some(data) => {
+                                            data.keys.press_chord(data.task_id, &key_codes, down);
+                                            KeysOutcome::Pressed(PressedKeys {
+                                                mapped: 0,
+                                                key_events: key_codes.len() as u32,
+                                            })
+                                        }
+                                        None => KeysOutcome::NoWindow,
+                                    },
                                 }
                             }
+                        };
+                        // The press is answered at once with how the window took it.
+                        if down {
+                            (self.setup.report)(FromHost::KeysAnswered {
+                                task_id,
+                                press_id,
+                                outcome,
+                            });
                         }
                     }
                     // The window host's `WindowTasks` takes it, before it reaches this thread;

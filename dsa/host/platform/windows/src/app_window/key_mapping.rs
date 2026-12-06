@@ -42,7 +42,7 @@ use dsa_host_core::key_map_windows::{
     EditorCommand, EditorMenuEntry, Effects, KeyMapWindows, MouseCapture, MouseState, Scene,
     NOTE_TIME,
 };
-use dsa_host_core::keys::KeyEvent;
+use dsa_host_core::keys::{KeyEvent, KeysOutcome};
 use dsa_host_core::ui_text::key_map::{key_map_text, KeyMapText};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -308,24 +308,25 @@ pub fn view_lost(window: isize) {
 
 /// Keys `dsa key` presses in a task window (`down`), or releases, as the keyboard's would
 /// there: through the window's key map, which touches for a key it takes and sends the others
-/// to the app as key events. Nothing activates or focuses the window. False when no key map
-/// runs for the window, and the caller sends the keys to the app itself.
-pub fn press_keys(window: isize, key_codes: &[u32], down: bool) -> bool {
+/// to the app as key events. Nothing activates or focuses the window. How the window took
+/// them, for the press's answer; `None` when no key map runs for the window, and the caller
+/// sends the keys to the app itself.
+pub fn press_keys(window: isize, key_codes: &[u32], down: bool) -> Option<KeysOutcome> {
     with_state(|state| {
         if !state.host.has(window) {
-            return false;
+            return None;
         }
         let frame_of = state.frame_of;
         // SAFETY: called on the windows' thread for its windows.
         let frame = |hwnd: isize| unsafe { frame_of(hwnd as HWND) };
-        let out = state
+        let (outcome, out) = state
             .host
             .press_keys(window, key_codes, down, &frame, Instant::now());
         // SAFETY: the window is live on this thread.
         unsafe { state.apply(out) };
-        true
+        Some(outcome)
     })
-    .unwrap_or(false)
+    .flatten()
 }
 
 /// The window moved, changed size or was minimized or restored: its overlay follows.

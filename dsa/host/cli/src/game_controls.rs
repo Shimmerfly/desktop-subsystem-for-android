@@ -37,12 +37,16 @@
 //! milliseconds; without it they are released at once. The window is the app's task that
 //! holds the focus in Android, else its newest. The command ends once the keys are released;
 //! an app with no open window is refused with the reason, and the exit code is not zero. The
-//! key map's shortcuts are never taken from these keys. With `--json` it prints `package`,
-//! `keys` and `hold_ms`.
+//! key map's shortcuts are never taken from these keys. The window that took the keys answers
+//! how: the command says how many went through the key map and how many as key events. It is
+//! refused, with the reason and an exit code other than zero, when the window refused them
+//! (its key map editor is open), and when no window manager runs or none shows the app's
+//! window. With `--json` it prints `package`, `keys`, `hold_ms`, `mapped` and `key_events`.
 
 use dsa_host_core::gamepads::{buttons, GamepadReport};
 use dsa_host_core::host_api::{GamepadList, HostApiClient};
 use dsa_host_core::key_map::{self, KeyMap};
+use dsa_host_core::keys::PressedKeys;
 use serde_json::{json, Value};
 
 use super::{base64, print_line, Invocation};
@@ -178,19 +182,22 @@ pub fn press_key(
     mut client: HostApiClient,
     press: KeyPress,
 ) -> Result<String, String> {
-    client
+    let pressed = client
         .press_keys(&press.package, &press.key_codes, press.hold_ms)
         .map_err(|e| e.to_string())?;
-    Ok(key_press_text(&press, invocation.json))
+    Ok(key_press_text(&press, pressed, invocation.json))
 }
 
-/// What `dsa key` prints once the keys were released.
-pub fn key_press_text(press: &KeyPress, json: bool) -> String {
+/// What `dsa key` prints once the keys were released: what was pressed, and how the window
+/// took it, as its answer says.
+pub fn key_press_text(press: &KeyPress, pressed: PressedKeys, json: bool) -> String {
     if json {
         return json!({
             "package": press.package,
             "keys": press.names,
             "hold_ms": press.hold_ms,
+            "mapped": pressed.mapped,
+            "key_events": pressed.key_events,
         })
         .to_string();
     }
@@ -200,9 +207,11 @@ pub fn key_press_text(press: &KeyPress, json: bool) -> String {
         String::new()
     };
     format!(
-        "Pressed {} in {}{held}, and released",
+        "Pressed {} in {}{held}, and released: {} through the key map, {} as key events",
         press.names.join(" "),
-        press.package
+        press.package,
+        pressed.mapped,
+        pressed.key_events
     )
 }
 
@@ -580,13 +589,20 @@ mod tests {
         let press = parse_key(&words("com.example.game ctrl+c space"), Some("500")).unwrap();
         assert_eq!(press.key_codes, vec![keycode::CTRL_LEFT, c, keycode::SPACE]);
         assert_eq!(press.hold_ms, 500);
+        let taken = PressedKeys {
+            mapped: 1,
+            key_events: 2,
+        };
         assert_eq!(
-            key_press_text(&press, false),
-            "Pressed ctrl+c space in com.example.game for 500 ms, and released"
+            key_press_text(&press, taken, false),
+            "Pressed ctrl+c space in com.example.game for 500 ms, and released: 1 through the \
+             key map, 2 as key events"
         );
-        let json: Value = serde_json::from_str(&key_press_text(&press, true)).unwrap();
+        let json: Value = serde_json::from_str(&key_press_text(&press, taken, true)).unwrap();
         assert_eq!(json["keys"][0], "ctrl+c");
         assert_eq!(json["hold_ms"], 500);
+        assert_eq!(json["mapped"], 1);
+        assert_eq!(json["key_events"], 2);
         for (wrong, hold) in [
             ("", None),
             ("com.example.game", None),

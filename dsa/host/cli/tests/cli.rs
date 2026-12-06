@@ -1157,10 +1157,10 @@ fn fr44_dsa_key_names_the_app_the_keys_and_the_hold() {
 
 #[test]
 fn fr44_dsa_key_presses_in_the_apps_window_and_is_refused_without_one() {
-    use dsa_host_core::host_api_conformance::sample_task;
-    use dsa_host_core::keys::{keycode, WindowKeys};
+    use dsa_host_core::host_api_conformance::{fake_window_manager, sample_task};
+    use dsa_host_core::keys::{keycode, KeysOutcome, PressedKeys};
     use dsa_host_core::tasks::TaskEvent;
-    let ((listener, _, user), endpoint) = local_pair();
+    let ((listener, mut connector, user), endpoint) = local_pair();
     let androids = Arc::new(FakeAndroids::default());
     let _service = RunningService::start(listener, androids.clone());
     assert!(dsa(&endpoint, "start").status.success());
@@ -1170,27 +1170,38 @@ fn fr44_dsa_key_presses_in_the_apps_window_and_is_refused_without_one() {
     android.publish(TaskEvent::Updated(focused));
     android.publish(TaskEvent::Updated(sample_task(9, "Newest")));
 
+    // No window manager runs: the app has no open window.
+    let unshown = dsa(&endpoint, "key com.example.app W");
+    assert_eq!(unshown.status.code(), Some(1));
+    assert!(
+        stderr(&unshown).contains("no window manager"),
+        "{}",
+        stderr(&unshown)
+    );
+    fake_window_manager(
+        &mut *connector,
+        Some(KeysOutcome::Pressed(PressedKeys {
+            mapped: 1,
+            key_events: 0,
+        })),
+    );
     let output = dsa(&endpoint, "key com.example.app W --hold 100");
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         stdout(&output),
-        "Pressed W in com.example.app for 100 ms, and released"
+        "Pressed W in com.example.app for 100 ms, and released: 1 through the key map, 0 as \
+         key events"
     );
     // The answer came after the release.
-    let given: Vec<WindowKeys> = android
+    let given: Vec<(i32, Vec<u32>, bool)> = android
         .window_keys
         .lock()
         .unwrap()
         .iter()
-        .map(|(keys, _)| keys.clone())
+        .map(|(keys, _)| (keys.task_id, keys.key_codes.clone(), keys.down))
         .collect();
     let w = keycode::letter('w').unwrap();
-    let pressed = |down| WindowKeys {
-        task_id: 5,
-        key_codes: vec![w],
-        down,
-    };
-    assert_eq!(given, vec![pressed(true), pressed(false)]);
+    assert_eq!(given, vec![(5, vec![w], true), (5, vec![w], false)]);
 
     let missing = dsa(&endpoint, "key com.example.none W");
     assert_eq!(missing.status.code(), Some(1));

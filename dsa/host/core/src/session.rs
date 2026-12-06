@@ -1399,6 +1399,11 @@ impl Shared {
     }
 
     fn publish_task(&self, event: TaskEvent) {
+        self.publish_task_told(event);
+    }
+
+    /// As [`Self::publish_task`]; whether the event was news, and so passed on.
+    fn publish_task_told(&self, event: TaskEvent) -> bool {
         let mut hub = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         // A task that opens or ends opens or closes its window, whose process the memory
         // report counts.
@@ -1408,7 +1413,7 @@ impl Shared {
             _ => false,
         };
         if !hub.table.apply(&event) {
-            return;
+            return false;
         }
         if opens_or_ends {
             self.memory_bells.ring();
@@ -1421,6 +1426,7 @@ impl Shared {
         let events: Vec<TaskEvent> = std::iter::once(event).chain(restored).collect();
         hub.watchers
             .retain(|watcher| events.iter().all(|e| watcher.send(e.clone()).is_ok()));
+        true
     }
 
     /// The user's first display language as the host last said it; empty while it has not.
@@ -4037,6 +4043,8 @@ impl Session {
             TaskRequest::RequestFrame { task_id } => {
                 Body::RequestTaskFrame(control::RequestTaskFrame { task_id })
             }
+            // The service takes the answer to a key press; Android has no part in it.
+            TaskRequest::AnswerKeys { .. } => return Ok(()),
         };
         self.send(dsa_protocol::encode(&control::Envelope {
             body: Some(body),
@@ -4791,11 +4799,11 @@ impl Session {
 
     /// Hands keys `dsa key` presses (or releases) to the window of their task, through the
     /// watches of the tasks: the window manager passes them to the window, which runs them
-    /// through its app's key map and sends the guest what comes of them. Keys for a task the
-    /// guest does not have go nowhere.
-    pub fn window_keys(&self, keys: &WindowKeys) {
+    /// through its app's key map and sends the guest what comes of them. False when the guest
+    /// has no such task, and the keys went nowhere.
+    pub fn window_keys(&self, keys: &WindowKeys) -> bool {
         self.shared
-            .publish_task(TaskEvent::WindowKeys(keys.clone()));
+            .publish_task_told(TaskEvent::WindowKeys(keys.clone()))
     }
 
     /// Passes text composed or committed in a task's window to the guest. Needs an active

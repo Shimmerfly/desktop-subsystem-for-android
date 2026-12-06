@@ -317,22 +317,26 @@ pub fn view_lost(task_id: i32) {
 
 /// Keys `dsa key` presses in task `task_id`'s window (`down`), or releases, as the keyboard's
 /// would there: through the window's key map, which touches for a key it takes and sends the
-/// others to the app as key events. False when no key map runs for the window, and the caller
-/// sends the keys to the app itself.
-pub fn press_keys(task_id: i32, key_codes: &[u32], down: bool) -> bool {
+/// others to the app as key events. How the window took them, for the press's answer; `None`
+/// when no key map runs for the window, and the caller sends the keys to the app itself.
+pub fn press_keys(
+    task_id: i32,
+    key_codes: &[u32],
+    down: bool,
+) -> Option<dsa_host_core::keys::KeysOutcome> {
     with_state(|state| {
         if !state.host.has(task_id) {
-            return false;
+            return None;
         }
-        let out = {
+        let (outcome, out) = {
             let State { host, windows, .. } = &mut *state;
             let frame = |task_id: i32| frame_of(windows, task_id);
             host.press_keys(task_id, key_codes, down, &frame, Instant::now())
         };
         state.apply(out);
-        true
+        Some(outcome)
     })
-    .unwrap_or(false)
+    .flatten()
 }
 
 /// The window changed size or scale, or was minimized or shown again: its overlay follows.

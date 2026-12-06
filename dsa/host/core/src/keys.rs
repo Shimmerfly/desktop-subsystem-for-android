@@ -280,6 +280,51 @@ pub struct WindowKeys {
     /// The guest's key codes, in the order they go down; they come up in the reverse order.
     pub key_codes: Vec<u32>,
     pub down: bool,
+    /// The press, which the window answers ([`KeysOutcome`]) when the keys go down.
+    pub press_id: u64,
+}
+
+/// How many keys of a press went through the app's key map, and how many to the app as key
+/// events.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct PressedKeys {
+    pub mapped: u32,
+    pub key_events: u32,
+}
+
+/// How a window took the keys of a press of `dsa key`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeysOutcome {
+    /// The window took them, through its key map or as key events.
+    Pressed(PressedKeys),
+    /// The key map editor is open over the window, and every key is the editor's: none was
+    /// pressed.
+    EditorOpen,
+    /// No window shows the task: none was pressed.
+    NoWindow,
+}
+
+impl KeysOutcome {
+    /// The outcome on the local API: its kind, then the counts of a press.
+    pub fn to_wire(self) -> (wire::WindowKeysOutcome, PressedKeys) {
+        match self {
+            KeysOutcome::Pressed(keys) => (wire::WindowKeysOutcome::Pressed, keys),
+            KeysOutcome::EditorOpen => {
+                (wire::WindowKeysOutcome::EditorOpen, PressedKeys::default())
+            }
+            KeysOutcome::NoWindow => (wire::WindowKeysOutcome::NoWindow, PressedKeys::default()),
+        }
+    }
+
+    /// The outcome the local API carried, or `None` for a kind this side does not know.
+    pub fn from_wire(outcome: i32, keys: PressedKeys) -> Option<KeysOutcome> {
+        Some(match wire::WindowKeysOutcome::try_from(outcome).ok()? {
+            wire::WindowKeysOutcome::Pressed => KeysOutcome::Pressed(keys),
+            wire::WindowKeysOutcome::EditorOpen => KeysOutcome::EditorOpen,
+            wire::WindowKeysOutcome::NoWindow => KeysOutcome::NoWindow,
+            wire::WindowKeysOutcome::Unspecified => return None,
+        })
+    }
 }
 
 /// The key events of `key_codes` pressed together in their order (`down`), or released in the

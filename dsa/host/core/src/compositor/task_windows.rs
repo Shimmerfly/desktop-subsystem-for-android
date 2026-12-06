@@ -92,10 +92,13 @@ pub enum WindowChange {
     /// Keys `dsa key` presses in the window (`down`), or releases: the window runs them through
     /// its app's key map as the keyboard's keys
     /// ([`crate::key_map_windows::KeyMapWindows::press_keys`]), without activating itself.
+    /// The window answers a press (`down`) with how it took them
+    /// ([`super::window_hosts::FromHost::KeysAnswered`]).
     Keys {
         task_id: i32,
         key_codes: Vec<u32>,
         down: bool,
+        press_id: u64,
     },
     /// The tone the app asked its status bar's icons to take, which the window's caption
     /// buttons take, or `None` when the app expressed nothing and the window reads the tone
@@ -524,6 +527,9 @@ pub struct TaskWindows {
     bands: BTreeMap<i32, (CaptionBand, Scale, bool)>,
     /// What the window manager logs, until it takes it ([`TaskWindows::take_notes`]).
     notes: Vec<String>,
+    /// The answers to presses of `dsa key` for a task that has no window, until the window
+    /// manager takes them ([`TaskWindows::take_key_answers`]).
+    key_answers: Vec<TaskRequest>,
     /// The app overlay windows the guest reported. They are kept apart from the tasks: none
     /// of what the host asks of a task (a size, a density, a title bar, an end) is ever asked
     /// of an overlay, whose app alone moves, sizes and removes it. The one thing asked of an
@@ -592,6 +598,12 @@ impl TaskWindows {
     /// guest gave a task in place of the one its window asked for.
     pub fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
+    }
+
+    /// The answers to presses of `dsa key` for tasks that have no window, since this was last
+    /// asked: the window manager sends them to the service, which refuses the press.
+    pub fn take_key_answers(&mut self) -> Vec<TaskRequest> {
+        std::mem::take(&mut self.key_answers)
     }
 
     /// The windows that closed since this was last asked, each with its app and the size it
@@ -1439,9 +1451,19 @@ impl TaskWindows {
                     task_id: keys.task_id,
                     key_codes: keys.key_codes.clone(),
                     down: keys.down,
+                    press_id: keys.press_id,
                 }]
             }
-            TaskEvent::WindowKeys(_) => Vec::new(),
+            // No window takes them: a press is answered so at once.
+            TaskEvent::WindowKeys(keys) => {
+                if keys.down {
+                    self.key_answers.push(TaskRequest::AnswerKeys {
+                        press_id: keys.press_id,
+                        outcome: crate::keys::KeysOutcome::NoWindow,
+                    });
+                }
+                Vec::new()
+            }
         }
     }
 
@@ -2626,25 +2648,41 @@ mod tests {
     #[test]
     fn fr44_dsa_keys_reach_an_open_window_of_the_task_only() {
         let mut windows = TaskWindows::new();
-        let keys = |down| {
+        let keys = |down, press_id| {
             TaskEvent::WindowKeys(crate::keys::WindowKeys {
                 task_id: 1,
                 key_codes: vec![crate::keys::keycode::SPACE],
                 down,
+                press_id,
             })
         };
-        assert!(windows.apply(&keys(true)).is_empty(), "no window yet");
+        let no_window = |press_id| TaskRequest::AnswerKeys {
+            press_id,
+            outcome: crate::keys::KeysOutcome::NoWindow,
+        };
+        // A press with no window to take it is answered so at once.
+        assert!(windows.apply(&keys(true, 4)).is_empty(), "no window yet");
+        assert_eq!(windows.take_key_answers(), vec![no_window(4)]);
         windows.apply(&updated(1, "Game"));
         assert_eq!(
-            windows.apply(&keys(true)),
+            windows.apply(&keys(true, 5)),
             vec![WindowChange::Keys {
                 task_id: 1,
                 key_codes: vec![crate::keys::keycode::SPACE],
                 down: true,
+                press_id: 5,
             }]
         );
+        assert!(windows.take_key_answers().is_empty(), "the window answers");
         windows.user_closed(1);
-        assert!(windows.apply(&keys(false)).is_empty(), "the window closed");
+        assert!(
+            windows.apply(&keys(true, 6)).is_empty(),
+            "the window closed"
+        );
+        assert_eq!(windows.take_key_answers(), vec![no_window(6)]);
+        // A release needs no answer.
+        windows.apply(&keys(false, 6));
+        assert!(windows.take_key_answers().is_empty());
     }
 
     #[test]

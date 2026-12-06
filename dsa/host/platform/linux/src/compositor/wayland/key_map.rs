@@ -226,15 +226,31 @@ impl State {
     /// Keys `dsa key` presses in task `task_id`'s window (`down`), or releases, as the keyboard's
     /// would there: the map touches for a key it takes and sends the others to the app as key
     /// events. Every task window has its map from the moment it opens. Nothing activates the
-    /// window.
-    pub(crate) fn key_map_press_keys(&mut self, task_id: i32, key_codes: &[u32], down: bool) {
+    /// window. A press (`down`) is answered at once with how the window took it, or that it has
+    /// none.
+    pub(crate) fn key_map_press_keys(
+        &mut self,
+        task_id: i32,
+        key_codes: &[u32],
+        down: bool,
+        press_id: u64,
+    ) {
         let windows = &self.windows;
         let frame = |task_id: i32| frame_of(windows, task_id);
-        let out = self
-            .key_maps
-            .host
-            .press_keys(task_id, key_codes, down, &frame, Instant::now());
+        let (outcome, out) =
+            self.key_maps
+                .host
+                .press_keys(task_id, key_codes, down, &frame, Instant::now());
         self.key_map_apply(out);
+        if down {
+            self.report(
+                dsa_host_core::compositor::window_hosts::FromHost::KeysAnswered {
+                    task_id,
+                    press_id,
+                    outcome,
+                },
+            );
+        }
     }
 
     /// A mouse button (evdev `code`) of task `task_id`'s window went down or up: whether the

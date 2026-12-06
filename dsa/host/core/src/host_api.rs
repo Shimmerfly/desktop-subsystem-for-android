@@ -259,8 +259,9 @@ pub trait UserAndroid: Send + Sync {
     fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError>;
     /// Hands keys `dsa key` presses (or releases) to the window of their task, which runs them
     /// through its app's key map as the keyboard's keys: through the watches of the tasks, as
-    /// the window manager watches them. An Android that cannot says so.
-    fn window_keys(&self, keys: &WindowKeys) -> Result<(), TaskRequestError> {
+    /// the window manager watches them. False when this Android has no such task, so the keys
+    /// went nowhere. An Android that cannot says so.
+    fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
         let _ = keys;
         Err(TaskRequestError::Failed(
             "this Android cannot press keys in its windows".into(),
@@ -1081,9 +1082,8 @@ impl UserAndroid for Session {
     fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError> {
         Session::captured(self, event).map_err(request_error)
     }
-    fn window_keys(&self, keys: &WindowKeys) -> Result<(), TaskRequestError> {
-        Session::window_keys(self, keys);
-        Ok(())
+    fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
+        Ok(Session::window_keys(self, keys))
     }
     fn freeze(&self) -> Result<(), TaskRequestError> {
         Session::freeze(self).map_err(request_error)
@@ -2051,6 +2051,7 @@ fn event_to_wire(event: TaskEvent) -> types::TaskEvent {
             task_id: keys.task_id,
             key_codes: keys.key_codes,
             down: keys.down,
+            press_id: keys.press_id,
         }),
     };
     types::TaskEvent { body: Some(body) }
@@ -2095,6 +2096,7 @@ fn event_from_wire(event: types::TaskEvent) -> Option<TaskEvent> {
             task_id: keys.task_id,
             key_codes: keys.key_codes,
             down: keys.down,
+            press_id: keys.press_id,
         }),
     })
 }
@@ -3310,6 +3312,9 @@ pub struct HostApiService {
     gamepad_hub: crate::gamepads::GamepadHub,
     /// The connections that watch each user's key maps.
     key_map_watchers: games::Watchers,
+    /// The presses of `dsa key` that wait for the window manager's answer, and whether a
+    /// window manager of each user watches the tasks.
+    key_presses: games::KeyPresses,
     /// The connections that watch each user's controllers for the Games page.
     gamepad_watchers: games::Watchers,
     /// Each save of settings, which the watches of the status pass on.
@@ -3388,6 +3393,7 @@ impl HostApiService {
             graphics: Mutex::new(HashMap::new()),
             gamepad_hub: crate::gamepads::GamepadHub::default(),
             key_map_watchers: games::Watchers::default(),
+            key_presses: games::KeyPresses::default(),
             gamepad_watchers: games::Watchers::default(),
             settings_saves: Arc::new(SettingsSaves::default()),
         }
@@ -3703,8 +3709,9 @@ impl HostApiService {
                     return;
                 }
             };
-            if let Some(request::Body::WatchTasks(_)) = request.body {
-                return self.watch_tasks(connection, &peer, request.id);
+            if let Some(request::Body::WatchTasks(watch)) = &request.body {
+                let window_manager = watch.window_manager;
+                return self.watch_tasks(connection, &peer, request.id, window_manager);
             }
             if let Some(request::Body::WatchLog(watch)) = &request.body {
                 let android = self.androids.android(&peer.user);
@@ -3823,7 +3830,13 @@ impl HostApiService {
 
     /// Answers a WatchTasks request with the tasks there are now, then sends every change
     /// until the client goes away.
-    fn watch_tasks(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+    fn watch_tasks(
+        &self,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+        window_manager: bool,
+    ) {
         let watch = match self.androids.android(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => android.watch_tasks().ok_or_else(|| {
@@ -3854,17 +3867,25 @@ impl HostApiService {
             .filter(|event| matches!(event, TaskEvent::PointerCapture { .. }))
             .cloned()
             .collect();
+        // The window manager answers the keys of `dsa key`; while none watches, a press is
+        // refused at once. It counts from before its answer, so a press made once it has the
+        // answer finds it.
+        if window_manager {
+            self.key_presses.join(&peer.user);
+        }
         let answer = Response {
             id,
             body: Some(response::Body::Tasks(tasks_to_wire(watch.current))),
         };
-        if send(&mut *connection, Body::Response(answer)).is_err() {
-            return;
-        }
+        let mut told = send(&mut *connection, Body::Response(answer)).is_ok();
         for capture in captures {
-            if send(&mut *connection, Body::TaskEvent(event_to_wire(capture))).is_err() {
-                return;
+            told = told && send(&mut *connection, Body::TaskEvent(event_to_wire(capture))).is_ok();
+        }
+        if !told {
+            if window_manager {
+                self.key_presses.leave(&peer.user);
             }
+            return;
         }
         let bell = Bell::new();
         watch.events.ring(&bell);
@@ -3876,6 +3897,10 @@ impl HostApiService {
             bell,
             |out| {
                 pass_on(&events, |event| {
+                    // Only a window manager shows windows to press keys in.
+                    if matches!(event, TaskEvent::WindowKeys(_)) && !window_manager {
+                        return true;
+                    }
                     out.send(Body::TaskEvent(event_to_wire(event)))
                 })
             },
@@ -3888,6 +3913,10 @@ impl HostApiService {
                 false
             },
         );
+        // A press that waits for this window manager's answer gets none now.
+        if window_manager {
+            self.key_presses.leave(&peer.user);
+        }
     }
 
     /// Answers a StreamInput request, then passes every pointer, key and text event the client sends to
@@ -7045,6 +7074,7 @@ impl HostApiService {
                 self.key_maps(peer, Some(set.map.unwrap_or_default()))
             }
             Some(request::Body::PressKeys(press)) => self.press_keys(peer, press),
+            Some(request::Body::AnswerWindowKeys(answer)) => self.answer_window_keys(peer, answer),
             // An Android with nothing to draw on would boot to empty windows and say nothing
             // of why; the caller learns what to install instead.
             Some(request::Body::StartSession(_))
@@ -7229,6 +7259,7 @@ impl HostApiService {
                         | request::Body::WatchKeyMaps(_)
                         | request::Body::WatchGamepadList(_)
                         | request::Body::PressKeys(_)
+                        | request::Body::AnswerWindowKeys(_)
                         | request::Body::RequestTaskFrame(_) => unreachable!("answered above"),
                     }
                     status(android.as_ref())
@@ -10359,6 +10390,9 @@ impl HostApiClient {
                 self.set_task_full_screen(*task_id, *in_window)
             }
             TaskRequest::RequestFrame { task_id } => self.request_task_frame(*task_id),
+            TaskRequest::AnswerKeys { press_id, outcome } => {
+                self.answer_window_keys(*press_id, *outcome)
+            }
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,
@@ -10405,9 +10439,20 @@ impl HostApiClient {
 
     /// Watches the app tasks of the caller's Android. The connection carries nothing else
     /// from here on, so the client is used up.
-    pub fn watch_tasks(mut self) -> Result<TaskStream, ClientError> {
+    pub fn watch_tasks(self) -> Result<TaskStream, ClientError> {
+        self.watch_tasks_as(false)
+    }
+
+    /// Watches the tasks as the caller's window manager, which shows them as windows: the
+    /// stream carries the keys of `dsa key` too, and the window manager answers each press
+    /// ([`TaskRequest::AnswerKeys`]). The connection carries nothing else from here on.
+    pub fn watch_tasks_as_window_manager(self) -> Result<TaskStream, ClientError> {
+        self.watch_tasks_as(true)
+    }
+
+    fn watch_tasks_as(mut self, window_manager: bool) -> Result<TaskStream, ClientError> {
         match self.exchange(
-            request::Body::WatchTasks(types::WatchTasks {}),
+            request::Body::WatchTasks(types::WatchTasks { window_manager }),
             self.timeout,
         )? {
             response::Body::Tasks(tasks) => Ok(TaskStream {
