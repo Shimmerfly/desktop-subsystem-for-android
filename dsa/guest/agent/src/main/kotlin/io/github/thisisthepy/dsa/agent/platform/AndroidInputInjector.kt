@@ -30,10 +30,11 @@ import java.lang.reflect.Method
  * the host's. Injection takes the place, the source, the tool and the buttons of each event
  * as they are.
  *
- * The wheel's device is the one input device that is no injection: the guest's mouse, which
- * the control daemon makes on uinput at boot ([GUEST_MOUSE]). Its ID is read once here and
- * again only when the framework says an input device was added, changed or removed, on the
- * main thread's looper, so nothing is asked per event.
+ * The wheel's and the keys' devices are input devices of their own: the guest's mouse
+ * ([GUEST_MOUSE]) and the guest's keyboard ([GUEST_KEYBOARD]), which the control daemon makes
+ * on uinput at boot. Their IDs are read once here and again only when the framework says an
+ * input device was added, changed or removed, on the main thread's looper, so nothing is
+ * asked per event.
  */
 class AndroidInputInjector(context: Context) : InputInjector, InputManager.InputDeviceListener {
     private val inputManager: InputManager = context.getSystemService(InputManager::class.java)
@@ -42,9 +43,25 @@ class AndroidInputInjector(context: Context) : InputInjector, InputManager.Input
     @Volatile
     private var guestMouse: Int? = null
 
+    /** The guest's keyboard's input device ID; null while there is none. */
+    @Volatile
+    private var guestKeyboard: Int? = null
+
     init {
         inputManager.registerInputDeviceListener(this, Handler(Looper.getMainLooper()))
         guestMouse = findGuestMouse()
+        guestKeyboard = findGuestKeyboard()
+    }
+
+    /**
+     * The guest's keyboard: the device of that name that is a physical (not virtual)
+     * alphabetic keyboard.
+     */
+    private fun findGuestKeyboard(): Int? = inputManager.inputDeviceIds.firstOrNull { id ->
+        val device = inputManager.getInputDevice(id) ?: return@firstOrNull false
+        device.name == GUEST_KEYBOARD && !device.isVirtual &&
+            device.supportsSource(InputDevice.SOURCE_KEYBOARD) &&
+            device.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
     }
 
     /** The guest's mouse: the device of that name with the mouse source and a vertical wheel. */
@@ -56,17 +73,22 @@ class AndroidInputInjector(context: Context) : InputInjector, InputManager.Input
 
     override fun onInputDeviceAdded(deviceId: Int) {
         if (guestMouse == null) guestMouse = findGuestMouse()
+        if (guestKeyboard == null) guestKeyboard = findGuestKeyboard()
     }
 
     override fun onInputDeviceRemoved(deviceId: Int) {
         if (guestMouse == deviceId) guestMouse = findGuestMouse()
+        if (guestKeyboard == deviceId) guestKeyboard = findGuestKeyboard()
     }
 
     override fun onInputDeviceChanged(deviceId: Int) {
         if (guestMouse == null || guestMouse == deviceId) guestMouse = findGuestMouse()
+        if (guestKeyboard == null || guestKeyboard == deviceId) guestKeyboard = findGuestKeyboard()
     }
 
     override fun wheelDevice(): Int? = guestMouse
+
+    override fun keyboardDevice(): Int? = guestKeyboard
     private val injectInputEvent: Method = InputManager::class.java
         .getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
     private val setActionButton: Method? = try {
@@ -157,6 +179,9 @@ class AndroidInputInjector(context: Context) : InputInjector, InputManager.Input
     private companion object {
         /** The name the control daemon gives the guest's mouse (its guest_mouse module). */
         const val GUEST_MOUSE = "DSA mouse"
+
+        /** The name the control daemon gives the guest's keyboard (its guest_keyboard module). */
+        const val GUEST_KEYBOARD = "DSA keyboard"
 
         // InputManager.INJECT_INPUT_EVENT_MODE_ASYNC: return once the event is queued, without
         // waiting for an app to handle it, so a slow app never holds up the next event.

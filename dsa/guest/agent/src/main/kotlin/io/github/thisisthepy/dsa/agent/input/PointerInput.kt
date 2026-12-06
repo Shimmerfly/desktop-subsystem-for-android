@@ -76,6 +76,13 @@ interface InputInjector {
      * wheel; null while the guest has none.
      */
     fun wheelDevice(): Int? = null
+
+    /**
+     * The input device ID of the guest's keyboard, a physical alphabetic keyboard that every
+     * key names as its device, so an app's KeyEvent.getDevice() finds a real keyboard; null
+     * while the guest has none.
+     */
+    fun keyboardDevice(): Int? = null
 }
 
 /**

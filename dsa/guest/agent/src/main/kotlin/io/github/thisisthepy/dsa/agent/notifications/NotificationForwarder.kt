@@ -42,6 +42,8 @@ data class GuestNotice(
     val whenMillis: Long,
     /** Its actions, in its order ("Pause", "Next"; "Reply", "Mark as read"). */
     val actions: List<NoticeAction> = emptyList(),
+    /** The channel it was posted on (Notification.getChannelId()); empty for none. */
+    val channelId: String = "",
 ) {
     override fun equals(other: Any?): Boolean =
         other is GuestNotice && key == other.key && packageName == other.packageName &&
@@ -274,9 +276,11 @@ class NotificationForwarder(
      *   ([io.github.thisisthepy.dsa.agent.background.BackgroundApps]).
      * - Not of minimum importance: Android shows those nowhere but in the shade, folded away.
      * - Not empty: with no title and no text there is nothing to show.
+     * - Not the system's notice about the layout of a physical keyboard ([PHYSICAL_KEYBOARD_CHANNEL]).
      */
     fun forwardable(notice: GuestNotice): Boolean = when {
         notice.packageName == ownPackage -> false
+        notice.packageName == SYSTEM_PACKAGE && notice.channelId == PHYSICAL_KEYBOARD_CHANNEL -> false
         notice.groupSummary -> false
         notice.ongoing && notice.foregroundService -> false
         notice.importance in 0..IMPORTANCE_MIN -> false
@@ -285,6 +289,14 @@ class NotificationForwarder(
     }
 
     companion object {
+        /**
+         * The system's notices about a physical keyboard's layout ("Configure DSA keyboard"):
+         * the guest's keyboard is the host's keys, whose layout is the host's own, and the
+         * guest's layout choice changes nothing the user types.
+         */
+        const val SYSTEM_PACKAGE = "android"
+        const val PHYSICAL_KEYBOARD_CHANNEL = "PHYSICAL_KEYBOARD"
+
         /** NotificationManager.IMPORTANCE_MIN, IMPORTANCE_HIGH and Notification.PRIORITY_HIGH. */
         const val IMPORTANCE_MIN = 1
         const val IMPORTANCE_HIGH = 4

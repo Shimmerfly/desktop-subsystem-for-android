@@ -532,7 +532,11 @@ locks) and the time on the host's clock (`input/KeyInput.kt`).
 - Android sends a key to the focused window, so before the first press in a task that does
   not hold the input focus, the agent focuses it (`IActivityTaskManager.setFocusedTask`).
   Moving between host windows with the keyboard alone moves the guest's focus too.
-- The key is injected on the default display as `SOURCE_KEYBOARD` from the framework's
+- The key is injected on the default display as `SOURCE_KEYBOARD` from the guest's keyboard:
+  `dsa-channeld` makes it on uinput at boot ("DSA keyboard", a physical alphabetic keyboard
+  with the generic US layout), and framework patch 0023 keeps it as the key's device, so
+  `KeyEvent.getDevice()` is a keyboard that is not virtual (some games take keys only from
+  one). Nothing is written to that device. Without it the keys come from the framework's
   virtual keyboard. The host sends only keys that type no text (arrows, Enter, Backspace,
   shortcuts with Ctrl or Alt): a key that types a character comes as text instead.
 - A held key keeps the time it went down; its repeats and its release are placed after it

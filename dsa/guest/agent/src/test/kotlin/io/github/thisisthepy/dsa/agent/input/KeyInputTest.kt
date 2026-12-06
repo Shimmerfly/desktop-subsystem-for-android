@@ -74,6 +74,29 @@ class KeyInputTest {
     }
 
     @Test
+    fun fr5_keys_come_from_a_physical_keyboard_device() {
+        // The guest's keyboard, a physical alphabetic keyboard the daemon makes, is the device
+        // of every key, so an app's KeyEvent.getDevice() is that keyboard and not virtual.
+        injector.guestKeyboard = 12
+        down(AndroidKey.KEYCODE_SPACE)
+        down(AndroidKey.KEYCODE_SPACE, repeat = 1, time = 500)
+        up(AndroidKey.KEYCODE_SPACE, time = 520)
+        down(AndroidKey.KEYCODE_ESCAPE)
+        up(AndroidKey.KEYCODE_ESCAPE, canceled = true)
+
+        assertEquals(5, injector.keys.size)
+        assertTrue(injector.keys.all { it.deviceId == 12 && it.source == InputDevice.SOURCE_KEYBOARD })
+        // Everything else of the key is as before: its repeat, and a cancelled release.
+        assertEquals(1, injector.keys[1].repeatCount)
+        assertEquals(AndroidKey.FLAG_CANCELED, injector.keys[4].flags)
+
+        // Without the device the keys still come, from the virtual keyboard.
+        injector.guestKeyboard = null
+        down(AndroidKey.KEYCODE_W)
+        assertEquals(KeyCharacterMap.VIRTUAL_KEYBOARD, injector.keys.last().deviceId)
+    }
+
+    @Test
     fun fr5_esc_goes_to_the_app_first_as_escape() {
         pastFirstScreen += 7
         down(AndroidKey.KEYCODE_ESCAPE)

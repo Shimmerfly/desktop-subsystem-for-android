@@ -96,6 +96,7 @@ fun notice(
     actions: List<String> = emptyList(),
     appLabel: String = "Chat",
     buttons: List<NoticeAction> = actions.map { NoticeAction(it) },
+    channelId: String = "",
 ) = GuestNotice(
     key = key,
     packageName = packageName,
@@ -111,6 +112,7 @@ fun notice(
     clearable = clearable,
     whenMillis = 1_700_000_000_000,
     actions = buttons,
+    channelId = channelId,
 )
 
 /** A chat message's buttons: a reply, with a choice, and a mark as read. */
@@ -203,6 +205,17 @@ class NotificationForwarderTest {
         scheduler.runDue()
         assertEquals(listOf("call"), sentNotifications().map { it.key })
         assertTrue(sentRemovals().isEmpty())
+    }
+
+    @Test
+    fun fr5_the_systems_notice_about_the_guests_keyboard_layout_stays_in_the_guest() {
+        // The guest's keyboard is the host's keys: Android's "configure the keyboard" notice
+        // about it means nothing on the host. Another notice of the system's still goes.
+        started()
+        notifications.post(notice(key = "keyboard", packageName = "android", channelId = "PHYSICAL_KEYBOARD", importance = 2))
+        notifications.post(notice(key = "usb", packageName = "android", channelId = "USB", importance = 2))
+        scheduler.runDue()
+        assertEquals(listOf("usb"), sentNotifications().map { it.key })
     }
 
     @Test

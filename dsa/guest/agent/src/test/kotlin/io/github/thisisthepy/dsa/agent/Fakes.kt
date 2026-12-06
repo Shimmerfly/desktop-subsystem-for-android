@@ -469,6 +469,11 @@ class FakeInjector : InputInjector {
 
     override fun wheelDevice(): Int? = guestMouse
 
+    /** The guest's keyboard's input device ID, as the framework lists it; null for none. */
+    var guestKeyboard: Int? = null
+
+    override fun keyboardDevice(): Int? = guestKeyboard
+
     private val hovering = HashMap<Int, MutableSet<Int>>()
     private val touching = HashMap<Int, MutableSet<Int>>()
 
