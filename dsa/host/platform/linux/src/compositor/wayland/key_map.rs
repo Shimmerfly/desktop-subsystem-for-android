@@ -15,6 +15,10 @@
 //! through (an empty input region) except while the editor is open. The touches that come
 //! later (a swipe's steps, a repeat's taps) and a note's end are due at the times core says,
 //! which the compositor's loop waits for ([`State::key_map_due`]).
+//!
+//! `dsa key` presses keys in a window through the window manager
+//! ([`State::key_map_press_keys`]): through the same map, without its shortcuts, whether or
+//! not the window is activated, and without activating it.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -107,6 +111,10 @@ impl State {
         }
         for event in out.input {
             self.input(InputEvent::Pointer(event));
+        }
+        // The keys of `dsa key` the map did not take, after its touches.
+        for event in out.keys {
+            self.input(InputEvent::Key(event));
         }
         if let Some(map) = out.save {
             match &self.key_maps.saver {
@@ -213,6 +221,20 @@ impl State {
                 .key(task_id, code, down, held, &frame, Instant::now());
         self.key_map_apply(out);
         taken
+    }
+
+    /// Keys `dsa key` presses in task `task_id`'s window (`down`), or releases, as the keyboard's
+    /// would there: the map touches for a key it takes and sends the others to the app as key
+    /// events. Every task window has its map from the moment it opens. Nothing activates the
+    /// window.
+    pub(crate) fn key_map_press_keys(&mut self, task_id: i32, key_codes: &[u32], down: bool) {
+        let windows = &self.windows;
+        let frame = |task_id: i32| frame_of(windows, task_id);
+        let out = self
+            .key_maps
+            .host
+            .press_keys(task_id, key_codes, down, &frame, Instant::now());
+        self.key_map_apply(out);
     }
 
     /// A mouse button (evdev `code`) of task `task_id`'s window went down or up: whether the

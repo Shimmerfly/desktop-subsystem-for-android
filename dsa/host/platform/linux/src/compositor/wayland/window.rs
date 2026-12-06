@@ -383,8 +383,13 @@ impl State {
             WindowChange::PointerCapture { task_id, captured } => {
                 self.pointer_capture(*task_id, *captured)
             }
-            // The window's key map takes it (Linux's own change).
-            WindowChange::Keys { .. } => {}
+            // `dsa key`: the window's key map takes the keys as the keyboard's; the window is
+            // not activated for them.
+            WindowChange::Keys {
+                task_id,
+                key_codes,
+                down,
+            } => self.key_map_press_keys(*task_id, key_codes, *down),
         }
     }
 
