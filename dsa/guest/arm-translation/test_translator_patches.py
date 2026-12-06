@@ -27,10 +27,12 @@ import digitalis_lock  # noqa: E402
 SHA512_PATCH = "0001-interpreter-sha512h-and-sha512h2-as-the-arm-arm-defines-them.patch"
 PROXY_LOG_PATCH = "0002-name-the-host-function-in-bad-proxy-lines.patch"
 PROXY_ONCE_PATCH = "0003-report-a-bad-first-pointer-argument-once-per-process.patch"
+MTE_PATCH = "0004-lite-translator-compile-the-mte-tag-loads-and-stores.patch"
 TRANSLATOR_PATCHES = [
     SHA512_PATCH,
     PROXY_LOG_PATCH,
     PROXY_ONCE_PATCH,
+    MTE_PATCH,
 ]
 NATIVE_BRIDGE_SUPPORT = "frameworks/libs/native_bridge_support"
 GL_SYNC_PATCH = "0001-gles-proxies-pass-sync-object-handles-as-integers.patch"
@@ -268,6 +270,15 @@ class Trampoline:
         return x0  # what the host function receives
 
 
+def decode_ldg(insn):
+    """(rt, rn, offset) of an LDG, or None: 11011001 01 1 imm9 00 Rn Rt."""
+    if insn & 0xFFE00C00 != 0xD9600000:
+        return None
+    imm9 = (insn >> 12) & 0x1FF
+    imm9 -= (imm9 & 0x100) << 1
+    return insn & 0x1F, (insn >> 5) & 0x1F, imm9 * 16
+
+
 class TranslatorPatchTests(unittest.TestCase):
     def setUp(self):
         self.lock = digitalis_lock.load()
@@ -380,6 +391,27 @@ class TranslatorPatchTests(unittest.TestCase):
         for _ in range(3):
             self.assertEqual(trampoline.call(["void*"], 0x10), 0x10)
         self.assertEqual(len(trampoline.log), 1)
+
+    def test_fr25_the_logged_ldg_jit_break_is_tested_compiled(self):
+        # The owner's log named this instruction as "JIT break".
+        self.assertEqual(decode_ldg(0xD9600108), (8, 8, 0))  # ldg x8, [x8]
+        for version in self.lock["versions"]:
+            mte = project_patches(version["android"])[(digitalis_lock.TRANSLATOR_PATH, MTE_PATCH)]
+            tests = "\n".join(file_lines(mte, "exec_tests.cc", "+"))
+            self.assertIn("0xd9600108", tests)
+            self.assertIn("Fr25LdgCompilesAndMatchesTheInterpreter", tests)
+
+    def test_fr25_the_lite_translator_compiles_mte_tag_loads_and_stores(self):
+        for version in self.lock["versions"]:
+            patch = project_patches(version["android"])[(digitalis_lock.TRANSLATOR_PATH, MTE_PATCH)]
+            removed = file_lines(patch, "lite_translator_integer_ctrl.inc", "-")
+            added = file_lines(patch, "lite_translator_integer_ctrl.inc", "+")
+            self.assertIn("  void MteLoadStore(const Decoder::MteLoadStoreArgs&) { success_ = false; }",
+                          removed)
+            body = "\n".join(added)
+            for opcode in ("kLdg", "kLdgm", "kStg", "kSt2g", "kStzg", "kStz2g", "kStgm", "kStzgm"):
+                self.assertIn(f"case Op::{opcode}:", body, opcode)
+            self.assertNotIn("success_ = false", body)
 
     def test_fr25_patch_texts_cite_no_planning_ids(self):
         # The patches end up in a tree outside this repository, where those IDs mean nothing.
