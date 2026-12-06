@@ -18,7 +18,10 @@
 //!   what else changes on the volume does, and the host learns it from events, never from a
 //!   look on a timer: Android finished booting (or the control daemon connected again, or the
 //!   guest thawed), the OS said the volume changed ([`VolumeChanged`]), or the guest reported
-//!   without being asked because it wrote to the volume outside `/data`. At each, the host asks
+//!   without being asked because it wrote to the volume outside `/data`, or because its own
+//!   writes took a step of the free space the host last gave it (the OS reports a host file
+//!   that stays open while it grows only once it closes, so the host's last word may be old;
+//!   the host's answer reads the volume as it is then). At each, the host asks
 //!   the guest how `/data` stands when the volume's free space has moved since the last answer
 //!   ([`SpaceFollower`]), then sends the reserve for the answer. Nothing wakes while the volume
 //!   stands still, Doze included.

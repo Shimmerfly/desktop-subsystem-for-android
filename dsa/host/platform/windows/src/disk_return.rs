@@ -88,6 +88,23 @@ impl Drop for Owned {
 /// `ReadDirectoryChangesW` over the whole volume reports each one. The thread waits on that
 /// notification and on its stop event, and wakes for nothing else: while nothing on the volume
 /// changes, nothing runs, whatever Android does. Dropping the watch stops the thread.
+///
+/// What it costs: the thread wakes for file changes anywhere on the volume (a build on the same
+/// drive wakes it often). Each wake takes a whole buffer of records, however many changes it
+/// holds, and costs one `GetDiskFreeSpaceExW`; the records are not read. The session wakes only
+/// when the free space moved by a step since it last did. Only the changes that move free
+/// space are asked for: a file made or removed, and a size change; a folder made or removed
+/// moves nothing by itself (removing a full one reports each file in it).
+///
+/// No narrower event gives the fact. Windows has no notification of a volume's free space.
+/// Device and volume notifications (`RegisterDeviceNotification`, `GUID_IO_VOLUME_*`) report
+/// mounts, locks and dismounts. The change journal (`FSCTL_READ_USN_JOURNAL` with
+/// `BytesToWaitFor`) batches by bytes of records, not of data, so one large file can stay unseen,
+/// and it is per volume and wakes for the same changes. WMI's `Win32_LogicalDisk` events are
+/// polled by WMI (`WITHIN`), and the low disk space warnings fire only at fixed thresholds. A
+/// host program that keeps a file open while it grows is reported only when NTFS updates its
+/// entry (when it closes); the guest covers that by asking itself each time Android's own
+/// writes take a step of the free space the host last gave it.
 pub struct VolumeWatch {
     stop: Owned,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -214,8 +231,7 @@ fn watch(
 ) {
     use windows_sys::Win32::Foundation::{ERROR_NOTIFY_ENUM_DIR, WAIT_OBJECT_0};
     use windows_sys::Win32::Storage::FileSystem::{
-        ReadDirectoryChangesW, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
-        FILE_NOTIFY_CHANGE_SIZE,
+        ReadDirectoryChangesW, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_SIZE,
     };
     use windows_sys::Win32::System::Threading::{WaitForMultipleObjects, INFINITE};
     use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
@@ -235,9 +251,7 @@ fn watch(
                 buffer.as_mut_ptr().cast(),
                 (buffer.len() * 4) as u32,
                 1,
-                FILE_NOTIFY_CHANGE_FILE_NAME
-                    | FILE_NOTIFY_CHANGE_DIR_NAME
-                    | FILE_NOTIFY_CHANGE_SIZE,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE,
                 std::ptr::null_mut(),
                 &mut overlapped,
                 None,

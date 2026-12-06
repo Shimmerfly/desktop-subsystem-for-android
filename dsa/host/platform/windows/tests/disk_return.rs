@@ -39,6 +39,41 @@ fn nfr9_the_compaction_is_decided_by_what_a_sparse_file_holds_not_its_length() {
 }
 
 #[test]
+fn nfr9_the_volume_watch_wakes_the_session_only_when_the_free_space_moved_by_a_step() {
+    // A build on the same drive changes many small files: the watch's thread wakes for them,
+    // reads the free space once for each buffer of changes, and tells the session nothing,
+    // since the free space moved by less than a step.
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("volume-watch-small-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let disk = dir.join("android.vhdx");
+    std::fs::write(&disk, []).unwrap();
+    let (told, heard) = std::sync::mpsc::channel::<()>();
+    let told = std::sync::Mutex::new(told);
+    let watch = VolumeWatch::start(
+        &disk,
+        std::sync::Arc::new(move || {
+            let _ = told.lock().unwrap().send(());
+        }),
+    )
+    .unwrap();
+    for i in 0..500 {
+        let small = dir.join(format!("small-{i}.o"));
+        std::fs::write(&small, vec![1u8; 4096]).unwrap();
+        std::fs::remove_file(&small).unwrap();
+    }
+    assert!(
+        heard
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .is_err(),
+        "the watch woke the session for changes that moved less than a step"
+    );
+    drop(watch);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn nfr9_the_volume_watch_calls_back_when_a_host_file_takes_room_and_stops_when_dropped() {
     // The OS's notification of a change to the volume's files, not a look on a timer: a file
     // that takes 320 MiB (more than the step the session follows) moves the free space, and
