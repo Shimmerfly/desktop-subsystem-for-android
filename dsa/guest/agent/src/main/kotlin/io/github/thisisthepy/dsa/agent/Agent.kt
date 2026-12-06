@@ -109,6 +109,7 @@ import io.github.thisisthepy.dsa.agent.widgets.WidgetPlatform
 import io.github.thisisthepy.dsa.agent.widgets.WidgetStore
 import io.github.thisisthepy.dsa.agent.windowing.ForcedDensity
 import io.github.thisisthepy.dsa.agent.windowing.FrameworkReturnSizes
+import io.github.thisisthepy.dsa.agent.windowing.FrameworkTurnSizes
 import io.github.thisisthepy.dsa.agent.windowing.KeepFocus
 import io.github.thisisthepy.dsa.agent.windowing.FreeformSetup
 import io.github.thisisthepy.dsa.agent.windowing.GestureExclusion
@@ -564,6 +565,7 @@ class Agent(
     // gives it before the activity below resumes, and the agent where the framework cannot.
     private val returnSizes = ReturnSizes()
     private val frameworkReturnSizes = FrameworkReturnSizes(actions, log)
+    private val frameworkTurnSizes = FrameworkTurnSizes(actions, log)
     private val fullScreenHolds = FullScreenHolds()
     private val installed = InstalledAppReporter(ownPackage) { frame -> channel.send(frame) }
     private val shortcutReporter = ShortcutReporter(ownPackage) { frame -> channel.send(frame) }
@@ -1156,6 +1158,16 @@ class Agent(
                 } else if (!returnSizes.hostSays(result.taskId, result.width, result.height)) {
                     log.warn("task ${result.taskId}'s activities were not read yet; it cannot return to its size when its top activity finishes")
                 }
+            }
+            is RequestResult.TurnSize -> {
+                log.info(
+                    if (result.width == 0) {
+                        "task ${result.taskId} has no size to turn to"
+                    } else {
+                        "task ${result.taskId} turns to ${result.width}x${result.height} when an activity of the other orientation starts on it"
+                    },
+                )
+                frameworkTurnSizes.give(result.taskId, result.width, result.height)
             }
             is RequestResult.CaptionCompat -> {
                 log.info("${result.belowTitleBar.size} apps start below the title bar")
