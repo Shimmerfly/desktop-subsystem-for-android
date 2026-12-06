@@ -43,6 +43,7 @@ DSA의 로드맵이다. 앞으로 할 일과 아직 정하지 않은 것만 적�
 | dxg 그래픽 경로 | 연구만 한다. zero-copy 뒤에도 게임 측정 차이가 크게 남을 때 다시 본다 | INTENT D4, RESEARCH R57 |
 | HWUI Skia 명령 원격 | 선택적 개선 | INTENT D4 |
 | `dxil.dll` 배포 | 소유자가 오픈 소스 구성의 예외를 허락할 때 | INTENT D4, NFR-7 |
+| winget과 Microsoft Store 배포, 릴리스 코드 서명 | 소유자가 다시 시작할 때. 서명 공급자(Q7)부터 정한다 | SPEC FR-39, RESEARCH R74 |
 
 ## 정해 주셔야 할 것
 
