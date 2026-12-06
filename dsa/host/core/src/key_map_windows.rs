@@ -22,6 +22,11 @@
 //! it. The mouse view turns off with every event that ends the map's touches but the mouse
 //! letting go of a button, with the map turned off and with a text field taking the focus.
 //!
+//! `dsa key` presses keys in a window that may not have the focus ([`KeyMapWindows::press_keys`]):
+//! they go through the map as the keyboard's keys do, but never work a shortcut, and what the
+//! map does not take goes to the app as key events ([`Effects::keys`]). Nothing activates or
+//! focuses the window for them.
+//!
 //! Nothing here names a host operating system API.
 
 use std::collections::HashMap;
@@ -34,6 +39,7 @@ use crate::key_map::{
     EditorKey, EditorPart, KeyMap, KeyMapEditor, MapEnd, MapShortcut, Mark, Modifiers,
     ShortcutStyle, Touch, TouchMapper, TouchPhase, Trigger, REPEAT_CHOICES, SENSITIVITY_CHOICES,
 };
+use crate::keys::{chord_events, KeyEvent};
 use crate::ui_text::key_map::KeyMapText;
 
 /// How long a note ("Key mapping on") shows over the game.
@@ -109,6 +115,9 @@ pub struct MouseState {
 pub struct Effects<W> {
     /// The touches to send the guest, in order.
     pub input: Vec<PointerEvent>,
+    /// The key events to send the guest after the touches, in order: the keys of `dsa key` the
+    /// map did not take.
+    pub keys: Vec<KeyEvent>,
     /// The windows whose overlay is drawn again from [`KeyMapWindows::scene`].
     pub redraw: Vec<W>,
     /// The windows whose timer is set again to [`KeyMapWindows::due`] (or
@@ -128,6 +137,7 @@ impl<W> Default for Effects<W> {
     fn default() -> Effects<W> {
         Effects {
             input: Vec::new(),
+            keys: Vec::new(),
             redraw: Vec::new(),
             timers: Vec::new(),
             save: None,
@@ -154,6 +164,7 @@ impl<W: Copy + PartialEq> Effects<W> {
     /// Takes in what another call asked for, after this one's.
     pub fn extend(&mut self, other: Effects<W>) {
         self.input.extend(other.input);
+        self.keys.extend(other.keys);
         for window in other.redraw {
             self.redraw(window);
         }
@@ -373,6 +384,9 @@ struct MappedWindow {
     captured: bool,
     /// Whether the window was last told to lock the pointer for the mouse view.
     view_locked: bool,
+    /// The keys of `dsa key` that went to the app as key events and are still down, in the
+    /// order they went down.
+    pressed: Vec<u32>,
 }
 
 /// The key maps of a host's task windows, on the thread that runs them. `W` is the host's
@@ -386,6 +400,8 @@ pub struct KeyMapWindows<W> {
     /// Whether the key hints show over the game while the map is on.
     hints: bool,
     windows: HashMap<W, MappedWindow>,
+    /// Where the clock of the key events this makes starts.
+    epoch: Instant,
 }
 
 /// Where each window's task frame is, as the host knows it.
@@ -404,6 +420,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             maps: HashMap::new(),
             hints: true,
             windows: HashMap::new(),
+            epoch: Instant::now(),
         }
     }
 
@@ -513,6 +530,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                 note: None,
                 captured: false,
                 view_locked: false,
+                pressed: Vec::new(),
             },
         );
         let mut out = Effects::default();
@@ -811,6 +829,75 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             }
             None => (false, out),
         }
+    }
+
+    /// Keys `dsa key` presses in the window together, in the order given (`down`), or releases
+    /// in the reverse order, as the keyboard's would there: the app's map takes a key it has
+    /// a control for and touches for it, and the others go to the app as key events with the
+    /// modifiers among them held. A shortcut of the map is never taken from them, and nothing
+    /// here activates or focuses the window. While the editor is open over the window, every
+    /// key is the editor's, so pressed keys reach nothing; a release still lifts what they
+    /// pressed before.
+    pub fn press_keys(
+        &mut self,
+        window: W,
+        key_codes: &[u32],
+        down: bool,
+        frame: FrameOf<'_, W>,
+        now: Instant,
+    ) -> Effects<W> {
+        let mut out = Effects::default();
+        let time_ms = now.saturating_duration_since(self.epoch).as_millis() as u32;
+        let size = frame(window).map(|frame| frame.task_size);
+        let Some(mapped) = self.windows.get_mut(&window) else {
+            return out;
+        };
+        if let Some((width, height)) = size {
+            mapped.mapper.set_size(width as f32, height as f32);
+        }
+        let mut touches = Vec::new();
+        let to_app: Vec<u32> = if down {
+            if mapped.editor.is_some() {
+                out.log.push(format!(
+                    "key map: the keys dsa key pressed in a window of {} reached nothing: the key \
+                     map editor is open over it",
+                    mapped.package
+                ));
+                return out;
+            }
+            let mut to_app = Vec::new();
+            for code in key_codes {
+                if mapped.pressed.contains(code) {
+                    continue;
+                }
+                match mapped.mapper.press(Trigger::Key(*code), true, now) {
+                    Some(lifted) => touches.extend(lifted),
+                    None => to_app.push(*code),
+                }
+            }
+            mapped.pressed.extend(&to_app);
+            to_app
+        } else {
+            let to_app: Vec<u32> = key_codes
+                .iter()
+                .copied()
+                .filter(|code| mapped.pressed.contains(code))
+                .collect();
+            mapped.pressed.retain(|code| !to_app.contains(code));
+            for code in key_codes.iter().rev() {
+                if to_app.contains(code) {
+                    continue;
+                }
+                if let Some(lifted) = mapped.mapper.press(Trigger::Key(*code), false, now) {
+                    touches.extend(lifted);
+                }
+            }
+            to_app
+        };
+        out.keys = chord_events(mapped.task_id, &to_app, down, time_ms);
+        self.lifted(window, &touches, frame, &mut out);
+        self.sync_views(&mut out);
+        out
     }
 
     /// A mouse button of the window went down or up (`button` is a bit of
@@ -1605,6 +1692,113 @@ mod tests {
             let command = EditorCommand::Sensitivity(hundredths);
             assert_eq!(EditorCommand::from_id(command.id()), Some(command));
         }
+    }
+
+    fn joystick_map(on: bool) -> KeyMap {
+        let mut joystick = KeyControl::new(ControlKind::Joystick, 0.25, 0.5);
+        joystick.keys = key_map::WASD.to_vec();
+        KeyMap {
+            package_name: GAME.into(),
+            on,
+            controls: vec![joystick],
+        }
+    }
+
+    fn w() -> u32 {
+        keycode::letter('w').unwrap()
+    }
+
+    #[test]
+    fn fr44_dsa_key_goes_through_the_key_map_without_moving_focus() {
+        let mut windows = host();
+        windows.window_opened(1, GAME, 7);
+        windows.set_maps(&[joystick_map(true)], &frame);
+        let now = Instant::now();
+        // `dsa key <app> W --hold 500`: the joystick's finger lands and moves up...
+        let out = windows.press_keys(1, &[w()], true, &frame, now);
+        let actions: Vec<PointerAction> = out.input.iter().map(|event| event.action).collect();
+        assert_eq!(actions, vec![PointerAction::Down, PointerAction::Move]);
+        let pointer = out.input[0].pointer_id;
+        assert!(pointer >= key_map::FIRST_POINTER_ID, "a key map pointer");
+        assert!(out.input.iter().all(|event| event.pointer_id == pointer
+            && event.task_id == 7
+            && event.tool == PointerTool::Touch));
+        assert!(out.input[1].y < out.input[0].y, "W moves the finger up");
+        assert!(out.keys.is_empty(), "the map took W");
+        // ...and nothing asks the window to take the focus or the mouse.
+        assert_eq!(out.capture, None);
+        assert!(out.view_lock.is_empty() && out.save.is_none());
+        // Held until the release comes, 500 ms later: nothing waits on the window's timer.
+        assert_eq!(windows.due(1), None);
+        let out = windows.press_keys(1, &[w()], false, &frame, now + Duration::from_millis(500));
+        let actions: Vec<PointerAction> = out.input.iter().map(|event| event.action).collect();
+        assert_eq!(actions, vec![PointerAction::Up]);
+        assert_eq!(out.input[0].pointer_id, pointer);
+        assert_eq!(out.capture, None);
+        assert!(out.keys.is_empty());
+    }
+
+    #[test]
+    fn fr44_dsa_key_without_a_map_is_a_key_event() {
+        use crate::keys::KeyAction;
+        let mut windows = host();
+        windows.window_opened(1, GAME, 7);
+        windows.set_maps(&[joystick_map(false)], &frame);
+        let now = Instant::now();
+        let down = windows.press_keys(1, &[w()], true, &frame, now);
+        assert!(down.input.is_empty(), "no touch while the map is off");
+        let up = windows.press_keys(1, &[w()], false, &frame, now + Duration::from_millis(500));
+        let keys: Vec<(u32, KeyAction, i32)> = down
+            .keys
+            .iter()
+            .chain(&up.keys)
+            .map(|event| (event.key_code, event.action, event.task_id))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![(w(), KeyAction::Down, 7), (w(), KeyAction::Up, 7)]
+        );
+        assert_eq!(
+            up.keys[0]
+                .event_time_ms
+                .wrapping_sub(down.keys[0].event_time_ms),
+            500,
+            "held as long as asked"
+        );
+    }
+
+    #[test]
+    fn fr44_dsa_key_never_works_a_shortcut_and_holds_its_modifiers() {
+        use crate::keys::{meta, KeyAction};
+        let mut windows = host();
+        windows.window_opened(1, GAME, 7);
+        windows.set_maps(&[joystick_map(false)], &frame);
+        let now = Instant::now();
+        let k = keycode::letter('k').unwrap();
+        let chord = [keycode::CTRL_LEFT, keycode::SHIFT_LEFT, k];
+        let out = windows.press_keys(1, &chord, true, &frame, now);
+        // Ctrl+Shift+K reaches the app; the map stays off.
+        assert!(out.save.is_none());
+        assert!(
+            windows.scene(1, &frame, now).is_none(),
+            "no note over the game"
+        );
+        let last = out.keys.last().unwrap();
+        assert_eq!((last.key_code, last.action), (k, KeyAction::Down));
+        assert_eq!(
+            last.meta_state,
+            meta::CTRL_ON | meta::CTRL_LEFT_ON | meta::SHIFT_ON | meta::SHIFT_LEFT_ON
+        );
+        let out = windows.press_keys(1, &chord, false, &frame, now);
+        let order: Vec<u32> = out.keys.iter().map(|event| event.key_code).collect();
+        assert_eq!(order, vec![k, keycode::SHIFT_LEFT, keycode::CTRL_LEFT]);
+        assert_eq!(out.keys.last().unwrap().meta_state, 0);
+        // The editor open over the window takes every key: pressed ones reach nothing.
+        let e = keycode::letter('e').unwrap();
+        windows.key(1, e, true, ctrl_shift(), &frame, now);
+        let out = windows.press_keys(1, &[w()], true, &frame, now);
+        assert!(out.keys.is_empty() && out.input.is_empty());
+        assert!(windows.editing(1));
     }
 
     #[test]
