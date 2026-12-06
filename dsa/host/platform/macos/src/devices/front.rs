@@ -114,7 +114,7 @@ mod watch {
                     drop(state);
                     // Asking the service waits on a socket, so it is not done on the main
                     // thread; the thread ends with the answer.
-                    let (front, signals, keeps_focus) = (
+                    let (front, asked_signals, keeps_focus) = (
                         Arc::clone(&front),
                         signals.clone(),
                         Arc::clone(&keeps_focus),
@@ -126,7 +126,7 @@ mod watch {
                             let mut state = front.lock().unwrap_or_else(|e| e.into_inner());
                             if state.reach != reaches {
                                 state.reach = reaches;
-                                signals.active(reaches);
+                                asked_signals.active(reaches);
                             }
                         });
                     if asked.is_err() {
