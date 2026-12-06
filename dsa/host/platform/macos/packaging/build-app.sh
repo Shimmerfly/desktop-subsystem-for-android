@@ -3,7 +3,11 @@
 # entitlement, and wraps it in an installer package (.pkg) and a disk image (.dmg) that holds
 # that same package, so either file installs the same thing.
 #
-# Usage: build-app.sh <version> <programs folder> <output folder> [renderer dylib]
+# Usage: build-app.sh <version> <programs folder> <output folder> [with renderer]
+#
+# A fourth argument (anything but empty) says dsa-gfx in the programs folder has gfxstream's
+# renderer linked into it (built with the gfxstream feature). No renderer library goes into
+# the bundle; the Vulkan loader and MoltenVK the renderer runs on go into Frameworks.
 #
 # The programs folder holds the release builds (dsa-app-window, dsa, and the service, window
 # manager, graphics renderer and device lender programs when they are built). The settings app (dsa-settings)
@@ -132,10 +136,11 @@ if [[ -n "$devices_helper" ]]; then
 fi
 if [[ -n "$renderer" ]]; then
     frameworks="$app/Contents/Frameworks"
-    cp "$renderer" "$frameworks/libgfxstream_backend.dylib"
-    # The renderer links the Vulkan loader from where it was built (Homebrew). The loader
-    # comes along into Frameworks and the renderer is pointed at that copy, so DSA.app runs
-    # on a Mac without Homebrew.
+    renderer_program="$app/Contents/MacOS/dsa-gfx"
+    [[ -f "$renderer_program" ]] || { echo "dsa-gfx is not in $programs" >&2; exit 1; }
+    # gfxstream is linked into dsa-gfx. A library it links from where it was built (Homebrew)
+    # comes along into Frameworks and dsa-gfx is pointed at that copy, so DSA.app runs on a
+    # Mac without Homebrew.
     while read -r dependency; do
         case "$dependency" in
             /usr/lib/* | /System/* | @*) continue ;;
@@ -144,9 +149,9 @@ if [[ -n "$renderer" ]]; then
         cp "$dependency" "$frameworks/$name"
         chmod u+w "$frameworks/$name"
         install_name_tool -id "@rpath/$name" "$frameworks/$name"
-        install_name_tool -change "$dependency" "@loader_path/$name" \
-            "$frameworks/libgfxstream_backend.dylib"
-    done < <(otool -L "$renderer" | tail -n +2 | awk '{print $1}')
+        install_name_tool -change "$dependency" "@executable_path/../Frameworks/$name" \
+            "$renderer_program"
+    done < <(otool -L "$renderer_program" | tail -n +2 | awk '{print $1}')
     # The renderer opens the Vulkan loader by name when it runs, so nothing above listed it.
     loader="${DSA_VULKAN_LOADER:-}"
     if [[ -z "$loader" ]] && command -v brew >/dev/null; then

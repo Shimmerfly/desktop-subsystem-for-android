@@ -89,7 +89,11 @@ part = "settings"
 distribution = "linked"
 source = "https://github.com/dotnet/runtime"
 
-# The host graphics path (gfxstream_backend.dll), from dsa/graphics/fetch.sh.
+# The graphics path: gfxstream's host renderer, linked statically into dsa-gfx (fetched by
+# dsa/graphics/host/fetch.sh or fetch.ps1 and built by build.ps1, build.sh or build-macos.sh;
+# no library ships beside dsa-gfx), and the guest's graphics libraries (dsa/graphics/fetch.sh).
+# Everything the renderer's static library holds is listed here; each licence allows a static
+# link beside Apache-2.0.
 
 [[component]]
 name = "gfxstream"
@@ -101,10 +105,52 @@ source = "https://android.googlesource.com/platform/hardware/google/gfxstream"
 
 [[component]]
 name = "aemu"
+version = "3ff20aed307f55bc4ae865373d07bf76c9efa43c"
 license = "Apache-2.0"
 part = "graphics"
 distribution = "linked"
+notice = "The base and host-common libraries, linked statically into dsa-gfx with gfxstream."
 source = "https://android.googlesource.com/platform/hardware/google/aemu"
+
+[[component]]
+name = "GLM (OpenGL Mathematics)"
+license = "MIT"
+part = "graphics"
+distribution = "linked"
+notice = "Headers only, in gfxstream's third-party/glm, compiled into dsa-gfx's renderer."
+source = "https://android.googlesource.com/platform/hardware/google/gfxstream/+/d047a57228332d995d36600792fa9ccc26cf8ae6/third-party/glm"
+
+[[component]]
+name = "stb_image and stb_image_write"
+license = "MIT OR Unlicense"
+part = "graphics"
+distribution = "linked"
+notice = "In gfxstream's third-party/stb (stb commit af1a5bc352164740c1cc1354942b1c6b72eacb8a), linked statically into dsa-gfx where the renderer uses it."
+source = "https://github.com/nothings/stb"
+
+[[component]]
+name = "RenderDoc in-application API"
+license = "MIT"
+part = "graphics"
+distribution = "linked"
+notice = "The renderdoc_app.h header, in gfxstream's third-party/renderdoc, compiled into dsa-gfx's renderer."
+source = "https://github.com/baldurk/renderdoc"
+
+[[component]]
+name = "Fuchsia magma headers"
+license = "BSD-3-Clause"
+part = "graphics"
+distribution = "linked"
+notice = "In gfxstream's third-party/fuchsia, compiled into dsa-gfx's renderer."
+source = "https://fuchsia.googlesource.com/fuchsia"
+
+[[component]]
+name = "Khronos Vulkan headers"
+license = "Apache-2.0 OR MIT"
+part = "graphics"
+distribution = "linked"
+notice = "Headers only, compiled into dsa-gfx's renderer and the guest's Vulkan driver."
+source = "https://github.com/KhronosGroup/Vulkan-Headers"
 
 [[component]]
 name = "Mesa 3D"
