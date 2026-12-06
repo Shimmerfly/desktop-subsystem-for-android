@@ -51,8 +51,16 @@ const ANSWER: Duration = Duration::from_secs(2);
 /// How often the window manager tries the service again while it cannot reach it.
 const RETRY: Duration = Duration::from_secs(5);
 
-/// How often the thread wakes while nothing changes.
-const IDLE_WAKE: Duration = Duration::from_secs(1);
+/// When the gestures' thread must wake if no task window changes first: the earlier of the
+/// moment the gestures go back on (`back_at`) and the next try at a report the service has
+/// not taken (`retry_at`). `None` when it waits for neither: the thread then sleeps until a
+/// task window changes or the window manager ends.
+pub fn wake_at(back_at: Option<Instant>, retry_at: Option<Instant>) -> Option<Instant> {
+    match (back_at, retry_at) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
 
 /// Reads and changes the user's touch gesture setting: 0 is off, anything else is the
 /// user's value with the gestures on.
@@ -308,11 +316,21 @@ impl Service {
             Err(_) => self.client = None,
         }
     }
+
+    /// When to try again to tell the service `state`, which it has not taken: once the wait
+    /// after the last try to reach it has passed. `None` once it has `state`.
+    fn retry_at(&self, state: &TouchGesturesState) -> Option<Instant> {
+        if self.client.is_some() && self.told.as_ref() == Some(state) {
+            return None;
+        }
+        Some(self.last_try.map_or_else(Instant::now, |at| at + RETRY))
+    }
 }
 
-/// Turns the gestures off while a task window is in front, until `stop` is set or the window
-/// manager's thread ends. `fronts` says, on each change, whether a task window is the active
-/// window. The user's value is back when it returns.
+/// Turns the gestures off while a task window is in front, until the window manager's thread
+/// ends (its sender of `fronts` goes, which wakes this one) or, at a wake, `stop` is set.
+/// `fronts` says, on each change, whether a task window is the active window. The user's value
+/// is back when it returns. Nothing wakes the thread while nothing changes ([`wake_at`]).
 pub fn follow(
     connector: Box<dyn Connector>,
     fronts: Receiver<bool>,
@@ -338,9 +356,11 @@ pub fn follow(
     // When the gestures go back on, once no task window has come to the front since.
     let mut back_at: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
-        // Idle, the thread wakes only now and then, for the stop flag and the service.
-        let wait = back_at.map_or(IDLE_WAKE, |at| at.saturating_duration_since(Instant::now()));
-        match fronts.recv_timeout(wait) {
+        let received = match wake_at(back_at, service.retry_at(gestures.state())) {
+            Some(at) => fronts.recv_timeout(at.saturating_duration_since(Instant::now())),
+            None => fronts.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match received {
             Ok(now) if now != front => {
                 front = now;
                 if front {
@@ -571,12 +591,35 @@ mod tests {
                 .touch_gestures
         }
 
-        fn end(mut self) {
-            self.stop.store(true, Ordering::SeqCst);
-            if let Some(thread) = self.thread.take() {
+        fn end(self) {
+            let Following {
+                fronts,
+                stop,
+                thread,
+                ..
+            } = self;
+            stop.store(true, Ordering::SeqCst);
+            // The window manager's thread ends: its sender goes, which wakes this one.
+            drop(fronts);
+            if let Some(thread) = thread {
                 thread.join().unwrap();
             }
         }
+    }
+
+    #[test]
+    fn nfr3_the_gestures_thread_sleeps_with_no_time_limit_while_nothing_waits() {
+        let now = Instant::now();
+        // The service has the state and no window left the front: no wake is due.
+        assert_eq!(wake_at(None, None), None);
+        // A window left the front: the gestures go back on at their moment.
+        assert_eq!(wake_at(Some(now + SETTLE), None), Some(now + SETTLE));
+        // The service could not be reached: the next try.
+        assert_eq!(wake_at(None, Some(now + RETRY)), Some(now + RETRY));
+        assert_eq!(
+            wake_at(Some(now + SETTLE), Some(now + RETRY)),
+            Some(now + SETTLE)
+        );
     }
 
     #[test]
