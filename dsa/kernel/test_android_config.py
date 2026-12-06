@@ -452,12 +452,28 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("+\tif (sbi->rsv_conversion_wq)\n+\t\tflush_workqueue(sbi->rsv_conversion_wq);", patch)
         self.assertIn("+\tif (WARN_ON_ONCE(!wq))\n+\t\twq = system_unbound_wq;", patch)
 
+    def test_nfr9_an_online_resize_leaves_new_inode_tables_unzeroed(self):
+        # /data grows online to the host volume. Under noinit_itable (fstab.dsa) the upstream
+        # resize zeroed every new group's whole inode table at once, which the host's sparse disk
+        # file then held in full: about 1.5% of the growth. The patch leaves the new tables
+        # uninitialized, as mke2fs's lazy init does, without the zeroed mark.
+        patch = (PATCHES / "ext4-resize-itable-uninit.patch").read_text()
+        self.assertIn("+++ b/fs/ext4/resize.c", patch)
+        self.assertIn("-			if (!test_opt(sb, INIT_INODE_TABLE))", patch)
+        self.assertIn("-				flex_gd->bg_flags[i] |= EXT4_BG_INODE_ZEROED;", patch)
+        # A file system without group checksums has no uninitialized tables; it keeps zeroing.
+        self.assertIn(" 			flex_gd->bg_flags[i] = EXT4_BG_INODE_ZEROED;", patch)
+        self.assertNotIn("+			flex_gd->bg_flags[i] |= EXT4_BG_INODE_ZEROED", patch)
+
     def test_nfr1_the_ext4_patch_hunks_count_their_lines(self):
         # git apply refuses a hunk whose header miscounts its lines.
         header = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
         old_left = new_left = 0
         current = None
-        for line in (PATCHES / "ext4-rsv-conversion-read-only.patch").read_text().splitlines():
+        lines = []
+        for name in ("ext4-rsv-conversion-read-only.patch", "ext4-resize-itable-uninit.patch"):
+            lines += (PATCHES / name).read_text().splitlines()
+        for line in lines:
             match = header.match(line)
             if match:
                 self.assertEqual((old_left, new_left), (0, 0), current)
