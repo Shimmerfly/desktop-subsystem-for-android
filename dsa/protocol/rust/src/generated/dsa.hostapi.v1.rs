@@ -248,12 +248,47 @@ pub struct SetTaskCaption {
 /// the tasks that start after it. keep_focus: the packages whose AppWindowSettings.keep_focus
 /// is on, which Android does not tell that they lost the focus to another app's window while
 /// their task stays visible. That list replaces the one before too, and counts at once.
+/// title_bar_contract: the packages whose AppWindowSettings.title_bar_contract is on, whose
+/// tasks draw their top bar under the window's title bar as if they had asked for a
+/// transparent caption bar background. It counts for the tasks that start after it.
+/// desktop_caption: the packages whose AppWindowSettings.title_bar_contract is on and which put
+/// their controls in the title bar themselves once their tasks get the caption bar insets of
+/// Android's own desktop windows (the host's built-in list says which, Chrome among them): their
+/// tasks get those insets instead of having the contract forced. It counts for the tasks that
+/// start after it.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetCaptionCompat {
     #[prost(string, repeated, tag = "1")]
     pub below_title_bar: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(string, repeated, tag = "2")]
     pub keep_focus: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, repeated, tag = "3")]
+    pub title_bar_contract: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, repeated, tag = "4")]
+    pub desktop_caption: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// The title bar band the caller's task windows draw at each density a task can draw at on the
+/// host's monitors, so the caller's Android gives a task its band, its icon cell and caption
+/// buttons included, before the task's window opens and says it (SetTaskCaption). The window
+/// manager sends it when it starts and whenever the monitors or their scales change; the list
+/// replaces the one before, and the service tells Android when it connects too.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SetCaptionGeometry {
+    #[prost(message, repeated, tag = "1")]
+    pub caption: ::prost::alloc::vec::Vec<DensityCaption>,
+}
+/// One density's title bar band, in that density's pixels: its height, how far the icon cell
+/// reaches in from its left end and the caption buttons from its right end.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DensityCaption {
+    #[prost(uint32, tag = "1")]
+    pub density_dpi: u32,
+    #[prost(uint32, tag = "2")]
+    pub height: u32,
+    #[prost(uint32, tag = "3")]
+    pub start_width: u32,
+    #[prost(uint32, tag = "4")]
+    pub end_width: u32,
 }
 /// Where a task's window shows a clear full screen request of its app: asks the caller's
 /// Android to keep a task that leaves freeform for fullscreen inside its window, at the bounds
@@ -4022,6 +4057,14 @@ pub struct AppWindowSettings {
     /// list. An app with keep_focus on counts as added too. Off by default.
     #[prost(bool, tag = "11")]
     pub in_games_list: bool,
+    /// Whether the app draws in the title bar: its tasks are treated as if the app had asked for a
+    /// transparent caption bar background, so its top bar, such as a browser's tab strip, moves
+    /// up under the window's title bar, and the empty space there drags the window. Unless the
+    /// user chose, it is what the host's built-in list says (on for Firefox); the value here is
+    /// always the one that works, the list included. It counts from the next time a window of
+    /// the app opens.
+    #[prost(bool, tag = "12")]
+    pub title_bar_contract: bool,
 }
 /// The user's full screen choices for every app, which an app's own choice overrides. Never
 /// DEFAULT in an answer from the service.
@@ -4064,7 +4107,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 765, 766, 800, 810, 820, 821, 840, 841, 842, 843, 844"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 800, 810, 820, 821, 840, 841, 842, 843, 844"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4280,6 +4323,8 @@ pub mod request {
         LaunchPlacement(super::LaunchPlacement),
         #[prost(message, tag = "715")]
         SetCaptionCompat(super::SetCaptionCompat),
+        #[prost(message, tag = "717")]
+        SetCaptionGeometry(super::SetCaptionGeometry),
         #[prost(message, tag = "740")]
         GetWidgetPreviews(super::GetWidgetPreviews),
         #[prost(message, tag = "741")]

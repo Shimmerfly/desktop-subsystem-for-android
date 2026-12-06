@@ -131,7 +131,12 @@ pub struct TaskUpdated {
     /// controls, which take the pointer, relative to the task's top left corner in guest
     /// display pixels. They are what the app asked the system to keep its gestures out of
     /// (View.setSystemGestureExclusionRects) inside the band, less the host's buttons and icon.
-    /// The rest of the band drags the window.
+    /// For a task of an app the host forces the title bar contract on (CaptionCompat's
+    /// `title_bar_contract`), which marks no controls of its own, they are the parts of the band
+    /// where its views can be pressed (clicked, long clicked, checked or typed in), which its
+    /// windows find themselves once the framework tells them the band's height and report as
+    /// their system gesture exclusion there, less the host's buttons and icon. The rest of the
+    /// band drags the window.
     #[prost(message, repeated, tag = "24")]
     pub caption_interactive: ::prost::alloc::vec::Vec<Rect>,
     /// Whether the task has somewhere to go back to: its top activity is not the first one of
@@ -228,6 +233,36 @@ pub struct OverlayWindow {
 /// with, because an app may read its insets once per screen. The host sends it when it
 /// connects and whenever the list changes.
 ///
+/// title_bar_contract: the apps whose tasks are treated as if they had asked for a transparent
+/// caption bar background (WindowInsetsController's
+/// APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND), as the user chose for each or the host's
+/// built-in list says: the app's top bar, such as a browser's tab strip, is drawn under the
+/// host's title bar. A task of one of these packages gets no top inset at all (no status bar
+/// and no caption bar source), because an app that does not draw its own title bar pads its top
+/// bar by its system bar insets, the caption bar's among them, and Android gives a caption bar
+/// source's whole height as a top inset. The agent reports the task with `transparent_caption`
+/// set, and its `caption_interactive` are the parts of the band its views can be pressed in,
+/// which its windows find themselves once the framework tells them the band's height, since
+/// such an app marks no controls of its own there. No accessibility service is turned on for
+/// it. A task in
+/// `below_title_bar` too starts below the title bar, and an app that asks for a transparent
+/// caption itself keeps what it asked for. Like `below_title_bar`, it counts when a task starts.
+///
+/// desktop_caption: the apps whose tasks get the caption bar insets Android's own desktop
+/// windows give, as the host's built-in list says for apps that put their controls in the title
+/// bar themselves once they have them (Chrome), with the user's choice over it: a caption bar
+/// source over the band carrying the host's icon cell and caption buttons as its bounding rects
+/// (WindowInsets.getBoundingRects), and no status bar source, which a freeform window on
+/// Android's desktop never has. Such an app decides from those insets whether it is in a
+/// desktop window: Chrome counts a status bar inset as occupying the caption bar, and a caption
+/// bar without bounding rects as having no room, so with the inset every task otherwise gets it
+/// keeps its tab strip in a row below the title bar. When it then asks for a transparent caption
+/// bar background itself, the task is reported with `transparent_caption` set and the controls
+/// it marks (View.setSystemGestureExclusionRects) as its `caption_interactive`, as for any app
+/// that asks; nothing is forced and no nodes are read. A package in `title_bar_contract` too is
+/// forced instead, and one in `below_title_bar` starts below the title bar. It counts when a
+/// task starts.
+///
 /// keep_focus: the apps the user set to keep game focus. While a task of one of these
 /// packages stays resumed (its window is visible), its app is not told that it lost the focus
 /// to another app's window: no onTopResumedActivityChanged(false) and no
@@ -242,6 +277,39 @@ pub struct CaptionCompat {
     pub below_title_bar: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(string, repeated, tag = "2")]
     pub keep_focus: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, repeated, tag = "3")]
+    pub title_bar_contract: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, repeated, tag = "4")]
+    pub desktop_caption: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// Host to guest: the title bar band the host's task windows draw at each density a task can
+/// draw at on the host's monitors, so a task is given its band before its window opens and
+/// says it (SetTaskCaption). An app that draws in the title bar by Android's desktop caption
+/// contract (CaptionCompat's `desktop_caption`, Chrome) decides from its first insets whether
+/// it has room there, and the icon cell and caption buttons are what tells it where; without
+/// them the first window at a density would start with its tab strip below the band and move up
+/// once its window said. The host sends it when the agent connects and whenever its monitors
+/// or their scales change, and the list replaces the one before. Each entry is the band a
+/// window shows at `density_dpi` (the density the host gives a task on a monitor of that scale),
+/// in that density's pixels: its height, how far the icon cell reaches in from the band's left
+/// end (`start_width`), and how far the caption buttons reach in from its right end
+/// (`end_width`), as SetTaskCaption says them for a window.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CaptionGeometry {
+    #[prost(message, repeated, tag = "1")]
+    pub caption: ::prost::alloc::vec::Vec<DensityCaption>,
+}
+/// One density's title bar band (CaptionGeometry).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DensityCaption {
+    #[prost(uint32, tag = "1")]
+    pub density_dpi: u32,
+    #[prost(uint32, tag = "2")]
+    pub height: u32,
+    #[prost(uint32, tag = "3")]
+    pub start_width: u32,
+    #[prost(uint32, tag = "4")]
+    pub end_width: u32,
 }
 /// Guest to host, from the agent: the task ended; the host closes its window.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -4529,7 +4597,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4969,6 +5037,8 @@ pub mod envelope {
         LaunchPlacement(super::LaunchPlacement),
         #[prost(message, tag = "715")]
         CaptionCompat(super::CaptionCompat),
+        #[prost(message, tag = "716")]
+        CaptionGeometry(super::CaptionGeometry),
         #[prost(message, tag = "740")]
         GetWidgetPreviews(super::GetWidgetPreviews),
         #[prost(message, tag = "741")]

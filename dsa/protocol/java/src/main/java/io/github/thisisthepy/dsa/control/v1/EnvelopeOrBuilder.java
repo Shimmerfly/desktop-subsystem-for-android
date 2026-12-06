@@ -2384,6 +2384,17 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.CaptionCompat getCaptionCompat();
 
   /**
+   * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+   * @return Whether the captionGeometry field is set.
+   */
+  boolean hasCaptionGeometry();
+  /**
+   * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+   * @return The captionGeometry.
+   */
+  io.github.thisisthepy.dsa.control.v1.CaptionGeometry getCaptionGeometry();
+
+  /**
    * <code>.dsa.control.v1.GetWidgetPreviews get_widget_previews = 740;</code>
    * @return Whether the getWidgetPreviews field is set.
    */

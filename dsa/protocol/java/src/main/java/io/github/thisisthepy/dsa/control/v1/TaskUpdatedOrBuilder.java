@@ -233,7 +233,12 @@ public interface TaskUpdatedOrBuilder extends
    * controls, which take the pointer, relative to the task's top left corner in guest
    * display pixels. They are what the app asked the system to keep its gestures out of
    * (View.setSystemGestureExclusionRects) inside the band, less the host's buttons and icon.
-   * The rest of the band drags the window.
+   * For a task of an app the host forces the title bar contract on (CaptionCompat's
+   * `title_bar_contract`), which marks no controls of its own, they are the parts of the band
+   * where its views can be pressed (clicked, long clicked, checked or typed in), which its
+   * windows find themselves once the framework tells them the band's height and report as
+   * their system gesture exclusion there, less the host's buttons and icon. The rest of the
+   * band drags the window.
    * </pre>
    *
    * <code>repeated .dsa.control.v1.Rect caption_interactive = 24;</code>
@@ -246,7 +251,12 @@ public interface TaskUpdatedOrBuilder extends
    * controls, which take the pointer, relative to the task's top left corner in guest
    * display pixels. They are what the app asked the system to keep its gestures out of
    * (View.setSystemGestureExclusionRects) inside the band, less the host's buttons and icon.
-   * The rest of the band drags the window.
+   * For a task of an app the host forces the title bar contract on (CaptionCompat's
+   * `title_bar_contract`), which marks no controls of its own, they are the parts of the band
+   * where its views can be pressed (clicked, long clicked, checked or typed in), which its
+   * windows find themselves once the framework tells them the band's height and report as
+   * their system gesture exclusion there, less the host's buttons and icon. The rest of the
+   * band drags the window.
    * </pre>
    *
    * <code>repeated .dsa.control.v1.Rect caption_interactive = 24;</code>
@@ -258,7 +268,12 @@ public interface TaskUpdatedOrBuilder extends
    * controls, which take the pointer, relative to the task's top left corner in guest
    * display pixels. They are what the app asked the system to keep its gestures out of
    * (View.setSystemGestureExclusionRects) inside the band, less the host's buttons and icon.
-   * The rest of the band drags the window.
+   * For a task of an app the host forces the title bar contract on (CaptionCompat's
+   * `title_bar_contract`), which marks no controls of its own, they are the parts of the band
+   * where its views can be pressed (clicked, long clicked, checked or typed in), which its
+   * windows find themselves once the framework tells them the band's height and report as
+   * their system gesture exclusion there, less the host's buttons and icon. The rest of the
+   * band drags the window.
    * </pre>
    *
    * <code>repeated .dsa.control.v1.Rect caption_interactive = 24;</code>
