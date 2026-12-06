@@ -1683,8 +1683,13 @@ pub struct Updates {
 pub struct UpdatesConfig<'a> {
     /// The store's folder. Without it, or without `first_image`, there is no store.
     pub images_dir: Option<&'a Path>,
-    /// The image the installer put in the store.
+    /// The image the installer put in the store, or in `installed_images_dir`.
     pub first_image: Option<&'a InstalledImage>,
+    /// A folder of image folders (`<folder>/<version>/`) the installer put outside the store,
+    /// which the store reads in place and never writes: on a host whose store is each user's
+    /// own, the installer's image stays in the computer's folder. `None` when the installer
+    /// puts its image in the store itself.
+    pub installed_images_dir: Option<&'a Path>,
     /// The image the package installed last bundled, which may be newer than the one the
     /// store has recorded. `None` for a host whose package bundles none.
     pub bundled_image: Option<&'a InstalledImage>,
@@ -1733,7 +1738,10 @@ pub fn open_updates(config: UpdatesConfig<'_>, build: &str) -> Result<Option<Upd
         return Ok(None);
     };
     let first = config.bundled_image.unwrap_or(configured);
-    let store = ImageStore::open_as(root, first, build).map_err(|e| e.to_string())?;
+    let mut store = ImageStore::open_as(root, first, build).map_err(|e| e.to_string())?;
+    if let Some(installed) = config.installed_images_dir {
+        store = store.reading_installed_images(installed);
+    }
     if let Some(bundled) = config.bundled_image {
         let before = store.state().map(|state| state.current.version).ok();
         match store.adopt_bundled(bundled) {

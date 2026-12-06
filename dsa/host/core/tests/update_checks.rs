@@ -55,6 +55,7 @@ fn config<'a>(
     UpdatesConfig {
         images_dir: Some(root),
         first_image: Some(first),
+        installed_images_dir: None,
         bundled_image: bundled,
         boot_timeout_secs: None,
         preset_dir: None,
@@ -66,6 +67,7 @@ fn fr14_no_store_in_the_configuration_is_no_updates() {
     let none = UpdatesConfig {
         images_dir: None,
         first_image: None,
+        installed_images_dir: None,
         bundled_image: None,
         boot_timeout_secs: None,
         preset_dir: None,
@@ -154,6 +156,77 @@ fn fr14_no_bundled_image_is_not_reported_broken() {
         .unwrap()
         .unwrap();
     assert!(!updates.store.has_image("none"));
+}
+
+#[test]
+fn fr14_a_users_store_boots_the_installers_image_in_place_and_downloads_into_its_own_folder() {
+    // The installer's image is in the computer's folder, which the user's agent may not
+    // write; each user's store is in their own folder.
+    let computer = scratch("computer");
+    put_image(&computer, "16.0.1");
+    let installed = computer.join("images");
+    let first = image("16.0.1", 16, 1);
+    let alice = scratch("alice");
+    let mut with = config(&alice, &first, Some(&first));
+    with.installed_images_dir = Some(&installed);
+    let updates = open_updates(with, "t").unwrap().unwrap();
+    let store = &updates.store;
+    assert_eq!(store.state().unwrap().current, first);
+    assert_eq!(store.image_dir("16.0.1"), installed.join("16.0.1"));
+    assert_eq!(store.installed_version().as_deref(), Some("16.0.1"));
+    assert!(alice.join("state.json").is_file());
+    assert!(!computer.join("state.json").exists());
+
+    // A newer image goes into the user's own folder.
+    let contents = b"image 16.0.2".to_vec();
+    let entry = ImageEntry {
+        version: "16.0.2".into(),
+        android_major: 16,
+        build: 2,
+        files: vec![FileEntry {
+            name: "system.vhdx".into(),
+            url: "mem://images/16.0.2/system.vhdx".into(),
+            size: contents.len() as u64,
+            sha256: hex(&Sha256::digest(&contents)),
+        }],
+    };
+    let list = Manifest {
+        format: FORMAT,
+        supported_majors: vec![16],
+        images: vec![entry.clone()],
+    };
+    let mut files = HashMap::new();
+    files.insert(
+        "mem://images/16.0.2/system.vhdx".to_string(),
+        contents.clone(),
+    );
+    let server = Counting {
+        calls: AtomicUsize::new(0),
+        files,
+    };
+    store.stage(&entry, &list, &server).unwrap();
+    assert_eq!(
+        store.image_dir("16.0.2"),
+        alice.join("images").join("16.0.2")
+    );
+    assert_eq!(
+        std::fs::read(alice.join("images/16.0.2/system.vhdx")).unwrap(),
+        contents
+    );
+    assert!(!installed.join("16.0.2").exists());
+
+    // Going back to the installer's image leaves its files where they are.
+    assert_eq!(store.roll_back().unwrap(), first);
+    assert!(installed.join("16.0.1/system.vhdx").is_file());
+    assert_eq!(store.installed_version().as_deref(), Some("16.0.1"));
+
+    // A second user of the computer boots the same image, with a store of their own.
+    let bob = scratch("bob");
+    let mut with = config(&bob, &first, Some(&first));
+    with.installed_images_dir = Some(&installed);
+    let theirs = open_updates(with, "t").unwrap().unwrap();
+    assert_eq!(theirs.store.installed_version().as_deref(), Some("16.0.1"));
+    assert_eq!(theirs.store.image_dir("16.0.1"), installed.join("16.0.1"));
 }
 
 #[test]

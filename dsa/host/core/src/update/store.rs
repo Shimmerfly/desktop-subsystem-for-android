@@ -283,6 +283,9 @@ pub struct ImageStore {
     root: PathBuf,
     /// The DSA build using the store, recorded with each failure.
     build: Option<String>,
+    /// A folder of images an installer put outside the store (`<installed>/<version>/`),
+    /// which the store reads but never writes ([`ImageStore::reading_installed_images`]).
+    installed: Option<PathBuf>,
 }
 
 fn store_error(what: &str, path: &Path, error: impl std::fmt::Display) -> UpdateError {
@@ -322,6 +325,7 @@ impl ImageStore {
         let store = ImageStore {
             root: root.to_path_buf(),
             build,
+            installed: None,
         };
         if !store.state_path().exists() {
             if !is_plain_name(&installed.version) {
@@ -352,8 +356,34 @@ impl ImageStore {
         self.root.join("state.json")
     }
 
-    /// The folder of the image named `version`.
+    /// Reads images also from `dir`, a folder of image folders (`<dir>/<version>/`) that an
+    /// installer put where this store may not write: on a host whose store is each user's
+    /// own, the installer's first image stays in the computer's folder, which only an
+    /// administrator may change, and every user boots it from there. The store never writes,
+    /// moves or removes anything in `dir`; the images it downloads go into its own folder,
+    /// which comes first when both hold the same version.
+    pub fn reading_installed_images(mut self, dir: &Path) -> ImageStore {
+        self.installed = Some(dir.to_path_buf());
+        self
+    }
+
+    /// The folder of the image named `version`: the store's own, else the installer's
+    /// ([`reading_installed_images`](Self::reading_installed_images)) when only that one
+    /// holds it.
     pub fn image_dir(&self, version: &str) -> PathBuf {
+        let own = self.own_image_dir(version);
+        if let Some(installed) = &self.installed {
+            let theirs = installed.join(version);
+            if !own.is_dir() && theirs.is_dir() {
+                return theirs;
+            }
+        }
+        own
+    }
+
+    /// The store's own folder for the image named `version`, the only place it writes or
+    /// removes an image.
+    fn own_image_dir(&self, version: &str) -> PathBuf {
         self.root.join("images").join(version)
     }
 
@@ -538,7 +568,7 @@ impl ImageStore {
             let _ = fs::remove_dir_all(&staging);
             return Err(error);
         }
-        let target = self.image_dir(&image.version);
+        let target = self.own_image_dir(&image.version);
         let _ = fs::remove_dir_all(&target);
         fs::rename(&staging, &target).map_err(|e| store_error("placing", &target, e))?;
         let replaced = std::mem::replace(&mut state.current, InstalledImage::of(image));
@@ -559,7 +589,7 @@ impl ImageStore {
         if let Some(given_up) = given_up {
             // A guest still stalled on it may hold its files; whatever stays is removed once
             // the new image is kept.
-            let _ = fs::remove_dir_all(self.image_dir(&given_up.version));
+            let _ = fs::remove_dir_all(self.own_image_dir(&given_up.version));
         }
         Ok(())
     }
@@ -841,7 +871,7 @@ impl ImageStore {
         state.on_trial = false;
         state.trial_failed = None;
         self.write_state(&state)?;
-        let _ = fs::remove_dir_all(self.image_dir(&failed.version));
+        let _ = fs::remove_dir_all(self.own_image_dir(&failed.version));
         Ok(state.current)
     }
 
@@ -885,7 +915,7 @@ impl ImageStore {
             state.on_trial = true;
             state.trial_failed = None;
             self.write_state(&state)?;
-            let _ = fs::remove_dir_all(self.image_dir(&before.version));
+            let _ = fs::remove_dir_all(self.own_image_dir(&before.version));
             return Ok(true);
         }
         // Only an image that still has its files can be gone back to: removing the older
@@ -940,9 +970,23 @@ impl ImageStore {
         })
     }
 
-    /// The images in the store that carry an `image.json` naming them.
+    /// The images in the store, and in the installer's folder when it has one, that carry an
+    /// `image.json` naming them.
     fn complete_images(&self) -> Vec<InstalledImage> {
-        let Ok(entries) = fs::read_dir(self.root.join("images")) else {
+        let mut images: Vec<InstalledImage> = Vec::new();
+        let folders = std::iter::once(self.root.join("images")).chain(self.installed.clone());
+        for folder in folders {
+            for image in Self::complete_images_in(&folder) {
+                if !images.iter().any(|known| known.version == image.version) {
+                    images.push(image);
+                }
+            }
+        }
+        images
+    }
+
+    fn complete_images_in(folder: &Path) -> Vec<InstalledImage> {
+        let Ok(entries) = fs::read_dir(folder) else {
             return Vec::new();
         };
         entries
