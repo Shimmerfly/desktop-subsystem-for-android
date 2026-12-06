@@ -20,7 +20,9 @@
 //! `on` and `off` turn an app's map on or off; `delete` removes it; `export` writes it to a file
 //! and `import` reads one back, for the app the file names. With `--json`, the list is `maps`,
 //! each with `package`, `label`, `icon_png`, `on` and `controls` (each with `kind`, `keys`,
-//! `mouse_button`, `x`, `y`, `radius`, `dx`, `dy`, `interval_ms` and `label`). `import` also
+//! `mouse_button`, `x`, `y`, `radius`, `dx`, `dy`, `interval_ms`, `sensitivity` and `label`).
+//! A `mouse-view` control takes no key: its `label` is the shortcut that turns it on, and its
+//! `sensitivity` the touch pixels it moves for each count of the mouse. `import` also
 //! says how many of the file's controls it left out because they had no key or mouse button
 //! and would do nothing (`left_out` with `--json`), so the Games page can say so.
 
@@ -309,11 +311,16 @@ pub fn key_maps_text(
                 .controls
                 .iter()
                 .map(|control| {
-                    format!(
+                    let mut line = format!(
                         "{} {}",
                         control.kind.name(),
                         key_map::control_label(control)
-                    )
+                    );
+                    if control.kind == key_map::ControlKind::MouseView {
+                        line.push(' ');
+                        line.push_str(&key_map::sensitivity_label(control.sensitivity));
+                    }
+                    line
                 })
                 .collect();
             format!(
@@ -396,6 +403,25 @@ mod tests {
         assert_eq!(none["left_out"], 0);
         assert!(imported_text(&maps, &[], false, 2).contains("Left out 2 control(s)"));
         assert!(!imported_text(&maps, &[], false, 0).contains("Left out"));
+    }
+
+    #[test]
+    fn fr44_the_key_map_list_names_a_mouse_view_and_its_sensitivity() {
+        let mut view = key_map::KeyControl::new(key_map::ControlKind::MouseView, 0.6, 0.5);
+        view.sensitivity = 1.5;
+        let map = KeyMap {
+            package_name: "com.example.game".into(),
+            on: true,
+            controls: vec![view],
+        };
+        let text = key_maps_text(std::slice::from_ref(&map), &[], false);
+        assert!(text.contains("mouse-view Ctrl+Shift+M \u{d7}1.5"), "{text}");
+        let json: Value =
+            serde_json::from_str(&key_maps_text(std::slice::from_ref(&map), &[], true)).unwrap();
+        let control = &json["maps"][0]["controls"][0];
+        assert_eq!(control["kind"], "mouse-view");
+        assert_eq!(control["sensitivity"], 1.5);
+        assert_eq!(control["label"], "Ctrl+Shift+M");
     }
 
     #[test]
