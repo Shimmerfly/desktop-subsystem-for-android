@@ -23,6 +23,10 @@
 //! motion back here ([`view_motion`]), where it drags the view's touch.
 //!
 //! While a text field of the app has the focus, the map takes no key, so the user can type.
+//!
+//! `dsa key` presses keys in a task window through the window manager ([`press_keys`]): they go
+//! through the same map, without the shortcuts, whether or not the window has the focus, and
+//! the window is never activated for them.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -38,6 +42,7 @@ use dsa_host_core::key_map_windows::{
     EditorCommand, EditorMenuEntry, Effects, KeyMapWindows, MouseCapture, MouseState, Scene,
     NOTE_TIME,
 };
+use dsa_host_core::keys::KeyEvent;
 use dsa_host_core::ui_text::key_map::{key_map_text, KeyMapText};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -301,6 +306,28 @@ pub fn view_lost(window: isize) {
     });
 }
 
+/// Keys `dsa key` presses in a task window (`down`), or releases, as the keyboard's would
+/// there: through the window's key map, which touches for a key it takes and sends the others
+/// to the app as key events. Nothing activates or focuses the window. False when no key map
+/// runs for the window, and the caller sends the keys to the app itself.
+pub fn press_keys(window: isize, key_codes: &[u32], down: bool) -> bool {
+    with_state(|state| {
+        if !state.host.has(window) {
+            return false;
+        }
+        let frame_of = state.frame_of;
+        // SAFETY: called on the windows' thread for its windows.
+        let frame = |hwnd: isize| unsafe { frame_of(hwnd as HWND) };
+        let out = state
+            .host
+            .press_keys(window, key_codes, down, &frame, Instant::now());
+        // SAFETY: the window is live on this thread.
+        unsafe { state.apply(out) };
+        true
+    })
+    .unwrap_or(false)
+}
+
 /// The window moved, changed size or was minimized or restored: its overlay follows.
 pub fn window_moved(window: isize) {
     with_state(|state| {
@@ -475,6 +502,13 @@ impl State {
         }
     }
 
+    /// Sends the keys of `dsa key` the map did not take to the guest, after its touches.
+    fn send_keys(&self, events: &[KeyEvent]) {
+        for event in events {
+            let _ = self.events.send(InputEvent::Key(*event));
+        }
+    }
+
     /// Does what the map asked for after a call. The mouse capture is the caller's.
     ///
     /// # Safety
@@ -485,6 +519,7 @@ impl State {
             note(self.logger.as_deref(), line);
         }
         self.send(&out.input);
+        self.send_keys(&out.keys);
         if let Some(map) = out.save {
             self.saver.save(map);
         }

@@ -2848,8 +2848,21 @@ impl Ui {
                             }
                         }
                     }
-                    // The window's key map takes it (Windows' own change).
-                    ToHost::Keys { .. } => {}
+                    // `dsa key`: the window's key map takes the keys as the keyboard's, and the
+                    // window is neither activated nor focused for them.
+                    ToHost::Keys {
+                        task_id,
+                        key_codes,
+                        down,
+                    } => {
+                        if let Some(hwnd) = self.open.get(&task_id) {
+                            if !super::key_mapping::press_keys(*hwnd as isize, &key_codes, down) {
+                                if let Some(data) = window_data(*hwnd) {
+                                    data.keys.press_chord(data.task_id, &key_codes, down);
+                                }
+                            }
+                        }
+                    }
                     // The window host's `WindowTasks` takes it, before it reaches this thread;
                     // the window itself shows the same.
                     ToHost::ShownTask { .. } => {}
