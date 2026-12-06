@@ -60,8 +60,11 @@ import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
  * task gets it never finds room in the title bar. Given these, it asks for the transparent
  * caption itself and marks its controls, and is then an app that draws its own title bar like
  * any other ([controls]); the insets stay the same, so it keeps finding room. Before the host
- * says how wide its icon and buttons are, the expected band carries no bounding rectangles, so
- * such an app waits for the host's band before it moves up.
+ * says anything of such a task, its expected band carries the icon's cell and the caption
+ * buttons as wide as the host last said for a task drawing at the same density, so the app's
+ * first screen already has its tab strip in the title bar row; the host's own word replaces
+ * them when it comes. With nothing said at that density yet, the expected band carries none,
+ * and the app moves up when the host's band comes.
  *
  * The host can only say how high the band is once it has opened the task's window, which is
  * after the task's app has started and laid out its first screen. Many apps read their status
@@ -113,6 +116,12 @@ class CaptionInsets(
     /** The last height above 0 the host gave each task, with the density the task drew at then. */
     private val lastHeight = HashMap<Int, Pair<Band, Int>>()
 
+    /**
+     * How far the icon's cell and the caption buttons reach, as the host last said for any task
+     * drawing at each density: one entry per density the windows have drawn at.
+     */
+    private val reachAt = HashMap<Int, Pair<Int, Int>>()
+
     /** The tasks whose apps draw their own title bar. */
     private val drawing = HashSet<Int>()
 
@@ -139,7 +148,10 @@ class CaptionInsets(
         bands[taskId] = band
         expected.remove(taskId)
         val density = titled[taskId]
-        if (height > 0 && density != null) lastHeight[taskId] = band to density
+        if (height > 0 && density != null) {
+            lastHeight[taskId] = band to density
+            reachAt[density] = band.startWidth to band.endWidth
+        }
         apply(taskId, bounds)
     }
 
@@ -193,7 +205,10 @@ class CaptionInsets(
             if (density != null && taskId !in titled && bands[taskId]?.height == 0) bands.remove(taskId)
             if (taskId in bands) continue
             val height = if (density == null) 0 else expectedHeight(taskId, density)
-            if (height > 0) expected[taskId] = Band(height, 0, 0) else expected.remove(taskId)
+            // A task given the desktop caption insets expects the icon and the buttons where
+            // the host last drew them at its density, so its app finds its room at once.
+            val (start, end) = density?.takeIf { taskId in this.desktop }?.let(reachAt::get) ?: (0 to 0)
+            if (height > 0) expected[taskId] = Band(height, start, end) else expected.remove(taskId)
         }
         titled.clear()
         for ((taskId, density) in awaiting) if (taskId in bounds) titled[taskId] = density

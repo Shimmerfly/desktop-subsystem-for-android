@@ -113,6 +113,45 @@ class CaptionInsetsTest {
     }
 
     @Test
+    fun fr22_a_new_desktop_caption_task_expects_the_icon_and_buttons_where_its_density_had_them() {
+        actions.statusBarHeights = mapOf(262 to 58, 320 to 70)
+        val at = TaskBounds(100, 40, 900, 1040)
+        val next = TaskBounds(200, 80, 1000, 1080)
+
+        // The host draws a window at 262 dpi with its icon 48 and its buttons 138 pixels in.
+        insets.update(mapOf(7 to at), awaiting = mapOf(7 to 262), desktop = setOf(7))
+        insets.setHeight(7, 60, at, startWidth = 48, endWidth = 138)
+
+        // A new task of the app at the same density expects them there before its own window
+        // says anything, so its first screen finds its room in the title bar row.
+        actions.captionBoundingRects.clear()
+        actions.captionInsets.clear()
+        insets.update(
+            mapOf(7 to at, 8 to next),
+            awaiting = mapOf(7 to 262, 8 to 262),
+            desktop = setOf(7, 8),
+        )
+        assertEquals(listOf(8 to TaskBounds(200, 80, 1000, 138)), actions.captionInsets)
+        assertEquals(listOf(listOf(TaskBounds(0, 0, 48, 58), TaskBounds(662, 0, 800, 58))), actions.captionBoundingRects)
+
+        // A task of an app that is not given the desktop caption insets expects nothing of
+        // them, as before.
+        actions.captionBoundingRects.clear()
+        insets.update(mapOf(9 to next), awaiting = mapOf(9 to 262))
+        assertEquals(listOf(emptyList<TaskBounds>()), actions.captionBoundingRects)
+
+        // Nothing was said at another density: the expected band carries no rectangles there.
+        actions.captionBoundingRects.clear()
+        insets.update(mapOf(10 to next), awaiting = mapOf(10 to 320), desktop = setOf(10))
+        assertEquals(listOf(emptyList<TaskBounds>()), actions.captionBoundingRects)
+
+        // The host's own word for the new task replaces what it expected.
+        actions.captionBoundingRects.clear()
+        insets.setHeight(10, 72, next, startWidth = 56, endWidth = 160)
+        assertEquals(listOf(listOf(TaskBounds(0, 0, 56, 72), TaskBounds(640, 0, 800, 72))), actions.captionBoundingRects)
+    }
+
+    @Test
     fun fr22_a_task_that_gets_the_desktop_caption_insets_loses_the_status_bar_inset_it_had() {
         actions.statusBarHeights = mapOf(262 to 58)
         val at = TaskBounds(100, 40, 900, 1040)
