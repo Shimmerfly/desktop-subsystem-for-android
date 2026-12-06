@@ -1,9 +1,24 @@
 #!/usr/bin/env bash
-# Builds gfxstream's host renderer (libgfxstream_backend.so) on Linux, as build.ps1 does on
-# Windows. The Linux compositor loads it to run the guest's Vulkan on the host GPU.
+# Builds gfxstream's host renderer on Linux as one static library,
+# dist/lib/libdsa_gfx_backend.a, as build.ps1 does on Windows. dsa-gfx links it
+# (dsa/graphics/host/sys) to run the guest's Vulkan on the host GPU;
+# dist/lib/dsa_gfx_backend.link names the system libraries it needs.
 #
-# Usage: build.sh [scratch dir] [out dir] [config]
+# Usage: build.sh [scratch dir] [out dir] [config] [--test-library]
+#
+# --test-library also builds the shared library the renderer's own tests load
+# (dist/test/libgfxstream_backend.so). Nothing ships it.
 set -euo pipefail
+
+test_library=0
+args=()
+for arg in "$@"; do
+    case "$arg" in
+        --test-library) test_library=1 ;;
+        *) args+=("$arg") ;;
+    esac
+done
+set -- ${args[@]+"${args[@]}"}
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
@@ -28,15 +43,16 @@ cmake -B "$out" -S "$here" "${generator[@]}" \
     -DSCRATCH_DIR="$scratch" \
     -DDIST_DIR="$out/dist"
 cmake --build "$out" --config "$config" --target dist_host_gfxstream
-
-library="$out/dist/bin/libgfxstream_backend.so"
-if [[ ! -f "$library" ]]; then
-    found="$(find "$out" -name 'libgfxstream_backend.so*' -type f | head -n1)"
-    if [[ -z "$found" ]]; then
-        echo "the build finished but libgfxstream_backend.so was not found" >&2
+if [[ "$test_library" == 1 ]]; then
+    cmake --build "$out" --config "$config" --target dist_host_gfxstream_test_library
+    [[ -f "$out/dist/test/libgfxstream_backend.so" ]] || {
+        echo "the build finished but the test library libgfxstream_backend.so was not made" >&2
         exit 1
-    fi
-    mkdir -p "$out/dist/bin"
-    cp "$found" "$library"
+    }
 fi
-echo "Built host graphics renderer: $library"
+
+library="$out/dist/lib/libdsa_gfx_backend.a"
+for made in "$library" "$out/dist/lib/dsa_gfx_backend.link"; do
+    [[ -f "$made" ]] || { echo "the build finished but $made was not made" >&2; exit 1; }
+done
+echo "Built host graphics renderer: $library ($(du -h "$library" | cut -f1))"
