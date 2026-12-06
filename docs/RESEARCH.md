@@ -4701,3 +4701,36 @@ Google의 가상 환경용 라벨 MEETS_VIRTUAL_INTEGRITY는 지금 Google Play 
 ### 결정
 
 SPEC과 INTENT는 바꾸지 않았다. D(펜스 상태를 공유 메모리로 읽기)는 PR-7의 다음 대상으로 소유자에게 묻는다.
+
+## R74. winget, Microsoft Store, 무료 코드 서명 (FR-1, FR-15, FR-39)
+
+2026-12-06에 소유자가 winget과 Microsoft Store 배포를 물었고, 모든 Windows 릴리스를 서명한 뒤 내기로 했다. 그 뒤 배포 채널과 서명은 나중으로 미뤘다. 이 절은 그때 읽은 것을 남긴다. 웹 문서는 모두 2026-12-06에 읽었다.
+
+### winget
+
+- 매니페스트는 설치 파일 URL, `InstallerSha256`, 설치 형식, 조용한 설치 스위치, 아키텍처를 적는다. 서명 규칙은 MSIX에만 있고 EXE와 MSI는 서명 없이도 검증을 지난다. (https://learn.microsoft.com/en-us/windows/package-manager/package/manifest, https://github.com/microsoft/winget-pkgs)
+- 제출은 `microsoft/winget-pkgs`에 내는 공개 PR이고 winget 팀이 병합한다. CI에서는 Komac이나 wingetcreate가 포크와 PAT로 새 버전 PR을 낸다. 첫 버전은 손으로 낸다. (https://github.com/russellbanks/Komac, https://github.com/microsoft/winget-create)
+
+### Microsoft Store
+
+- Store가 다시 서명하는 것은 MSIX뿐이다. DSA는 MSIX에 담을 수 없다. LocalSystem 서비스(`localSystemServices`)는 Store 앱에 대부분 승인되지 않고, hvsocket 서비스의 HKLM 등록, 가상 머신 플랫폼 켜기, 앱별 AppUserModelID를 가진 창 프로그램을 MSIX가 할 수 없다. INTENT D16과 같은 결론이다. (https://learn.microsoft.com/en-us/windows/uwp/packaging/app-capability-declarations, https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-prepare)
+- EXE와 MSI로 내면 Store는 우리 HTTPS URL의 파일을 그대로 쓰고 다시 서명하지 않는다. 설치 파일과 그 안의 모든 PE 파일이 Microsoft Trusted Root Program의 CA로 서명되어야 한다. (https://learn.microsoft.com/en-us/windows/apps/publish/store-policies 10.2.9, https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msi/app-package-requirements)
+- Partner Center 개인과 회사 계정의 등록비는 이제 없다. 계정은 서명을 대신하지 않는다. NT 서비스 의존(정책 10.2.4)은 인증 메모에 밝혀야 하고, 개인정보 처리방침이 필요하다(정책 10.5.1).
+
+### 무료이거나 거의 무료인 서명
+
+| 방법 | 비용 | 게시자 이름 | Store에 맞는가 |
+|---|---|---|---|
+| SignPath Foundation | 무료 | SignPath Foundation | 프로젝트 자신의 소스로 빌드한 것만 서명하므로 `gfxstream_backend.dll`(업스트림 소스와 우리 패치)과 제3자 DLL을 서명하지 못할 것으로 본다(추정). 평판 심사와 릴리스마다 손 승인이 있다. (https://signpath.org/terms) |
+| Certum Open Source Code Signing | 클라우드 연 49유로 | Open Source Developer <개인 실명> | 우리가 배포하는 PE를 모두 서명할 수 있고 루트가 Microsoft 목록에 있다. 공식 CI 연동은 없다. 한국 거주자 발급 여부는 문서에 없다. (https://shop.certum.eu) |
+| Azure Artifact Signing | 월 9.99달러부터 | 확인된 법적 이름 | 개인은 미국과 캐나다만 받는다. Microsoft 표가 Store 자격을 No로 적는다. (https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) |
+
+.NET Foundation, OSSign 등 재단 프로그램은 소속 프로젝트만 받거나 지금 신청을 받지 않는다.
+
+### 창 프로그램의 서명
+
+`app_exe.rs`는 `dsa-app-window.exe`를 복사한 뒤 `UpdateResourceW`로 버전 정보, 아이콘, RCDATA를 다시 쓴다. Authenticode 해시는 `.rsrc`를 덮으므로 원본을 서명해도 복사본의 서명은 깨진다. 서명을 지키려면 원본을 바이트 그대로 복사하고 아이콘을 옆 파일과 바로 가기에서 주어야 한다. 작업 관리자의 "프로세스" 탭이 앱마다 무엇을 보이는지는 PC에서 확인해야 한다.
+
+### 결정
+
+소유자가 2026-12-06에 winget, Store, 코드 서명을 나중으로 미뤘다. SPEC과 INTENT는 바꾸지 않았다. 다시 시작할 때 서명 공급자(FR-39, PROJECT Q7)부터 정한다.
