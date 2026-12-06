@@ -603,6 +603,18 @@ You may obtain a copy of the License at
 
 Portions of gfxstream and related guest and host dependencies (aemu, mesa3d, libhardware, system/core, glm, renderdoc, stb, angle)
 are licensed under the MIT License or BSD-3-Clause License.
+
+The host renderer is linked statically into the graphics renderer program (dsa-gfx.exe,
+dsa-gfx); no gfxstream library is installed beside it. Linked into it, each under its own
+licence, which allows a static link beside Apache-2.0:
+- gfxstream and its host decoders: Apache-2.0
+- aemu (hardware/google/aemu), the base and host-common libraries: Apache-2.0
+- GLM (OpenGL Mathematics), headers only: MIT
+- stb_image and stb_image_write: MIT or the Unlicense, at the user's choice
+- RenderDoc's in-application API header: MIT
+- Fuchsia's magma headers: BSD-3-Clause
+- ANGLE's EGL and GLES headers: BSD-3-Clause
+- the Khronos Vulkan headers: Apache-2.0 or MIT
 """
 
 AOSP_NOTICE = """Android Open Source Project (AOSP) Guest Images
@@ -693,7 +705,7 @@ def is_allowed_expression(expr: str, allow_list: set) -> bool:
 PART_TITLES = {
     "setup": "Setup program (setup.exe, DsaSetup.exe)",
     "settings": "Settings app and APK Installer (settings\\DsaSettings.exe, DsaApkInstaller.exe)",
-    "graphics": "Host graphics path (gfxstream_backend.dll)",
+    "graphics": "Graphics path (gfxstream, linked into dsa-gfx; the guest's graphics libraries)",
     "guest": "Guest image (vm\\bzImage and the Android image)",
     "linux": "Linux host's VM (/usr/lib/dsa/bin/crosvm and passt)",
     "data": "Address data (geodata\\address-boundaries.bin, /usr/lib/dsa/geodata, "
@@ -1017,6 +1029,7 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
         "",
         "3. Graphics Remoting Path (gfxstream)",
         "   - Source: Android Open Source Project gfxstream",
+        "   - Linked statically into dsa-gfx.exe; no library is installed beside it",
         "   - License: Apache License 2.0 with BSD-3-Clause and MIT subcomponents",
         "   - Full details: see licenses/gfxstream.txt",
         "",

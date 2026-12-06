@@ -1363,7 +1363,7 @@ jobs:
           if (-not (Test-Path "$env:PROGRAM_DIR\dsa-wm.exe")) {
             throw "dsa-wm.exe is not installed in $env:PROGRAM_DIR"
           }
-          # The graphics renderer the window manager starts, beside it with gfxstream.
+          # The graphics renderer the window manager starts, beside it, with gfxstream linked in.
           if (-not (Test-Path "$env:PROGRAM_DIR\dsa-gfx.exe")) {
             throw "dsa-gfx.exe is not installed in $env:PROGRAM_DIR"
           }
@@ -1853,7 +1853,7 @@ jobs:
           }
           Copy-Item dsa\target\installer\settings-app\DsaSettings.exe "$program\settings\DsaSettings.exe"
           Copy-Item dsa\target\installer\settings-app\DsaApkInstaller.exe "$program\settings\DsaApkInstaller.exe"
-          foreach ($name in 'gfxstream_backend.dll', 'NOTICE.txt', 'licenses\NOTICE.txt', 'licenses\gfxstream.txt', "vm\$env:KERNEL_NAME") {
+          foreach ($name in 'NOTICE.txt', 'licenses\NOTICE.txt', 'licenses\gfxstream.txt', "vm\$env:KERNEL_NAME") {
             Set-Content "$program\$name" 'a stale copy' -NoNewline
           }
           Get-ChildItem -Recurse -File $program | ForEach-Object { $_.LastWriteTime = (Get-Date).AddDays(1) }
@@ -2151,16 +2151,17 @@ jobs:
           dotnet tool install --global wix --version 5.0.2
           wix extension add -g WixToolset.Util.wixext/5.0.2
 
-      - name: Take the graphics library from the newest graphics build
+      # The renderer's static library, which dsa-gfx.exe links.
+      - name: Take the graphics renderer from the newest graphics build
         run: |
           $run = gh run list --repo $env:REPO --workflow test-graphics.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId'
-          if (-not $run) { throw "no graphics build has succeeded, so there is no gfxstream_backend.dll to package" }
+          if (-not $run) { throw "no graphics build has succeeded, so there is no renderer to link into dsa-gfx.exe" }
           gh run download $run --repo $env:REPO --name $env:GFXSTREAM_ARTIFACT --dir .scratch\host-gfxstream
           if ($LASTEXITCODE -ne 0) { throw "downloading $env:GFXSTREAM_ARTIFACT from run $run failed" }
-          $dll = Get-ChildItem -Recurse -File .scratch\host-gfxstream -Filter gfxstream_backend.dll | Select-Object -First 1
-          if (-not $dll -or $dll.Length -eq 0) { throw "run $run has no usable gfxstream_backend.dll" }
-          Write-Host "gfxstream_backend.dll from graphics run $run ($($dll.Length) bytes)"
-          "GFXSTREAM_DLL=$($dll.FullName)" >> $env:GITHUB_ENV
+          $lib = Get-ChildItem -Recurse -File .scratch\host-gfxstream -Filter dsa_gfx_backend.lib | Select-Object -First 1
+          if (-not $lib -or $lib.Length -eq 0) { throw "run $run has no usable dsa_gfx_backend.lib" }
+          Write-Host "dsa_gfx_backend.lib from graphics run $run ($($lib.Length) bytes)"
+          "GFXSTREAM_LIB_DIR=$($lib.DirectoryName)" >> $env:GITHUB_ENV
 
       - name: Take the kernel and the trust key from the published images
         env:
@@ -2222,7 +2223,7 @@ jobs:
       - name: Build the real package and setup.exe
         run: >
           dsa/host/platform/windows/installer/build.ps1 -Version $env:REAL_VERSION -Arch $env:DSA_ARCH
-          -Kernel $env:KERNEL -GfxstreamBackend $env:GFXSTREAM_DLL -AndroidMajor $env:ANDROID_MAJOR
+          -Kernel $env:KERNEL -GfxstreamBackend $env:GFXSTREAM_LIB_DIR -AndroidMajor $env:ANDROID_MAJOR
           -ListUrl "https://github.com/$env:PUBLISHED_REPO/releases/download/images/images$env:LISTS.json"
           -TrustedKey $env:PUBLIC_KEY
           -ProgramListUrl "https://github.com/$env:PUBLISHED_REPO/releases/download/images/program$env:LISTS.json"
@@ -2244,8 +2245,10 @@ jobs:
           if ($name -cne 'Desktop Subsystem for Android') { throw "the real package is named '$name'" }
           $p = Start-Process msiexec -Wait -PassThru -ArgumentList '/a', "`"$msi`"", '/qn', "TARGETDIR=`"$PWD\real-admin`""
           if ($p.ExitCode -ne 0) { throw "taking the files out of the package failed ($($p.ExitCode))" }
-          $dll = Get-ChildItem -Recurse -File real-admin -Filter gfxstream_backend.dll | Select-Object -First 1
-          if ((Get-FileHash $dll.FullName).Hash -ne (Get-FileHash $env:GFXSTREAM_DLL).Hash) { throw "the package's gfxstream_backend.dll is not the graphics build's" }
+          # dsa-gfx.exe holds the renderer and imports no gfxstream library, and no library is
+          # installed beside it.
+          python -I dsa/graphics/host/check_packaged_renderer.py real-admin
+          if ($LASTEXITCODE -ne 0) { throw "the real package carries a gfxstream library, or its dsa-gfx.exe does not hold the renderer" }
           $kernel = Get-ChildItem -Recurse -File real-admin -Filter $env:KERNEL_NAME | Select-Object -First 1
           if ((Get-FileHash $kernel.FullName).Hash -ne (Get-FileHash $env:KERNEL).Hash) { throw "the package's kernel is not the published one" }
           if (Get-ChildItem -Recurse -File real-admin -Filter *.vhdx) { throw "the real package carries a disk" }

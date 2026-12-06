@@ -10,9 +10,9 @@
 //! process again and makes its gralloc buffer's ColorBuffer again under the same handle and
 //! size, and its next frame reaches the window.
 //!
-//! The frame test needs gfxstream: `GFXSTREAM_BACKEND_PATH` names
-//! `libgfxstream_backend.dylib`, and it is skipped without it. The restart test runs
-//! everywhere, with no backend loaded.
+//! The frame test needs gfxstream linked into this test program (the `gfxstream` feature, with
+//! `DSA_GFX_BACKEND_DIR` naming the renderer's static library), and is skipped without it.
+//! The restart test runs everywhere, with no renderer started.
 
 #![cfg(target_os = "macos")]
 
@@ -39,8 +39,24 @@ const DISPLAY: u32 = 7;
 #[test]
 fn nfr5_renderer_child_process() {
     if std::env::var_os(ADDRESS_VARIABLE).is_some() {
-        dsa_host_macos::gfx::process::run(&[]);
+        let with_renderer = std::env::var_os(WITH_RENDERER).is_some_and(|value| value == "1");
+        dsa_host_macos::gfx::process::run(&[], linked().filter(|_| with_renderer));
     }
+}
+
+/// What tells the renderer this program is started as whether to start gfxstream.
+const WITH_RENDERER: &str = "DSA_TEST_WITH_RENDERER";
+
+/// gfxstream, linked into this test program.
+#[cfg(feature = "gfxstream")]
+fn linked() -> Option<&'static dsa_gfx_sys::EntryPoints> {
+    Some(dsa_gfx_sys::linked())
+}
+
+/// gfxstream is not linked into this test program.
+#[cfg(not(feature = "gfxstream"))]
+fn linked() -> Option<&'static dsa_gfx_sys::EntryPoints> {
+    None
 }
 
 fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -158,7 +174,7 @@ struct WindowManager {
 }
 
 impl WindowManager {
-    fn start(name: &str, backend: Option<&Path>) -> WindowManager {
+    fn start(name: &str, with_renderer: bool) -> WindowManager {
         let sockets = std::env::temp_dir().join(format!("dsa-gfx-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&sockets);
         std::fs::create_dir_all(&sockets).unwrap();
@@ -182,16 +198,9 @@ impl WindowManager {
             "--test-threads=1".into(),
         ]);
         launcher.env.push((
-            "GFXSTREAM_BACKEND_PATH".into(),
-            backend.map(|p| p.display().to_string()).unwrap_or_default(),
+            WITH_RENDERER.into(),
+            if with_renderer { "1" } else { "0" }.into(),
         ));
-        // Without a backend, nothing at all is loaded.
-        if backend.is_none() {
-            launcher.env.push((
-                "DSA_RENDERER".into(),
-                "/nonexistent/libgfxstream_backend.dylib".into(),
-            ));
-        }
         let stop = Arc::new(AtomicBool::new(false));
         let supervisor = spawn_supervisor(
             Box::new(launcher),
@@ -237,7 +246,7 @@ fn kill(pid: u32) {
 
 #[test]
 fn nfr5_the_window_manager_starts_a_killed_renderer_again_and_says_why() {
-    let wm = WindowManager::start("restart", None);
+    let wm = WindowManager::start("restart", false);
     assert!(wait_until(WAIT, || wm.starts() == 1), "{}", wm.log());
     let first = wm.renderer();
     assert_ne!(first, std::process::id());
@@ -345,14 +354,13 @@ impl Guest {
 
 #[test]
 fn nfr5_killing_the_renderer_keeps_the_window_and_its_frame_and_frames_resume() {
-    let Some(backend) = std::env::var_os("GFXSTREAM_BACKEND_PATH")
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-    else {
-        eprintln!("skipping: GFXSTREAM_BACKEND_PATH does not name libgfxstream_backend.dylib");
+    if linked().is_none() {
+        eprintln!(
+            "skipping: gfxstream is not linked into this test (build it with the gfxstream              feature and DSA_GFX_BACKEND_DIR)"
+        );
         return;
-    };
-    let wm = WindowManager::start("frames", Some(&backend));
+    }
+    let wm = WindowManager::start("frames", true);
     assert!(wait_until(WAIT, || wm.starts() == 1), "{}", wm.log());
     let window = Arc::clone(&wm.window);
 

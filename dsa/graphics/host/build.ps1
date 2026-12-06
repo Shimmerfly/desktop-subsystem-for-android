@@ -1,6 +1,11 @@
-# Builds gfxstream's host renderer (gfxstream_backend.dll) on Windows.
+# Builds gfxstream's host renderer on Windows as one static library, dist/lib/dsa_gfx_backend.lib,
+# which dsa-gfx.exe links (dsa/graphics/host/sys), with dist/lib/dsa_gfx_backend.link naming
+# the system libraries it needs. Nothing beside dsa-gfx.exe is loaded at run time.
 #
-# -Platform is the machine the DLL is for: x64 or ARM64. Without it the DLL is for the
+# -TestLibrary also builds the shared library the renderer's own tests load
+# (dist/test/gfxstream_backend.dll). Nothing ships it.
+#
+# -Platform is the machine the library is for: x64 or ARM64. Without it the library is for the
 # machine that builds it. An ARM64 build on an ARM64 machine is native; on an x64 machine
 # it is a cross build with Visual Studio's x64-to-ARM64 tools. On ARM64 the renderer uses
 # the device's own Vulkan driver through the Vulkan loader, as on x64.
@@ -11,7 +16,8 @@ param(
     [string]$Generator = "Ninja",
     [ValidateSet("x64", "ARM64")]
     [string]$Platform = "",
-    [string]$Toolset = "ClangCL"
+    [string]$Toolset = "ClangCL",
+    [switch]$TestLibrary
 )
 
 $ErrorActionPreference = "Stop"
@@ -107,12 +113,12 @@ if ($VsPath) {
 }
 $HasClangCl = [bool](Get-Command clang-cl.exe -ErrorAction SilentlyContinue)
 
-# Optimised as before, plus a PDB beside the DLL: a crash in the renderer, or in a GPU driver
-# it calls, can then be read with the debugger. The PDB is kept apart; nothing ships it.
-# Under a compiler cache (ccache in CI, through CMAKE_CXX_COMPILER_LAUNCHER) each object
-# carries its own debug information (/Z7), as a shared compile-time PDB cannot be cached; the
-# linker still writes the same PDB from them.
-$DebugInformationFormat = if ($env:CMAKE_CXX_COMPILER_LAUNCHER) { "Embedded" } else { "ProgramDatabase" }
+# Each object carries its own debug information (/Z7): the static library is linked into
+# dsa-gfx.exe elsewhere, often in another CI job, where a compile-time PDB would not be found,
+# and a compiler cache (ccache in CI) can cache such objects. dsa-gfx.exe's PDB is written from
+# them, as gfxstream_backend.pdb was, so a crash in the renderer, or in a GPU driver it calls,
+# can be read with the debugger. The test library gets a PDB of its own.
+$DebugInformationFormat = "Embedded"
 $ConfigureArgs += @(
     "-DCMAKE_POLICY_DEFAULT_CMP0141=NEW",
     "-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=$DebugInformationFormat",
@@ -146,33 +152,28 @@ if ($LASTEXITCODE -ne 0) {
     throw "CMake configuration failed with exit code $LASTEXITCODE."
 }
 
-Write-Host "Building gfxstream_backend target ($Config)..."
+Write-Host "Building the renderer's static library ($Config)..."
 & $CMakeBin --build $OutDir --config $Config --target dist_host_gfxstream
 if ($LASTEXITCODE -ne 0) {
     throw "CMake build failed with exit code $LASTEXITCODE."
 }
-
-$DllOutput = Join-Path $DistDir "bin/gfxstream_backend.dll"
-if (-not (Test-Path $DllOutput)) {
-    # Check under Release or OutDir directly
-    $Fallbacks = Get-ChildItem -Path $OutDir -Recurse -Filter "gfxstream_backend.dll" -ErrorAction SilentlyContinue
-    if ($Fallbacks) {
-        New-Item -ItemType Directory -Path (Join-Path $DistDir "bin") -Force | Out-Null
-        Copy-Item $Fallbacks[0].FullName -Destination $DllOutput -Force
-    } else {
-        throw "Build finished but gfxstream_backend.dll was not found."
+if ($TestLibrary) {
+    Write-Host "Building the renderer's test library gfxstream_backend.dll ($Config)..."
+    & $CMakeBin --build $OutDir --config $Config --target dist_host_gfxstream_test_library
+    if ($LASTEXITCODE -ne 0) {
+        throw "CMake build of the test library failed with exit code $LASTEXITCODE."
     }
 }
 
-$PdbOutput = Join-Path $DistDir "symbols/gfxstream_backend.pdb"
-$Pdb = Get-ChildItem -Path $OutDir -Recurse -Filter "gfxstream_backend.pdb" -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if ($Pdb) {
-    New-Item -ItemType Directory -Path (Join-Path $DistDir "symbols") -Force | Out-Null
-    Copy-Item $Pdb.FullName -Destination $PdbOutput -Force
-    Write-Host "Kept its symbols: $PdbOutput"
-} else {
-    Write-Warning "no gfxstream_backend.pdb was produced; a renderer crash will show no function names"
+$LibOutput = Join-Path $DistDir "lib/dsa_gfx_backend.lib"
+$LinkList = Join-Path $DistDir "lib/dsa_gfx_backend.link"
+foreach ($Made in @($LibOutput, $LinkList)) {
+    if (-not (Test-Path $Made)) {
+        throw "Build finished but $Made was not made."
+    }
+}
+if ($TestLibrary -and -not (Test-Path (Join-Path $DistDir "test/gfxstream_backend.dll"))) {
+    throw "Build finished but the test library gfxstream_backend.dll was not made."
 }
 
-Write-Host "Built host graphics renderer: $DllOutput"
+Write-Host "Built host graphics renderer: $LibOutput ($([math]::Round((Get-Item $LibOutput).Length / 1MB, 1)) MiB)"

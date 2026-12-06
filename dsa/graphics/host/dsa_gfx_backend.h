@@ -9,7 +9,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#ifdef _WIN32
+/* The static library dsa-gfx links exports nothing: a program that exported these would carry
+ * an export table no one reads. The shared library the renderer's tests load exports them. */
+#if defined(DSA_GFX_STATIC)
+#define DSA_GFX_EXPORT
+#elif defined(_WIN32)
 #define DSA_GFX_EXPORT __declspec(dllexport)
 #else
 #define DSA_GFX_EXPORT __attribute__((visibility("default")))

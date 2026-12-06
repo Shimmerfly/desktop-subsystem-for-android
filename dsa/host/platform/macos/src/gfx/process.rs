@@ -1,7 +1,7 @@
 //! `dsa-gfx`: the graphics renderer process on macOS.
 //!
 //! It takes its end of the window manager's socket pair (`--window-manager <descriptor>`),
-//! loads gfxstream on MoltenVK, and serves the guest's graphics streams on the relay sockets
+//! starts the gfxstream linked into it on MoltenVK, and serves the guest's graphics streams on the relay sockets
 //! `Start` names. For each frame it asks the window manager for the display's surface, which
 //! arrives once by the window manager's Mach service (or is looked up by its global ID), and
 //! has gfxstream copy the frame into it on the GPU. A frame gfxstream reads back is written
@@ -31,7 +31,8 @@ use crate::compositor::renderer::{FramePath, FrameSink, Renderer};
 use crate::compositor::surface::Surface;
 use crate::compositor::surface_port::receive_surfaces;
 use crate::launchd::WM_LABEL;
-use crate::wm::run::{bundled_vulkan_driver, renderer_path};
+use crate::wm::run::{bundled_frameworks, bundled_vulkan_driver};
+use dsa_gfx_sys::EntryPoints;
 
 /// How long a surface handed over by Mach port may take to arrive after its `Target`.
 const SURFACE_WAIT: Duration = Duration::from_millis(500);
@@ -198,8 +199,10 @@ fn memory() -> RendererProcessMemory {
     )
 }
 
-/// Runs the renderer for the window manager `args` names. Never returns.
-pub fn run(args: &[String]) -> ! {
+/// Runs the renderer for the window manager `args` names, with `renderer` the gfxstream
+/// renderer linked into this program (`dsa_gfx_sys::linked`); a program built without it passes
+/// `None`, and its task windows show no frames. Never returns.
+pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
     let Some(fd) = address_from(args).and_then(|address| address.parse::<RawFd>().ok()) else {
         eprintln!(
             "dsa-gfx is the graphics renderer of Desktop Subsystem for Android; the window \
@@ -259,13 +262,17 @@ pub fn run(args: &[String]) -> ! {
         arrived,
         held: Mutex::new(HashMap::new()),
     });
-    // `GFXSTREAM_BACKEND_PATH` names another backend, as the renderer's tests do.
-    let path = std::env::var_os("GFXSTREAM_BACKEND_PATH")
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-        .unwrap_or_else(renderer_path);
     let display = (start.display_width.max(1), start.display_height.max(1));
-    let renderer = match Renderer::load(&path, display, Arc::clone(&sink) as Arc<dyn FrameSink>) {
+    let started_renderer = match renderer {
+        Some(entry) => Renderer::start(
+            entry,
+            bundled_frameworks().as_deref(),
+            display,
+            Arc::clone(&sink) as Arc<dyn FrameSink>,
+        ),
+        None => Err("this dsa-gfx was built without the gfxstream renderer".to_string()),
+    };
+    let renderer = match started_renderer {
         Ok(renderer) => {
             started.frame_path = match renderer.frame_path() {
                 FramePath::Gpu => Wire::Gpu,
@@ -274,9 +281,9 @@ pub fn run(args: &[String]) -> ! {
             Some(Arc::new(renderer))
         }
         Err(why) => {
-            started.notes.push(format!(
-                "{why}; task windows open but show no frames until the renderer is installed"
-            ));
+            started
+                .notes
+                .push(format!("{why}; task windows open but show no frames"));
             started.frame_path = Wire::Nowhere as i32;
             None
         }

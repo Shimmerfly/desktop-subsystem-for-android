@@ -670,8 +670,8 @@ jobs:
 
 
   # What the boot checks below run, built once on a runner of its own while the guest programs
-  # and the images are made: the VM programs (crosvm, passt and gfxstream's renderer), and the
-  # Linux host's programs with the five boot check binaries. The boot checks take them as
+  # and the images are made: the VM programs (crosvm and passt), and the Linux host's programs,
+  # dsa-gfx with gfxstream's renderer linked in, with the five boot check binaries. The boot checks take them as
   # artifacts and need no Rust build of their own.
   boot-checks:
     needs: approval
@@ -701,7 +701,6 @@ jobs:
           path: |
             .scratch/vm-programs/crosvm
             .scratch/vm-programs/passt
-            .scratch/vm-programs/libgfxstream_backend.so
           retention-days: 1
           if-no-files-found: error
 
@@ -718,12 +717,17 @@ jobs:
       # The checks start the host's programs by the paths Cargo built them at
       # (CARGO_BIN_EXE_<name>), so each program is listed with that path and put back there on
       # the runner that boots.
+      # gfxstream is linked into dsa-gfx from the static library build-vm-programs.sh made; the
+      # folder is in the environment of each cargo command only.
       - name: Build the widget boot check
         working-directory: dsa
         run: |
-          cargo test -p dsa-host-linux --test widgets --test system_screens --test media --test graphics --test resize --test dns --test overlays --no-run \
+          renderer="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream"
+          DSA_GFX_BACKEND_DIR="$renderer" cargo test -p dsa-host-linux --features gfxstream \
+            --test widgets --test system_screens --test media --test graphics --test resize --test dns --test overlays --no-run \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/boot-checks.json"
-          cargo build -p dsa-host-linux --bin dsa-compositor --message-format=json-render-diagnostics >> "$RUNNER_TEMP/boot-checks.json"
+          DSA_GFX_BACKEND_DIR="$renderer" cargo build -p dsa-host-linux --features gfxstream --bin dsa-compositor \
+            --message-format=json-render-diagnostics >> "$RUNNER_TEMP/boot-checks.json"
           out="$GITHUB_WORKSPACE/.scratch/boot-checks"
           mkdir -p "$out/tests" "$out/bin"
           jq -r 'select(.reason == "compiler-artifact" and .executable != null and (.target.kind | index("test")) and .profile.test)
@@ -1515,7 +1519,7 @@ jobs:
       - name: Install the VM programs as the package does
         run: |
           sudo install -d /usr/lib/dsa/bin
-          sudo install -m 0755 .scratch/vm-programs/crosvm .scratch/vm-programs/passt .scratch/vm-programs/libgfxstream_backend.so /usr/lib/dsa/bin/
+          sudo install -m 0755 .scratch/vm-programs/crosvm .scratch/vm-programs/passt /usr/lib/dsa/bin/
           sudo install -m 0644 dsa/host/platform/linux/packaging/apparmor/dsa-vm /etc/apparmor.d/dsa-vm
           sudo apparmor_parser -r -W /etc/apparmor.d/dsa-vm
           echo "DSA_CROSVM=/usr/lib/dsa/bin/crosvm" >> "$GITHUB_ENV"
@@ -1650,7 +1654,6 @@ jobs:
           sudo mkdir -p "$XDG_RUNTIME_DIR"
           sudo chown "$(id -u):$(id -g)" "$XDG_RUNTIME_DIR"
           chmod 0700 "$XDG_RUNTIME_DIR"
-          export GFXSTREAM_BACKEND_PATH=/usr/lib/dsa/bin/libgfxstream_backend.so
           # A session bus at the place a desktop has it.
           dbus-daemon --session --address="unix:path=$XDG_RUNTIME_DIR/bus" --fork
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"

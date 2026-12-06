@@ -15,18 +15,95 @@ class HostGraphicsBuildTests(unittest.TestCase):
         script = BUILD_SCRIPT.read_text(encoding="utf-8")
         self.assertIn("Ninja", script)
         self.assertIn("clang-cl", script)
-        self.assertIn("gfxstream_backend", script)
         self.assertIn("dist_host_gfxstream", script)
+        # What ships is the static library dsa-gfx.exe links, with its link list; the shared
+        # library is built only for the renderer's tests, into a folder of its own.
+        self.assertIn('"lib/dsa_gfx_backend.lib"', script)
+        self.assertIn('"lib/dsa_gfx_backend.link"', script)
+        self.assertIn("dist_host_gfxstream_test_library", script)
+        self.assertIn('"test/gfxstream_backend.dll"', script)
+        self.assertNotIn("bin/gfxstream_backend.dll", script)
 
-    def test_pr3_host_build_keeps_the_renderers_symbols_apart_from_the_dll(self):
-        # A crash in the renderer or in the GPU driver it calls is only readable with them.
+    def test_pr3_host_build_keeps_the_renderers_symbols_in_the_static_library(self):
+        # A crash in the renderer or in the GPU driver it calls is only readable with them. The
+        # static library is linked into dsa-gfx.exe in another job, where a compile-time PDB
+        # would not be found, so each object carries its own, in full on Windows, and
+        # dsa-gfx.exe's PDB is written from them. macOS and Linux keep line tables only.
         script = BUILD_SCRIPT.read_text(encoding="utf-8")
-        # A compile-time PDB without a compiler cache, debug information in each object
-        # under one; the linker writes the PDB from either.
-        self.assertIn('{ "Embedded" } else { "ProgramDatabase" }', script)
+        self.assertIn('$DebugInformationFormat = "Embedded"', script)
+        self.assertNotIn('"ProgramDatabase"', script)
         self.assertIn("CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=$DebugInformationFormat", script)
-        self.assertIn("/DEBUG", script)
-        self.assertIn("symbols/gfxstream_backend.pdb", script)
+        cmake = CMAKE_FILE.read_text(encoding="utf-8")
+        self.assertIn("set(DSA_GFX_DEBUG_INFO -gline-tables-only)", cmake)
+        self.assertIn('AND NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")', cmake)
+        self.assertIn("set(DSA_GFX_DEBUG_INFO -g1)", cmake)
+        self.assertLess(cmake.index("add_compile_options(${DSA_GFX_DEBUG_INFO})"),
+                        cmake.index('add_subdirectory("${AEMU_DIR}" aemu_build)'))
+        build_rs = (HERE.parents[2] / "host" / "platform" / "windows" / "build.rs").read_text(
+            encoding="utf-8")
+        self.assertIn('for arg in ["/DEBUG", "/OPT:REF", "/OPT:ICF"]', build_rs)
+
+    def test_pr3_the_renderer_is_one_static_library_that_dsa_gfx_links(self):
+        cmake = CMAKE_FILE.read_text(encoding="utf-8")
+        # The same files the shared library is linked from: gfxstream's entry points, DSA's,
+        # and every static library they link.
+        self.assertIn("add_library(dsa_gfx_renderer STATIC", cmake)
+        self.assertIn('"${GFXSTREAM_DIR}/host/render_api.cpp"', cmake)
+        self.assertIn('"${GFXSTREAM_DIR}/host/virtio-gpu-gfxstream-renderer.cpp"', cmake)
+        self.assertIn("gfxstream_backend_static)", cmake)
+        # Compiled with the definitions of gfxstream's own folder, and exporting nothing.
+        self.assertIn('get_directory_property(GFXSTREAM_HOST_DEFINITIONS DIRECTORY "${GFXSTREAM_DIR}/host" COMPILE_DEFINITIONS)', cmake)
+        self.assertIn("DSA_GFX_STATIC)", cmake)
+        header = (HERE / "dsa_gfx_backend.h").read_text(encoding="utf-8")
+        self.assertIn("#if defined(DSA_GFX_STATIC)\n#define DSA_GFX_EXPORT\n", header)
+        # Merged into one archive, with the system libraries it needs listed beside it; a
+        # shared library in the closure stops the build.
+        self.assertIn("dsa_gfx_collect(dsa_gfx_renderer)", cmake)
+        self.assertIn('"${DIST_DIR}/lib/dsa_gfx_backend.link"', cmake)
+        self.assertIn('"/OUT:${DSA_GFX_ARCHIVE}"', cmake)
+        self.assertIn("-static -no_warning_for_no_symbols", cmake)
+        self.assertIn('"${CMAKE_AR}\\" -M <', cmake)
+        self.assertIn("which would have to ship beside dsa-gfx", cmake)
+        # What the build makes by default is the archive; the shared library is a separate
+        # target for the tests.
+        dist = cmake[cmake.index("add_custom_target(dist_host_gfxstream ALL"):]
+        dist = dist[:dist.index("\n)\n")]
+        self.assertNotIn("TARGET_FILE:gfxstream_backend", dist)
+        self.assertIn("add_custom_target(dist_host_gfxstream_test_library", cmake)
+        for script in (HERE / "build.sh", HERE / "build-macos.sh"):
+            text = script.read_text(encoding="utf-8")
+            self.assertIn('library="$out/dist/lib/libdsa_gfx_backend.a"', text)
+            self.assertIn("--test-library", text)
+
+    def test_pr3_dsa_gfx_alone_links_the_renderer(self):
+        sys_dir = HERE / "sys"
+        build = (sys_dir / "build.rs").read_text(encoding="utf-8")
+        self.assertIn("DSA_GFX_BACKEND_DIR", build)
+        self.assertIn('"dsa_gfx_backend.lib"', build)
+        self.assertIn('"libdsa_gfx_backend.a"', build)
+        rule = (sys_dir / "link_renderer.rs").read_text(encoding="utf-8")
+        self.assertIn("cargo:rustc-link-arg-bin=dsa-gfx={arg}", rule)
+        self.assertIn("cargo:rustc-link-arg-tests={arg}", rule)
+        self.assertNotIn("cargo:rustc-link-lib", rule)
+        self.assertNotIn("cargo:rustc-link-lib", build)
+        lib = (sys_dir / "src" / "lib.rs").read_text(encoding="utf-8")
+        self.assertIn('#[cfg(feature = "link")]\npub fn linked()', lib)
+        for host in ("windows", "linux", "macos"):
+            platform = HERE.parents[2] / "host" / "platform" / host
+            with self.subTest(host):
+                self.assertIn('include!("../../../graphics/host/sys/link_renderer.rs");',
+                              (platform / "build.rs").read_text(encoding="utf-8"))
+                self.assertIn('gfxstream = ["dsa-gfx-sys/link"]',
+                              (platform / "Cargo.toml").read_text(encoding="utf-8"))
+                main = (platform / "src" / "bin" / "dsa-gfx.rs").read_text(encoding="utf-8")
+                self.assertIn("Some(dsa_gfx_sys::linked())", main)
+                # The run-time loading is gone: no library is opened or looked up.
+                for source in (platform / "src").rglob("*.rs"):
+                    text = source.read_text(encoding="utf-8")
+                    for loader in ("LoadLibraryW(wide_path", "GFXSTREAM_BACKEND_PATH",
+                                   'b"dsa_gfx_init\\0"', 'symbol(library, "dsa_gfx_init")',
+                                   "libgfxstream_backend", "gfxstream_backend.dll"):
+                        self.assertNotIn(loader, text, source)
 
     def test_pr3_host_cmake_glue_enforces_vulkan_and_standalone_aemu(self):
         cmake = CMAKE_FILE.read_text(encoding="utf-8")

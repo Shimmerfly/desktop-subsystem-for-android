@@ -10,8 +10,9 @@
 //! guest registers its process again and makes its gralloc buffer's ColorBuffer again under
 //! the same handle and size, and its next frame reaches the window.
 //!
-//! The frame test needs gfxstream: `GFXSTREAM_BACKEND_PATH` names `libgfxstream_backend.so`,
-//! and it is skipped without it. The restart test runs everywhere, with no backend loaded.
+//! The frame tests need gfxstream linked into this test program (the `gfxstream` feature, with
+//! `DSA_GFX_BACKEND_DIR` naming the renderer's static library), and are skipped without it.
+//! The restart test runs everywhere, with no renderer started.
 
 #![cfg(target_os = "linux")]
 
@@ -19,6 +20,8 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+
+use dsa_gfx_sys::EntryPoints;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -39,13 +42,40 @@ use dsa_protocol::renderer::types::envelope::Body;
 const WAIT: Duration = Duration::from_secs(60);
 const DISPLAY: u32 = 7;
 
+/// What tells the renderer this program is started as whether to start gfxstream.
+const WITH_RENDERER: &str = "DSA_TEST_WITH_RENDERER";
+
 /// When this program is started as the renderer (by the tests below), it is the renderer;
 /// otherwise this does nothing.
 #[test]
 fn nfr5_renderer_child_process() {
     if std::env::var_os(ADDRESS_VARIABLE).is_some() {
-        dsa_host_linux::renderer::process::run(&[]);
+        let with_renderer = std::env::var_os(WITH_RENDERER).is_some_and(|value| value == "1");
+        dsa_host_linux::renderer::process::run(&[], linked().filter(|_| with_renderer));
     }
+}
+
+/// gfxstream, linked into this test program.
+#[cfg(feature = "gfxstream")]
+fn linked() -> Option<&'static EntryPoints> {
+    Some(dsa_gfx_sys::linked())
+}
+
+/// gfxstream is not linked into this test program.
+#[cfg(not(feature = "gfxstream"))]
+fn linked() -> Option<&'static EntryPoints> {
+    None
+}
+
+/// gfxstream, or `None` with the reason the test is skipped.
+fn linked_or_skip() -> Option<&'static EntryPoints> {
+    let linked = linked();
+    if linked.is_none() {
+        eprintln!(
+            "skipping: gfxstream is not linked into this test (build it with the gfxstream              feature and DSA_GFX_BACKEND_DIR)"
+        );
+    }
+    linked
 }
 
 fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -79,7 +109,7 @@ struct Compositor {
 }
 
 impl Compositor {
-    fn start(name: &str, backend: Option<&Path>) -> Compositor {
+    fn start(name: &str, with_renderer: bool) -> Compositor {
         let sockets = std::env::temp_dir().join(format!("dsa-gfx-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&sockets);
         std::fs::create_dir_all(&sockets).unwrap();
@@ -107,8 +137,8 @@ impl Compositor {
             "--test-threads=1".into(),
         ]);
         launcher.env.push((
-            "GFXSTREAM_BACKEND_PATH".into(),
-            backend.map(|p| p.display().to_string()).unwrap_or_default(),
+            WITH_RENDERER.into(),
+            if with_renderer { "1" } else { "0" }.into(),
         ));
         launcher.env.push((
             "DSA_GRAPHICS_SOCKET_DIR".into(),
@@ -159,7 +189,7 @@ fn kill(pid: u32) {
 
 #[test]
 fn nfr5_the_compositor_starts_a_killed_renderer_again_and_says_why() {
-    let compositor = Compositor::start("restart", None);
+    let compositor = Compositor::start("restart", false);
     assert!(wait_until(WAIT, || compositor.client.starts() == 1));
     let first = compositor.renderer();
     assert_ne!(
@@ -297,14 +327,10 @@ fn take_frame(compositor: &Compositor, last: &mut Option<Shown>) -> bool {
 
 #[test]
 fn nfr5_killing_the_renderer_keeps_the_window_and_its_frame_and_frames_resume() {
-    let Some(backend) = std::env::var_os("GFXSTREAM_BACKEND_PATH")
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-    else {
-        eprintln!("skipping: GFXSTREAM_BACKEND_PATH does not name libgfxstream_backend.so");
+    if linked_or_skip().is_none() {
         return;
-    };
-    let compositor = Compositor::start("frames", Some(&backend));
+    }
+    let compositor = Compositor::start("frames", true);
     assert!(wait_until(WAIT, || compositor.client.starts() == 1));
 
     let mut last = None;
@@ -383,7 +409,7 @@ impl Drop for Here {
 /// The renderer in this process, on Unix sockets in `sockets`, its frames into `frames` and
 /// `images` as the compositor takes them.
 fn renderer_here(
-    backend: &Path,
+    entry: &'static EntryPoints,
     sockets: &Path,
     frames: &Arc<Mutex<LatestFrames>>,
     images: &GpuImages,
@@ -393,7 +419,7 @@ fn renderer_here(
         waker: Arc::new(Wakes(AtomicUsize::new(0))),
         images: Some(Arc::clone(images)),
     });
-    let renderer = Arc::new(Renderer::load(backend, None, sink).expect("the renderer starts"));
+    let renderer = Arc::new(Renderer::start(entry, None, sink).expect("the renderer starts"));
     let listen = Listen::UnixDir(sockets.to_path_buf());
     let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|line: &str| eprintln!("{line}"));
     for port in [COMMAND_PORT, PROCESS_PIPE_PORT] {
@@ -409,11 +435,7 @@ fn renderer_here(
 
 #[test]
 fn nfr5_a_lost_device_reaches_the_compositor_at_once_guest_calls_fail_fast_and_frames_resume() {
-    let Some(backend) = std::env::var_os("GFXSTREAM_BACKEND_PATH")
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-    else {
-        eprintln!("skipping: GFXSTREAM_BACKEND_PATH does not name libgfxstream_backend.so");
+    let Some(entry) = linked_or_skip() else {
         return;
     };
     let sockets = std::env::temp_dir().join(format!("dsa-gfx-lost-{}", std::process::id()));
@@ -421,7 +443,7 @@ fn nfr5_a_lost_device_reaches_the_compositor_at_once_guest_calls_fail_fast_and_f
     std::fs::create_dir_all(&sockets).unwrap();
     let frames = Arc::new(Mutex::new(LatestFrames::new()));
     let images: GpuImages = Arc::default();
-    let renderer = renderer_here(&backend, &sockets, &frames, &images);
+    let renderer = renderer_here(entry, &sockets, &frames, &images);
     let taken = |last: &mut Option<Shown>| {
         let mut latest = frames.lock().unwrap().take();
         match latest.remove(&DISPLAY) {

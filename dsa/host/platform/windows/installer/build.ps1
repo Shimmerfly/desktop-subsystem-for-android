@@ -27,7 +27,7 @@
 # -PlaceholderKernel makes a test package, which must never be taken for the real one: its
 # files are dsa-test-<version>.msi and setup-test-<version>.exe, its product name ends in
 # "(test package)", and its service says it is a test package each time it starts. A real
-# package needs -Kernel and -GfxstreamBackend (or the library a local graphics build left).
+# package needs -Kernel and -GfxstreamBackend (or the renderer a local graphics build left).
 #
 # -Arch is the platform the package is for: x64 or arm64. Without it the package is for the
 # machine that builds it. The programs are built for that platform's Rust target
@@ -143,26 +143,42 @@ if ($avbModulus) {
     Remove-Item Env:DSA_AVB_PUBLIC_KEY -ErrorAction SilentlyContinue
     Write-Warning "no -AvbKey: this build's service boots every image unverified"
 }
+# gfxstream's renderer is linked into dsa-gfx.exe from its static library: -GfxstreamBackend
+# names the folder with dsa_gfx_backend.lib and dsa_gfx_backend.link (the dist\lib of
+# dsa/graphics/host/build.ps1), or a local graphics build's is taken. No library is installed
+# beside dsa-gfx.exe. A test package (-PlaceholderKernel) without one gets a dsa-gfx.exe that
+# starts and says it has no renderer.
+$localRenderer = Join-Path $dsa "..\..\..\.scratch\$localGraphics\dist\lib"
+$gfxstreamDir = if ($GfxstreamBackend) {
+    $GfxstreamBackend
+} elseif (Test-Path (Join-Path $localRenderer "dsa_gfx_backend.lib")) {
+    $localRenderer
+} elseif ($PlaceholderKernel) {
+    $null
+} else {
+    throw "name the folder with the renderer's static library with -GfxstreamBackend (or -PlaceholderKernel for an installer test)"
+}
+$rendererFeature = @()
+if ($gfxstreamDir) {
+    if (-not (Test-Path (Join-Path $gfxstreamDir "dsa_gfx_backend.lib"))) {
+        throw "-GfxstreamBackend $gfxstreamDir holds no dsa_gfx_backend.lib"
+    }
+    $gfxstreamDir = (Resolve-Path $gfxstreamDir).Path
+    $rendererFeature = @("--features", "dsa-host-windows/gfxstream")
+}
 Push-Location $dsa
 try {
-    cargo build --release --target $rustTarget -p dsa-host-windows --bin dsa-hostd --bin dsa-wm --bin dsa-gfx --bin dsa-app-window -p dsa-cli --bin dsa
+    # The renderer's folder is in the environment for this one cargo command only.
+    if ($gfxstreamDir) { $env:DSA_GFX_BACKEND_DIR = $gfxstreamDir }
+    cargo build --release --target $rustTarget -p dsa-host-windows --bin dsa-hostd --bin dsa-wm --bin dsa-gfx --bin dsa-app-window -p dsa-cli --bin dsa @rendererFeature
     if ($LASTEXITCODE -ne 0) { throw "cargo build for $rustTarget failed (rustup target add $rustTarget adds the target)" }
-} finally { Pop-Location }
+} finally {
+    Remove-Item Env:DSA_GFX_BACKEND_DIR -ErrorAction SilentlyContinue
+    Pop-Location
+}
 $built = Join-Path $dsa "target\$rustTarget\release"
 foreach ($program in @("dsa-hostd.exe", "dsa-wm.exe", "dsa-gfx.exe", "dsa-app-window.exe", "dsa.exe")) {
     Copy-Item (Join-Path $built $program) $stage
-}
-
-if ($GfxstreamBackend) {
-    Copy-Item $GfxstreamBackend (Join-Path $stage "gfxstream_backend.dll")
-} elseif (Test-Path (Join-Path $stage "gfxstream_backend.dll")) {
-    # Already staged.
-} elseif (Test-Path (Join-Path $dsa "..\..\..\.scratch\$localGraphics\dist\bin\gfxstream_backend.dll")) {
-    Copy-Item (Join-Path $dsa "..\..\..\.scratch\$localGraphics\dist\bin\gfxstream_backend.dll") (Join-Path $stage "gfxstream_backend.dll")
-} elseif ($PlaceholderKernel) {
-    Set-Content -Path (Join-Path $stage "gfxstream_backend.dll") -Value "" -NoNewline
-} else {
-    throw "name the gfxstream backend library with -GfxstreamBackend (or -PlaceholderKernel for an installer test)"
 }
 
 # Generate the licence bundle for all shipped components and dependencies.

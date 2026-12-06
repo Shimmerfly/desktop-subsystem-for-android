@@ -4,10 +4,10 @@
 # fetched into .scratch/ and built there. crosvm is built with the patches in patches/
 # applied: virtio-mem.patch adds the virtio-mem device the VM grows and shrinks with.
 #
-#   build.sh --out <folder> --gfxstream <folder with libgfxstream_backend.so>
+#   build.sh --out <folder>
 #
 # The folder gets:
-#   crosvm                  linked with gfxstream's host renderer, which it finds beside itself
+#   crosvm                  the VMM, which needs no library DSA ships beside it
 #   passt                   with vhost-user, which crosvm's network adapter connects to
 #   passt-source.tar.gz     passt's complete source, shipped beside it (it is GPL)
 #   crosvm-crates.txt       every crate and library crosvm links, with its licence
@@ -24,22 +24,15 @@ root="$(cd "$here/../../../../.." && pwd)"
 source "$here/versions.env"
 
 out=""
-gfxstream=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --out) out="$2"; shift 2 ;;
-        --gfxstream) gfxstream="$2"; shift 2 ;;
         *) echo "build.sh: unknown argument $1" >&2; exit 1 ;;
     esac
 done
 [[ -n "$out" ]] || { echo "build.sh: name the output folder with --out" >&2; exit 1; }
-[[ -f "$gfxstream/libgfxstream_backend.so" ]] || {
-    echo "build.sh: --gfxstream names no folder with libgfxstream_backend.so" >&2
-    exit 1
-}
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
-gfxstream="$(cd "$gfxstream" && pwd)"
 
 # Checks out `revision` of `remote` in `dir`, fetching only that commit.
 checkout() {
@@ -70,10 +63,7 @@ for patch in "$here"/patches/*.patch; do
 done
 (
     cd "$crosvm_src"
-    # gfxstream's renderer is linked from the given folder and found beside crosvm at run time.
-    GFXSTREAM_PATH="$gfxstream" \
-    RUSTFLAGS="-C link-arg=-Wl,-rpath,\$ORIGIN" \
-        cargo build --release --locked --no-default-features --features "$CROSVM_FEATURES"
+    cargo build --release --locked --no-default-features --features "$CROSVM_FEATURES"
 )
 install -m 0755 "$crosvm_src/target/release/crosvm" "$out/crosvm"
 

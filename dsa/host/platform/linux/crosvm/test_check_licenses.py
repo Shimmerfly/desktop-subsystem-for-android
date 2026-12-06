@@ -62,19 +62,24 @@ class CrosvmLicences(unittest.TestCase):
         self.assertEqual(cl.licence_of(outside, Path("/build/crosvm")), "")
 
     def test_nfr7_unknown_shared_libraries_fail_the_check(self):
-        self.assertEqual(cl.library_problems(
-            ["libc.so.6", "ld-linux-x86-64.so.2", "libgfxstream_backend.so"]), [])
+        self.assertEqual(cl.library_problems(["libc.so.6", "ld-linux-x86-64.so.2"]), [])
         problems = cl.library_problems(["libreadline.so.8"])
         self.assertEqual(len(problems), 1)
         self.assertIn("libreadline.so.8", problems[0])
 
+    def test_nfr7_crosvm_needs_no_library_dsa_would_ship_beside_it(self):
+        # gfxstream's renderer is linked into dsa-gfx; a crosvm that needs it as a shared
+        # library would need a loose library in the package.
+        problems = cl.library_problems(["libc.so.6", "libgfxstream_backend.so"])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("libgfxstream_backend.so", problems[0])
+
     def test_nfr7_the_notice_lists_every_crate_and_library(self):
-        text = cl.notice([("base", "0.1.0", "BSD-3-Clause")],
-                         ["libc.so.6", "libgfxstream_backend.so"], "abc")
+        text = cl.notice([("base", "0.1.0", "BSD-3-Clause")], ["libc.so.6"], "abc")
         self.assertIn("crosvm abc (BSD-3-Clause)", text)
         self.assertIn("base 0.1.0: BSD-3-Clause", text)
-        self.assertIn("libgfxstream_backend.so: Apache-2.0, shipped beside crosvm", text)
         self.assertIn("libc.so.6: provided by the system, not shipped", text)
+        self.assertNotIn("shipped beside crosvm", text)
 
 
 if __name__ == "__main__":

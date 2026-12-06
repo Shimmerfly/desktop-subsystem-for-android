@@ -2041,15 +2041,16 @@ jobs:
           Copy-Item $source.FullName (Join-Path $kept kernel-source-arm64.tar.gz)
           "KERNEL_SOURCE=$(Join-Path $kept kernel-source-arm64.tar.gz)" >> $env:GITHUB_ENV
 
-      - name: Take the ARM64 graphics library from the newest graphics build
+      # The ARM64 renderer's static library, which dsa-gfx.exe links.
+      - name: Take the ARM64 graphics renderer from the newest graphics build
         run: |
           $run = gh run list --repo ${{ github.repository }} --workflow test-graphics.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId'
           if (-not $run) { throw "no graphics build has succeeded" }
           gh run download $run --repo ${{ github.repository }} --name host-gfxstream-windows-arm64 --dir .scratch\host-gfxstream
           if ($LASTEXITCODE -ne 0) { throw "downloading host-gfxstream-windows-arm64 from run $run failed" }
-          $dll = Get-ChildItem -Recurse -File .scratch\host-gfxstream -Filter gfxstream_backend.dll | Select-Object -First 1
-          if (-not $dll -or $dll.Length -eq 0) { throw "run $run has no usable ARM64 gfxstream_backend.dll" }
-          "GFXSTREAM_DLL=$($dll.FullName)" >> $env:GITHUB_ENV
+          $lib = Get-ChildItem -Recurse -File .scratch\host-gfxstream -Filter dsa_gfx_backend.lib | Select-Object -First 1
+          if (-not $lib -or $lib.Length -eq 0) { throw "run $run has no usable ARM64 dsa_gfx_backend.lib" }
+          "GFXSTREAM_LIB_DIR=$($lib.DirectoryName)" >> $env:GITHUB_ENV
 
       - name: Build the ARM64 package and setup.exe
         env:
@@ -2058,7 +2059,7 @@ jobs:
         run: >
           dsa/host/platform/windows/installer/build.ps1 -Version ${{ inputs.installer_version }} -Arch arm64
           -AvbKey $env:AVB_KEY -RequireAvbKey
-          -Kernel $env:KERNEL -GfxstreamBackend $env:GFXSTREAM_DLL
+          -Kernel $env:KERNEL -GfxstreamBackend $env:GFXSTREAM_LIB_DIR
           -ListUrl https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/images-arm64.json
           -TrustedKey $env:PUBLIC_KEY
           -AndroidMajor ${{ needs.list.outputs.newest_major || needs.published.outputs.newest_major }}
@@ -2190,16 +2191,17 @@ jobs:
           done
           du -sh .scratch/macos-images/* .scratch/kernel-source/kernel-source-arm64.tar.gz
 
-      # The renderer the newest passing graphics build made, as the ARM64 Windows installer
-      # takes its own, with the Vulkan loader and MoltenVK it links, which build-app.sh bundles.
+      # The renderer's static library the newest passing graphics build made, which dsa-gfx
+      # links, as the ARM64 Windows installer takes its own; with the Vulkan loader and MoltenVK
+      # it runs on, which build-app.sh bundles.
       - name: Take the macOS graphics renderer from the newest graphics build
         run: |
           run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test-graphics.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
-          [[ -n "$run" ]] || { echo "::error::no graphics build has succeeded, so there is no libgfxstream_backend.dylib to ship" >&2; exit 1; }
+          [[ -n "$run" ]] || { echo "::error::no graphics build has succeeded, so there is no renderer to link into dsa-gfx" >&2; exit 1; }
           gh run download "$run" --repo "$GITHUB_REPOSITORY" --name host-gfxstream-macos --dir .scratch/host-gfxstream-macos
-          renderer="$(find .scratch/host-gfxstream-macos -name libgfxstream_backend.dylib -type f | head -1)"
-          [[ -s "$renderer" ]] || { echo "::error::run $run has no usable libgfxstream_backend.dylib" >&2; exit 1; }
-          echo "RENDERER=$PWD/$renderer" >> "$GITHUB_ENV"
+          renderer="$(find .scratch/host-gfxstream-macos -name libdsa_gfx_backend.a -type f | head -1)"
+          [[ -s "$renderer" ]] || { echo "::error::run $run has no usable libdsa_gfx_backend.a" >&2; exit 1; }
+          echo "RENDERER=$PWD/$(dirname "$renderer")" >> "$GITHUB_ENV"
           brew install vulkan-loader molten-vk
 
       - name: Build DSA.app, the packages and the disk images

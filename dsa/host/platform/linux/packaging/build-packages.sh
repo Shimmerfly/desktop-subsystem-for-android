@@ -207,10 +207,10 @@ for program in "$bin_dir"/dsa "$bin_dir"/dsa-*; do
     programs+=("$(basename "$program")")
 done
 ln -s ../lib/dsa/bin/dsa "$stage/usr/bin/dsa"
-# gfxstream's host renderer, which the graphics renderer process (dsa-gfx, which the
-# compositor starts) loads from beside itself.
-if [[ -f "$bin_dir/libgfxstream_backend.so" ]]; then
-    install -m 0755 "$bin_dir/libgfxstream_backend.so" "$stage/usr/lib/dsa/bin/"
+# gfxstream's host renderer is linked into the graphics renderer process (dsa-gfx, which the
+# compositor starts): no library ships beside it, so every file there is a program DSA builds.
+if compgen -G "$stage/usr/lib/dsa/bin/*.so*" >/dev/null; then
+    die "a shared library is among the programs: $(ls "$stage"/usr/lib/dsa/bin/*.so*)"
 fi
 # The VM's programs, built from pinned upstream revisions.
 install -m 0755 "$vm_programs/crosvm" "$vm_programs/passt" "$stage/usr/lib/dsa/bin/"

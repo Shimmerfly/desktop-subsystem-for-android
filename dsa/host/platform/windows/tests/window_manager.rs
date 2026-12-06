@@ -437,29 +437,9 @@ fn fr3_compositor_logs_to_user_local_appdata_folder() {
 
 #[test]
 fn pr3_compositor_serves_a_gfxstream_client() {
-    let dll_path = match std::env::var("GFXSTREAM_BACKEND_PATH") {
-        Ok(path) if !path.is_empty() => std::path::PathBuf::from(path),
-        _ => {
-            eprintln!(
-                "skipping pr3_compositor_serves_a_gfxstream_client: GFXSTREAM_BACKEND_PATH not set"
-            );
-            return;
-        }
-    };
-
-    if !dll_path.exists() {
-        eprintln!(
-            "skipping pr3_compositor_serves_a_gfxstream_client: library not found at {}",
-            dll_path.display()
-        );
+    let Some(adapter) = test_renderer() else {
         return;
-    }
-
-    let adapter = Arc::new(GfxstreamAdapter::new(Some(dll_path)));
-    assert!(
-        adapter.is_available(),
-        "adapter should load native backend from GFXSTREAM_BACKEND_PATH"
-    );
+    };
 
     // 1. Command stream: initialize renderControl and create color buffer.
     let (mut cmd_server, mut cmd_client) = memory::pair();
@@ -802,19 +782,9 @@ fn read_memory_requirements(wire: &mut GfxstreamWire) -> (u64, u64, u32) {
 
 #[test]
 fn nfr5_unknown_vulkan_image_is_rejected_without_reaching_the_driver() {
-    let dll_path = match std::env::var("GFXSTREAM_BACKEND_PATH") {
-        Ok(path) if !path.is_empty() => std::path::PathBuf::from(path),
-        _ => {
-            eprintln!("skipping: GFXSTREAM_BACKEND_PATH not set");
-            return;
-        }
-    };
-    if !dll_path.exists() {
-        eprintln!("skipping: library not found at {}", dll_path.display());
+    let Some(adapter) = test_renderer() else {
         return;
-    }
-    let adapter = Arc::new(GfxstreamAdapter::new(Some(dll_path)));
-    assert!(adapter.is_available(), "the host renderer loads");
+    };
 
     // The guest process the commands belong to, as its process pipe announces it. The pipe
     // stays open for the whole test: closing it ends the process on the host.
@@ -968,23 +938,24 @@ fn nfr5_unknown_vulkan_image_is_rejected_without_reaching_the_driver() {
     pipe_thread.join().expect("process pipe ends");
 }
 
-/// The renderer for the NFR-5 renderer tests, or `None` (the test is skipped) when
-/// `GFXSTREAM_BACKEND_PATH` does not name one.
+/// The renderer for the renderer tests, started, or `None` (the test is skipped) when
+/// gfxstream is not linked into this test program (the `gfxstream` feature, with
+/// `DSA_GFX_BACKEND_DIR` naming the renderer's static library).
+#[cfg(feature = "gfxstream")]
 fn test_renderer() -> Option<Arc<GfxstreamAdapter>> {
-    let dll_path = match std::env::var("GFXSTREAM_BACKEND_PATH") {
-        Ok(path) if !path.is_empty() => std::path::PathBuf::from(path),
-        _ => {
-            eprintln!("skipping: GFXSTREAM_BACKEND_PATH not set");
-            return None;
-        }
-    };
-    if !dll_path.exists() {
-        eprintln!("skipping: library not found at {}", dll_path.display());
-        return None;
-    }
-    let adapter = Arc::new(GfxstreamAdapter::new(Some(dll_path)));
-    assert!(adapter.is_available(), "the host renderer loads");
+    let adapter = Arc::new(GfxstreamAdapter::new(dsa_gfx_sys::linked()));
+    assert!(
+        adapter.is_available(),
+        "the host renderer starts: {:?}",
+        adapter.notes()
+    );
     Some(adapter)
+}
+
+#[cfg(not(feature = "gfxstream"))]
+fn test_renderer() -> Option<Arc<GfxstreamAdapter>> {
+    eprintln!("skipping: gfxstream is not linked into this test (the gfxstream feature)");
+    None
 }
 
 /// One guest process on `adapter`: its process pipe, which stays open (closing it ends the

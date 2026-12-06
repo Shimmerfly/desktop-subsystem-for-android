@@ -1638,7 +1638,7 @@ fn nfr1_the_renderers_idle_memory_is_logged_by_owner() {
         module_data_kb: 14 * MIB,
         largest_modules: vec![
             ("igvk64.dll".into(), 11 * MIB),
-            ("gfxstream_backend.dll".into(), 3 * MIB / 2),
+            ("dsa-gfx.exe".into(), 3 * MIB / 2),
         ],
         process_heap_use: None,
     };
@@ -1649,7 +1649,7 @@ fn nfr1_the_renderers_idle_memory_is_logged_by_owner() {
          window: private 84 MiB (70 found in private pages); default heap 30; 3 other heaps \
          among what was allocated directly; GPU-mapped 20; thread stacks 2 in 17; allocated \
          directly 18 (largest allocations 16.0, 2.5 MiB); module data 14 (igvk64.dll 11.0, \
-         gfxstream_backend.dll 1.5 MiB)"
+         dsa-gfx.exe 1.5 MiB)"
     );
     // With guests or windows the same breakdown follows whose the GPU memory is.
     let busy = renderer_memory_line(Some(&RendererOwners::default()), &floor, 4, 1);

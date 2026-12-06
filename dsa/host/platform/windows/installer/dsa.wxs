@@ -144,9 +144,8 @@
                                CloseMessage="yes"
                                PromptToContinue="no"
                                RebootPrompt="no" />
-        <!-- The graphics renderer has no window to be asked to close, and it holds
-             gfxstream_backend.dll open: it ends with its window manager, and is ended here if
-             it is still running, so its files can be replaced. -->
+        <!-- The graphics renderer has no window to be asked to close: it ends with its window
+             manager, and is ended here if it is still running, so its file can be replaced. -->
         <util:CloseApplication Id="CloseRenderer"
                                Target="dsa-gfx.exe"
                                CloseMessage="no"
@@ -243,8 +242,8 @@
                 <File Id="WindowManagerExe" Source="$(SourceDir)\dsa-wm.exe" KeyPath="yes" />
             </Component>
             <!-- The graphics renderer, which the window manager starts in a process of its own
-                 and starts again when it ends. It loads gfxstream_backend.dll from beside
-                 itself. -->
+                 and starts again when it ends. gfxstream is linked into it: no library is
+                 installed beside it. -->
             <Component Id="RendererExe" Guid="*">
                 <File Id="RendererExe" Source="$(SourceDir)\dsa-gfx.exe" KeyPath="yes" />
             </Component>
@@ -413,9 +412,6 @@
                                Type="string" Value="Android" />
                 <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel"
                                Name="{6F1D4E2A-3B7C-4D85-9A1E-7C2B5D8F0A43}" Type="integer" Value="1" />
-            </Component>
-            <Component Id="GfxstreamBackendDll" Guid="*">
-                <File Id="GfxstreamBackendDll" Source="$(SourceDir)\gfxstream_backend.dll" KeyPath="yes" />
             </Component>
             <Component Id="WindowManagerRun" Guid="c1904da8-fec3-46a3-9d9f-676d1873a52e">
                 <RegistryValue Root="HKLM"

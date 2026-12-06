@@ -297,7 +297,8 @@ after two minutes. `"keep_window_manager": false` turns this off.
   and in the display language in each of DSA's interface languages).
   `dsa-wm` starts it from beside itself and tells it which VM to take streams from. The
   renderer accepts the guest's graphics streams on Hyper-V sockets, ports 5566 and 5567, and
-  hands them to `gfxstream_backend.dll`, which is installed beside it. It copies each task's
+  hands them to gfxstream, which is linked into it: no library is installed beside it, so
+  every file to sign is a program DSA builds. It copies each task's
   frames on the GPU into a Direct3D 11 texture the window manager makes and shares with the
   app's window program, which shows it through DirectComposition. The window manager
   duplicates each texture's NT handle into the renderer once; no frame passes through the
