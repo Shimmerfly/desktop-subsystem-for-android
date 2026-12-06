@@ -324,7 +324,7 @@ fn main() {
     if let Err(why) = &supervisor {
         log(&format!("the graphics renderer cannot be started: {why}"));
     }
-    let vm_thread = client.follow_vm(compositor.vm_id_slot(), stop.shared_flag());
+    client.follow_vm(compositor.vm_id_slot());
     // The windows' textures are made on the GPU the renderer runs on, which it names once it
     // has started. While Android is stopped no renderer starts, and nothing waits for one:
     // the windows' device is made later, once the renderer has said its GPU.
@@ -339,8 +339,5 @@ fn main() {
     stop.stop();
     if let Ok(supervisor) = supervisor {
         let _ = supervisor.join();
-    }
-    if let Ok(vm_thread) = vm_thread {
-        let _ = vm_thread.join();
     }
 }

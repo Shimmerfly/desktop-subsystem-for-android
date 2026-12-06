@@ -15,9 +15,8 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::{GraphicsRenderer, GraphicsStreamKind};
@@ -56,9 +55,6 @@ use crate::vulkan_driver::VulkanDriverSetting;
 
 /// No console window for the renderer.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// How often the window manager looks whether the VM changed, to tell the renderer.
-const VM_POLL: Duration = Duration::from_millis(100);
 
 pub use dsa_host_core::renderer::describe_device_state;
 
@@ -423,6 +419,8 @@ struct State {
     failures: u64,
     /// The VM the current renderer was last told of; `None` until it is told.
     told_vm: Option<Option<Guid>>,
+    /// The compositor's VM slot, once [`RendererClient::follow_vm`] follows it.
+    vm: Option<VmIdSlot>,
     /// Displays whose texture could not be handed over, logged once each.
     refused: HashSet<u32>,
 }
@@ -535,28 +533,29 @@ impl RendererClient {
         self.lock().link.as_ref().map(RendererLink::process_id)
     }
 
-    /// Tells each renderer which VM's streams to take, from `vm` (the compositor's VM slot),
-    /// on a thread of its own until `stop` is set.
-    pub fn follow_vm(
-        self: &Arc<Self>,
-        vm: VmIdSlot,
-        stop: Arc<AtomicBool>,
-    ) -> std::io::Result<thread::JoinHandle<()>> {
-        let client = Arc::clone(self);
-        thread::Builder::new()
-            .name("dsa-wm-renderer-vm".into())
-            .spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    let current = vm.get();
-                    client.tell_vm(current);
-                    thread::sleep(VM_POLL);
-                }
-            })
+    /// Tells each renderer which VM's streams to take, from `vm` (the compositor's VM slot):
+    /// the one running now at once, a renderer that starts later as it connects, and every
+    /// renderer again when the VM changes. Nothing looks at the slot in between: the slot's
+    /// change and the renderer's connection are what tell.
+    pub fn follow_vm(self: &Arc<Self>, vm: VmIdSlot) {
+        let client = Arc::downgrade(self);
+        vm.watch(move || {
+            if let Some(client) = client.upgrade() {
+                client.tell_vm();
+            }
+        });
+        self.lock().vm = Some(vm);
+        self.tell_vm();
     }
 
-    /// Tells the renderer running now of `vm`, when it has not been told of it.
-    pub fn tell_vm(&self, vm: Option<Guid>) {
+    /// Tells the renderer running now of the VM in the slot it follows, when it has not been
+    /// told of it. The slot is read under the client's lock, so of two changes told at once
+    /// the newer is the one the renderer keeps.
+    fn tell_vm(&self) {
         let mut state = self.lock();
+        let Some(vm) = state.vm.as_ref().map(VmIdSlot::get) else {
+            return;
+        };
         if state.told_vm == Some(vm) {
             return;
         }
@@ -688,6 +687,8 @@ impl RendererHandler for RendererClient {
             state.starts += 1;
             restarted
         };
+        // The new renderer takes the guest's streams once it knows the VM.
+        self.tell_vm();
         self.log_line(&format!(
             "the graphics renderer ({RENDERER_EXE}, pid {}) is {}; {}",
             link.process_id(),

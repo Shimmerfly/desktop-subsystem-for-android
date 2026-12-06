@@ -16,7 +16,6 @@
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use dsa_host_core::compositor::{GraphicsRenderer, GraphicsStreamKind};
 use dsa_host_core::memory::RendererMemory;
@@ -24,7 +23,7 @@ use dsa_host_core::renderer::{
     device_resets, Allocations, GuestDevice, RendererOwners, RendererProcessMemory,
 };
 use dsa_protocol::renderer::types::DeviceState;
-use dsa_transport::{Connection, FrameSender};
+use dsa_transport::{Closer, Connection, FrameSender};
 
 use crate::render_gpu::{GpuRequest, Luid, RendererGpu};
 use windows_sys::Win32::Foundation::HMODULE;
@@ -997,21 +996,41 @@ fn renderer_gpu(info: &GpuInfo) -> RendererGpu {
     }
 }
 
+/// What a guest stream's read and write callbacks get as their `user_data`.
+///
+/// The reader waits for the guest with no time limit, holding `connection`, so an idle stream
+/// wakes nothing. A command stream's replies go out on another thread meanwhile, so they go
+/// through `sender`, a second handle on the connection; and the renderer ends a stream itself
+/// (a write of nothing) through `closer`, which ends the reader's wait.
 struct StreamContext<'a> {
     connection: Mutex<&'a mut dyn Connection>,
-    /// Writes go here when the transport can share the connection, so a reply does not
-    /// wait for the reader's `recv` to time out.
     sender: Option<Mutex<Box<dyn FrameSender>>>,
+    closer: Option<Closer>,
     pending: Mutex<Vec<u8>>,
 }
 
 impl<'a> StreamContext<'a> {
     fn new(connection: &'a mut dyn Connection) -> Self {
         let sender = connection.try_clone_sender().map(Mutex::new);
+        let closer = connection.closer().ok();
         StreamContext {
             connection: Mutex::new(connection),
             sender,
+            closer,
             pending: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Why a command stream cannot be served, whose replies come from another thread than
+    /// the one that waits for the guest: without a second handle the replies would wait for
+    /// the guest's next bytes, and without a closer the renderer could not end the stream.
+    fn cannot_serve_replies(&self) -> Option<&'static str> {
+        if self.sender.is_none() {
+            Some("the connection gives no second handle to send the renderer's replies on")
+        } else if self.closer.is_none() {
+            Some("the connection cannot be closed from the renderer's reply thread")
+        } else {
+            None
         }
     }
 }
@@ -1042,7 +1061,9 @@ unsafe extern "C" fn stream_read_trampoline(
         Err(_) => return -1,
     };
 
-    match conn.recv(Some(Duration::from_millis(50))) {
+    // With no time limit: the thread sleeps until the guest sends, closes the stream, or the
+    // renderer closes it (a write of nothing, below).
+    match conn.recv(None) {
         Ok(bytes) => {
             if bytes.is_empty() {
                 return -1;
@@ -1054,7 +1075,6 @@ unsafe extern "C" fn stream_read_trampoline(
             }
             n as c_int
         }
-        Err(dsa_transport::TransportError::Timeout) => 0,
         Err(_) => -1,
     }
 }
@@ -1067,10 +1087,17 @@ unsafe extern "C" fn stream_write_trampoline(
     if user_data.is_null() {
         return -1;
     }
+    let ctx = &*(user_data as *const StreamContext);
+    if buf.is_null() && count == 0 {
+        // The renderer ends the stream: a read waiting on it ends at once.
+        if let Some(closer) = &ctx.closer {
+            closer.close();
+        }
+        return 0;
+    }
     if buf.is_null() || count == 0 {
         return 0;
     }
-    let ctx = &*(user_data as *const StreamContext);
     let slice = std::slice::from_raw_parts(buf as *const u8, count);
     let sent = if let Some(sender) = &ctx.sender {
         match sender.lock() {
@@ -1375,6 +1402,9 @@ impl GraphicsRenderer for GfxstreamAdapter {
                 }
                 GraphicsStreamKind::Command => {
                     let mut ctx = StreamContext::new(&mut *connection);
+                    if let Some(why) = ctx.cannot_serve_replies() {
+                        return Err(format!("a guest's command stream cannot be served: {why}"));
+                    }
                     let user_data = &mut ctx as *mut StreamContext as *mut c_void;
                     // SAFETY: user_data points to a valid StreamContext on the current stack frame.
                     unsafe {
@@ -1409,6 +1439,7 @@ mod tests {
     use dsa_transport::memory;
     use dsa_transport::{Connector, Listener};
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
     /// A backend's `dsa_gfx_describe_*` that writes one allocation line, as the C side does:
     /// at most `capacity` bytes ended with a 0, and the bytes the whole text needs.
@@ -1795,6 +1826,118 @@ mod tests {
 
         client_thread.join().expect("client thread join");
         assert_eq!(fake.serve_stream_calls.load(Ordering::Relaxed), 1);
+    }
+
+    /// A backend whose command stream counts every read it makes and what each returned,
+    /// answers "pong" to the guest's bytes, and, when `ends_itself`, ends the stream itself from
+    /// another thread a moment after it starts, as the renderer does when its channel stops.
+    #[derive(Default)]
+    struct ReadCountingBackend {
+        reads: Mutex<Vec<c_int>>,
+        ends_itself: bool,
+    }
+
+    impl GfxBackend for ReadCountingBackend {
+        unsafe fn serve_stream(
+            &self,
+            read_cb: StreamReadFn,
+            write_cb: StreamWriteFn,
+            user_data: *mut c_void,
+        ) -> Result<(), String> {
+            let ender = self.ends_itself.then(|| {
+                let user = user_data as usize;
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(200));
+                    // SAFETY: the stream's context lives until this thread is joined below.
+                    unsafe { write_cb(user as *mut c_void, std::ptr::null(), 0) }
+                })
+            });
+            let mut buf = [0u8; 64];
+            loop {
+                let n = read_cb(user_data, buf.as_mut_ptr() as *mut c_void, buf.len());
+                self.reads.lock().unwrap().push(n);
+                if n < 0 {
+                    break;
+                }
+                if n > 0 {
+                    let resp = b"pong";
+                    write_cb(user_data, resp.as_ptr() as *const c_void, resp.len());
+                }
+            }
+            if let Some(ender) = ender {
+                assert_eq!(ender.join().unwrap(), 0);
+            }
+            Ok(())
+        }
+
+        unsafe fn process_pipe(
+            &self,
+            _: StreamReadFn,
+            _: StreamWriteFn,
+            _: *mut c_void,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn on_process_create(&self) -> u64 {
+            1
+        }
+
+        fn on_process_destroy(&self, _: u64) {}
+    }
+
+    #[test]
+    fn nfr3_an_idle_guest_stream_wakes_no_read_until_the_guest_sends() {
+        let backend = Arc::new(ReadCountingBackend::default());
+        let adapter = GfxstreamAdapter::with_backend(backend.clone());
+
+        let (mut server, mut client) = memory::pair();
+        let client_thread = std::thread::spawn(move || {
+            let mut conn = client.connect(Duration::from_secs(1)).expect("connect");
+            // The guest says nothing for a while, as a dozing guest's processes do.
+            std::thread::sleep(Duration::from_millis(400));
+            conn.send(b"ping").expect("send ping");
+            let reply = conn.recv(Some(Duration::from_secs(5))).expect("recv reply");
+            assert_eq!(reply, b"pong");
+            conn.close();
+        });
+
+        let conn = server.accept(Some(Duration::from_secs(1))).expect("accept");
+        adapter
+            .serve_stream(GraphicsStreamKind::Command, conn)
+            .unwrap();
+        client_thread.join().expect("client thread join");
+        // One read waited the whole silence and got the guest's bytes; the next ended with the
+        // stream. No read came back empty-handed to be asked again.
+        assert_eq!(*backend.reads.lock().unwrap(), vec![4, -1]);
+    }
+
+    #[test]
+    fn nfr3_the_renderer_ending_a_stream_ends_the_read_that_waits_for_the_guest() {
+        let backend = Arc::new(ReadCountingBackend {
+            ends_itself: true,
+            ..Default::default()
+        });
+        let adapter = GfxstreamAdapter::with_backend(backend.clone());
+
+        let (mut server, mut client) = memory::pair();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let client_thread = std::thread::spawn(move || {
+            let _conn = client.connect(Duration::from_secs(1)).expect("connect");
+            // The guest sends nothing and keeps its end open until the test is over.
+            let _ = done_rx.recv();
+        });
+
+        let conn = server.accept(Some(Duration::from_secs(1))).expect("accept");
+        let started = Instant::now();
+        adapter
+            .serve_stream(GraphicsStreamKind::Command, conn)
+            .unwrap();
+        // The read the renderer's write of nothing ended is the only one.
+        assert_eq!(*backend.reads.lock().unwrap(), vec![-1]);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let _ = done_tx.send(());
+        client_thread.join().expect("client thread join");
     }
 
     /// What the fake `dsa_gfx_select_gpu` was last called with.

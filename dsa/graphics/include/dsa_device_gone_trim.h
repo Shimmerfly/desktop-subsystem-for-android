@@ -45,6 +45,10 @@ class DeviceGoneTrim {
         return true;
     }
 
+    // Whether a trim is still to come: a device went away and the trim has not run since. The
+    // renderer's trim thread looks again a moment later while it is.
+    bool pending() const { return mPending; }
+
     // How many devices went away since the last trim, which the trim's log line says; reset by
     // the call.
     unsigned takeGone() {

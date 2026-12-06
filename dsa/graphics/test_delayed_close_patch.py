@@ -53,10 +53,12 @@ class DelayedClosePatchTests(unittest.TestCase):
 
     def test_nfr1_the_trim_closes_them_every_second_before_freeing_retired(self):
         trim = TRIM.read_text(encoding="utf-8")
-        run = trim[trim.index("void trim_run() {"):trim.index("void start_trim() {")]
+        run = trim[trim.index("bool trim_look() {"):trim.index("void trim_run() {")]
         self.assertIn("fb->closeDelayedColorBuffers()", run)
         self.assertLess(run.index("closeDelayedColorBuffers"), run.index("freeFinishedRetired"))
-        self.assertIn("kTrimInterval{1}", trim)
+        # A buffer still waiting for its delay brings the trim back a second later.
+        self.assertIn("waiting |= fb->hasDelayedColorBuffers();", run)
+        self.assertIn("s_trim_wake.run(trim_look);", trim)
 
     def test_nfr1_the_fetch_applies_it_after_0033(self):
         names = sorted(p.name for p in (HERE / "patches").glob("00*.patch"))
