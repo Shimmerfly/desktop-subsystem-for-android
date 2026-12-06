@@ -29,12 +29,14 @@ PROXY_LOG_PATCH = "0002-name-the-host-function-in-bad-proxy-lines.patch"
 PROXY_ONCE_PATCH = "0003-report-a-bad-first-pointer-argument-once-per-process.patch"
 MTE_PATCH = "0004-lite-translator-compile-the-mte-tag-loads-and-stores.patch"
 STXP_PATCH = "0005-lite-translator-store-exclusive-pair-within-the-temp-reserve.patch"
+MONITOR_PATCH = "0006-interpreter-key-the-exclusive-monitor-on-the-untagged-address.patch"
 TRANSLATOR_PATCHES = [
     SHA512_PATCH,
     PROXY_LOG_PATCH,
     PROXY_ONCE_PATCH,
     MTE_PATCH,
     STXP_PATCH,
+    MONITOR_PATCH,
 ]
 NATIVE_BRIDGE_SUPPORT = "frameworks/libs/native_bridge_support"
 GL_SYNC_PATCH = "0001-gles-proxies-pass-sync-object-handles-as-integers.patch"
@@ -311,6 +313,10 @@ def decode_stlxp_x(insn):
     return (insn >> 16) & 0x1F, insn & 0x1F, (insn >> 10) & 0x1F, (insn >> 5) & 0x1F
 
 
+def apply_tbi(address):
+    return address & 0x00FF_FFFF_FFFF_FFFF
+
+
 class TranslatorPatchTests(unittest.TestCase):
     def setUp(self):
         self.lock = digitalis_lock.load()
@@ -474,6 +480,24 @@ class TranslatorPatchTests(unittest.TestCase):
             old64 = between(before, "} else if (args.size == 3) {", "as_.Movq(base_save, base);")
             self.assertEqual(sum("AllocTempReg()" in line for line in old64), 5)
             self.assertGreater(5 + 2 + 2, RESERVED_TEMPS)
+
+    def test_fr25_every_tier_keys_the_exclusive_monitor_on_the_untagged_address(self):
+        for version in self.lock["versions"]:
+            patch = project_patches(version["android"])[
+                (digitalis_lock.TRANSLATOR_PATH, MONITOR_PATCH)]
+            added = file_lines(patch, "interpreter.h", "+")
+            removed = file_lines(patch, "interpreter.h", "-")
+            self.assertTrue(any("monitor_addr = ApplyTbi(base);" in line for line in added))
+            self.assertEqual(sum("reservation_address = base;" in line for line in removed), 3)
+            self.assertEqual(sum("reservation_address == base)" in line for line in removed), 3)
+            self.assertFalse(any("reservation_address = base;" in line for line in added))
+        # A Scudo-tagged heap pointer: the lite translator's key and the interpreter's agree
+        # now, and did not before, so the store after a translated load always failed.
+        pointer = 0x0200_7B09_2E0C_1380
+        lite_key = apply_tbi(pointer)  # LiteTranslator::LoadStoreExclusive keys on ApplyTbi(base)
+        interpreter_key_before, interpreter_key_after = pointer, apply_tbi(pointer)
+        self.assertNotEqual(lite_key, interpreter_key_before)
+        self.assertEqual(lite_key, interpreter_key_after)
 
     def test_fr25_patch_texts_cite_no_planning_ids(self):
         # The patches end up in a tree outside this repository, where those IDs mean nothing.
