@@ -660,7 +660,7 @@ fn nfr3_the_renderer_keeps_a_fixed_set_of_threads_and_sleeps_while_the_guest_is_
     thread::sleep(Duration::from_secs(8));
     let first = renderer_threads(pid);
     assert!(
-        first.iter().any(|thread| thread.name == "dsa-gfx-reply"),
+        first.iter().any(|thread| thread.name == "dsa-gfx-trim"),
         "the renderer names its threads: {:?}",
         first.iter().map(|thread| &thread.name).collect::<Vec<_>>()
     );

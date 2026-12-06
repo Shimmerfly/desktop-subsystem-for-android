@@ -75,17 +75,19 @@ class TrimWakeTests(unittest.TestCase):
         fetch = read(HERE / "host" / "fetch.ps1")
         self.assertLess(fetch.index('"0049-*.patch"'), fetch.index('"0050-*.patch"'))
 
-    def test_nfr3_the_reply_pump_waits_on_its_channel_with_no_time_limit(self):
-        serve = function(read(BACKEND), "extern \"C\" DSA_GFX_EXPORT int dsa_gfx_serve_stream(")
+    def test_nfr3_the_serving_thread_waits_on_its_channel_with_no_time_limit(self):
+        backend = read(BACKEND)
+        serve = function(backend, "extern \"C\" DSA_GFX_EXPORT int dsa_gfx_serve_stream(")
         self.assertNotIn("readBefore", serve)
         self.assertNotIn("kWaitUs", serve)
         self.assertNotIn("getUnixTimeUs", serve)
         self.assertIn("channel->waitUntilReadable();", serve)
         # It ends a read waiting for the guest by closing the stream: a write of nothing.
         self.assertIn("write_cb(user_data, nullptr, 0);", serve)
-        self.assertIn("dsa_gfx_name_thread(\"dsa-gfx-reply\");", serve)
-        # The guest's commands may leave the trim work.
-        self.assertIn("dsa_gfx_trim_work();", serve)
+        # The guest's commands may leave the trim work: each read of the render thread's wakes
+        # it.
+        reader = function(backend, "static int direct_stream_read(")
+        self.assertIn("dsa_gfx_trim_work();", reader)
         header = read(HEADER)
         self.assertIn("A write of nothing with a null `buf` closes the stream", header)
         self.assertIn("Waits with no time limit until bytes", header)

@@ -224,6 +224,9 @@ impl<S: StreamSocket> Drop for FramedConnection<S> {
 pub struct RawStreamConnection<S: StreamSocket> {
     socket: S,
     closed: bool,
+    /// The read timeout the socket has now, once one was set: a read with the same timeout
+    /// does not set it again, so a stream read in a loop makes one system call a read.
+    read_timeout: Option<Option<Duration>>,
 }
 
 impl<S: StreamSocket> RawStreamConnection<S> {
@@ -231,6 +234,7 @@ impl<S: StreamSocket> RawStreamConnection<S> {
         RawStreamConnection {
             socket,
             closed: false,
+            read_timeout: None,
         }
     }
 
@@ -238,6 +242,42 @@ impl<S: StreamSocket> RawStreamConnection<S> {
         if !self.closed {
             self.socket.shutdown();
             self.closed = true;
+        }
+    }
+
+    fn use_read_timeout(&mut self, timeout: Option<Duration>) -> Result<(), TransportError> {
+        if self.read_timeout == Some(timeout) {
+            return Ok(());
+        }
+        match self.socket.set_read_timeout(timeout) {
+            Ok(()) => {
+                self.read_timeout = Some(timeout);
+                Ok(())
+            }
+            // As in `recv`: a socket shut down both ways cannot block, so the read goes on.
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// One read into `buffer`. 0 bytes is the end of the stream.
+    fn read_some(&mut self, buffer: &mut [u8]) -> Result<usize, TransportError> {
+        loop {
+            match self.socket.read(buffer) {
+                Ok(0) => {
+                    self.closed = true;
+                    return Err(TransportError::Closed);
+                }
+                Ok(read) => return Ok(read),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    let error = TransportError::from(error);
+                    if error == TransportError::Closed {
+                        self.closed = true;
+                    }
+                    return Err(error);
+                }
+            }
         }
     }
 }
@@ -263,32 +303,24 @@ impl<S: StreamSocket + 'static> Connection for RawStreamConnection<S> {
         if self.closed {
             return Err(TransportError::Closed);
         }
-        match self.socket.set_read_timeout(timeout) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
-            Err(error) => return Err(error.into()),
-        }
+        self.use_read_timeout(timeout)?;
         let mut chunk = vec![0u8; 64 * 1024];
-        loop {
-            match self.socket.read(&mut chunk) {
-                Ok(0) => {
-                    self.closed = true;
-                    return Err(TransportError::Closed);
-                }
-                Ok(read) => {
-                    chunk.truncate(read);
-                    return Ok(chunk);
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => {
-                    let error = TransportError::from(error);
-                    if error == TransportError::Closed {
-                        self.closed = true;
-                    }
-                    return Err(error);
-                }
-            }
+        let read = self.read_some(&mut chunk)?;
+        chunk.truncate(read);
+        Ok(chunk)
+    }
+
+    fn recv_into(&mut self, buffer: &mut [u8]) -> Option<Result<usize, TransportError>> {
+        if self.closed {
+            return Some(Err(TransportError::Closed));
         }
+        if buffer.is_empty() {
+            return Some(Ok(0));
+        }
+        Some(
+            self.use_read_timeout(None)
+                .and_then(|()| self.read_some(buffer)),
+        )
     }
 
     fn close(&mut self) {

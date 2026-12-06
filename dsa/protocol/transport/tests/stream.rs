@@ -302,6 +302,98 @@ fn pr3_a_raw_stream_sends_while_another_thread_waits_to_receive() {
     assert_eq!(reader.join().unwrap().expect("the reader gets it"), b"next");
 }
 
+/// A TCP socket that counts how often its read timeout is set.
+struct CountedTcp {
+    inner: Tcp,
+    timeouts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Read for CountedTcp {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Write for CountedTcp {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl StreamSocket for CountedTcp {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.timeouts.fetch_add(1, Ordering::SeqCst);
+        self.inner.set_read_timeout(timeout)
+    }
+    fn shutdown(&mut self) {
+        self.inner.shutdown();
+    }
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(CountedTcp {
+            inner: self.inner.try_clone()?,
+            timeouts: self.timeouts.clone(),
+        })
+    }
+}
+
+/// The host renderer reads a guest's command stream straight into its own buffer: each read
+/// is one system call, with no buffer allocated and copied on the way, and the read timeout,
+/// which never changes, is set once.
+#[test]
+fn pr3_a_raw_stream_reads_into_the_callers_buffer_with_one_call_a_read() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let mut guest = TcpStream::connect(listener.local_addr().unwrap()).expect("connect");
+    let (accepted, _) = listener.accept().expect("accept");
+    let timeouts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut host = RawStreamConnection::new(CountedTcp {
+        inner: Tcp(accepted),
+        timeouts: timeouts.clone(),
+    });
+
+    let mut buffer = [0u8; 16];
+    for message in [&b"first"[..], b"second", b"third"] {
+        guest.write_all(message).expect("guest writes");
+        let mut got = Vec::new();
+        while got.len() < message.len() {
+            let read = host
+                .recv_into(&mut buffer)
+                .expect("a raw stream reads into a buffer")
+                .expect("the guest's bytes");
+            got.extend_from_slice(&buffer[..read]);
+        }
+        assert_eq!(got, message);
+    }
+    assert_eq!(timeouts.load(Ordering::SeqCst), 1);
+
+    // An empty buffer reads nothing and waits for nothing.
+    assert_eq!(host.recv_into(&mut []), Some(Ok(0)));
+
+    // The end of the stream is an error, as with recv, and stays one.
+    drop(guest);
+    assert_eq!(
+        host.recv_into(&mut buffer),
+        Some(Err(TransportError::Closed))
+    );
+    assert_eq!(
+        host.recv_into(&mut buffer),
+        Some(Err(TransportError::Closed))
+    );
+}
+
+/// A framed connection keeps its frames whole: it has no raw read, and the caller receives
+/// frames.
+#[test]
+fn pr3_a_framed_connection_has_no_raw_read() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let _guest = TcpStream::connect(listener.local_addr().unwrap()).expect("connect");
+    let (accepted, _) = listener.accept().expect("accept");
+    let mut host = FramedConnection::new(Tcp(accepted));
+    assert!(host.recv_into(&mut [0u8; 4]).is_none());
+}
+
 /// The window manager hands each app window a frame from the renderer's thread while
 /// another thread waits for what the window says back.
 #[test]

@@ -3,8 +3,13 @@
 import ctypes
 import json
 import os
+import socket
+import statistics
+import struct
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -357,6 +362,185 @@ class RenderGpuSelectionTests(unittest.TestCase):
         self.assertIn(self.gpu_name, result["name"].lower())
 
 
+# The render control calls the round trip probe makes, as the guest's encoder writes them.
+OP_RC_GET_RENDERER_VERSION = 10000
+OP_RC_CREATE_COLOR_BUFFER = 10012
+OP_RC_CLOSE_COLOR_BUFFER = 10014
+OP_RC_READ_COLOR_BUFFER = 10023
+OP_RC_UPDATE_COLOR_BUFFER = 10024
+GL_RGBA = 0x1908
+GL_UNSIGNED_BYTE = 0x1401
+
+STREAM_READ_FN = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t)
+STREAM_WRITE_FN = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t)
+
+
+def receive_exactly(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise ConnectionError("the renderer closed the stream")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def summary_us(samples):
+    ordered = sorted(samples)
+    return {
+        "median_us": round(statistics.median(ordered) * 1e6, 1),
+        "p95_us": round(ordered[int(len(ordered) * 0.95) - 1] * 1e6, 1),
+    }
+
+
+def probe_round_trips(dll_path):
+    """Serves one guest stream on the renderer over a socket pair, as the window manager serves
+    a guest's, and times what a compute app's frame waits on: a call it waits for an answer to,
+    an upload of a 4 MiB picture and its read back. Prints the times and which renderer threads
+    touched the stream as JSON. Runs in a process of its own, because the renderer starts once
+    per process."""
+    if hasattr(os, "add_dll_directory"):
+        os.add_dll_directory(str(Path(dll_path).parent))
+    lib = ctypes.CDLL(dll_path)
+    lib.dsa_gfx_init.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    lib.dsa_gfx_init.restype = ctypes.c_int
+    lib.dsa_gfx_serve_stream.argtypes = [STREAM_READ_FN, STREAM_WRITE_FN, ctypes.c_void_p]
+    lib.dsa_gfx_serve_stream.restype = ctypes.c_int
+    lib.dsa_gfx_teardown.argtypes = []
+    lib.dsa_gfx_teardown.restype = None
+
+    init = lib.dsa_gfx_init(256, 256)
+    if init != 0:
+        print(json.dumps({"init": init}))
+        return
+
+    host, guest = socket.socketpair()
+    readers = set()
+    writers = set()
+    closed = threading.Event()
+
+    @STREAM_READ_FN
+    def read_cb(_user, buf, count):
+        readers.add(threading.get_native_id())
+        try:
+            view = (ctypes.c_char * count).from_address(buf)
+            n = host.recv_into(memoryview(view).cast("B"), count)
+        except OSError:
+            return -1
+        return n if n > 0 else -1
+
+    @STREAM_WRITE_FN
+    def write_cb(_user, buf, count):
+        if not buf and count == 0:
+            closed.set()
+            try:
+                host.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            return 0
+        writers.add(threading.get_native_id())
+        try:
+            host.sendall(ctypes.string_at(buf, count))
+        except OSError:
+            return -1
+        return count
+
+    served = {}
+
+    def serve():
+        served["thread"] = threading.get_native_id()
+        served["result"] = lib.dsa_gfx_serve_stream(read_cb, write_cb, None)
+
+    server = threading.Thread(target=serve)
+    server.start()
+
+    result = {"init": init}
+    try:
+        guest.sendall(struct.pack("<I", 0))  # the client flags a guest connection starts with
+
+        calls = []
+        version = None
+        for _ in range(2000):
+            started = time.perf_counter()
+            guest.sendall(struct.pack("<II", OP_RC_GET_RENDERER_VERSION, 8))
+            version = struct.unpack("<i", receive_exactly(guest, 4))[0]
+            calls.append(time.perf_counter() - started)
+        result["version"] = version
+        result["call"] = summary_us(calls[100:])
+
+        width = height = 1024
+        size = width * height * 4
+        guest.sendall(struct.pack("<IIIII", OP_RC_CREATE_COLOR_BUFFER, 20, width, height, GL_RGBA))
+        handle = struct.unpack("<I", receive_exactly(guest, 4))[0]
+        result["color_buffer"] = handle
+
+        picture = bytes((i * 7) & 0xFF for i in range(256)) * (size // 256)
+        uploads = []
+        readbacks = []
+        same = True
+        for _ in range(20):
+            started = time.perf_counter()
+            guest.sendall(struct.pack("<IIIiiiiIII", OP_RC_UPDATE_COLOR_BUFFER, 40 + size, handle,
+                                      0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, size))
+            guest.sendall(picture)
+            receive_exactly(guest, 4)
+            uploads.append(time.perf_counter() - started)
+
+            started = time.perf_counter()
+            guest.sendall(struct.pack("<IIIiiiiIII", OP_RC_READ_COLOR_BUFFER, 40, handle,
+                                      0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, size))
+            back = receive_exactly(guest, size)
+            readbacks.append(time.perf_counter() - started)
+            same = same and back == picture
+        result["upload"] = summary_us(uploads[2:])
+        result["upload_mb_s"] = round(size / statistics.median(uploads[2:]) / 1e6, 1)
+        result["readback"] = summary_us(readbacks[2:])
+        result["readback_mb_s"] = round(size / statistics.median(readbacks[2:]) / 1e6, 1)
+        result["read_back_what_was_uploaded"] = same
+        guest.sendall(struct.pack("<III", OP_RC_CLOSE_COLOR_BUFFER, 12, handle))
+    finally:
+        guest.close()
+        server.join(timeout=60)
+        lib.dsa_gfx_teardown()
+
+    result["served"] = served.get("result")
+    result["serving_thread"] = served.get("thread")
+    result["reader_threads"] = sorted(readers)
+    result["writer_threads"] = sorted(writers)
+    result["closed_by_renderer"] = closed.is_set()
+    print(json.dumps(result))
+
+
+class RoundTripTests(unittest.TestCase):
+    """What a guest app waits on goes through one renderer thread, and how long it takes on the
+    build machine's Vulkan device. The times are printed for the record; they include this
+    test's Python callbacks, so they are an upper bound of the renderer's own share."""
+
+    def test_pr3_a_call_the_guest_waits_on_wakes_one_renderer_thread(self):
+        env_path = os.environ.get("GFXSTREAM_BACKEND_PATH")
+        if not env_path or not Path(env_path).exists():
+            self.skipTest("GFXSTREAM_BACKEND_PATH is not set or library does not exist.")
+        done = subprocess.run(
+            [sys.executable, __file__, "--probe-round-trips", str(Path(env_path).resolve())],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout.strip().splitlines()[-1])
+        print("round trips through the renderer: " + json.dumps(result), file=sys.stderr)
+        self.assertEqual(result["init"], 0, result)
+        self.assertEqual(result["version"], 1, result)
+        self.assertNotEqual(result["color_buffer"], 0, result)
+        self.assertTrue(result["read_back_what_was_uploaded"], result)
+        self.assertEqual(result["served"], 0, result)
+        # The render thread reads the guest and writes its answers itself: one thread, not the
+        # one that serves the stream, and no second thread that takes the answers from it.
+        self.assertEqual(len(result["reader_threads"]), 1, result)
+        self.assertEqual(result["writer_threads"], result["reader_threads"], result)
+        self.assertNotIn(result["serving_thread"], result["reader_threads"], result)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] == "--probe-gpu":
         probe_gpu_selection(sys.argv[2], int(sys.argv[3]), sys.argv[4])
@@ -364,5 +548,7 @@ if __name__ == "__main__":
         probe_memory_stats(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == "--probe-init-without-vulkan":
         probe_init_without_vulkan(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "--probe-round-trips":
+        probe_round_trips(sys.argv[2])
     else:
         unittest.main()

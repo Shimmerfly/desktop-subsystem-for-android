@@ -105,9 +105,11 @@ DSA_GFX_EXPORT int dsa_gfx_init(uint32_t width, uint32_t height);
 /* Shuts down the host gfxstream renderer. */
 DSA_GFX_EXPORT void dsa_gfx_teardown(void);
 
-/* Serves an accepted command stream (port 5566) by creating a render channel
- * and pumping bytes between the stream callbacks and the channel.
- * Returns 0 when the stream terminates cleanly.
+/* Serves an accepted command stream (port 5566) on a render channel whose render thread
+ * reads the guest through `read_cb` and answers through `write_cb` itself, so a call the guest
+ * waits on wakes that one thread. The calling thread sleeps until the stream ends, then closes
+ * it (a write of nothing) and returns once the render thread has finished: no callback is
+ * called after this returns. Returns 0 when the stream terminates cleanly.
  */
 DSA_GFX_EXPORT int dsa_gfx_serve_stream(dsa_stream_read_fn read_cb,
                                        dsa_stream_write_fn write_cb,
