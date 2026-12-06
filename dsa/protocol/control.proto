@@ -261,6 +261,21 @@ message OverlayWindow {
 // `below_title_bar` too starts below the title bar, and an app that asks for a transparent
 // caption itself keeps what it asked for. Like `below_title_bar`, it counts when a task starts.
 //
+// desktop_caption: the apps whose tasks get the caption bar insets Android's own desktop
+// windows give, as the host's built-in list says for apps that put their controls in the title
+// bar themselves once they have them (Chrome), with the user's choice over it: a caption bar
+// source over the band carrying the host's icon cell and caption buttons as its bounding rects
+// (WindowInsets.getBoundingRects), and no status bar source, which a freeform window on
+// Android's desktop never has. Such an app decides from those insets whether it is in a
+// desktop window: Chrome counts a status bar inset as occupying the caption bar, and a caption
+// bar without bounding rects as having no room, so with the inset every task otherwise gets it
+// keeps its tab strip in a row below the title bar. When it then asks for a transparent caption
+// bar background itself, the task is reported with `transparent_caption` set and the controls
+// it marks (View.setSystemGestureExclusionRects) as its `caption_interactive`, as for any app
+// that asks; nothing is forced and no nodes are read. A package in `title_bar_contract` too is
+// forced instead, and one in `below_title_bar` starts below the title bar. It counts when a
+// task starts.
+//
 // keep_focus: the apps the user set to keep game focus. While a task of one of these
 // packages stays resumed (its window is visible), its app is not told that it lost the focus
 // to another app's window: no onTopResumedActivityChanged(false) and no
@@ -273,6 +288,7 @@ message CaptionCompat {
   repeated string below_title_bar = 1;
   repeated string keep_focus = 2;
   repeated string title_bar_contract = 3;
+  repeated string desktop_caption = 4;
 }
 
 // How a task's app asks to fill the screen.

@@ -299,10 +299,16 @@ message SetTaskCaption {
 // title_bar_contract: the packages whose AppWindowSettings.title_bar_contract is on, whose
 // tasks draw their top bar under the window's title bar as if they had asked for a
 // transparent caption bar background. It counts for the tasks that start after it.
+// desktop_caption: the packages whose AppWindowSettings.title_bar_contract is on and which put
+// their controls in the title bar themselves once their tasks get the caption bar insets of
+// Android's own desktop windows (the host's built-in list says which, Chrome among them): their
+// tasks get those insets instead of having the contract forced. It counts for the tasks that
+// start after it.
 message SetCaptionCompat {
   repeated string below_title_bar = 1;
   repeated string keep_focus = 2;
   repeated string title_bar_contract = 3;
+  repeated string desktop_caption = 4;
 }
 
 // Where a task's window shows a clear full screen request of its app: asks the caller's
