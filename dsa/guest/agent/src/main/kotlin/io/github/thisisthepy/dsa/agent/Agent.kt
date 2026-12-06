@@ -1579,7 +1579,7 @@ class Agent(
         val contract = titleBarContract.tasks(taskPackages) - below
         // A framework that cannot find a window's controls in its band leaves the app as it is:
         // forced, its tabs would sit in a band that only drags the window.
-        val forced = if (contract.isEmpty() || !captionBands.available) {
+        val forced: Set<Int> = if (contract.isEmpty() || !captionBands.available) {
             emptySet()
         } else {
             running.filter { it.taskId in contract && !it.transparentCaption }.map { it.taskId }.toSet()
