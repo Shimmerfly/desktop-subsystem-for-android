@@ -272,6 +272,17 @@ message SetPointerCapture {
   bool captured = 2;
 }
 
+// Window manager to window host: keys `dsa key` presses in the task's window (`down`), or
+// releases. The window runs them through its app's key map as the keyboard's keys, so they
+// become touches where the map takes them and key events for the app otherwise, with the
+// modifiers among them held; the map's shortcuts are never taken from them. The window is not
+// activated or focused. Released in the reverse order of `key_codes` (the guest's key codes).
+message PressWindowKeys {
+  int32 task_id = 1;
+  repeated uint32 key_codes = 2;
+  bool down = 3;
+}
+
 // Window host to window manager: the task's window was minimized (`shown` false), or shown
 // again after it was. A window that opens is shown until it says otherwise.
 message WindowShown {
@@ -649,5 +660,6 @@ message Envelope {
     SurfaceAnswer surface_answer = 68;
     WindowHeld window_held = 69;
     SetPointerCapture set_pointer_capture = 70;
+    PressWindowKeys press_window_keys = 71;
   }
 }

@@ -1934,6 +1934,9 @@ message TaskEvent {
     PinShortcutRequest pin_shortcut = 8;
     // Whether a view of the task's app holds pointer capture now.
     PointerCapture pointer_capture = 9;
+    // Keys `dsa key` presses or releases in the task's window. It is passed on as it comes
+    // and is not part of the tasks a late watcher starts from.
+    WindowKeys window_keys = 10;
   }
 }
 
@@ -3211,6 +3214,9 @@ enum ErrorCode {
   // Choosing an older Android major version erases user data, and the request did not agree
   // to that. The detail says what would be lost.
   ERROR_CODE_DATA_WOULD_BE_LOST = 10;
+  // The request acts on a window of an app, and the app has no open window. The detail names
+  // the app.
+  ERROR_CODE_NO_WINDOW = 11;
 }
 
 message Error {
@@ -3475,6 +3481,33 @@ message KeyMaps {
 // nothing more; closing the connection ends the watch.
 message WatchKeyMaps {}
 
+// Presses keys in a window of an app, as the keyboard would in that window, without moving
+// the desktop's focus to it (`dsa key`). The keys go through the app's key map as a keyboard's
+// do, and become touches where the map takes them; the others go to the app as key events.
+// The key map's shortcuts are never taken from them. The keys go down together in the order
+// given, are held for `hold_ms` (0 releases them at once), and come up in the reverse order.
+// The window is the app's task that holds the focus in Android, else its newest. The service
+// answers Done once the keys are released, ERROR_CODE_NO_WINDOW when the app has no open
+// window, ERROR_CODE_NOT_RUNNING when the caller's Android is not running, or
+// ERROR_CODE_INVALID_SETTING for keys it cannot take.
+message PressKeys {
+  string package_name = 1;
+  // The guest's key codes (android.view.KeyEvent.KEYCODE_*), each once: a modifier such as
+  // KEYCODE_CTRL_LEFT before the key it modifies.
+  repeated uint32 key_codes = 2;
+  uint32 hold_ms = 3;
+}
+
+// Keys PressKeys presses in a task's window (`down`), or releases, in a TaskEvent. The window
+// that shows the task runs them through its app's key map as a keyboard's keys, without
+// activating itself: released in the reverse order of `key_codes`. A watcher that shows no
+// window for the task leaves them.
+message WindowKeys {
+  int32 task_id = 1;
+  repeated uint32 key_codes = 2;
+  bool down = 3;
+}
+
 // The user's window settings for one app.
 message AppWindowSettings {
   string package_name = 1;
@@ -3697,6 +3730,7 @@ message Request {
     SetKeyMap set_key_map = 764;
     WatchKeyMaps watch_key_maps = 765;
     WatchGamepadList watch_gamepad_list = 766;
+    PressKeys press_keys = 767;
     ServeBluetooth serve_bluetooth = 800;
     ReportDevicePort report_device_port = 810;
     WatchStatus watch_status = 820;
