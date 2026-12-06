@@ -1331,6 +1331,34 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn name_host_memory_apps() {}
 
+    /// Waits on /data's free space watch, which the disk thread arms a step below the free
+    /// space after each of the host's messages, and tells the host how /data stands each time
+    /// the kernel says Android's writes went below it. The thread sleeps in poll until then:
+    /// while Android writes nothing, Doze included, it never wakes.
+    fn watch_data_free_space(router: Arc<Router>) {
+        use dsa_guest_channeld::data_disk::system::{free_watch_path, FreeWatch};
+        use dsa_guest_channeld::data_disk::DIR;
+        let watch = match free_watch_path(std::path::Path::new(DIR))
+            .and_then(|path| FreeWatch::open(&path))
+        {
+            Ok(watch) => watch,
+            Err(why) => {
+                say!(
+                    "disk: cannot wait on /data's free space watch ({why}); the host is asked \
+                     only at its own events"
+                );
+                return;
+            }
+        };
+        loop {
+            if let Err(why) = watch.wait() {
+                say!("disk: the wait on /data's free space watch ended: {why}");
+                return;
+            }
+            router.disk_free_space_taken();
+        }
+    }
+
     /// Tells the host how much memory the guest has, so it can add memory before the guest
     /// runs out and take it back once the guest no longer needs it (see `pressure`): woken by
     /// the kernel's stall trigger and by app processes exiting, and otherwise asleep. The
@@ -1818,6 +1846,10 @@ mod daemon {
         {
             let router = Arc::clone(&router);
             thread::spawn(move || report_memory_pressure(router));
+        }
+        {
+            let router = Arc::clone(&router);
+            thread::spawn(move || watch_data_free_space(router));
         }
         {
             let router = Arc::clone(&router);

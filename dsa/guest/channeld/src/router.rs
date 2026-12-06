@@ -648,6 +648,15 @@ impl Router {
         }
     }
 
+    /// Android's own writes took a step of the free space the host last gave /data (the
+    /// kernel's free space watch fired): the host is told how /data stands, so its answer
+    /// comes from the volume as it is now.
+    pub fn disk_free_space_taken(&self) {
+        if let Some(disk) = &self.data_disk {
+            disk.tell_host();
+        }
+    }
+
     /// Takes the host's message about /data's space `body`, and says whether it was one. A
     /// guest without the handler answers the host's question with why, so the host leaves its
     /// free space as it is.

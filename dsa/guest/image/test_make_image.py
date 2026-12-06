@@ -218,6 +218,44 @@ class ImageLayoutTests(unittest.TestCase):
         main = (here.parent / "channeld" / "src" / "main.rs").read_text()
         self.assertIn("Device::open_unmounted(ext4_groups::system::USERDATA)", main)
 
+    # The types the free space watch names, in each supported release's platform policy.
+    FREE_WATCH_TYPES_BY_ANDROID = {
+        "16": {"sysfs", "fs_type", "sysfs_type"},
+        "17": {"sysfs", "fs_type", "sysfs_type"},
+    }
+
+    def test_nfr9_channeld_waits_on_the_kernels_free_space_watch(self):
+        # The guest asks the host once Android's own writes take a step of the free space the
+        # host last gave it: the daemon writes a level to /sys/fs/ext4/<device>/free_watch and
+        # polls it. Its folder has a type of its own, so the daemon writes no other sysfs file,
+        # and no other release labels /sys/fs/ext4 itself (features keeps its longer path).
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.FREE_WATCH_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        for rule in [
+            '(genfscon sysfs "/fs/ext4" (u object_r dsa_sysfs_ext4 ((s0) (s0))))',
+            "(typeattributeset sysfs_type (dsa_sysfs_ext4))",
+            "(allow dsa_channeld sysfs (lnk_file (read getattr)))",
+            "(allow dsa_channeld dsa_sysfs_ext4 (dir (search)))",
+            "(allow dsa_channeld dsa_sysfs_ext4 (file (read write open getattr)))",
+        ]:
+            self.assertIn(rule, cil)
+        policy = re.sub(r";[^\n]*", "", cil)
+        self.assertFalse(re.search(r"\(allow dsa_channeld sysfs \(file \([^)]*\bwrite\b", policy))
+        self.assertEqual(make_image.genfs_label(cil, "sysfs", "/fs/ext4/sdb5/free_watch"), "dsa_sysfs_ext4")
+        named = {"sysfs", "fs_type", "sysfs_type"}
+        for android, types in self.FREE_WATCH_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
+        self.assertIn('pub const FREE_WATCH: &str = "free_watch";', source)
+        self.assertIn('Path::new("/sys/fs/ext4")', source)
+        self.assertIn('format!("/sys/dev/block/{major}:{minor}")', source)
+        kernel = (here.parents[1] / "kernel" / "patches" / "ext4-free-watch.patch").read_text()
+        self.assertIn("+EXT4_ATTR_FUNC(free_watch, 0600);", kernel)
+
     def test_nfr9_channeld_may_grow_data_and_hold_its_reserve(self):
         # The daemon grows /data online (EXT4_IOC_RESIZE_FS, which asks CAP_SYS_RESOURCE) and
         # keeps a reserve file in /data/vendor/dsa/disk, which init makes for it as the system
