@@ -148,6 +148,68 @@ class ImageLayoutTests(unittest.TestCase):
         main = (here.parent / "channeld" / "src" / "main.rs").read_text()
         self.assertIn("app_cgroups::system::CAP_SYS_ADMIN,", main)
 
+    # The types the inode table work names, in each supported release's platform policy:
+    # /data's partition is userdata_block_device, /dev/block and its links block_device.
+    ITABLE_TYPES_BY_ANDROID = {
+        "16": {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device"},
+        "17": {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device"},
+    }
+
+    def test_nfr9_data_inode_tables_are_never_zeroed_and_older_ones_given_back(self):
+        # /data's inode tables take about 1.5% of the host volume. The kernel no longer zeroes
+        # their unused part (noinit_itable), a helper gives back what an older disk zeroed before
+        # /data is mounted, and the daemon reads the group descriptors to leave what was never
+        # written out of the use it reports. One mount table and one rc for Android 16 and 17.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.ITABLE_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        fstab = Path(__file__).with_name("fstab.dsa").read_text()
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line)
+        self.assertIn("noinit_itable", data[3].split(","))
+        self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
+        rc = (here / "dsa-channeld.rc").read_text()
+        helper = rc[rc.index("service dsa_data_itable"):]
+        helper = helper[:helper.index("\n\n")]
+        self.assertIn("/vendor/bin/dsa-channeld --data-itable", helper)
+        self.assertIn("seclabel u:r:dsa_data_itable:s0", helper)
+        self.assertIn("user root", helper)
+        self.assertIn("oneshot", helper)
+        # Before late-fs, where /data (latemount) is mounted, and waited for.
+        self.assertIn("on post-fs\n    exec_start dsa_data_itable\n", rc)
+        daemon = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
+        self.assertIn("    file /dev/block/by-name/userdata r\n", daemon)
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        rules = [
+            "(allow dsa_channeld userdata_block_device (blk_file (read getattr)))",
+            "(allow init dsa_data_itable (process (transition siginh rlimitinh)))",
+            "(allow dsa_data_itable dsa_channeld_exec (file (entrypoint read getattr map execute open)))",
+            "(allow dsa_data_itable userdata_block_device (blk_file (open read write getattr ioctl)))",
+            "(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277)))",
+        ]
+        for rule in rules:
+            self.assertIn(rule, cil)
+        policy = re.sub(r";[^\n]*", "", cil)
+        # The daemon never opens a block device, and neither domain touches the raw type.
+        self.assertFalse(re.search(r"\(allow dsa_channeld userdata_block_device \(blk_file \([^)]*\b(open|write|ioctl)\b", policy))
+        self.assertFalse(re.search(r"\(allow dsa_(channeld|data_itable) block_device \(blk_file", policy))
+        named = {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device"}
+        for android, types in self.ITABLE_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        # The partition has its label, and a build that labels it keeps its own line.
+        labelled = make_image.update_vendor_file_contexts("", channeld=True)
+        self.assertIn(make_image.USERDATA_DEVICE_CONTEXT, labelled.splitlines())
+        own = "/dev/block/by-name/userdata  u:object_r:userdata_block_device:s0"
+        kept = make_image.update_vendor_file_contexts(own + "\n", channeld=True)
+        self.assertEqual([line for line in kept.splitlines() if "by-name/userdata" in line], [own])
+        source = (here.parent / "channeld" / "src" / "ext4_groups.rs").read_text()
+        self.assertIn("pub const BLKDISCARD: u32 = 0x1277;", source)
+        self.assertIn('pub const MODE: &str = "--data-itable";', source)
+        self.assertIn('pub const USERDATA: &str = "/dev/block/by-name/userdata";', source)
+        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
+        self.assertIn("Device::open_unmounted(ext4_groups::system::USERDATA)", main)
+
     def test_nfr9_channeld_may_grow_data_and_hold_its_reserve(self):
         # The daemon grows /data online (EXT4_IOC_RESIZE_FS, which asks CAP_SYS_RESOURCE) and
         # keeps a reserve file in /data/vendor/dsa/disk, which init makes for it as the system

@@ -5909,6 +5909,12 @@ UNAVAILABLE_FEATURES = "VENDOR/etc/permissions/dsa-unavailable-features.xml"
 CHANNELD_BINARY = "VENDOR/bin/dsa-channeld"
 CHANNELD_RC = "VENDOR/etc/init/dsa-channeld.rc"
 CHANNELD_CONTEXT = "/vendor/bin/dsa-channeld u:object_r:dsa_channeld_exec:s0"
+# /data's partition, which dsa-channeld reads (its group descriptors) and dsa-channeld
+# --data-itable changes before /data is mounted (dsa-channeld.rc). ueventd gives the device node the
+# label of its by-name link. A build whose vendor file_contexts already names the link keeps its
+# own line (a second one for the same path would conflict); one that has none gets this, since the
+# node would otherwise be block_device, which Android keeps to the kernel, init and recovery.
+USERDATA_DEVICE_CONTEXT = "/dev/block/by-name/userdata u:object_r:userdata_block_device:s0"
 # The binder service the daemon serves the agent and the hwcomposer through: the vendor
 # manifest declares it, which servicemanager requires of a VINTF-stable service, and
 # vendor_service_contexts gives it the label the policy grants on.
@@ -7041,6 +7047,7 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
     ]
     if channeld:
         entries.append((r"/vendor/bin/dsa-channeld", CHANNELD_CONTEXT))
+        entries.append(("/dev/block/by-name/userdata", USERDATA_DEVICE_CONTEXT))
         # The elevation helper's sockets: init gives a socket file the label its path has here.
         entries += SU_SOCKET_CONTEXTS
         # KeyMint's root key, readable only by KeyMint.

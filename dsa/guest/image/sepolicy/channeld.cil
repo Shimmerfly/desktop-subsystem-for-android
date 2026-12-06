@@ -258,6 +258,33 @@
 (allowx dsa_channeld vendor_data_file (ioctl file (0x5879)))
 (allow dsa_channeld metadata_file (dir (search open read getattr ioctl)))
 (allowx dsa_channeld metadata_file (ioctl dir (0x5879)))
+;
+; The daemon leaves the inode tables ext4 never wrote out of the disk use it reports: it reads
+; /data's group descriptors from /data's partition (userdata_block_device), through the
+; descriptor init opens for it read only (dsa-channeld.rc, "file"). It never opens a block
+; device itself, so it gets read and getattr on that one type, and no open, write or ioctl.
+(allow dsa_channeld userdata_block_device (blk_file (read getattr)))
+
+; /data's inode tables (dsa-channeld --data-itable, dsa-channeld.rc): before /data is mounted,
+; init runs the daemon's binary as root in this domain, which opens /data's partition
+; exclusively, reads its superblock and group descriptors, discards the zeroed blocks past each
+; group's used inodes (BLKDISCARD, 0x1277) and writes the descriptors back. It opens nothing
+; else: /dev/block/by-name is a link in block_device's folder, and the partition is
+; userdata_block_device. Android's policy keeps raw block_device to the kernel, init and
+; recovery, so the generic type is never opened here.
+(type dsa_data_itable)
+(roletype object_r dsa_data_itable)
+(typeattributeset domain (dsa_data_itable))
+(allow init dsa_data_itable (process (transition siginh rlimitinh)))
+(dontaudit init dsa_data_itable (process (noatsecure)))
+(allow dsa_data_itable dsa_channeld_exec (file (entrypoint read getattr map execute open)))
+(allow dsa_data_itable init (fd (use)))
+(allow dsa_data_itable kmsg_device (chr_file (write append getattr)))
+(allow dsa_data_itable kmsg_debug_device (chr_file (write append getattr)))
+(allow dsa_data_itable block_device (dir (search)))
+(allow dsa_data_itable block_device (lnk_file (read getattr)))
+(allow dsa_data_itable userdata_block_device (blk_file (open read write getattr ioctl)))
+(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277)))
 
 ; The host's game controllers: the daemon makes each one a gamepad on /dev/uinput, reports its
 ; buttons, sticks and triggers there, and reads the rumble effects apps play on it.

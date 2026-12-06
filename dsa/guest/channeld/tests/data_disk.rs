@@ -30,6 +30,8 @@ struct Volume {
     reserves: Vec<u64>,
     /// The blocks in use on /metadata; `None` makes reading it fail.
     metadata_used: Option<u64>,
+    /// The blocks /data counts as in use and never wrote; `None` makes reading them fail.
+    unwritten_metadata: Option<u64>,
     /// The build recorded as having trimmed the disk.
     trimmed: Option<String>,
     /// Set to make trimming /data fail.
@@ -85,6 +87,14 @@ impl DataVolume for Fake {
             .ok_or_else(|| std::io::Error::other("Permission denied"))
     }
 
+    fn unwritten_metadata_bytes(&mut self) -> std::io::Result<u64> {
+        self.0
+            .lock()
+            .unwrap()
+            .unwritten_metadata
+            .ok_or_else(|| std::io::Error::other("init gave no descriptor"))
+    }
+
     fn trim(&mut self, fs: FileSystem) -> std::io::Result<u64> {
         let mut v = self.0.lock().unwrap();
         if fs == FileSystem::Data && v.refuse_trim {
@@ -120,6 +130,7 @@ fn fake(total: u64, used: u64, reserve: u64) -> Fake {
         used,
         reserve,
         metadata_used: Some(0),
+        unwritten_metadata: Some(0),
         ..Volume::default()
     })))
 }
@@ -156,12 +167,27 @@ fn nfr9_the_reported_use_is_the_file_systems_used_blocks_with_minixdf() {
     };
     let in_use = (244_577_024 - 24_824_233) * BLOCK;
     let reserve = in_use - 14 * GIB;
-    assert_eq!(used_bytes(&stat, reserve, 0), 14 * GIB);
+    assert_eq!(used_bytes(&stat, reserve, 0, 0), 14 * GIB);
     // /metadata's blocks in use count too.
-    assert_eq!(used_bytes(&stat, reserve, 6 * MIB), 14 * GIB + 6 * MIB);
+    assert_eq!(used_bytes(&stat, reserve, 0, 6 * MIB), 14 * GIB + 6 * MIB);
     // Never the host volume's numbers: what df shows as used (838 GiB, the reserve in it) is
     // not what the guest uses.
-    assert!(used_bytes(&stat, reserve, 0) < in_use / 50);
+    assert!(used_bytes(&stat, reserve, 0, 0) < in_use / 50);
+}
+
+#[test]
+fn nfr9_the_reported_use_leaves_out_the_inode_tables_never_written() {
+    // ext4 counts every group's whole inode table as in use (about 14 GiB on the owner's
+    // 933 GiB /data), but writes only the part that holds used inodes. What it never wrote
+    // the host's disk file does not hold, so the use the host compares the file with leaves it
+    // out.
+    let mut volume = fake(933 * GIB, 30 * GIB, 600 * GIB);
+    volume.0.lock().unwrap().unwritten_metadata = Some(14 * GIB);
+    assert_eq!(report(&mut volume).used_bytes, 16 * GIB);
+    // Descriptors that cannot be read take nothing off: the file is taken for fuller, never
+    // for emptier, than it may be.
+    volume.0.lock().unwrap().unwritten_metadata = None;
+    assert_eq!(report(&mut volume).used_bytes, 30 * GIB);
 }
 
 #[test]
@@ -185,6 +211,9 @@ fn nfr9_a_reserve_that_cannot_be_read_is_an_error_not_a_use() {
             0
         }
         fn metadata_used_bytes(&mut self) -> std::io::Result<u64> {
+            Ok(0)
+        }
+        fn unwritten_metadata_bytes(&mut self) -> std::io::Result<u64> {
             Ok(0)
         }
         fn trim(&mut self, fs: FileSystem) -> std::io::Result<u64> {
@@ -452,6 +481,7 @@ fn nfr9_the_reserve_file_takes_free_space_and_gives_it_back() {
         meminfo: "/proc/meminfo".into(),
         trimmed: dir.join("trimmed"),
         metadata: dir.to_string_lossy().into_owned(),
+        userdata: None,
     };
     let before = volume.stat().unwrap();
     // A small reserve, which any test machine has room for.

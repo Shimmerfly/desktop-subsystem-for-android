@@ -6,9 +6,9 @@
 //! - `GuestDiskSpaceQuery`: it answers with `GuestDiskSpace`, how `/data` stands: its size and
 //!   free space (statfs), what the reserve file holds, the data written but not yet on the
 //!   disk (`Dirty` and `Writeback` in `/proc/meminfo`), which takes room on the host once it
-//!   lands, and the blocks in use on `/data` and `/metadata`, the reserve file's left out
-//!   ([`used_bytes`]): what the host's disk file must hold at least, which the host compares
-//!   the file with after Android stops.
+//!   lands, and the blocks in use on `/data` and `/metadata`, less the reserve file's and the
+//!   inode tables ext4 never wrote ([`used_bytes`], [`crate::ext4_groups`]): what the host's
+//!   disk file must hold at least, which the host compares the file with after Android stops.
 //! - Once for each build, at the host's first message of the boot, it trims both file systems
 //!   ([`trim_once`]). `discard` gives the host back each block freed while it is mounted, but
 //!   not what was freed before: on a disk from a build without `discard`, or one whose file was
@@ -91,6 +91,10 @@ pub trait DataVolume: Send + 'static {
     /// The blocks in use on `/metadata` (statfs; mounted with `minixdf`, so its own metadata
     /// counts).
     fn metadata_used_bytes(&mut self) -> io::Result<u64>;
+    /// The blocks of `/data` its file system counts as in use but never wrote: the inode
+    /// tables past each group's used inodes and the bitmaps of groups never used
+    /// ([`crate::ext4_groups::unwritten_bytes`]). The host's disk file holds nothing for them.
+    fn unwritten_metadata_bytes(&mut self) -> io::Result<u64>;
     /// Discards every free block of `fs` (`FITRIM`) and returns the bytes the kernel trimmed.
     fn trim(&mut self, fs: FileSystem) -> io::Result<u64>;
     /// Frees the reserve file piece by piece and allocates each piece again at once, so the
@@ -102,15 +106,17 @@ pub trait DataVolume: Send + 'static {
     fn record_trimmed(&mut self, build: &str) -> io::Result<()>;
 }
 
-/// The blocks in use on the guest's disk, the reserve file's left out, for `/data` as `stat`
-/// gives it, holding `reserve`, and `/metadata` using `metadata`. `/data` is mounted with
-/// `minixdf`, so its size counts every block, its own metadata too, and in use is what is not
-/// free. The reserve file is allocated and never written, so the host's file holds nothing
-/// for it.
-pub fn used_bytes(stat: &FsStat, reserve: u64, metadata: u64) -> u64 {
+/// The blocks the guest's disk holds, for `/data` as `stat` gives it, holding `reserve`, with
+/// `unwritten` bytes of its own metadata never written, and `/metadata` using `metadata`.
+/// `/data` is mounted with `minixdf`, so its size counts every block, its own metadata too,
+/// and in use is what is not free. Two kinds of block in use are never written, so the host's
+/// file holds nothing for them: the reserve file's, allocated and never written, and the
+/// uninitialized part of the file system's inode tables and bitmaps.
+pub fn used_bytes(stat: &FsStat, reserve: u64, unwritten: u64, metadata: u64) -> u64 {
     stat.total_bytes
         .saturating_sub(stat.free_bytes)
         .saturating_sub(reserve)
+        .saturating_sub(unwritten)
         .saturating_add(metadata)
 }
 
@@ -151,13 +157,16 @@ pub fn report(volume: &mut dyn DataVolume) -> GuestDiskSpace {
             let metadata = volume
                 .metadata_used_bytes()
                 .unwrap_or(METADATA_PARTITION_BYTES);
+            // Descriptors that cannot be read take nothing off: the host then takes the disk
+            // file for fuller than it may be, never for emptier.
+            let unwritten = volume.unwritten_metadata_bytes().unwrap_or(0);
             GuestDiskSpace {
                 total_bytes: stat.total_bytes,
                 free_bytes: stat.free_bytes,
                 reserve_bytes: reserve,
                 unwritten_bytes: volume.unwritten_bytes(),
                 error: String::new(),
-                used_bytes: used_bytes(&stat, reserve, metadata),
+                used_bytes: used_bytes(&stat, reserve, unwritten, metadata),
             }
         }
     }
@@ -448,6 +457,10 @@ pub mod system {
         pub meminfo: PathBuf,
         pub trimmed: PathBuf,
         pub metadata: String,
+        /// `/data`'s partition, read only, through the descriptor init opens for the daemon
+        /// (`file /dev/block/by-name/userdata r` in `dsa-channeld.rc`): the daemon may not open
+        /// the device itself. Taken from init once, at the first report.
+        pub userdata: Option<io::Result<crate::ext4_groups::system::Device>>,
     }
 
     impl SystemVolume {
@@ -458,6 +471,7 @@ pub mod system {
                 meminfo: PathBuf::from(super::MEMINFO),
                 trimmed: PathBuf::from(super::TRIMMED),
                 metadata: super::METADATA.to_string(),
+                userdata: None,
             }
         }
 
@@ -555,6 +569,19 @@ pub mod system {
 
         fn metadata_used_bytes(&mut self) -> io::Result<u64> {
             statfs_used(&self.metadata)
+        }
+
+        fn unwritten_metadata_bytes(&mut self) -> io::Result<u64> {
+            use crate::ext4_groups::system::{Device, USERDATA};
+            match self
+                .userdata
+                .get_or_insert_with(|| Device::from_init(USERDATA))
+            {
+                Ok(device) => {
+                    crate::ext4_groups::device_unwritten_bytes(device).map_err(io::Error::other)
+                }
+                Err(e) => Err(io::Error::new(e.kind(), e.to_string())),
+            }
         }
 
         fn trim(&mut self, fs: FileSystem) -> io::Result<u64> {

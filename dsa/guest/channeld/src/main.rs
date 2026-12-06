@@ -6,6 +6,7 @@
 //!     dsa-channeld --dns-redirect
 //!     dsa-channeld --memory-report
 //!     dsa-channeld --page-cache-files
+//!     dsa-channeld --data-itable
 //!
 //! It reads the boot's secret from the kernel's bootconfig, connects to the host over
 //! vsock, and keeps the connection, connecting again whenever it is lost. While the host
@@ -20,7 +21,8 @@
 //! With `--memory-report` it only writes what the guest kernel's memory is made of (as root,
 //! when the shell asks) and exits. With `--page-cache-files`, which the memory report runs, it
 //! only writes to standard output what the page cache holds of each file and loop device, and
-//! exits.
+//! exits. With `--data-itable` (as root, before `/data` is mounted) it only gives back the
+//! zeroed, unused part of `/data`'s inode tables (`ext4_groups`) and exits.
 //! Messages go to standard error, which init sends to the kernel log.
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -1596,6 +1598,14 @@ mod daemon {
                 .parse()
                 .unwrap_or(0);
             return zram_grow::run(target, &say_line);
+        }
+        if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::ext4_groups::MODE) {
+            use dsa_guest_channeld::ext4_groups::{self, system::Device};
+            // Runs before /data is mounted (dsa-channeld.rc); the open fails while it is.
+            return match Device::open_unmounted(ext4_groups::system::USERDATA) {
+                Ok(mut device) => ext4_groups::run(Ok(&mut device), &say_line),
+                Err(e) => ext4_groups::run(Err(e), &say_line),
+            };
         }
         if std::env::args().nth(1).as_deref() == Some("--zram-backing") {
             return dsa_guest_channeld::zram_backing::setup(&say_line);
