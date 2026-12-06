@@ -16,6 +16,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::boot_splash::{ready_android, SplashPurpose};
+use dsa_host_core::follower::{reach_until, ServiceStarts};
 use dsa_transport::Connector;
 
 use super::starting_splash::SplashControl;
@@ -27,9 +28,6 @@ pub const START_ANDROID: Duration = dsa_host_core::host_api::APP_START_ANDROID;
 
 /// How long the window manager may take to open its pipe once started.
 pub const START_WINDOW_MANAGER: Duration = Duration::from_secs(20);
-
-/// How often the progress of either is looked at.
-pub const POLL: Duration = Duration::from_millis(250);
 
 /// The build the window program names itself by on the local API.
 const BUILD: &str = "dsa-app-window";
@@ -50,14 +48,7 @@ pub fn ensure_android(api: &mut dyn Connector, waiting: impl FnMut()) -> Result<
     if let Err(why) = crate::monitors::record_current() {
         eprintln!("{BUILD}: {why}");
     }
-    ready_android(
-        SplashPurpose::Launch,
-        api,
-        BUILD,
-        START_ANDROID,
-        POLL,
-        waiting,
-    )
+    ready_android(SplashPurpose::Launch, api, BUILD, START_ANDROID, waiting)
 }
 
 /// Plays the boot animation in the waiting window until the user closes it, for the settings
@@ -69,43 +60,38 @@ pub fn preview_boot_animation(
     logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
 ) -> Result<(), String> {
     let mut logger = Some(logger);
-    ready_android(
-        SplashPurpose::Preview,
-        api,
-        BUILD,
-        START_ANDROID,
-        POLL,
-        || {
-            if let Some(logger) = logger.take() {
-                super::starting_splash::run_preview(logger);
-            }
-        },
-    )
+    ready_android(SplashPurpose::Preview, api, BUILD, START_ANDROID, || {
+        if let Some(logger) = logger.take() {
+            super::starting_splash::run_preview(logger);
+        }
+    })
 }
 
 /// Makes sure the window manager runs: when `running` says it does not, `start` starts it,
-/// and this waits at most `timeout` for `running` to say it does, asking every `poll`.
+/// and this waits at most `timeout` for `running` to say it does. `running` is asked again
+/// only when `listening` says the window manager's pipe has begun listening (its listener
+/// sets an event once the pipe is made, [`crate::pipe::PipeStarts`]), so the wait wakes once
+/// for that and never on a timer; `timeout` is its only deadline.
 pub fn ensure_window_manager(
+    listening: &mut dyn ServiceStarts,
     mut running: impl FnMut() -> bool,
     start: impl FnOnce() -> Result<(), String>,
     timeout: Duration,
-    poll: Duration,
 ) -> Result<(), String> {
+    // Armed before the first look, so a window manager that begins listening after it is
+    // not missed by the wait.
+    listening.arm();
     if running() {
         return Ok(());
     }
     start()?;
     let deadline = Instant::now() + timeout;
-    while !running() {
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "the DSA Window Manager did not start within {} s",
-                timeout.as_secs()
-            ));
-        }
-        thread::sleep(poll);
-    }
-    Ok(())
+    reach_until(listening, deadline, || running().then_some(())).ok_or_else(|| {
+        format!(
+            "the DSA Window Manager did not start within {} s",
+            timeout.as_secs()
+        )
+    })
 }
 
 /// Makes sure what an app needs runs, in the order that works: Android cannot finish booting
@@ -250,29 +236,23 @@ pub fn starting_text() -> &'static str {
     super::messages::starting(crate::ui_language::user_language())
 }
 
-/// A window under the app's name and icon, shown while the app is being opened, so the
-/// taskbar shows the app at once. It shows the boot animation while Android starts
-/// ([`super::starting_splash`]) and fades out when it is closed.
+/// The window shown while Android starts for something the user opened, so the taskbar shows
+/// at once that it is coming: the boot animation under the robot head and "Starting Android",
+/// on a taskbar button of its own ([`super::starting_splash`]). It fades out when it is closed.
 pub struct StartingWindow {
     control: Arc<SplashControl>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl StartingWindow {
-    /// Shows the window, titled `title`, on a thread of its own. What it showed, and how long
+    /// Shows the window on a thread of its own. What it showed, and how long
     /// its frames took, goes to `logger`.
-    pub fn show(
-        title: &str,
-        logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
-    ) -> StartingWindow {
+    pub fn show(logger: Option<Arc<crate::compositor::log::CompositorLogger>>) -> StartingWindow {
         let control = Arc::new(SplashControl::default());
         let shared = Arc::clone(&control);
-        let title = title.to_string();
         let thread = thread::Builder::new()
             .name("dsa-app-window-starting".into())
-            .spawn(move || {
-                super::starting_splash::run(&title, SplashPurpose::Launch, shared, logger)
-            })
+            .spawn(move || super::starting_splash::run(SplashPurpose::Launch, shared, logger))
             .ok();
         StartingWindow { control, thread }
     }

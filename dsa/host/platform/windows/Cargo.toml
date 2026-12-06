@@ -33,6 +33,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # The owner check of a root request when Windows Hello is not set up for the account: the
+    # account's own Windows credential prompt (CredUI).
+    "Win32_Security_Credentials",
     # Each user's backup key and KeyMint root key: DPAPI, and the TPM through NCrypt.
     "Win32_Security_Cryptography",
     # Passkeys through Windows Hello: webauthn.dll's structures (its functions are loaded at
@@ -78,9 +81,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_Touch",
     # The game controllers the user's Android shows its apps as gamepads.
     "Win32_UI_Input_XboxController",
-    # Printing the documents of the user's Android: the print dialog and the printer's jobs.
-    "Win32_UI_Controls_Dialogs",
-    "Win32_Storage_Xps",
+    # Their raw input: each controller's HID reports and arrivals, read through hid.dll's
+    # parser where Windows has no GameInput, and for a controller's own battery strength.
+    "Win32_UI_Input",
+    "Win32_Devices_HumanInterfaceDevice",
 ] }
 # Waiting on the PDF renderer's WinRT operations.
 windows-future = "0.3"
@@ -140,7 +144,7 @@ windows = { version = "0.62", features = [
     # The computer's location, which the user's Android gets as its GNSS location.
     "Devices_Geolocation",
     "Devices_Power",
-    # The computer's motion and light sensors, for the guest's sensors HAL.
+    # The computer's motion, light and environment sensors, for the guest's sensors HAL.
     "Devices_Sensors",
     "Foundation",
     "UI_Notifications",
@@ -151,10 +155,20 @@ windows = { version = "0.62", features = [
     "Gaming_Input",
     # Decoding the PNG frames of the widgets on the desktop.
     "Win32_Graphics_Imaging",
-    # Printing the documents of the user's Android: Windows' PDF renderer reads them.
+    # Printing from the apps of the user's Android: Windows' print dialog and its preview
+    # (Windows.Graphics.Printing through IPrintManagerInterop), Windows' PDF renderer, which
+    # draws each page as Direct2D commands, and Direct2D's print control, which writes them
+    # into the print job as vector XPS.
     "Data_Pdf",
     "Storage",
     "Storage_Streams",
+    "Graphics_Printing",
+    "Win32_Graphics_Printing",
+    "Win32_Storage_Xps",
+    "Win32_Storage_Xps_Printing",
+    "Win32_System_Threading",
+    "Win32_System_WinRT_Pdf",
+    "Win32_System_WinRT_Printing",
     "Win32_System_WinRT",
     # Playing the guest's sound on the default output device (WASAPI).
     "Win32_Media_Audio",
@@ -178,6 +192,9 @@ windows = { version = "0.62", features = [
     "Devices_Radios",
     "Networking",
     "Networking_Sockets",
+    # The owner check of a root request: the account's Windows Hello key
+    # (KeyCredentialManager), which signs the service's challenge.
+    "Security_Credentials",
 ] }
 
 [build-dependencies]

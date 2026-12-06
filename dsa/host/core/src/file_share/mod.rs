@@ -25,7 +25,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_protocol::auth::BootSecret;
-use dsa_transport::{Connection, Listener, TransportError};
+use dsa_transport::{Connection, Listener, Stop, TransportError};
 
 /// The vsock port of the host's file server.
 pub const SHARE_PORT: u32 = 5590;
@@ -170,19 +170,24 @@ pub fn serve_shares(
     host: Arc<dyn ShareHost>,
     sharing: SharingNow,
     secret: Arc<dyn Fn() -> Option<BootSecret> + Send + Sync>,
-    stop: Arc<dyn Fn() -> bool + Send + Sync>,
+    stop: Stop,
 ) {
     let mut reported = false;
-    while !stop() {
-        let connection = match listener.accept(Duration::from_millis(200)) {
+    let _closing = stop.close_on_stop(listener.closer());
+    while !stop.is_stopped() {
+        let connection = match listener.accept(None) {
             Ok(connection) => connection,
-            Err(TransportError::Timeout) => continue,
             Err(error) => {
+                if stop.is_stopped() {
+                    break;
+                }
                 if !reported {
                     eprintln!("file sharing: accepting on the file server's port failed: {error}");
                     reported = true;
                 }
-                thread::sleep(Duration::from_secs(1));
+                if error == TransportError::Closed || stop.wait_timeout(Duration::from_secs(1)) {
+                    break;
+                }
                 continue;
             }
         };
@@ -192,12 +197,14 @@ pub fn serve_shares(
             connection.close();
             continue;
         };
-        let (host, sharing, stop) = (Arc::clone(&host), Arc::clone(&sharing), Arc::clone(&stop));
+        let (host, sharing) = (Arc::clone(&host), Arc::clone(&sharing));
+        let stopped = stop.clone();
+        let stop = move || stopped.is_stopped();
         let spawned = thread::Builder::new()
             .name("dsa-file-share".into())
             .spawn(move || {
                 let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    serve_connection(connection, &*host, &sharing, &secret, &*stop)
+                    serve_connection(connection, &*host, &sharing, &secret, &stop)
                 }));
                 match served {
                     Ok(Ok(())) => {}

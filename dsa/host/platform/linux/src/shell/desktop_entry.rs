@@ -225,6 +225,68 @@ pub fn entry_with(
     text
 }
 
+/// The app ID of the window shown while Android starts, from core's name for its taskbar
+/// item: no app's entry carries it, so the desktop shows that window apart from the app it
+/// was opened for, under the boot splash entry's robot head ([`boot_splash_entry`]).
+pub fn boot_splash_app_id() -> String {
+    app_id(dsa_host_core::compositor::boot_splash::TaskbarItem::BootSplash.name())
+}
+
+/// The file name of the boot splash entry, which the desktop matches to
+/// [`boot_splash_app_id`].
+pub fn boot_splash_file_name() -> String {
+    format!("{}.desktop", boot_splash_app_id())
+}
+
+/// Where the boot splash entry's icon, the robot head as a scalable image, is kept in the
+/// icons folder `icons`.
+pub fn boot_splash_icon_path(icons: &Path) -> PathBuf {
+    icons.join(format!("{}.svg", boot_splash_app_id()))
+}
+
+/// The entry the desktop shows the window shown while Android starts under: titled that
+/// Android is starting in every interface language, with the robot head at `icon`. It is not
+/// listed in the app menu (`NoDisplay`), as it starts nothing of its own; started anyway, it
+/// shows the boot animation through `program`.
+pub fn boot_splash_entry(program: &Path, icon: &Path) -> String {
+    use dsa_host_core::compositor::boot_splash::PREVIEW_ARGUMENT;
+    let mut text = String::new();
+    text.push_str("[Desktop Entry]\n");
+    text.push_str("Type=Application\n");
+    text.push_str("Version=1.5\n");
+    text.push_str(&translated(
+        "Name",
+        dsa_host_core::ui_text::caption::starting_android_title,
+    ));
+    text.push_str("Comment=Desktop Subsystem for Android\n");
+    text.push_str(&format!("Icon={}\n", escape(&icon.to_string_lossy())));
+    text.push_str(&format!("Exec={}\n", exec(program, &[PREVIEW_ARGUMENT])));
+    text.push_str("Terminal=false\n");
+    text.push_str("NoDisplay=true\n");
+    text.push_str(&format!("StartupWMClass={}\n", boot_splash_app_id()));
+    text.push_str("StartupNotify=false\n");
+    text
+}
+
+/// Writes the boot splash entry and its robot head icon into `folders`, each only when it
+/// differs from what is there, so the window shown while Android starts has its own item with
+/// the robot on the desktop's taskbar or dock. [`sync`] keeps both, as they belong to no app.
+pub fn write_boot_splash(folders: &Folders, program: &Path) -> io::Result<()> {
+    fs::create_dir_all(&folders.applications)?;
+    fs::create_dir_all(&folders.icons)?;
+    let icon = boot_splash_icon_path(&folders.icons);
+    dsa_host_core::file_write::replace_if_changed(
+        &icon,
+        dsa_host_core::compositor::robot_head::svg().as_bytes(),
+        "partial",
+    )?;
+    dsa_host_core::file_write::replace_if_changed(
+        &folders.applications.join(boot_splash_file_name()),
+        boot_splash_entry(program, &icon).as_bytes(),
+        "partial",
+    )
+}
+
 /// The desktop entry of `shortcut`, an app's pinned shortcut: it starts the shortcut through
 /// `program`, under the shortcut's name and icon (`icon`, when it has one).
 pub fn pinned_entry(
@@ -1042,6 +1104,37 @@ mod tests {
         assert!(!shortcut_icon_path(&folders.icons, "com.example.chat", "ana").exists());
         assert!(!folders.icons.join("com.example.chat.png").exists());
         assert!(theirs.exists() && other.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fr7_the_starting_window_has_its_own_entry_with_the_robot_head() {
+        let (root, folders) = temp_folders("fr7-boot-splash-entry");
+        let program = Path::new("/usr/lib/dsa/dsa-compositor");
+        write_boot_splash(&folders, program).unwrap();
+        let path = folders.applications.join(boot_splash_file_name());
+        let text = fs::read_to_string(&path).unwrap();
+        // Apart from every app's: its own app ID, and no package.
+        assert_ne!(boot_splash_app_id(), app_id("com.example.notes"));
+        assert!(text.contains(&format!("\nStartupWMClass={}\n", boot_splash_app_id())));
+        assert_eq!(package_of(&text), None);
+        assert!(text.contains("\nNoDisplay=true\n"));
+        // Titled that Android is starting, in every interface language.
+        assert!(text.contains("\nName=Starting Android\n"));
+        for language in UiLanguage::ALL {
+            let title = dsa_host_core::ui_text::caption::starting_android_title(language);
+            assert!(text.contains(&format!("={title}\n")), "{language:?}");
+        }
+        // The robot head, drawn from core's geometry.
+        let icon = boot_splash_icon_path(&folders.icons);
+        assert!(text.contains(&format!("\nIcon={}\n", icon.display())));
+        assert_eq!(
+            fs::read_to_string(&icon).unwrap(),
+            dsa_host_core::compositor::robot_head::svg()
+        );
+        // Syncing the apps keeps both.
+        sync(&folders, &[app("com.example.chat", "Chat")], program).unwrap();
+        assert!(path.exists() && icon.exists());
         let _ = fs::remove_dir_all(&root);
     }
 

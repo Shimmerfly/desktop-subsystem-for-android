@@ -21,7 +21,7 @@
 //! [`AudioDevice`].
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -33,7 +33,7 @@ use dsa_protocol::control::{
 };
 use dsa_protocol::handshake::{host_accept_open, local_hello};
 use dsa_protocol::{decode, encode};
-use dsa_transport::{Connection, Listener, TransportError};
+use dsa_transport::{Connection, Listener, Stop, TransportError};
 
 /// The vsock port the guest's audio HAL connects to.
 pub const AUDIO_PORT: u32 = 5568;
@@ -746,12 +746,13 @@ pub fn serve_port(
     listener: &mut dyn Listener,
     device: Arc<dyn AudioDevice>,
     build: &str,
-    stop: &AtomicBool,
+    stop: &Stop,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
     let active = Arc::new(AtomicUsize::new(0));
-    while !stop.load(Ordering::Relaxed) {
-        match listener.accept(Duration::from_millis(100)) {
+    let _closing = stop.close_on_stop(listener.closer());
+    while !stop.is_stopped() {
+        match listener.accept(None) {
             Ok(mut connection) => {
                 if active.load(Ordering::SeqCst) >= MAX_STREAMS {
                     log(&format!(
@@ -781,10 +782,12 @@ pub fn serve_port(
                     log(&format!("audio port: no thread for a stream: {e}"));
                 }
             }
-            Err(TransportError::Timeout) => {}
+            Err(_) if stop.is_stopped() => break,
             Err(e) => {
                 log(&format!("audio port: {e}"));
-                thread::sleep(Duration::from_millis(50));
+                if e == TransportError::Closed || stop.wait_timeout(Duration::from_millis(50)) {
+                    break;
+                }
             }
         }
     }

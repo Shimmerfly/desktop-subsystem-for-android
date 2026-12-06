@@ -19,11 +19,16 @@
 extern "C" {
 #endif
 
-/* Reads up to `count` bytes of a guest stream into `buf`. Returns how many were read, 0 when
- * nothing has arrived yet (the caller asks again at once, so a callback returning 0 should
- * have waited a little first), or -1 once the stream has ended or failed. The end of a socket
- * (a read of 0 bytes) is -1, never 0: a 0 there makes the caller ask again forever. */
+/* Reads up to `count` bytes of a guest stream into `buf`. Waits with no time limit until bytes
+ * come, so an idle stream wakes nothing. Returns how many were read, or -1 once the stream has
+ * ended, failed or been closed by a write of nothing (below). A callback that returns 0 makes
+ * the caller ask again at once. The end of a socket (a read of 0 bytes) is -1, never 0: a 0
+ * there makes the caller ask again forever. */
 typedef int (*dsa_stream_read_fn)(void* user_data, void* buf, size_t count);
+/* Writes `count` bytes of `buf` to the guest. Returns how many were written, or -1 once the
+ * stream has failed. A write of nothing with a null `buf` closes the stream instead: a read
+ * waiting on it, on another thread, returns -1 at once, and so does every later one. The
+ * renderer does that when it ends a stream itself (its channel stopped). */
 typedef int (*dsa_stream_write_fn)(void* user_data, const void* buf, size_t count);
 
 typedef void (*dsa_post_callback_fn)(void* context,
@@ -111,6 +116,9 @@ DSA_GFX_EXPORT int dsa_gfx_serve_stream(dsa_stream_read_fn read_cb,
 /* Serves a process pipe connection (port 5567) by performing the puid
  * handshake (expecting confirm code 100, replying with a unique 64-bit puid)
  * and waiting for client disconnect before destroying process objects.
+ * A connection that starts with 101 instead is the guest kernel's: each
+ * "DSR1" word on it says it let go of graphics memory the renderer revoked,
+ * and wakes the trim (dsa_graphics_memory.h).
  */
 DSA_GFX_EXPORT int dsa_gfx_process_pipe(dsa_stream_read_fn read_cb,
                                        dsa_stream_write_fn write_cb,

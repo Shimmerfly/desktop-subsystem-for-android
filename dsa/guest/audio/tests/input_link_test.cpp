@@ -8,6 +8,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -15,6 +16,7 @@
 
 #include "audio_messages.h"
 #include "control.pb.h"
+#include "fake_port_news.h"
 #include "input_link.h"
 #include "socket_io.h"
 #include "test_main.h"
@@ -84,9 +86,10 @@ struct FakeHost {
 
 TEST(fr26_a_host_that_does_not_record_fails_the_open_with_its_reason) {
     FakeHost host("Windows lets no desktop app use the microphone");
+    dsa::device_ports::FakePortNews news;
     std::string error;
     const int fd = host.guest;
-    auto link = InputLink::open("primary", 960, [fd] { return fd; }, &error);
+    auto link = InputLink::open("primary", 960, [fd] { return fd; }, news, &error);
     host.join();
     EXPECT_TRUE(link == nullptr);
     EXPECT_TRUE(host.sawInputOpen);
@@ -94,17 +97,19 @@ TEST(fr26_a_host_that_does_not_record_fails_the_open_with_its_reason) {
 }
 
 TEST(fr26_no_host_fails_the_open) {
+    dsa::device_ports::FakePortNews news;
     std::string error;
-    auto link = InputLink::open("primary", 960, [] { return -1; }, &error);
+    auto link = InputLink::open("primary", 960, [] { return -1; }, news, &error);
     EXPECT_TRUE(link == nullptr);
     EXPECT_TRUE(!error.empty());
 }
 
 TEST(fr26_the_hosts_recorded_sound_reaches_the_stream) {
     FakeHost host("");
+    dsa::device_ports::FakePortNews news;
     std::string error;
     const int fd = host.guest;
-    auto link = InputLink::open("primary", 960, [fd] { return fd; }, &error);
+    auto link = InputLink::open("primary", 960, [fd] { return fd; }, news, &error);
     host.join();
     EXPECT_TRUE(link != nullptr);
     if (link == nullptr) return;
@@ -124,15 +129,54 @@ TEST(fr26_the_hosts_recorded_sound_reaches_the_stream) {
 
 TEST(fr26_closing_the_stream_closes_the_hosts_connection) {
     FakeHost host("");
+    dsa::device_ports::FakePortNews news;
     std::string error;
     const int fd = host.guest;
-    auto link = InputLink::open("primary", 960, [fd] { return fd; }, &error);
+    auto link = InputLink::open("primary", 960, [fd] { return fd; }, news, &error);
     host.join();
     EXPECT_TRUE(link != nullptr);
     link.reset();
     // The host sees the connection end, which is when it closes its capture device.
     uint8_t byte = 0;
     EXPECT_EQ(recv(host.host, &byte, 1, 0), 0);
+}
+
+TEST(fr26_an_input_that_lost_the_host_waits_for_the_host_to_listen_and_never_tries_on_a_timer) {
+    FakeHost host("");
+    dsa::device_ports::FakePortNews news;
+    std::atomic<int> connects{0};
+    std::string error;
+    const int fd = host.guest;
+    auto link = InputLink::open(
+        "primary", 960,
+        [fd, &connects] {
+            // The first connection is the fake host's; nobody serves the port after it.
+            return connects++ == 0 ? fd : -1;
+        },
+        news, &error);
+    host.join();
+    EXPECT_TRUE(link != nullptr);
+    if (link == nullptr) return;
+
+    // The host goes away. The link tries once at once, then only waits for the host's word.
+    shutdown(host.host, SHUT_RDWR);
+    EXPECT_TRUE(news.waitForWaiter(std::chrono::seconds(5)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    EXPECT_EQ(connects.load(), 2);
+
+    // The host listens on a device port again: the link tries at once.
+    news.portListening();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (connects.load() < 3 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_EQ(connects.load(), 3);
+
+    // Closing the stream ends the wait at once.
+    EXPECT_TRUE(news.waitForWaiter(std::chrono::seconds(5)));
+    const auto before = std::chrono::steady_clock::now();
+    link.reset();
+    EXPECT_TRUE(std::chrono::steady_clock::now() - before < std::chrono::seconds(1));
 }
 
 int main() { return dsa::test::runAll(); }

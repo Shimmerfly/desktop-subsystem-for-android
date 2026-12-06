@@ -141,7 +141,7 @@ mod system {
     use dsa_host_core::language::text::pick_voice;
     use dsa_host_core::language::{
         Heard, HeardSink, Listen, Listening, Mistake, Pcm, RecognitionFailure, SpeakError, Speech,
-        SpeechRecognizer, SpeechSynthesizer, SpellChecker, Voice, Voices,
+        SpeechRecognizer, SpeechStop, SpeechSynthesizer, SpellChecker, Voice, Voices,
     };
     use objc2::msg_send;
     use objc2::rc::{autoreleasepool, Allocated, Retained};
@@ -301,7 +301,7 @@ mod system {
         fn speak(
             &mut self,
             speech: &Speech,
-            stop: &AtomicBool,
+            stop: &SpeechStop,
             sound: &mut dyn FnMut(Pcm),
         ) -> Result<(), SpeakError> {
             let listed = self.voices().map_err(SpeakError::Unavailable)?;
@@ -318,6 +318,7 @@ mod system {
                 )));
             };
             let (pieces, received) = channel::<Option<Pcm>>();
+            let waker = pieces.clone();
             let started = autoreleasepool(|_| unsafe {
                 let fail = |what: &str| SpeakError::Failed(what.to_string());
                 if self.synthesizer.is_none() {
@@ -358,28 +359,32 @@ mod system {
                 Ok(())
             });
             started?;
+            // The guest's stop ends the wait for the next piece at once, from the thread that
+            // sets it, as the end of the speech does: nothing here wakes on a timer.
+            stop.on_stop(move || {
+                let _ = waker.send(None);
+            });
             let deadline = Instant::now() + SENTENCE;
             loop {
-                if stop.load(Ordering::Relaxed) {
-                    if let Some(synthesizer) = &self.synthesizer {
-                        // AVSpeechBoundaryImmediate.
-                        let _: bool =
-                            unsafe { msg_send![&**synthesizer, stopSpeakingAtBoundary: 0isize] };
-                    }
-                    return Ok(());
-                }
-                match received.recv_timeout(Duration::from_millis(50)) {
-                    Ok(Some(pcm)) => sound(pcm),
-                    Ok(None) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                let left = deadline.saturating_duration_since(Instant::now());
+                match received.recv_timeout(left) {
+                    Ok(Some(pcm)) if !stop.is_set() => sound(pcm),
+                    Ok(_) | Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => {
-                        if Instant::now() > deadline {
-                            return Err(SpeakError::Failed(
-                                "the Mac's speech synthesis did not finish".into(),
-                            ));
-                        }
+                        return Err(SpeakError::Failed(
+                            "the Mac's speech synthesis did not finish".into(),
+                        ));
                     }
                 }
             }
+            if stop.is_set() {
+                if let Some(synthesizer) = &self.synthesizer {
+                    // AVSpeechBoundaryImmediate.
+                    let _: bool =
+                        unsafe { msg_send![&**synthesizer, stopSpeakingAtBoundary: 0isize] };
+                }
+            }
+            Ok(())
         }
     }
 

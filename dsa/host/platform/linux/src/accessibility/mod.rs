@@ -47,6 +47,11 @@ pub fn start(
         commands,
         log,
     );
+    shared.wait_for_service_with(Arc::new(|| {
+        Box::new(dsa_host_unix::socket_starts::SocketStarts::new(
+            crate::compositor::session::socket_path(),
+        )) as Box<dyn dsa_host_core::follower::ServiceStarts>
+    }));
     bus::start(Arc::clone(&shared));
     shared
 }

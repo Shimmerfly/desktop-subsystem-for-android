@@ -342,6 +342,11 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         if not re.search(r"\(allow\s+system_server\s+self\s+\(\s*vsock_socket\s*\(.*connect", plat_sepolicy):
             problems.append("the SELinux policy does not allow system_server to connect vsock_socket, "
                             "so any window system_server draws aborts it")
+        # gpuservice loads the same driver for `cmd gpu vkjson`; without the socket the driver
+        # finds no device and the memory types an app sees cannot be read.
+        if not re.search(r"\(allow\s+gpuservice\s+self\s+\(\s*vsock_socket\s*\(.*connect", plat_sepolicy):
+            problems.append("the SELinux policy does not allow gpuservice to connect vsock_socket, "
+                            "so `cmd gpu vkjson` finds no Vulkan device")
         # The guest kernel puts every wakeup source under /sys/devices/virtual/wakeup. The
         # suspend service may read them only there and through /sys/class/wakeup, as
         # sysfs_wakeup; anywhere else they are plain sysfs and each read is refused.
@@ -650,6 +655,20 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
                 r"^\s+disabled\s*$", rc, re.MULTILINE):
             problems.append("dsa-bluetooth.rc does not leave the Bluetooth HAL to start only when the "
                             "stack asks for it, so it would run while no app uses Bluetooth")
+        if make_image.BLUETOOTH_DATA_MKDIR not in rc.splitlines():
+            problems.append(f"dsa-bluetooth.rc does not make {make_image.BLUETOOTH_DATA_DIR}, so the HAL forgets "
+                            "the keys it paired the stack with whenever it stops")
+    bluetooth_contexts = (z.read("VENDOR/etc/selinux/vendor_file_contexts").decode().splitlines()
+                          if "VENDOR/etc/selinux/vendor_file_contexts" in names else [])
+    if make_image.BLUETOOTH_DATA_CONTEXT not in bluetooth_contexts:
+        problems.append(f"vendor_file_contexts lacks \"{make_image.BLUETOOTH_DATA_CONTEXT}\", so the Bluetooth "
+                        "HAL's folder has a label it may not write, or one other domains may read")
+    if "SYSTEM/etc/selinux/plat_sepolicy.cil" in names:
+        bluetooth_policy = z.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
+        if ("(allow hal_bluetooth_server dsa_bluetooth_data_file (file (create read write open getattr setattr "
+                "unlink rename)))") not in bluetooth_policy:
+            problems.append("the policy does not let the Bluetooth HAL keep its file in "
+                            f"{make_image.BLUETOOTH_DATA_DIR}")
     bluetooth_manifest = "VENDOR/etc/vintf/manifest/dsa-bluetooth.xml"
     if bluetooth_manifest not in names:
         problems.append(f"{bluetooth_manifest} is missing, so the Bluetooth HAL is not declared")

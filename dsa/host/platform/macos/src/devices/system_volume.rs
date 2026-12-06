@@ -8,17 +8,15 @@
 //! volume or mute, every app in Android takes it as its own volume
 //! ([`OneVolume::seen`]), which is what apps there read.
 //!
-//! The device's volume is read every half second ([`follow`]): a change DSA made itself is
-//! known, and goes no further.
+//! The device's volume is read when Core Audio reports a change of it, or of which device is
+//! the default ([`follow`], through property listeners): a change DSA made itself is known,
+//! and goes no further. Nothing reads it on a timer.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use dsa_host_core::app_audio::{same_volume, AppStream, AppVolumes};
-
-/// How often the Mac's volume is read.
-pub const POLL: Duration = Duration::from_millis(500);
+use dsa_host_core::queue::Bell;
+use dsa_transport::Stop;
 
 /// The Mac's volume and mute, as DSA last saw or set them.
 #[derive(Debug, Default)]
@@ -60,10 +58,21 @@ impl OneVolume {
     }
 }
 
-/// Reads the Mac's volume until `stop`, and gives every app in Android the user's change of
-/// it. `one` is shared with what sets the Mac's volume when Android changes it.
-pub fn follow(volumes: &AppVolumes, one: &Arc<Mutex<OneVolume>>, stop: &AtomicBool) {
-    while !stop.load(Ordering::Relaxed) {
+/// Follows the Mac's volume until `stop`, and gives every app in Android the user's change of
+/// it. `one` is shared with what sets the Mac's volume when Android changes it. The thread
+/// sleeps until Core Audio reports a change of the default output device, its volume or its
+/// mute, or the stop.
+pub fn follow(volumes: &AppVolumes, one: &Arc<Mutex<OneVolume>>, stop: &Stop) {
+    let bell = Bell::new();
+    let _ringing = stop.close_on_stop(bell.closer());
+    let ring = {
+        let bell = bell.clone();
+        Arc::new(move || bell.ring())
+    };
+    let mut watch = device::Watch::start(ring);
+    let mut seen = 0;
+    loop {
+        watch.follow_default();
         if let Some(now) = device::read() {
             let changed = one.lock().unwrap_or_else(|e| e.into_inner()).seen(now);
             if changed {
@@ -72,7 +81,9 @@ pub fn follow(volumes: &AppVolumes, one: &Arc<Mutex<OneVolume>>, stop: &AtomicBo
                 }
             }
         }
-        std::thread::sleep(POLL);
+        if !bell.wait(&mut seen) {
+            return;
+        }
     }
 }
 
@@ -92,9 +103,24 @@ mod device {
         element: u32,
     }
 
+    /// `AudioObjectPropertyListenerProc`.
+    type ListenerProc = extern "C" fn(u32, u32, *const PropertyAddress, *mut c_void) -> i32;
+
     #[link(name = "CoreAudio", kind = "framework")]
     extern "C" {
         fn AudioObjectHasProperty(object: u32, address: *const PropertyAddress) -> u8;
+        fn AudioObjectAddPropertyListener(
+            object: u32,
+            address: *const PropertyAddress,
+            listener: ListenerProc,
+            client: *mut c_void,
+        ) -> i32;
+        fn AudioObjectRemovePropertyListener(
+            object: u32,
+            address: *const PropertyAddress,
+            listener: ListenerProc,
+            client: *mut c_void,
+        ) -> i32;
         fn AudioObjectGetPropertyData(
             object: u32,
             address: *const PropertyAddress,
@@ -180,6 +206,99 @@ mod device {
         get::<u32>(SYSTEM, &address(DEFAULT_OUTPUT, GLOBAL, MAIN)).filter(|&device| device != 0)
     }
 
+    /// What a listener calls: the follower's bell.
+    type Ring = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+    extern "C" fn heard(_: u32, _: u32, _: *const PropertyAddress, client: *mut c_void) -> i32 {
+        // SAFETY: the ring a `Watch` boxed, which lives until its listeners are removed.
+        let ring = unsafe { &*(client as *const Ring) };
+        ring();
+        0
+    }
+
+    /// Core Audio's listeners for the default output device, and for that device's volume and
+    /// mute. Dropping it removes them.
+    pub(super) struct Watch {
+        ring: Box<Ring>,
+        /// The device whose volume and mute are listened to, and the addresses registered.
+        device: Option<u32>,
+        registered: Vec<(u32, PropertyAddress)>,
+    }
+
+    impl Watch {
+        /// Listens for a change of the default output device, and rings `ring` at each.
+        pub(super) fn start(ring: Ring) -> Watch {
+            let mut watch = Watch {
+                ring: Box::new(ring),
+                device: None,
+                registered: Vec::new(),
+            };
+            watch.add(SYSTEM, address(DEFAULT_OUTPUT, GLOBAL, MAIN));
+            watch
+        }
+
+        fn client(&self) -> *mut c_void {
+            &*self.ring as *const Ring as *mut c_void
+        }
+
+        fn add(&mut self, object: u32, address: PropertyAddress) {
+            // SAFETY: an address that outlives the call, and a client that outlives the
+            // listener (removed before the ring is dropped).
+            let status =
+                unsafe { AudioObjectAddPropertyListener(object, &address, heard, self.client()) };
+            if status == 0 {
+                self.registered.push((object, address));
+            }
+        }
+
+        /// Listens to the volume and mute of the default output device now, and no longer
+        /// to those of the one before.
+        pub(super) fn follow_default(&mut self) {
+            let now = default_output();
+            if now == self.device {
+                return;
+            }
+            let client = self.client();
+            self.registered.retain(|(object, address)| {
+                if *object == SYSTEM {
+                    return true;
+                }
+                // SAFETY: a listener this watch added with the same client.
+                unsafe { AudioObjectRemovePropertyListener(*object, address, heard, client) };
+                false
+            });
+            self.device = now;
+            let Some(device) = now else {
+                return;
+            };
+            let main = address(VOLUME, OUTPUT, MAIN);
+            if has(device, &main) {
+                self.add(device, main);
+            } else {
+                for channel in CHANNELS {
+                    let each = address(VOLUME, OUTPUT, channel);
+                    if has(device, &each) {
+                        self.add(device, each);
+                    }
+                }
+            }
+            let mute = address(MUTE, OUTPUT, MAIN);
+            if has(device, &mute) {
+                self.add(device, mute);
+            }
+        }
+    }
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            let client = self.client();
+            for (object, address) in &self.registered {
+                // SAFETY: a listener this watch added with the same client.
+                unsafe { AudioObjectRemovePropertyListener(*object, address, heard, client) };
+            }
+        }
+    }
+
     /// The default output device's volume (0 to 1) and mute.
     pub(super) fn read() -> Option<(f32, bool)> {
         let device = default_output()?;
@@ -227,6 +346,17 @@ mod device {
 
 #[cfg(not(target_os = "macos"))]
 mod device {
+    /// No Core Audio: nothing to listen to.
+    pub(super) struct Watch;
+
+    impl Watch {
+        pub(super) fn start(_: std::sync::Arc<dyn Fn() + Send + Sync>) -> Watch {
+            Watch
+        }
+
+        pub(super) fn follow_default(&mut self) {}
+    }
+
     pub(super) fn read() -> Option<(f32, bool)> {
         None
     }

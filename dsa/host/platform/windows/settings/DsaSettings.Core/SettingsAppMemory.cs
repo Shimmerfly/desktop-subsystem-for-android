@@ -55,19 +55,29 @@ public readonly record struct MemoryTrim(bool CompactHeap, bool EmptyWorkingSet)
 /// the rows built from it; what outlives a young collection reaches the oldest generation,
 /// which a window that stays on one page never collects. A dump of a window left on one page
 /// for an hour held 10 MB of dead objects in a 23 MB heap. A compaction after every
-/// <see cref="Every"/> polls (a minute at the Memory page's five seconds) takes a few
-/// milliseconds on a heap this small.</summary>
+/// <see cref="Every"/> polls of the service's news, or every <see cref="EveryLive"/> reports of a
+/// live page (<see cref="LiveFollow"/>; a minute of <c>dsa memory --watch</c>, which reads once a
+/// second), takes a few milliseconds on a heap this small.</summary>
 public sealed class PollCompaction
 {
     public const int Every = 12;
 
+    /// <summary>A minute of a live page's reads.</summary>
+    public const int EveryLive = 60;
+
+    private readonly int _every;
     private int _polls;
+
+    public PollCompaction(int every = Every)
+    {
+        _every = every;
+    }
 
     /// <summary>Counts a finished poll. True when the heap is due a compaction now.</summary>
     public bool Polled()
     {
         _polls++;
-        if (_polls < Every)
+        if (_polls < _every)
         {
             return false;
         }

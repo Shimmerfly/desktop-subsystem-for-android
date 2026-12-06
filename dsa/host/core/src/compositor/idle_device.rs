@@ -30,10 +30,6 @@ use std::time::{Duration, Instant};
 /// short enough that the memory is back before anyone looks for it.
 pub const DEVICE_RELEASE_DELAY: Duration = Duration::from_secs(10);
 
-/// How long after a release that could not go through (something made on the device was still
-/// alive) it is tried again.
-pub const DEVICE_RELEASE_RETRY: Duration = Duration::from_secs(5);
-
 /// What the window manager does with its graphics device, as [`IdleDevice`] decides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceRelease {
@@ -52,8 +48,9 @@ pub struct IdleDevice {
     windows: usize,
     /// Since when no window has existed; `None` while one does.
     idle_since: Option<Instant>,
-    /// The earliest moment of the next release attempt in this idle stretch.
-    next_attempt: Option<Instant>,
+    /// A release in this idle stretch found the device held: the next one waits until the
+    /// platform says the last thing made on it went ([`IdleDevice::holders_gone`]).
+    held: bool,
     /// A release in this idle stretch found the device held, and said so.
     held_said: bool,
 }
@@ -70,7 +67,7 @@ impl IdleDevice {
             delay,
             windows: 0,
             idle_since: Some(now),
-            next_attempt: None,
+            held: false,
             held_said: false,
         }
     }
@@ -83,7 +80,7 @@ impl IdleDevice {
         self.windows = windows;
         if windows > 0 {
             self.idle_since = None;
-            self.next_attempt = None;
+            self.held = false;
             self.held_said = false;
             return was_idle;
         }
@@ -105,8 +102,9 @@ impl IdleDevice {
     }
 
     /// Whether to let go of the device now, given whether it is `made`: once no window has
-    /// existed for the delay, and again after [`DEVICE_RELEASE_RETRY`] while an attempt found
-    /// it still held. A device made again while no window exists is let go of again.
+    /// existed for the delay, and again once the last thing made on it went after an attempt
+    /// found it held ([`holders_gone`](Self::holders_gone)). A device made again while no
+    /// window exists is let go of again.
     pub fn release_due(&mut self, made: bool, now: Instant) -> DeviceRelease {
         let Some(since) = self.idle_since else {
             return DeviceRelease::Keep;
@@ -114,21 +112,40 @@ impl IdleDevice {
         if !made || now.saturating_duration_since(since) < self.delay {
             return DeviceRelease::Keep;
         }
-        if self.next_attempt.is_some_and(|at| now < at) {
+        if self.held {
             return DeviceRelease::Keep;
         }
         DeviceRelease::Release
     }
 
+    /// When [`release_due`](Self::release_due) next says to let go of a device that is `made`:
+    /// the end of the delay. `None` while a window exists, no device is made, or an attempt
+    /// found it held, so the trim sleeps until that changes (the last holder going is such a
+    /// change, [`holders_gone`](Self::holders_gone)).
+    pub fn next_due(&self, made: bool) -> Option<Instant> {
+        let since = self.idle_since?;
+        if !made || self.held {
+            return None;
+        }
+        Some(since + self.delay)
+    }
+
+    /// The platform says the last thing made on the device went: a release that found it
+    /// held is due again.
+    pub fn holders_gone(&mut self) {
+        self.held = false;
+    }
+
     /// Takes in what a release did: `released` when the device went. When it did not
-    /// (something made on it is still alive), the next attempt waits [`DEVICE_RELEASE_RETRY`].
-    /// Returns true when that is to be said in the log: once per idle stretch.
-    pub fn release_tried(&mut self, released: bool, now: Instant) -> bool {
+    /// (something made on it is still alive), the next attempt waits for
+    /// [`holders_gone`](Self::holders_gone). Returns true when that is to be said in the log:
+    /// once per idle stretch.
+    pub fn release_tried(&mut self, released: bool) -> bool {
         if released {
-            self.next_attempt = None;
+            self.held = false;
             return false;
         }
-        self.next_attempt = Some(now + DEVICE_RELEASE_RETRY);
+        self.held = true;
         let say = !self.held_said;
         self.held_said = true;
         say
@@ -183,7 +200,7 @@ mod tests {
             device.release_due(true, at(start, 100) + DEVICE_RELEASE_DELAY),
             DeviceRelease::Release
         );
-        assert!(!device.release_tried(true, at(start, 110)));
+        assert!(!device.release_tried(true));
         // Gone: nothing more to let go of.
         assert_eq!(
             device.release_due(false, at(start, 200)),
@@ -230,6 +247,28 @@ mod tests {
     }
 
     #[test]
+    fn nfr3_the_release_is_due_at_a_known_moment_and_not_before() {
+        let start = Instant::now();
+        let mut device = IdleDevice::new(start);
+        device.windows_open(1, at(start, 1));
+        assert_eq!(device.next_due(true), None, "a window exists");
+        device.windows_open(0, at(start, 2));
+        assert_eq!(device.next_due(false), None, "no device to let go of");
+        let due = at(start, 2) + DEVICE_RELEASE_DELAY;
+        assert_eq!(device.next_due(true), Some(due));
+        assert_eq!(device.release_due(true, due), DeviceRelease::Release);
+        // Held: no moment is due until the last holder goes, however long that takes.
+        device.release_tried(false);
+        assert_eq!(device.next_due(true), None);
+        assert_eq!(
+            device.release_due(true, at(start, 3600)),
+            DeviceRelease::Keep
+        );
+        device.holders_gone();
+        assert_eq!(device.release_due(true, due), DeviceRelease::Release);
+    }
+
+    #[test]
     fn nfr1_a_window_that_opens_after_the_release_has_its_device_made_ahead() {
         let start = Instant::now();
         let mut device = IdleDevice::new(start);
@@ -239,7 +278,7 @@ mod tests {
             device.release_due(true, at(start, 30)),
             DeviceRelease::Release
         );
-        device.release_tried(true, at(start, 30));
+        device.release_tried(true);
         // A window program connects: the device is to be made now, once, not at each change.
         assert!(device.windows_open(1, at(start, 40)));
         assert!(!device.windows_open(2, at(start, 40)));
@@ -247,24 +286,26 @@ mod tests {
     }
 
     #[test]
-    fn nfr1_a_release_that_finds_the_device_held_is_tried_again_and_said_once() {
+    fn nfr3_a_release_that_finds_the_device_held_is_tried_again_when_the_holders_go() {
         let start = Instant::now();
         let mut device = IdleDevice::with_delay(Duration::from_secs(10), start);
         let due = at(start, 10);
         assert_eq!(device.release_due(true, due), DeviceRelease::Release);
-        assert!(device.release_tried(false, due), "said the first time");
+        assert!(device.release_tried(false), "said the first time");
+        // Not on a timer: nothing is due while the holders stay.
         assert_eq!(device.release_due(true, at(start, 11)), DeviceRelease::Keep);
-        let again = due + DEVICE_RELEASE_RETRY;
-        assert_eq!(device.release_due(true, again), DeviceRelease::Release);
-        assert!(
-            !device.release_tried(false, again),
-            "said once per idle stretch"
-        );
         assert_eq!(
-            device.release_due(true, again + DEVICE_RELEASE_RETRY),
+            device.release_due(true, at(start, 600)),
+            DeviceRelease::Keep
+        );
+        device.holders_gone();
+        assert_eq!(
+            device.release_due(true, at(start, 601)),
             DeviceRelease::Release
         );
-        assert!(!device.release_tried(true, again + DEVICE_RELEASE_RETRY));
+        assert!(!device.release_tried(false), "said once per idle stretch");
+        device.holders_gone();
+        assert!(!device.release_tried(true));
     }
 
     #[test]

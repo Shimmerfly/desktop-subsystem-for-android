@@ -5,7 +5,9 @@
 //! itself, a shortcut key written the way that system writes it) and takes the rest from
 //! here, so a translation is corrected in one place.
 
+pub mod bluetooth_pairing;
 pub mod caption;
+pub mod install_policy;
 pub mod key_map;
 pub mod pin_shortcut;
 pub mod root_approval;

@@ -1,14 +1,15 @@
 //! The keyboard to touch map on an app's windows: the window host's side of
 //! [`dsa_host_core::key_map`].
 //!
-//! The window host reads its app's map from the service's local API and reads it again every
-//! few seconds, so the Games page's switch, an import or a deletion reaches open windows
-//! without a restart. Each task window has a [`TouchMapper`]. The UI thread's message loop
-//! hands every key and mouse button message of a task window to [`intercept`] before it
-//! translates or dispatches it: a key the map takes never makes a character or reaches the
-//! app; the mapper's touches go to the guest as multi-touch pointer events in the task's own
-//! pixels, so they land on the same part of the app whatever the window's size or its
-//! monitor's scale.
+//! The window host watches the user's maps on the service's local API
+//! ([`dsa_host_core::key_map_follow`]), so the Games page's switch, an import or a deletion
+//! reaches open windows the moment it is made. What the map does with each key and mouse button, the shortcuts, the
+//! editor and what the overlay shows are [`KeyMapWindows`]'s; this file is the Windows part:
+//! the UI thread's message loop hands every key and mouse button message of a task window to
+//! [`intercept`] before it translates or dispatches it, a key the map takes never makes a
+//! character or reaches the app, and the map's touches go to the guest as multi-touch pointer
+//! events in the task's own pixels, so they land on the same part of the app whatever the
+//! window's size or its monitor's scale.
 //!
 //! Ctrl+Shift+K turns the map on or off while the user plays, Ctrl+Shift+H shows or hides the
 //! key hints over the game, and Ctrl+Shift+E (or the window menu's "Key mapping") opens the
@@ -21,15 +22,17 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use dsa_host_core::host_api::HostApiClient;
-use dsa_host_core::input::{InputEvent, PointerAction, PointerEvent, PointerTool};
-use dsa_host_core::key_map::{
-    self, editor_hit, marks, shortcut, ControlKind, EditorKey, EditorPart, KeyMap, KeyMapEditor,
-    MapEnd, MapShortcut, Mark, Touch, TouchMapper, TouchPhase, Trigger, REPEAT_CHOICES,
+use dsa_host_core::input::{InputEvent, PointerEvent};
+use dsa_host_core::key_map::{EditorPart, KeyMap, MapEnd, Modifiers, ShortcutStyle};
+use dsa_host_core::key_map_follow::{self, KeyMapSaver};
+use dsa_host_core::key_map_overlay::OverlayStyle;
+use dsa_host_core::key_map_windows::{
+    EditorCommand, EditorMenuEntry, Effects, KeyMapWindows, MouseCapture, MouseState, Scene,
+    NOTE_TIME,
 };
 use dsa_host_core::ui_text::key_map::{key_map_text, KeyMapText};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -61,6 +64,8 @@ use super::keys::guest_key;
 use crate::compositor::fluent_menu::{self, MenuEntry, MenuItem};
 use crate::compositor::log::{input_trace, input_trace_on, note, CompositorLogger};
 
+pub use dsa_host_core::key_map_windows::TaskFrame;
+
 /// The `WM_SYSCOMMAND` of the window menu's "Key mapping" item, beside the Android items'
 /// (which end at 0xE060), with its low four bits zero as Windows wants.
 pub const MENU_COMMAND: u32 = 0xE070;
@@ -72,66 +77,24 @@ const TOUCH_TIMER: usize = 0x4b4d;
 /// The overlay's timer that ends a note.
 const NOTE_TIMER: usize = 0x4b4e;
 
-/// How long a note ("Key mapping on") shows.
-const NOTE_TIME: Duration = Duration::from_millis(1500);
-
-/// How often the window host reads its app's map again.
-const MAP_POLL: Duration = Duration::from_secs(3);
-
-/// How long reading or saving the map waits for the service.
-const API_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The build the window host names itself by when it reads and saves the map.
+/// The build the window host names itself by when it watches and saves the maps.
 const BUILD: &str = "dsa-app-window key map";
-
-/// Where a task's frame is in its window: its size in the task's own pixels, and where it
-/// shows in the window's client area (left, top, width, height, in client pixels).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TaskFrame {
-    pub task_size: (u32, u32),
-    pub in_client: (f32, f32, f32, f32),
-}
 
 /// What the window says of its task's frame, by window.
 pub type FrameOf = unsafe fn(HWND) -> Option<TaskFrame>;
 
-/// One task window's map.
-struct MappedWindow {
-    task_id: i32,
-    mapper: TouchMapper,
-    /// The key codes whose release is the map's, after a shortcut it took.
-    swallow_up: Vec<u32>,
-    overlay: Option<Overlay>,
-    editor: Option<KeyMapEditor>,
-    /// A short note over the game, and when it ends.
-    note: Option<(String, Instant)>,
-    text_field: bool,
-    /// Whether the window took the mouse for a mapped button, so the button's release comes
-    /// back to it wherever the pointer is then.
-    captured: bool,
-}
-
-/// What a mouse button message asks of the window's mouse capture, done once the map's state
-/// is put down (taking or releasing the capture sends the window a message at once).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MouseCapture {
-    Take,
-    Release,
-}
-
 /// The windows' maps on the UI thread.
 struct State {
-    /// The app's map as the service keeps it.
-    map: KeyMap,
-    /// Where the map read from the service waits for the UI thread.
-    arrived: Arc<Mutex<Option<KeyMap>>>,
-    /// Where a map to keep goes, to the thread that saves it.
-    saves: Sender<KeyMap>,
+    package: String,
+    host: KeyMapWindows<isize>,
+    /// Where the maps the watch brings wait for the UI thread.
+    arrived: Arc<Mutex<Option<Vec<KeyMap>>>>,
+    /// Keeps the maps the user makes in the service.
+    saver: KeyMapSaver,
     events: Sender<InputEvent>,
     frame_of: FrameOf,
-    /// Whether the key hints show over the game while the map is on.
-    hints: bool,
-    windows: HashMap<isize, MappedWindow>,
+    /// The layered window over each task window, while something shows on it.
+    overlays: HashMap<isize, Overlay>,
     painter: Option<Painter>,
     logger: Option<Arc<CompositorLogger>>,
 }
@@ -140,7 +103,7 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-/// The message the reading thread posts to the UI thread's message window when the map
+/// The message the watching thread posts to the UI thread's message window when the maps
 /// changed.
 pub fn map_changed_message() -> u32 {
     thread_local! {
@@ -157,9 +120,9 @@ fn text() -> KeyMapText {
     key_map_text(crate::ui_language::user_language())
 }
 
-/// Starts the key map for the windows of `package` on this (the UI) thread: a thread reads the
-/// map from the local API (`api`) and posts [`map_changed_message`] to `wake`. Without `api`
-/// there is no map.
+/// Starts the key map for the windows of `package` on this (the UI) thread: a thread watches
+/// the maps on the local API (`api`) and posts [`map_changed_message`] to `wake` when they
+/// change. Without `api` there is no map.
 pub fn start(
     package: &str,
     api: Option<ApiConnect>,
@@ -171,163 +134,94 @@ pub fn start(
     let Some(api) = api else {
         return;
     };
-    let arrived: Arc<Mutex<Option<KeyMap>>> = Arc::default();
-    let (saves, to_save) = mpsc::channel();
-    {
-        let (package, arrived, thread_logger) =
-            (package.to_string(), Arc::clone(&arrived), logger.clone());
-        let started = std::thread::Builder::new()
-            .name("dsa-app-window-key-map".into())
-            .spawn(move || follow(api, package, arrived, to_save, wake, thread_logger));
-        if let Err(why) = started {
-            note(
-                logger.as_deref(),
-                &format!("key map: could not start reading the map: {why}"),
-            );
-            return;
+    let arrived: Arc<Mutex<Option<Vec<KeyMap>>>> = Arc::default();
+    let log: key_map_follow::Log = {
+        let logger = logger.clone();
+        Arc::new(move |line: &str| note(logger.as_deref(), line))
+    };
+    let delivered = Arc::clone(&arrived);
+    let on_maps = Box::new(move |maps: Vec<KeyMap>| {
+        *delivered.lock().unwrap_or_else(|e| e.into_inner()) = Some(maps);
+        // SAFETY: posting to a window of another thread; a stale handle only fails.
+        unsafe {
+            PostMessageW(wake as HWND, map_changed_message(), 0, 0);
         }
+    });
+    let saver = KeyMapSaver::new(api.clone(), BUILD, log.clone());
+    // The watch is made again when the Service Control Manager says the service started.
+    let starts = Box::new(crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME));
+    if let Err(why) = key_map_follow::follow(
+        api,
+        starts,
+        BUILD,
+        "dsa-app-window-key-map",
+        on_maps,
+        saver.clone(),
+        log,
+    ) {
+        note(
+            logger.as_deref(),
+            &format!("key map: could not start watching the maps: {why}"),
+        );
+        return;
     }
     STATE.with(|state| {
         *state.borrow_mut() = Some(State {
-            map: KeyMap::empty(package),
+            package: package.to_string(),
+            host: KeyMapWindows::new(ShortcutStyle::Control, text()),
             arrived,
-            saves,
+            saver,
             events,
             frame_of,
-            hints: true,
-            windows: HashMap::new(),
+            overlays: HashMap::new(),
             painter: None,
             logger,
         });
     });
 }
 
-/// Reads the app's map until the UI thread ends, and saves the maps it is handed.
-fn follow(
-    api: ApiConnect,
-    package: String,
-    arrived: Arc<Mutex<Option<KeyMap>>>,
-    to_save: Receiver<KeyMap>,
-    wake: isize,
-    logger: Option<Arc<CompositorLogger>>,
-) {
-    let mut last: Option<KeyMap> = None;
-    let mut client: Option<HostApiClient> = None;
-    let mut warned = false;
-    let publish = |map: KeyMap, last: &mut Option<KeyMap>| {
-        if last.as_ref() != Some(&map) {
-            *arrived.lock().unwrap_or_else(|e| e.into_inner()) = Some(map.clone());
-            *last = Some(map);
-            // SAFETY: posting to a window of another thread; a stale handle only fails.
-            unsafe {
-                PostMessageW(wake as HWND, map_changed_message(), 0, 0);
-            }
-        }
-    };
-    let mut waiting: Option<KeyMap> = None;
-    loop {
-        if client.is_none() {
-            let mut connector = api();
-            client = HostApiClient::connect(&mut *connector, BUILD, API_TIMEOUT).ok();
-        }
-        if let Some(active) = client.as_mut() {
-            let result = match waiting.take() {
-                Some(map) => {
-                    let saved = active.set_key_map(&map);
-                    if saved.is_err() {
-                        // The map is kept for the next try.
-                        waiting = Some(map);
-                    }
-                    saved
-                }
-                None => active.key_maps(),
-            };
-            match result {
-                Ok(maps) => {
-                    warned = false;
-                    publish(key_map::map_of(&maps, &package), &mut last);
-                }
-                Err(why) => {
-                    if !warned {
-                        note(
-                            logger.as_deref(),
-                            &format!("key map: cannot reach the service: {why}"),
-                        );
-                        warned = true;
-                    }
-                    client = None;
-                }
-            }
-        }
-        if waiting.is_some() && client.is_some() {
-            continue;
-        }
-        match to_save.recv_timeout(MAP_POLL) {
-            Ok(map) => waiting = Some(map),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
-        }
-    }
-}
-
 /// Runs `f` on the state, unless there is none or it is in use (a call made from inside
-/// another, which then has already acted).
+/// another, which then has already acted). The words follow the user's language.
 fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
     STATE.with(|state| match state.try_borrow_mut() {
-        Ok(mut state) => state.as_mut().map(f),
+        Ok(mut state) => state.as_mut().map(|state| {
+            state.host.set_text(text());
+            f(state)
+        }),
         Err(_) => None,
     })
 }
 
 /// A task window opened.
 pub fn window_opened(window: isize, task_id: i32) {
-    let hwnd = window as HWND;
     with_state(|state| {
-        let mapper = TouchMapper::new(state.map.clone());
-        state.windows.insert(
-            hwnd as isize,
-            MappedWindow {
-                task_id,
-                mapper,
-                swallow_up: Vec::new(),
-                overlay: None,
-                editor: None,
-                note: None,
-                text_field: false,
-                captured: false,
-            },
-        );
+        let package = state.package.clone();
+        let out = state.host.window_opened(window, &package, task_id);
         // SAFETY: the window is live on this thread.
-        unsafe { state.redraw(hwnd) };
+        unsafe { state.apply(out) };
     });
 }
 
 /// A task window is closing: its touches lift and its overlay goes.
 pub fn window_closed(window: isize) {
-    let hwnd = window as HWND;
     with_state(|state| {
-        let frame = state.frame(hwnd);
-        if let Some(mut window) = state.windows.remove(&(hwnd as isize)) {
-            let lifted = window.mapper.end(MapEnd::WindowClosed);
-            // SAFETY: the window is still live on this thread while it closes.
-            unsafe { KillTimer(hwnd, TOUCH_TIMER) };
-            state.send(
-                window.task_id,
-                frame.map_or((1, 1), |f| f.task_size),
-                &lifted,
-                None,
-            );
-            if let Some(overlay) = window.overlay.take() {
-                overlay.destroy();
-            }
+        let frame_of = state.frame_of;
+        // SAFETY: the window is still live on this thread while it closes.
+        let frame = |hwnd: isize| unsafe { frame_of(hwnd as HWND) };
+        let out = state.host.window_closed(window, &frame);
+        // SAFETY: the window is still live on this thread while it closes.
+        unsafe { KillTimer(window as HWND, TOUCH_TIMER) };
+        state.send(&out.input);
+        if let Some(overlay) = state.overlays.remove(&window) {
+            overlay.destroy();
         }
     });
 }
 
-/// The map changed in the service: every window takes it, but for one being edited.
+/// The map changed in the service: every window takes it.
 pub fn map_arrived() {
     with_state(|state| {
-        let Some(map) = state
+        let Some(maps) = state
             .arrived
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -335,95 +229,63 @@ pub fn map_arrived() {
         else {
             return;
         };
-        state.map = map;
-        let hwnds: Vec<isize> = state.windows.keys().copied().collect();
-        for hwnd in hwnds {
-            let map = state.map.clone();
-            let frame = unsafe { (state.frame_of)(hwnd as HWND) };
-            if let Some(window) = state.windows.get_mut(&hwnd) {
-                let lifted = window.mapper.set_map(map);
-                let task_id = window.task_id;
-                state.send(
-                    task_id,
-                    frame.map_or((1, 1), |f| f.task_size),
-                    &lifted,
-                    Some(hwnd as HWND),
-                );
-            }
-            // SAFETY: the window is live on this thread.
-            unsafe { state.redraw(hwnd as HWND) };
-        }
+        let frame_of = state.frame_of;
+        // SAFETY: called on the windows' thread for its windows.
+        let frame = |hwnd: isize| unsafe { frame_of(hwnd as HWND) };
+        let out = state.host.set_maps(&maps, &frame);
+        // SAFETY: the windows are live on this thread.
+        unsafe { state.apply(out) };
     });
 }
 
 /// A text field of the app took the keyboard focus in the window's task, or lost it.
 pub fn text_field(window: isize, focused: bool) {
-    let hwnd = window as HWND;
     with_state(|state| {
-        let frame = unsafe { (state.frame_of)(hwnd) };
-        let Some(window) = state.windows.get_mut(&(hwnd as isize)) else {
-            return;
-        };
-        window.text_field = focused;
-        let lifted = window.mapper.set_text_field(focused);
-        let task_id = window.task_id;
-        state.send(
-            task_id,
-            frame.map_or((1, 1), |f| f.task_size),
-            &lifted,
-            Some(hwnd),
-        );
+        let frame_of = state.frame_of;
+        // SAFETY: called on the windows' thread for its windows.
+        let frame = |hwnd: isize| unsafe { frame_of(hwnd as HWND) };
+        let out = state.host.text_field(window, focused, &frame);
         // SAFETY: the window is live on this thread.
-        unsafe { state.redraw(hwnd) };
+        unsafe { state.apply(out) };
     });
 }
 
 /// The window can no longer count on hearing the releases of what the map holds (it lost the
 /// keyboard focus, a loop of the system's own took over its keys, another window took the
-/// mouse): the touches the map holds lift, as [`TouchMapper::end`] says for `why`.
+/// mouse): the touches the map holds lift, as
+/// [`dsa_host_core::key_map::TouchMapper::end`] says for `why`.
 pub fn ended(window: isize, why: MapEnd) {
-    let hwnd = window as HWND;
     with_state(|state| {
-        let frame = state.frame(hwnd);
-        let Some(window) = state.windows.get_mut(&(hwnd as isize)) else {
-            return;
-        };
-        if why == MapEnd::MouseLost {
-            // The window no longer holds the mouse for the map's buttons.
-            window.captured = false;
-        }
-        let lifted = window.mapper.end(why);
-        let task_id = window.task_id;
-        state.send(
-            task_id,
-            frame.map_or((1, 1), |f| f.task_size),
-            &lifted,
-            Some(hwnd),
-        );
+        let frame_of = state.frame_of;
+        // SAFETY: called on the windows' thread for its windows.
+        let frame = |hwnd: isize| unsafe { frame_of(hwnd as HWND) };
+        let out = state.host.ended(window, why, &frame);
+        // SAFETY: the window is live on this thread.
+        unsafe { state.apply(out) };
     });
 }
 
 /// The window moved, changed size or was minimized or restored: its overlay follows.
 pub fn window_moved(window: isize) {
-    let hwnd = window as HWND;
     with_state(|state| {
-        if state
-            .windows
-            .get(&(hwnd as isize))
-            .is_some_and(|window| window.overlay.is_some())
-        {
+        if state.overlays.contains_key(&window) {
             // SAFETY: the window is live on this thread.
-            unsafe { state.redraw(hwnd) };
+            unsafe { state.redraw(window as HWND) };
         }
     });
 }
 
 /// The window menu's "Key mapping": opens the editor, or closes it and keeps what it made.
 pub fn toggle_editor(window: isize) {
-    let hwnd = window as HWND;
     with_state(|state| {
+        let frame_of = state.frame_of;
+        // SAFETY: called on the windows' thread for its windows.
+        let frame = |hwnd: isize| unsafe { frame_of(hwnd as HWND) };
+        let out = state
+            .host
+            .toggle_editor(window, true, &frame, Instant::now());
         // SAFETY: the window is live on this thread.
-        unsafe { state.toggle_editor(hwnd, true) };
+        unsafe { state.apply(out) };
     });
 }
 
@@ -440,11 +302,7 @@ pub unsafe fn intercept(message: &MSG) -> bool {
         state
             .try_borrow()
             .ok()
-            .and_then(|state| {
-                state
-                    .as_ref()
-                    .map(|state| state.windows.contains_key(&(hwnd as isize)))
-            })
+            .and_then(|state| state.as_ref().map(|state| state.host.has(hwnd as isize)))
             .unwrap_or(false)
     }) {
         return false;
@@ -469,7 +327,12 @@ pub unsafe fn intercept(message: &MSG) -> bool {
             mouse_message(hwnd, button, message.message != WM_XBUTTONUP)
         }
         WM_TIMER if message.wParam == TOUCH_TIMER => {
-            with_state(|state| state.tick(hwnd));
+            with_state(|state| {
+                let frame_of = state.frame_of;
+                let frame = |hwnd: isize| frame_of(hwnd as HWND);
+                let out = state.host.tick(hwnd as isize, &frame, Instant::now());
+                state.apply(out);
+            });
             true
         }
         _ => false,
@@ -502,18 +365,54 @@ unsafe fn key_message(hwnd: HWND, wparam: WPARAM, lparam: LPARAM, down: bool) ->
     if wparam as u16 == VK_F4 && held(VK_MENU) {
         return false;
     }
-    with_state(|state| state.key(hwnd, code, down)).unwrap_or(false)
+    let modifiers = Modifiers {
+        ctrl: held(VK_CONTROL),
+        shift: held(VK_SHIFT),
+        alt: held(VK_MENU),
+        meta: held(VK_LWIN) || held(VK_RWIN),
+    };
+    with_state(|state| {
+        let frame_of = state.frame_of;
+        let frame = |hwnd: isize| frame_of(hwnd as HWND);
+        let (taken, out) =
+            state
+                .host
+                .key(hwnd as isize, code, down, modifiers, &frame, Instant::now());
+        state.apply(out);
+        taken
+    })
+    .unwrap_or(false)
 }
 
 unsafe fn mouse_message(hwnd: HWND, button: u32, down: bool) -> bool {
-    let Some((taken, capture)) = with_state(|state| state.mouse(hwnd, button, down)) else {
+    let mouse = MouseState {
+        has_capture: GetCapture() == hwnd,
+        buttons_held: held(VK_LBUTTON)
+            || held(VK_RBUTTON)
+            || held(VK_MBUTTON)
+            || held(VK_XBUTTON1)
+            || held(VK_XBUTTON2),
+    };
+    let Some((taken, capture)) = with_state(|state| {
+        let frame_of = state.frame_of;
+        let frame = |hwnd: isize| frame_of(hwnd as HWND);
+        let (taken, mut out) =
+            state
+                .host
+                .mouse(hwnd as isize, button, down, mouse, &frame, Instant::now());
+        // Taking or releasing the capture sends the window a message at once, so it is done
+        // once the map's state is put down.
+        let capture = out.capture.take();
+        state.apply(out);
+        (taken, capture)
+    }) else {
         return false;
     };
     match capture {
-        Some(MouseCapture::Take) => {
+        Some((_, MouseCapture::Take)) => {
             SetCapture(hwnd);
         }
-        Some(MouseCapture::Release) => {
+        Some((_, MouseCapture::Release)) => {
             ReleaseCapture();
         }
         None => {}
@@ -522,359 +421,69 @@ unsafe fn mouse_message(hwnd: HWND, button: u32, down: bool) -> bool {
 }
 
 impl State {
-    fn frame(&self, hwnd: HWND) -> Option<TaskFrame> {
-        // SAFETY: called on the windows' thread for one of its windows.
-        unsafe { (self.frame_of)(hwnd) }
-    }
-
-    /// Sends `touches` (in the task's pixels) to the task, and sets the window's timer for
-    /// what comes later when `hwnd` is given.
-    fn send(&self, task_id: i32, task_size: (u32, u32), touches: &[Touch], hwnd: Option<HWND>) {
-        let (width, height) = (task_size.0.max(1) as f32, task_size.1.max(1) as f32);
-        for touch in touches {
-            let action = match touch.phase {
-                TouchPhase::Down => PointerAction::Down,
-                TouchPhase::Move => PointerAction::Move,
-                TouchPhase::Up => PointerAction::Up,
-            };
-            let mut event = PointerEvent::new(
-                task_id,
-                action,
-                PointerTool::Touch,
-                (
-                    touch.x.clamp(0.0, width - 1.0),
-                    touch.y.clamp(0.0, height - 1.0),
-                ),
-            );
-            event.pointer_id = touch.pointer_id;
-            event.pressure = if touch.phase == TouchPhase::Up {
-                0.0
-            } else {
-                1.0
-            };
+    /// Sends the map's touches to the guest.
+    fn send(&self, events: &[PointerEvent]) {
+        for event in events {
             if input_trace_on() {
                 input_trace(
                     "app.keymap",
-                    task_id,
+                    event.task_id,
                     &format!(
-                        "phase={:?} pointer={:#x} x={:.1} y={:.1} task={}x{}",
-                        touch.phase, touch.pointer_id, event.x, event.y, task_size.0, task_size.1
+                        "phase={:?} pointer={:#x} x={:.1} y={:.1}",
+                        event.action, event.pointer_id, event.x, event.y
                     ),
                 );
             }
             // The sender ends only when the window host stops; input then has nowhere to go.
-            let _ = self.events.send(InputEvent::Pointer(event));
-        }
-        if let Some(hwnd) = hwnd {
-            self.schedule(hwnd);
+            let _ = self.events.send(InputEvent::Pointer(*event));
         }
     }
 
-    fn schedule(&self, hwnd: HWND) {
-        let due = self
-            .windows
-            .get(&(hwnd as isize))
-            .and_then(|window| window.mapper.next_due());
-        // SAFETY: a timer of a live window of this thread.
-        unsafe {
-            match due {
-                Some(due) => {
-                    let wait = due.saturating_duration_since(Instant::now()).as_millis();
-                    SetTimer(hwnd, TOUCH_TIMER, (wait as u32).max(1), None);
-                }
-                None => {
-                    KillTimer(hwnd, TOUCH_TIMER);
-                }
-            }
+    /// Does what the map asked for after a call. The mouse capture is the caller's.
+    ///
+    /// # Safety
+    ///
+    /// The windows named are live windows of this thread.
+    unsafe fn apply(&mut self, out: Effects<isize>) {
+        for line in &out.log {
+            note(self.logger.as_deref(), line);
+        }
+        self.send(&out.input);
+        if let Some(map) = out.save {
+            self.saver.save(map);
+        }
+        for window in out.timers {
+            self.schedule(window as HWND);
+        }
+        for window in out.redraw {
+            self.redraw(window as HWND);
         }
     }
 
-    fn tick(&mut self, hwnd: HWND) {
-        let frame = self.frame(hwnd);
-        let Some(window) = self.windows.get_mut(&(hwnd as isize)) else {
-            return;
-        };
-        let touches = window.mapper.tick(Instant::now());
-        let task_id = window.task_id;
-        self.send(
-            task_id,
-            frame.map_or((1, 1), |f| f.task_size),
-            &touches,
-            Some(hwnd),
-        );
-    }
-
-    fn has_controls(&self) -> bool {
-        self.map
-            .controls
-            .iter()
-            .any(key_map::KeyControl::is_assigned)
-    }
-
-    unsafe fn key(&mut self, hwnd: HWND, code: u32, down: bool) -> bool {
-        let frame = self.frame(hwnd);
-        let has_controls = self.has_controls();
-        let Some(window) = self.windows.get_mut(&(hwnd as isize)) else {
-            return false;
-        };
-        if !down {
-            if let Some(at) = window.swallow_up.iter().position(|known| *known == code) {
-                window.swallow_up.remove(at);
-                return true;
-            }
-        }
-        if down {
-            let meta = held(VK_LWIN) || held(VK_RWIN);
-            let pressed = shortcut(code, held(VK_CONTROL), held(VK_SHIFT), held(VK_MENU), meta);
-            let taken = match pressed {
-                Some(MapShortcut::Edit) => true,
-                Some(MapShortcut::Toggle | MapShortcut::Hints) => has_controls,
-                None => false,
-            };
-            if taken {
-                window.swallow_up.push(code);
-                match pressed {
-                    Some(MapShortcut::Edit) => self.toggle_editor(hwnd, true),
-                    Some(MapShortcut::Toggle) => self.toggle_on(hwnd),
-                    Some(MapShortcut::Hints) => {
-                        self.hints = !self.hints;
-                        let hwnds: Vec<isize> = self.windows.keys().copied().collect();
-                        for other in hwnds {
-                            self.redraw(other as HWND);
-                        }
-                    }
-                    None => {}
-                }
-                return true;
-            }
-        }
-        if let Some(editor) = window.editor.as_mut() {
-            // Every key is the editor's while it is open, and none reaches the app.
-            if down {
-                match editor.key(code) {
-                    EditorKey::Close => self.toggle_editor(hwnd, true),
-                    EditorKey::Changed => self.redraw(hwnd),
-                    EditorKey::Nothing => {}
-                }
-            }
-            return true;
-        }
-        if let Some(frame) = frame {
-            window
-                .mapper
-                .set_size(frame.task_size.0 as f32, frame.task_size.1 as f32);
-        }
-        let task_id = window.task_id;
-        match window
-            .mapper
-            .press(Trigger::Key(code), down, Instant::now())
-        {
-            Some(touches) => {
-                self.send(
-                    task_id,
-                    frame.map_or((1, 1), |f| f.task_size),
-                    &touches,
-                    Some(hwnd),
-                );
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// A mouse button went down or up: whether the map took it, and what the window's mouse
-    /// capture must do. A mapped button takes the mouse while it is down, so its release comes
-    /// back to the window even off it; the window lets go once the map holds no button and no
-    /// other button is down (the window's own press keeps the capture it took).
-    fn mouse(&mut self, hwnd: HWND, button: u32, down: bool) -> (bool, Option<MouseCapture>) {
-        let frame = self.frame(hwnd);
-        let Some(window) = self.windows.get_mut(&(hwnd as isize)) else {
-            return (false, None);
-        };
-        if window.editor.is_some() {
-            return (false, None);
-        }
-        if let Some(frame) = frame {
-            window
-                .mapper
-                .set_size(frame.task_size.0 as f32, frame.task_size.1 as f32);
-        }
-        let task_id = window.task_id;
-        let Some(touches) = window
-            .mapper
-            .press(Trigger::Mouse(button), down, Instant::now())
-        else {
-            return (false, None);
-        };
-        // SAFETY: reads this thread's capture.
-        let has_capture = unsafe { GetCapture() } == hwnd;
-        let capture = if down && window.mapper.holds_mouse() && !has_capture {
-            window.captured = true;
-            Some(MouseCapture::Take)
-        } else if !down
-            && window.captured
-            && !window.mapper.holds_mouse()
-            && !held(VK_LBUTTON)
-            && !held(VK_RBUTTON)
-            && !held(VK_MBUTTON)
-            && !held(VK_XBUTTON1)
-            && !held(VK_XBUTTON2)
-        {
-            window.captured = false;
-            has_capture.then_some(MouseCapture::Release)
-        } else {
-            None
-        };
-        self.send(
-            task_id,
-            frame.map_or((1, 1), |f| f.task_size),
-            &touches,
-            Some(hwnd),
-        );
-        (true, capture)
-    }
-
-    /// Ctrl+Shift+K: the map goes on or off for the app, and is kept so.
-    unsafe fn toggle_on(&mut self, hwnd: HWND) {
-        let on = !self.map.on;
-        self.map.on = on;
-        let _ = self.saves.send(self.map.clone());
-        let words = text();
-        let hwnds: Vec<isize> = self.windows.keys().copied().collect();
-        for other in hwnds {
-            let frame = self.frame(other as HWND);
-            if let Some(window) = self.windows.get_mut(&other) {
-                let lifted = window.mapper.set_on(on);
-                let task_id = window.task_id;
-                if other == hwnd as isize {
-                    window.note = Some((
-                        if on { words.on } else { words.off }.to_string(),
-                        Instant::now() + NOTE_TIME,
-                    ));
-                }
-                self.send(
-                    task_id,
-                    frame.map_or((1, 1), |f| f.task_size),
-                    &lifted,
-                    Some(other as HWND),
-                );
-            }
-            self.redraw(other as HWND);
-        }
-    }
-
-    /// Opens the editor over `hwnd`, or closes it, keeping what it made when `keep`.
-    unsafe fn toggle_editor(&mut self, hwnd: HWND, keep: bool) {
-        let frame = self.frame(hwnd);
-        let Some(window) = self.windows.get_mut(&(hwnd as isize)) else {
-            return;
-        };
-        match window.editor.take() {
-            Some(editor) => {
-                if keep {
-                    let made = editor.finished();
-                    if made != self.map {
-                        // Saved as edited, on or off as it was: a map stays off until the user
-                        // turns it on, so a map that is off says how.
-                        match made.clone().checked() {
-                            Ok(map) => {
-                                if !map.on && !map.controls.is_empty() {
-                                    let words = text();
-                                    window.note = Some((
-                                        format!("{} ({})", words.off, MapShortcut::Toggle.keys()),
-                                        Instant::now() + NOTE_TIME,
-                                    ));
-                                }
-                                self.map = map.clone();
-                                let _ = self.saves.send(map);
-                            }
-                            Err(why) => note(
-                                self.logger.as_deref(),
-                                &format!("key map: the edited map was not kept: {why}"),
-                            ),
-                        }
-                    }
-                }
-                let map = self.map.clone();
-                let hwnds: Vec<isize> = self.windows.keys().copied().collect();
-                for other in hwnds {
-                    // Each window's touches lift at their own window's size.
-                    let other_frame = self.frame(other as HWND);
-                    if let Some(window) = self.windows.get_mut(&other) {
-                        let lifted = window.mapper.set_map(map.clone());
-                        let task_id = window.task_id;
-                        self.send(
-                            task_id,
-                            other_frame.map_or((1, 1), |f| f.task_size),
-                            &lifted,
-                            Some(other as HWND),
-                        );
-                    }
-                    self.redraw(other as HWND);
-                }
+    unsafe fn schedule(&self, hwnd: HWND) {
+        match self.host.touch_due(hwnd as isize) {
+            Some(due) => {
+                let wait = due.saturating_duration_since(Instant::now()).as_millis();
+                SetTimer(hwnd, TOUCH_TIMER, (wait as u32).max(1), None);
             }
             None => {
-                let lifted = window.mapper.end(MapEnd::EditorOpened);
-                window.editor = Some(KeyMapEditor::new(self.map.clone()));
-                let task_id = window.task_id;
-                self.send(
-                    task_id,
-                    frame.map_or((1, 1), |f| f.task_size),
-                    &lifted,
-                    Some(hwnd),
-                );
-                self.redraw(hwnd);
+                KillTimer(hwnd, TOUCH_TIMER);
             }
         }
-    }
-
-    /// What the overlay over `hwnd` shows now, or `None` when nothing does.
-    fn scene(&mut self, hwnd: HWND) -> Option<Scene> {
-        let frame = self.frame(hwnd);
-        let hints = self.hints;
-        let window = self.windows.get_mut(&(hwnd as isize))?;
-        if window
-            .note
-            .as_ref()
-            .is_some_and(|(_, until)| Instant::now() >= *until)
-        {
-            window.note = None;
-        }
-        let frame = frame?;
-        let (left, top, width, height) = frame.in_client;
-        let editing = window.editor.is_some();
-        let marks = match &window.editor {
-            Some(editor) => marks(&editor.map, (left, top), (width, height), editor.selected),
-            None if hints && window.mapper.active() => {
-                marks(window.mapper.map(), (left, top), (width, height), None)
-            }
-            None => Vec::new(),
-        };
-        let note = window.note.as_ref().map(|(text, _)| text.clone());
-        if !editing && marks.is_empty() && note.is_none() {
-            return None;
-        }
-        Some(Scene {
-            marks,
-            editing,
-            note,
-            instructions: editing.then(|| text().instructions.to_string()),
-        })
     }
 
     /// Draws the overlay over `hwnd` as it is now, makes it, or destroys it when nothing
     /// shows.
     unsafe fn redraw(&mut self, hwnd: HWND) {
+        let frame_of = self.frame_of;
+        let frame = |window: isize| frame_of(window as HWND);
         let scene = if IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 {
             None
         } else {
-            self.scene(hwnd)
-        };
-        let Some(window) = self.windows.get_mut(&(hwnd as isize)) else {
-            return;
+            self.host.scene(hwnd as isize, &frame, Instant::now())
         };
         let Some(scene) = scene else {
-            if let Some(overlay) = window.overlay.take() {
+            if let Some(overlay) = self.overlays.remove(&(hwnd as isize)) {
                 overlay.destroy();
             }
             return;
@@ -892,10 +501,13 @@ impl State {
         );
         let mut origin = POINT { x: 0, y: 0 };
         ClientToScreen(hwnd, &mut origin);
-        if window.overlay.is_none() {
-            window.overlay = Overlay::create(hwnd);
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.overlays.entry(hwnd as isize)
+        {
+            if let Some(overlay) = Overlay::create(hwnd) {
+                entry.insert(overlay);
+            }
         }
-        let Some(overlay) = window.overlay.as_ref() else {
+        let Some(overlay) = self.overlays.get(&(hwnd as isize)) else {
             return;
         };
         overlay.set_editing(scene.editing);
@@ -925,26 +537,13 @@ impl State {
         }
     }
 
-    /// The overlay window `overlay` belongs to, as its task window.
+    /// The task window the overlay window `overlay` belongs to.
     fn owner_of(&self, overlay: HWND) -> Option<HWND> {
-        self.windows
+        self.overlays
             .iter()
-            .find(|(_, window)| {
-                window
-                    .overlay
-                    .as_ref()
-                    .is_some_and(|known| known.hwnd == overlay)
-            })
+            .find(|(_, known)| known.hwnd == overlay)
             .map(|(hwnd, _)| *hwnd as HWND)
     }
-}
-
-/// What the overlay draws.
-struct Scene {
-    marks: Vec<Mark>,
-    editing: bool,
-    note: Option<String>,
-    instructions: Option<String>,
 }
 
 /// The layered window over a task window's client area.
@@ -1023,22 +622,6 @@ fn point_of(lparam: LPARAM) -> (f32, f32) {
     )
 }
 
-/// The frame's own point and size, for the editor, from a client point of the window.
-fn in_frame(frame: &TaskFrame, (x, y): (f32, f32)) -> ((f32, f32), (f32, f32)) {
-    let (left, top, width, height) = frame.in_client;
-    ((x - left, y - top), (width, height))
-}
-
-/// Menu command IDs in the editor's menu.
-mod editor_menu {
-    pub const ADD: u32 = 1;
-    pub const DELETE: u32 = 20;
-    pub const RIGHT_BUTTON: u32 = 21;
-    pub const INTERVAL: u32 = 30;
-    pub const SAVE: u32 = 40;
-    pub const DISCARD: u32 = 41;
-}
-
 unsafe extern "system" fn overlay_proc(
     hwnd: HWND,
     message: u32,
@@ -1063,11 +646,11 @@ unsafe extern "system" fn overlay_proc(
             ScreenToClient(hwnd, &mut point);
             let cursor = with_state(|state| {
                 let owner = state.owner_of(hwnd)?;
-                let frame = state.frame(owner)?;
-                let window = state.windows.get(&(owner as isize))?;
-                let editor = window.editor.as_ref()?;
-                let (at, size) = in_frame(&frame, (point.x as f32, point.y as f32));
-                editor_hit(&editor.map, size, at).map(|(_, part)| part)
+                let frame_of = state.frame_of;
+                let frame = |window: isize| frame_of(window as HWND);
+                state
+                    .host
+                    .editor_part(owner as isize, (point.x as f32, point.y as f32), &frame)
             })
             .flatten();
             let shape = match cursor {
@@ -1081,26 +664,18 @@ unsafe extern "system" fn overlay_proc(
         }
         WM_LBUTTONDOWN => {
             let point = point_of(lparam);
-            with_state(|state| {
-                let Some(owner) = state.owner_of(hwnd) else {
-                    return;
-                };
-                let Some(frame) = state.frame(owner) else {
-                    return;
-                };
-                if let Some(editor) = state
-                    .windows
-                    .get_mut(&(owner as isize))
-                    .and_then(|window| window.editor.as_mut())
-                {
-                    let (at, size) = in_frame(&frame, point);
-                    editor.press(at, size);
-                    if editor.dragging() {
-                        SetCapture(hwnd);
-                    }
-                }
-                state.redraw(owner);
-            });
+            let dragging = with_state(|state| {
+                let owner = state.owner_of(hwnd)?;
+                let frame_of = state.frame_of;
+                let frame = |window: isize| frame_of(window as HWND);
+                let (dragging, out) = state.host.editor_press(owner as isize, point, &frame);
+                state.apply(out);
+                Some(dragging)
+            })
+            .flatten();
+            if dragging == Some(true) {
+                SetCapture(hwnd);
+            }
             0
         }
         WM_MOUSEMOVE => {
@@ -1109,20 +684,10 @@ unsafe extern "system" fn overlay_proc(
                 let Some(owner) = state.owner_of(hwnd) else {
                     return;
                 };
-                let Some(frame) = state.frame(owner) else {
-                    return;
-                };
-                let changed = state
-                    .windows
-                    .get_mut(&(owner as isize))
-                    .and_then(|window| window.editor.as_mut())
-                    .is_some_and(|editor| {
-                        let (at, size) = in_frame(&frame, point);
-                        editor.drag_to(at, size)
-                    });
-                if changed {
-                    state.redraw(owner);
-                }
+                let frame_of = state.frame_of;
+                let frame = |window: isize| frame_of(window as HWND);
+                let out = state.host.editor_drag(owner as isize, point, &frame);
+                state.apply(out);
             });
             0
         }
@@ -1130,13 +695,7 @@ unsafe extern "system" fn overlay_proc(
             ReleaseCapture();
             with_state(|state| {
                 if let Some(owner) = state.owner_of(hwnd) {
-                    if let Some(editor) = state
-                        .windows
-                        .get_mut(&(owner as isize))
-                        .and_then(|window| window.editor.as_mut())
-                    {
-                        editor.release();
-                    }
+                    state.host.editor_release(owner as isize);
                 }
             });
             0
@@ -1151,14 +710,8 @@ unsafe extern "system" fn overlay_proc(
                 let Some(owner) = state.owner_of(hwnd) else {
                     return;
                 };
-                let assigned = state
-                    .windows
-                    .get_mut(&(owner as isize))
-                    .and_then(|window| window.editor.as_mut())
-                    .is_some_and(|editor| editor.assign(Trigger::Mouse(button)));
-                if assigned {
-                    state.redraw(owner);
-                }
+                let out = state.host.editor_button(owner as isize, button);
+                state.apply(out);
             });
             0
         }
@@ -1173,65 +726,37 @@ unsafe extern "system" fn overlay_proc(
 /// The editor's menu at `point` of the overlay `hwnd`: add a control there, or change or
 /// remove the one there, then save or discard.
 unsafe fn editor_menu(hwnd: HWND, point: (f32, f32)) {
-    let words = text();
     // What the menu is about, read before it opens: the menu runs its own message loop.
     let target = with_state(|state| {
         let owner = state.owner_of(hwnd)?;
-        let frame = state.frame(owner)?;
-        let editor = state.windows.get(&(owner as isize))?.editor.as_ref()?;
-        let (at, size) = in_frame(&frame, point);
-        let hit = editor_hit(&editor.map, size, at).map(|(index, _)| index);
-        let control = hit.and_then(|index| editor.map.controls.get(index).cloned());
-        Some((owner, hit, control))
+        let frame_of = state.frame_of;
+        let frame = |window: isize| frame_of(window as HWND);
+        let menu = state.host.editor_menu(owner as isize, point, &frame)?;
+        Some((owner, menu, state.host.text().menu_item))
     })
     .flatten();
-    let Some((owner, hit, control)) = target else {
+    let Some((owner, menu, name)) = target else {
         return;
     };
-    let mut entries: Vec<MenuEntry> = Vec::new();
-    if let (Some(_), Some(control)) = (hit, &control) {
-        entries.push(MenuEntry::Item(MenuItem::new(
-            editor_menu::DELETE,
-            words.delete,
-        )));
-        if control.kind != ControlKind::Joystick {
-            entries.push(MenuEntry::Item(
-                MenuItem::new(editor_menu::RIGHT_BUTTON, words.right_button)
-                    .with_check(control.mouse_button == 2),
-            ));
-        }
-        if control.kind == ControlKind::Repeat {
-            for (index, ms) in REPEAT_CHOICES.iter().enumerate() {
-                let label = words.every_ms.replace("{ms}", &ms.to_string());
-                entries.push(MenuEntry::Item(
-                    MenuItem::new(editor_menu::INTERVAL + index as u32, label)
-                        .with_check(control.interval_ms == *ms),
-                ));
+    let entries: Vec<MenuEntry> = menu
+        .entries
+        .iter()
+        .map(|entry| match entry {
+            EditorMenuEntry::Separator => MenuEntry::Separator,
+            EditorMenuEntry::Item {
+                command,
+                label,
+                checked,
+                shortcut,
+            } => {
+                let mut item = MenuItem::new(command.id(), label.clone()).with_check(*checked);
+                if let Some(keys) = shortcut {
+                    item = item.with_shortcut(*keys);
+                }
+                MenuEntry::Item(item)
             }
-        }
-        entries.push(MenuEntry::Separator);
-    }
-    for (index, kind) in ControlKind::ALL.iter().enumerate() {
-        let label = match kind {
-            ControlKind::Tap => words.tap,
-            ControlKind::Hold => words.hold,
-            ControlKind::Joystick => words.joystick,
-            ControlKind::Swipe => words.swipe,
-            ControlKind::Repeat => words.repeat,
-        };
-        entries.push(MenuEntry::Item(MenuItem::new(
-            editor_menu::ADD + index as u32,
-            label,
-        )));
-    }
-    entries.push(MenuEntry::Separator);
-    entries.push(MenuEntry::Item(
-        MenuItem::new(editor_menu::SAVE, words.save_close).with_shortcut("Esc"),
-    ));
-    entries.push(MenuEntry::Item(MenuItem::new(
-        editor_menu::DISCARD,
-        words.discard,
-    )));
+        })
+        .collect();
     let mut screen = POINT {
         x: point.0 as i32,
         y: point.1 as i32,
@@ -1244,47 +769,19 @@ unsafe fn editor_menu(hwnd: HWND, point: (f32, f32)) {
             y: screen.y,
         },
         entries: &entries,
-        name: words.menu_item,
+        name,
         keyboard: false,
     });
-    let Some(chosen) = chosen else {
+    let Some(command) = chosen.and_then(EditorCommand::from_id) else {
         return;
     };
     with_state(|state| {
-        let Some(frame) = state.frame(owner) else {
-            return;
-        };
-        match chosen {
-            editor_menu::SAVE => return state.toggle_editor(owner, true),
-            editor_menu::DISCARD => return state.toggle_editor(owner, false),
-            _ => {}
-        }
-        let Some(editor) = state
-            .windows
-            .get_mut(&(owner as isize))
-            .and_then(|window| window.editor.as_mut())
-        else {
-            return;
-        };
-        let (at, size) = in_frame(&frame, point);
-        match (chosen, hit) {
-            (editor_menu::DELETE, Some(index)) => editor.delete(index),
-            (editor_menu::RIGHT_BUTTON, Some(index)) => {
-                editor.selected = Some(index);
-                editor.assign(Trigger::Mouse(2));
-            }
-            (id, Some(index))
-                if (editor_menu::INTERVAL..editor_menu::INTERVAL + REPEAT_CHOICES.len() as u32)
-                    .contains(&id) =>
-            {
-                editor.set_interval(index, REPEAT_CHOICES[(id - editor_menu::INTERVAL) as usize]);
-            }
-            (id, _) if (editor_menu::ADD..editor_menu::ADD + 5).contains(&id) => {
-                editor.add(ControlKind::ALL[(id - editor_menu::ADD) as usize], at, size);
-            }
-            _ => {}
-        }
-        state.redraw(owner);
+        let frame_of = state.frame_of;
+        let frame = |window: isize| frame_of(window as HWND);
+        let out = state
+            .host
+            .editor_command(owner as isize, &menu, command, &frame, Instant::now());
+        state.apply(out);
     });
 }
 
@@ -1477,21 +974,19 @@ impl Painter {
             Ok(())
         };
         let (width, height) = (size.0 as f32, size.1 as f32);
+        let paint = |(r, g, b, a): (f32, f32, f32, f32)| color(r, g, b, a);
+        let rect_of = |r: [f32; 4]| D2D_RECT_F {
+            left: r[0],
+            top: r[1],
+            right: r[2],
+            bottom: r[3],
+        };
         if scene.editing {
             // The game shows dimmed under the editor, so the controls stand out.
-            brush.SetColor(&color(0.0, 0.0, 0.0, 0.25));
-            target.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: width,
-                    bottom: height,
-                },
-                &brush,
-            );
+            brush.SetColor(&paint(OverlayStyle::DIM));
+            target.FillRectangle(&rect_of([0.0, 0.0, width, height]), &brush);
         }
-        let accent = color(0.30, 0.65, 1.0, 1.0);
-        let line = 2.0 * scale;
+        let line = OverlayStyle::LINE * scale;
         for mark in &scene.marks {
             let ellipse = D2D1_ELLIPSE {
                 point: Vector2 {
@@ -1502,7 +997,7 @@ impl Painter {
                 radiusY: mark.radius,
             };
             if let Some((end_x, end_y)) = mark.swipe_end {
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.8));
+                brush.SetColor(&paint(OverlayStyle::SWIPE));
                 target.DrawLine(
                     Vector2 {
                         X: mark.centre.0,
@@ -1513,77 +1008,53 @@ impl Painter {
                     line,
                     None::<&ID2D1StrokeStyle>,
                 );
+                let radius = OverlayStyle::SWIPE_END_RADIUS * scale;
                 let end = D2D1_ELLIPSE {
                     point: Vector2 { X: end_x, Y: end_y },
-                    radiusX: 5.0 * scale,
-                    radiusY: 5.0 * scale,
+                    radiusX: radius,
+                    radiusY: radius,
                 };
                 target.FillEllipse(&end, &brush);
             }
-            brush.SetColor(&color(
-                0.0,
-                0.0,
-                0.0,
-                if scene.editing { 0.55 } else { 0.35 },
-            ));
+            brush.SetColor(&paint(OverlayStyle::fill(scene.editing)));
             target.FillEllipse(&ellipse, &brush);
-            let outline = if mark.selected {
-                accent
-            } else if mark.assigned {
-                color(1.0, 1.0, 1.0, 0.85)
-            } else {
-                color(1.0, 0.55, 0.2, 0.9)
-            };
-            brush.SetColor(&outline);
-            target.DrawEllipse(
-                &ellipse,
-                &brush,
-                if mark.selected { line * 2.0 } else { line },
-                None::<&ID2D1StrokeStyle>,
-            );
-            let box_half = mark.radius.max(18.0 * scale);
-            let rect = D2D_RECT_F {
-                left: mark.centre.0 - box_half,
-                top: mark.centre.1 - box_half,
-                right: mark.centre.0 + box_half,
-                bottom: mark.centre.1 + box_half,
-            };
-            let px = (mark.radius * 0.5).clamp(10.0 * scale, 22.0 * scale);
-            text(&mark.label, px, true, rect, color(1.0, 1.0, 1.0, 0.95))?;
+            let (outline, ring_width) = OverlayStyle::ring(mark.selected, mark.assigned, scale);
+            brush.SetColor(&paint(outline));
+            target.DrawEllipse(&ellipse, &brush, ring_width, None::<&ID2D1StrokeStyle>);
+            let (box_half, px) = OverlayStyle::label(mark.radius, scale);
+            let rect = rect_of([
+                mark.centre.0 - box_half,
+                mark.centre.1 - box_half,
+                mark.centre.0 + box_half,
+                mark.centre.1 + box_half,
+            ]);
+            text(&mark.label, px, true, rect, paint(OverlayStyle::LABEL))?;
         }
         let banner = |words: &str, top: f32| -> windows::core::Result<()> {
-            let margin = 12.0 * scale;
-            let box_width = (width - 2.0 * margin).min(720.0 * scale);
-            let box_height = 64.0 * scale;
-            let left = (width - box_width) / 2.0;
-            let rect = D2D_RECT_F {
-                left,
-                top,
-                right: left + box_width,
-                bottom: top + box_height,
-            };
-            brush.SetColor(&color(0.12, 0.12, 0.12, 0.88));
+            let (outer, inner) = OverlayStyle::banner(width, top, scale);
+            brush.SetColor(&paint(OverlayStyle::BANNER));
             target.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
-                    rect,
-                    radiusX: 8.0 * scale,
-                    radiusY: 8.0 * scale,
+                    rect: rect_of(outer),
+                    radiusX: OverlayStyle::BANNER_RADIUS * scale,
+                    radiusY: OverlayStyle::BANNER_RADIUS * scale,
                 },
                 &brush,
             );
-            let inner = D2D_RECT_F {
-                left: rect.left + margin,
-                top: rect.top,
-                right: rect.right - margin,
-                bottom: rect.bottom,
-            };
-            text(words, 13.0 * scale, false, inner, color(1.0, 1.0, 1.0, 1.0))
+            text(
+                words,
+                OverlayStyle::BANNER_TEXT_SIZE * scale,
+                false,
+                rect_of(inner),
+                paint(OverlayStyle::BANNER_TEXT),
+            )
         };
+        let (instructions_top, note_top) = OverlayStyle::banner_tops(height, scale);
         if let Some(instructions) = &scene.instructions {
-            banner(instructions, 48.0 * scale)?;
+            banner(instructions, instructions_top)?;
         }
         if let Some(words) = &scene.note {
-            banner(words, height / 2.0 - 32.0 * scale)?;
+            banner(words, note_top)?;
         }
         target.EndDraw(None, None)?;
         let _ = &self.factory;
@@ -1603,17 +1074,5 @@ mod tests {
         for item in super::super::system_menu::ALL {
             assert_ne!(super::super::system_menu::command(item), MENU_COMMAND);
         }
-    }
-
-    #[test]
-    fn fr44_a_point_of_the_window_is_made_a_point_of_the_frame() {
-        let frame = TaskFrame {
-            task_size: (1000, 500),
-            in_client: (100.0, 50.0, 1000.0, 500.0),
-        };
-        assert_eq!(
-            in_frame(&frame, (600.0, 300.0)),
-            ((500.0, 250.0), (1000.0, 500.0))
-        );
     }
 }

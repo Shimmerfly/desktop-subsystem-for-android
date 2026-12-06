@@ -30,11 +30,11 @@ impl GuestLauncher for FakeVm {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         *self.secret.lock().unwrap() = Some(secret.clone());
         self.starts += 1;
-        *self.slot.lock().unwrap() = Some(Guid::new(self.starts, 0, 0, [0; 8]));
+        self.slot.set(Some(Guid::new(self.starts, 0, 0, [0; 8])));
         Ok(())
     }
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
-        *self.slot.lock().unwrap() = None;
+        self.slot.set(None);
         Ok(())
     }
 }
@@ -48,11 +48,11 @@ struct Bindings {
 }
 
 fn host() -> (Session, VmIdSlot, Bindings) {
-    let slot: VmIdSlot = Arc::default();
+    let slot = VmIdSlot::default();
     let bindings = Bindings::default();
     let record = Arc::clone(&bindings.connectors);
     let listener = VmBoundListener::new(
-        Arc::clone(&slot),
+        slot.clone(),
         Box::new(move |vm_id| {
             let (listener, connector) = memory::pair();
             record.lock().unwrap().push((vm_id, connector));
@@ -60,7 +60,7 @@ fn host() -> (Session, VmIdSlot, Bindings) {
         }),
     );
     let launcher = FakeVm {
-        slot: Arc::clone(&slot),
+        slot: slot.clone(),
         starts: 0,
         secret: Arc::clone(&bindings.secret),
     };
@@ -124,11 +124,7 @@ fn fr2_the_host_reaches_active_through_the_vm_bound_listener_and_the_handshake()
 
     session.stop();
     assert!(session.wait_for(SessionState::Stopped, WAIT));
-    assert_eq!(
-        *slot.lock().unwrap(),
-        None,
-        "the stopped VM's ID is withdrawn"
-    );
+    assert_eq!(slot.get(), None, "the stopped VM's ID is withdrawn");
 }
 
 #[test]
@@ -163,7 +159,7 @@ fn nfr5_a_guest_that_dies_leaves_the_host_listening_for_the_next_vm() {
     // The guest VM dies and its channel closes.
     drop(guest1);
     assert!(session.wait_for(SessionState::Stopped, WAIT));
-    assert_eq!(*slot.lock().unwrap(), None, "the dead VM's ID is withdrawn");
+    assert_eq!(slot.get(), None, "the dead VM's ID is withdrawn");
 
     // The host remains alive and can start a new VM.
     session.start();

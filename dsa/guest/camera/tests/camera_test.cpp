@@ -7,15 +7,25 @@
 // and the JPEG trailer Android reads a still's length from. The protocol folder is the only
 // argument.
 
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "camera_messages.h"
+#include "fake_port_news.h"
 #include "frame_copy.h"
+#include "list_follower.h"
 #include "stream_config.h"
 #include "test_main.h"
 
@@ -565,6 +575,149 @@ TEST(fr26_a_still_carries_its_length_at_the_buffer_end) {
 
 TEST(fr26_a_frame_has_its_length_in_front) {
     EXPECT_EQ(withLength({1, 2, 3}), (std::vector<uint8_t>{3, 0, 0, 0, 1, 2, 3}));
+}
+
+// What a follower was given, for a test to wait on.
+struct Heard {
+    std::mutex lock;
+    std::condition_variable changed;
+    std::vector<std::vector<HostCamera>> lists;
+    int connects = 0;
+
+    bool waitFor(size_t lists_, std::chrono::seconds within) {
+        std::unique_lock<std::mutex> held(lock);
+        return changed.wait_for(held, within, [&] { return lists.size() >= lists_; });
+    }
+};
+
+TEST(fr26_the_guest_hears_camera_changes_from_the_host_and_never_asks) {
+    int ends[2];
+    EXPECT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends), 0);
+    const int host = ends[0];
+    const int guest = ends[1];
+    const std::vector<uint8_t> list = withLength(vector("camera_list"));
+    EXPECT_TRUE(write(host, list.data(), list.size()) == static_cast<ssize_t>(list.size()));
+
+    Heard heard;
+    dsa::device_ports::FakePortNews news;
+    CameraListFollower follower(
+        [&](std::string* error) {
+            std::lock_guard<std::mutex> held(heard.lock);
+            if (heard.connects++ == 0) {
+                return guest;
+            }
+            *error = "the host's camera port is not open";
+            return -1;
+        },
+        [&](std::vector<HostCamera> cameras) {
+            {
+                std::lock_guard<std::mutex> held(heard.lock);
+                heard.lists.push_back(std::move(cameras));
+            }
+            heard.changed.notify_all();
+        },
+        [](const std::string&) {}, news);
+    follower.start();
+    {
+        std::lock_guard<std::mutex> held(heard.lock);
+        EXPECT_EQ(heard.lists.size(), 1u);
+        EXPECT_EQ(heard.lists[0].size(), 1u);
+    }
+
+    // While nothing changes, the guest neither connects again nor sends anything.
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    uint8_t byte = 0;
+    EXPECT_TRUE(recv(host, &byte, 1, MSG_DONTWAIT) < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+    {
+        std::lock_guard<std::mutex> held(heard.lock);
+        EXPECT_EQ(heard.connects, 1);
+        EXPECT_EQ(heard.lists.size(), 1u);
+    }
+
+    // A change the host sends arrives on the same connection.
+    EXPECT_TRUE(write(host, list.data(), list.size()) == static_cast<ssize_t>(list.size()));
+    EXPECT_TRUE(heard.waitFor(2, std::chrono::seconds(5)));
+    EXPECT_EQ(follower.connections(), 1u);
+
+    // The host going away takes its cameras with it.
+    close(host);
+    EXPECT_TRUE(heard.waitFor(3, std::chrono::seconds(5)));
+    {
+        std::lock_guard<std::mutex> held(heard.lock);
+        EXPECT_TRUE(heard.lists.size() >= 3 && heard.lists[2].empty());
+    }
+    follower.stop();
+}
+
+TEST(fr26_a_follower_with_no_host_waits_for_the_host_to_listen_and_never_tries_on_a_timer) {
+    int ends[2];
+    EXPECT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends), 0);
+    const int host = ends[0];
+    const int guest = ends[1];
+    const std::vector<uint8_t> list = withLength(vector("camera_list"));
+
+    Heard heard;
+    bool serving = false;
+    dsa::device_ports::FakePortNews news;
+    CameraListFollower follower(
+        [&](std::string* error) {
+            std::lock_guard<std::mutex> held(heard.lock);
+            ++heard.connects;
+            if (serving) {
+                return guest;
+            }
+            *error = "the host's camera port is not open";
+            return -1;
+        },
+        [&](std::vector<HostCamera> cameras) {
+            {
+                std::lock_guard<std::mutex> held(heard.lock);
+                heard.lists.push_back(std::move(cameras));
+            }
+            heard.changed.notify_all();
+        },
+        [](const std::string&) {}, news);
+    follower.start();
+
+    // Nobody serves the port: the follower tried once and now only waits for the host's word.
+    EXPECT_TRUE(news.waitForWaiter(std::chrono::seconds(5)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    {
+        std::lock_guard<std::mutex> held(heard.lock);
+        EXPECT_EQ(heard.connects, 1);
+        EXPECT_TRUE(heard.lists.empty());
+    }
+    EXPECT_EQ(news.looks(), 1u);
+
+    // The host listens again and says so: the follower connects at once and hears the list.
+    {
+        std::lock_guard<std::mutex> held(heard.lock);
+        serving = true;
+    }
+    EXPECT_TRUE(write(host, list.data(), list.size()) == static_cast<ssize_t>(list.size()));
+    news.portListening();
+    EXPECT_TRUE(heard.waitFor(1, std::chrono::seconds(5)));
+    {
+        std::lock_guard<std::mutex> held(heard.lock);
+        EXPECT_EQ(heard.connects, 2);
+    }
+    follower.stop();
+    close(host);
+}
+
+TEST(fr26_a_follower_waiting_for_the_host_stops_at_once) {
+    dsa::device_ports::FakePortNews news;
+    CameraListFollower follower(
+        [](std::string* error) {
+            *error = "the host's camera port is not open";
+            return -1;
+        },
+        [](std::vector<HostCamera>) {}, [](const std::string&) {}, news);
+    follower.start();
+    EXPECT_TRUE(news.waitForWaiter(std::chrono::seconds(5)));
+    const auto before = std::chrono::steady_clock::now();
+    follower.stop();
+    EXPECT_TRUE(std::chrono::steady_clock::now() - before < std::chrono::seconds(1));
 }
 
 int main(int argc, char** argv) {

@@ -23,6 +23,9 @@ DeviceAllow=/dev/vhost-net rw
 DeviceAllow=/dev/net/tun rw
 # Advanced networking hands the VM a macvtap on the LAN, a /dev/tapN of its own.
 DeviceAllow=char-macvtap rw
+# The IIO sensors' device nodes, whose buffers the service sets up and lends to each user's
+# device lender (/run/dsa/sensors.sock), so the lender hears of each new reading.
+DeviceAllow=char-iio r
 CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN CAP_NET_ADMIN CAP_SYS_RESOURCE CAP_SYS_NICE
 NoNewPrivileges=yes
 ProtectSystem=full

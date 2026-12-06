@@ -731,7 +731,7 @@ pub fn thread_of(key: &str) -> Option<String> {
 
 /// The alerts the service raised, and which of them each user was told.
 #[derive(Default)]
-pub struct UpdateAlerts(Mutex<Board>);
+pub struct UpdateAlerts(Mutex<Board>, crate::queue::Bells);
 
 #[derive(Default)]
 struct Board {
@@ -758,7 +758,14 @@ impl UpdateAlerts {
         if board.raised.len() > KEPT {
             board.raised.remove(0);
         }
+        drop(board);
+        self.1.ring();
         true
+    }
+
+    /// Rings `bell` each time an alert is raised.
+    pub fn ring_on(&self, bell: &crate::queue::Bell) {
+        self.1.add(bell.clone());
     }
 
     /// Every alert raised and kept, in the order they were raised.

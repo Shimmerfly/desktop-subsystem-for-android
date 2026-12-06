@@ -7,9 +7,10 @@ use crate::api::{Failure, Problem};
 use crate::i18n::{tr, trf};
 use crate::model::{
     AdbAutoConnectState, AltStore, AndroidVersion, App, AppWindow, ArmTranslation, Backup,
-    BackupJob, DnsResolver, DpiScaling, FullScreenPlace, GameApp, Gapps, GappsState, GuestMemory,
-    HostRole, ImportedCertificate, KeyProtection, KeyProtectionShown, Memory, MemoryShare, Network,
-    NetworkMode, Outcome, ProgramUpdateAnswer, ProgramUpdatePhase, State, Status, ALL_FOLDERS,
+    BackupJob, DnsResolver, DpiScaling, FullScreenPlace, GameApp, Gamepad, GamepadList, Gapps,
+    GappsState, GuestMemory, HostRole, ImportedCertificate, KeyMapEntry, KeyProtection,
+    KeyProtectionShown, Memory, MemoryShare, Network, NetworkMode, Outcome, ProgramUpdateAnswer,
+    ProgramUpdatePhase, State, Status, ALL_FOLDERS,
 };
 
 /// The dsa commands the Advanced page's command line group shows, each on its own row with a
@@ -229,7 +230,7 @@ pub fn guest_rows(guest: &GuestMemory) -> Vec<MemoryRow> {
             tr("Kernel caches the kernel can free on demand."),
             guest.slab_reclaimable_kb,
         ),
-        row(tr("Shared memory"), tr("Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."), guest.shmem_kb),
+        row(tr("Shared memory"), tr("Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."), guest.shmem_kb),
         row(
             tr("Compressed memory"),
             trf(
@@ -558,6 +559,120 @@ pub fn game_detail(app: &GameApp) -> String {
     }
 }
 
+/// The note over the Games page's controllers: that they are read only once the user is
+/// signed in to the desktop, or that none is connected; `None` when there are controllers
+/// to list.
+pub fn gamepads_note(list: &GamepadList) -> Option<String> {
+    if !list.watched {
+        Some(tr(
+            "Controllers are read once you are signed in to your desktop.",
+        ))
+    } else if list.controllers.is_empty() {
+        Some(tr("No game controller is connected."))
+    } else {
+        None
+    }
+}
+
+/// What the Games page calls a controller: its name, or its key when it has none.
+pub fn gamepad_label(pad: &Gamepad) -> String {
+    if pad.name.is_empty() {
+        pad.key.clone()
+    } else {
+        pad.name.clone()
+    }
+}
+
+/// How a controller is connected, in words.
+pub fn gamepad_link(pad: &Gamepad) -> String {
+    match pad.link.as_str() {
+        "wired" => tr("Wired"),
+        "wireless" => tr("Wireless"),
+        "bluetooth" => tr("Bluetooth"),
+        _ => tr("Connection unknown"),
+    }
+}
+
+/// The line under a controller's name: how the host reads it, then how it is connected.
+pub fn gamepad_detail(pad: &Gamepad) -> String {
+    let link = gamepad_link(pad);
+    if pad.interface.is_empty() {
+        link
+    } else {
+        trf("{0} · {1}", &[&pad.interface, &link])
+    }
+}
+
+/// A controller's battery, or `None` when it does not say.
+pub fn gamepad_battery(pad: &Gamepad) -> Option<String> {
+    pad.battery_percent
+        .map(|percent| trf("Battery about {0}%", &[&percent.to_string()]))
+}
+
+/// What a controller's row says under its name: its detail, and its battery on a line of its
+/// own when it says.
+pub fn gamepad_subtitle(pad: &Gamepad) -> String {
+    match gamepad_battery(pad) {
+        Some(battery) => format!("{}\n{battery}", gamepad_detail(pad)),
+        None => gamepad_detail(pad),
+    }
+}
+
+/// The input test's values: the buttons held, the sticks and the triggers now.
+pub fn gamepad_values(pad: &Gamepad) -> String {
+    let input = &pad.input;
+    let held = if input.held.is_empty() {
+        tr("none")
+    } else {
+        input.held.join(" ")
+    };
+    let numbers = [
+        input.left_x,
+        input.left_y,
+        input.right_x,
+        input.right_y,
+        input.left_trigger,
+        input.right_trigger,
+    ]
+    .map(|n| n.to_string());
+    trf(
+        "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}",
+        &[
+            &held,
+            &numbers[0],
+            &numbers[1],
+            &numbers[2],
+            &numbers[3],
+            &numbers[4],
+            &numbers[5],
+        ],
+    )
+}
+
+/// What the Games page calls an app's key map: the app's name, or its package when it has
+/// none.
+pub fn key_map_label(map: &KeyMapEntry) -> String {
+    if map.label.is_empty() {
+        map.package.clone()
+    } else {
+        map.label.clone()
+    }
+}
+
+/// The line under a key map: how many controls it has and the keys of each.
+pub fn key_map_detail(map: &KeyMapEntry) -> String {
+    let labels: Vec<&str> = map.controls.iter().map(|c| c.label.as_str()).collect();
+    trf(
+        "{0} controls: {1}",
+        &[&map.controls.len().to_string(), &labels.join(", ")],
+    )
+}
+
+/// The name a key map file gets when it is exported: the app's package.
+pub fn key_map_file_name(package: &str) -> String {
+    format!("{package}.keymap.json")
+}
+
 /// The apps of the Games page's Add app picker that match `query` by name or package, in the
 /// order the service gave them.
 pub fn filter_games<'a>(apps: &'a [GameApp], query: &str) -> Vec<&'a GameApp> {
@@ -845,6 +960,22 @@ pub fn run_as_arm_next(label: &str, on: bool, outcome: &Outcome) -> RunAsArmNext
 /// page lists them.
 pub const ROOT_LEVELS: [&str; 3] = ["off", "ask", "remember"];
 
+/// The two ways an account's root requests are approved, "admin" first, the default.
+pub const ROOT_APPROVALS: [&str; 2] = ["admin", "owner"];
+
+/// The approval modes as the Advanced page lists them, in the order of [`ROOT_APPROVALS`].
+pub fn root_approval_choices() -> Vec<String> {
+    vec![tr("An administrator (default)"), tr("Only you")]
+}
+
+/// Where `mode` is among [`ROOT_APPROVALS`]; an unknown mode shows as the default.
+pub fn root_approval_index(mode: &str) -> u32 {
+    ROOT_APPROVALS
+        .iter()
+        .position(|known| *known == mode)
+        .unwrap_or(0) as u32
+}
+
 /// The root levels as the Apps page lists them.
 pub fn root_choices() -> Vec<String> {
     vec![
@@ -927,6 +1058,82 @@ pub fn root_log_text(log_dir: Option<&str>) -> String {
         ),
         None => tr("Each request is kept in the service log with the app, the time, whether it was approved and the command."),
     }
+}
+
+/// The root item's notice when this computer's polkit keeps no record of the administrator who
+/// approved a root request: its title, and what is missing with the command that turns the
+/// record on. `None` when the service did not say so.
+pub fn root_record_notice(unrecorded: bool) -> Option<(String, String)> {
+    unrecorded.then(|| {
+        (
+            tr("polkit does not record the approving administrator"),
+            trf(
+                "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}",
+                &[dsa_host_core::ui_text::root_approval::POLKIT_INFO_COMMAND],
+            ),
+        )
+    })
+}
+
+/// What a setting the organization's policy decides says beside its lock.
+pub fn managed_text() -> String {
+    tr("Managed by your organization")
+}
+
+/// A row's subtitle with the organization's lock: "Managed by your organization" first, then
+/// what the row says anyway, so the reason it cannot be changed is read before the rest.
+pub fn managed_subtitle(subtitle: &str, managed: bool) -> String {
+    match (managed, subtitle.is_empty()) {
+        (false, _) => subtitle.to_string(),
+        (true, true) => managed_text(),
+        (true, false) => format!("{}\n{subtitle}", managed_text()),
+    }
+}
+
+/// The install policy's modes, in the order the Management item lists them: each mode's name
+/// as `dsa settings set install-policy` takes it, its title and what it lets through.
+pub fn install_modes() -> Vec<(&'static str, String, String)> {
+    dsa_host_core::install_policy::MODES
+        .iter()
+        .map(|mode| {
+            use dsa_host_core::install_policy::Mode;
+            let (title, explanation) = match mode {
+                Mode::Open => (
+                    "Open (default)",
+                    "Every install goes through, as on any Android.",
+                ),
+                Mode::NoSideload => (
+                    "Block external APKs",
+                    "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist.",
+                ),
+                Mode::Allowlist => (
+                    "Allowlist only",
+                    "Only APKs signed by a certificate on the allowlist install, even from a store app.",
+                ),
+            };
+            (mode.code(), tr(title), tr(explanation))
+        })
+        .collect()
+}
+
+/// Where `mode` is among [`install_modes`]; an unknown mode shows as the default, Open.
+pub fn install_mode_index(mode: &str) -> usize {
+    dsa_host_core::install_policy::MODES
+        .iter()
+        .position(|known| known.code() == mode)
+        .unwrap_or(0)
+}
+
+/// An allowlist entry's row: the package it allows as the title, or that it allows any app the
+/// certificate signs, and the certificate under it.
+pub fn allowlist_entry(entry: &str) -> (String, String) {
+    let mut words = entry.split_whitespace();
+    let sha256 = words.next().unwrap_or_default();
+    let title = match words.next() {
+        Some(package) => package.to_string(),
+        None => tr("Any app this certificate signs"),
+    };
+    (title, trf("SHA-256 {0}", &[sha256]))
 }
 
 /// Why Android refused to uninstall an app, in words.
@@ -1051,7 +1258,7 @@ pub fn gapps_status(gapps: &Gapps) -> String {
     if gapps.services_update_needed() {
         format!(
             "{status}\n{}",
-            tr("The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made.")
+            tr("The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts,\nDSA downloads the packages for this Android and the next Android version again and takes the services from the latter.\nInstall Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made.")
         )
     } else {
         status
@@ -1068,7 +1275,7 @@ fn gapps_state_text(gapps: &Gapps, package: &str) -> String {
             tr("Removed. The Google apps stay in Android until it restarts.")
         }
         GappsState::ReinstallNeeded => trf(
-            "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now.",
+            "{0} needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now.",
             &[package],
         ),
         GappsState::Installed if gapps.package.is_some() => trf("Installed: {0}.", &[package]),
@@ -1128,10 +1335,22 @@ pub fn alt_store_status(store: &AltStore, installing: bool, failure: Option<&Fai
             &[&problem_text(failure).replace('\n', " ")],
         );
     }
+    if store.blocked_by_google_play() {
+        return tr("Not available while Google Play is installed: microG takes the same package names. Remove Google Play first.");
+    }
     match (store.installed, store.version.is_empty()) {
         (true, false) => trf("Installed, version {0}", &[&store.version]),
         (true, true) => tr("Installed"),
         (false, _) => tr("Not installed"),
+    }
+}
+
+/// Why Google Play cannot be installed now, or nothing when it can.
+pub fn gapps_blocked_text(gapps: &Gapps) -> String {
+    if gapps.blocked() {
+        tr("Not available while microG is installed: Google Play takes the same package names. Uninstall microG first.")
+    } else {
+        String::new()
     }
 }
 
@@ -1921,4 +2140,45 @@ pub fn last_reason_text(reason: &str, lang: dsa_host_core::ui_language::UiLangua
 /// The language this app's session shows messages in, as gettext picks it.
 pub fn session_language() -> dsa_host_core::ui_language::UiLanguage {
     dsa_host_core::ui_language::UiLanguage::from_posix_env(|name| std::env::var(name).ok())
+}
+
+/// What a live page's watch does after one of the page's own events: it is mapped or
+/// unmapped, or its window is suspended (minimised, hidden or fully covered) or comes back.
+/// The Memory page follows one `dsa memory --watch` while it is seen, and none while not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveStep {
+    /// Start the watch.
+    Start,
+    /// End the watch.
+    Stop,
+    /// Leave the watch as it is.
+    Keep,
+}
+
+/// Whether a live page's watch runs, and what each of its events does to it.
+#[derive(Debug, Default)]
+pub struct LiveRefresh {
+    running: bool,
+}
+
+impl LiveRefresh {
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    /// The page is `mapped` (shown, with every parent shown) and its window `suspended` or not.
+    pub fn seen(&mut self, mapped: bool, window_suspended: bool) -> LiveStep {
+        let wanted = mapped && !window_suspended;
+        match (wanted, self.running) {
+            (true, false) => {
+                self.running = true;
+                LiveStep::Start
+            }
+            (false, true) => {
+                self.running = false;
+                LiveStep::Stop
+            }
+            _ => LiveStep::Keep,
+        }
+    }
 }

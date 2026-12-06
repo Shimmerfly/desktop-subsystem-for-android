@@ -1036,6 +1036,10 @@ Microsoft および Google とは提携しておらず、両社による承認�
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android は Google LLC の商標です。</value>
   </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
+  </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>フォルダーを開けませんでした</value>
   </data>
@@ -2557,6 +2561,33 @@ Android イメージ、そのビルド プロパティ、SELinux はそのまま
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>各要求は、アプリ、時刻、承認されたかどうか、コマンドとともにサービスのログに記録されます。</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>root 要求を承認する人</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>このアカウントだけの設定です。本人のみに切り替えるには管理者の承認が 1 回必要で、元に戻すときは不要です。</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>管理者 (既定)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>本人のみ</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>root 要求をオンにする</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Android アプリの root 要求を誰が承認するかを選んでください。後でこのページで変更できます。</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>要求のたびにユーザー アカウント制御が管理者に確認します。別のアカウントが承認した場合は、続けて Windows Hello で本人であることを確認します。</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>要求のたびに Windows Hello (または Windows のパスワード) で本人であることだけを確認します。この選択は管理者が 1 回承認します。</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>オンにする</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>アプリごとのレベルは [アプリ] ページで選びます。各ユーザーは、自分の Android のアプリについて選びます。</value>
   </data>
@@ -2767,6 +2798,12 @@ Android はこれを拒否します。</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>開く</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Google Play がインストールされている間は使用できません。microG は同じパッケージ名を使います。先に Google Play を削除してください。</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>microG がインストールされている間は使用できません。Google Play は同じパッケージ名を使います。先に microG をアンインストールしてください。</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>ゲーム</value>
   </data>
@@ -2909,5 +2946,92 @@ Android はこれを拒否します。</value>
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA キー割り当て (*.json)</value>
+  </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>組織のポリシーによりインストールがブロックされました</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>この PC には {0} をインストールできません: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>組織によって管理されています</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>管理</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>変更できませんでした</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>管理者の承認を待っています</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>この変更はより多くのアプリを許可するため、Windows がこの PC の管理者に承認を求めます。承認されると適用されます。</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>アプリのインストール</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>この PC のすべてのユーザーについて、Android にインストールできるアプリを決めます。制限を緩めるには管理者の承認が必要です。</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>すべて許可</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>入手元にかかわらず、すべてのインストールを許可します。</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>外部 APK をブロック</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>インストール済みのストアのアプリと、署名が許可リストにある APK だけをインストールします。</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>許可リストのみ</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>ストアのアプリも含め、署名が許可リストにあるアプリだけをインストールします。</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>許可された署名者</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>これらの証明書で署名されたアプリは制限モードでもインストールできます。証明書ごと、またはパッケージ 1 つを許可します。</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>許可リストにはまだ署名者がありません。</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>この証明書で署名されたすべてのアプリ</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>証明書の SHA-256: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>削除</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>署名者を追加</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>証明書の SHA-256 を貼り付け、そのアプリだけを許可するならパッケージ名も入力します。追加には管理者の承認が必要です。</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256 (16 進数 64 桁、コロン可)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>証明書の SHA-256</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>パッケージ名 (省略可)、例: com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>パッケージ名</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>追加</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>証明書の SHA-256 は 16 進数 (0 から 9、A から F) 64 桁です。コロンはあってもなくてもかまいません。</value>
   </data>
 </root>

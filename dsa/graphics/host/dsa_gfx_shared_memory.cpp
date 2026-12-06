@@ -12,6 +12,7 @@
  */
 
 #include "dsa_gfx_backend.h"
+#include "dsa_gfx_memory.h"
 
 #include <atomic>
 #include <cstdio>
@@ -115,6 +116,9 @@ extern "C" DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory(uint8_t* data,
         dsa_gfx_log_line('W', line);
         return -1;
     }
+    /* Grants an earlier renderer made were revoked by the attach: the trim takes them back
+     * once the guest lets go. */
+    dsa_gfx_trim_work();
     /* The embedder says in its own log that the region is in use. */
     return 0;
 }

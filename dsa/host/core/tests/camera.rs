@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use dsa_host_core::camera::{
     center_crop, choose_mode, facing_of, list_text, nv12_to_bgr, offered_modes, parse_list_text,
-    scale_nv12, sensor_orientation, serve_connection, Camera, CameraEnd, CameraStream, Cameras,
-    Facing, Frame, Mode, Panel,
+    scale_nv12, sensor_orientation, serve, serve_connection, Camera, CameraEnd, CameraNews,
+    CameraStream, CameraWatch, Cameras, Facing, Frame, Mode, Panel,
 };
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
@@ -18,9 +18,11 @@ use dsa_protocol::control::{
 use dsa_protocol::handshake::local_hello;
 use dsa_protocol::{decode, encode};
 use dsa_transport::memory;
-use dsa_transport::{Connection, Connector, Listener};
+use dsa_transport::{Connection, Connector, Listener, Stop};
 
 const WAIT: Duration = Duration::from_secs(5);
+/// How long a test watches for traffic that must not come.
+const QUIET: Duration = Duration::from_millis(300);
 
 fn mode(width: u32, height: u32, min_fps: u32, max_fps: u32) -> Mode {
     Mode {
@@ -54,6 +56,26 @@ struct Record {
     open: AtomicUsize,
     held: AtomicUsize,
     peak: AtomicUsize,
+    /// How many times the cameras were listed.
+    listed: AtomicUsize,
+    /// The cameras present now, when a test has changed them.
+    present: Mutex<Option<Vec<Camera>>>,
+    /// The callback of the watch the camera port started, as the platform would call it.
+    changed: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
+
+impl Record {
+    /// Changes the cameras present, as a camera plugged in or out would, and reports it as
+    /// the platform's notification would.
+    fn change(&self, cameras: Option<Vec<Camera>>) {
+        if let Some(cameras) = cameras {
+            *self.present.lock().unwrap() = Some(cameras);
+        }
+        let changed = self.changed.lock().unwrap();
+        (changed
+            .as_ref()
+            .expect("the camera port watches the cameras"))();
+    }
 }
 
 impl Record {
@@ -198,7 +220,14 @@ impl FakeCameras {
 
 impl Cameras for FakeCameras {
     fn list(&self) -> Vec<Camera> {
-        self.cameras.clone()
+        self.record.listed.fetch_add(1, Ordering::SeqCst);
+        let present = self.record.present.lock().unwrap();
+        present.clone().unwrap_or_else(|| self.cameras.clone())
+    }
+
+    fn watch(&self, changed: Box<dyn Fn() + Send + Sync>) -> Result<CameraWatch, String> {
+        *self.record.changed.lock().unwrap() = Some(changed);
+        Ok(Box::new(()))
     }
 
     fn open(&self, id: &str, mode: Mode, fps: u32) -> Result<Box<dyn CameraStream>, String> {
@@ -261,8 +290,8 @@ fn connect_to(cameras: FakeCameras) -> Connected {
     let (mut listener, mut connector) = memory::pair();
     let record = Arc::clone(&cameras.record);
     let host = thread::spawn(move || {
-        let connection = listener.accept(WAIT).expect("accepts");
-        serve_connection(connection, &cameras, "dsa-host test")
+        let connection = listener.accept(Some(WAIT)).expect("accepts");
+        serve_connection(connection, &cameras, &CameraNews::new(), "dsa-host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
@@ -595,8 +624,8 @@ fn fr26_the_control_role_is_refused_on_the_camera_port() {
     let (mut listener, mut connector) = memory::pair();
     let cameras = FakeCameras::new(None);
     let host = thread::spawn(move || {
-        let connection = listener.accept(WAIT).expect("accepts");
-        serve_connection(connection, &cameras, "dsa-host test")
+        let connection = listener.accept(Some(WAIT)).expect("accepts");
+        serve_connection(connection, &cameras, &CameraNews::new(), "dsa-host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
@@ -746,4 +775,102 @@ fn nfr8_a_4_3_still_of_a_16_9_picture_is_cropped_at_the_centre_not_stretched() {
     assert!(row.iter().all(|&v| (4..9).contains(&v)), "{row:?}");
     assert!(row.windows(2).all(|w| w[0] <= w[1]), "{row:?}");
     assert_eq!(still.nv12[8 * 6], 102);
+}
+
+/// Connects a guest to a camera port that `serve` runs, past the handshake, and gives the
+/// list it was sent first.
+fn follow_on(connector: &mut dyn Connector) -> (Box<dyn Connection>, CameraList) {
+    let mut guest = connector.connect(WAIT).expect("connects");
+    send(
+        guest.as_mut(),
+        Body::Hello(local_hello(Role::GuestCamera, "dsa-camera test")),
+    );
+    assert!(matches!(next(guest.as_mut()), Body::HelloAccepted(_)));
+    match next(guest.as_mut()) {
+        Body::CameraList(list) => (guest, list),
+        other => panic!("expected the camera list, got {other:?}"),
+    }
+}
+
+#[test]
+fn fr26_the_camera_list_follows_the_platforms_changes_and_is_never_polled() {
+    let (listener, mut connector) = memory::pair();
+    let cameras = FakeCameras::new(None);
+    let record = Arc::clone(&cameras.record);
+    let stop = Stop::new();
+    let host = {
+        let stop = stop.clone();
+        thread::spawn(move || {
+            serve(
+                Box::new(listener),
+                Arc::new(cameras),
+                "dsa-host test".into(),
+                stop,
+                Arc::new(|_: &str| {}),
+            )
+        })
+    };
+    let (mut guest, first) = follow_on(&mut connector);
+    assert_eq!(first.cameras.len(), 3);
+    assert!(within(WAIT, || record.changed.lock().unwrap().is_some()));
+    let listed = record.listed.load(Ordering::SeqCst);
+
+    // While nothing changes, the host lists nothing and sends nothing.
+    assert!(
+        guest.recv(Some(QUIET)).is_err(),
+        "the host sent something while nothing changed"
+    );
+    assert_eq!(record.listed.load(Ordering::SeqCst), listed);
+
+    // A change is listed once and sent at once.
+    let mut plugged = FakeCameras::new(None).cameras;
+    plugged.push(camera("usb2", Facing::External, false));
+    record.change(Some(plugged));
+    match next(guest.as_mut()) {
+        Body::CameraList(list) => {
+            let ids: Vec<&str> = list.cameras.iter().map(|c| c.id.as_str()).collect();
+            assert_eq!(ids, ["front", "back", "usb", "usb2"]);
+        }
+        other => panic!("expected the new camera list, got {other:?}"),
+    }
+    assert_eq!(record.listed.load(Ordering::SeqCst), listed + 1);
+
+    // A report that changed nothing is listed once and sends nothing; the camera unplugged
+    // next is the next thing the guest hears.
+    record.change(None);
+    record.change(Some(FakeCameras::new(None).cameras));
+    match next(guest.as_mut()) {
+        Body::CameraList(list) => assert_eq!(list.cameras.len(), 3),
+        other => panic!("expected the list without usb2, got {other:?}"),
+    }
+    assert!(record.listed.load(Ordering::SeqCst) <= listed + 3);
+
+    stop.stop();
+    drop(guest);
+    host.join().unwrap();
+}
+
+#[test]
+fn fr26_a_connection_running_a_camera_is_not_sent_the_list() {
+    let news = Arc::new(CameraNews::new());
+    let (mut listener, mut connector) = memory::pair();
+    let cameras = Arc::new(FakeCameras::new(None));
+    let host = {
+        let (news, cameras) = (Arc::clone(&news), Arc::clone(&cameras));
+        thread::spawn(move || {
+            let connection = listener.accept(Some(WAIT)).expect("accepts");
+            serve_connection(connection, cameras.as_ref(), &news, "dsa-host test")
+        })
+    };
+    let (mut guest, _) = follow_on(&mut connector);
+    assert_eq!(news.following(), 1);
+    assert!(open(guest.as_mut(), "front", 640, 480, 30).ok);
+    assert_eq!(news.following(), 0);
+    let listed = cameras.record.listed.load(Ordering::SeqCst);
+    // With nobody following, a change lists nothing.
+    news.changed(cameras.as_ref());
+    assert_eq!(cameras.record.listed.load(Ordering::SeqCst), listed);
+    send(guest.as_mut(), Body::CameraStop(CameraStop {}));
+    drop(guest);
+    host.join().unwrap();
 }

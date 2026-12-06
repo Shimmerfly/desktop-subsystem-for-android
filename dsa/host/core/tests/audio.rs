@@ -2,7 +2,6 @@
 //! and a stream on the audio port over the in-memory transport, against a fake device; and
 //! each app's output under its own volume, which only the host sets.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -24,7 +23,7 @@ use dsa_protocol::handshake::local_hello;
 use dsa_protocol::{decode, encode};
 use dsa_transport::local;
 use dsa_transport::memory;
-use dsa_transport::{Connection, Connector, Listener, TransportError};
+use dsa_transport::{Connection, Connector, Listener, Stop, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -354,7 +353,7 @@ fn serve(
 ) {
     let (mut listener, mut connector) = memory::pair();
     let guest = connector.connect(WAIT).unwrap();
-    let mut host = listener.accept(WAIT).unwrap();
+    let mut host = listener.accept(Some(WAIT)).unwrap();
     let handle =
         thread::spawn(move || serve_stream(host.as_mut(), &device, "dsa-wm test", &|_: &str| {}));
     (handle, guest)
@@ -469,10 +468,10 @@ fn pr4_a_piece_that_is_not_whole_frames_ends_the_stream() {
 fn pr4_streams_play_side_by_side_up_to_the_limit() {
     let device = FakeDevice::default();
     let (mut listener, mut connector) = memory::pair();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let server = {
         let device: Arc<dyn AudioDevice> = Arc::new(device.clone());
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         thread::spawn(move || {
             serve_port(
                 &mut listener,
@@ -510,7 +509,7 @@ fn pr4_streams_play_side_by_side_up_to_the_limit() {
     for mut guest in guests {
         guest.close();
     }
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     server.join().unwrap();
 }
 
@@ -608,10 +607,10 @@ fn fr26_a_blocked_microphone_fails_the_open_and_the_host_goes_on() {
         ..FakeDevice::default()
     };
     let (mut listener, mut connector) = memory::pair();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let server = {
         let device: Arc<dyn AudioDevice> = Arc::new(device.clone());
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         thread::spawn(move || {
             serve_port(
                 &mut listener,
@@ -641,7 +640,7 @@ fn fr26_a_blocked_microphone_fails_the_open_and_the_host_goes_on() {
     let mut again = connector.connect(WAIT).unwrap();
     assert!(!open_input(again.as_mut()).error.is_empty());
     output.close();
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     server.join().unwrap();
 }
 
@@ -714,17 +713,18 @@ fn fr26_volume_is_controlled_on_the_host_only() {
     let _service = RunningService::start(Box::new(listener), androids.clone());
     let volumes = AppVolumes::new();
     let guest_changes: Arc<Mutex<Vec<AppStream>>> = Arc::default();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let follower = {
         let (volumes, stop, guest_changes) = (
             Arc::clone(&volumes),
-            Arc::clone(&stop),
+            stop.clone(),
             Arc::clone(&guest_changes),
         );
         let mut connector = connector.clone();
         thread::spawn(move || {
             app_audio::follow(
                 &mut connector,
+                &mut dsa_host_core::follower::NoStarts,
                 "dsa-wm test",
                 &volumes,
                 &stop,
@@ -756,7 +756,7 @@ fn fr26_volume_is_controlled_on_the_host_only() {
     };
     let (mut listener, mut audio) = memory::pair();
     let mut guest = audio.connect(WAIT).unwrap();
-    let mut host = listener.accept(WAIT).unwrap();
+    let mut host = listener.accept(Some(WAIT)).unwrap();
     let handle = {
         let device = device.clone();
         thread::spawn(move || serve_stream(host.as_mut(), &device, "dsa-wm test", &|_: &str| {}))
@@ -849,7 +849,7 @@ fn fr26_volume_is_controlled_on_the_host_only() {
     guest.close();
     let end = handle.join().unwrap().unwrap();
     assert_eq!(end.stats.peak, 8000);
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     follower.join().unwrap();
 }
 

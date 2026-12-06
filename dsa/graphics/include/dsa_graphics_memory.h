@@ -32,6 +32,16 @@
 // granules out again only once it has seen that, so no app ever maps another's memory, and
 // scrubs them (zeroes them and gives the pages back) first.
 //
+// Each half wakes the renderer's trim, which takes the granules back, and nothing else does: it
+// never looks on a timer. A revoke wakes it itself (setRevokeWake), so a grant the guest let go
+// of first comes back at once. A grant the guest still holds when it is revoked comes back when
+// the guest lets go, and the shared regions carry no event, so the guest kernel tells the
+// renderer: when it lets go of a grant whose key is already zero, it connects to the process
+// pipe port, writes kReleaseNotesHello in place of a process's confirm word and kReleasedNote,
+// and closes. The slot is written first and the key read after a full
+// fence, as the renderer zeroes the key and then reads the slot, so either the renderer's look
+// after its revoke sees "released" or the kernel sees the key gone and sends the note.
+//
 // The two sides meet without a lock, as two flags do (Dekker's protocol). The guest, to bind,
 // reads the entry, writes "bound" in the slot, then reads the key again and backs out if it is
 // gone. The renderer, to revoke, zeroes the key, then reads the slot. A full fence sits
@@ -95,6 +105,14 @@ inline constexpr uint64_t kSlotBound = 1;
 inline constexpr uint64_t kSlotReleased = 2;
 
 inline constexpr uint64_t slotValue(uint64_t seq, uint64_t state) { return (seq << 2) | state; }
+
+// The guest kernel's connection to the process pipe port (5567) that says it let go of grants
+// the renderer had revoked: kReleaseNotesHello where a guest process writes its confirm word
+// (100), then kReleasedNote, then it closes (a kernel that let go of more while its note waited
+// to go sends one note for all). The renderer answers nothing on it; each note wakes the trim,
+// which reads the release slots.
+inline constexpr int32_t kReleaseNotesHello = 101;
+inline constexpr uint32_t kReleasedNote = 0x31525344;  // "DSR1"
 
 inline constexpr uint64_t graphicsGranules(uint64_t dataLength) {
     return dataLength / kGraphicsGranule;
@@ -304,27 +322,40 @@ class GraphicsMemory {
     // one is left alone, since its offset may be another grant's now.
     void release(uint64_t offset, uint64_t generation = 0) {
         std::vector<Range> scrubs;
+        bool revoked = false;
         {
             std::lock_guard<std::mutex> lock(mMutex);
             if (generation != 0 && generation != mGeneration) return;
-            revokeLocked(offset, &scrubs);
+            revoked = revokeLocked(offset, &scrubs);
         }
         runScrubs(scrubs);
+        if (revoked) wakeAfterRevoke();
     }
 
     // Revokes every grant of the guest process `owner`, which has ended.
     void releaseOwner(uint64_t owner) {
         std::vector<Range> scrubs;
+        bool revoked = false;
         {
             std::lock_guard<std::mutex> lock(mMutex);
             std::vector<uint64_t> starts;
             for (const auto& entry : mGrantsByStart) {
                 if (entry.owner == owner && entry.live) starts.push_back(entry.start);
             }
-            for (uint64_t start : starts) revokeLocked(start * kGraphicsGranule, &scrubs);
+            for (uint64_t start : starts) {
+                revoked |= revokeLocked(start * kGraphicsGranule, &scrubs);
+            }
         }
         runScrubs(scrubs);
+        if (revoked) wakeAfterRevoke();
     }
+
+    // Called with no lock held each time release() or releaseOwner() revoked something, so
+    // whoever takes granules back (the renderer's trim) looks: a grant the guest let go of
+    // before the revoke comes back then. One the guest still holds comes back on the guest
+    // kernel's note (kReleasedNote). Null calls nothing.
+    using RevokeWake = void (*)();
+    void setRevokeWake(RevokeWake wake) { mRevokeWake.store(wake); }
 
     // Takes back the granules the guest has let go of since they were revoked. Returns the
     // bytes taken back.
@@ -601,23 +632,31 @@ class GraphicsMemory {
         return std::nullopt;
     }
 
-    void revokeLocked(uint64_t offset, std::vector<Range>* scrubs) {
-        if (!mData || offset % kGraphicsGranule != 0) return;
+    // True when it revoked a live grant.
+    bool revokeLocked(uint64_t offset, std::vector<Range>* scrubs) {
+        if (!mData || offset % kGraphicsGranule != 0) return false;
         const uint64_t start = offset / kGraphicsGranule;
         for (size_t i = 0; i < mGrantsByStart.size(); ++i) {
             Grant& grant = mGrantsByStart[i];
             if (grant.start != start || !grant.live) continue;
             sharedStore(entry(start) + kGrantKeyAt, 0);
             // Between zeroing the key and any later read of the slot: the guest's bind writes
-            // the slot, then reads the key, so one of the two sees the other.
+            // the slot, then reads the key, so one of the two sees the other. Its let-go mirrors
+            // it: it writes "released", then reads the key, and tells the renderer when the key
+            // is gone.
             std::atomic_thread_fence(std::memory_order_seq_cst);
-            // Taken back by the next reclaim (the renderer's trim, once a second, or the next
-            // allocation), not here: the caller may hold the decoder's lock, and scrubbing a
-            // large grant takes milliseconds.
+            // Taken back by the next reclaim (the trim, which the caller of this wakes, the
+            // guest kernel's note, or the next allocation), not here: the caller may hold the
+            // decoder's lock, and scrubbing a large grant takes milliseconds.
             grant.live = false;
             (void)scrubs;
-            return;
+            return true;
         }
+        return false;
+    }
+
+    void wakeAfterRevoke() {
+        if (RevokeWake wake = mRevokeWake.load()) wake();
     }
 
     void runScrubs(const std::vector<Range>& scrubs) {
@@ -664,6 +703,7 @@ class GraphicsMemory {
     std::mt19937_64 mRandom;
     bool mSeeded = false;
     uint64_t mGeneration = 0;
+    std::atomic<RevokeWake> mRevokeWake{nullptr};
 };
 
 // The renderer's one region. A function-local static, so every translation unit of the
@@ -783,8 +823,19 @@ class GuestGrantTable {
         mBound[binding.index] = 0;
         std::atomic_thread_fence(std::memory_order_seq_cst);
         sharedStore(mData + binding.index * 8, slotValue(binding.seq, kSlotReleased));
+        // Then reads the key: gone means the renderer revoked the grant already and may be
+        // waiting for it, so the driver sends kReleasedNote.
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (sharedLoad(entry(binding.index) + kGrantKeyAt) == 0) ++mNotes;
         mBindings.erase(mBindings.begin() + static_cast<std::ptrdiff_t>(i));
     }
+
+   public:
+    // How many kReleasedNote words the driver sent the renderer.
+    unsigned notes() const { return mNotes; }
+
+   private:
+    unsigned mNotes = 0;
 
     uint8_t* mData;
     const uint8_t* mGrants;

@@ -306,6 +306,14 @@ pub struct Settings {
     /// Whether apps in Android may ask for root through an administrator's approval. The
     /// machine's, off by default; it applies from the next start of Android.
     pub root_elevation: bool,
+    /// How this account's root requests are approved: "admin" (an administrator's approval,
+    /// and a check that it is you when another account gave it) or "owner" (only that check).
+    /// "admin" from a service that does not say.
+    pub root_approval: String,
+    /// Whether this computer's polkit keeps no record of the administrator who approved a
+    /// root request at its default log level, as the service read it from polkit. False from a
+    /// service that does not say.
+    pub root_approver_unrecorded: bool,
     /// Whether Android trusts the root certificates a user or an administrator added to this
     /// computer. On by default; it applies at once.
     pub host_certificates: bool,
@@ -316,7 +324,25 @@ pub struct Settings {
     /// The root certificates the service found added to this computer, whether or not
     /// [`Settings::host_certificates`] is on. Those the system ships are left out.
     pub imported_certificates: Vec<ImportedCertificate>,
+    /// Which installs Android lets through: "open" (the default), "no-sideload" or
+    /// "allowlist". The computer's; loosening it asks an administrator.
+    pub install_policy: String,
+    /// The install allowlist, one entry per item: a signing certificate's SHA-256, then the
+    /// package after a space when the entry allows only that app.
+    pub install_allowlist: Vec<String>,
+    /// The settings the organization's policy decides on this computer, by the names
+    /// `dsa settings set` takes ("install-policy", "developer-mode", "alternative-stores" and
+    /// so on). The app locks each of them and says it is managed by the organization.
+    pub managed: Vec<String>,
+    /// Whether the alternative stores (and microG) may be installed. True from a service that
+    /// does not say.
+    pub alternative_stores_allowed: bool,
+    /// Whether Google Play may be installed. True from a service that does not say.
+    pub google_play_allowed: bool,
 }
+
+/// The settings names the organization's policy can decide, as [`Settings::managed`] lists them.
+pub use dsa_host_core::org_policy::settings_names as managed_names;
 
 /// A root certificate the service found added to this computer's trust stores.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -425,6 +451,11 @@ impl Settings {
             prerelease_updates: flag(json, "prerelease_updates", false),
             update_channel_available: flag(json, "update_channel_available", false),
             root_elevation: flag(json, "root_elevation", false),
+            root_approval: match text(json, "root_approval").as_str() {
+                "" => "admin".to_string(),
+                mode => mode.to_string(),
+            },
+            root_approver_unrecorded: flag(json, "root_approver_unrecorded", false),
             host_certificates: flag(json, "host_certificates", true),
             app_fullscreen: FullScreenPlace::read_or(
                 json["app_fullscreen"].as_str().unwrap_or_default(),
@@ -439,7 +470,21 @@ impl Settings {
                 .filter(|c| c.is_object())
                 .map(ImportedCertificate::read)
                 .collect(),
+            install_policy: match text(json, "install_policy").as_str() {
+                "" => "open".to_string(),
+                mode => mode.to_string(),
+            },
+            install_allowlist: texts(json, "install_allowlist"),
+            managed: texts(json, "managed"),
+            alternative_stores_allowed: flag(json, "alternative_stores_allowed", true),
+            google_play_allowed: flag(json, "google_play_allowed", true),
         }
+    }
+
+    /// Whether the organization's policy decides the setting `name` (as `dsa settings set`
+    /// names it), so it cannot be changed here.
+    pub fn is_managed(&self, name: &str) -> bool {
+        self.managed.iter().any(|managed| managed == name)
     }
 
     /// What to type to connect adb while developer mode is on.
@@ -558,6 +603,19 @@ pub struct Memory {
 }
 
 impl Memory {
+    /// What one line of `dsa memory --watch` says: the report, or why there is none. `None`
+    /// for a line of another kind.
+    pub fn from_watch_line(line: &str) -> Option<Result<Memory, Failure>> {
+        let value: Value = serde_json::from_str(line).ok()?;
+        match value["event"].as_str()? {
+            "memory" => Some(Ok(Memory::read(&value))),
+            "error" | "unreachable" => Some(Err(Failure::from_client(
+                value["reason"].as_str().unwrap_or_default(),
+            ))),
+            _ => None,
+        }
+    }
+
     pub fn read(json: &Value) -> Memory {
         let host = items(json, "host")
             .iter()
@@ -1048,6 +1106,134 @@ impl GameApp {
     }
 }
 
+/// The arguments of the watch of the game controllers, which prints the list again each time
+/// a controller comes, goes or reports other values.
+pub const GAMEPADS_WATCH: [&str; 3] = ["gamepads", "watch", "--json"];
+
+/// A controller's buttons, sticks and triggers at one moment, as `dsa gamepads` reports them:
+/// the names of the buttons held, the sticks from -32768 to 32767 and the triggers from 0 to
+/// 255.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GamepadInput {
+    pub held: Vec<String>,
+    pub left_x: i64,
+    pub left_y: i64,
+    pub right_x: i64,
+    pub right_y: i64,
+    pub left_trigger: i64,
+    pub right_trigger: i64,
+}
+
+/// One controller the host sees, whether Android has it or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gamepad {
+    /// What names the controller to `dsa gamepads android` and `rumble`.
+    pub key: String,
+    pub name: String,
+    /// How the host reads it, such as evdev.
+    pub interface: String,
+    /// `wired`, `wireless`, `bluetooth`, or anything else for a link not known.
+    pub link: String,
+    /// The charge in percent, or `None` when the controller does not say.
+    pub battery_percent: Option<u64>,
+    /// Whether it can vibrate.
+    pub rumble: bool,
+    /// Whether the user gives it to Android.
+    pub android: bool,
+    pub input: GamepadInput,
+}
+
+/// The controllers, and whether DSA's window manager reads them now.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GamepadList {
+    pub watched: bool,
+    pub controllers: Vec<Gamepad>,
+}
+
+impl GamepadList {
+    /// What `dsa gamepads ... --json` printed: `watched` and `controllers`.
+    pub fn read(json: &Value) -> GamepadList {
+        GamepadList {
+            watched: flag(json, "watched", false),
+            controllers: items(json, "controllers")
+                .iter()
+                .map(|c| {
+                    let state = &c["state"];
+                    Gamepad {
+                        key: text(c, "key"),
+                        name: text(c, "name"),
+                        interface: text(c, "interface"),
+                        link: text(c, "link"),
+                        battery_percent: c["battery_percent"].as_u64(),
+                        rumble: flag(c, "rumble", false),
+                        android: flag(c, "android", false),
+                        input: GamepadInput {
+                            held: texts(state, "held"),
+                            left_x: signed(state, "left_x"),
+                            left_y: signed(state, "left_y"),
+                            right_x: signed(state, "right_x"),
+                            right_y: signed(state, "right_y"),
+                            left_trigger: signed(state, "left_trigger"),
+                            right_trigger: signed(state, "right_trigger"),
+                        },
+                    }
+                })
+                .filter(|c| !c.key.is_empty())
+                .collect(),
+        }
+    }
+
+    /// The list a line of `dsa gamepads watch --json` carries; `None` for a line that is not
+    /// one.
+    pub fn read_watch_line(line: &str) -> Option<GamepadList> {
+        let json: Value = serde_json::from_str(line).ok()?;
+        json.get("controllers")?;
+        Some(GamepadList::read(&json))
+    }
+}
+
+/// One control of a key map, as the Games page names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyMapControl {
+    /// What it does on the screen, such as `tap` or `joystick`.
+    pub kind: String,
+    /// The keys it takes, as the map's hints show them.
+    pub label: String,
+}
+
+/// One app's keyboard to touch map, as `dsa keymap` prints it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyMapEntry {
+    pub package: String,
+    pub label: String,
+    pub icon_png: Vec<u8>,
+    pub on: bool,
+    pub controls: Vec<KeyMapControl>,
+}
+
+impl KeyMapEntry {
+    /// The maps of what `dsa keymap ... --json` printed.
+    pub fn read_list(json: &Value) -> Vec<KeyMapEntry> {
+        items(json, "maps")
+            .iter()
+            .map(|m| KeyMapEntry {
+                package: text(m, "package"),
+                label: text(m, "label"),
+                icon_png: base64_decode(m["icon_png"].as_str().unwrap_or_default()),
+                on: flag(m, "on", false),
+                controls: items(m, "controls")
+                    .iter()
+                    .map(|c| KeyMapControl {
+                        kind: text(c, "kind"),
+                        label: text(c, "label"),
+                    })
+                    .collect(),
+            })
+            .filter(|m| !m.package.is_empty())
+            .collect()
+    }
+}
+
 /// An app that keeps running in the background, with the notification it keeps shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackgroundApp {
@@ -1235,7 +1421,7 @@ pub const GOOGLE_ARM_SOURCE: &str = "https://dl.google.com/android/repository/sy
 /// One alternative store, as `dsa stores` describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AltStore {
-    /// The name `dsa stores install` takes: `onestore`, `aurora` or `fdroid`.
+    /// The name `dsa stores install` takes: `onestore`, `aurora`, `fdroid` or `microg`.
     pub id: String,
     /// The store's plain name, a trademark of its owner.
     pub name: String,
@@ -1244,6 +1430,11 @@ pub struct AltStore {
     pub installed: bool,
     /// The installed version; empty when it is not installed or Android does not say.
     pub version: String,
+    /// What stands in the way of installing it, in the order every host checks: `organization`
+    /// while the organization's policy forbids the stores and microG, then `google_play` for
+    /// microG while Google Play is installed, since both take the same package names; empty
+    /// when nothing does.
+    pub blocked_by: String,
 }
 
 impl AltStore {
@@ -1269,6 +1460,12 @@ impl AltStore {
                 "org.fdroid.fdroid",
                 "https://f-droid.org/",
             ),
+            (
+                "microg",
+                "microG",
+                "com.google.android.gms",
+                "https://microg.org/",
+            ),
         ]
         .into_iter()
         .map(|(id, name, package, homepage)| AltStore {
@@ -1278,6 +1475,7 @@ impl AltStore {
             homepage: homepage.into(),
             installed: false,
             version: String::new(),
+            blocked_by: String::new(),
         })
         .collect()
     }
@@ -1302,14 +1500,39 @@ impl AltStore {
                 homepage: text(s, "homepage"),
                 installed: s.get("installed").and_then(Value::as_bool).unwrap_or(false),
                 version: text(s, "version"),
+                blocked_by: text(s, "blocked_by"),
             })
             .filter(|s| !s.id.is_empty())
             .collect()
     }
 
-    /// Install is offered while the store is not installed and nothing is being installed.
+    /// Install is offered while the store is not installed, nothing stands in its way and
+    /// nothing is being installed.
     pub fn can_install(&self, busy: bool) -> bool {
-        !busy && !self.installed
+        !busy && !self.installed && self.blocked_by.is_empty()
+    }
+
+    /// The store as the organization's policy leaves it (`stores_allowed`), in the order every
+    /// host checks an install: the policy first (`organization`), then Google Play for microG.
+    /// The policy is taken from the settings, which follow its changes as they come; a list
+    /// read before a change may still name the organization.
+    pub fn under_policy(&self, stores_allowed: bool) -> AltStore {
+        let blocked_by = if !stores_allowed {
+            "organization".to_string()
+        } else if self.blocked_by == "organization" {
+            String::new()
+        } else {
+            self.blocked_by.clone()
+        };
+        AltStore {
+            blocked_by,
+            ..self.clone()
+        }
+    }
+
+    /// Whether Google Play stands in the way: microG takes its package names.
+    pub fn blocked_by_google_play(&self) -> bool {
+        self.blocked_by == "google_play" && !self.installed
     }
 
     pub fn can_open(&self, busy: bool) -> bool {
@@ -1390,6 +1613,10 @@ pub struct Gapps {
     /// work, so Google sign-in fails until the image is made again: by an install, or by the
     /// service at Android's next start, which downloads the packages again since none is kept.
     pub services_update_needed: bool,
+    /// What stands in the way of installing Google Play, in the order every host checks:
+    /// `organization` while the organization's policy forbids it, then `microg` while microG is
+    /// installed, since both take the same package names; empty when nothing does.
+    pub blocked_by: String,
     pub terms_url: String,
     pub registration_url: String,
 }
@@ -1427,6 +1654,7 @@ impl Gapps {
             restart_needed: flag(json, "restart_needed", false),
             reinstall_needed: flag(json, "reinstall_needed", false),
             services_update_needed: flag(json, "services_update_needed", false),
+            blocked_by: optional_text(json, "blocked_by").unwrap_or_default(),
             terms_url: optional_text(json, "terms_url")
                 .unwrap_or_else(|| GAPPS_TERMS_URL.to_string()),
             registration_url: optional_text(json, "registration_url")
@@ -1451,9 +1679,34 @@ impl Gapps {
     /// and not while a request is under way.
     pub fn can_install(&self, busy: bool) -> bool {
         !busy
+            && !self.blocked()
+            && self.blocked_by != "organization"
             && (self.package.is_none()
                 || self.state() == GappsState::ReinstallNeeded
                 || self.services_update_needed())
+    }
+
+    /// Google Play as the organization's policy leaves it (`google_play_allowed`), in the order
+    /// every host checks an install: the policy first (`organization`), then microG. The
+    /// policy is taken from the settings, which follow its changes as they come.
+    pub fn under_policy(&self, google_play_allowed: bool) -> Gapps {
+        let blocked_by = if !google_play_allowed {
+            "organization".to_string()
+        } else if self.blocked_by == "organization" {
+            String::new()
+        } else {
+            self.blocked_by.clone()
+        };
+        Gapps {
+            blocked_by,
+            ..self.clone()
+        }
+    }
+
+    /// Whether microG is installed, which takes the same package names as Google Play, so
+    /// Google Play cannot be installed until microG is removed.
+    pub fn blocked(&self) -> bool {
+        self.blocked_by == "microg"
     }
 
     /// Whether the installed package's own Google Play services do not work on this Android.
@@ -2156,6 +2409,28 @@ impl Client {
         ])?))
     }
 
+    /// Sets which installs Android lets through: "open", "no-sideload" or "allowlist". A less
+    /// restricted mode makes the service ask an administrator first; a refusal, by the
+    /// administrator or by the organization's policy, is a failure with the service's reason.
+    pub fn set_install_policy(&self, mode: &str) -> Result<Settings, Failure> {
+        self.set("install-policy", mode)
+    }
+
+    /// Adds an entry to the install allowlist: a signing certificate's SHA-256, optionally
+    /// with a package. The entry is read here first, so one that is not a certificate or a
+    /// package name is refused with why before anything is sent. Adding an entry loosens the
+    /// policy, so the service asks an administrator first.
+    pub fn add_install_allowlist_entry(&self, entry: &str) -> Result<Settings, Failure> {
+        let entry = dsa_host_core::install_policy::AllowEntry::parse(entry)
+            .map_err(|why| Failure::new(Problem::Refused, why))?;
+        self.set("install-allowlist-add", &entry.to_string())
+    }
+
+    /// Takes an entry, as [`Settings::install_allowlist`] lists it, off the install allowlist.
+    pub fn remove_install_allowlist_entry(&self, entry: &str) -> Result<Settings, Failure> {
+        self.set("install-allowlist-remove", entry)
+    }
+
     /// Whether Android trusts the root certificates a user or an administrator added to this
     /// computer. The user's own setting; it applies at once.
     pub fn set_host_certificates(&self, on: bool) -> Result<Settings, Failure> {
@@ -2670,6 +2945,62 @@ impl Client {
     pub fn games_remove(&self, package: &str) -> Result<Vec<GameApp>, Failure> {
         Ok(GameApp::read_list(
             &self.json(&["games", "remove", package])?,
+        ))
+    }
+}
+
+/// The Games page's controllers and key maps: `dsa gamepads` and `dsa keymap`.
+impl Client {
+    /// Every controller the host sees, and whether the window manager reads them now.
+    pub fn gamepads(&self) -> Result<GamepadList, Failure> {
+        Ok(GamepadList::read(&self.json(&["gamepads", "list"])?))
+    }
+
+    /// Gives Android the controller `key`, or keeps it away, and gives the list then.
+    pub fn gamepads_android(&self, key: &str, on: bool) -> Result<GamepadList, Failure> {
+        Ok(GamepadList::read(&self.json(&[
+            "gamepads",
+            "android",
+            key,
+            on_off(on),
+        ])?))
+    }
+
+    /// Runs the motors of the controller `key` for a moment.
+    pub fn gamepads_rumble(&self, key: &str) -> Result<(), Failure> {
+        self.json(&["gamepads", "rumble", key]).map(|_| ())
+    }
+
+    /// Every app's key map.
+    pub fn key_maps(&self) -> Result<Vec<KeyMapEntry>, Failure> {
+        Ok(KeyMapEntry::read_list(&self.json(&["keymap", "list"])?))
+    }
+
+    /// Turns `package`'s key map on or off, and gives the maps then.
+    pub fn key_map_on(&self, package: &str, on: bool) -> Result<Vec<KeyMapEntry>, Failure> {
+        Ok(KeyMapEntry::read_list(&self.json(&[
+            "keymap",
+            on_off(on),
+            package,
+        ])?))
+    }
+
+    /// Deletes `package`'s key map, and gives the maps then.
+    pub fn key_map_delete(&self, package: &str) -> Result<Vec<KeyMapEntry>, Failure> {
+        Ok(KeyMapEntry::read_list(
+            &self.json(&["keymap", "delete", package])?,
+        ))
+    }
+
+    /// Writes `package`'s key map to `file`.
+    pub fn key_map_export(&self, package: &str, file: &str) -> Result<(), Failure> {
+        self.json(&["keymap", "export", package, file]).map(|_| ())
+    }
+
+    /// Reads a key map from `file` for the app it names, and gives the maps then.
+    pub fn key_map_import(&self, file: &str) -> Result<Vec<KeyMapEntry>, Failure> {
+        Ok(KeyMapEntry::read_list(
+            &self.json(&["keymap", "import", file])?,
         ))
     }
 }

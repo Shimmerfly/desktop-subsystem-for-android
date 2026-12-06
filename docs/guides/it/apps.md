@@ -320,6 +320,21 @@ Ogni richiesta viene conservata nel log del servizio con l'app, l'ora, il comand
 dell'approvazione. Disattivare la funzione nasconde `su` a tutte le app in una volta, senza
 riavvio.
 
+### Su Linux (non ancora rilasciato)
+
+Su Linux, polkit chiede la password di un amministratore. polkit non dice a DSA quale
+amministratore ha approvato, quindi solo la riga di polkit nel log di sistema lo nomina. Le
+versioni di polkit successive alla 126 scrivono quella riga al livello INFO, che polkit tralascia
+per impostazione predefinita, così non resta traccia dell'amministratore che ha approvato. Quando
+DSA trova un polkit così, l'elemento **Root access** di DSA Settings e `dsa settings` lo dicono.
+Per conservare la traccia, abbassa il livello di log di polkit a INFO:
+
+```sh
+sudo busctl set-property org.freedesktop.PolicyKit1 /org/freedesktop/LogControl1 org.freedesktop.LogControl1 LogLevel s info
+```
+
+Vale fino al riavvio di polkit. Le righe sono poi in `journalctl -t polkitd`.
+
 ---
 
 Android è un marchio di Google LLC. Windows è un marchio del gruppo di società Microsoft. DSA

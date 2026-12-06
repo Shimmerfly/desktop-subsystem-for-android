@@ -414,3 +414,41 @@ fn fr14_a_user_choosing_a_version_is_checked_for_at_once() {
     assert!(rig.checker.tick(rig.base + Duration::from_secs(1), &fetch));
     assert!(fetch.calls.load(Ordering::Relaxed) > 0);
 }
+
+#[test]
+fn fr14_a_failed_trial_with_no_way_back_is_checked_even_with_updates_off() {
+    use dsa_host_core::update::store::FailedTrial;
+    // The image on trial did not start and there is no image to go back to: no Android starts
+    // here, as with no image at all, so only a newer image gets the user out.
+    let mut rig = rig(true);
+    rig.updates.store.follow_supported(&[16]).unwrap();
+    let mut state = rig.updates.store.state().unwrap();
+    state.on_trial = true;
+    state.trial_failed = Some(FailedTrial {
+        version: "16.0.1".into(),
+        reason: "the agent did not connect".into(),
+    });
+    let root = rig
+        .updates
+        .store
+        .image_dir("x")
+        .parent()
+        .and_then(std::path::Path::parent)
+        .unwrap()
+        .to_path_buf();
+    std::fs::write(root.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+    let mut machine = rig.settings.machine();
+    machine.image_updates = false;
+    rig.settings.set_machine(machine).unwrap();
+
+    let fetch = server_of_a_newer_image();
+    assert!(rig.checker.tick(rig.base + FIRST_CHECK_DELAY, &fetch));
+    assert!(
+        fetch.calls.load(Ordering::Relaxed) > 0,
+        "the list is read although updates are off"
+    );
+    let state = rig.updates.store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.2");
+    assert!(state.on_trial);
+    assert_eq!(state.failed, ["16.0.1"]);
+}

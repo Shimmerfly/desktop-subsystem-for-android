@@ -1054,6 +1054,32 @@ impl WindowHosts {
         (failed, actions)
     }
 
+    /// When [`tick`](Self::tick) has something to do next if no window host connects or
+    /// shows a window first: the earliest of a start waiting [`APP_INFO_WAIT`] for its app's
+    /// name, a started window host given [`START_TIMEOUT`] to connect, and a window host the
+    /// user started given [`LAUNCH_TIMEOUT`] to show a window. `None` while none of those
+    /// waits.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.hosts
+            .values()
+            .filter_map(|app| match app.link {
+                Link::Starting {
+                    since,
+                    named: false,
+                    ..
+                } => Some(since + APP_INFO_WAIT),
+                Link::Starting {
+                    since, named: true, ..
+                } => Some(since + START_TIMEOUT),
+                Link::Attached {
+                    waiting_since: Some(since),
+                    ..
+                } if app.tasks.is_empty() => Some(since + LAUNCH_TIMEOUT),
+                Link::Attached { .. } => None,
+            })
+            .min()
+    }
+
     /// Checks a report from the window host on `host`: it is passed on only when that window
     /// host shows the task it names.
     pub fn from_host(&self, host: HostId, report: FromHost) -> Option<FromHost> {
@@ -1751,6 +1777,19 @@ mod tests {
     }
 
     #[test]
+    fn nfr3_a_window_host_on_its_way_is_due_once_per_wait_and_never_after() {
+        let now = Instant::now();
+        let mut hosts = WindowHosts::new();
+        assert_eq!(hosts.next_due(), None, "no window host, nothing waits");
+        hosts.change(&open(1, MAPS), now);
+        assert_eq!(hosts.next_due(), Some(now + APP_INFO_WAIT));
+        hosts.tick(now + APP_INFO_WAIT);
+        assert_eq!(hosts.next_due(), Some(now + APP_INFO_WAIT + START_TIMEOUT));
+        hosts.tick(now + APP_INFO_WAIT + START_TIMEOUT);
+        assert_eq!(hosts.next_due(), None, "given up, nothing waits");
+    }
+
+    #[test]
     fn fr3_a_window_closed_while_its_host_waits_for_a_name_starts_nothing() {
         let now = Instant::now();
         let mut hosts = WindowHosts::new();
@@ -2281,7 +2320,7 @@ mod tests {
         use dsa_transport::{memory, Connector, Listener};
         let (mut listener, mut connector) = memory::pair();
         let mut host_end = connector.connect(Duration::from_secs(5)).unwrap();
-        let mut manager_end = listener.accept(Duration::from_secs(5)).unwrap();
+        let mut manager_end = listener.accept(Some(Duration::from_secs(5))).unwrap();
         let manager = std::thread::spawn(move || {
             let attach =
                 accept_window_host(&mut *manager_end, "wm", Duration::from_secs(5)).unwrap();

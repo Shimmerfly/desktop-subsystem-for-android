@@ -1036,6 +1036,10 @@ DSA tidak berafiliasi dengan, tidak didukung oleh, dan tidak disponsori oleh Mic
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android is a trademark of Google LLC.</value>
   </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
+  </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>Folder tidak dapat dibuka</value>
   </data>
@@ -2557,6 +2561,33 @@ Gunakan Ubah sebagai administrator, dan Windows akan meminta izin.</value>
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Setiap permintaan disimpan di log layanan beserta aplikasi, waktu, status persetujuan, dan perintahnya.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Siapa yang menyetujui permintaan root</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Pengaturan akun Anda sendiri. Beralih ke Hanya Anda memerlukan persetujuan administrator sekali; beralih kembali tidak memerlukannya.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>Administrator (default)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Hanya Anda</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Aktifkan permintaan root</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Pilih siapa yang menyetujui permintaan root aplikasi Android Anda. Anda dapat mengubahnya nanti di halaman ini.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>Kontrol Akun Pengguna menanyai administrator setiap kali. Jika akun lain yang menyetujui, Windows Hello lalu memeriksa bahwa ini Anda.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>Setiap kali, Windows Hello (atau kata sandi Windows Anda) hanya memeriksa bahwa ini Anda. Administrator menyetujui pilihan ini sekali.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Aktifkan</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Pilih tingkat tiap aplikasi di halaman Aplikasi. Setiap pengguna memilih untuk aplikasi di Android miliknya sendiri.</value>
   </data>
@@ -2767,6 +2798,12 @@ Dapatkan build x86_64 atau arm64-v8a dari aplikasi tersebut.</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Buka</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Tidak tersedia selama Google Play terpasang: microG memakai nama paket yang sama. Hapus Google Play terlebih dahulu.</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Copot microG terlebih dahulu.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Game</value>
   </data>
@@ -2909,5 +2946,92 @@ Pemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau m
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Pemetaan tombol DSA (*.json)</value>
+  </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>Kebijakan organisasi memblokir pemasangan ini</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>{0} tidak dapat dipasang di PC ini: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>Dikelola oleh organisasi Anda</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>Pengelolaan</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>Perubahan tidak dibuat</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>Menunggu persetujuan administrator</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>Perubahan ini mengizinkan lebih banyak aplikasi, jadi Windows meminta persetujuan administrator PC ini. Berlaku setelah disetujui.</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>Pemasangan aplikasi</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>Aplikasi yang boleh dipasang Android di PC ini, untuk semua pengguna. Mode yang lebih longgar perlu persetujuan.</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>Terbuka</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>Semua pemasangan diizinkan, dari mana pun aplikasinya berasal.</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>Blokir APK eksternal</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>Hanya aplikasi dari toko yang terpasang dan APK yang penandatangannya ada di daftar izin.</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>Hanya daftar izin</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>Hanya aplikasi yang penandatangannya ada di daftar izin, termasuk dari toko.</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>Penanda tangan yang diizinkan</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>Aplikasi bertanda tangan sertifikat ini bisa dipasang di mode terbatas: semua aplikasinya atau satu paket.</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>Belum ada penanda tangan di daftar izin.</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>Semua aplikasi yang ditandatangani sertifikat ini</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>SHA-256 sertifikat: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>Hapus</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>Tambahkan penanda tangan</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>Tempel SHA-256 sertifikat, dan nama paket untuk mengizinkan satu aplikasi saja. Menambah perlu persetujuan.</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256, 64 digit heksadesimal (boleh dengan titik dua)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>SHA-256 sertifikat</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>Nama paket (opsional), misalnya com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>Nama paket</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>Tambah</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>SHA-256 sertifikat terdiri dari 64 digit heksadesimal (0 sampai 9 dan A sampai F), dengan atau tanpa titik dua.</value>
   </data>
 </root>

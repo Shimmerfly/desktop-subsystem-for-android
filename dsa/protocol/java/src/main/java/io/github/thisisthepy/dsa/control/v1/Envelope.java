@@ -72,6 +72,9 @@ public  final class Envelope extends
     ROOT_ELEVATION_CONFIG(411),
     SU_REQUEST(412),
     SU_DECISION(413),
+    INSTALL_CHECK(450),
+    INSTALL_VERDICT(451),
+    INSTALL_POLICY_STATE(452),
     ADDON_IMAGE_READ(414),
     ADDON_IMAGE_PART(415),
     DEVICE_IDLE(42),
@@ -151,6 +154,9 @@ public  final class Envelope extends
     PRINT_JOB_CHUNK(221),
     PRINT_JOB_CANCEL(222),
     PRINT_JOB_RESULT(223),
+    PRINT_LAYOUT(224),
+    PRINT_DOCUMENT(225),
+    PRINT_LAYOUT_FAILED(226),
     GUEST_MEMORY_PRESSURE(141),
     LOCATION_REQUEST(200),
     LOCATION_STATUS(201),
@@ -251,9 +257,19 @@ public  final class Envelope extends
     BLUETOOTH_PAIRED(818),
     BLUETOOTH_NAME_REQUEST(819),
     BLUETOOTH_NAME(820),
+    BLUETOOTH_CONNECT_CANCEL(821),
+    BLUETOOTH_ADVERTISE(822),
+    BLUETOOTH_SERVE(823),
+    BLUETOOTH_CENTRAL_REQUEST(824),
+    BLUETOOTH_CENTRAL_ANSWER(825),
+    BLUETOOTH_CENTRAL_GONE(826),
+    BLUETOOTH_SERVER_NOTIFY(827),
+    BLUETOOTH_SERVER_NOTIFIED(828),
+    BLUETOOTH_LINK_PARAMETERS(829),
     GUEST_DISK_SPACE_QUERY(830),
     GUEST_DISK_SPACE(831),
     GUEST_DISK_RESERVE(832),
+    DEVICE_PORT_LISTENING(833),
     BODY_NOT_SET(0);
     private final int value;
     private BodyCase(int value) {
@@ -321,6 +337,9 @@ public  final class Envelope extends
         case 411: return ROOT_ELEVATION_CONFIG;
         case 412: return SU_REQUEST;
         case 413: return SU_DECISION;
+        case 450: return INSTALL_CHECK;
+        case 451: return INSTALL_VERDICT;
+        case 452: return INSTALL_POLICY_STATE;
         case 414: return ADDON_IMAGE_READ;
         case 415: return ADDON_IMAGE_PART;
         case 42: return DEVICE_IDLE;
@@ -400,6 +419,9 @@ public  final class Envelope extends
         case 221: return PRINT_JOB_CHUNK;
         case 222: return PRINT_JOB_CANCEL;
         case 223: return PRINT_JOB_RESULT;
+        case 224: return PRINT_LAYOUT;
+        case 225: return PRINT_DOCUMENT;
+        case 226: return PRINT_LAYOUT_FAILED;
         case 141: return GUEST_MEMORY_PRESSURE;
         case 200: return LOCATION_REQUEST;
         case 201: return LOCATION_STATUS;
@@ -500,9 +522,19 @@ public  final class Envelope extends
         case 818: return BLUETOOTH_PAIRED;
         case 819: return BLUETOOTH_NAME_REQUEST;
         case 820: return BLUETOOTH_NAME;
+        case 821: return BLUETOOTH_CONNECT_CANCEL;
+        case 822: return BLUETOOTH_ADVERTISE;
+        case 823: return BLUETOOTH_SERVE;
+        case 824: return BLUETOOTH_CENTRAL_REQUEST;
+        case 825: return BLUETOOTH_CENTRAL_ANSWER;
+        case 826: return BLUETOOTH_CENTRAL_GONE;
+        case 827: return BLUETOOTH_SERVER_NOTIFY;
+        case 828: return BLUETOOTH_SERVER_NOTIFIED;
+        case 829: return BLUETOOTH_LINK_PARAMETERS;
         case 830: return GUEST_DISK_SPACE_QUERY;
         case 831: return GUEST_DISK_SPACE;
         case 832: return GUEST_DISK_RESERVE;
+        case 833: return DEVICE_PORT_LISTENING;
         case 0: return BODY_NOT_SET;
         default: return null;
       }
@@ -3119,6 +3151,156 @@ public  final class Envelope extends
    */
   private void clearSuDecision() {
     if (bodyCase_ == 413) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int INSTALL_CHECK_FIELD_NUMBER = 450;
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  @java.lang.Override
+  public boolean hasInstallCheck() {
+    return bodyCase_ == 450;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.InstallCheck getInstallCheck() {
+    if (bodyCase_ == 450) {
+       return (io.github.thisisthepy.dsa.control.v1.InstallCheck) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.InstallCheck.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  private void setInstallCheck(io.github.thisisthepy.dsa.control.v1.InstallCheck value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 450;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  private void mergeInstallCheck(io.github.thisisthepy.dsa.control.v1.InstallCheck value) {
+    value.getClass();
+  if (bodyCase_ == 450 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.InstallCheck.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.InstallCheck.newBuilder((io.github.thisisthepy.dsa.control.v1.InstallCheck) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 450;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  private void clearInstallCheck() {
+    if (bodyCase_ == 450) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int INSTALL_VERDICT_FIELD_NUMBER = 451;
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  @java.lang.Override
+  public boolean hasInstallVerdict() {
+    return bodyCase_ == 451;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.InstallVerdict getInstallVerdict() {
+    if (bodyCase_ == 451) {
+       return (io.github.thisisthepy.dsa.control.v1.InstallVerdict) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.InstallVerdict.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  private void setInstallVerdict(io.github.thisisthepy.dsa.control.v1.InstallVerdict value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 451;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  private void mergeInstallVerdict(io.github.thisisthepy.dsa.control.v1.InstallVerdict value) {
+    value.getClass();
+  if (bodyCase_ == 451 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.InstallVerdict.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.InstallVerdict.newBuilder((io.github.thisisthepy.dsa.control.v1.InstallVerdict) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 451;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  private void clearInstallVerdict() {
+    if (bodyCase_ == 451) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int INSTALL_POLICY_STATE_FIELD_NUMBER = 452;
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  @java.lang.Override
+  public boolean hasInstallPolicyState() {
+    return bodyCase_ == 452;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.InstallPolicyState getInstallPolicyState() {
+    if (bodyCase_ == 452) {
+       return (io.github.thisisthepy.dsa.control.v1.InstallPolicyState) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.InstallPolicyState.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  private void setInstallPolicyState(io.github.thisisthepy.dsa.control.v1.InstallPolicyState value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 452;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  private void mergeInstallPolicyState(io.github.thisisthepy.dsa.control.v1.InstallPolicyState value) {
+    value.getClass();
+  if (bodyCase_ == 452 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.InstallPolicyState.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.InstallPolicyState.newBuilder((io.github.thisisthepy.dsa.control.v1.InstallPolicyState) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 452;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  private void clearInstallPolicyState() {
+    if (bodyCase_ == 452) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -7069,6 +7251,156 @@ public  final class Envelope extends
    */
   private void clearPrintJobResult() {
     if (bodyCase_ == 223) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int PRINT_LAYOUT_FIELD_NUMBER = 224;
+  /**
+   * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+   */
+  @java.lang.Override
+  public boolean hasPrintLayout() {
+    return bodyCase_ == 224;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.PrintLayout getPrintLayout() {
+    if (bodyCase_ == 224) {
+       return (io.github.thisisthepy.dsa.control.v1.PrintLayout) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.PrintLayout.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+   */
+  private void setPrintLayout(io.github.thisisthepy.dsa.control.v1.PrintLayout value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 224;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+   */
+  private void mergePrintLayout(io.github.thisisthepy.dsa.control.v1.PrintLayout value) {
+    value.getClass();
+  if (bodyCase_ == 224 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.PrintLayout.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.PrintLayout.newBuilder((io.github.thisisthepy.dsa.control.v1.PrintLayout) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 224;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+   */
+  private void clearPrintLayout() {
+    if (bodyCase_ == 224) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int PRINT_DOCUMENT_FIELD_NUMBER = 225;
+  /**
+   * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+   */
+  @java.lang.Override
+  public boolean hasPrintDocument() {
+    return bodyCase_ == 225;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.PrintDocument getPrintDocument() {
+    if (bodyCase_ == 225) {
+       return (io.github.thisisthepy.dsa.control.v1.PrintDocument) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.PrintDocument.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+   */
+  private void setPrintDocument(io.github.thisisthepy.dsa.control.v1.PrintDocument value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 225;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+   */
+  private void mergePrintDocument(io.github.thisisthepy.dsa.control.v1.PrintDocument value) {
+    value.getClass();
+  if (bodyCase_ == 225 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.PrintDocument.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.PrintDocument.newBuilder((io.github.thisisthepy.dsa.control.v1.PrintDocument) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 225;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+   */
+  private void clearPrintDocument() {
+    if (bodyCase_ == 225) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int PRINT_LAYOUT_FAILED_FIELD_NUMBER = 226;
+  /**
+   * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+   */
+  @java.lang.Override
+  public boolean hasPrintLayoutFailed() {
+    return bodyCase_ == 226;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed getPrintLayoutFailed() {
+    if (bodyCase_ == 226) {
+       return (io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+   */
+  private void setPrintLayoutFailed(io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 226;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+   */
+  private void mergePrintLayoutFailed(io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed value) {
+    value.getClass();
+  if (bodyCase_ == 226 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed.newBuilder((io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 226;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+   */
+  private void clearPrintLayoutFailed() {
+    if (bodyCase_ == 226) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -12074,6 +12406,456 @@ public  final class Envelope extends
     }
   }
 
+  public static final int BLUETOOTH_CONNECT_CANCEL_FIELD_NUMBER = 821;
+  /**
+   * <code>.dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;</code>
+   */
+  @java.lang.Override
+  public boolean hasBluetoothConnectCancel() {
+    return bodyCase_ == 821;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.BluetoothConnectCancel getBluetoothConnectCancel() {
+    if (bodyCase_ == 821) {
+       return (io.github.thisisthepy.dsa.control.v1.BluetoothConnectCancel) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.BluetoothConnectCancel.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;</code>
+   */
+  private void setBluetoothConnectCancel(io.github.thisisthepy.dsa.control.v1.BluetoothConnectCancel value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 821;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;</code>
+   */
+  private void mergeBluetoothConnectCancel(io.github.thisisthepy.dsa.control.v1.BluetoothConnectCancel value) {
+    value.getClass();
+  if (bodyCase_ == 821 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.BluetoothConnectCancel.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.BluetoothConnectCancel.newBuilder((io.github.thisisthepy.dsa.control.v1.BluetoothConnectCancel) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 821;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;</code>
+   */
+  private void clearBluetoothConnectCancel() {
+    if (bodyCase_ == 821) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int BLUETOOTH_ADVERTISE_FIELD_NUMBER = 822;
+  /**
+   * <code>.dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;</code>
+   */
+  @java.lang.Override
+  public boolean hasBluetoothAdvertise() {
+    return bodyCase_ == 822;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.BluetoothAdvertise getBluetoothAdvertise() {
+    if (bodyCase_ == 822) {
+       return (io.github.thisisthepy.dsa.control.v1.BluetoothAdvertise) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.BluetoothAdvertise.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;</code>
+   */
+  private void setBluetoothAdvertise(io.github.thisisthepy.dsa.control.v1.BluetoothAdvertise value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 822;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;</code>
+   */
+  private void mergeBluetoothAdvertise(io.github.thisisthepy.dsa.control.v1.BluetoothAdvertise value) {
+    value.getClass();
+  if (bodyCase_ == 822 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.BluetoothAdvertise.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.BluetoothAdvertise.newBuilder((io.github.thisisthepy.dsa.control.v1.BluetoothAdvertise) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 822;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;</code>
+   */
+  private void clearBluetoothAdvertise() {
+    if (bodyCase_ == 822) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int BLUETOOTH_SERVE_FIELD_NUMBER = 823;
+  /**
+   * <code>.dsa.control.v1.BluetoothServe bluetooth_serve = 823;</code>
+   */
+  @java.lang.Override
+  public boolean hasBluetoothServe() {
+    return bodyCase_ == 823;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothServe bluetooth_serve = 823;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.BluetoothServe getBluetoothServe() {
+    if (bodyCase_ == 823) {
+       return (io.github.thisisthepy.dsa.control.v1.BluetoothServe) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.BluetoothServe.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothServe bluetooth_serve = 823;</code>
+   */
+  private void setBluetoothServe(io.github.thisisthepy.dsa.control.v1.BluetoothServe value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 823;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothServe bluetooth_serve = 823;</code>
+   */
+  private void mergeBluetoothServe(io.github.thisisthepy.dsa.control.v1.BluetoothServe value) {
+    value.getClass();
+  if (bodyCase_ == 823 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.BluetoothServe.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.BluetoothServe.newBuilder((io.github.thisisthepy.dsa.control.v1.BluetoothServe) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 823;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothServe bluetooth_serve = 823;</code>
+   */
+  private void clearBluetoothServe() {
+    if (bodyCase_ == 823) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int BLUETOOTH_CENTRAL_REQUEST_FIELD_NUMBER = 824;
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;</code>
+   */
+  @java.lang.Override
+  public boolean hasBluetoothCentralRequest() {
+    return bodyCase_ == 824;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.BluetoothCentralRequest getBluetoothCentralRequest() {
+    if (bodyCase_ == 824) {
+       return (io.github.thisisthepy.dsa.control.v1.BluetoothCentralRequest) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.BluetoothCentralRequest.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;</code>
+   */
+  private void setBluetoothCentralRequest(io.github.thisisthepy.dsa.control.v1.BluetoothCentralRequest value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 824;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;</code>
+   */
+  private void mergeBluetoothCentralRequest(io.github.thisisthepy.dsa.control.v1.BluetoothCentralRequest value) {
+    value.getClass();
+  if (bodyCase_ == 824 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.BluetoothCentralRequest.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.BluetoothCentralRequest.newBuilder((io.github.thisisthepy.dsa.control.v1.BluetoothCentralRequest) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 824;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;</code>
+   */
+  private void clearBluetoothCentralRequest() {
+    if (bodyCase_ == 824) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int BLUETOOTH_CENTRAL_ANSWER_FIELD_NUMBER = 825;
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;</code>
+   */
+  @java.lang.Override
+  public boolean hasBluetoothCentralAnswer() {
+    return bodyCase_ == 825;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.BluetoothCentralAnswer getBluetoothCentralAnswer() {
+    if (bodyCase_ == 825) {
+       return (io.github.thisisthepy.dsa.control.v1.BluetoothCentralAnswer) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.BluetoothCentralAnswer.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;</code>
+   */
+  private void setBluetoothCentralAnswer(io.github.thisisthepy.dsa.control.v1.BluetoothCentralAnswer value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 825;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;</code>
+   */
+  private void mergeBluetoothCentralAnswer(io.github.thisisthepy.dsa.control.v1.BluetoothCentralAnswer value) {
+    value.getClass();
+  if (bodyCase_ == 825 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.BluetoothCentralAnswer.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.BluetoothCentralAnswer.newBuilder((io.github.thisisthepy.dsa.control.v1.BluetoothCentralAnswer) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 825;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;</code>
+   */
+  private void clearBluetoothCentralAnswer() {
+    if (bodyCase_ == 825) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int BLUETOOTH_CENTRAL_GONE_FIELD_NUMBER = 826;
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;</code>
+   */
+  @java.lang.Override
+  public boolean hasBluetoothCentralGone() {
+    return bodyCase_ == 826;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.BluetoothCentralGone getBluetoothCentralGone() {
+    if (bodyCase_ == 826) {
+       return (io.github.thisisthepy.dsa.control.v1.BluetoothCentralGone) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.BluetoothCentralGone.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;</code>
+   */
+  private void setBluetoothCentralGone(io.github.thisisthepy.dsa.control.v1.BluetoothCentralGone value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 826;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;</code>
+   */
+  private void mergeBluetoothCentralGone(io.github.thisisthepy.dsa.control.v1.BluetoothCentralGone value) {
+    value.getClass();
+  if (bodyCase_ == 826 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.BluetoothCentralGone.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.BluetoothCentralGone.newBuilder((io.github.thisisthepy.dsa.control.v1.BluetoothCentralGone) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 826;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;</code>
+   */
+  private void clearBluetoothCentralGone() {
+    if (bodyCase_ == 826) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int BLUETOOTH_SERVER_NOTIFY_FIELD_NUMBER = 827;
+  /**
+   * <code>.dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;</code>
+   */
+  @java.lang.Override
+  public boolean hasBluetoothServerNotify() {
+    return bodyCase_ == 827;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.BluetoothServerNotify getBluetoothServerNotify() {
+    if (bodyCase_ == 827) {
+       return (io.github.thisisthepy.dsa.control.v1.BluetoothServerNotify) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.BluetoothServerNotify.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;</code>
+   */
+  private void setBluetoothServerNotify(io.github.thisisthepy.dsa.control.v1.BluetoothServerNotify value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 827;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;</code>
+   */
+  private void mergeBluetoothServerNotify(io.github.thisisthepy.dsa.control.v1.BluetoothServerNotify value) {
+    value.getClass();
+  if (bodyCase_ == 827 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.BluetoothServerNotify.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.BluetoothServerNotify.newBuilder((io.github.thisisthepy.dsa.control.v1.BluetoothServerNotify) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 827;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;</code>
+   */
+  private void clearBluetoothServerNotify() {
+    if (bodyCase_ == 827) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int BLUETOOTH_SERVER_NOTIFIED_FIELD_NUMBER = 828;
+  /**
+   * <code>.dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;</code>
+   */
+  @java.lang.Override
+  public boolean hasBluetoothServerNotified() {
+    return bodyCase_ == 828;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.BluetoothServerNotified getBluetoothServerNotified() {
+    if (bodyCase_ == 828) {
+       return (io.github.thisisthepy.dsa.control.v1.BluetoothServerNotified) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.BluetoothServerNotified.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;</code>
+   */
+  private void setBluetoothServerNotified(io.github.thisisthepy.dsa.control.v1.BluetoothServerNotified value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 828;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;</code>
+   */
+  private void mergeBluetoothServerNotified(io.github.thisisthepy.dsa.control.v1.BluetoothServerNotified value) {
+    value.getClass();
+  if (bodyCase_ == 828 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.BluetoothServerNotified.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.BluetoothServerNotified.newBuilder((io.github.thisisthepy.dsa.control.v1.BluetoothServerNotified) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 828;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;</code>
+   */
+  private void clearBluetoothServerNotified() {
+    if (bodyCase_ == 828) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int BLUETOOTH_LINK_PARAMETERS_FIELD_NUMBER = 829;
+  /**
+   * <code>.dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;</code>
+   */
+  @java.lang.Override
+  public boolean hasBluetoothLinkParameters() {
+    return bodyCase_ == 829;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters getBluetoothLinkParameters() {
+    if (bodyCase_ == 829) {
+       return (io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;</code>
+   */
+  private void setBluetoothLinkParameters(io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 829;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;</code>
+   */
+  private void mergeBluetoothLinkParameters(io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters value) {
+    value.getClass();
+  if (bodyCase_ == 829 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters.newBuilder((io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 829;
+  }
+  /**
+   * <code>.dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;</code>
+   */
+  private void clearBluetoothLinkParameters() {
+    if (bodyCase_ == 829) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
   public static final int GUEST_DISK_SPACE_QUERY_FIELD_NUMBER = 830;
   /**
    * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
@@ -12219,6 +13001,56 @@ public  final class Envelope extends
    */
   private void clearGuestDiskReserve() {
     if (bodyCase_ == 832) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int DEVICE_PORT_LISTENING_FIELD_NUMBER = 833;
+  /**
+   * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>
+   */
+  @java.lang.Override
+  public boolean hasDevicePortListening() {
+    return bodyCase_ == 833;
+  }
+  /**
+   * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.DevicePortListening getDevicePortListening() {
+    if (bodyCase_ == 833) {
+       return (io.github.thisisthepy.dsa.control.v1.DevicePortListening) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.DevicePortListening.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>
+   */
+  private void setDevicePortListening(io.github.thisisthepy.dsa.control.v1.DevicePortListening value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 833;
+  }
+  /**
+   * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>
+   */
+  private void mergeDevicePortListening(io.github.thisisthepy.dsa.control.v1.DevicePortListening value) {
+    value.getClass();
+  if (bodyCase_ == 833 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.DevicePortListening.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.DevicePortListening.newBuilder((io.github.thisisthepy.dsa.control.v1.DevicePortListening) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 833;
+  }
+  /**
+   * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>
+   */
+  private void clearDevicePortListening() {
+    if (bodyCase_ == 833) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -14828,6 +15660,150 @@ public  final class Envelope extends
     public Builder clearSuDecision() {
       copyOnWrite();
       instance.clearSuDecision();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    @java.lang.Override
+    public boolean hasInstallCheck() {
+      return instance.hasInstallCheck();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.InstallCheck getInstallCheck() {
+      return instance.getInstallCheck();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    public Builder setInstallCheck(io.github.thisisthepy.dsa.control.v1.InstallCheck value) {
+      copyOnWrite();
+      instance.setInstallCheck(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    public Builder setInstallCheck(
+        io.github.thisisthepy.dsa.control.v1.InstallCheck.Builder builderForValue) {
+      copyOnWrite();
+      instance.setInstallCheck(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    public Builder mergeInstallCheck(io.github.thisisthepy.dsa.control.v1.InstallCheck value) {
+      copyOnWrite();
+      instance.mergeInstallCheck(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    public Builder clearInstallCheck() {
+      copyOnWrite();
+      instance.clearInstallCheck();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    @java.lang.Override
+    public boolean hasInstallVerdict() {
+      return instance.hasInstallVerdict();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.InstallVerdict getInstallVerdict() {
+      return instance.getInstallVerdict();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    public Builder setInstallVerdict(io.github.thisisthepy.dsa.control.v1.InstallVerdict value) {
+      copyOnWrite();
+      instance.setInstallVerdict(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    public Builder setInstallVerdict(
+        io.github.thisisthepy.dsa.control.v1.InstallVerdict.Builder builderForValue) {
+      copyOnWrite();
+      instance.setInstallVerdict(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    public Builder mergeInstallVerdict(io.github.thisisthepy.dsa.control.v1.InstallVerdict value) {
+      copyOnWrite();
+      instance.mergeInstallVerdict(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    public Builder clearInstallVerdict() {
+      copyOnWrite();
+      instance.clearInstallVerdict();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    @java.lang.Override
+    public boolean hasInstallPolicyState() {
+      return instance.hasInstallPolicyState();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.InstallPolicyState getInstallPolicyState() {
+      return instance.getInstallPolicyState();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    public Builder setInstallPolicyState(io.github.thisisthepy.dsa.control.v1.InstallPolicyState value) {
+      copyOnWrite();
+      instance.setInstallPolicyState(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    public Builder setInstallPolicyState(
+        io.github.thisisthepy.dsa.control.v1.InstallPolicyState.Builder builderForValue) {
+      copyOnWrite();
+      instance.setInstallPolicyState(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    public Builder mergeInstallPolicyState(io.github.thisisthepy.dsa.control.v1.InstallPolicyState value) {
+      copyOnWrite();
+      instance.mergeInstallPolicyState(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    public Builder clearInstallPolicyState() {
+      copyOnWrite();
+      instance.clearInstallPolicyState();
       return this;
     }
 
@@ -18620,6 +19596,150 @@ public  final class Envelope extends
     public Builder clearPrintJobResult() {
       copyOnWrite();
       instance.clearPrintJobResult();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+     */
+    @java.lang.Override
+    public boolean hasPrintLayout() {
+      return instance.hasPrintLayout();
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.PrintLayout getPrintLayout() {
+      return instance.getPrintLayout();
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+     */
+    public Builder setPrintLayout(io.github.thisisthepy.dsa.control.v1.PrintLayout value) {
+      copyOnWrite();
+      instance.setPrintLayout(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+     */
+    public Builder setPrintLayout(
+        io.github.thisisthepy.dsa.control.v1.PrintLayout.Builder builderForValue) {
+      copyOnWrite();
+      instance.setPrintLayout(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+     */
+    public Builder mergePrintLayout(io.github.thisisthepy.dsa.control.v1.PrintLayout value) {
+      copyOnWrite();
+      instance.mergePrintLayout(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+     */
+    public Builder clearPrintLayout() {
+      copyOnWrite();
+      instance.clearPrintLayout();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+     */
+    @java.lang.Override
+    public boolean hasPrintDocument() {
+      return instance.hasPrintDocument();
+    }
+    /**
+     * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.PrintDocument getPrintDocument() {
+      return instance.getPrintDocument();
+    }
+    /**
+     * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+     */
+    public Builder setPrintDocument(io.github.thisisthepy.dsa.control.v1.PrintDocument value) {
+      copyOnWrite();
+      instance.setPrintDocument(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+     */
+    public Builder setPrintDocument(
+        io.github.thisisthepy.dsa.control.v1.PrintDocument.Builder builderForValue) {
+      copyOnWrite();
+      instance.setPrintDocument(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+     */
+    public Builder mergePrintDocument(io.github.thisisthepy.dsa.control.v1.PrintDocument value) {
+      copyOnWrite();
+      instance.mergePrintDocument(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+     */
+    public Builder clearPrintDocument() {
+      copyOnWrite();
+      instance.clearPrintDocument();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+     */
+    @java.lang.Override
+    public boolean hasPrintLayoutFailed() {
+      return instance.hasPrintLayoutFailed();
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed getPrintLayoutFailed() {
+      return instance.getPrintLayoutFailed();
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+     */
+    public Builder setPrintLayoutFailed(io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed value) {
+      copyOnWrite();
+      instance.setPrintLayoutFailed(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+     */
+    public Builder setPrintLayoutFailed(
+        io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed.Builder builderForValue) {
+      copyOnWrite();
+      instance.setPrintLayoutFailed(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+     */
+    public Builder mergePrintLayoutFailed(io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed value) {
+      copyOnWrite();
+      instance.mergePrintLayoutFailed(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+     */
+    public Builder clearPrintLayoutFailed() {
+      copyOnWrite();
+      instance.clearPrintLayoutFailed();
       return this;
     }
 
@@ -23424,6 +24544,438 @@ public  final class Envelope extends
     }
 
     /**
+     * <code>.dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;</code>
+     */
+    @java.lang.Override
+    public boolean hasBluetoothConnectCancel() {
+      return instance.hasBluetoothConnectCancel();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.BluetoothConnectCancel getBluetoothConnectCancel() {
+      return instance.getBluetoothConnectCancel();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;</code>
+     */
+    public Builder setBluetoothConnectCancel(io.github.thisisthepy.dsa.control.v1.BluetoothConnectCancel value) {
+      copyOnWrite();
+      instance.setBluetoothConnectCancel(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;</code>
+     */
+    public Builder setBluetoothConnectCancel(
+        io.github.thisisthepy.dsa.control.v1.BluetoothConnectCancel.Builder builderForValue) {
+      copyOnWrite();
+      instance.setBluetoothConnectCancel(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;</code>
+     */
+    public Builder mergeBluetoothConnectCancel(io.github.thisisthepy.dsa.control.v1.BluetoothConnectCancel value) {
+      copyOnWrite();
+      instance.mergeBluetoothConnectCancel(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;</code>
+     */
+    public Builder clearBluetoothConnectCancel() {
+      copyOnWrite();
+      instance.clearBluetoothConnectCancel();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;</code>
+     */
+    @java.lang.Override
+    public boolean hasBluetoothAdvertise() {
+      return instance.hasBluetoothAdvertise();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.BluetoothAdvertise getBluetoothAdvertise() {
+      return instance.getBluetoothAdvertise();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;</code>
+     */
+    public Builder setBluetoothAdvertise(io.github.thisisthepy.dsa.control.v1.BluetoothAdvertise value) {
+      copyOnWrite();
+      instance.setBluetoothAdvertise(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;</code>
+     */
+    public Builder setBluetoothAdvertise(
+        io.github.thisisthepy.dsa.control.v1.BluetoothAdvertise.Builder builderForValue) {
+      copyOnWrite();
+      instance.setBluetoothAdvertise(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;</code>
+     */
+    public Builder mergeBluetoothAdvertise(io.github.thisisthepy.dsa.control.v1.BluetoothAdvertise value) {
+      copyOnWrite();
+      instance.mergeBluetoothAdvertise(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;</code>
+     */
+    public Builder clearBluetoothAdvertise() {
+      copyOnWrite();
+      instance.clearBluetoothAdvertise();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.BluetoothServe bluetooth_serve = 823;</code>
+     */
+    @java.lang.Override
+    public boolean hasBluetoothServe() {
+      return instance.hasBluetoothServe();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServe bluetooth_serve = 823;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.BluetoothServe getBluetoothServe() {
+      return instance.getBluetoothServe();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServe bluetooth_serve = 823;</code>
+     */
+    public Builder setBluetoothServe(io.github.thisisthepy.dsa.control.v1.BluetoothServe value) {
+      copyOnWrite();
+      instance.setBluetoothServe(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServe bluetooth_serve = 823;</code>
+     */
+    public Builder setBluetoothServe(
+        io.github.thisisthepy.dsa.control.v1.BluetoothServe.Builder builderForValue) {
+      copyOnWrite();
+      instance.setBluetoothServe(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServe bluetooth_serve = 823;</code>
+     */
+    public Builder mergeBluetoothServe(io.github.thisisthepy.dsa.control.v1.BluetoothServe value) {
+      copyOnWrite();
+      instance.mergeBluetoothServe(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServe bluetooth_serve = 823;</code>
+     */
+    public Builder clearBluetoothServe() {
+      copyOnWrite();
+      instance.clearBluetoothServe();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;</code>
+     */
+    @java.lang.Override
+    public boolean hasBluetoothCentralRequest() {
+      return instance.hasBluetoothCentralRequest();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.BluetoothCentralRequest getBluetoothCentralRequest() {
+      return instance.getBluetoothCentralRequest();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;</code>
+     */
+    public Builder setBluetoothCentralRequest(io.github.thisisthepy.dsa.control.v1.BluetoothCentralRequest value) {
+      copyOnWrite();
+      instance.setBluetoothCentralRequest(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;</code>
+     */
+    public Builder setBluetoothCentralRequest(
+        io.github.thisisthepy.dsa.control.v1.BluetoothCentralRequest.Builder builderForValue) {
+      copyOnWrite();
+      instance.setBluetoothCentralRequest(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;</code>
+     */
+    public Builder mergeBluetoothCentralRequest(io.github.thisisthepy.dsa.control.v1.BluetoothCentralRequest value) {
+      copyOnWrite();
+      instance.mergeBluetoothCentralRequest(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;</code>
+     */
+    public Builder clearBluetoothCentralRequest() {
+      copyOnWrite();
+      instance.clearBluetoothCentralRequest();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;</code>
+     */
+    @java.lang.Override
+    public boolean hasBluetoothCentralAnswer() {
+      return instance.hasBluetoothCentralAnswer();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.BluetoothCentralAnswer getBluetoothCentralAnswer() {
+      return instance.getBluetoothCentralAnswer();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;</code>
+     */
+    public Builder setBluetoothCentralAnswer(io.github.thisisthepy.dsa.control.v1.BluetoothCentralAnswer value) {
+      copyOnWrite();
+      instance.setBluetoothCentralAnswer(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;</code>
+     */
+    public Builder setBluetoothCentralAnswer(
+        io.github.thisisthepy.dsa.control.v1.BluetoothCentralAnswer.Builder builderForValue) {
+      copyOnWrite();
+      instance.setBluetoothCentralAnswer(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;</code>
+     */
+    public Builder mergeBluetoothCentralAnswer(io.github.thisisthepy.dsa.control.v1.BluetoothCentralAnswer value) {
+      copyOnWrite();
+      instance.mergeBluetoothCentralAnswer(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;</code>
+     */
+    public Builder clearBluetoothCentralAnswer() {
+      copyOnWrite();
+      instance.clearBluetoothCentralAnswer();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;</code>
+     */
+    @java.lang.Override
+    public boolean hasBluetoothCentralGone() {
+      return instance.hasBluetoothCentralGone();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.BluetoothCentralGone getBluetoothCentralGone() {
+      return instance.getBluetoothCentralGone();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;</code>
+     */
+    public Builder setBluetoothCentralGone(io.github.thisisthepy.dsa.control.v1.BluetoothCentralGone value) {
+      copyOnWrite();
+      instance.setBluetoothCentralGone(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;</code>
+     */
+    public Builder setBluetoothCentralGone(
+        io.github.thisisthepy.dsa.control.v1.BluetoothCentralGone.Builder builderForValue) {
+      copyOnWrite();
+      instance.setBluetoothCentralGone(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;</code>
+     */
+    public Builder mergeBluetoothCentralGone(io.github.thisisthepy.dsa.control.v1.BluetoothCentralGone value) {
+      copyOnWrite();
+      instance.mergeBluetoothCentralGone(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;</code>
+     */
+    public Builder clearBluetoothCentralGone() {
+      copyOnWrite();
+      instance.clearBluetoothCentralGone();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;</code>
+     */
+    @java.lang.Override
+    public boolean hasBluetoothServerNotify() {
+      return instance.hasBluetoothServerNotify();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.BluetoothServerNotify getBluetoothServerNotify() {
+      return instance.getBluetoothServerNotify();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;</code>
+     */
+    public Builder setBluetoothServerNotify(io.github.thisisthepy.dsa.control.v1.BluetoothServerNotify value) {
+      copyOnWrite();
+      instance.setBluetoothServerNotify(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;</code>
+     */
+    public Builder setBluetoothServerNotify(
+        io.github.thisisthepy.dsa.control.v1.BluetoothServerNotify.Builder builderForValue) {
+      copyOnWrite();
+      instance.setBluetoothServerNotify(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;</code>
+     */
+    public Builder mergeBluetoothServerNotify(io.github.thisisthepy.dsa.control.v1.BluetoothServerNotify value) {
+      copyOnWrite();
+      instance.mergeBluetoothServerNotify(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;</code>
+     */
+    public Builder clearBluetoothServerNotify() {
+      copyOnWrite();
+      instance.clearBluetoothServerNotify();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;</code>
+     */
+    @java.lang.Override
+    public boolean hasBluetoothServerNotified() {
+      return instance.hasBluetoothServerNotified();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.BluetoothServerNotified getBluetoothServerNotified() {
+      return instance.getBluetoothServerNotified();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;</code>
+     */
+    public Builder setBluetoothServerNotified(io.github.thisisthepy.dsa.control.v1.BluetoothServerNotified value) {
+      copyOnWrite();
+      instance.setBluetoothServerNotified(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;</code>
+     */
+    public Builder setBluetoothServerNotified(
+        io.github.thisisthepy.dsa.control.v1.BluetoothServerNotified.Builder builderForValue) {
+      copyOnWrite();
+      instance.setBluetoothServerNotified(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;</code>
+     */
+    public Builder mergeBluetoothServerNotified(io.github.thisisthepy.dsa.control.v1.BluetoothServerNotified value) {
+      copyOnWrite();
+      instance.mergeBluetoothServerNotified(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;</code>
+     */
+    public Builder clearBluetoothServerNotified() {
+      copyOnWrite();
+      instance.clearBluetoothServerNotified();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;</code>
+     */
+    @java.lang.Override
+    public boolean hasBluetoothLinkParameters() {
+      return instance.hasBluetoothLinkParameters();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters getBluetoothLinkParameters() {
+      return instance.getBluetoothLinkParameters();
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;</code>
+     */
+    public Builder setBluetoothLinkParameters(io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters value) {
+      copyOnWrite();
+      instance.setBluetoothLinkParameters(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;</code>
+     */
+    public Builder setBluetoothLinkParameters(
+        io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters.Builder builderForValue) {
+      copyOnWrite();
+      instance.setBluetoothLinkParameters(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;</code>
+     */
+    public Builder mergeBluetoothLinkParameters(io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters value) {
+      copyOnWrite();
+      instance.mergeBluetoothLinkParameters(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;</code>
+     */
+    public Builder clearBluetoothLinkParameters() {
+      copyOnWrite();
+      instance.clearBluetoothLinkParameters();
+      return this;
+    }
+
+    /**
      * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
      */
     @java.lang.Override
@@ -23567,6 +25119,54 @@ public  final class Envelope extends
       return this;
     }
 
+    /**
+     * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>
+     */
+    @java.lang.Override
+    public boolean hasDevicePortListening() {
+      return instance.hasDevicePortListening();
+    }
+    /**
+     * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.DevicePortListening getDevicePortListening() {
+      return instance.getDevicePortListening();
+    }
+    /**
+     * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>
+     */
+    public Builder setDevicePortListening(io.github.thisisthepy.dsa.control.v1.DevicePortListening value) {
+      copyOnWrite();
+      instance.setDevicePortListening(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>
+     */
+    public Builder setDevicePortListening(
+        io.github.thisisthepy.dsa.control.v1.DevicePortListening.Builder builderForValue) {
+      copyOnWrite();
+      instance.setDevicePortListening(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>
+     */
+    public Builder mergeDevicePortListening(io.github.thisisthepy.dsa.control.v1.DevicePortListening value) {
+      copyOnWrite();
+      instance.mergeDevicePortListening(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>
+     */
+    public Builder clearDevicePortListening() {
+      copyOnWrite();
+      instance.clearDevicePortListening();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.Envelope)
   }
   @java.lang.Override
@@ -23704,6 +25304,9 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.PrintJobChunk.class,
             io.github.thisisthepy.dsa.control.v1.PrintJobCancel.class,
             io.github.thisisthepy.dsa.control.v1.PrintJobResult.class,
+            io.github.thisisthepy.dsa.control.v1.PrintLayout.class,
+            io.github.thisisthepy.dsa.control.v1.PrintDocument.class,
+            io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed.class,
             io.github.thisisthepy.dsa.control.v1.SensorList.class,
             io.github.thisisthepy.dsa.control.v1.SensorActivate.class,
             io.github.thisisthepy.dsa.control.v1.SensorReadings.class,
@@ -23747,6 +25350,9 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.AddonImageRead.class,
             io.github.thisisthepy.dsa.control.v1.AddonImagePart.class,
             io.github.thisisthepy.dsa.control.v1.DisplaySize.class,
+            io.github.thisisthepy.dsa.control.v1.InstallCheck.class,
+            io.github.thisisthepy.dsa.control.v1.InstallVerdict.class,
+            io.github.thisisthepy.dsa.control.v1.InstallPolicyState.class,
             io.github.thisisthepy.dsa.control.v1.GeocodeRequest.class,
             io.github.thisisthepy.dsa.control.v1.GeocodeResult.class,
             io.github.thisisthepy.dsa.control.v1.ShareToHost.class,
@@ -23816,12 +25422,22 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.BluetoothPaired.class,
             io.github.thisisthepy.dsa.control.v1.BluetoothNameRequest.class,
             io.github.thisisthepy.dsa.control.v1.BluetoothName.class,
+            io.github.thisisthepy.dsa.control.v1.BluetoothConnectCancel.class,
+            io.github.thisisthepy.dsa.control.v1.BluetoothAdvertise.class,
+            io.github.thisisthepy.dsa.control.v1.BluetoothServe.class,
+            io.github.thisisthepy.dsa.control.v1.BluetoothCentralRequest.class,
+            io.github.thisisthepy.dsa.control.v1.BluetoothCentralAnswer.class,
+            io.github.thisisthepy.dsa.control.v1.BluetoothCentralGone.class,
+            io.github.thisisthepy.dsa.control.v1.BluetoothServerNotify.class,
+            io.github.thisisthepy.dsa.control.v1.BluetoothServerNotified.class,
+            io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters.class,
             io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery.class,
             io.github.thisisthepy.dsa.control.v1.GuestDiskSpace.class,
             io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.class,
+            io.github.thisisthepy.dsa.control.v1.DevicePortListening.class,
           };
           java.lang.String info =
-              "\u0000\u00ea\u0001\u0000\u0001\u0340\u00ea\u0000\u0000\u0000\u0001<\u0000\u0002<" +
+              "\u0000\u00fa\u0001\u0000\u0001\u0341\u00fa\u0000\u0000\u0000\u0001<\u0000\u0002<" +
               "\u0000\u0003<\u0000\u0004<\u0000\u0005<\u0000\u0006<\u0000\u0007<\u0000\b<\u0000" +
               "\t<\u0000\n<\u0000\u000b<\u0000\f<\u0000\r<\u0000\u000e<\u0000\u000f<\u0000\u0010" +
               "<\u0000\u0011<\u0000\u0012<\u0000\u0013<\u0000\u0014<\u0000\u0015<\u0000\u0016<\u0000" +
@@ -23836,25 +25452,27 @@ public  final class Envelope extends
               "\u0081<\u0000\u0082<\u0000\u0083<\u0000\u0084<\u0000\u0085<\u0000\u0086<\u0000\u0087" +
               "<\u0000\u0088<\u0000\u008c<\u0000\u008d<\u0000\u0098<\u0000\u0099<\u0000\u009a<\u0000" +
               "\u009b<\u0000\u009c<\u0000\u00c8<\u0000\u00c9<\u0000\u00ca<\u0000\u00dc<\u0000\u00dd" +
-              "<\u0000\u00de<\u0000\u00df<\u0000\u00f0<\u0000\u00f1<\u0000\u00f2<\u0000\u0104<\u0000" +
-              "\u0105<\u0000\u0106<\u0000\u0107<\u0000\u0108<\u0000\u0109<\u0000\u010a<\u0000\u010b" +
-              "<\u0000\u0122<\u0000\u0123<\u0000\u0154<\u0000\u0155<\u0000\u0156<\u0000\u0157<\u0000" +
-              "\u0158<\u0000\u015e<\u0000\u015f<\u0000\u0160<\u0000\u0161<\u0000\u0162<\u0000\u0179" +
-              "<\u0000\u017c<\u0000\u017d<\u0000\u017e<\u0000\u017f<\u0000\u0192<\u0000\u0193<\u0000" +
-              "\u0194<\u0000\u0195<\u0000\u0196<\u0000\u0197<\u0000\u0198<\u0000\u0199<\u0000\u019a" +
-              "<\u0000\u019b<\u0000\u019c<\u0000\u019d<\u0000\u019e<\u0000\u019f<\u0000\u01a0<\u0000" +
-              "\u01d6<\u0000\u01d7<\u0000\u01d8<\u0000\u01d9<\u0000\u026c<\u0000\u026d<\u0000\u026e" +
-              "<\u0000\u026f<\u0000\u0270<\u0000\u0271<\u0000\u0272<\u0000\u0273<\u0000\u0274<\u0000" +
-              "\u0275<\u0000\u0276<\u0000\u0277<\u0000\u0280<\u0000\u0281<\u0000\u0282<\u0000\u0283" +
-              "<\u0000\u0284<\u0000\u0285<\u0000\u0286<\u0000\u0287<\u0000\u0288<\u0000\u0289<\u0000" +
-              "\u028a<\u0000\u028b<\u0000\u028c<\u0000\u028d<\u0000\u028e<\u0000\u028f<\u0000\u0290" +
-              "<\u0000\u0291<\u0000\u0292<\u0000\u02a8<\u0000\u02a9<\u0000\u02aa<\u0000\u02ab<\u0000" +
-              "\u02ac<\u0000\u02b2<\u0000\u02b3<\u0000\u02c6<\u0000\u02cb<\u0000\u02da<\u0000\u02db" +
-              "<\u0000\u02e4<\u0000\u02e5<\u0000\u0320<\u0000\u0321<\u0000\u0322<\u0000\u0323<\u0000" +
-              "\u0324<\u0000\u0325<\u0000\u0326<\u0000\u0327<\u0000\u0328<\u0000\u0329<\u0000\u032a" +
-              "<\u0000\u032b<\u0000\u032c<\u0000\u032d<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000" +
-              "\u0331<\u0000\u0332<\u0000\u0333<\u0000\u0334<\u0000\u033e<\u0000\u033f<\u0000\u0340" +
-              "<\u0000";
+              "<\u0000\u00de<\u0000\u00df<\u0000\u00e0<\u0000\u00e1<\u0000\u00e2<\u0000\u00f0<\u0000" +
+              "\u00f1<\u0000\u00f2<\u0000\u0104<\u0000\u0105<\u0000\u0106<\u0000\u0107<\u0000\u0108" +
+              "<\u0000\u0109<\u0000\u010a<\u0000\u010b<\u0000\u0122<\u0000\u0123<\u0000\u0154<\u0000" +
+              "\u0155<\u0000\u0156<\u0000\u0157<\u0000\u0158<\u0000\u015e<\u0000\u015f<\u0000\u0160" +
+              "<\u0000\u0161<\u0000\u0162<\u0000\u0179<\u0000\u017c<\u0000\u017d<\u0000\u017e<\u0000" +
+              "\u017f<\u0000\u0192<\u0000\u0193<\u0000\u0194<\u0000\u0195<\u0000\u0196<\u0000\u0197" +
+              "<\u0000\u0198<\u0000\u0199<\u0000\u019a<\u0000\u019b<\u0000\u019c<\u0000\u019d<\u0000" +
+              "\u019e<\u0000\u019f<\u0000\u01a0<\u0000\u01c2<\u0000\u01c3<\u0000\u01c4<\u0000\u01d6" +
+              "<\u0000\u01d7<\u0000\u01d8<\u0000\u01d9<\u0000\u026c<\u0000\u026d<\u0000\u026e<\u0000" +
+              "\u026f<\u0000\u0270<\u0000\u0271<\u0000\u0272<\u0000\u0273<\u0000\u0274<\u0000\u0275" +
+              "<\u0000\u0276<\u0000\u0277<\u0000\u0280<\u0000\u0281<\u0000\u0282<\u0000\u0283<\u0000" +
+              "\u0284<\u0000\u0285<\u0000\u0286<\u0000\u0287<\u0000\u0288<\u0000\u0289<\u0000\u028a" +
+              "<\u0000\u028b<\u0000\u028c<\u0000\u028d<\u0000\u028e<\u0000\u028f<\u0000\u0290<\u0000" +
+              "\u0291<\u0000\u0292<\u0000\u02a8<\u0000\u02a9<\u0000\u02aa<\u0000\u02ab<\u0000\u02ac" +
+              "<\u0000\u02b2<\u0000\u02b3<\u0000\u02c6<\u0000\u02cb<\u0000\u02da<\u0000\u02db<\u0000" +
+              "\u02e4<\u0000\u02e5<\u0000\u0320<\u0000\u0321<\u0000\u0322<\u0000\u0323<\u0000\u0324" +
+              "<\u0000\u0325<\u0000\u0326<\u0000\u0327<\u0000\u0328<\u0000\u0329<\u0000\u032a<\u0000" +
+              "\u032b<\u0000\u032c<\u0000\u032d<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000\u0331" +
+              "<\u0000\u0332<\u0000\u0333<\u0000\u0334<\u0000\u0335<\u0000\u0336<\u0000\u0337<\u0000" +
+              "\u0338<\u0000\u0339<\u0000\u033a<\u0000\u033b<\u0000\u033c<\u0000\u033d<\u0000\u033e" +
+              "<\u0000\u033f<\u0000\u0340<\u0000\u0341<\u0000";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

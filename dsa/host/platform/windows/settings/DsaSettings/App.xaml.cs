@@ -7,7 +7,7 @@ namespace Dsa.Settings;
 public partial class App : Application
 {
     internal static ITextSource Text { get; } = new ResourceText();
-    private static readonly ProcessDsaCli Cli = new(ProcessDsaCli.Locate(AppContext.BaseDirectory));
+    internal static readonly ProcessDsaCli Cli = new(ProcessDsaCli.Locate(AppContext.BaseDirectory));
     internal static DsaService Service { get; } = new(Cli);
     // Each page's view model is made when it is first used, not all of them at start: a
     // window that shows one page holds that page's state alone. The UI thread is the only

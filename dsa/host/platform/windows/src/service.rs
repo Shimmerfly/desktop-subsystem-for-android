@@ -53,7 +53,7 @@ use dsa_host_core::update::service::{
 };
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::window_manager::WindowManagerKeeper;
-use dsa_transport::Listener;
+use dsa_transport::{Listener, Stop};
 
 use crate::android_vm::AndroidVmLauncher;
 use crate::compositor::log::PerformanceCounterClock;
@@ -80,8 +80,17 @@ use dsa_host_core::clock_trace::ClockTrace;
 /// service needs again faults back in; nothing a running Android uses is touched, since none
 /// runs.
 ///
+/// The thread sleeps until the session changes state, which the session rings where it
+/// changes it, or until the stop settles; the session rings once more as it goes away.
+///
 /// [`Presence`]: dsa_host_core::android_presence::Presence
 fn trim_while_stopped(session: std::sync::Weak<Session>) {
+    let changed = dsa_host_core::queue::Bell::new();
+    match session.upgrade() {
+        Some(session) => session.ring_on_change(&changed),
+        None => return,
+    }
+    let mut seen = 0;
     let mut presence = dsa_host_core::android_presence::Presence::new();
     loop {
         let Some(session) = session.upgrade() else {
@@ -92,7 +101,7 @@ fn trim_while_stopped(session: std::sync::Weak<Session>) {
         if presence.release_due(Instant::now()) {
             crate::compositor::trim::give_back_minimized();
         }
-        thread::sleep(Duration::from_secs(1));
+        changed.wait_until(&mut seen, presence.release_at());
     }
 }
 
@@ -618,14 +627,20 @@ pub fn create_user_android(
     // administrator through UAC under the app's own name and icon; each decision goes to this
     // log. While a screen reader runs in the user's session the prompt has longer, as hearing
     // it read out takes longer than reading it; that is asked as each prompt opens.
+    // The owner check runs in the user's session, so the service takes it only as proof it
+    // verifies itself: a Windows Hello signature of its challenge, checked against the
+    // account's public key kept in the service's settings, or the account's credentials,
+    // checked with Windows' logon.
     let reader_sid = sid.to_string();
+    let root_store = settings_store(config);
     session.set_root_approval(Arc::new(
         dsa_host_core::root_approval::RootApproval::new(
             sid,
-            settings_store(config),
+            Arc::clone(&root_store),
             Arc::new(crate::root_approval::UacPrompt::new(sid)),
             dsa_host_core::root_approval::service_log(),
         )
+        .with_owner_keys(Arc::new(crate::root_approval::WindowsOwnerKeys), root_store)
         .with_screen_reader(Arc::new(move || {
             crate::root_approval::screen_reader_running(&reader_sid)
         })),
@@ -728,6 +743,7 @@ pub fn create_user_android(
                 trial_running: Arc::clone(&updates.trial_running),
                 rollback: Default::default(),
                 image_restart: Default::default(),
+                check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
             follow_waiting_image(&android, WAITING_IMAGE_CHECK);
@@ -928,29 +944,45 @@ fn give_back_mapped_pages(
     androids: &dyn UserAndroids,
     root: &crate::paths::MachineRoot,
     build: &str,
-    stop: &AtomicBool,
+    stop: &dsa_transport::Stop,
 ) {
-    use dsa_host_core::direct_mapped::{MappedPagesTrim, MAPPED_PAGES_CHECK};
+    use dsa_host_core::direct_mapped::MappedPagesTrim;
+    use dsa_host_core::tasks::TaskWatch;
     let mut trims: std::collections::HashMap<(String, String), MappedPagesTrim> =
         std::collections::HashMap::new();
     let mut failed: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
-    let mut next = Instant::now() + MAPPED_PAGES_CHECK;
-    while !stop.load(Ordering::Relaxed) {
-        thread::sleep(Duration::from_secs(1));
-        if Instant::now() < next {
-            continue;
-        }
-        next = Instant::now() + MAPPED_PAGES_CHECK;
+    // What can change how many pages a VM holds rings this: an Android made, starting,
+    // stopping, dozing or waking (its state), an app's window opening or closing (its tasks).
+    // Nothing announces the reads themselves, so the counter is read then, and at the end of
+    // the gap after a give-back while the VM still holds enough to give back.
+    let changed = dsa_host_core::queue::Bell::new();
+    androids.ring_on_change(&changed);
+    let _closing = stop.close_on_stop(changed.closer());
+    let mut tasks: std::collections::HashMap<(String, String), TaskWatch> =
+        std::collections::HashMap::new();
+    let mut seen = 0;
+    loop {
         let mut running = std::collections::HashSet::new();
+        let mut next: Option<Instant> = None;
         for (user, state) in androids.running() {
             if state == dsa_host_core::session::SessionState::Stopped {
                 continue;
             }
-            let Some(vm_id) = androids.android(&user).ok().and_then(|a| a.vm_id()) else {
+            let Ok(android) = androids.android(&user) else {
+                continue;
+            };
+            let Some(vm_id) = android.vm_id() else {
                 continue;
             };
             let key = (user.clone(), vm_id.clone());
             running.insert(key.clone());
+            if let Some(watch) = tasks.get(&key) {
+                // Read only to empty the queue: that the tasks changed is all that matters.
+                let _ = watch.events.try_iter().count();
+            } else if let Some(watch) = android.watch_tasks() {
+                watch.events.ring(&changed);
+                tasks.insert(key.clone(), watch);
+            }
             let pids = crate::host_memory::vm_processes(&vm_id).unwrap_or_default();
             for pid in pids {
                 let Some((_, before)) = crate::host_memory::shared_working_set(pid) else {
@@ -958,35 +990,41 @@ fn give_back_mapped_pages(
                 };
                 let now = Instant::now();
                 let trim = trims.entry(key.clone()).or_default();
-                if !trim.due(now, before) {
-                    continue;
+                let mut held = before;
+                if trim.due(now, before) {
+                    let disks = root.direct_mapped();
+                    let addons = root.user_addon_disk(&user);
+                    match crate::mapped_pages::give_back(pid, &[&disks, &addons]) {
+                        Ok(_) => {
+                            let after = crate::host_memory::shared_working_set(pid)
+                                .map_or(before, |(_, shared)| shared);
+                            held = after;
+                            if let Some(line) = trim.gave_back(now, before, after) {
+                                eprintln!("{build}: {user}: {line}");
+                            }
+                        }
+                        Err(why) => {
+                            // Said once a boot; tried again after the gap.
+                            trim.failed(now);
+                            if failed.insert(key.clone()) {
+                                eprintln!(
+                                    "{build}: {user}: direct-mapped: the mapped disks' pages                                      cannot be taken out of the VM's working set ({why}); they                                      stay until Windows is short of memory"
+                                );
+                            }
+                        }
+                    }
                 }
-                let disks = root.direct_mapped();
-                let addons = root.user_addon_disk(&user);
-                match crate::mapped_pages::give_back(pid, &[&disks, &addons]) {
-                    Ok(_) => {
-                        let after = crate::host_memory::shared_working_set(pid)
-                            .map_or(before, |(_, shared)| shared);
-                        if let Some(line) = trim.gave_back(now, before, after) {
-                            eprintln!("{build}: {user}: {line}");
-                        }
-                    }
-                    Err(why) => {
-                        // Said once a boot; tried again after the gap.
-                        trim.failed(now);
-                        if failed.insert(key.clone()) {
-                            eprintln!(
-                                "{build}: {user}: direct-mapped: the mapped disks' pages cannot \
-                                 be taken out of the VM's working set ({why}); they stay until \
-                                 Windows is short of memory"
-                            );
-                        }
-                    }
+                if let Some(at) = trim.next_due(now, held) {
+                    next = Some(next.map_or(at, |next| next.min(at)));
                 }
             }
         }
         trims.retain(|key, _| running.contains(key));
         failed.retain(|key| running.contains(key));
+        tasks.retain(|key, _| running.contains(key));
+        if !changed.wait_until(&mut seen, next) {
+            return;
+        }
     }
 }
 
@@ -1014,7 +1052,7 @@ pub fn hypervisor_present() -> Option<bool> {
 }
 
 /// Serves the local API until `stop` is set, then stops every user's VM.
-pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(), String> {
+pub fn serve(config: HostConfig, build: &str, stop: Stop) -> Result<(), String> {
     // A service, yet every pointer event passes through this process.
     if let Err(why) = crate::scheduling::raise_this_process() {
         eprintln!("{why}");
@@ -1026,12 +1064,15 @@ pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(
 pub fn serve_with<F>(
     config: HostConfig,
     build: &str,
-    stop: Arc<AtomicBool>,
+    stop_signal: Stop,
     register_graphics_services: F,
 ) -> Result<(), String>
 where
     F: FnOnce() -> Result<(), String>,
 {
+    // The workers below read the flag between pieces of work; the local API's accept is
+    // ended by `stop_signal` itself, at once.
+    let stop = stop_signal.shared_flag();
     if let Err(error) = register_graphics_services() {
         eprintln!("{build}: registering graphics service GUIDs: {error}");
     }
@@ -1042,6 +1083,9 @@ where
         "{build}: serving the local API on \\\\.\\pipe\\{}",
         config.pipe_name
     );
+    // The pipe is there now: a client waiting for the service to start learns of it, and its
+    // connection is answered once the service is ready.
+    crate::scm::report_listening();
     if config.test_package {
         eprintln!(
             "{build}: this is a TEST PACKAGE made to check the installer: its kernel and \
@@ -1055,6 +1099,14 @@ where
     prepare_machine_tmp(&config, build);
     let grace = Duration::from_secs(config.stop_timeout_secs + 15);
     let store = service_settings_store(&config, build);
+    // Group Policy wins over what users choose, and is followed without a restart.
+    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(Arc::new(
+        crate::org_policy::GroupPolicy,
+    ));
+    let store: Arc<dyn SettingsStore> = Arc::new(dsa_host_core::org_policy::ManagedSettings::new(
+        store,
+        Arc::clone(&org_policy),
+    ));
     // A store that cannot be opened turns image updates off; Android still starts from the
     // image it has, and the reason is shown with the Android version.
     let preset_dir = installer_preset_dir();
@@ -1147,7 +1199,7 @@ where
     // Every user's Android follows the computer's power.
     let power = Arc::new(PowerHub::new());
     {
-        let (power, stop) = (Arc::clone(&power), Arc::clone(&stop));
+        let (power, stop) = (Arc::clone(&power), stop_signal.clone());
         if let Err(error) = thread::Builder::new()
             .name("dsa-power".into())
             .spawn(move || crate::power::follow(power, stop))
@@ -1237,6 +1289,8 @@ where
                 }
                 // Root elevation: the computer's switch, and the level of each of their apps.
                 dsa_host_core::root_elevation::apply(android.as_ref(), factory_store.as_ref(), sid);
+                // The install policy the guest's verifier is answered by.
+                dsa_host_core::install_policy::apply(android.as_ref(), factory_store.as_ref());
             }
             Err(why) => eprintln!("{factory_build}: no Android for {sid}: {why}"),
         }
@@ -1278,6 +1332,7 @@ where
             reset_images,
         )))
         .with_settings(Arc::clone(&store), facts)
+        .with_organization_policy(Arc::clone(&org_policy))
         .with_host_memory(Arc::clone(&host_memory))
         // The network of each user's running Android: its mode, addresses and DNS servers.
         .with_network(Arc::new(
@@ -1337,8 +1392,11 @@ where
     }
     if config.direct_mapped_images {
         let androids = androids.clone();
-        let (worker_build, stop, root) =
-            (build.to_string(), Arc::clone(&stop), config.machine_root());
+        let (worker_build, stop, root) = (
+            build.to_string(),
+            stop_signal.clone(),
+            config.machine_root(),
+        );
         if let Err(error) = thread::Builder::new()
             .name("dsa-mapped-pages".into())
             .spawn(move || give_back_mapped_pages(&*androids, &root, &worker_build, &stop))
@@ -1393,7 +1451,7 @@ where
         // Setup replaces this program's file; the service reads its version from there and
         // restarts into it when it is newer than this process.
         let installer = match std::env::current_exe() {
-            Ok(program) => SetupInstaller::for_service(program, Arc::clone(&stop)),
+            Ok(program) => SetupInstaller::for_service(program, stop_signal.clone()),
             Err(error) => {
                 eprintln!("{build}: this service cannot find its own program file: {error}");
                 SetupInstaller::default()
@@ -1430,7 +1488,7 @@ where
         }
     }
     let service = Arc::new(service);
-    service.serve(Box::new(listener), stop);
+    service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping every user's Android");
     let not_stopped = androids.stop_all(grace);
     if not_stopped.is_empty() {

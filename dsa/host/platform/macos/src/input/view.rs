@@ -17,6 +17,8 @@ use dsa_host_core::ime::ImeCursor;
 use dsa_host_core::input::{
     ContactPhase, InputEvent, MouseButton, PointerMapper, PointerTool, WindowGeometry, WindowInput,
 };
+use dsa_host_core::key_map::MapEnd;
+use dsa_host_core::key_map_windows::TaskFrame;
 use dsa_host_core::keys::{keycode, KeyInput, KeyMapper};
 use dsa_host_core::tasks::Bounds;
 use objc2::msg_send;
@@ -29,6 +31,7 @@ use super::pointer::{
     button, client_pixel, pen_pressure, pen_tilt, scroll_notches, SUBTYPE_TABLET_POINT,
 };
 use super::text_input::TextInputClient;
+use crate::compositor::key_map::{self, EditorPointer};
 use crate::compositor::title_bar::{band_hit, double_click_action, BandHit, DoubleClick};
 use crate::objc::{class, ns_string, string_of, CGPoint, CGRect, CGSize, NSRange, NOT_FOUND};
 
@@ -60,6 +63,8 @@ const DRAG_NONE: usize = 0;
 const TRACKING: usize = 0x01 | 0x02 | 0x80 | 0x200;
 
 struct ViewState {
+    /// The task the window was opened for, which names the window to its key map.
+    task_id: i32,
     sink: Box<dyn InputSink>,
     pointer: PointerMapper,
     keys: KeyMapper,
@@ -144,6 +149,33 @@ unsafe fn geometry(view: &AnyObject) -> WindowGeometry {
     }
 }
 
+/// Where the task's frame is in the view, for its key map: the task's size, and the whole of
+/// the view's client pixels, which the frame fills from the top left.
+pub fn task_frame(view: &AnyObject) -> TaskFrame {
+    let geometry = unsafe { geometry(view) };
+    TaskFrame {
+        task_size: geometry.task,
+        in_client: (0.0, 0.0, geometry.client.0 as f32, geometry.client.1 as f32),
+    }
+}
+
+/// The task the view's window was opened for.
+fn task_of(view: &AnyObject) -> Option<i32> {
+    with_state(view, |state| state.task_id)
+}
+
+/// Whether the key map's editor is open over the view's window, and has its pointer.
+fn editing(view: &AnyObject) -> Option<i32> {
+    task_of(view).filter(|task_id| key_map::editing(*task_id))
+}
+
+/// Asks the window's key map first about a key (the guest's key code): true when it took the
+/// key (one it maps, one of its shortcuts, or any key while its editor is open), which then
+/// reaches neither the input method nor the app.
+fn mapped_key(view: &AnyObject, key_code: u32, down: bool, flags: u64) -> bool {
+    task_of(view).is_some_and(|task_id| key_map::key(task_id, key_code, down, flags))
+}
+
 /// Where `event` happened, in client pixels from the top left.
 unsafe fn event_position(view: &AnyObject, event: *mut AnyObject) -> (f64, f64) {
     let in_window: CGPoint = msg_send![event, locationInWindow];
@@ -213,6 +245,17 @@ unsafe fn mouse_button(view: &AnyObject, event: *mut AnyObject, down: bool) {
         return;
     }
     let number: isize = msg_send![event, buttonNumber];
+    // The key map's editor over the game takes every button while it is open.
+    if let Some(task_id) = editing(view) {
+        let what = if down {
+            EditorPointer::Down(number)
+        } else {
+            EditorPointer::Up(number)
+        };
+        let point = (position.0 as f32, position.1 as f32);
+        key_map::editor_pointer(task_id, what, point, view, event);
+        return;
+    }
     let control = modifier_flags(event) & FLAG_CONTROL != 0;
     // The primary and secondary buttons in the band of an app's own title bar, outside its
     // controls, are the window's, as on a title bar.
@@ -232,6 +275,12 @@ unsafe fn mouse_button(view: &AnyObject, event: *mut AnyObject, down: bool) {
                 band_pressed(view, event, number == 1 || control);
                 return;
             }
+        }
+    }
+    // A button the app's key map works touches the game instead of reaching it.
+    if let (Some(task_id), Some(mapped)) = (task_of(view), key_map::map_button(number)) {
+        if key_map::mouse(task_id, mapped, down) {
+            return;
         }
     }
     if let Some(button) = button(number, control) {
@@ -255,6 +304,11 @@ unsafe fn band_pressed(view: &AnyObject, event: *mut AnyObject, secondary: bool)
     let window: *mut AnyObject = msg_send![view, window];
     if window.is_null() {
         return;
+    }
+    // A move, a zoom or the window's menu takes the keys and buttons from here: what the key
+    // map holds lifts.
+    if let Some(task_id) = task_of(view) {
+        key_map::ended(task_id, MapEnd::SystemLoop);
     }
     if secondary {
         crate::compositor::menu_bar::pop_up(view, event);
@@ -300,6 +354,11 @@ unsafe extern "C-unwind" fn mouse_up(this: &AnyObject, _: Sel, event: *mut AnyOb
 
 unsafe extern "C-unwind" fn mouse_moved(this: &AnyObject, _: Sel, event: *mut AnyObject) {
     let position = event_position(this, event);
+    if let Some(task_id) = editing(this) {
+        let point = (position.0 as f32, position.1 as f32);
+        key_map::editor_pointer(task_id, EditorPointer::Moved, point, this, event);
+        return;
+    }
     if is_pen(event) {
         let pressure: f32 = msg_send![event, pressure];
         let pressed: usize = {
@@ -362,6 +421,10 @@ unsafe extern "C-unwind" fn mouse_exited(this: &AnyObject, _: Sel, _event: *mut 
 }
 
 unsafe extern "C-unwind" fn scroll_wheel(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+    // The editor over the game has the pointer; the game hears nothing of it.
+    if editing(this).is_some() {
+        return;
+    }
     let position = event_position(this, event);
     let dx: f64 = msg_send![event, scrollingDeltaX];
     let dy: f64 = msg_send![event, scrollingDeltaY];
@@ -390,6 +453,10 @@ unsafe extern "C-unwind" fn key_down(this: &AnyObject, _: Sel, event: *mut AnyOb
     let code: u16 = msg_send![event, keyCode];
     let flags = modifier_flags(event);
     let time = event_time_ms(event);
+    // The app's key map comes before the input method: a key it takes never makes text.
+    if guest_key(code).is_some_and(|key_code| mapped_key(this, key_code, true, flags)) {
+        return;
+    }
     // A shortcut with Command goes to the guest as keys; the input method has no part in it.
     if flags & FLAG_COMMAND == 0 {
         refresh_editor(this);
@@ -410,6 +477,9 @@ unsafe extern "C-unwind" fn key_down(this: &AnyObject, _: Sel, event: *mut AnyOb
 unsafe extern "C-unwind" fn key_up(this: &AnyObject, _: Sel, event: *mut AnyObject) {
     let code: u16 = msg_send![event, keyCode];
     if let Some(key_code) = guest_key(code) {
+        if mapped_key(this, key_code, false, modifier_flags(event)) {
+            return;
+        }
         key(
             this,
             key_code,
@@ -425,7 +495,11 @@ unsafe extern "C-unwind" fn flags_changed(this: &AnyObject, _: Sel, event: *mut 
     let flags = modifier_flags(event);
     let time = event_time_ms(event);
     match modifier_change(code, flags) {
-        Some(ModifierChange::Key { key_code, down }) => key(this, key_code, down, flags, time),
+        Some(ModifierChange::Key { key_code, down }) => {
+            if !mapped_key(this, key_code, down, flags) {
+                key(this, key_code, down, flags, time)
+            }
+        }
         Some(ModifierChange::CapsLockPressed) => {
             key(this, keycode::CAPS_LOCK, true, flags, time);
             key(this, keycode::CAPS_LOCK, false, flags, time);
@@ -875,6 +949,7 @@ pub fn make(
         let _: () = msg_send![&*view, registerForDraggedTypes: types];
 
         let state = ViewState {
+            task_id,
             sink,
             pointer: PointerMapper::new(task_id),
             keys: KeyMapper::new(task_id),
@@ -899,6 +974,7 @@ pub fn make(
 /// id in some flows, and a task can move to a new id when it is recreated.
 pub fn set_task(view: &AnyObject, task_id: i32) {
     with_state(view, |state| {
+        state.task_id = task_id;
         state.pointer = PointerMapper::new(task_id);
         state.keys = KeyMapper::new(task_id);
         state.text = TextInputClient::new(task_id);

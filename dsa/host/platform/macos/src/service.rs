@@ -15,7 +15,6 @@
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -46,7 +45,7 @@ use dsa_host_core::update::service::{
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::window_manager::{WindowManagerHost, WindowManagerKeeper};
 use dsa_host_unix::socket::UnixLocalListener;
-use dsa_transport::Listener;
+use dsa_transport::{Listener, Stop};
 
 use crate::android_vm::{BootPlan, MacVmLauncher, VmSlot};
 use crate::fetch::CurlFetch;
@@ -294,6 +293,8 @@ impl Planner {
             network: self.config.network,
             mac_address: Some(mac_address_for(&self.name)),
             listen_ports,
+            // The launcher maps this boot's memory for print documents when it starts the VM.
+            print_memory: None,
         };
         // The user's device identity on this Mac, read again at each start.
         let properties = self
@@ -314,7 +315,9 @@ impl Planner {
                 dsa_host_core::disk::zram_backing::BOOTCONFIG_ON
             } else {
                 ""
-            }) + &verified.bootconfig()
+            }) + &verified.bootconfig_for_data(&self.user.disk(), &|line| {
+                eprintln!("{}: {line}", self.name)
+            })
                 // The user's adb public key, so developer mode's adb connects without a prompt
                 // the guest cannot show.
                 + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
@@ -331,17 +334,15 @@ impl Planner {
 /// serves it: the window manager for graphics, the device lender for the devices. A socket
 /// that is missing, or that is not the user's own, takes nothing: the guest's connection is
 /// closed, which its HAL reads as a device that is not there.
-fn relay_port(listener: VsockListenerRaw, socket: PathBuf, stop: Arc<AtomicBool>) {
+fn relay_port(mut listener: VsockListener, socket: PathBuf, stop: Stop) {
     let owner = dsa_host_unix::socket::current_uid();
     let mut warned = false;
-    while !stop.load(Ordering::Relaxed) {
-        let fd = {
-            let rx = listener.lock().unwrap_or_else(|e| e.into_inner());
-            match rx.recv_timeout(Duration::from_millis(500)) {
-                Ok(fd) => fd,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            }
+    // The wait sleeps until the guest connects; the stop ends it at once.
+    let _closing = stop.close_on_stop(listener.closer());
+    while !stop.is_stopped() {
+        let fd = match listener.accept_fd(None) {
+            Ok(fd) => fd,
+            Err(_) => return,
         };
         let guest = UnixStream::from(fd);
         let host = dsa_host_unix::device_socket::owned_by(&socket, owner)
@@ -355,7 +356,7 @@ fn relay_port(listener: VsockListenerRaw, socket: PathBuf, stop: Arc<AtomicBool>
                 // Said once until it works again: a HAL that retries must not fill the log.
                 if !warned {
                     eprintln!(
-                        "relay: the guest's connection is dropped, nothing of this user's                          listens on {} ({why})",
+                        "relay: the guest's connection is dropped, nothing of this user's listens on {} ({why})",
                         socket.display()
                     );
                     warned = true;
@@ -366,8 +367,6 @@ fn relay_port(listener: VsockListenerRaw, socket: PathBuf, stop: Arc<AtomicBool>
         pump(guest, host);
     }
 }
-
-type VsockListenerRaw = Arc<Mutex<std::sync::mpsc::Receiver<std::os::fd::OwnedFd>>>;
 
 /// Copies bytes both ways between `a` and `b` until either side ends.
 fn pump(a: UnixStream, b: UnixStream) {
@@ -397,7 +396,7 @@ struct Shared {
     process: VmProcess,
     /// The Mac's power and sleep, handed to the user's Android.
     power: Arc<PowerHub>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
 }
 
 impl Shared {
@@ -460,7 +459,8 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         shared.user.boot_dir(),
         Some(shared.user.console_log()),
     )
-    .with_process(shared.process.clone());
+    .with_process(shared.process.clone())
+    .with_print_shared_memory(config.print_shared_memory_mb);
     let boot_signs = Arc::new(Mutex::new(BootSigns::default()));
     let launcher = launcher.with_log_signs(Arc::clone(&boot_signs));
     let launcher = match window_manager(config) {
@@ -479,9 +479,9 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     );
     for port in RELAYED_PORTS {
         let (rx, socket, stop) = (
-            channels.receiver(port),
+            VsockListener::new(channels.receiver(port), Framing::Raw),
             relay_socket(&shared.user, port),
-            Arc::clone(&shared.stop),
+            shared.stop.clone(),
         );
         if let Err(why) = thread::Builder::new()
             .name(format!("dsa-relay-{port}"))
@@ -560,6 +560,12 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             prompt,
             dsa_host_core::root_approval::service_log(),
         )
+        // The owner check is a signature of the agent's challenge by the account's Secure
+        // Enclave key, checked against the public key kept in the settings.
+        .with_owner_keys(
+            Arc::new(crate::root_approval::MacOwnerKeys),
+            Arc::clone(&shared.settings),
+        )
         .with_screen_reader(Arc::new(crate::root_approval::voice_over_running)),
     ));
     let session = Arc::new(session);
@@ -594,6 +600,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
                 trial_running: Arc::clone(&updates.trial_running),
                 rollback: Default::default(),
                 image_restart: Default::default(),
+                check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
             follow_waiting_image(&android, WAITING_IMAGE_CHECK);
@@ -681,8 +688,11 @@ pub fn serve(
     config: MacHostConfig,
     home: &Path,
     build: &str,
-    stop: Arc<AtomicBool>,
+    stop_signal: Stop,
 ) -> Result<(), String> {
+    // The workers below read the flag between pieces of work; the local API's accept and
+    // the relayed ports' waits are ended by `stop_signal` itself, at once.
+    let stop = stop_signal.shared_flag();
     let user = config.user(home);
     for dir in [
         &user.root,
@@ -719,6 +729,14 @@ pub fn serve(
         config.installer_channel(crate::VERSION),
         None,
         build,
+    );
+    // The organization's configuration profile wins over what the user chooses, and is
+    // followed without a restart.
+    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(Arc::new(
+        crate::org_policy::ManagedPreferences,
+    ));
+    let settings: Arc<dyn SettingsStore> = Arc::new(
+        dsa_host_core::org_policy::ManagedSettings::new(settings, Arc::clone(&org_policy)),
     );
     // A store that cannot be opened turns image updates off; Android still starts from the
     // image it has, and the reason is shown with the Android version.
@@ -771,7 +789,7 @@ pub fn serve(
         settings: Arc::clone(&settings),
         process: process.clone(),
         power,
-        stop: Arc::clone(&stop),
+        stop: stop_signal.clone(),
     });
     let me = local_user();
     let factory = Arc::clone(&shared);
@@ -785,6 +803,8 @@ pub fn serve(
         apply_settings(&android, factory.settings.get(name).ok(), &factory.build);
         // Root elevation: the computer's switch, and the level of each of the user's apps.
         dsa_host_core::root_elevation::apply(android.as_ref(), factory.settings.as_ref(), name);
+        // The install policy the guest's verifier is answered by.
+        dsa_host_core::install_policy::apply(android.as_ref(), factory.settings.as_ref());
         Ok(android)
     }));
     let facts = ServiceFacts {
@@ -827,6 +847,7 @@ pub fn serve(
     let mut service = HostApiService::new(androids.clone(), build)
         .with_data_reset(Arc::new(reset))
         .with_settings(Arc::clone(&settings), facts)
+        .with_organization_policy(Arc::clone(&org_policy))
         .with_host_memory(Arc::clone(&host_memory))
         .with_widget_placements(Arc::new(dsa_host_core::widgets::FileWidgetPlacements::new(
             config.settings_dir(&user),
@@ -932,7 +953,7 @@ pub fn serve(
         service = service.with_android_versions(Arc::new(disabled));
     }
     let service = Arc::new(service);
-    service.serve(Box::new(listener), Arc::clone(&stop));
+    service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping Android");
     let grace = Duration::from_secs(config.stop_timeout_secs + 15);
     let not_stopped = dsa_host_core::host_api::UserAndroids::stop_all(&*androids, grace);

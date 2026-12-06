@@ -181,6 +181,69 @@ class AndroidKernelConfigTests(unittest.TestCase):
                       "_IOW('D', 0x52, struct dsa_graphics_memory_grant)", "_IOW('D', 0x53, __u64)"]:
             self.assertIn(ioctl, body)
 
+    def test_nfr3_the_driver_tells_the_renderer_when_it_lets_go_of_a_revoked_grant(self):
+        # A grant the renderer revoked while an app still held it comes back once the release
+        # slot says so, and the regions carry no event: the renderer's trim looked every second
+        # while any was held. The driver now says so on the renderer's process pipe port.
+        patch = (PATCHES / "dsa-shared-memory.patch").read_text()
+        body = patch[patch.index("+++ b/drivers/misc/dsa_graphics_memory.c"):
+                     patch.index("+++ b/drivers/misc/dsa_print_documents.c")]
+        header = (Path(__file__).parent.parent / "graphics" / "include" / "dsa_graphics_memory.h").read_text()
+        # The words the renderer reads, and the port it serves processes on.
+        self.assertIn("+#define DSA_GFX_NOTE_HELLO 101", body)
+        self.assertIn("inline constexpr int32_t kReleaseNotesHello = 101;", header)
+        self.assertIn('+#define DSA_GFX_NOTE_RELEASED 0x31525344 /* "DSR1" */', body)
+        self.assertIn("inline constexpr uint32_t kReleasedNote = 0x31525344;", header)
+        self.assertIn("+#define DSA_GFX_NOTE_PORT 5567", body)
+        self.assertIn("+\t\t.svm_cid = VMADDR_CID_HOST,", body)
+        # Letting go writes "released", fences, then reads the key, and only a revoked grant
+        # (key zero) is told, from a work item, so letting go never waits on a socket.
+        let_go = body[body.index("+static void dsa_gfx_let_go("):body.index("+static long dsa_gfx_bind(")]
+        released = let_go.index("| DSA_SLOT_RELEASED);")
+        fence = let_go.index("+\tsmp_mb();", released)
+        key = let_go.index("if (!dsa_gfx_load(dsa_gfx_entry(binding->start) + DSA_GRANT_KEY_AT))", fence)
+        self.assertLess(key, let_go.index("schedule_work(&dsa_gfx_note_work);", key))
+        self.assertNotIn("kernel_sendmsg", let_go)
+        # One short connection for each note: hello, the note, closed. None is kept open, which
+        # would hold a renderer thread for as long as Android runs, and nothing retries on a timer.
+        note = body[body.index("+static void dsa_gfx_note(struct work_struct *work)"):
+                    body.index("+static DECLARE_WORK(dsa_gfx_note_work, dsa_gfx_note);")]
+        self.assertLess(note.index("DSA_GFX_NOTE_HELLO"), note.index("DSA_GFX_NOTE_RELEASED"))
+        self.assertLess(note.index("DSA_GFX_NOTE_RELEASED"), note.index("sock_release(sock);"))
+        self.assertIn("sock_create_kern(&init_net, AF_VSOCK, SOCK_STREAM, 0, &sock)", note)
+        self.assertIn(".msg_flags = MSG_NOSIGNAL", body)
+        for absent in ("msleep", "schedule_delayed_work", "mod_timer", "static struct socket *"):
+            self.assertNotIn(absent, body)
+        # The vsock transports are built in on both architectures.
+        for config in (CONFIG, CONFIG.with_name("android-arm64.config")):
+            self.assertIn("CONFIG_VSOCKETS=y", config.read_text())
+
+    def test_fr26_the_agent_maps_the_memory_the_host_shares_for_print_documents(self):
+        # The agent reads an app's PDF straight into the slot the host named, and the host reads
+        # it there: the driver maps the region for reading and writing, page by page on a fault,
+        # never the guest's RAM, and a child does not inherit the mapping.
+        self.assertIn("CONFIG_DSA_SHARED_REGIONS=y", CONFIG.read_text())
+        patch = (PATCHES / "dsa-shared-memory.patch").read_text()
+        self.assertIn("+obj-$(CONFIG_DSA_SHARED_MEMORY)\t+= dsa_print_documents.o", patch)
+        self.assertIn("+obj-$(CONFIG_DSA_SHARED_REGIONS)\t+= dsa_shared_regions.o", patch)
+        self.assertIn("+config DSA_SHARED_REGIONS", patch)
+        body = patch[patch.index("+++ b/drivers/misc/dsa_print_documents.c"):
+                     patch.index("+++ b/drivers/misc/dsa_shared_regions.c")]
+        self.assertIn("+module_param_cb(print_documents, &dsa_print_ops, NULL, 0644);", body)
+        self.assertIn('+\t.name = "dsa_print_documents",', body)
+        self.assertIn('+#define DSA_PRINT_MAGIC "DSAPDOC1"', body)
+        self.assertIn("IORESOURCE_SYSTEM_RAM", body)
+        self.assertIn("+\treturn vmf_insert_pfn(", body)
+        self.assertNotIn("remap_pfn_range", body)
+        self.assertIn("VM_DONTCOPY", body)
+        self.assertIn("+\tif (!(vma->vm_flags & VM_SHARED))", body)
+        # The file says the region's length as its size, so the agent maps it as a file.
+        self.assertIn("+\ti_size_write(inode, length);", body)
+        regions = patch[patch.index("+++ b/drivers/misc/dsa_shared_regions.c"):]
+        self.assertIn("+#define VIRTIO_ID_DSA_SHARED_REGIONS 63", regions)
+        self.assertIn("virtio_get_shm_region(vdev, &region, DSA_REGION_PRINT_DOCUMENTS)", regions)
+        self.assertIn("dsa_print_documents_attach(region.addr, region.len)", regions)
+
     def test_pr7_the_shared_memory_patch_hunks_count_their_lines(self):
         patch = (PATCHES / "dsa-shared-memory.patch").read_text()
         for header, body in re.findall(r"^(@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*)\n((?:[ +-].*\n?)*)",
@@ -426,12 +489,48 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("+\tif (sbi->rsv_conversion_wq)\n+\t\tflush_workqueue(sbi->rsv_conversion_wq);", patch)
         self.assertIn("+\tif (WARN_ON_ONCE(!wq))\n+\t\twq = system_unbound_wq;", patch)
 
+    def test_nfr9_an_online_resize_leaves_new_inode_tables_unzeroed(self):
+        # /data grows online to the host volume. Under noinit_itable (fstab.dsa) the upstream
+        # resize zeroed every new group's whole inode table at once, which the host's sparse disk
+        # file then held in full: about 1.5% of the growth. The patch leaves the new tables
+        # uninitialized, as mke2fs's lazy init does, without the zeroed mark.
+        patch = (PATCHES / "ext4-resize-itable-uninit.patch").read_text()
+        self.assertIn("+++ b/fs/ext4/resize.c", patch)
+        self.assertIn("-			if (!test_opt(sb, INIT_INODE_TABLE))", patch)
+        self.assertIn("-				flex_gd->bg_flags[i] |= EXT4_BG_INODE_ZEROED;", patch)
+        # A file system without group checksums has no uninitialized tables; it keeps zeroing.
+        self.assertIn(" 			flex_gd->bg_flags[i] = EXT4_BG_INODE_ZEROED;", patch)
+        self.assertNotIn("+			flex_gd->bg_flags[i] |= EXT4_BG_INODE_ZEROED", patch)
+
+    def test_nfr9_ext4_notifies_once_when_free_space_falls_below_the_watch(self):
+        # The guest asks the host before its own writes use up a step of the free space the
+        # host last gave it. The event is ext4's: the first allocation that leaves fewer free
+        # clusters than /sys/fs/ext4/<device>/free_watch notifies it once and clears it.
+        patch = (PATCHES / "ext4-free-watch.patch").read_text()
+        for name in ("fs/ext4/ext4.h", "fs/ext4/balloc.c", "fs/ext4/sysfs.c"):
+            self.assertIn(f"+++ b/{name}", patch)
+        # Checked where every allocation claims its clusters, delayed or not.
+        self.assertIn(" \t\tpercpu_counter_add(&sbi->s_dirtyclusters_counter, nclusters);\n"
+                      "+\t\text4_free_watch_check(sbi);\n", patch)
+        # Free as statfs counts it, notified once, from a context that may hold a spinlock.
+        self.assertIn("+\tif (percpu_counter_read_positive(&sbi->s_freeclusters_counter) -", patch)
+        self.assertIn("+\tif (atomic64_cmpxchg(&sbi->s_free_watch, watch, 0) == watch &&", patch)
+        self.assertIn("+\t\tkernfs_notify(sbi->s_free_watch_kn);", patch)
+        self.assertIn("+EXT4_ATTR_FUNC(free_watch, 0600);", patch)
+        self.assertIn("+\tATTR_LIST(free_watch),", patch)
+        self.assertIn('+\tsbi->s_free_watch_kn = sysfs_get_dirent(sbi->s_kobj.sd, "free_watch");', patch)
+        self.assertIn("+\t\tsysfs_put(sbi->s_free_watch_kn);", patch)
+
     def test_nfr1_the_ext4_patch_hunks_count_their_lines(self):
         # git apply refuses a hunk whose header miscounts its lines.
         header = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
         old_left = new_left = 0
         current = None
-        for line in (PATCHES / "ext4-rsv-conversion-read-only.patch").read_text().splitlines():
+        lines = []
+        for name in ("ext4-rsv-conversion-read-only.patch", "ext4-resize-itable-uninit.patch",
+                     "ext4-free-watch.patch"):
+            lines += (PATCHES / name).read_text().splitlines()
+        for line in lines:
             match = header.match(line)
             if match:
                 self.assertEqual((old_left, new_left), (0, 0), current)

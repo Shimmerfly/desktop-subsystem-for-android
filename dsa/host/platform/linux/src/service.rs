@@ -47,6 +47,7 @@ use dsa_host_core::update::service::{
 use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_host_unix::paths::{Layout, UnixHostPaths};
 use dsa_host_unix::socket::UnixLocalListener;
+use dsa_transport::Stop;
 
 use crate::config::HostConfig;
 use crate::crosvm::guest_cid;
@@ -352,6 +353,7 @@ pub fn create_user_android(
             run_dir: files.run_dir.clone(),
             console_log: files.console_log.clone(),
             grow_memory: config.grow_memory,
+            print_shared_memory_mb: config.print_shared_memory_mb,
         },
         plan,
     )
@@ -507,6 +509,8 @@ pub fn create_user_android(
     };
     if let Some(prompt) = prompt {
         let log_user = user.to_string();
+        // No owner keys here: the owner check is polkit's `auth_self`, which polkitd answers
+        // this service directly, so its answer is verified already.
         let mut approval = RootApproval::new(
             user,
             Arc::clone(&store),
@@ -570,6 +574,7 @@ pub fn create_user_android(
                 trial_running: Arc::clone(&updates.trial_running),
                 rollback: Default::default(),
                 image_restart: Default::default(),
+                check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
             follow_waiting_image(&android, WAITING_IMAGE_CHECK);
@@ -607,7 +612,10 @@ fn network_of(networks: &Networks, user: &str) -> SharedNetworkStatus {
 }
 
 /// Serves the local API until `stop` is set, then stops every user's VM.
-pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(), String> {
+pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), String> {
+    // The workers below read the flag between pieces of work; the local API's accept is
+    // ended by `stop_signal` itself, at once.
+    let stop = stop_signal.shared_flag();
     if let Some(folder) = config.socket.parent() {
         std::fs::create_dir_all(folder)
             .map_err(|e| format!("creating {}: {e}", folder.display()))?;
@@ -619,6 +627,14 @@ pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(
         "{build}: serving the local API on {}",
         config.socket.display()
     );
+    // The IIO sensors' buffers, which only root may set up, lent to each user's device lender.
+    let sensor_socket = crate::sensor_buffers::socket_beside(&config.socket);
+    if let Err(why) = crate::sensor_buffers::serve(&sensor_socket, build) {
+        eprintln!(
+            "{build}: {why}; the sensors the guest shares are read at the rate an app asks \
+             for, and a hinge is not shared"
+        );
+    }
     if !crate::users::is_root() {
         eprintln!(
             "{build}: running without root: only this user's Android can run, and advanced \
@@ -627,6 +643,15 @@ pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(
     }
     let grace = Duration::from_secs(config.stop_timeout_secs + 15);
     let store = service_settings_store(&config, build);
+    // The organization's policy files win over what users choose, and are followed without
+    // a restart.
+    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(Arc::new(
+        crate::org_policy::PolicyFiles,
+    ));
+    let store: Arc<dyn SettingsStore> = Arc::new(dsa_host_core::org_policy::ManagedSettings::new(
+        store,
+        Arc::clone(&org_policy),
+    ));
     // A store that cannot be opened turns image updates off; Android still starts from the
     // image it has, and the reason is shown with the Android version.
     let preset_dir = installer_preset_dir();
@@ -757,6 +782,8 @@ pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(
                     factory_store.as_ref(),
                     user,
                 );
+                // The install policy the guest's verifier is answered by.
+                dsa_host_core::install_policy::apply(android.as_ref(), factory_store.as_ref());
             }
             Err(why) => eprintln!("{user}: no Android: {why}"),
         }
@@ -797,6 +824,7 @@ pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(
         .with_data_reset(Arc::new(data_reset))
         .with_program_updates(Arc::new(crate::package_updates::PackageManagerUpdates))
         .with_settings(Arc::clone(&store), facts)
+        .with_organization_policy(Arc::clone(&org_policy))
         .with_host_memory(Arc::clone(&host_memory))
         .with_network({
             let networks = Arc::clone(&networks);
@@ -840,6 +868,9 @@ pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(
     if let Some(source) = android_version {
         service = service.with_android_version(source);
     }
+    // Whether this computer's polkit records the administrator who approved a root request:
+    // read from polkit when the service starts and again when polkit is upgraded.
+    service = service.with_approver_record(crate::polkit_record::follow());
     // Google Play, for a user who asks: downloaded from LiteGapps, or the mirror the
     // configuration names, and made ready in the service's own folder.
     let mut gapps = dsa_host_core::gapps::Source::new(
@@ -894,7 +925,7 @@ pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(
         }
     }
     let service = Arc::new(service);
-    service.serve(Box::new(listener), stop);
+    service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping every user's Android");
     let not_stopped = androids.stop_all(grace);
     if not_stopped.is_empty() {

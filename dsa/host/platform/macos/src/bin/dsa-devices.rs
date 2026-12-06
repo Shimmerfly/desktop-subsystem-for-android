@@ -47,13 +47,13 @@ fn main() -> std::process::ExitCode {
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, OnceLock};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use dsa_host_macos::devices::{self, ConnectorFactory, Followers, Log};
     use dsa_host_macos::host_config::{user_root_in, MacHostConfig, UserFolders};
     use dsa_host_unix::socket::UnixLocalConnector;
+    use dsa_transport::Stop;
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
 
@@ -63,13 +63,6 @@ fn main() -> std::process::ExitCode {
                         [--no-links] [--no-settings] [--no-gamepads] [--no-passkeys] [--no-language] \
                         [--no-geocoding] [--no-share] [--no-device-ports] \
                         | version";
-
-    static STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
-    extern "C" fn on_signal(_: libc::c_int) {
-        if let Some(stop) = STOP.get() {
-            stop.store(true, Ordering::Relaxed);
-        }
-    }
 
     let mut socket: Option<PathBuf> = None;
     let mut which = Followers::default();
@@ -132,18 +125,14 @@ fn main() -> std::process::ExitCode {
         None => user.socket(),
     });
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let _ = STOP.set(Arc::clone(&stop));
-    // SAFETY: the handler only stores to an atomic.
+    // SIGTERM and SIGINT end the lender the moment they come.
+    let stop = Stop::new();
+    if let Err(error) = dsa_host_unix::signals::stop_on_signals(stop.clone()) {
+        eprintln!("dsa-devices: cannot handle the stop signals: {error}");
+        return std::process::ExitCode::FAILURE;
+    }
+    // SAFETY: ignoring a signal has no preconditions.
     unsafe {
-        libc::signal(
-            libc::SIGTERM,
-            on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
-        );
-        libc::signal(
-            libc::SIGINT,
-            on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
-        );
         // A guest that goes away mid-write must not end the lender.
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
@@ -162,6 +151,7 @@ fn main() -> std::process::ExitCode {
     };
 
     let log: Log = Arc::new(|line: &str| eprintln!("{line}"));
+    let api_socket = socket.clone();
     let connect: ConnectorFactory = Arc::new(move || {
         Box::new(UnixLocalConnector {
             path: socket.clone(),
@@ -169,25 +159,29 @@ fn main() -> std::process::ExitCode {
     });
     let mut threads = Vec::new();
     if ports {
-        threads.extend(devices::start_guest_ports(&connect, &user, &stop, &log));
+        threads.extend(devices::start_guest_ports(
+            &connect,
+            &api_socket,
+            &user,
+            &stop,
+            &log,
+        ));
     }
-    threads.extend(devices::start_followers(connect, which, &stop, &log));
+    threads.extend(devices::start_followers(
+        connect, api_socket, which, &stop, &log,
+    ));
     eprintln!(
         "dsa-devices {}: running for {}",
         dsa_host_macos::VERSION,
         user.root.display()
     );
 
-    // When stopped: let every device end (each looks at the flag within a second), then end
-    // the run loop, and with it the program.
+    // When stopped: let every device end, then end the run loop, and with it the program.
     {
-        let stop = Arc::clone(&stop);
         let spawned = std::thread::Builder::new()
             .name("dsa-devices-stop".into())
             .spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(200));
-                }
+                stop.wait();
                 eprintln!("dsa-devices: stopping");
                 // A device stuck in a prompt or a print panel is not waited for long.
                 let deadline = std::time::Instant::now() + Duration::from_secs(5);

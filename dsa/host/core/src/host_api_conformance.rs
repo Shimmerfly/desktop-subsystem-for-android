@@ -5,9 +5,9 @@
 //! a fresh listener, a connector that reaches it, and the user the transport will report
 //! for this process. The in-memory transport runs the same suite.
 
+use crate::queue::Sender;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use dsa_protocol::host_api::types::{self, envelope, ErrorCode, Role};
 use dsa_protocol::host_api::{client_connect, decode, local_hello, send, HandshakeError};
 use dsa_transport::local::LocalListener;
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use crate::accessibility::{
     AccessibilityWatch, ActionRequest, ActionResult, GuestAccessibility, Node, NodeAction,
@@ -43,7 +43,9 @@ use crate::keys::{keycode, meta, KeyAction, KeyEvent};
 use crate::notifications::{
     Notification, NotificationAction, NotificationButton, NotificationEvent,
 };
-use crate::print::{PrintEvent, PrintJob, PrintOutcome, PrintSettings};
+use crate::print::{
+    Duplex, PageRange, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintRequest,
+};
 use crate::session::{BackgroundRequest, SessionState};
 use crate::settings::{MemorySettings, Settings, SettingsStore};
 use crate::tasks::{
@@ -72,7 +74,14 @@ type FakeWidgets = (
 /// An Android that only remembers what it was asked.
 pub struct FakeAndroid {
     state: Mutex<SessionState>,
+    /// Rung at each change of `state`.
+    state_bells: crate::queue::Bells,
+    /// How many times its state was read: a watch of the status reads it each time it wakes.
+    pub state_looks: Mutex<usize>,
     tasks: Mutex<(TaskTable, Vec<Sender<TaskEvent>>)>,
+    /// How many times it was asked for the update alerts a desktop has not shown: the watch of
+    /// its notifications asks each time it wakes.
+    pub update_alert_looks: Mutex<usize>,
     /// The requests about tasks it was asked to carry out, in order.
     pub requests: Mutex<Vec<TaskRequest>>,
     /// The pointer events it was given, in order.
@@ -109,6 +118,9 @@ pub struct FakeAndroid {
     link_watchers: Mutex<Vec<Sender<String>>>,
     /// The files it was given, in order.
     pub files: Mutex<Vec<FileTransfer>>,
+    /// Packages it reports as installed beside [`KNOWN_PACKAGE`], with their versions and
+    /// signers: Play services as microG or Google sign them.
+    pub other_packages: Mutex<Vec<(String, InstalledPackage)>>,
     /// Each word on whether the clipboard is shared, in order.
     pub clipboard_shared: Mutex<Vec<bool>>,
     /// The text copied on the host it was given, in order.
@@ -123,6 +135,11 @@ pub struct FakeAndroid {
     /// What became of its print jobs, as the host said, in order.
     pub print_results: Mutex<Vec<(u32, PrintOutcome)>>,
     print_watchers: Mutex<Vec<Sender<PrintEvent>>>,
+    /// The layouts its print dialogs asked for: the job, the layout's number and the layout.
+    pub print_layouts: Mutex<Vec<(u32, u32, PrintLayout)>>,
+    /// The documents in its shared memory that a client said it reads no more: the job and the
+    /// layout's number, in order.
+    pub print_releases: Mutex<Vec<(u32, u32)>>,
     /// The apps that run in the background in it, and who watches them.
     background: Mutex<BackgroundHub>,
     /// What the user did with its apps that run in the background, in order.
@@ -257,10 +274,25 @@ impl FakeAndroid {
             .retain(|(task, watcher)| *task != task_id || watcher.send(message.clone()).is_ok());
     }
 
+    /// Moves to `state`, and rings the watches of the status, as a session does where it
+    /// changes state. Setting the state it has already changes nothing and rings nothing.
+    pub fn set_state(&self, state: SessionState) {
+        let mut now = self.state.lock().unwrap();
+        if *now == state {
+            return;
+        }
+        *now = state;
+        drop(now);
+        self.state_bells.ring();
+    }
+
     pub fn new() -> FakeAndroid {
         FakeAndroid {
             state: Mutex::new(SessionState::Stopped),
+            state_bells: crate::queue::Bells::default(),
+            state_looks: Mutex::new(0),
             tasks: Mutex::new((TaskTable::new(), Vec::new())),
+            update_alert_looks: Mutex::new(0),
             requests: Mutex::new(Vec::new()),
             pointers: Mutex::new(Vec::new()),
             pointers_refused: Mutex::new(0),
@@ -279,6 +311,7 @@ impl FakeAndroid {
             ended_drags: Mutex::new(Vec::new()),
             link_watchers: Mutex::new(Vec::new()),
             files: Mutex::new(Vec::new()),
+            other_packages: Mutex::new(Vec::new()),
             clipboard_shared: Mutex::new(Vec::new()),
             host_clipboard: Mutex::new(Vec::new()),
             clipboard_watchers: Mutex::new(Vec::new()),
@@ -288,6 +321,8 @@ impl FakeAndroid {
             notification_watchers: Mutex::new(Vec::new()),
             print_results: Mutex::new(Vec::new()),
             print_watchers: Mutex::new(Vec::new()),
+            print_layouts: Mutex::new(Vec::new()),
+            print_releases: Mutex::new(Vec::new()),
             background: Mutex::new(BackgroundHub::default()),
             background_requests: Mutex::new(Vec::new()),
             app_audio: Mutex::new(AppAudioHub::default()),
@@ -369,8 +404,9 @@ impl FakeAndroid {
             .retain(|watcher| watcher.send(event.clone()).is_ok());
     }
 
-    /// Prints as an app in this Android would: hands the job to the first print watcher still
-    /// listening, or withdraws a job from every watcher. False when a job reached nobody.
+    /// Prints as an app in this Android would: hands a job to the first print watcher still
+    /// listening, and a document, a failed layout or a withdrawal to every watcher (only the
+    /// one with the job acts on it). False when a job reached nobody.
     pub fn print(&self, event: PrintEvent) -> bool {
         let mut watchers = self.print_watchers.lock().unwrap();
         match event {
@@ -385,7 +421,9 @@ impl FakeAndroid {
                 });
                 delivered
             }
-            PrintEvent::Withdrawn { .. } => {
+            PrintEvent::Document(_)
+            | PrintEvent::LayoutFailed { .. }
+            | PrintEvent::Withdrawn { .. } => {
                 watchers.retain(|watcher| watcher.send(event.clone()).is_ok());
                 true
             }
@@ -421,6 +459,16 @@ impl FakeAndroid {
             .retain(|watcher| watcher.send(clip.clone()).is_ok());
     }
 
+    /// How many watches of its tasks are still there, once a change has gone to them all.
+    pub fn task_watchers(&self) -> usize {
+        let mut tasks = self.tasks.lock().unwrap();
+        let event = TaskEvent::Removed { task_id: i32::MAX };
+        tasks
+            .1
+            .retain(|watcher| watcher.send(event.clone()).is_ok());
+        tasks.1.len()
+    }
+
     /// Ends every watch of its tasks, as a service that goes away does.
     pub fn end_watches(&self) {
         self.tasks.lock().unwrap().1.clear();
@@ -445,22 +493,26 @@ impl Default for FakeAndroid {
 
 impl UserAndroid for FakeAndroid {
     fn state(&self) -> SessionState {
+        *self.state_looks.lock().unwrap() += 1;
         *self.state.lock().unwrap()
     }
     fn last_reason(&self) -> Option<String> {
         (self.state() == SessionState::Stopped).then(|| "stopped on request".into())
     }
     fn start(&self) {
-        *self.state.lock().unwrap() = SessionState::Active;
+        self.set_state(SessionState::Active);
     }
     fn stop(&self) {
-        *self.state.lock().unwrap() = SessionState::Stopped;
+        self.set_state(SessionState::Stopped);
     }
     fn vm_id(&self) -> Option<String> {
         (self.state() == SessionState::Active).then(|| "fake-vm-id-1234".into())
     }
+    fn ring_on_status_change(&self, bell: &crate::queue::Bell) {
+        self.state_bells.add(bell.clone());
+    }
     fn watch_tasks(&self) -> Option<TaskWatch> {
-        let (tx, events) = mpsc::channel();
+        let (tx, events) = crate::queue::channel();
         let mut tasks = self.tasks.lock().unwrap();
         tasks.1.push(tx);
         Some(TaskWatch {
@@ -503,8 +555,8 @@ impl UserAndroid for FakeAndroid {
     fn dns_answered_by_host(&self) -> Option<bool> {
         *self.dns_answered_by_host.lock().unwrap()
     }
-    fn watch_links(&self) -> Option<mpsc::Receiver<String>> {
-        let (tx, rx) = mpsc::channel();
+    fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
+        let (tx, rx) = crate::queue::channel();
         self.link_watchers.lock().unwrap().push(tx);
         Some(rx)
     }
@@ -571,7 +623,7 @@ impl UserAndroid for FakeAndroid {
         Ok(())
     }
     fn watch_accessibility(&self, task_id: i32) -> Option<AccessibilityWatch> {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::queue::channel();
         self.accessibility_watchers
             .lock()
             .unwrap()
@@ -612,28 +664,50 @@ impl UserAndroid for FakeAndroid {
     fn host_clipboard(&self, text: String) {
         self.host_clipboard.lock().unwrap().push(text);
     }
-    fn watch_clipboard(&self) -> Option<mpsc::Receiver<String>> {
-        let (tx, rx) = mpsc::channel();
+    fn watch_clipboard(&self) -> Option<crate::queue::Receiver<String>> {
+        let (tx, rx) = crate::queue::channel();
         self.clipboard_watchers.lock().unwrap().push(tx);
         Some(rx)
     }
     fn host_clipboard_image(&self, png: Vec<u8>) {
         self.host_clipboard_images.lock().unwrap().push(png);
     }
-    fn watch_clips(&self) -> Option<mpsc::Receiver<crate::clipboard::Clip>> {
-        let (tx, rx) = mpsc::channel();
+    fn watch_clips(&self) -> Option<crate::queue::Receiver<crate::clipboard::Clip>> {
+        let (tx, rx) = crate::queue::channel();
         self.clip_watchers.lock().unwrap().push(tx);
         Some(rx)
     }
-    fn watch_notifications(&self) -> Option<mpsc::Receiver<NotificationEvent>> {
-        let (tx, rx) = mpsc::channel();
+    fn untold_update_alerts(&self, _user: &str) -> Vec<crate::update::alerts::UpdateAlert> {
+        *self.update_alert_looks.lock().unwrap() += 1;
+        Vec::new()
+    }
+    fn watch_notifications(&self) -> Option<crate::queue::Receiver<NotificationEvent>> {
+        let (tx, rx) = crate::queue::channel();
         self.notification_watchers.lock().unwrap().push(tx);
         Some(rx)
     }
-    fn watch_print_jobs(&self) -> Option<mpsc::Receiver<PrintEvent>> {
-        let (tx, rx) = mpsc::channel();
+    fn watch_print_jobs(&self) -> Option<crate::queue::Receiver<PrintEvent>> {
+        let (tx, rx) = crate::queue::channel();
         self.print_watchers.lock().unwrap().push(tx);
         Some(rx)
+    }
+    fn lay_out_print_job(
+        &self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &PrintLayout,
+    ) -> Result<(), TaskRequestError> {
+        self.print_layouts
+            .lock()
+            .unwrap()
+            .push((job_id, layout_id, layout.clone()));
+        Ok(())
+    }
+    fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        self.print_releases
+            .lock()
+            .unwrap()
+            .push((job_id, layout_id));
     }
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         // As a session does, it takes an outcome in any state: one for a job it no longer has
@@ -678,7 +752,7 @@ impl UserAndroid for FakeAndroid {
         Ok(())
     }
     fn watch_widgets(&self) -> Option<crate::session::WidgetWatch> {
-        let (tx, events) = mpsc::channel();
+        let (tx, events) = crate::queue::channel();
         let mut widgets = self.widgets.lock().unwrap();
         let current = widgets
             .0
@@ -1003,6 +1077,15 @@ impl UserAndroid for FakeAndroid {
     }
     fn package_state(&self, package: &str) -> Result<Option<InstalledPackage>, TaskRequestError> {
         self.running_or().map_err(TaskRequestError::NotRunning)?;
+        if let Some((_, other)) = self
+            .other_packages
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(name, _)| name == package)
+        {
+            return Ok(Some(other.clone()));
+        }
         use sha2::Digest;
         Ok((package == KNOWN_PACKAGE).then(|| InstalledPackage {
             version_code: INSTALLED_VERSION,
@@ -1198,7 +1281,7 @@ impl UpdateProgram for FakeProgramUpdates {
 
 /// A service running on its own thread, stopped and joined on drop.
 pub struct RunningService {
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -1219,9 +1302,9 @@ impl RunningService {
 
     /// Serves `service`, configured as the test needs.
     pub fn start_service(listener: Box<dyn LocalListener>, service: HostApiService) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Stop::new();
         let service = Arc::new(service);
-        let flag = Arc::clone(&stop);
+        let flag = stop.clone();
         let thread = thread::spawn(move || service.serve(listener, flag));
         RunningService {
             stop,
@@ -1232,7 +1315,7 @@ impl RunningService {
 
 impl Drop for RunningService {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -1532,6 +1615,13 @@ macro_rules! host_api_conformance {
             );
         }
         #[test]
+        fn fr43_microg_and_google_play_exclude_each_other() {
+            $crate::host_api_conformance::gapps_are_refused_beside_microg(
+                &mut || $make,
+                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            );
+        }
+        #[test]
         fn fr32_android16_play_services_signed_by_someone_else_leave_the_settings_as_they_were() {
             $crate::host_api_conformance::foreign_play_services_leave_nothing(
                 &mut || $make,
@@ -1645,6 +1735,16 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr26_a_print_job_of_the_callers_android_reaches_one_watcher_whole() {
             $crate::host_api_conformance::print_job_reaches_one_watcher(&mut || $make);
+        }
+        #[test]
+        fn fr26_a_print_dialogs_layout_reaches_the_callers_android() {
+            $crate::host_api_conformance::print_layout_reaches_the_caller(&mut || $make);
+        }
+        #[test]
+        fn nfr3_a_print_document_in_shared_memory_crosses_without_pieces() {
+            $crate::host_api_conformance::print_document_in_shared_memory_crosses_without_pieces(
+                &mut || $make,
+            );
         }
         #[test]
         fn fr26_what_became_of_a_print_job_reaches_the_callers_android() {
@@ -4587,6 +4687,58 @@ pub fn refused_gapps_leave_nothing(make: MakeLocal<'_>, scratch: &std::path::Pat
     assert!(disks(&user).unwrap().contents().is_empty());
 }
 
+/// Google Play is refused while microG is installed, with the reason, before anything is
+/// downloaded: microG takes the package names of Play services and the Play Store.
+pub fn gapps_are_refused_beside_microg(make: MakeLocal<'_>, scratch: &std::path::Path) {
+    let (listener, mut connector, user) = make();
+    let store = Arc::new(MemorySettings::default());
+    let androids = Arc::new(FakeAndroids::default());
+    let zip = gapps::package::fixture::sample();
+    let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
+    let asked = lite.asked();
+    let disks = gapps_disks("microg", scratch);
+    let service = gapps_service(
+        androids.clone(),
+        store.clone(),
+        lite,
+        "microg",
+        scratch,
+        disks.clone(),
+    );
+    let _service = RunningService::start_service(listener, service);
+    connect(&mut *connector).start().unwrap();
+    let microg = InstalledPackage {
+        version_code: 252432036,
+        version_name: "0.3.18.252432".into(),
+        signer_sha256: vec![(0..32)
+            .map(|i| {
+                u8::from_str_radix(
+                    &crate::alt_stores::MICROG_CERTIFICATE_SHA256[i * 2..i * 2 + 2],
+                    16,
+                )
+                .unwrap()
+            })
+            .collect()],
+    };
+    androids
+        .of(&user)
+        .unwrap()
+        .other_packages
+        .lock()
+        .unwrap()
+        .push((crate::alt_stores::PLAY_SERVICES_PACKAGE.into(), microg));
+    match connect(&mut *connector).install_gapps(&mut |_| {}) {
+        Err(ClientError::Service { code, detail }) => {
+            assert_eq!(code, ErrorCode::InstallRefused);
+            assert!(detail.contains("microG is installed"), "{detail}");
+        }
+        other => panic!("expected Google Play to be refused beside microG, got {other:?}"),
+    }
+    assert!(asked.lock().unwrap().is_empty(), "nothing was downloaded");
+    assert_eq!(store.gapps(&user).unwrap(), None);
+    assert!(disks(&user).unwrap().contents().is_empty());
+}
+
 pub fn foreign_play_services_leave_nothing(make: MakeLocal<'_>, scratch: &std::path::Path) {
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
@@ -5616,26 +5768,55 @@ pub fn notifications_reach_a_watcher(make: MakeLocal<'_>) {
     );
 }
 
-/// A print job with a document of `size` bytes that starts as a PDF does.
-pub fn sample_print_job(job_id: u32, size: usize) -> PrintJob {
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    pdf.extend((0..size.saturating_sub(pdf.len())).map(|i| (i % 251) as u8));
-    PrintJob {
+/// A print job an app started.
+pub fn sample_print_request(job_id: u32) -> PrintRequest {
+    PrintRequest {
         job_id,
         package_name: "com.example.docs".into(),
         app_label: "Docs".into(),
         document_name: "Quarterly report".into(),
-        settings: PrintSettings {
-            page_count: 3,
-            copies: 2,
-            color: true,
-            duplex: true,
-            landscape: false,
-            media_width_mils: 8268,
-            media_height_mils: 11693,
-        },
-        pdf: Arc::new(pdf),
     }
+}
+
+/// A document of `size` bytes that starts as a PDF does, written for the layout `layout_id`.
+pub fn sample_print_document(job_id: u32, layout_id: u32, size: usize) -> PrintDocument {
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    pdf.extend((0..size.saturating_sub(pdf.len())).map(|i| (i % 251) as u8));
+    PrintDocument {
+        job_id,
+        layout_id,
+        page_count: 3,
+        written: vec![PageRange::new(0, 1)],
+        pdf: Arc::new(pdf).into(),
+    }
+}
+
+/// A layout a print dialog asks for when the user picked A4 in landscape.
+pub fn sample_print_layout() -> PrintLayout {
+    PrintLayout {
+        media_width_mils: 8268,
+        media_height_mils: 11693,
+        landscape: true,
+        color: true,
+        duplex: Duplex::LongEdge,
+        dpi: 600,
+        preview: true,
+        pages: vec![PageRange::new(0, 1)],
+    }
+}
+
+pub fn print_layout_reaches_the_caller(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    let layout = sample_print_layout();
+    connect(&mut *connector)
+        .lay_out_print_job(5, 2, &layout)
+        .expect("asked for the layout");
+    assert_eq!(
+        *androids.of(&user).unwrap().print_layouts.lock().unwrap(),
+        vec![(5, 2, layout)]
+    );
 }
 
 pub fn print_job_reaches_one_watcher(make: MakeLocal<'_>) {
@@ -5650,8 +5831,7 @@ pub fn print_job_reaches_one_watcher(make: MakeLocal<'_>) {
         .expect("watching print jobs");
     let android = androids.of(&user).expect("the caller's Android");
     assert_eq!(first.next(Duration::from_millis(50)).unwrap(), None);
-    // Larger than one piece, so it crosses in several.
-    let job = sample_print_job(5, crate::print::PIECE_BYTES * 2 + 17);
+    let job = sample_print_request(5);
     assert!(android.print(PrintEvent::Job(job.clone())));
     assert_eq!(first.next(WAIT).unwrap(), Some(PrintEvent::Job(job)));
     assert_eq!(
@@ -5659,10 +5839,74 @@ pub fn print_job_reaches_one_watcher(make: MakeLocal<'_>) {
         None,
         "one dialog per job"
     );
+    // Larger than one piece, so it crosses in several.
+    let document = sample_print_document(5, 2, crate::print::PIECE_BYTES * 2 + 17);
+    android.print(PrintEvent::Document(document.clone()));
+    assert_eq!(
+        first.next(WAIT).unwrap(),
+        Some(PrintEvent::Document(document))
+    );
+    let failed = PrintEvent::LayoutFailed {
+        job_id: 5,
+        layout_id: 3,
+        why: "the app ran out of memory".into(),
+    };
+    android.print(failed.clone());
+    assert_eq!(first.next(WAIT).unwrap(), Some(failed));
     android.print(PrintEvent::Withdrawn { job_id: 5 });
     assert_eq!(
         first.next(WAIT).unwrap(),
         Some(PrintEvent::Withdrawn { job_id: 5 })
+    );
+}
+
+/// A document that lies in the memory Android shares for print documents reaches the watcher as
+/// its place there, with no piece: nothing of it crosses the local API. The client's release
+/// reaches the caller's Android, and a watch that ends releases every such document it gave.
+pub fn print_document_in_shared_memory_crosses_without_pieces(make: MakeLocal<'_>) {
+    use crate::print::PrintPdf;
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    let mut watch = connect(&mut *connector)
+        .watch_print_jobs()
+        .expect("watching print jobs");
+    let android = androids.of(&user).expect("the caller's Android");
+    assert!(android.print(PrintEvent::Job(sample_print_request(5))));
+    assert!(matches!(
+        watch.next(WAIT).unwrap(),
+        Some(PrintEvent::Job(_))
+    ));
+    let mut document = sample_print_document(5, 2, 10);
+    document.pdf = PrintPdf::InRegion {
+        region_id: 0x5150,
+        offset: 64 * 1024,
+        size: 3 * 1024 * 1024,
+    };
+    android.print(PrintEvent::Document(document.clone()));
+    assert_eq!(
+        watch.next(WAIT).unwrap(),
+        Some(PrintEvent::Document(document))
+    );
+    // Nothing more came for it: a piece would have been a frame here.
+    android.print(PrintEvent::Withdrawn { job_id: 5 });
+    assert_eq!(
+        watch.next(WAIT).unwrap(),
+        Some(PrintEvent::Withdrawn { job_id: 5 })
+    );
+    connect(&mut *connector)
+        .release_print_job_document(5, 2)
+        .expect("released");
+    assert_eq!(*android.print_releases.lock().unwrap(), vec![(5, 2)]);
+    // The watch ends: the service releases what it gave, a second time changing nothing.
+    drop(watch);
+    let deadline = std::time::Instant::now() + WAIT;
+    while android.print_releases.lock().unwrap().len() < 2 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        *android.print_releases.lock().unwrap(),
+        vec![(5, 2), (5, 2)]
     );
 }
 

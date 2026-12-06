@@ -22,7 +22,7 @@ use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::disk::space::{DiskFacts, GuestSpace};
 use dsa_host_core::memory::growth_failed_line;
-use dsa_host_core::session::{GuestLauncher, GuestStall, MemoryResizer};
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, MemoryResizer};
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
 use crate::console_log::{boot_header, ConsoleLog, BOOT_WORDS};
@@ -96,6 +96,9 @@ pub struct AndroidVmLauncher {
     /// The sections the running VM shares with the renderer for graphics memory, held while
     /// the VM runs (see `crate::graphics_region`).
     graphics_sections: Option<crate::graphics_region::GraphicsSections>,
+    /// The section the VM shares for print documents, with the service's view of it, held while
+    /// the VM runs (see `crate::print_section`).
+    print_section: Option<crate::print_section::PrintSection>,
     /// Where that memory is in the running VM, as HCS said once it started, for the guest's
     /// control daemon.
     shared_memory: Vec<dsa_protocol::control::GuestSharedMemory>,
@@ -106,6 +109,9 @@ pub struct AndroidVmLauncher {
     guest_disk: Option<GuestSpace>,
     /// Whether reading the disk's volume failed, already said in the log this boot.
     volume_error_logged: bool,
+    /// The watch of the disk's volume while Android runs, which tells the session when the
+    /// volume's free space has moved (see `crate::disk_return::VolumeWatch`).
+    volume_watch: Option<crate::disk_return::VolumeWatch>,
     /// The running boot's zram backing disk, made new at each start and removed at each stop.
     zram_disk: Option<PathBuf>,
     /// Checks each boot's image before it boots, as a bootloader does (see
@@ -332,10 +338,12 @@ impl AndroidVmLauncher {
             user_root: None,
             picture_section: None,
             graphics_sections: None,
+            print_section: None,
             shared_memory: Vec::new(),
             data_partition_bytes: 0,
             guest_disk: None,
             volume_error_logged: false,
+            volume_watch: None,
             zram_disk: None,
             verifier: Arc::new(dsa_host_core::verified_boot::Verifier::built_in(None)),
         }
@@ -353,13 +361,12 @@ impl AndroidVmLauncher {
     }
 
     /// Gets the user's disk ready for this boot (see `crate::disk_return`): sparse where this
-    /// Windows build's HCS attaches sparse disk files, grown to its volume and its partition
+    /// Windows build's HCS and virtdisk both open sparse disk files, grown to its volume and its partition
     /// table fitted. A disk that cannot be is started as it is; the reason goes to the log.
     fn prepare_data_disk(&mut self, disk: &Path) -> Result<(), String> {
         self.guest_disk = None;
         self.volume_error_logged = false;
-        let sparse = windows_build()
-            .is_some_and(|(build, _)| crate::vm::sparse_files_setting_supported(build));
+        let sparse = crate::disk_return::sparse_disk_files_supported_here();
         // A compaction from the last stop finishes first; it holds the disk's folders too.
         crate::disk_return::Compactions::global().wait(disk);
         let _guard = crate::service::guard_android_disk(self.user_root.as_deref(), disk)?;
@@ -439,6 +446,76 @@ impl AndroidVmLauncher {
                 );
                 config.graphics_region = None;
             }
+        }
+    }
+
+    /// Makes the section the VM `config` describes shares for print documents, with its header and
+    /// the service's view. A section that cannot be made is left out of this boot, which then
+    /// sends every document through the control channel; the reason is logged.
+    fn make_print_section(&mut self, config: &mut AndroidVmConfig) {
+        self.print_section = None;
+        let Some(region) = config.print_region.clone() else {
+            return;
+        };
+        let Some(user) = config.socket_sids.first() else {
+            config.print_region = None;
+            return;
+        };
+        let sddl = crate::picture_region::section_sddl(user);
+        match crate::print_section::PrintSection::create(&region.section_name, &sddl, region.length)
+        {
+            Ok(section) => self.print_section = Some(section),
+            Err(why) => {
+                eprintln!(
+                    "{}: printed documents go through the control channel this boot: the memory \
+                     shared for them could not be made ({why})",
+                    self.id
+                );
+                config.print_region = None;
+            }
+        }
+    }
+
+    /// Asks the running VM where the print documents' section is, for the guest's control
+    /// daemon.
+    fn find_print_region(&mut self, system: &ComputeSystem, config: &AndroidVmConfig) {
+        let Some(region) = &config.print_region else {
+            return;
+        };
+        use crate::picture_region::{guest_address_from_properties, properties_query};
+        let found = system
+            .properties(&properties_query(), CALL_TIMEOUT)
+            .map(|document| {
+                (
+                    guest_address_from_properties(&document, &region.section_name),
+                    document,
+                )
+            });
+        match found {
+            Ok((Some(address), _)) => {
+                eprintln!(
+                    "{}: printed documents go through {} MiB of shared memory, which HCS places \
+                     at {address:#x} in the VM",
+                    self.id,
+                    region.length >> 20
+                );
+                self.shared_memory
+                    .push(dsa_protocol::control::GuestSharedMemory {
+                        name: dsa_host_core::print_region::REGION_NAME.into(),
+                        guest_physical_address: address,
+                        length: region.length,
+                    });
+            }
+            Ok((None, document)) => eprintln!(
+                "{}: printed documents go through the control channel this boot: HCS did not say \
+                 where the shared memory is ({document})",
+                self.id
+            ),
+            Err(why) => eprintln!(
+                "{}: printed documents go through the control channel this boot: HCS did not say \
+                 where the shared memory is ({why})",
+                self.id
+            ),
         }
     }
 
@@ -760,10 +837,11 @@ impl AndroidVmLauncher {
         let vm_id = system
             .runtime_id(CALL_TIMEOUT)
             .map_err(|e| format!("the Android VM started but its ID could not be read: {e}"))?;
-        *self.vm_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(vm_id);
+        self.vm_id.set(Some(vm_id));
         self.find_picture_region(&system, config);
         // After the pictures', which starts the list afresh.
         self.find_graphics_region(&system, config);
+        self.find_print_region(&system, config);
         self.system = Some(Arc::new(system));
         self.memory_base = Some(u64::from(config.memory_mb));
         Ok(())
@@ -778,8 +856,7 @@ impl AndroidVmLauncher {
     /// The running VM's ID, which the control channel's Hyper-V sockets are bound to.
     pub fn runtime_id(&self) -> Result<Guid, String> {
         self.vm_id
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .get()
             .ok_or_else(|| "the Android VM is not running".to_string())
     }
 }
@@ -889,7 +966,12 @@ impl GuestLauncher for AndroidVmLauncher {
         if config.zram_disk.is_some() {
             more.push_str(dsa_host_core::disk::zram_backing::BOOTCONFIG_ON);
         }
-        more.push_str(&verified.bootconfig());
+        {
+            let id = &self.id;
+            more.push_str(
+                &verified.bootconfig_for_data(&config.data_disk, &|line| eprintln!("{id}: {line}")),
+            );
+        }
         self.zram_disk = config.zram_disk.clone();
         let properties = self
             .boot_properties
@@ -938,12 +1020,15 @@ impl GuestLauncher for AndroidVmLauncher {
         }
         self.make_picture_section(&mut config);
         self.make_graphics_sections(&mut config);
+        self.make_print_section(&mut config);
         // A Windows build whose HCS does not take the shared memory regions refuses the whole
         // VM: Android then starts without the graphics regions first, then without any. Every
         // attempt's reason goes to the log, and the session reports the first and the last.
         let id = self.id.clone();
+        // The print documents' region goes with the graphics regions: both are written by the
+        // guest.
         let (graphics, pictures) = (
-            config.graphics_region.is_some(),
+            config.graphics_region.is_some() || config.print_region.is_some(),
             config.picture_region.is_some(),
         );
         let mut started = start_dropping_shared_memory(
@@ -956,6 +1041,8 @@ impl GuestLauncher for AndroidVmLauncher {
                     StartAttempt::WithoutGraphicsMemory => {
                         config.graphics_region = None;
                         self.graphics_sections = None;
+                        config.print_region = None;
+                        self.print_section = None;
                         self.renew_network(&mut config);
                     }
                     StartAttempt::WithoutPictureMemory => {
@@ -994,6 +1081,8 @@ impl GuestLauncher for AndroidVmLauncher {
     }
 
     fn stop(&mut self, timeout: Duration) -> Result<(), String> {
+        // The volume no longer matters to a guest that is stopping.
+        self.volume_watch = None;
         let Some(system) = self.system.as_ref() else {
             // A start that failed part of the way may have served the console already, and
             // made the network.
@@ -1024,12 +1113,13 @@ impl GuestLauncher for AndroidVmLauncher {
         }
         self.system = None;
         self.memory_base = None;
-        *self.vm_id.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.vm_id.set(None);
         // The VM no longer maps the picture section; it goes once the window manager lets
         // its view go too.
         self.shared_memory.clear();
         self.picture_section = None;
         self.graphics_sections = None;
+        self.print_section = None;
         // Nothing reads the boot's files any more.
         self.boot_files.stopped();
         // The VM is gone, so its end of the console pipe closes and the rest is read.
@@ -1048,6 +1138,17 @@ impl GuestLauncher for AndroidVmLauncher {
         system
             .wait_exited(Duration::ZERO)
             .then(|| "the Android VM exited by itself".to_string())
+    }
+
+    /// HCS reports the VM's exit as an event, which the session hears at once.
+    fn notify_exit(&mut self, exit: GuestExit) -> bool {
+        match self.system.as_ref() {
+            Some(system) => {
+                system.on_exit(Box::new(move || exit.ended()));
+                true
+            }
+            None => false,
+        }
     }
 
     /// A start that returned an error never ran the guest: HCS or HCN refused the VM, or its
@@ -1083,6 +1184,19 @@ impl GuestLauncher for AndroidVmLauncher {
 
     fn shared_memory(&self) -> Vec<dsa_protocol::control::GuestSharedMemory> {
         self.shared_memory.clone()
+    }
+
+    /// The service's view of the print documents' section, while HCS has said where the VM sees
+    /// it: the guest is told of it only then.
+    fn print_region(&self) -> Option<std::sync::Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
+        let told = self
+            .shared_memory
+            .iter()
+            .any(|region| region.name == dsa_host_core::print_region::REGION_NAME);
+        if !told {
+            return None;
+        }
+        self.print_section.as_ref().map(|section| section.region())
     }
 
     fn prerequisite(&mut self) -> Option<String> {
@@ -1187,6 +1301,23 @@ impl GuestLauncher for AndroidVmLauncher {
 
     fn guest_disk_space(&mut self, space: &GuestSpace) {
         self.guest_disk = Some(*space);
+    }
+
+    fn watch_disk_volume(&mut self, changed: dsa_host_core::disk::space::VolumeChanged) {
+        self.volume_watch = None;
+        if self.system.is_none() {
+            return;
+        }
+        let Some(disk) = self.data_disk.as_ref() else {
+            return;
+        };
+        match crate::disk_return::VolumeWatch::start(disk, changed) {
+            Ok(watch) => self.volume_watch = Some(watch),
+            Err(why) => eprintln!(
+                "{}: {why}; Android's free space follows the volume only when Android starts or                  reports",
+                self.id
+            ),
+        }
     }
 }
 

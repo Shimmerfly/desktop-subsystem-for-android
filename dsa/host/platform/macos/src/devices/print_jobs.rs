@@ -1,108 +1,113 @@
 //! The print jobs of the user's Android, printed on the Mac.
 //!
-//! The follower watches the print jobs over the local API ([`serve`]). Each job comes whole:
-//! a PDF that Android's print dialog laid out, with the settings the user chose there. It is
-//! handed to the [`Print`] function (on a Mac, the print panel through PDFKit), which lets
-//! the user pick the printer, starting from Android's choices, and prints it. What became of
-//! the job goes back to Android: printed, canceled in the panel, or failed with the reason. A
-//! job Android withdraws before its panel opens is not printed. Nothing about a job ends the
-//! follower.
+//! The follower watches the print jobs over the local API ([`serve`]). When an app starts
+//! printing, the [`Print`] function opens the print panel at once (on a Mac, `NSPrintOperation`
+//! with PDFKit), and the app lays its document out for the paper and orientation the panel
+//! shows, through the job's link. What became of the job goes back to Android: printed,
+//! canceled in the panel, or failed with the reason. A job Android withdraws closes its panel.
+//! Nothing about a job ends the follower.
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dsa_host_core::print::{PrintJob, PrintOutcome};
-use dsa_host_core::print_follower::{follow_print_jobs, PrintFollowing, PrintRun};
+use dsa_host_core::print::{Duplex, PrintLayout, PrintOutcome};
+use dsa_host_core::print_follower::{
+    follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintRegions, PrintRun,
+};
 use dsa_transport::Connector;
 
 use super::Log;
 
 /// How the follower talks to the service.
-const FOLLOWING: PrintFollowing = PrintFollowing {
+static FOLLOWING: PrintFollowing = PrintFollowing {
     build: "dsa-devices print",
     answer: Duration::from_secs(5),
-    retry: Duration::from_secs(1),
-    poll: Duration::from_millis(100),
     thread_name: "dsa-print-job",
 };
 
-/// Prints one job and says what became of it. It may block until the user answers.
-pub type Print = Arc<dyn Fn(PrintJob) -> PrintOutcome + Send + Sync>;
+/// Points in an inch, the unit of the Mac's paper sizes.
+const POINTS_PER_INCH: f64 = 72.0;
 
-/// Prints `job` with `print` unless it was withdrawn first. A panic in the printing code is
-/// a failed job, never the end of the follower.
-pub fn print_one(job: PrintJob, print: &Print, withdrawn: &AtomicBool) -> PrintOutcome {
-    if withdrawn.load(Ordering::Relaxed) {
-        return PrintOutcome::Canceled;
+/// Shows the print panel for one job, asks for the app's document through its link, prints,
+/// and says what became of the job. It may block until the user answers.
+pub type Print = Arc<dyn Fn(Arc<PrintJobLink>) -> PrintOutcome + Send + Sync>;
+
+/// The layout the app is asked for when the panel's paper is `width` by `height` points, turned
+/// on its side when `landscape`. The panel prints the pages the user picked from the app's
+/// whole document, so every page is asked for; it is for the preview and the printer alike.
+pub fn layout_for_paper(width: f64, height: f64, landscape: bool) -> PrintLayout {
+    let mils = |points: f64| ((points.max(0.0) / POINTS_PER_INCH) * 1000.0).round() as u32;
+    PrintLayout {
+        media_width_mils: mils(width.min(height)),
+        media_height_mils: mils(width.max(height)),
+        landscape,
+        color: true,
+        duplex: Duplex::None,
+        dpi: 0,
+        preview: false,
+        pages: Vec::new(),
     }
-    if job.pdf.is_empty() {
-        return PrintOutcome::Failed("the document is empty".into());
-    }
-    catch_unwind(AssertUnwindSafe(|| print(job)))
-        .unwrap_or_else(|_| PrintOutcome::Failed("the printing code failed".into()))
 }
 
-/// Prints the documents of the user's Android until `stop`, reconnecting to the service
-/// whenever the connection ends. Each job prints on a thread of its own.
-pub fn serve(mut connector: Box<dyn Connector>, print: Print, stop: Arc<AtomicBool>, log: Log) {
-    let run: PrintRun = Arc::new(move |job, withdrawn| print_one(job, &print, withdrawn));
+/// Shows the print panel for the jobs of the user's Android until `stop`, reconnecting to the
+/// service whenever the connection ends. Each panel's job waits on a thread of its own.
+pub fn serve(
+    connector: Box<dyn Connector>,
+    mut starts: Box<dyn dsa_host_core::follower::ServiceStarts>,
+    print: Print,
+    stop: dsa_transport::Stop,
+    log: Log,
+) {
+    let run: PrintRun = Arc::new(move |link| print(link));
+    let connect: PrintConnect = Arc::new(Mutex::new(connector));
     follow_print_jobs(
-        &mut *connector,
+        connect,
+        &mut *starts,
         &FOLLOWING,
         &run,
         &stop,
-        &|time| super::wait(&stop, time),
         &log,
+        print_regions(),
     );
+}
+
+/// This user's view of the memory the service shares with the VM for print documents (macOS 27
+/// and later): a document that lies there is read where the agent wrote it.
+#[cfg(target_os = "macos")]
+fn print_regions() -> PrintRegions {
+    use dsa_host_unix::shared_region::{RegionPlace, SharedFileRegion};
+    PrintRegions::new(Arc::new(|| {
+        // SAFETY: no arguments.
+        let uid = unsafe { libc::geteuid() };
+        let region = SharedFileRegion::open(&RegionPlace::print_documents(uid))
+            .map_err(|e| format!("the service shares no memory for print documents ({e})"))?;
+        Ok(Arc::new(region) as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
+    }))
+}
+
+/// Off macOS (where this crate is only checked, never run) no memory is shared for print
+/// documents, so every document comes in pieces.
+#[cfg(not(target_os = "macos"))]
+fn print_regions() -> PrintRegions {
+    PrintRegions::none()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsa_host_core::print::PrintSettings;
-
-    fn job() -> PrintJob {
-        PrintJob {
-            job_id: 7,
-            package_name: "com.example.notes".into(),
-            app_label: "Notes".into(),
-            document_name: "List".into(),
-            settings: PrintSettings {
-                copies: 2,
-                ..PrintSettings::default()
-            },
-            pdf: Arc::new(b"%PDF-1.7\n".to_vec()),
-        }
-    }
 
     #[test]
-    fn fr26_a_job_reaches_the_mac_with_its_settings() {
-        let seen = Arc::new(std::sync::Mutex::new(None));
-        let print: Print = {
-            let seen = Arc::clone(&seen);
-            Arc::new(move |job: PrintJob| {
-                *seen.lock().unwrap() = Some(job);
-                PrintOutcome::Printed
-            })
-        };
-        let outcome = print_one(job(), &print, &AtomicBool::new(false));
-        assert_eq!(outcome, PrintOutcome::Printed);
-        assert_eq!(seen.lock().unwrap().as_ref(), Some(&job()));
-    }
-
-    #[test]
-    fn fr26_a_job_withdrawn_before_its_panel_opens_is_not_printed() {
-        let print: Print = Arc::new(|_| panic!("a withdrawn job was printed"));
-        let outcome = print_one(job(), &print, &AtomicBool::new(true));
-        assert_eq!(outcome, PrintOutcome::Canceled);
-    }
-
-    #[test]
-    fn fr26_a_failure_in_the_printing_code_fails_only_that_job() {
-        let print: Print = Arc::new(|_| panic!("the panel failed"));
-        let outcome = print_one(job(), &print, &AtomicBool::new(false));
-        assert!(matches!(outcome, PrintOutcome::Failed(_)));
+    fn fr26_the_panels_paper_reaches_the_apps_layout_upright_with_its_orientation() {
+        // A4 turned on its side, as the panel's print info gives it.
+        let a4 = layout_for_paper(842.0, 595.0, true);
+        assert_eq!((a4.media_width_mils, a4.media_height_mils), (8264, 11694));
+        assert!(a4.landscape);
+        // US Letter upright.
+        let letter = layout_for_paper(612.0, 792.0, false);
+        assert_eq!(
+            (letter.media_width_mils, letter.media_height_mils),
+            (8500, 11000)
+        );
+        assert!(!letter.landscape && letter.pages.is_empty());
     }
 }

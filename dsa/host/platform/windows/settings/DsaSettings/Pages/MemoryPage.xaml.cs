@@ -1,14 +1,11 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Threading;
 using Dsa.Settings.Core;
 
 namespace Dsa.Settings.Pages;
 
 public partial class MemoryPage : Page
 {
-    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(5) };
-
     private static MemoryViewModel ViewModel => App.Memory;
 
     public MemoryPage()
@@ -16,13 +13,12 @@ public partial class MemoryPage : Page
         InitializeComponent();
         DataContext = ViewModel;
         LimitSection.DataContext = App.Settings;
-        _timer.Tick += PollingTimers.Once(ViewModel.RefreshAsync);
-        PollingTimers.Attach(this, _timer);
-        Loaded += async (_, _) =>
-        {
-            await ViewModel.RefreshAsync();
-            await App.Settings.LoadAsync();
-        };
+        // The numbers are live: one `dsa memory --watch` process runs while the page is seen,
+        // reads the report once a second over one connection and says it when it changed, and
+        // ends the moment the page is left or the window is hidden or minimised. No process
+        // reports how much memory a VM uses as it changes.
+        LivePage.Attach(this, (shown, cancel) => ViewModel.FollowAsync(App.Cli, shown, cancel));
+        Loaded += async (_, _) => await App.Settings.LoadAsync();
         // The report and its rows go when the page is left; a new one is asked for when shown.
         Unloaded += (_, _) => ViewModel.Release();
     }

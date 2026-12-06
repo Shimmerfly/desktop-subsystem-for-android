@@ -21,15 +21,16 @@
 //! be answered is answered with an error.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use crate::boundaries::Boundaries;
-use crate::host_api::HostApiClient;
+use crate::follower::{Reconnect, ServiceStarts};
+use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 
 /// The most addresses one lookup returns, whatever the app asks for.
 pub const MAX_RESULTS: u32 = 10;
@@ -470,8 +471,15 @@ pub trait Geocoder {
     /// Looks `query` up.
     fn geocode(&mut self, query: &GeocodeQuery) -> GeocodeOutcome;
 
-    /// Called while no lookup comes, so the geocoder can let go of what it holds.
+    /// Called while no lookup comes, at [`Geocoder::idle_at`], so the geocoder can let go of
+    /// what it holds.
     fn idle(&mut self) {}
+
+    /// When [`Geocoder::idle`] has something to let go of if no lookup comes before: `None`
+    /// while it holds nothing, and the watch then waits for the next lookup alone.
+    fn idle_at(&self) -> Option<Instant> {
+        None
+    }
 }
 
 /// The host's geocoder: positions to addresses from the boundary file at its path, which it
@@ -555,6 +563,12 @@ impl Geocoder for BoundaryGeocoder {
         }
     }
 
+    fn idle_at(&self) -> Option<Instant> {
+        self.loaded
+            .as_ref()
+            .and_then(|(_, used)| used.checked_add(self.unload_after))
+    }
+
     fn idle(&mut self) {
         let unload_after = self.unload_after;
         if self
@@ -569,10 +583,6 @@ impl Geocoder for BoundaryGeocoder {
 
 /// How long a request to the service is waited for.
 const ANSWER: Duration = Duration::from_secs(5);
-/// How long the watch waits for a query before it looks at `stop` again.
-const POLL: Duration = Duration::from_millis(200);
-/// How long the watcher waits before it connects again.
-const RETRY: Duration = Duration::from_secs(2);
 
 /// What the device lenders of the Linux and macOS hosts call their address follower to the
 /// service.
@@ -582,10 +592,17 @@ const DEVICES_BUILD: &str = "dsa-devices geocode";
 /// give it, for the thread the lender starts it on.
 pub fn serve_follower(
     mut connector: Box<dyn Connector>,
-    stop: std::sync::Arc<AtomicBool>,
+    mut starts: Box<dyn ServiceStarts>,
+    stop: Stop,
     log: crate::follower::Log,
 ) {
-    serve_boundaries(&mut *connector, DEVICES_BUILD, &stop, &|line| log(line));
+    serve_boundaries(
+        &mut *connector,
+        &mut *starts,
+        DEVICES_BUILD,
+        &stop,
+        &|line| log(line),
+    );
 }
 
 /// Answers the lookups of the caller's Android from the administrative boundaries installed
@@ -594,8 +611,9 @@ pub fn serve_follower(
 /// the computer.
 pub fn serve_boundaries(
     connector: &mut dyn Connector,
+    starts: &mut dyn ServiceStarts,
     build: &str,
-    stop: &AtomicBool,
+    stop: &Stop,
     log: &dyn Fn(&str),
 ) {
     let mut geocoder = BoundaryGeocoder::for_this_program();
@@ -603,23 +621,29 @@ pub fn serve_boundaries(
         "geocoding: answering from {}",
         geocoder.path().display()
     ));
-    serve(connector, build, &mut geocoder, stop, log);
+    serve(connector, starts, build, &mut geocoder, stop, log);
 }
 
 /// Answers the lookups of the caller's Android with `geocoder` until `stop` is set, one at a
-/// time, connecting to the service again whenever the connection ends.
+/// time, connecting to the service again whenever the connection ends, as [`Reconnect`] says:
+/// a service that is away wakes nothing until `starts` says it listens. The watch waits for
+/// the next lookup with no time limit, or until the geocoder wants to let go of what it holds
+/// ([`Geocoder::idle_at`]); the stop ends it at once.
 pub fn serve(
     connector: &mut dyn Connector,
+    starts: &mut dyn ServiceStarts,
     build: &str,
     geocoder: &mut dyn Geocoder,
-    stop: &AtomicBool,
+    stop: &Stop,
     log: &dyn Fn(&str),
 ) {
     let mut warned = false;
-    while !stop.load(Ordering::Relaxed) {
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
         let stream = HostApiClient::connect(connector, build, ANSWER)
-            .and_then(|client| client.watch_geocoding());
-        let mut stream = match stream {
+            .and_then(|client| client.watch_geocoding())
+            .and_then(|stream| stream.closer().map(|closer| (stream, closer)));
+        let (mut stream, closer) = match stream {
             Ok(stream) => stream,
             Err(why) => {
                 if !warned {
@@ -628,20 +652,25 @@ pub fn serve(
                     ));
                     warned = true;
                 }
-                wait(stop, RETRY);
                 continue;
             }
         };
         warned = false;
-        while !stop.load(Ordering::Relaxed) {
-            let query = match stream.next(POLL) {
+        let _closing = stop.close_on_stop(closer);
+        loop {
+            let limit = geocoder.idle_at().map_or(UNTIL_CLOSED, |at| {
+                at.saturating_duration_since(Instant::now())
+            });
+            let query = match stream.next(limit) {
                 Ok(None) => {
                     geocoder.idle();
                     continue;
                 }
                 Ok(Some(query)) => query,
                 Err(why) => {
-                    log(&format!("geocoding: the service connection ended: {why}"));
+                    if !stop.is_stopped() {
+                        log(&format!("geocoding: the service connection ended: {why}"));
+                    }
                     break;
                 }
             };
@@ -664,16 +693,6 @@ pub fn serve(
                 ));
             }
         }
-        wait(stop, RETRY);
-    }
-}
-
-/// Sleeps `time`, or less once `stop` is set.
-fn wait(stop: &AtomicBool, time: Duration) {
-    let step = Duration::from_millis(50);
-    let mut waited = Duration::ZERO;
-    while waited < time && !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(step);
-        waited += step;
+        reach.ended();
     }
 }

@@ -28,7 +28,8 @@
 //!   cost;
 //! - [`image`]: what a VM boots from an image folder, and each user's disk;
 //! - [`service`]: the system service behind `/run/dsa/host.sock`, one session per user
-//!   (`dsa-linux-hostd`);
+//!   (`dsa-linux-hostd`), and [`sensor_buffers`], the IIO sensor buffers it sets up and lends
+//!   to each user's device lender, which reads them as [`iio_scan`] lays their samples out;
 //! - [`root_approval`]: the administrator prompt an Android app's root request waits for,
 //!   through polkit in the user's desktop session, with longer to answer while a screen
 //!   reader runs there (`screen_reader`);
@@ -60,6 +61,7 @@ pub mod fetch;
 pub mod host_certificates;
 #[cfg(target_os = "linux")]
 pub mod host_services;
+pub mod iio_scan;
 pub mod image;
 pub mod input;
 pub mod interface_language;
@@ -70,15 +72,20 @@ pub mod memory;
 pub mod monitor_density;
 pub mod monitor_refresh;
 pub mod network;
+#[cfg(target_os = "linux")]
+pub mod org_policy;
 pub mod package_updates;
 #[cfg(target_os = "linux")]
 pub mod performance;
+pub mod polkit_record;
 #[cfg(target_os = "linux")]
 pub mod renderer;
 pub mod root_approval;
 #[cfg(target_os = "linux")]
 pub mod screen_reader;
 pub mod secret_service;
+#[cfg(target_os = "linux")]
+pub mod sensor_buffers;
 #[cfg(target_os = "linux")]
 pub mod service;
 pub mod shell;

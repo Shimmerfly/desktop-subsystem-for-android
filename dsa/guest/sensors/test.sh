@@ -16,7 +16,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 protocol="$(cd "$here/../../protocol" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"
-flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src")
+flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src" -I"$here/../device_ports")
 protobuf=()
 if [[ -n "${PROTOBUF_PREFIX:-}" ]]; then
     protobuf+=(-I"$PROTOBUF_PREFIX/include" -L"$PROTOBUF_PREFIX/lib" -Wl,-rpath,"$PROTOBUF_PREFIX/lib")
@@ -30,6 +30,7 @@ mkdir -p "$out"
     "$protocol/cpp/generated/control.pb.cc" -o "$out/control.pb.o"
 "$cxx" "${flags[@]}" -I"$here/tests" -I"$protocol/cpp/generated" "${protobuf[@]}" \
     "$here/src/sensor_messages.cpp" "$here/src/sensor_table.cpp" "$here/src/event_queue.cpp" \
+    "$here/src/host_link.cpp" "$here/src/wake_lock.cpp" \
     "$here/tests/sensors_test.cpp" "$out/control.pb.o" \
     -lprotobuf-lite -pthread -o "$out/sensors_test"
 "$out/sensors_test" "$protocol"

@@ -395,8 +395,6 @@ fn fr15_the_installed_service_runs_a_signed_setup_and_reports_when_it_fails() {
 #[test]
 fn nfr5_service_keeps_running_when_update_store_has_bad_file() {
     use dsa_host_windows::host_config::HostConfig;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
 
     let id = std::process::id();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bad-store-{id}"));
@@ -424,8 +422,8 @@ fn nfr5_service_keeps_running_when_update_store_has_bad_file() {
     )
     .unwrap();
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_serve = Arc::clone(&stop);
+    let stop = dsa_transport::Stop::new();
+    let stop_serve = stop.clone();
     let server =
         std::thread::spawn(move || dsa_host_windows::service::serve(config, "test", stop_serve));
 
@@ -443,7 +441,7 @@ fn nfr5_service_keeps_running_when_update_store_has_bad_file() {
         Err(other) => panic!("expected status or service error, got {other:?}"),
     }
 
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     let res = server.join().unwrap();
     assert!(res.is_ok());
 }
@@ -458,8 +456,6 @@ fn fr3_serve_registers_graphics_service_guids_at_startup() {
     };
     use dsa_host_windows::guid::Guid;
     use dsa_host_windows::host_config::HostConfig;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
 
     let id = std::process::id();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("serve-guid-reg-{id}"));
@@ -492,8 +488,8 @@ fn fr3_serve_registers_graphics_service_guids_at_startup() {
     )
     .unwrap();
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_serve = Arc::clone(&stop);
+    let stop = dsa_transport::Stop::new();
+    let stop_serve = stop.clone();
     let key_clone = test_key.clone();
     let server = std::thread::spawn(move || {
         dsa_host_windows::service::serve_with(config, "test", stop_serve, move || {
@@ -547,7 +543,7 @@ fn fr3_serve_registers_graphics_service_guids_at_startup() {
         Some(dsa_host_windows::guest_communication_services::CAMERA_ELEMENT_NAME)
     );
 
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     let res = server.join().unwrap();
     assert!(res.is_ok());
 
@@ -561,8 +557,6 @@ fn fr3_serve_registers_graphics_service_guids_at_startup() {
 #[test]
 fn nfr5_serve_survives_graphics_service_guid_registration_error() {
     use dsa_host_windows::host_config::HostConfig;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
 
     let id = std::process::id();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("serve-guid-err-{id}"));
@@ -588,8 +582,8 @@ fn nfr5_serve_survives_graphics_service_guid_registration_error() {
     )
     .unwrap();
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_serve = Arc::clone(&stop);
+    let stop = dsa_transport::Stop::new();
+    let stop_serve = stop.clone();
     let server = std::thread::spawn(move || {
         dsa_host_windows::service::serve_with(config, "test", stop_serve, || {
             Err("simulated registration failure".to_string())
@@ -612,7 +606,7 @@ fn nfr5_serve_survives_graphics_service_guid_registration_error() {
             )
     );
 
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     let res = server.join().unwrap();
     assert!(res.is_ok());
 }

@@ -4,8 +4,11 @@
 //! reads them when Windows says the power changed (the power source, the battery's charge,
 //! battery or energy saver, the battery's charging state) and hands each change to the
 //! service's [`PowerHub`], which tells every running Android. [`follow`] keeps that watch and
-//! also reads the computer's physical memory ([`read_memory`]) and tells the hub when the
-//! computer runs short of it, so every Android gives back what it can spare.
+//! also reads the computer's physical memory ([`read_memory`]) when Windows' memory
+//! notifications or DSA's own use of memory say to ([`WindowsMemory`]), and tells the hub when
+//! the computer runs short of it, so every Android gives back what it can spare.
+//!
+//! [`PowerHub`]: dsa_host_core::power::PowerHub
 
 use dsa_host_core::power::PowerState;
 
@@ -119,13 +122,158 @@ pub fn read_installed_memory_kb() -> Option<u64> {
     (read != 0 && kb > 0).then_some(kb)
 }
 
-/// How often [`follow`] reads the computer's memory. Windows has no notification for the
-/// available share of memory crossing a line of the caller's choosing: its memory resource
-/// notifications (`CreateMemoryResourceNotification`) take no threshold and signal at lines
-/// Windows sets itself, while the guests are told at [`dsa_host_core::power::LOW_PERCENT`] and
-/// [`dsa_host_core::power::CLEAR_PERCENT`]. A guest that hears of a change some seconds late
-/// behaves the same.
-pub const POLL: std::time::Duration = std::time::Duration::from_secs(10);
+/// The time limit of [`WindowsMemory`]'s wait: none. Windows has no notification for the
+/// available share of memory crossing a line of the caller's choosing, so the memory is read
+/// when Windows' own low and high memory resource notifications are set, and at each moment
+/// DSA changes how much memory it uses; never on a timer.
+#[cfg(windows)]
+pub const MEMORY_WAIT_TIMEOUT: u32 = windows_sys::Win32::System::Threading::INFINITE;
+
+/// Windows' memory resource notifications (`CreateMemoryResourceNotification`, low and high),
+/// and an event that wakes the wait for DSA's own moments and for the end. Waited on by
+/// [`dsa_host_core::power::follow_memory`] on the power thread.
+#[cfg(windows)]
+pub struct WindowsMemory {
+    /// Set while Windows says physical memory is low; `None` when Windows would not make it.
+    low: Option<windows_sys::Win32::Foundation::HANDLE>,
+    /// Set while Windows says physical memory is plentiful; `None` when Windows would not make
+    /// it.
+    high: Option<windows_sys::Win32::Foundation::HANDLE>,
+    /// An auto-reset event set for a moment and for the end.
+    wake: windows_sys::Win32::Foundation::HANDLE,
+    moment: std::sync::atomic::AtomicBool,
+    stop: std::sync::atomic::AtomicBool,
+}
+
+// SAFETY: the handles are kernel objects any thread may wait on, set or close; the flags are
+// atomics.
+#[cfg(windows)]
+unsafe impl Send for WindowsMemory {}
+#[cfg(windows)]
+unsafe impl Sync for WindowsMemory {}
+
+#[cfg(windows)]
+impl WindowsMemory {
+    /// Makes the notifications and the event. Without the event nothing can wake the wait, so
+    /// that alone is an error; without a notification the wait goes on for DSA's moments and
+    /// the reason is logged.
+    pub fn new() -> Result<WindowsMemory, String> {
+        use windows_sys::Win32::System::Memory::{
+            CreateMemoryResourceNotification, HighMemoryResourceNotification,
+            LowMemoryResourceNotification,
+        };
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        // SAFETY: an unnamed auto-reset event, not set, with default security.
+        let wake = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        if wake.is_null() {
+            return Err(format!(
+                "making the event that wakes the memory wait: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let notification = |kind, what: &str| {
+            // SAFETY: a plain call that returns a handle or null.
+            let handle = unsafe { CreateMemoryResourceNotification(kind) };
+            if handle.is_null() {
+                eprintln!(
+                    "power: Windows' {what} memory notification is not there, so the computer's \
+                     memory is read only when Android's use of it changes: {}",
+                    std::io::Error::last_os_error()
+                );
+                None
+            } else {
+                Some(handle)
+            }
+        };
+        Ok(WindowsMemory {
+            low: notification(LowMemoryResourceNotification, "low"),
+            high: notification(HighMemoryResourceNotification, "high"),
+            wake,
+            moment: std::sync::atomic::AtomicBool::new(false),
+            stop: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// Wakes the wait for a moment DSA changed how much memory it uses: the memory is read
+    /// then. Does not wait for the reading.
+    pub fn moment(&self) {
+        self.moment.store(true, std::sync::atomic::Ordering::SeqCst);
+        // SAFETY: the event lives as long as self.
+        unsafe { windows_sys::Win32::System::Threading::SetEvent(self.wake) };
+    }
+
+    /// Ends the wait, now and for good.
+    pub fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        // SAFETY: the event lives as long as self.
+        unsafe { windows_sys::Win32::System::Threading::SetEvent(self.wake) };
+    }
+}
+
+#[cfg(windows)]
+impl dsa_host_core::power::HostMemorySource for WindowsMemory {
+    fn wait(
+        &self,
+        watching: dsa_host_core::power::MemorySignal,
+    ) -> Option<dsa_host_core::power::MemoryWake> {
+        use dsa_host_core::power::{MemorySignal, MemoryWake};
+        use std::sync::atomic::Ordering;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
+        let signal = match watching {
+            MemorySignal::Low => self.low,
+            MemorySignal::High => self.high,
+        };
+        loop {
+            // A flag is set before its event, so one set while the thread was awake is seen
+            // here, and the event left set only ends the next wait early.
+            if self.stop.load(Ordering::SeqCst) {
+                return None;
+            }
+            if self.moment.swap(false, Ordering::SeqCst) {
+                return Some(MemoryWake::Moment);
+            }
+            // Without the notification only the event is waited on.
+            let handles = [self.wake, signal.unwrap_or(self.wake)];
+            let count = if signal.is_some() { 2 } else { 1 };
+            // SAFETY: valid handles that live as long as self.
+            let woke =
+                unsafe { WaitForMultipleObjects(count, handles.as_ptr(), 0, MEMORY_WAIT_TIMEOUT) };
+            match woke.wrapping_sub(WAIT_OBJECT_0) {
+                // The event: the flags say why, at the top of the loop.
+                0 => continue,
+                1 => return Some(MemoryWake::Signaled(watching)),
+                _ => {
+                    // Waiting again would fail again, at once and for ever.
+                    eprintln!(
+                        "power: the wait for the computer's memory failed, so Android hears no \
+                         more of it: {}",
+                        std::io::Error::last_os_error()
+                    );
+                    return None;
+                }
+            }
+        }
+    }
+
+    fn read(&self) -> Option<(u64, u64)> {
+        read_memory()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsMemory {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        // SAFETY: handles made in new and closed only here.
+        unsafe {
+            for handle in [self.low, self.high].into_iter().flatten() {
+                CloseHandle(handle);
+            }
+            CloseHandle(self.wake);
+        }
+    }
+}
 
 /// `GUID_ACDC_POWER_SOURCE`: a `SYSTEM_POWER_CONDITION` (0 AC, 1 battery, 2 a short-term
 /// source such as a UPS).
@@ -232,18 +380,32 @@ impl PowerSettings {
 struct PowerFollower {
     hub: std::sync::Arc<dsa_host_core::power::PowerHub>,
     settings: std::sync::Mutex<PowerSettings>,
+    /// The computer's memory as [`follow`] follows it, read along with a power notification
+    /// at most every [`dsa_host_core::power::OTHER_WAKE_READ_GAP`].
+    memory: Option<std::sync::Arc<dsa_host_core::power::MemoryFollow>>,
 }
 
 #[cfg(windows)]
 impl PowerFollower {
-    /// Reads the power now, with `setting` taken in first, and hands it to the hub.
+    /// Reads the power now, with `setting` taken in first, and hands it to the hub. Windows
+    /// woke this thread for the notification, so the memory may be read too.
     fn changed(&self, setting: Option<PowerSetting>) {
-        let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(setting) = setting {
-            settings.take(setting);
+        {
+            let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(setting) = setting {
+                settings.take(setting);
+            }
+            if let Some(state) = read() {
+                self.hub.update(settings.apply(state));
+            }
         }
-        if let Some(state) = read() {
-            self.hub.update(settings.apply(state));
+        if let Some(memory) = &self.memory {
+            memory.woke(
+                &self.hub,
+                dsa_host_core::power::MemoryWake::Other,
+                std::time::Instant::now(),
+                read_memory,
+            );
         }
     }
 }
@@ -311,13 +473,18 @@ unsafe impl Send for PowerWatch {}
 /// the battery charges comes from the battery's own report (`Battery.ReportUpdated`), which
 /// Windows raises at once when the battery starts or stops charging, also at a full charge with
 /// the power source and the charge unchanged.
+///
+/// With `memory`, a notification also reads the computer's memory into it, at most every
+/// [`dsa_host_core::power::OTHER_WAKE_READ_GAP`], as Windows woke a thread for it anyway.
 #[cfg(windows)]
 pub fn watch_power(
     hub: std::sync::Arc<dsa_host_core::power::PowerHub>,
+    memory: Option<std::sync::Arc<dsa_host_core::power::MemoryFollow>>,
 ) -> Result<PowerWatch, String> {
     let follower = Box::into_raw(Box::new(PowerFollower {
         hub,
         settings: std::sync::Mutex::new(PowerSettings::default()),
+        memory,
     }));
     let params = Box::new(DeviceNotifySubscribeParameters {
         callback: power_setting_callback,
@@ -426,28 +593,44 @@ impl Drop for PowerWatch {
     }
 }
 
-/// Follows the computer's power through [`watch_power`] and reads its memory every [`POLL`]
-/// until `stop` is set, handing both to `hub`, which passes on only what changed.
+/// Follows the computer's power through [`watch_power`] and its memory through
+/// [`WindowsMemory`] until `stop` is used, handing both to `hub`, which passes on only what
+/// changed. The memory is read at the start, when Windows' low or high memory notification is
+/// set, at each moment DSA changes how much memory it uses ([`PowerHub::on_memory_moment`]),
+/// and with a power notification at most every
+/// [`dsa_host_core::power::OTHER_WAKE_READ_GAP`]. Between them the thread sleeps with no time
+/// limit.
+///
+/// [`PowerHub::on_memory_moment`]: dsa_host_core::power::PowerHub::on_memory_moment
 #[cfg(windows)]
-pub fn follow(
-    hub: std::sync::Arc<dsa_host_core::power::PowerHub>,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) {
-    use std::sync::atomic::Ordering;
-    let _power = match watch_power(std::sync::Arc::clone(&hub)) {
+pub fn follow(hub: std::sync::Arc<dsa_host_core::power::PowerHub>, stop: dsa_transport::Stop) {
+    use std::sync::Arc;
+    let memory_follow = Arc::new(dsa_host_core::power::MemoryFollow::new());
+    let _power = match watch_power(Arc::clone(&hub), Some(Arc::clone(&memory_follow))) {
         Ok(watch) => Some(watch),
         Err(why) => {
             eprintln!("power: Android will not hear when the computer's power changes: {why}");
             None
         }
     };
-    let mut pressure = dsa_host_core::power::MemoryPressure::new();
-    while !stop.load(Ordering::Relaxed) {
-        if let Some((total_kb, available_kb)) = read_memory() {
-            pressure.observe(&hub, total_kb, available_kb);
+    let memory = match WindowsMemory::new() {
+        Ok(memory) => Arc::new(memory),
+        Err(why) => {
+            eprintln!("power: Android will not hear when the computer runs short of memory: {why}");
+            // The power notifications go on for as long as the service runs.
+            stop.wait();
+            return;
         }
-        std::thread::sleep(POLL);
+    };
+    {
+        let memory = Arc::clone(&memory);
+        hub.on_memory_moment(move |_| memory.moment());
     }
+    let _stopping = {
+        let memory = Arc::clone(&memory);
+        stop.close_on_stop(dsa_transport::Closer::new(move || memory.stop()))
+    };
+    dsa_host_core::power::follow_memory(&hub, &memory_follow, &*memory);
 }
 
 /// What a suspend or resume notification from Windows says: the hosts' shared sleep events.

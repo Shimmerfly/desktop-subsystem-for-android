@@ -1036,6 +1036,10 @@ It is not affiliated with, endorsed by or sponsored by Microsoft or Google.</val
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android is a trademark of Google LLC.</value>
   </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
+  </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>The folder could not be opened</value>
   </data>
@@ -2557,6 +2561,33 @@ Use Change as administrator, and Windows asks for permission.</value>
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Each request is kept in the service log with the app, the time, whether it was approved and the command.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Who approves root requests</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Your own setting. Switching to Only you needs an administrator's approval once; switching back needs none.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>An administrator (default)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Only you</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Turn on root requests</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Choose who approves the root requests of your Android apps. You can change it later on this page.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>User Account Control asks an administrator each time. When another account approves, Windows Hello then checks that it is you.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>Windows Hello (or your Windows password) only checks that it is you each time. An administrator approves this choice once.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Turn on</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Choose each app's level on the Apps page. Each user chooses for the apps in their own Android.</value>
   </data>
@@ -2768,6 +2799,12 @@ Get the app's x86_64 or arm64-v8a build.</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Open</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Not available while Google Play is installed: microG takes the same package names. Remove Google Play first.</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>Not available while microG is installed: Google Play takes the same package names. Uninstall microG first.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Games</value>
   </data>
@@ -2910,5 +2947,92 @@ While you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or h
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA key maps (*.json)</value>
+  </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>Organization policy blocked this installation</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>{0} cannot be installed on this PC: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>Managed by your organization</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>Management</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>The change was not made</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>Waiting for an administrator's approval</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>This change lets more apps in, so Windows asks an administrator of this PC to approve it. It applies once approved.</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>App installs</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>Which apps Android may install on this PC, for every user. A freer mode needs an administrator's approval.</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>Open</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>Every install is allowed, wherever the app comes from.</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>Block external APKs</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>Only apps from installed stores, and APKs whose signer is on the allowlist.</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>Allowlist only</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>Only apps whose signer is on the allowlist, apps from stores included.</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>Allowed signers</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>Apps signed with these certificates install in the restricted modes: every app of a certificate, or one package.</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>No signer is on the allowlist yet.</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>Every app this certificate signs</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>Certificate SHA-256: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>Remove</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>Add a signer</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>Paste the certificate's SHA-256, and a package name to allow only that app. Adding needs an administrator's approval.</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256, 64 hex digits (colons allowed)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>Certificate SHA-256</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>Package name (optional), such as com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>Package name</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>Add</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>A certificate's SHA-256 is 64 hex digits (0 to 9 and A to F), with or without colons.</value>
   </data>
 </root>

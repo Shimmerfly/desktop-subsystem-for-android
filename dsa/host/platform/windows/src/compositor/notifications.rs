@@ -57,19 +57,19 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use dsa_host_core::compositor::frame_stall::is_recovery_key;
-use dsa_host_core::host_api::HostApiClient;
+use dsa_host_core::follower::{Reconnect, ServiceStarts};
+use dsa_host_core::host_api::{HostApiClient, UNTIL_CLOSED};
 use dsa_host_core::native_abi::in_user_language;
 use dsa_host_core::notifications::{Notification, NotificationAction, NotificationEvent};
+use dsa_host_core::queue::{self, Bell, Bells, Receiver, Sender};
 use dsa_host_core::ui_language::UiLanguage;
 use dsa_host_core::update::alerts::{buttons_of, is_update_key, thread_of, RESTART_NOW};
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 use sha2::{Digest, Sha256};
 
 use crate::compositor::log::{note, CompositorLogger};
@@ -86,12 +86,6 @@ const BUILD: &str = "dsa-wm notifications";
 
 /// How long a request to the service is waited for.
 const ANSWER: Duration = Duration::from_secs(5);
-
-/// How long to wait before connecting again after the service could not be reached.
-const RETRY: Duration = Duration::from_secs(1);
-
-/// How long the watch waits for the service before it looks for dismissals again.
-const POLL: Duration = Duration::from_millis(100);
 
 /// The protocol a toast launches when it is clicked. A scheme only this program registers
 /// starts with a reversed domain its maker owns (`thisisthepy.github.io`), so no other
@@ -431,8 +425,46 @@ pub fn default_icon_dir() -> Option<PathBuf> {
 
 /// DSA's own news that the window manager raises itself, such as the notice that Android is
 /// restarted because its graphics did not recover from a GPU reset. The notifications' thread
-/// shows each as it shows the news about updates: under DSA's own name and logo.
-pub type DsaNews = Arc<Mutex<VecDeque<Notification>>>;
+/// shows each as it shows the news about updates: under DSA's own name and logo. Each piece
+/// rings the notifications' thread as it is pushed, so nothing looks for news on a timer.
+#[derive(Clone, Default)]
+pub struct DsaNews {
+    waiting: Arc<Mutex<VecDeque<Notification>>>,
+    bells: Arc<Bells>,
+}
+
+impl DsaNews {
+    /// Adds a piece of news, and wakes whoever shows it.
+    pub fn push(&self, notification: Notification) {
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(notification);
+        self.bells.ring();
+    }
+
+    /// Rings `bell` for each piece pushed from now on, and at once when some waits already.
+    pub fn ring(&self, bell: &Bell) {
+        self.bells.add(bell.clone());
+        if !self
+            .waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+        {
+            bell.ring();
+        }
+    }
+
+    /// Takes every piece waiting.
+    pub fn take(&self) -> Vec<Notification> {
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect()
+    }
+}
 
 /// The place DSA's own news with `key` is shown in, or `None` for an app's notification: one
 /// per kind of update, so the newer replaces the older, and one per notice about a recovery.
@@ -477,87 +509,140 @@ struct Shown {
 /// Shows the notifications of the user's Android until `stop`, reconnecting to the service
 /// whenever the connection ends. Dismissals and replies are passed back through new
 /// connections made with `connector`.
+///
+/// A thread of its own waits on the watch with no time limit, and between watches as
+/// [`Reconnect`] says, so a service that is away wakes nothing until `starts` says it
+/// listens. This thread, which holds the toasts, sleeps until a change of
+/// the notifications, an action of the user's on a toast, or DSA's own news rings it. Nothing
+/// wakes on a timer.
 pub fn sync(
-    mut connector: Box<dyn Connector>,
+    connector: Box<dyn Connector>,
+    starts: &mut dyn ServiceStarts,
     toasts: &mut dyn Toasts,
     icon_dir: Option<PathBuf>,
     news: DsaNews,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
-    let (acted_tx, acted) = mpsc::channel();
+    let (acted_tx, acted) = queue::channel();
+    let (changes, changed) = queue::channel::<NotificationEvent>();
     let mut shown: HashMap<String, Shown> = HashMap::new();
-    let mut last_error = String::new();
     if let Some(dir) = &icon_dir {
         // Icons of an earlier run's toasts; those toasts no longer act on anything.
         let _ = std::fs::remove_dir_all(dir);
     }
-    // DSA's own news needs no connection to the service, so it shows while there is none.
-    let show_news = |toasts: &mut dyn Toasts, shown: &mut HashMap<String, Shown>| {
-        let waiting: Vec<Notification> = news
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .drain(..)
-            .collect();
-        for notification in waiting {
-            apply(
-                NotificationEvent::Posted(notification),
-                toasts,
-                shown,
-                icon_dir.as_deref(),
-                &acted_tx,
+    let bell = Bell::new();
+    news.ring(&bell);
+    acted.ring(&bell);
+    changed.ring(&bell);
+    let _ringing = stop.close_on_stop(bell.closer());
+    let connector = Mutex::new(connector);
+    thread::scope(|scope| {
+        let watching = thread::Builder::new()
+            .name("dsa-wm-notifications-in".into())
+            .spawn_scoped(scope, || {
+                watch(&connector, starts, &changes, &stop, logger.as_deref());
+                drop(changes);
+            });
+        if let Err(why) = watching {
+            note(
                 logger.as_deref(),
+                &format!("the notifications of Android are not watched: {why}"),
             );
         }
-    };
-    while !stop.load(Ordering::Relaxed) {
-        show_news(toasts, &mut shown);
-        let stream = HostApiClient::connect(&mut *connector, BUILD, ANSWER)
-            .and_then(|client| client.watch_notifications());
-        let mut stream = match stream {
-            Ok(stream) => stream,
-            Err(error) => {
-                let error = error.to_string();
-                if error != last_error {
-                    note(
-                        logger.as_deref(),
-                        &format!("notifications cannot reach the service: {error}"),
-                    );
-                    last_error = error;
-                }
-                thread::sleep(RETRY);
-                continue;
+        let mut seen = 0;
+        loop {
+            // DSA's own news needs no connection to the service, so it shows while there is
+            // none.
+            for notification in news.take() {
+                apply(
+                    NotificationEvent::Posted(notification),
+                    toasts,
+                    &mut shown,
+                    icon_dir.as_deref(),
+                    &acted_tx,
+                    logger.as_deref(),
+                );
             }
-        };
-        last_error.clear();
-        while !stop.load(Ordering::Relaxed) {
-            show_news(toasts, &mut shown);
-            user_actions(&mut *connector, &acted, logger.as_deref());
-            match stream.next(POLL) {
-                Ok(Some(event)) => apply(
+            user_actions(&connector, &acted, logger.as_deref());
+            for event in changed.try_iter() {
+                apply(
                     event,
                     toasts,
                     &mut shown,
                     icon_dir.as_deref(),
                     &acted_tx,
                     logger.as_deref(),
-                ),
+                );
+            }
+            if !bell.wait(&mut seen) {
+                break;
+            }
+        }
+    });
+}
+
+/// Watches the notifications of the user's Android until `stop`, handing each change to
+/// `changes`.
+fn watch(
+    connector: &Mutex<Box<dyn Connector>>,
+    starts: &mut dyn ServiceStarts,
+    changes: &queue::Sender<NotificationEvent>,
+    stop: &Stop,
+    logger: Option<&CompositorLogger>,
+) {
+    let mut last_error = String::new();
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
+        let client = {
+            let mut connector = connector.lock().unwrap_or_else(|e| e.into_inner());
+            HostApiClient::connect(&mut **connector, BUILD, ANSWER)
+        };
+        let watched = client
+            .and_then(|client| client.watch_notifications())
+            .and_then(|stream| stream.closer().map(|closer| (stream, closer)));
+        let (mut stream, closer) = match watched {
+            Ok(watched) => watched,
+            Err(error) => {
+                let error = error.to_string();
+                if error != last_error {
+                    note(
+                        logger,
+                        &format!("notifications cannot reach the service: {error}"),
+                    );
+                    last_error = error;
+                }
+                continue;
+            }
+        };
+        last_error.clear();
+        let _closing = stop.close_on_stop(closer);
+        loop {
+            match stream.next(UNTIL_CLOSED) {
+                Ok(Some(event)) => {
+                    if changes.send(event).is_err() {
+                        return;
+                    }
+                }
                 Ok(None) => {}
                 Err(error) => {
-                    note(
-                        logger.as_deref(),
-                        &format!("the notifications' connection to the service ended: {error}"),
-                    );
+                    if !stop.is_stopped() {
+                        note(
+                            logger,
+                            &format!("the notifications' connection to the service ended: {error}"),
+                        );
+                    }
                     break;
                 }
             }
         }
+        reach.ended();
     }
 }
 
 /// Passes the dismissals and the replies the user made to the service.
 fn user_actions(
-    connector: &mut dyn Connector,
+    connector: &Mutex<Box<dyn Connector>>,
     acted: &Receiver<NotificationAction>,
     logger: Option<&CompositorLogger>,
 ) {
@@ -566,8 +651,11 @@ fn user_actions(
         if is_update_key(action.key()) || is_recovery_key(action.key()) {
             continue;
         }
-        let result = HostApiClient::connect(connector, BUILD, ANSWER)
-            .and_then(|mut client| client.act_on_notification(&action));
+        let client = {
+            let mut connector = connector.lock().unwrap_or_else(|e| e.into_inner());
+            HostApiClient::connect(&mut **connector, BUILD, ANSWER)
+        };
+        let result = client.and_then(|mut client| client.act_on_notification(&action));
         if let Err(error) = result {
             let what = match action {
                 NotificationAction::Button { .. } => "a reply to a notification",
@@ -1216,7 +1304,7 @@ mod tests {
     fn fr25_a_notice_about_an_app_replaces_the_toast_left_in_the_notification_centre() {
         let mut toasts = Recorded::default();
         let mut shown = HashMap::new();
-        let (tx, _rx) = mpsc::channel();
+        let (tx, _rx) = queue::channel();
         let mut notice = chat(&Notice::Needs64Bit.key("com.example.chat"));
         notice.title = "Chat cannot run in DSA".into();
         apply(
@@ -1248,7 +1336,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dsa-toasts-{}", std::process::id()));
         let mut toasts = Recorded::default();
         let mut shown = HashMap::new();
-        let (tx, _rx) = mpsc::channel();
+        let (tx, _rx) = queue::channel();
         apply(
             NotificationEvent::Posted(chat(KEY)),
             &mut toasts,
@@ -1299,7 +1387,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dsa-update-toasts-{}", std::process::id()));
         let mut toasts = Recorded::default();
         let mut shown = HashMap::new();
-        let (tx, _rx) = mpsc::channel();
+        let (tx, _rx) = queue::channel();
         let ready = UpdateAlert::new(Subject::Program, AlertKind::Ready, "0.1.10");
         let applied = UpdateAlert::new(Subject::Program, AlertKind::Applied, "0.1.10");
         for alert in [&ready, &applied] {
@@ -1333,7 +1421,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dsa-recovery-toasts-{}", std::process::id()));
         let mut toasts = Recorded::default();
         let mut shown = HashMap::new();
-        let (tx, _rx) = mpsc::channel();
+        let (tx, _rx) = queue::channel();
         let notice = Notice::Restarting.notification(UiLanguage::English);
         apply(
             NotificationEvent::Posted(notice.clone()),

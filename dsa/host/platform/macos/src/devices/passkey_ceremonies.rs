@@ -15,12 +15,12 @@
 //! ([`result_of`]): a signature over other client data would fail at the relying party, and
 //! is never handed back as a success.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
 use std::time::Duration;
 
 use dsa_host_core::passkeys::encoding::from_base64url;
-use dsa_host_core::passkeys::follower::{follow_passkeys, PasskeyFollowing, PasskeyRun};
+use dsa_host_core::passkeys::follower::{follow_passkeys, Cancel, PasskeyFollowing, PasskeyRun};
 use dsa_host_core::passkeys::{Ceremony, CeremonyResult};
 use dsa_transport::Connector;
 use serde_json::Value;
@@ -31,8 +31,6 @@ use super::Log;
 const FOLLOWING: PasskeyFollowing = PasskeyFollowing {
     build: "dsa-devices passkeys",
     answer: Duration::from_secs(5),
-    retry: Duration::from_secs(1),
-    poll: Duration::from_millis(100),
     thread_name: "dsa-passkey",
 };
 
@@ -48,8 +46,8 @@ pub const OWN_CLIENT_DATA: &str = "macOS signs only client data it writes itself
      refuse the passkey";
 
 /// Performs one ceremony (number `id`) and says what became of it. It may block until the
-/// person answers; it ends early, canceled, once `withdrawn` is set.
-pub type Perform = Arc<dyn Fn(u64, Ceremony, Arc<AtomicBool>) -> CeremonyResult + Send + Sync>;
+/// person answers; it ends early, canceled, once the request is withdrawn.
+pub type Perform = Arc<dyn Fn(u64, Ceremony, &Cancel) -> CeremonyResult + Send + Sync>;
 
 /// What the Mac's authenticator gave back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,19 +225,54 @@ pub fn result_of(ceremony: &Ceremony, outcome: MacOutcome) -> CeremonyResult {
     }
 }
 
+/// How long a canceled prompt may take to say it ended.
+pub const CANCEL_WAIT: Duration = Duration::from_secs(5);
+
+/// Waits for the outcome of `ceremony`'s prompt, which `next` gives (waiting at most the time
+/// it is handed), and says what became of it. A withdrawal cancels the prompt through `cancel`
+/// from the thread that withdraws it, so the wait ends with the prompt and nothing looks at
+/// the request on a timer. When the relying party's time runs out, the prompt is canceled here
+/// and given [`CANCEL_WAIT`] to say it ended.
+pub fn await_prompt(
+    ceremony: &Ceremony,
+    withdrawal: &Cancel,
+    cancel: impl Fn() + Clone + Send + 'static,
+    mut next: impl FnMut(Duration) -> Result<MacOutcome, RecvTimeoutError>,
+) -> CeremonyResult {
+    if !withdrawal.while_running(Box::new(cancel.clone())) {
+        cancel();
+    }
+    let canceled =
+        || CeremonyResult::Canceled("the request was withdrawn or its time ran out".into());
+    match next(ceremony.wait()) {
+        // The prompt ended because it was canceled here.
+        Ok(MacOutcome::Error { .. }) if withdrawal.is_withdrawn() => canceled(),
+        Ok(outcome) => result_of(ceremony, outcome),
+        Err(RecvTimeoutError::Disconnected) => {
+            CeremonyResult::Failed("the passkey prompt went away".into())
+        }
+        Err(RecvTimeoutError::Timeout) => {
+            cancel();
+            match next(CANCEL_WAIT) {
+                Ok(MacOutcome::Error { .. }) | Err(_) => canceled(),
+                Ok(outcome) => result_of(ceremony, outcome),
+            }
+        }
+    }
+}
+
 /// Performs the passkey ceremonies of the user's Android until `stop`, reconnecting to the
 /// service whenever the connection ends. Each ceremony runs on a thread of its own.
-pub fn serve(mut connector: Box<dyn Connector>, perform: Perform, stop: Arc<AtomicBool>, log: Log) {
+pub fn serve(
+    mut connector: Box<dyn Connector>,
+    mut starts: Box<dyn dsa_host_core::follower::ServiceStarts>,
+    perform: Perform,
+    stop: dsa_transport::Stop,
+    log: Log,
+) {
     let run: PasskeyRun =
-        Arc::new(move |id, ceremony, cancel| perform(id, ceremony.clone(), cancel.flag()));
-    follow_passkeys(
-        &mut *connector,
-        &FOLLOWING,
-        &run,
-        &stop,
-        &|time| super::wait(&stop, time),
-        &log,
-    );
+        Arc::new(move |id, ceremony, cancel| perform(id, ceremony.clone(), cancel));
+    follow_passkeys(&mut *connector, &mut *starts, &FOLLOWING, &run, &stop, &log);
 }
 
 #[cfg(test)]
@@ -270,6 +303,132 @@ mod tests {
             origin: "https://bank.example".into(),
             ..Ceremony::default()
         }
+    }
+
+    /// A prompt that stands in for the Mac's: it counts its cancels, ends with an error once
+    /// canceled, and records each wait it is asked for. `before` runs at the first wait, as the
+    /// person looks at the prompt.
+    struct FakePrompt {
+        cancels: Arc<std::sync::atomic::AtomicUsize>,
+        ended: Arc<std::sync::Mutex<bool>>,
+        waits: Vec<Duration>,
+    }
+
+    impl FakePrompt {
+        fn new() -> FakePrompt {
+            FakePrompt {
+                cancels: Arc::default(),
+                ended: Arc::default(),
+                waits: Vec::new(),
+            }
+        }
+
+        fn cancel(&self) -> impl Fn() + Clone + Send + 'static {
+            let (cancels, ended) = (Arc::clone(&self.cancels), Arc::clone(&self.ended));
+            move || {
+                cancels.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                *ended.lock().unwrap() = true;
+            }
+        }
+
+        fn canceled(&self) -> usize {
+            self.cancels.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        /// The next outcome: the error a canceled prompt ends with, else `answer` or a time
+        /// that ran out.
+        fn next(
+            &mut self,
+            wait: Duration,
+            answer: Option<MacOutcome>,
+        ) -> Result<MacOutcome, RecvTimeoutError> {
+            self.waits.push(wait);
+            if *self.ended.lock().unwrap() {
+                return Ok(MacOutcome::Error {
+                    domain: AUTHORIZATION_ERROR_DOMAIN.into(),
+                    code: 1001,
+                    message: "canceled".into(),
+                });
+            }
+            answer.ok_or(RecvTimeoutError::Timeout)
+        }
+    }
+
+    #[test]
+    fn fr26_a_withdrawal_cancels_the_mac_prompt_from_its_own_thread_and_the_wait_is_one() {
+        let ceremony = mac_ceremony(false);
+        let withdrawal = Cancel::new();
+        let mut prompt = FakePrompt::new();
+        let cancel = prompt.cancel();
+        let result = await_prompt(&ceremony, &withdrawal, cancel, |wait| {
+            // Android withdraws while the person looks at the prompt: the withdrawal itself
+            // cancels it, before the wait below looks at anything.
+            if prompt.waits.is_empty() {
+                withdrawal.withdraw();
+                assert_eq!(
+                    prompt.canceled(),
+                    1,
+                    "the withdrawal did not cancel the prompt"
+                );
+            }
+            prompt.next(wait, None)
+        });
+        assert!(matches!(result, CeremonyResult::Canceled(_)), "{result:?}");
+        assert_eq!(prompt.canceled(), 1);
+        // One wait, as long as the relying party allows: never a short look on a timer.
+        assert_eq!(prompt.waits, vec![ceremony.wait()]);
+    }
+
+    #[test]
+    fn fr26_a_mac_prompt_withdrawn_before_its_wait_is_canceled_at_once() {
+        let ceremony = mac_ceremony(true);
+        let withdrawal = Cancel::new();
+        withdrawal.withdraw();
+        let mut prompt = FakePrompt::new();
+        let cancel = prompt.cancel();
+        let result = await_prompt(&ceremony, &withdrawal, cancel, |wait| {
+            prompt.next(wait, None)
+        });
+        assert!(matches!(result, CeremonyResult::Canceled(_)), "{result:?}");
+        assert_eq!(prompt.canceled(), 1);
+        assert_eq!(prompt.waits, vec![ceremony.wait()]);
+    }
+
+    #[test]
+    fn nfr3_a_mac_prompt_whose_time_runs_out_is_canceled_and_given_the_cancel_wait() {
+        let ceremony = mac_ceremony(false);
+        let withdrawal = Cancel::new();
+        let mut prompt = FakePrompt::new();
+        let cancel = prompt.cancel();
+        let result = await_prompt(&ceremony, &withdrawal, cancel, |wait| {
+            prompt.next(wait, None)
+        });
+        assert!(matches!(result, CeremonyResult::Canceled(_)), "{result:?}");
+        assert_eq!(prompt.canceled(), 1);
+        assert_eq!(prompt.waits, vec![ceremony.wait(), CANCEL_WAIT]);
+    }
+
+    #[test]
+    fn fr26_an_answered_mac_prompt_is_waited_for_once_and_not_canceled() {
+        let ceremony = mac_ceremony(false);
+        let withdrawal = Cancel::new();
+        let mut prompt = FakePrompt::new();
+        let cancel = prompt.cancel();
+        let answer = MacOutcome::Asserted {
+            credential_id: vec![1],
+            authenticator_data: vec![2],
+            signature: vec![3],
+            user_handle: vec![4],
+            client_data_json: ceremony.client_data_json.clone(),
+        };
+        let expected = result_of(&ceremony, answer.clone());
+        let result = await_prompt(&ceremony, &withdrawal, cancel, |wait| {
+            prompt.next(wait, Some(answer.clone()))
+        });
+        assert_eq!(result, expected);
+        assert!(matches!(result, CeremonyResult::Asserted { .. }));
+        assert_eq!(prompt.canceled(), 0);
+        assert_eq!(prompt.waits, vec![ceremony.wait()]);
     }
 
     #[test]

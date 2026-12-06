@@ -18,7 +18,7 @@ protocol="$(cd "$here/../../protocol" && pwd)"
 runner="$(cd "$here/../hwcomposer/tests" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"
-flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src" -I"$runner")
+flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src" -I"$here/../device_ports" -I"$runner")
 protobuf=()
 if [[ -n "${PROTOBUF_PREFIX:-}" ]]; then
     protobuf+=(-I"$PROTOBUF_PREFIX/include" -L"$PROTOBUF_PREFIX/lib" -Wl,-rpath,"$PROTOBUF_PREFIX/lib")

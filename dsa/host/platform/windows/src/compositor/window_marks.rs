@@ -8,7 +8,12 @@
 //! microseconds plus one, so a property that is not set (0) never reads as a time.
 
 use std::ffi::c_void;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, ResetEvent, SetEvent, WaitForSingleObject,
+};
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetPropW, RegisterWindowMessageW, SendMessageTimeoutW, SetPropW,
@@ -69,11 +74,91 @@ fn get(hwnd: isize, name: &str) -> isize {
 /// Says on the window `hwnd` that it shows task `task_id`.
 pub fn mark_task(hwnd: isize, task_id: i32) {
     set(hwnd, TASK_PROPERTY, task_id as isize + 1);
+    announce(MARKS_EVENT);
 }
 
 /// Says on the window `hwnd` that `name` happened at `at` on the host clock.
 pub fn mark_time(hwnd: isize, name: &str, at: Duration) {
     set(hwnd, name, at.as_micros() as isize + 1);
+    announce(MARKS_EVENT);
+}
+
+/// The event that says a task window of this session changed what it says about itself. A
+/// window property gives no notice when it is set, so a process that waits for a mark waits
+/// for this event instead of reading the windows on a timer ([`MarksChanged`]).
+const MARKS_EVENT: &str = r"Local\dsa-window-marks";
+
+/// Opens or makes the event `name` (manual reset, so every waiter wakes).
+fn marks_event(name: &str) -> Option<HANDLE> {
+    let name = wide(name);
+    // SAFETY: a NUL-terminated name; default security, as the windows of one user share it.
+    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
+    (!event.is_null()).then_some(event)
+}
+
+/// Sets the event `name`: a mark changed. Three times in a window's life (its task, its first
+/// frame presented and shown), so the event is opened only for each.
+fn announce(name: &str) {
+    if let Some(event) = marks_event(name) {
+        // SAFETY: an event just opened, closed once.
+        unsafe {
+            SetEvent(event);
+            CloseHandle(event);
+        }
+    }
+}
+
+/// What tells a process that a task window's marks changed: it [`arm`](Self::arm)s, reads the
+/// windows, and [`wait_until`](Self::wait_until)s, which returns once a mark was set after the
+/// arm, or at the deadline. Nothing in it runs on a timer.
+pub struct MarksChanged {
+    event: HANDLE,
+}
+
+// SAFETY: a kernel event handle, which any thread may wait on.
+unsafe impl Send for MarksChanged {}
+
+impl MarksChanged {
+    /// The watch of this session's task windows.
+    pub fn new() -> Result<MarksChanged, String> {
+        MarksChanged::named(MARKS_EVENT)
+    }
+
+    fn named(name: &str) -> Result<MarksChanged, String> {
+        marks_event(name)
+            .map(|event| MarksChanged { event })
+            .ok_or_else(|| {
+                format!(
+                    "the task windows cannot be watched: {}",
+                    std::io::Error::last_os_error()
+                )
+            })
+    }
+
+    /// Called before the windows are read, so a mark set while they are read wakes the wait
+    /// after it.
+    pub fn arm(&self) {
+        // SAFETY: this value's own event.
+        unsafe { ResetEvent(self.event) };
+    }
+
+    /// Waits until a mark was set since the [`arm`](Self::arm), or until `deadline`. True when
+    /// a mark was set.
+    pub fn wait_until(&self, deadline: Instant) -> bool {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let millis = u32::try_from(left.as_millis())
+            .unwrap_or(u32::MAX - 1)
+            .min(u32::MAX - 1);
+        // SAFETY: this value's own event; INFINITE is never asked for.
+        unsafe { WaitForSingleObject(self.event, millis) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for MarksChanged {
+    fn drop(&mut self) {
+        // SAFETY: closed once.
+        unsafe { CloseHandle(self.event) };
+    }
 }
 
 /// When `name` happened, as the window `hwnd` says, on the host clock.
@@ -149,5 +234,29 @@ mod tests {
         assert_eq!(unpack_point(pack_point((640, 400))), (640, 400));
         assert_eq!(unpack_point(pack_point((0, 0))), (0, 0));
         assert_eq!(unpack_point(pack_point((70000, 3))), (0xffff, 3));
+    }
+
+    #[test]
+    fn nfr3_a_wait_for_a_window_mark_wakes_once_per_mark_and_has_only_its_deadline() {
+        // A name of this test's own, so marks of real windows do not wake it.
+        let name = format!(r"Local\dsa-window-marks-test-{}", std::process::id());
+        let marks = MarksChanged::named(&name).unwrap();
+        let far = Instant::now() + Duration::from_secs(60);
+        for _ in 0..3 {
+            marks.arm();
+            let setter = {
+                let name = name.clone();
+                std::thread::spawn(move || announce(&name))
+            };
+            let started = Instant::now();
+            assert!(marks.wait_until(far), "a mark wakes the wait");
+            assert!(started.elapsed() < Duration::from_secs(30));
+            setter.join().unwrap();
+        }
+        // Armed again with no mark: nothing wakes it before its deadline.
+        marks.arm();
+        let deadline = Instant::now() + Duration::from_millis(50);
+        assert!(!marks.wait_until(deadline));
+        assert!(Instant::now() >= deadline);
     }
 }

@@ -35,6 +35,7 @@ use dsa_host_core::compositor::frame_buffers::texture_fits;
 use dsa_host_core::compositor::frame_stall::{FrameStall, Stall};
 use dsa_host_core::compositor::gpu_reset::{GpuResetWindows, Report};
 use dsa_host_core::compositor::idle_device::IdleDevice;
+use dsa_host_core::compositor::manager_looks::{earliest, ManagerLooks};
 use dsa_host_core::compositor::program_exit::{describe_exit, ended_by_crash, CrashRestarts};
 use dsa_host_core::compositor::resize_queue::DrawnFrames;
 use dsa_host_core::compositor::shown_windows::{CoverWatch, ShownWindows};
@@ -47,10 +48,11 @@ use dsa_host_core::compositor::window_monitor::{
     opening_monitor, remember_closed_size, remembered_closed_size, remembered_monitor,
 };
 use dsa_host_core::memory::IdleTrim;
+use dsa_host_core::queue::Bell;
 use dsa_host_core::tasks::{AppInfo, TaskEvent, TaskRequest};
 use dsa_protocol::window_host::types::{envelope::Body, Frame, SurfaceAnswer, SurfaceCall};
 use dsa_protocol::window_host::{decode, encode_body};
-use dsa_transport::{Connection, FrameSender, Listener, TransportError};
+use dsa_transport::{Closer, Connection, FrameSender, Listener, Stop, TransportError};
 use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, OpenProcess, WaitForSingleObject, PROCESS_DUP_HANDLE,
@@ -72,11 +74,12 @@ const BUILD: &str = "dsa-wm";
 /// How long a window host may take over its handshake.
 const HANDSHAKE: Duration = Duration::from_secs(5);
 
-// How long the renderer waits for a window host to copy a frame out of its texture, and how
-// often the manager looks for window hosts that are late: the same on every host.
-use dsa_host_core::compositor::window_sizing::{MANAGER_TICK as TICK, PRESENT_WAIT};
+// How long the renderer waits for a window host to copy a frame out of its texture, and the
+// least time between two looks of the manager at its windows' timers: the same on every host.
+use dsa_host_core::compositor::window_sizing::PRESENT_WAIT;
 
-/// How often the manager looks at which task windows are covered by other windows.
+/// The least time between two looks at which task windows are covered by other windows: a
+/// window dragged over them moves many times a second, and one look a second follows it.
 const COVERS_CHECK: Duration = Duration::from_secs(1);
 
 /// The name of the pipe the window hosts of session `session` dial.
@@ -133,6 +136,61 @@ pub enum ManagerEvent {
         package: String,
         media: Option<MediaButtons>,
     },
+    /// Something the manager's looks read changed outside its other events: a GPU device was
+    /// lost or made, or a watched window's frames turned one colour or stopped being so.
+    Look,
+    /// A window on the desktop moved, changed or went, so which task windows are covered may
+    /// have changed.
+    CoversChanged,
+    /// The process of `package`'s window program has ended, after its connection did.
+    ProgramExited { package: String },
+}
+
+/// Tells the manager something changed that its looks read, as one [`ManagerEvent`] while the
+/// manager has not taken the last one: what rings it may ring many times a second.
+#[derive(Clone)]
+pub struct ManagerWake {
+    events: Sender<ManagerEvent>,
+    pending: Arc<AtomicBool>,
+    event: fn() -> ManagerEvent,
+}
+
+impl ManagerWake {
+    /// A wake that sends [`ManagerEvent::Look`].
+    pub fn look(events: &Sender<ManagerEvent>) -> ManagerWake {
+        ManagerWake::new(events, || ManagerEvent::Look)
+    }
+
+    /// A wake that sends [`ManagerEvent::CoversChanged`].
+    pub fn covers(events: &Sender<ManagerEvent>) -> ManagerWake {
+        ManagerWake::new(events, || ManagerEvent::CoversChanged)
+    }
+
+    fn new(events: &Sender<ManagerEvent>, event: fn() -> ManagerEvent) -> ManagerWake {
+        ManagerWake {
+            events: events.clone(),
+            pending: Arc::default(),
+            event,
+        }
+    }
+
+    /// Wakes the manager, unless it has a wake of this kind not yet taken.
+    pub fn ring(&self) {
+        if !self.pending.swap(true, Ordering::SeqCst) {
+            let _ = self.events.send((self.event)());
+        }
+    }
+
+    /// The manager took the wake: the next ring sends another.
+    fn taken(&self) {
+        self.pending.store(false, Ordering::SeqCst);
+    }
+
+    /// The ring as a callback, for those that tell through one.
+    pub fn callback(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let wake = self.clone();
+        Arc::new(move || wake.ring())
+    }
 }
 
 /// How many task windows are the active window now: the game controllers reach Android only
@@ -157,6 +215,38 @@ pub fn controllers_reach_android() -> bool {
     )
 }
 
+/// Who is told when whether the game controllers reach Android changes, and what it was told
+/// last.
+static CONTROLLERS_REACH: std::sync::Mutex<Option<(ReachListener, bool)>> =
+    std::sync::Mutex::new(None);
+
+/// What is told whether the game controllers reach Android.
+pub type ReachListener = Box<dyn Fn(bool) + Send>;
+
+/// Tells `listener` whether the game controllers reach Android now, and again each time that
+/// changes, as the task windows' focus changes; `None` stops telling.
+pub fn follow_controllers_reach(listener: Option<ReachListener>) {
+    let mut told = CONTROLLERS_REACH.lock().unwrap_or_else(|e| e.into_inner());
+    *told = listener.map(|listener| {
+        let reach = controllers_reach_android();
+        listener(reach);
+        (listener, reach)
+    });
+}
+
+/// Tells the listener of [`follow_controllers_reach`] when whether the controllers reach
+/// Android has changed.
+fn controllers_reach_changed() {
+    let reach = controllers_reach_android();
+    let mut told = CONTROLLERS_REACH.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((listener, last)) = told.as_mut() {
+        if *last != reach {
+            *last = reach;
+            listener(reach);
+        }
+    }
+}
+
 /// Starts each app's window program.
 pub trait HostLauncher: Send {
     /// Starts the window host of `package`, named and drawn as `app` when it is known. The
@@ -167,14 +257,17 @@ pub trait HostLauncher: Send {
     /// last gave them. A program that could not take them while it ran takes them now.
     fn ended(&mut self, _package: &str, _app: Option<&AppInfo>) {}
 
-    /// Called every tick of the manager, for work that waits.
-    fn tick(&mut self) {}
+    /// The process of `package`'s last window program has ended, after its connection: what
+    /// [`ended`](Self::ended) could not do while the process held its file is done now.
+    fn exited(&mut self, _package: &str) {}
 }
 
 /// The window manager's end of one window host's connection.
 pub struct HostLink {
     id: HostId,
     sender: Mutex<Option<Box<dyn FrameSender>>>,
+    /// Ends the connection's reading thread's wait, at once.
+    closer: Closer,
     /// The window host's process, which textures' handles are placed in.
     process: Option<ProcessHandle>,
     /// The last frame each task's window host has copied out, by task.
@@ -202,12 +295,13 @@ impl Drop for ProcessHandle {
 }
 
 impl HostLink {
-    fn new(id: HostId, sender: Box<dyn FrameSender>, process_id: u32) -> HostLink {
+    fn new(id: HostId, sender: Box<dyn FrameSender>, closer: Closer, process_id: u32) -> HostLink {
         // SAFETY: opened only to place handles in it, closed by ProcessHandle.
         let process = unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, process_id) };
         HostLink {
             id,
             sender: Mutex::new(Some(sender)),
+            closer,
             process: (!process.is_null()).then_some(ProcessHandle(process)),
             presented: Mutex::new(HashMap::new()),
             progress: Condvar::new(),
@@ -236,6 +330,8 @@ impl HostLink {
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.sender.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // The reading thread wakes now and lets the connection go.
+        self.closer.close();
         self.progress.notify_all();
         // The windows' swapchains and textures go with the connection.
         self.surfaces
@@ -733,38 +829,60 @@ impl FrameTarget for RemoteWindow {
 /// Takes the window hosts' connections until `stop` is set, and reads each one on a thread
 /// of its own. `adapter_luid` says the GPU the frames are on, which each window host is told
 /// as it attaches: the renderer names it once it has started, so it is read for each one.
+///
+/// `again` rings when a window host's connection ends and when the manager starts a window
+/// program. A failed take is tried again at once: it was about one client, which went, and the
+/// next take sleeps until another comes. Only a second failure in a row, with no connection
+/// between, may be the listener itself failing (no pipe instance can be made, which fails at
+/// once and would only fail again): the next try then waits for `again`, when a connection
+/// that ended has freed what it held, or a new window program is about to dial.
 pub fn accept_hosts(
     mut listener: Box<dyn Listener>,
     events: Sender<ManagerEvent>,
     adapter_luid: impl Fn() -> Option<[u8; 8]>,
     gpu: Option<Arc<Gpu>>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
+    again: Bell,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let mut next = 1u64;
-    while !stop.load(Ordering::Relaxed) {
-        let connection = match listener.accept(Duration::from_millis(200)) {
+    let _closing = stop.close_on_stop(listener.closer());
+    let _waking = stop.close_on_stop(again.closer());
+    let mut rung = 0u64;
+    let mut failed = false;
+    while !stop.is_stopped() {
+        let connection = match listener.accept(None) {
             Ok(connection) => connection,
-            Err(TransportError::Timeout) => continue,
             Err(error) => {
+                if stop.is_stopped() {
+                    break;
+                }
                 note(
                     logger.as_deref(),
                     &format!("could not take an app window's connection: {error}"),
                 );
-                thread::sleep(Duration::from_millis(200));
+                if failed && !again.wait(&mut rung) {
+                    break;
+                }
+                failed = true;
                 continue;
             }
         };
+        failed = false;
         let id = HostId(next);
         next += 1;
         let events = events.clone();
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         let logger = logger.clone();
         let gpu = gpu.clone();
         let adapter_luid = adapter_luid();
+        let ended = again.clone();
         let _ = thread::Builder::new()
             .name("dsa-wm-host".into())
-            .spawn(move || serve_host(connection, id, events, adapter_luid, gpu, stop, logger));
+            .spawn(move || {
+                serve_host(connection, id, events, adapter_luid, gpu, stop, logger);
+                ended.ring();
+            });
     }
 }
 
@@ -792,7 +910,8 @@ impl ProgramProcess {
         (!handle.is_null()).then_some(ProgramProcess(handle))
     }
 
-    /// The program's exit code, waiting `wait` at most for it to end; `None` while it runs.
+    /// The program's exit code, waiting `wait` at most for it to end (with no limit for
+    /// [`Duration::MAX`]); `None` while it runs.
     fn exit_code(&self, wait: Duration) -> Option<u32> {
         let mut code = STILL_ACTIVE;
         // SAFETY: plain calls on the handle this holds; `code` is a local.
@@ -817,7 +936,7 @@ fn serve_host(
     events: Sender<ManagerEvent>,
     adapter_luid: Option<[u8; 8]>,
     gpu: Option<Arc<Gpu>>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let attach = match accept_window_host(&mut *connection, BUILD, HANDSHAKE) {
@@ -841,7 +960,20 @@ fn serve_host(
         );
         return;
     };
-    let link = Arc::new(HostLink::new(id, sender, attach.process_id));
+    // What ends the wait below when the manager closes the link or the window manager stops,
+    // so the wait has no time limit.
+    let closer = match connection.closer() {
+        Ok(closer) => closer,
+        Err(why) => {
+            note(
+                logger.as_deref(),
+                &format!("an app window's connection cannot be ended from here: {why}"),
+            );
+            return;
+        }
+    };
+    let _closing = stop.close_on_stop(closer.clone());
+    let link = Arc::new(HostLink::new(id, sender, closer, attach.process_id));
     let package = attach.package_name.clone();
     // Held from now, so the exit code read when the connection ends is this program's.
     let process = ProgramProcess::open(attach.process_id);
@@ -855,10 +987,11 @@ fn serve_host(
     if events.send(attached).is_err() {
         return;
     }
-    while !stop.load(Ordering::Relaxed) && !link.is_closed() {
-        let frame = match connection.recv(Some(Duration::from_millis(200))) {
+    while !stop.is_stopped() && !link.is_closed() {
+        let frame = match connection.recv(None) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => continue,
+            Err(_) if link.is_closed() || stop.is_stopped() => break,
             Err(error) => {
                 // Its windows close with it and Android ends their tasks, or, when it crashed,
                 // it starts again with its windows; the log says which it was.
@@ -910,7 +1043,17 @@ fn serve_host(
     }
     link.close();
     connection.close();
-    let _ = events.send(ManagerEvent::Gone { host: id, exit });
+    if events.send(ManagerEvent::Gone { host: id, exit }).is_err() {
+        return;
+    }
+    // The program's file stays held until its process ends, which may be a little after its
+    // connection: this thread waits for that end, with no time limit, and tells the manager.
+    if exit.is_none() {
+        if let Some(process) = &process {
+            process.exit_code(Duration::MAX);
+        }
+    }
+    let _ = events.send(ManagerEvent::ProgramExited { package });
 }
 
 /// What is done when the guest's compositor did not recover from a GPU reset, with the apps
@@ -930,14 +1073,25 @@ pub struct ManagerSetup {
     pub logger: Option<Arc<CompositorLogger>>,
     /// Where the manager lists the tasks that have a window, in task ID order.
     pub listing: Arc<Mutex<Vec<i32>>>,
-    /// Set when the window manager stops.
-    pub stop: Arc<AtomicBool>,
+    /// Set when the window manager stops; it wakes the manager.
+    pub stop: Stop,
+    /// Wakes the manager when something its looks read changed: a GPU device, the renderer's
+    /// device, a watched window's frames, the stop.
+    pub look: ManagerWake,
+    /// Wakes the manager when a window on the desktop moved, changed or went.
+    pub covers: ManagerWake,
+    /// Rung when the manager starts a window program, so a listener that could not take a
+    /// connection tries again then ([`accept_hosts`]).
+    pub accept_again: Bell,
     /// Told whether any window is shown, for the trim of idle memory.
     pub idle: Arc<Mutex<IdleTrim>>,
     /// Told how many task windows and window programs exist, which says when the task
     /// windows' Direct3D device goes and when it is made ahead of a window. None when there is
     /// no device.
     pub device: Option<Arc<Mutex<IdleDevice>>>,
+    /// Rung after `idle` or `device` is told something, so the trim looks again then rather
+    /// than on a timer.
+    pub trim_wake: Arc<dsa_host_core::queue::Bells>,
     /// Told, on each change, whether a task window is the active window, for Windows' touch
     /// gestures. None when nothing follows that.
     pub fronts: Option<Sender<bool>>,
@@ -947,7 +1101,7 @@ pub struct ManagerSetup {
     /// Where a media button clicked in a window's taskbar preview goes: to the media
     /// controls' connection to the service, which sends it to the app's media session, as a
     /// media key's press goes. None when the media sessions are not followed.
-    pub media_pressed: Option<Sender<(String, MediaCommand)>>,
+    pub media_pressed: Option<dsa_host_core::queue::Sender<(String, MediaCommand)>>,
     /// Told when the guest's compositor did not recover from a GPU reset, with the apps that
     /// had windows: it tells the user, and restarts Android when the stall says to. None when
     /// nothing is done about it.
@@ -980,6 +1134,14 @@ struct Manager {
     covers: CoverWatch,
     /// When the task windows were last looked at for that.
     covers_checked: Instant,
+    /// Whether a window on the desktop changed since that look.
+    covers_changed: bool,
+    /// Set when the desktop's window events could not be heard: covers are not followed.
+    covers_unheard: bool,
+    /// Hears the desktop's window events while a task window exists.
+    cover_events: Option<super::occlusion::CoverEvents>,
+    /// When the manager last looked at its windows' timers, and whether an event came since.
+    looks: ManagerLooks,
     /// The task windows that are the active window.
     focused: std::collections::BTreeSet<i32>,
     /// The task window that was the active window last, while it is known.
@@ -1009,6 +1171,10 @@ pub fn manage(setup: ManagerSetup) {
         shown: ShownWindows::new(),
         covers: CoverWatch::default(),
         covers_checked: Instant::now(),
+        covers_changed: false,
+        covers_unheard: false,
+        cover_events: None,
+        looks: ManagerLooks::new(Instant::now()),
         focused: std::collections::BTreeSet::new(),
         last_focused: None,
         front: false,
@@ -1016,25 +1182,52 @@ pub fn manage(setup: ManagerSetup) {
     };
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
     manager.windows.watch_frames(manager.setup.drawn.clone());
-    let mut last_tick = Instant::now();
-    while !manager.setup.stop.load(Ordering::Relaxed) {
-        match manager.setup.events.recv_timeout(TICK) {
+    // What changes outside the manager's events wakes it: its own GPU device lost or made, the
+    // renderer's, and the stop.
+    if let Some(gpu) = &manager.setup.gpu {
+        gpu.on_change(manager.setup.look.callback());
+    }
+    let stop_wake = manager.setup.look.clone();
+    let _stop_wakes = manager
+        .setup
+        .stop
+        .close_on_stop(Closer::new(move || stop_wake.ring()));
+    // The manager sleeps until an event comes or one of its windows' timers is due; with
+    // neither it sleeps for good.
+    while !manager.setup.stop.is_stopped() {
+        let next = manager.looks.next(manager.next_due());
+        let received = match next {
+            Some(at) => manager
+                .setup
+                .events
+                .recv_timeout(at.saturating_duration_since(Instant::now())),
+            None => manager
+                .setup
+                .events
+                .recv()
+                .map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match received {
             Ok(event) => {
                 manager.handle(event);
                 // A window that closed or an app's setting that changed may change whether the
                 // last active window keeps its focus.
                 manager.focus_changed();
+                manager.looks.arm();
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        if last_tick.elapsed() >= TICK {
-            last_tick = Instant::now();
+        let now = Instant::now();
+        if manager.looks.is_due(now, manager.next_due()) {
+            manager.looks.looked(now);
             manager.tick();
         }
         manager.publish();
         manager.note_windows();
+        manager.follow_cover_events();
     }
+    manager.cover_events = None;
     let actions = manager.hosts.reset();
     manager.carry_out(actions);
     for link in manager.links.values() {
@@ -1060,10 +1253,16 @@ impl Manager {
             return;
         };
         let windows = self.remotes.len() + self.links.len();
-        let appeared = device
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .windows_open(windows, Instant::now());
+        let (appeared, changed) = {
+            let mut device = device.lock().unwrap_or_else(|e| e.into_inner());
+            let before = device.in_use();
+            let appeared = device.windows_open(windows, Instant::now());
+            (appeared, device.in_use() != before)
+        };
+        // The last window went, or the first came: the device's release moves.
+        if changed {
+            self.setup.trim_wake.ring();
+        }
         if !appeared {
             return;
         }
@@ -1218,6 +1417,18 @@ impl Manager {
             ManagerEvent::Media { package, media } => {
                 let actions = self.hosts.media(&package, media);
                 self.carry_out(actions);
+            }
+            // The look this brings reads what changed.
+            ManagerEvent::Look => self.setup.look.taken(),
+            ManagerEvent::CoversChanged => {
+                self.setup.covers.taken();
+                self.covers_changed = true;
+            }
+            ManagerEvent::ProgramExited { package } => {
+                // Only once no window program of the app runs: a new one holds the file now.
+                if !self.host_packages.values().any(|p| *p == package) {
+                    self.setup.launcher.exited(&package);
+                }
             }
             ManagerEvent::Gone { host, exit } => {
                 self.links.remove(&host);
@@ -1406,6 +1617,7 @@ impl Manager {
                 .last_focused
                 .is_some_and(|task_id| self.windows.keeps_focus(task_id));
         KEPT_FOCUS.store(kept, Ordering::Relaxed);
+        controllers_reach_changed();
         let front = !self.focused.is_empty();
         if front != self.front {
             self.front = front;
@@ -1575,7 +1787,52 @@ impl Manager {
             ));
             self.user_closed(task_id, now);
         }
-        super::surfaces::watch_blank_frames(&self.blank.watched(now));
+        super::surfaces::watch_blank_frames(&self.blank.watched(now), self.setup.look.callback());
+    }
+
+    /// When the next of the manager's timers comes due if no event comes first: its windows',
+    /// the windows kept through a GPU reset, the watch of frames after a reset and of windows
+    /// that stayed one colour, the window hosts on their way, a covered window coming to count
+    /// as hidden, and the next look at covers after a window on the desktop changed. `None`
+    /// while all of them wait for an event.
+    fn next_due(&self) -> Option<Instant> {
+        let mut due = None;
+        earliest(&mut due, self.windows.next_due());
+        earliest(&mut due, self.resets.next_due());
+        earliest(&mut due, self.stall.next_due());
+        earliest(&mut due, self.blank.next_due());
+        earliest(&mut due, self.hosts.next_due());
+        earliest(&mut due, self.covers.next_due());
+        if self.covers_changed {
+            earliest(&mut due, Some(self.covers_checked + COVERS_CHECK));
+        }
+        due
+    }
+
+    /// Hears the desktop's window events while a task window exists, and not otherwise: which
+    /// task windows are covered matters only while there are some.
+    fn follow_cover_events(&mut self) {
+        let wanted = !self.windows.windows().is_empty();
+        if wanted == self.cover_events.is_some() || (wanted && self.covers_unheard) {
+            return;
+        }
+        if !wanted {
+            self.cover_events = None;
+            return;
+        }
+        match super::occlusion::CoverEvents::start(self.setup.covers.callback()) {
+            Ok(events) => {
+                self.cover_events = Some(events);
+                // The windows as they are now are looked at once.
+                self.covers_changed = true;
+            }
+            Err(why) => {
+                self.covers_unheard = true;
+                self.log(&format!(
+                    "which task windows other windows cover is not followed: {why}"
+                ));
+            }
+        }
     }
 
     fn tick(&mut self) {
@@ -1598,7 +1855,6 @@ impl Manager {
         // stayed at, which its window has gone back to.
         let requests = self.windows.reconfigures(Instant::now());
         self.request(requests);
-        self.setup.launcher.tick();
         let (failed, actions) = self.hosts.tick(Instant::now());
         for (package, tasks) in failed {
             self.log(&format!(
@@ -1610,20 +1866,28 @@ impl Manager {
         self.follow_covers(Instant::now());
     }
 
-    /// Once a second, looks at which task windows the user cannot see although they are open
-    /// and not minimized (covered by other windows, or on another virtual desktop), and tells
-    /// the guest when which tasks the user can see changed: it trims and keeps less memory for
-    /// the apps of the others. A covered window still counts as shown for the guest's sleep.
+    /// After a window on the desktop changed (at most once a second), looks at which task
+    /// windows the user cannot see although they are open and not minimized (covered by other
+    /// windows, or on another virtual desktop), and tells the guest when which tasks the user
+    /// can see changed: it trims and keeps less memory for the apps of the others. A covered
+    /// window still counts as shown for the guest's sleep. When only time has passed, the
+    /// windows covered at the last look still are, and a window covered long enough comes to
+    /// count without the desktop being read again.
     fn follow_covers(&mut self, now: Instant) {
-        if now.duration_since(self.covers_checked) < COVERS_CHECK {
-            return;
-        }
-        self.covers_checked = now;
-        // The window marks name windows; the guest is told of tasks.
-        let hidden: std::collections::BTreeSet<i32> = super::occlusion::hidden_task_windows()
-            .into_iter()
-            .filter_map(|window| self.resets.task_of(window))
-            .collect();
+        let hidden = if self.covers_changed {
+            if now.duration_since(self.covers_checked) < COVERS_CHECK {
+                return;
+            }
+            self.covers_checked = now;
+            self.covers_changed = false;
+            // The window marks name windows; the guest is told of tasks.
+            super::occlusion::hidden_task_windows()
+                .into_iter()
+                .filter_map(|window| self.resets.task_of(window))
+                .collect()
+        } else {
+            self.covers.last_covered()
+        };
         let covered = self.covers.seen(&hidden, now);
         self.shown.covered(covered.clone());
         let windows = self.windows.windows();
@@ -1656,6 +1920,10 @@ impl Manager {
                             "could not start {package}'s window program: {why}"
                         ));
                         self.hosts.start_failed(&package);
+                    } else {
+                        // It is about to dial: a listener that could not take a connection
+                        // tries again.
+                        self.setup.accept_again.ring();
                     }
                 }
                 HostAction::Send { host, message } => {
@@ -1755,6 +2023,7 @@ impl Manager {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .windows_shown(shown, Instant::now());
+                self.setup.trim_wake.ring();
             }
             self.request(vec![request]);
         }
@@ -1800,10 +2069,101 @@ impl Manager {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use dsa_host_core::queue::Bell;
+    use dsa_transport::{Closer, Connection, Listener, Stop, TransportError};
+
+    use super::{accept_hosts, ManagerEvent, ManagerWake};
+
+    /// How long a test lets a thread that should stay asleep go on, to see it does.
+    const STAYS_ASLEEP: Duration = Duration::from_millis(300);
+
+    /// Waits until `count` reaches `want`, for at most ten seconds.
+    fn reaches(count: &AtomicUsize, want: usize) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while count.load(Ordering::SeqCst) < want {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    /// A listener that cannot make the next pipe instance: every take fails at once.
+    struct Failing(Arc<AtomicUsize>);
+
+    impl Listener for Failing {
+        fn accept(&mut self, _: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(TransportError::Io {
+                kind: std::io::ErrorKind::OutOfMemory,
+                message: "no pipe instance can be made".into(),
+            })
+        }
+        fn closer(&self) -> Closer {
+            Closer::new(|| {})
+        }
+    }
+
+    #[test]
+    fn nfr3_rings_before_the_manager_takes_its_wake_send_one_event() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = ManagerWake::look(&tx);
+        wake.ring();
+        wake.ring();
+        (wake.callback())();
+        assert!(matches!(rx.try_recv(), Ok(ManagerEvent::Look)));
+        assert!(
+            rx.try_recv().is_err(),
+            "one event for every ring before it is taken"
+        );
+        wake.taken();
+        wake.ring();
+        assert!(matches!(rx.try_recv(), Ok(ManagerEvent::Look)));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn nfr3_a_listener_that_keeps_failing_waits_for_a_connection_to_end_not_for_a_time() {
+        let tries = Arc::new(AtomicUsize::new(0));
+        let listener = Failing(Arc::clone(&tries));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let stop = Stop::new();
+        let again = Bell::new();
+        let thread = {
+            let stop = stop.clone();
+            let again = again.clone();
+            std::thread::spawn(move || {
+                accept_hosts(Box::new(listener), tx, || None, None, stop, again, None)
+            })
+        };
+        // A failure is tried again at once: it may have been one client's.
+        assert!(reaches(&tries, 2));
+        // A second one in a row is the listener's: it sleeps until something can change it.
+        std::thread::sleep(STAYS_ASLEEP);
+        assert_eq!(tries.load(Ordering::SeqCst), 2);
+        // A connection that ended, or a window program about to dial: one more try each.
+        again.ring();
+        assert!(reaches(&tries, 3));
+        std::thread::sleep(STAYS_ASLEEP);
+        assert_eq!(tries.load(Ordering::SeqCst), 3);
+        // The stop ends it.
+        stop.stop();
+        thread.join().unwrap();
+        assert_eq!(tries.load(Ordering::SeqCst), 3);
+    }
     #[test]
     fn nfr8_the_windows_manager_keeps_the_shared_timing() {
         use dsa_host_core::compositor::window_sizing::vectors::TIMING;
-        assert_eq!(super::TICK, TIMING.tick);
+        // The manager paces its looks with ManagerLooks, at the shared tick.
+        assert_eq!(
+            dsa_host_core::compositor::window_sizing::MANAGER_TICK,
+            TIMING.tick
+        );
         assert_eq!(super::PRESENT_WAIT, TIMING.present_wait);
     }
 

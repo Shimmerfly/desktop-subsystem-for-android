@@ -17,14 +17,14 @@
 
 use std::collections::HashMap;
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::Retained;
-use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass};
 use objc2_foundation::{NSArray, NSError, NSString, NSURL};
 use objc2_virtualization::{
@@ -42,6 +42,7 @@ use objc2_virtualization::{
 };
 
 use crate::vm_config::MacVmConfig;
+use crate::vsock::PortConnections;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -75,56 +76,35 @@ pub fn max_memory_mb() -> u64 {
 }
 
 /// Where the guest's connections to one host port arrive.
-pub type Incoming = Arc<Mutex<Receiver<OwnedFd>>>;
+pub type Incoming = PortConnections;
 
-/// The channels the guest's connections to each host port arrive on. They outlive each VM:
+/// The queues the guest's connections to each host port arrive on. They outlive each VM:
 /// the session's listeners read from them across boots.
 #[derive(Default)]
 pub struct PortChannels {
-    ports: Mutex<HashMap<u32, (Sender<OwnedFd>, Incoming)>>,
+    ports: Mutex<HashMap<u32, PortConnections>>,
 }
 
 impl PortChannels {
-    fn entry(&self, port: u32) -> (Sender<OwnedFd>, Incoming) {
-        let mut ports = self.ports.lock().unwrap_or_else(|e| e.into_inner());
-        let (tx, rx) = ports.entry(port).or_insert_with(|| {
-            let (tx, rx) = mpsc::channel();
-            (tx, Arc::new(Mutex::new(rx)))
-        });
-        (tx.clone(), Arc::clone(rx))
-    }
-
     /// Where port `port`'s connections arrive.
     pub fn receiver(&self, port: u32) -> Incoming {
-        self.entry(port).1
+        let mut ports = self.ports.lock().unwrap_or_else(|e| e.into_inner());
+        ports.entry(port).or_default().clone()
     }
 
-    fn sender(&self, port: u32) -> Sender<OwnedFd> {
-        self.entry(port).0
-    }
-
-    /// Drops connections a previous VM left unaccepted.
-    ///
-    /// A receiver whose lock is held has a reader waiting on it, and a waiting reader takes
-    /// whatever arrives, so nothing is left there to drop. Waiting for that lock instead
-    /// never ends: the reader takes it again the moment it lets go, and the macOS mutex does
-    /// not hand it to the thread that has waited longest.
+    /// Drops connections a previous VM left unaccepted. A listener waiting on a port holds
+    /// no lock while it sleeps, so this never waits for one.
     pub fn drain(&self) {
         let ports = self.ports.lock().unwrap_or_else(|e| e.into_inner());
-        for (_, rx) in ports.values() {
-            let rx = match rx.try_lock() {
-                Ok(rx) => rx,
-                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) => continue,
-            };
-            while rx.try_recv().is_ok() {}
+        for connections in ports.values() {
+            connections.drain();
         }
     }
 }
 
 /// What each listener delegate holds: where its port's connections go.
 pub struct DelegateIvars {
-    connections: Mutex<Sender<OwnedFd>>,
+    connections: PortConnections,
 }
 
 define_class!(
@@ -152,29 +132,28 @@ define_class!(
             }
             // SAFETY: a descriptor just duplicated, owned by nothing else.
             let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-            let sender = self
-                .ivars()
-                .connections
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            Bool::new(sender.send(fd).is_ok())
+            self.ivars().connections.push(fd);
+            Bool::YES
         }
     }
 );
 
 impl ListenerDelegate {
-    fn new(connections: Sender<OwnedFd>) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(DelegateIvars {
-            connections: Mutex::new(connections),
-        });
+    fn new(connections: PortConnections) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(DelegateIvars { connections });
         // SAFETY: NSObject's init on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
     }
 }
 
-/// What the VM's delegate holds: why the VM stopped, once the framework has said.
+/// Told when the VM stops by itself ([`VirtualMachine::on_end`]).
+type EndNotice = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+
+/// What the VM's delegate holds: why the VM stopped, once the framework has said, and whom to
+/// tell then.
 pub struct VmDelegateIvars {
     stopped: Arc<Mutex<Option<String>>>,
+    on_end: EndNotice,
 }
 
 define_class!(
@@ -205,20 +184,29 @@ define_class!(
 );
 
 impl VmDelegate {
-    fn new(stopped: Arc<Mutex<Option<String>>>) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(VmDelegateIvars { stopped });
+    fn new(stopped: Arc<Mutex<Option<String>>>, on_end: EndNotice) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(VmDelegateIvars { stopped, on_end });
         // SAFETY: NSObject's init on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
     }
 
     fn record(&self, why: String) {
-        // Said here as well, the moment it happens: the session asks for it only every so often.
+        // Said here as well, the moment it happens.
         eprintln!("vm: {why}");
         *self
             .ivars()
             .stopped
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(why);
+        let tell = self
+            .ivars()
+            .on_end
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(tell) = tell {
+            tell();
+        }
     }
 }
 
@@ -230,8 +218,13 @@ pub struct VirtualMachine {
     _delegate: Retained<VmDelegate>,
     /// Why the VM stopped by itself, as its delegate heard it.
     stopped: Arc<Mutex<Option<String>>>,
+    /// Whom the delegate tells when the VM stops by itself.
+    on_end: EndNotice,
     // The listeners and their delegates: the framework holds the delegate weakly.
     _listeners: Vec<(Retained<VZVirtioSocketListener>, Retained<ListenerDelegate>)>,
+    /// The delegate of the device that carries the memory for print documents, when the VM has
+    /// it.
+    print: Option<Retained<crate::print_region::RegionDelegate>>,
 }
 
 // SAFETY: the framework's objects are only touched on `queue`, through `on_queue`.
@@ -239,8 +232,12 @@ unsafe impl Send for VirtualMachine {}
 // SAFETY: as above; every method goes through the queue, which serialises them.
 unsafe impl Sync for VirtualMachine {}
 
-/// Builds the framework's configuration from `config`.
-fn configuration(config: &MacVmConfig) -> Result<Retained<VZVirtualMachineConfiguration>, String> {
+/// Builds the framework's configuration from `config`, with the device that carries the memory
+/// for print documents when `print` gives its delegate and the VM's queue.
+fn configuration(
+    config: &MacVmConfig,
+    print: Option<(&crate::print_region::RegionDelegate, *const AnyObject)>,
+) -> Result<Retained<VZVirtualMachineConfiguration>, String> {
     unsafe {
         let boot = VZLinuxBootLoader::initWithKernelURL(
             VZLinuxBootLoader::alloc(),
@@ -323,6 +320,19 @@ fn configuration(config: &MacVmConfig) -> Result<Retained<VZVirtualMachineConfig
             vm.setSerialPorts(&NSArray::from_retained_slice(&[console]));
         }
 
+        if let Some((delegate, queue)) = print {
+            match delegate.device_configuration(queue) {
+                Some(device) => {
+                    let devices = NSArray::from_retained_slice(&[device]);
+                    let _: () = msg_send![&*vm, setCustomVirtioDevices: &*devices];
+                }
+                None => eprintln!(
+                    "print: documents go through the control channel: this macOS has no custom \
+                     virtio devices"
+                ),
+            }
+        }
+
         vm.validateWithError().map_err(|e| {
             format!(
                 "the Virtualization framework refused the VM: {} (dsa-hostd must be signed \
@@ -337,7 +347,7 @@ fn configuration(config: &MacVmConfig) -> Result<Retained<VZVirtualMachineConfig
 /// Checks `config` with the framework without creating a VM.
 pub fn validate(config: &MacVmConfig) -> Result<(), String> {
     config.validate()?;
-    configuration(config).map(|_| ())
+    configuration(config, None).map(|_| ())
 }
 
 /// Passes something that is only used on the VM's queue across to it.
@@ -350,15 +360,26 @@ impl VirtualMachine {
     /// connections to `channels`. It is not started.
     pub fn create(config: &MacVmConfig, channels: &PortChannels) -> Result<VirtualMachine, String> {
         config.validate()?;
-        let configuration = OnQueue(configuration(config)?);
         let queue = DispatchQueue::new("io.github.thisisthepy.dsa.vm", None);
-        let senders: Vec<(u32, Sender<OwnedFd>)> = config
+        // The memory for print documents goes to its device once the framework makes it, on the
+        // VM's queue; on macOS 26 and earlier the VM has no such device.
+        let print = config
+            .print_memory
+            .filter(|_| crate::print_region::supported())
+            .map(crate::print_region::RegionDelegate::new);
+        let queue_object = &*queue as *const DispatchQueue as *const AnyObject;
+        let configuration = OnQueue(configuration(
+            config,
+            print.as_deref().map(|delegate| (delegate, queue_object)),
+        )?);
+        let senders: Vec<(u32, PortConnections)> = config
             .listen_ports
             .iter()
-            .map(|&port| (port, channels.sender(port)))
+            .map(|&port| (port, channels.receiver(port)))
             .collect();
         let stopped: Arc<Mutex<Option<String>>> = Arc::default();
-        let delegate = VmDelegate::new(Arc::clone(&stopped));
+        let on_end: EndNotice = Arc::default();
+        let delegate = VmDelegate::new(Arc::clone(&stopped), Arc::clone(&on_end));
         let mut made = None;
         {
             let made = &mut made;
@@ -404,8 +425,30 @@ impl VirtualMachine {
             vm,
             _delegate: delegate,
             stopped,
+            on_end,
             _listeners: listeners,
+            print,
         })
+    }
+
+    /// Calls `tell` when the VM stops by itself (the guest turned it off, or the framework
+    /// stopped it with an error), from the VM's queue, and at once when it has stopped
+    /// already. A shutdown this process asked the guest for is told too, and so may a stop be
+    /// told twice: `tell` must do no harm then.
+    pub fn on_end(&self, tell: impl Fn() + Send + Sync + 'static) {
+        let tell: Arc<dyn Fn() + Send + Sync> = Arc::new(tell);
+        *self.on_end.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&tell));
+        // A stop heard before the notice was set told no one.
+        if self.ended().is_some() {
+            tell();
+        }
+    }
+
+    /// Whether the memory for print documents is mapped into the VM.
+    pub fn print_memory_mapped(&self) -> bool {
+        self.print
+            .as_ref()
+            .is_some_and(|delegate| matches!(delegate.mapped(), Some(Ok(()))))
     }
 
     /// Runs `work` on the VM's queue with the VM, and returns what it returns.

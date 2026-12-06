@@ -91,7 +91,12 @@ fn fresh_store(first: &InstalledImage) -> (ImageStore, PathBuf) {
     let dir = root.join("images").join(&first.version);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("system.vhdx"), b"first image").unwrap();
-    (ImageStore::open(&root, first).unwrap(), root)
+    let store = ImageStore::open(&root, first).unwrap();
+    // The installed image has started under this host before, so a trial can go back to it.
+    store
+        .record_schema(&first.version, dsa_protocol::SCHEMA_HASH_HEX)
+        .unwrap();
+    (store, root)
 }
 
 #[test]
@@ -772,4 +777,300 @@ fn fr14_a_failed_image_is_skipped_until_a_newer_build_of_it_is_offered() {
         decide(&state.current, &manifest, &state.failed),
         Decision::Apply(newer)
     );
+}
+
+#[test]
+fn fr14_the_service_never_goes_back_to_an_image_whose_schema_hash_differs_from_the_hosts() {
+    // The previous image's Android was built from another protocol definition: this host
+    // would refuse it at every start, so going back to it would leave no Android at all. The
+    // new image stays, on trial, and the trial says why it did not start and why it stays.
+    let (store, root, _) = staged_store();
+    let other = "3cdd273163c3".to_string() + &"0".repeat(52);
+    store.record_schema("16.0.1", &other).unwrap();
+    let mut guest = RecordingGuest {
+        boots: vec!["16.0.1".into()],
+        steps: vec![],
+    };
+    let outcome = trial::start(&store, &mut guest, Duration::from_secs(120)).unwrap();
+    match &outcome {
+        Outcome::KeptNoWayBack {
+            image,
+            reason,
+            no_way_back,
+        } => {
+            assert_eq!(image.version, "16.0.2");
+            assert_eq!(reason, "16.0.2 stalled");
+            assert!(no_way_back.contains("16.0.1"), "{no_way_back}");
+            assert!(no_way_back.contains("3cdd273163c3"), "{no_way_back}");
+            assert!(
+                no_way_back.contains(&dsa_protocol::SCHEMA_HASH_HEX[..12]),
+                "{no_way_back}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        guest.steps,
+        ["boot 16.0.2"],
+        "the previous image is not booted"
+    );
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.2");
+    assert!(
+        state.on_trial,
+        "the new image is tried again at the next start"
+    );
+    assert!(state.failed.is_empty(), "nor marked as failed");
+    assert!(
+        root.join("images/16.0.2").exists(),
+        "and its files are kept"
+    );
+
+    // An image never seen talking to this host's protocol is not gone back to either: an
+    // image from before an update of the host is the usual case, and was the owner's.
+    let (store, _, _) = staged_store();
+    std::fs::remove_file(root_of(&store).join(dsa_host_core::update::store::SCHEMAS_FILE)).unwrap();
+    let mut guest = RecordingGuest {
+        boots: vec!["16.0.1".into()],
+        steps: vec![],
+    };
+    let outcome = trial::start(&store, &mut guest, Duration::from_secs(120)).unwrap();
+    assert!(
+        matches!(&outcome, Outcome::KeptNoWayBack { no_way_back, .. } if no_way_back.contains("has not started")),
+        "{outcome:?}"
+    );
+
+    // One that talked to this host's protocol is gone back to, and recorded again.
+    let (store, _, _) = staged_store();
+    let mut guest = RecordingGuest {
+        boots: vec!["16.0.1".into()],
+        steps: vec![],
+    };
+    let outcome = trial::start(&store, &mut guest, Duration::from_secs(120)).unwrap();
+    assert!(matches!(outcome, Outcome::RolledBack { .. }), "{outcome:?}");
+    assert_eq!(
+        store.schemas().get("16.0.1").map(String::as_str),
+        Some(dsa_protocol::SCHEMA_HASH_HEX)
+    );
+}
+
+#[test]
+fn fr14_a_host_side_start_failure_does_not_end_a_trial() {
+    // The host could not run Android (its disk, hypervisor or memory): only the guest's own
+    // boot decides a trial, so the image stays on trial and nothing is gone back to.
+    struct HostFails;
+    impl Boot for HostFails {
+        fn boot(&mut self, _: &InstalledImage, _: &Path, _: Duration) -> Result<(), String> {
+            Err("the user's disk could not be attached".into())
+        }
+        fn halt(&mut self) {
+            panic!("a guest that never ran is not halted for a rollback");
+        }
+        fn image_to_blame(&self) -> bool {
+            false
+        }
+    }
+    let (store, root, _) = staged_store();
+    let outcome = trial::start(&store, &mut HostFails, Duration::from_secs(120)).unwrap();
+    assert!(
+        matches!(&outcome, Outcome::Undecided { image, .. } if image.version == "16.0.2"),
+        "{outcome:?}"
+    );
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.2");
+    assert!(state.on_trial);
+    assert!(state.failed.is_empty());
+    assert!(root.join("images/16.0.2").exists());
+}
+
+fn root_of(store: &ImageStore) -> PathBuf {
+    store
+        .image_dir("x")
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .to_path_buf()
+}
+
+/// A store as the owner's computer had it: Android `older` started there, but never under
+/// this DSA's protocol definition, and `newer` was put on trial over it.
+fn trial_over_an_image_this_host_never_talked_to(
+    older: &InstalledImage,
+    newer: &ImageEntry,
+) -> (ImageStore, PathBuf) {
+    let (store, root) = fresh_store(older);
+    std::fs::remove_file(root.join(dsa_host_core::update::store::SCHEMAS_FILE)).unwrap();
+    let manifest = list(&[17], vec![newer.clone()]);
+    let contents = format!("image {}", newer.version).into_bytes();
+    store
+        .stage(
+            newer,
+            &manifest,
+            &serving(&[(newer.version.as_str(), contents.as_slice())]),
+        )
+        .unwrap();
+    (store, root)
+}
+
+fn dev(n: u32) -> String {
+    format!("17.0.0-16373615-16.1-dev.{n}")
+}
+
+fn dev_image(n: u32) -> ImageEntry {
+    image(
+        &dev(n),
+        17,
+        1637361516,
+        format!("image {}", dev(n)).as_bytes(),
+    )
+}
+
+fn dev_installed(n: u32) -> InstalledImage {
+    installed(&dev(n), 17, 1637361516)
+}
+
+#[test]
+fn fr14_a_trial_image_that_cannot_boot_and_cannot_go_back_is_marked_failed() {
+    // The owner's state: dev.73 on trial over dev.64, which never started under this DSA's
+    // protocol definition, and dev.73 never finished booting.
+    let (store, root) =
+        trial_over_an_image_this_host_never_talked_to(&dev_installed(64), &dev_image(73));
+    let mut guest = RecordingGuest {
+        boots: vec![],
+        steps: vec![],
+    };
+    let outcome = trial::start(&store, &mut guest, Duration::from_secs(120)).unwrap();
+    match &outcome {
+        Outcome::KeptNoWayBack {
+            image, no_way_back, ..
+        } => {
+            assert_eq!(image.version, dev(73));
+            assert!(no_way_back.contains(&dev(64)), "{no_way_back}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        guest.steps,
+        [format!("boot {}", dev(73))],
+        "dev.64 is not booted"
+    );
+    // Recorded as failed, with its reason, and the record is on disk.
+    let reopened = ImageStore::open(&root, &installed("ignored", 1, 1)).unwrap();
+    let state = reopened.state().unwrap();
+    assert_eq!(state.current.version, dev(73));
+    assert_eq!(state.previous, Some(dev_installed(64)));
+    let expected = format!("{} stalled", dev(73));
+    assert_eq!(state.failed_trial(), Some(expected.as_str()));
+    // It no longer keeps a newer image waiting.
+    assert!(!state.trial_holds_updates());
+    assert_eq!(store.trial_in_the_way().unwrap(), None);
+
+    // With no image before it at all, the same: today's code ended the trial in an error and
+    // recorded nothing.
+    let (store, root) = fresh_store(&installed("17.0.0-1", 17, 1));
+    put_image(&root, "17.0.0-5", 17, 5, true);
+    assert!(store.adopt_bundled(&installed("17.0.0-5", 17, 5)).unwrap());
+    assert_eq!(
+        store.state().unwrap().previous,
+        None,
+        "17.0.0-1 cannot boot"
+    );
+    let mut guest = RecordingGuest {
+        boots: vec![],
+        steps: vec![],
+    };
+    let outcome = trial::start(&store, &mut guest, Duration::from_secs(120)).unwrap();
+    assert!(
+        matches!(&outcome, Outcome::KeptNoWayBack { no_way_back, .. } if no_way_back.contains("no Android image from before")),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        store.state().unwrap().failed_trial(),
+        Some("17.0.0-5 stalled")
+    );
+}
+
+#[test]
+fn fr14_previous_stays_the_last_image_that_booted() {
+    let (store, root) =
+        trial_over_an_image_this_host_never_talked_to(&dev_installed(64), &dev_image(73));
+    let mut broken = RecordingGuest {
+        boots: vec![],
+        steps: vec![],
+    };
+    trial::start(&store, &mut broken, Duration::from_secs(120)).unwrap();
+
+    // dev.74 replaces the failed dev.73, and does not start either.
+    for (failed, next) in [(73, 74), (74, 75)] {
+        let offered = dev_image(next);
+        let contents = format!("image {}", dev(next)).into_bytes();
+        store
+            .stage(
+                &offered,
+                &list(&[17], vec![offered.clone()]),
+                &serving(&[(dev(next).as_str(), contents.as_slice())]),
+            )
+            .unwrap();
+        let state = store.state().unwrap();
+        assert_eq!(state.current.version, dev(next));
+        assert!(state.on_trial);
+        assert_eq!(
+            state.previous,
+            Some(dev_installed(64)),
+            "never the failed trial image"
+        );
+        assert!(state.failed.contains(&dev(failed)));
+        assert!(!root.join("images").join(dev(failed)).exists());
+        if next == 74 {
+            trial::start(&store, &mut broken, Duration::from_secs(120)).unwrap();
+        }
+    }
+    // dev.75 starts: it is kept, and dev.64 is still the image before it.
+    let mut good = RecordingGuest {
+        boots: vec![dev(75)],
+        steps: vec![],
+    };
+    let outcome = trial::start(&store, &mut good, Duration::from_secs(120)).unwrap();
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Booted {
+                confirmed: true,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    let state = store.state().unwrap();
+    assert!(!state.on_trial);
+    assert_eq!(state.failed_trial(), None);
+    assert_eq!(state.previous, Some(dev_installed(64)));
+}
+
+#[test]
+fn fr14_the_installers_image_replaces_a_failed_trial_image_with_no_way_back() {
+    // Installing DSA again is a way out: its image comes with this DSA, which can talk to it,
+    // even when it is older than the image that failed.
+    let (store, root) =
+        trial_over_an_image_this_host_never_talked_to(&dev_installed(64), &dev_image(73));
+    put_image(&root, "17.0.0-16373615-15", 17, 1637361515, true);
+    let bundled = installed("17.0.0-16373615-15", 17, 1637361515);
+    // Not while dev.73 may still start.
+    assert!(!store.adopt_bundled(&bundled).unwrap());
+    let mut guest = RecordingGuest {
+        boots: vec![],
+        steps: vec![],
+    };
+    trial::start(&store, &mut guest, Duration::from_secs(120)).unwrap();
+    assert!(store.adopt_bundled(&bundled).unwrap());
+    let state = store.state().unwrap();
+    assert_eq!(state.current, bundled);
+    assert!(state.on_trial);
+    assert_eq!(state.previous, Some(dev_installed(64)));
+    assert!(state.failed.contains(&dev(73)));
+    assert_eq!(
+        state.failed_reasons.get(&dev(73)).map(String::as_str),
+        Some(format!("{} stalled", dev(73)).as_str())
+    );
+    assert!(!root.join("images").join(dev(73)).exists());
 }

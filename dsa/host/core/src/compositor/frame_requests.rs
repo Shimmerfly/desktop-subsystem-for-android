@@ -98,6 +98,19 @@ impl FrameRequests {
         }
         (ask, given_up)
     }
+
+    /// When [`due`](Self::due) has something to do next if no frame arrives: the earliest
+    /// time a window that asked waited [`FRAME_RETRY`]. A window that has not asked yet asks
+    /// at the first look once it is ready, which an event brings; one that is not ready waits
+    /// for that event, not for a time.
+    pub fn next_due(&self, ready: impl Fn(i32) -> bool) -> Option<Instant> {
+        self.waiting
+            .iter()
+            .filter(|(task_id, _)| ready(**task_id))
+            .filter_map(|(_, waiting)| waiting.asked)
+            .map(|asked| asked + FRAME_RETRY)
+            .min()
+    }
 }
 
 #[cfg(test)]
@@ -166,5 +179,31 @@ mod tests {
         requests.arrived(5);
         requests.opened(5);
         assert_eq!(requests.due(start, |_| true), (vec![5], vec![]));
+    }
+
+    #[test]
+    fn nfr3_a_window_waiting_for_its_frame_is_due_once_per_retry_and_never_after() {
+        let start = Instant::now();
+        let mut requests = FrameRequests::new();
+        requests.opened(5);
+        // Not ready, or not asked yet: an event brings the first ask, not a time.
+        assert_eq!(requests.next_due(|_| false), None);
+        assert_eq!(requests.next_due(|_| true), None);
+        let mut at = start;
+        for _ in 0..FRAME_ASKS {
+            requests.due(at, |_| true);
+            assert_eq!(requests.next_due(|_| true), Some(at + FRAME_RETRY));
+            // A window that is no longer ready waits for the event that makes it so.
+            assert_eq!(requests.next_due(|_| false), None);
+            at += FRAME_RETRY;
+        }
+        // The last wait ends in giving up, and then nothing is due.
+        assert_eq!(requests.due(at, |_| true), (vec![], vec![5]));
+        assert_eq!(requests.next_due(|_| true), None);
+        // A frame that arrives ends the wait at once.
+        requests.opened(6);
+        requests.due(at, |_| true);
+        requests.arrived(6);
+        assert_eq!(requests.next_due(|_| true), None);
     }
 }

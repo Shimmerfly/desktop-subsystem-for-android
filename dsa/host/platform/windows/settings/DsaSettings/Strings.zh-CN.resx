@@ -1036,6 +1036,10 @@ DSA 不保留任何已下载的软件包：映像制作完成后立即删除。<
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android 是 Google LLC 的商标。</value>
   </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
+  </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>无法打开文件夹</value>
   </data>
@@ -2557,6 +2561,33 @@ Android 映像、其构建属性和 SELinux 保持不变。</value>
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>每个请求都会记录在服务日志中，包括应用、时间、是否获得批准以及命令。</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>由谁批准 root 请求</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>这是你自己的设置。切换为仅限本人需要管理员批准一次，切换回来则不需要。</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>管理员 (默认)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>仅限本人</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>开启 root 请求</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>选择由谁批准你的 Android 应用的 root 请求。以后可以在此页面更改。</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>每次请求都由用户帐户控制询问管理员。如果是其他帐户批准，随后会用 Windows Hello 验证是你本人。</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>每次请求只用 Windows Hello (或你的 Windows 密码) 验证是你本人。此选择需管理员批准一次。</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>开启</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>请在“应用”页面上为每个应用选择级别。每个用户为自己 Android 中的应用进行选择。</value>
   </data>
@@ -2767,6 +2798,12 @@ Android 会拒绝安装它。</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>打开</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>已安装 Google Play 时不可用：microG 使用相同的软件包名称。请先移除 Google Play。</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>已安装 microG 时不可用：Google Play 使用相同的软件包名称。请先卸载 microG。</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>游戏</value>
   </data>
@@ -2909,5 +2946,92 @@ Android 会拒绝安装它。</value>
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA 按键映射 (*.json)</value>
+  </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>组织策略阻止了此安装</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>无法在此电脑上安装 {0}：{1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>由你的组织管理</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>管理</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>未能更改</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>正在等待管理员批准</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>此更改会允许更多应用，因此 Windows 会请此电脑的管理员批准。批准后即生效。</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>应用安装</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>决定此电脑所有用户的 Android 可以安装哪些应用。放宽限制需要管理员批准。</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>全部允许</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>无论应用来自何处，都允许安装。</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>阻止外部 APK</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>只安装来自已安装商店的应用，以及签名在允许列表中的 APK。</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>仅允许列表</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>只安装签名在允许列表中的应用，来自商店的也一样。</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>允许的签名者</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>用这些证书签名的应用在限制模式下也可安装。可允许证书的所有应用，或只允许一个包。</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>允许列表中还没有签名者。</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>此证书签名的所有应用</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>证书 SHA-256：{0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>删除</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>添加签名者</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>粘贴证书的 SHA-256；只允许某个应用时，再填写包名。添加需要管理员批准。</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256，64 位十六进制数（可含冒号）</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>证书 SHA-256</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>包名（可选），例如 com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>包名</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>添加</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>证书的 SHA-256 是 64 位十六进制数（0 到 9、A 到 F），可以带冒号，也可以不带。</value>
   </data>
 </root>

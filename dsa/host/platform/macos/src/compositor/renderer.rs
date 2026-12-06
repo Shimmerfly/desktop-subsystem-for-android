@@ -117,6 +117,14 @@ fn read_result(read: std::io::Result<usize>) -> c_int {
 
 extern "C" fn write_stream(user: *mut c_void, buffer: *const c_void, count: usize) -> c_int {
     let stream = unsafe { &mut *(user as *mut &mut dyn ReadWrite) };
+    if buffer.is_null() || count == 0 {
+        // A write of nothing from no buffer is the renderer ending the stream: the read
+        // waiting on it ends.
+        if buffer.is_null() && count == 0 {
+            stream.shut_down();
+        }
+        return 0;
+    }
     let buffer = unsafe { std::slice::from_raw_parts(buffer as *const u8, count) };
     match stream.write_all(buffer) {
         Ok(()) => count.min(c_int::MAX as usize) as c_int,
@@ -183,8 +191,18 @@ extern "C" fn on_copied(context: *mut c_void, display_id: u32, width: u32, heigh
 }
 
 /// A stream both ways, as a vsock connection is.
-pub trait ReadWrite: Read + Write {}
-impl<T: Read + Write> ReadWrite for T {}
+pub trait ReadWrite: Read + Write {
+    /// Ends the stream in both directions, so a read waiting on it on another thread ends:
+    /// the renderer asks for it when it ends a stream itself. A stream that cannot be shut
+    /// down from another thread does nothing.
+    fn shut_down(&self) {}
+}
+
+impl ReadWrite for std::os::unix::net::UnixStream {
+    fn shut_down(&self) {
+        let _ = self.shutdown(std::net::Shutdown::Both);
+    }
+}
 
 /// Opens the Vulkan loader that sits in `dir` as `libvulkan.dylib`, if there is one, and
 /// keeps it open. The renderer opens the loader by that bare name, which the system finds
@@ -375,6 +393,8 @@ mod tests {
         }
     }
 
+    impl ReadWrite for Stream {}
+
     fn read_through_callback(stream: &mut Stream, buffer: &mut [u8]) -> c_int {
         let mut stream: &mut dyn ReadWrite = stream;
         let user = &mut stream as *mut &mut dyn ReadWrite as *mut c_void;
@@ -400,5 +420,20 @@ mod tests {
         );
         assert_eq!(read_result(Ok(5)), 5);
         assert_eq!(read_result(Ok(0)), -1);
+    }
+
+    #[test]
+    fn nfr3_the_renderer_ending_a_stream_ends_the_read_that_waits_on_it() {
+        let (mut ours, _guest) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut stream: &mut dyn ReadWrite = &mut ours;
+        let user = &mut stream as *mut &mut dyn ReadWrite as *mut c_void;
+        // The renderer writes nothing from no buffer: the stream is shut down.
+        assert_eq!(write_stream(user, std::ptr::null(), 0), 0);
+        // A read, which would otherwise wait for the guest with no time limit, ends.
+        let mut buffer = [0u8; 8];
+        assert_eq!(
+            read_stream(user, buffer.as_mut_ptr() as *mut c_void, buffer.len()),
+            -1
+        );
     }
 }

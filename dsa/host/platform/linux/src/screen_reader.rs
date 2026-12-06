@@ -11,8 +11,9 @@
 //! exit code. It is asked as each prompt is about to open, since a screen reader can be started
 //! or stopped at any time.
 
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use zbus::blocking::Connection;
@@ -34,9 +35,6 @@ pub const NOT_RUNNING: u8 = 11;
 /// helper that hangs past this is ended, and the prompt opens with its default time rather
 /// than not at all.
 const HELPER_WAIT: Duration = Duration::from_secs(5);
-
-/// How often the service looks whether the helper has ended.
-const POLL: Duration = Duration::from_millis(20);
 
 const A11Y_BUS: &str = "org.a11y.Bus";
 const A11Y_BUS_PATH: &str = "/org/a11y/bus";
@@ -98,21 +96,81 @@ pub fn running_for(account: &Account) -> bool {
             return false;
         }
     };
-    let until = Instant::now() + HELPER_WAIT;
+    match exit_by(&mut child, Instant::now() + HELPER_WAIT) {
+        Some(status) => running_of_exit(status.code()),
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            eprintln!(
+                "root: the screen reader check for {} did not answer in time, so the prompt \
+                 has its usual time",
+                account.name
+            );
+            false
+        }
+    }
+}
+
+/// Waits until `child` ends, or until `until`: its exit status, or `None` at the deadline
+/// (the child then still runs). The wait is the kernel's: a pidfd that becomes readable when
+/// the child ends, polled with the time left as its only timeout, so it wakes once, when the
+/// child ends or the time is up. A kernel without pidfds (before 5.3) gets a thread that waits
+/// for the child and says so on a channel, with the same deadline.
+fn exit_by(child: &mut Child, until: Instant) -> Option<ExitStatus> {
+    // SAFETY: a plain system call on this process's own child, which is not reaped yet.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0) };
+    if fd < 0 {
+        return exit_by_thread(child, until);
+    }
+    // SAFETY: a descriptor the call above just opened, owned from here.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return running_of_exit(status.code()),
-            Ok(None) if Instant::now() < until => std::thread::sleep(POLL),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                eprintln!(
-                    "root: the screen reader check for {} did not answer in time, so the \
-                     prompt has its usual time",
-                    account.name
-                );
-                return false;
-            }
+        let left = until.saturating_duration_since(Instant::now());
+        let millis = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);
+        let mut poll = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one pollfd that lives through the call.
+        let ready = unsafe { libc::poll(&mut poll, 1, millis) };
+        if ready > 0 {
+            // The child has ended: reaping it does not block.
+            return child.wait().ok();
+        }
+        if ready == 0 {
+            return None;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return exit_by_thread(child, until);
+        }
+    }
+}
+
+/// [`exit_by`] for a kernel without pidfds: a thread reaps the child by its ID and sends its
+/// status, and the wait for it has the deadline as its timeout.
+fn exit_by_thread(child: &mut Child, until: Instant) -> Option<ExitStatus> {
+    use std::os::unix::process::ExitStatusExt;
+    let pid = child.id() as libc::pid_t;
+    let (said, heard) = std::sync::mpsc::channel();
+    let waiter = std::thread::Builder::new()
+        .name("dsa-screen-reader-wait".into())
+        .spawn(move || {
+            let mut status = 0;
+            // SAFETY: waits for this process's own child, which only this thread reaps.
+            let reaped = unsafe { libc::waitpid(pid, &mut status, 0) };
+            let _ = said.send((reaped == pid).then(|| ExitStatus::from_raw(status)));
+        })
+        .ok()?;
+    let left = until.saturating_duration_since(Instant::now());
+    match heard.recv_timeout(left) {
+        Ok(status) => {
+            let _ = waiter.join();
+            status
+        }
+        Err(_) => {
+            // The caller kills the child; the thread reaps it then and ends.
+            None
         }
     }
 }
@@ -131,5 +189,31 @@ mod tests {
         assert!(!running_of_exit(Some(2)));
         assert!(!running_of_exit(None));
         assert_ne!(RUNNING, NOT_RUNNING);
+    }
+
+    #[test]
+    fn nfr3_the_screen_reader_helper_is_waited_for_on_its_exit_with_only_a_deadline() {
+        // A helper that ends at once is heard as it ends, long before the deadline.
+        let far = Instant::now() + Duration::from_secs(60);
+        let mut quick = Command::new("sh")
+            .args(["-c", "exit 10"])
+            .spawn()
+            .expect("sh starts");
+        let started = Instant::now();
+        let status = exit_by(&mut quick, far).expect("the helper's exit is heard");
+        assert!(running_of_exit(status.code()));
+        assert!(started.elapsed() < Duration::from_secs(30));
+
+        // A helper that hangs is given up at the deadline, not before, and still runs.
+        let mut hung = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep starts");
+        let deadline = Instant::now() + Duration::from_millis(100);
+        assert!(exit_by(&mut hung, deadline).is_none());
+        assert!(Instant::now() >= deadline);
+        assert!(hung.try_wait().expect("the child can be asked").is_none());
+        let _ = hung.kill();
+        let _ = hung.wait();
     }
 }

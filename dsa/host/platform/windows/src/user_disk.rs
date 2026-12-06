@@ -206,9 +206,11 @@ impl AttachedDisk {
             AttachVirtualDisk, GetVirtualDiskPhysicalPath, OpenVirtualDisk,
             ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER, ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY,
             ATTACH_VIRTUAL_DISK_PARAMETERS, ATTACH_VIRTUAL_DISK_VERSION_1,
-            OPEN_VIRTUAL_DISK_FLAG_NONE, OPEN_VIRTUAL_DISK_PARAMETERS, OPEN_VIRTUAL_DISK_VERSION_1,
-            VIRTUAL_DISK_ACCESS_ALL,
+            OPEN_VIRTUAL_DISK_PARAMETERS, OPEN_VIRTUAL_DISK_VERSION_1, VIRTUAL_DISK_ACCESS_ALL,
         };
+        // The disk may be a sparse file (see `crate::disk_return`); AttachVirtualDisk has no
+        // flag of its own for that, it attaches what the open let in.
+        let open_flags = crate::disk_return::user_disk_open_flags();
         let storage = VIRTUAL_STORAGE_TYPE {
             DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
             VendorId: VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
@@ -226,7 +228,7 @@ impl AttachedDisk {
                 &storage,
                 wide_path.as_ptr(),
                 VIRTUAL_DISK_ACCESS_ALL,
-                OPEN_VIRTUAL_DISK_FLAG_NONE,
+                open_flags,
                 &open,
                 &mut handle,
             )

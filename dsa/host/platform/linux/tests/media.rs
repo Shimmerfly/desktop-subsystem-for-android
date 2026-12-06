@@ -423,6 +423,7 @@ fn restart_for_root(
     adb: &Adb,
     dir: &Path,
     enabled: bool,
+    socket: &Path,
 ) -> Result<(), String> {
     api.stop().map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(90);
@@ -447,8 +448,12 @@ fn restart_for_root(
             ));
         }
     }
-    api.ensure_running(Duration::from_secs(360), Duration::from_secs(2), |_| {})
-        .map_err(|e| e.to_string())?;
+    api.ensure_running(
+        Duration::from_secs(360),
+        || client(socket, Duration::from_secs(10)).watch_status(),
+        |_| {},
+    )
+    .map_err(|e| e.to_string())?;
     adb.connect(Duration::from_secs(120))
 }
 
@@ -464,10 +469,15 @@ fn fr35_set_machine_switch_as_admin() {
     api.set_settings(&settings).unwrap();
 }
 
-fn root_approval_check(api: &mut HostApiClient, adb: &Adb, dir: &Path) -> Result<(), String> {
+fn root_approval_check(
+    api: &mut HostApiClient,
+    adb: &Adb,
+    dir: &Path,
+    socket: &Path,
+) -> Result<(), String> {
     let approver = dir.join("approver");
     std::fs::write(approver.join("answer"), "deny").map_err(|e| e.to_string())?;
-    restart_for_root(api, adb, dir, true)?;
+    restart_for_root(api, adb, dir, true, socket)?;
     let visible_until = Instant::now() + Duration::from_secs(90);
     loop {
         let results = adb.probe(dir, "root_visible")?;
@@ -864,7 +874,7 @@ impl VideoDecoder for PatternDecoder {
 /// Serves the video port with [`PatternDecoders`] on the socket the service relays the guest's
 /// video port to, until `stop`. Its log lines go to `log`.
 fn serve_pattern_video(
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     log: Arc<Mutex<Vec<String>>>,
 ) -> Result<std::thread::JoinHandle<()>, String> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
@@ -1526,7 +1536,7 @@ fn fr37_the_drm_check_reads_what_the_probe_says() {
 }
 
 /// Restarts Android and connects adb to it again.
-fn restart_android(api: &mut HostApiClient, adb: &Adb) -> Result<(), String> {
+fn restart_android(api: &mut HostApiClient, adb: &Adb, socket: &Path) -> Result<(), String> {
     api.stop().map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(90);
     while api.status().map_err(|e| e.to_string())?.state != SessionState::Stopped {
@@ -1535,8 +1545,12 @@ fn restart_android(api: &mut HostApiClient, adb: &Adb) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    api.ensure_running(Duration::from_secs(360), Duration::from_secs(2), |_| {})
-        .map_err(|e| e.to_string())?;
+    api.ensure_running(
+        Duration::from_secs(360),
+        || client(socket, Duration::from_secs(10)).watch_status(),
+        |_| {},
+    )
+    .map_err(|e| e.to_string())?;
     adb.connect(Duration::from_secs(120))
 }
 
@@ -1594,7 +1608,7 @@ fn widevine_check(
             "the install did not put the module on the disk for the next start: {installed:?}"
         ));
     }
-    restart_android(api, adb)?;
+    restart_android(api, adb, socket)?;
     let status = api.widevine().map_err(|e| e.to_string())?;
     if !status.active || status.restart_needed {
         problems.push(format!("Android did not start with Widevine: {status:?}"));
@@ -1630,7 +1644,7 @@ fn widevine_check(
     if removed.package.is_some() || removed.on_disk {
         problems.push(format!("the module was not removed: {removed:?}"));
     }
-    restart_android(api, adb)?;
+    restart_android(api, adb, socket)?;
     let after = adb.probe(dir, "drm")?;
     eprintln!("drm after the removal: {after:?}");
     problems.extend(drm_problems(&after, false));
@@ -2124,11 +2138,11 @@ fn boot_check(check_media: bool, check_root: bool, check_certificates: bool) {
     std::fs::write(&config, settings.to_string()).unwrap();
     // The host decoder the guest's codec store finds when it starts, so it must be up before
     // the guest boots.
-    let video_stop = Arc::new(AtomicBool::new(false));
+    let video_stop = dsa_transport::Stop::new();
     let video_log: Arc<Mutex<Vec<String>>> = Arc::default();
     let pattern_video = if check_media {
         Some(serve_pattern_video(
-            Arc::clone(&video_stop),
+            video_stop.clone(),
             Arc::clone(&video_log),
         ))
     } else {
@@ -2176,9 +2190,13 @@ fn boot_check(check_media: bool, check_root: bool, check_certificates: bool) {
         });
     }
     let boot = deadline.saturating_duration_since(Instant::now()) - Duration::from_secs(240);
-    if let Err(why) = api.ensure_running(boot, Duration::from_secs(2), |state| {
-        eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-    }) {
+    if let Err(why) = api.ensure_running(
+        boot,
+        || client(&socket, Duration::from_secs(10)).watch_status(),
+        |state| {
+            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
+        },
+    ) {
         fail(
             format!("Android did not become ready: {why}"),
             &service,
@@ -2359,7 +2377,7 @@ fn boot_check(check_media: bool, check_root: bool, check_certificates: bool) {
         }
     }
     if check_root {
-        if let Err(why) = root_approval_check(&mut api, &adb, &dir) {
+        if let Err(why) = root_approval_check(&mut api, &adb, &dir, &socket) {
             problems.push(format!("root elevation: {why}"));
         }
     }
@@ -2378,7 +2396,7 @@ fn boot_check(check_media: bool, check_root: bool, check_certificates: bool) {
         }
     }
 
-    video_stop.store(true, Ordering::Relaxed);
+    video_stop.stop();
     if !problems.is_empty() {
         fail(problems.join("\n"), &service, &log);
     }

@@ -218,6 +218,13 @@ impl KeptWindows {
         self.waiting_since = Some(now);
     }
 
+    /// When [`unwanted`](Self::unwanted) next has windows to name, for a connection that waits
+    /// with that as its only deadline and not on a timer: `None` while the window manager is
+    /// not being given time to name the windows.
+    pub fn settles_at(&self, settle: Duration) -> Option<Instant> {
+        self.waiting_since.map(|since| since + settle)
+    }
+
     /// The windows that are open but that the new window manager did not name in `settle`
     /// from `now`: their tasks are gone. They are no longer counted open. Empty until the
     /// time has passed, and after it has been asked once.
@@ -292,7 +299,7 @@ mod tests {
             inner: connector,
         };
         let manager = std::thread::spawn(move || {
-            let mut end = listener.accept(Duration::from_secs(5)).unwrap();
+            let mut end = listener.accept(Some(Duration::from_secs(5))).unwrap();
             let attach = accept_window_host(&mut *end, "wm", Duration::from_secs(5)).unwrap();
             answer_attached(&mut *end, Some([9; 8])).unwrap();
             attach
@@ -396,6 +403,26 @@ mod tests {
             .unwanted(now + REATTACH_SETTLE, REATTACH_SETTLE)
             .is_empty());
         assert_eq!(windows.tasks(), vec![1, 2]);
+    }
+
+    #[test]
+    fn nfr3_a_window_host_waits_for_the_new_window_manager_with_only_the_settle_deadline() {
+        let now = Instant::now();
+        let mut windows = KeptWindows::new();
+        windows.shown(1);
+        // The first connection gives no time to anyone: nothing is due.
+        assert_eq!(windows.settles_at(REATTACH_SETTLE), None);
+        windows.reattached(now);
+        assert_eq!(
+            windows.settles_at(REATTACH_SETTLE),
+            Some(now + REATTACH_SETTLE)
+        );
+        // Asked once at that time, nothing is due after it.
+        assert_eq!(
+            windows.unwanted(now + REATTACH_SETTLE, REATTACH_SETTLE),
+            vec![1]
+        );
+        assert_eq!(windows.settles_at(REATTACH_SETTLE), None);
     }
 
     #[test]

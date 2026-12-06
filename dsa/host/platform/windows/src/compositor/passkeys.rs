@@ -19,9 +19,7 @@
 //! (older than Windows 10 version 1903) still runs the window manager, and its ceremonies
 //! are unavailable with that reason.
 
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::thread;
 use std::time::Duration;
 
 pub use dsa_host_core::passkeys::follower::Cancel;
@@ -29,7 +27,7 @@ use dsa_host_core::passkeys::follower::{
     follow_passkeys, perform_guarded, PasskeyFollowing, PasskeyLog, PasskeyRun,
 };
 use dsa_host_core::passkeys::{Ceremony, CeremonyResult};
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use crate::compositor::log::{note, CompositorLogger};
 
@@ -37,8 +35,6 @@ use crate::compositor::log::{note, CompositorLogger};
 const FOLLOWING: PasskeyFollowing = PasskeyFollowing {
     build: "dsa-wm passkeys",
     answer: Duration::from_secs(5),
-    retry: Duration::from_secs(1),
-    poll: Duration::from_millis(100),
     thread_name: "dsa-wm-passkey",
 };
 
@@ -56,7 +52,7 @@ pub trait Authenticator: Send + Sync {
 pub fn serve(
     mut connector: Box<dyn Connector>,
     authenticator: Arc<dyn Authenticator>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let run: PasskeyRun =
@@ -64,10 +60,10 @@ pub fn serve(
     let log: PasskeyLog = Arc::new(move |line| note(logger.as_deref(), line));
     follow_passkeys(
         &mut *connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
         &FOLLOWING,
         &run,
         &stop,
-        &thread::sleep,
         &log,
     );
 }
@@ -724,6 +720,7 @@ mod hello {
 mod tests {
     use super::*;
     use std::sync::{mpsc, Mutex};
+    use std::thread;
 
     fn ceremony(create: bool) -> Ceremony {
         Ceremony {

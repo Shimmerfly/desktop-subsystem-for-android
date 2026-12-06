@@ -297,6 +297,47 @@ public  final class HostBluetoothAdapter extends
     
   }
 
+  public static final int PERIPHERAL_FIELD_NUMBER = 6;
+  private boolean peripheral_;
+  /**
+   * <pre>
+   * The host can play the low energy peripheral role: advertise and serve GATT. Without it the
+   * guest's controller offers neither, and Android's apps see no advertiser.
+   * </pre>
+   *
+   * <code>bool peripheral = 6;</code>
+   * @return The peripheral.
+   */
+  @java.lang.Override
+  public boolean getPeripheral() {
+    return peripheral_;
+  }
+  /**
+   * <pre>
+   * The host can play the low energy peripheral role: advertise and serve GATT. Without it the
+   * guest's controller offers neither, and Android's apps see no advertiser.
+   * </pre>
+   *
+   * <code>bool peripheral = 6;</code>
+   * @param value The peripheral to set.
+   */
+  private void setPeripheral(boolean value) {
+    
+    peripheral_ = value;
+  }
+  /**
+   * <pre>
+   * The host can play the low energy peripheral role: advertise and serve GATT. Without it the
+   * guest's controller offers neither, and Android's apps see no advertiser.
+   * </pre>
+   *
+   * <code>bool peripheral = 6;</code>
+   */
+  private void clearPeripheral() {
+    
+    peripheral_ = false;
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.HostBluetoothAdapter parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -691,6 +732,49 @@ public  final class HostBluetoothAdapter extends
       return this;
     }
 
+    /**
+     * <pre>
+     * The host can play the low energy peripheral role: advertise and serve GATT. Without it the
+     * guest's controller offers neither, and Android's apps see no advertiser.
+     * </pre>
+     *
+     * <code>bool peripheral = 6;</code>
+     * @return The peripheral.
+     */
+    @java.lang.Override
+    public boolean getPeripheral() {
+      return instance.getPeripheral();
+    }
+    /**
+     * <pre>
+     * The host can play the low energy peripheral role: advertise and serve GATT. Without it the
+     * guest's controller offers neither, and Android's apps see no advertiser.
+     * </pre>
+     *
+     * <code>bool peripheral = 6;</code>
+     * @param value The peripheral to set.
+     * @return This builder for chaining.
+     */
+    public Builder setPeripheral(boolean value) {
+      copyOnWrite();
+      instance.setPeripheral(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * The host can play the low energy peripheral role: advertise and serve GATT. Without it the
+     * guest's controller offers neither, and Android's apps see no advertiser.
+     * </pre>
+     *
+     * <code>bool peripheral = 6;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearPeripheral() {
+      copyOnWrite();
+      instance.clearPeripheral();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.HostBluetoothAdapter)
   }
   @java.lang.Override
@@ -713,10 +797,11 @@ public  final class HostBluetoothAdapter extends
             "paired_",
             io.github.thisisthepy.dsa.control.v1.HostBluetoothDevice.class,
             "detail_",
+            "peripheral_",
           };
           java.lang.String info =
-              "\u0000\u0005\u0000\u0000\u0001\u0005\u0005\u0000\u0001\u0000\u0001\f\u0002\u0003" +
-              "\u0003\u0208\u0004\u001b\u0005\u0208";
+              "\u0000\u0006\u0000\u0000\u0001\u0006\u0006\u0000\u0001\u0000\u0001\f\u0002\u0003" +
+              "\u0003\u0208\u0004\u001b\u0005\u0208\u0006\u0007";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

@@ -4,13 +4,12 @@
 //! session and the window manager each check again), because the host hands the link to the
 //! shell, and a shell given a file path or another scheme would run a program on the host.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
-use crate::follower::wait;
-use crate::host_api::HostApiClient;
+use crate::follower::{Reconnect, ServiceStarts};
+use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 
 /// The longest link that crosses, in bytes.
 ///
@@ -139,12 +138,6 @@ pub trait LinkOpener: Send {
     fn open(&mut self, url: &str) -> Result<(), String>;
 }
 
-/// How long the watch waits for a link before it looks at `stop` again.
-const POLL: Duration = Duration::from_millis(200);
-
-/// How long the watch waits before it reconnects to the service.
-const RETRY: Duration = Duration::from_secs(2);
-
 /// How long a connection to the service may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -162,45 +155,52 @@ pub fn open_link(url: &str, opener: &mut dyn LinkOpener, log: &dyn Fn(&str)) {
 }
 
 /// Watches the links of the user's Android through `connector` and opens each with `opener`,
-/// until `stop` is set. A lost connection is made again; a link that fails the check is
+/// until `stop` is set. A lost connection is made again as [`Reconnect`] says, so a service
+/// that is away wakes nothing until `starts` says it listens; a link that fails the check is
 /// dropped and logged. Not being able to watch yet is logged once until a watch succeeds, so
 /// an Android that is down does not fill the log.
 pub fn follow(
     connector: &mut dyn Connector,
+    starts: &mut dyn ServiceStarts,
     build: &str,
     opener: &mut dyn LinkOpener,
-    stop: &AtomicBool,
+    stop: &Stop,
     log: &dyn Fn(&str),
 ) {
     let mut warned = false;
-    while !stop.load(Ordering::Relaxed) {
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
         let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
             .and_then(|client| client.watch_links());
-        let mut stream = match stream {
-            Ok(stream) => {
+        let watched = stream.and_then(|stream| stream.closer().map(|closer| (stream, closer)));
+        let (mut stream, closer) = match watched {
+            Ok(watched) => {
                 warned = false;
-                stream
+                watched
             }
             Err(why) => {
                 if !warned {
                     log(&format!("links: cannot watch Android's links yet: {why}"));
                     warned = true;
                 }
-                wait(stop, RETRY);
                 continue;
             }
         };
-        while !stop.load(Ordering::Relaxed) {
-            match stream.next(POLL) {
+        // The watch waits for the next link with no time limit; the stop ends it at once.
+        let _closing = stop.close_on_stop(closer);
+        loop {
+            match stream.next(UNTIL_CLOSED) {
                 Ok(None) => {}
                 Ok(Some(url)) => open_link(&url, opener, log),
                 Err(why) => {
-                    log(&format!("links: the watch of Android's links ended: {why}"));
-                    wait(stop, RETRY);
+                    if !stop.is_stopped() {
+                        log(&format!("links: the watch of Android's links ended: {why}"));
+                    }
                     break;
                 }
             }
         }
+        reach.ended();
     }
 }
 

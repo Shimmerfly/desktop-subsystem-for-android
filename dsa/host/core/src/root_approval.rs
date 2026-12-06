@@ -32,6 +32,12 @@
 //! turning the whole feature off stops every approval at once, while turning it on applies only
 //! from the next start, as the guest's su is set up at boot.
 //!
+//! Where the owner check runs outside the process that decides (Windows: the app's window
+//! program in the user's session), its "passed" proves nothing, as another program in the same
+//! unlocked session could say it too. There the service takes the owner check only as proof
+//! it verifies itself ([`RootApproval::with_owner_keys`], [`crate::owner_proof`]): a signature
+//! by the account's key of a challenge made for the request, or the account's credentials.
+//!
 //! The prompt is the only part that names a host OS API, so everything here runs and is
 //! tested on every platform with a fake prompt.
 
@@ -45,6 +51,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use dsa_protocol::control;
 
+use crate::owner_proof::{
+    CredentialGate, KeyStep, OwnerChallenge, OwnerKeys, OwnerProof, OwnerProofs, Verdict,
+};
 use crate::resize_trace::utc_stamp;
 use crate::root_elevation::{AppLevel, Decision, DecisionDenied, Level, Policy};
 use crate::root_requester::{
@@ -62,6 +71,10 @@ pub const REQUESTS_FILE: &str = "requests.jsonl";
 /// The file in a [`FolderApprover`]'s folder that holds the administrator's next answer (`allow`,
 /// `deny`, `cancel` or `timeout`).
 pub const ANSWER_FILE: &str = "answer";
+
+/// The file in a [`FolderApprover`]'s folder that holds the owner check's next answer, in the
+/// same words as [`ANSWER_FILE`].
+pub const OWNER_ANSWER_FILE: &str = "owner-answer";
 
 const FOLDER_POLL: Duration = Duration::from_millis(25);
 
@@ -102,6 +115,14 @@ pub enum Purpose {
     Run,
     /// Letting the app run anything as root from now on without asking each time.
     KeepRoot,
+    /// Letting the account's root requests ask only its owner to confirm it is them, without
+    /// an administrator (owner-only approval). Asked of an administrator once, by DSA itself
+    /// rather than an app.
+    OwnerMode,
+    /// Loosening the computer's app install policy: a freer install mode, or a certificate
+    /// added to the allowlist. Asked of an administrator once, by DSA itself; `command` holds
+    /// what changes, in words.
+    InstallPolicy,
 }
 
 /// What the administrator prompt is asked about, with what the prompt shows.
@@ -221,6 +242,52 @@ impl ApprovalRequest {
             purpose: Purpose::KeepRoot,
             ..Default::default()
         }
+    }
+
+    /// The request to let the account's root requests ask only its owner from now on, in
+    /// `language` (a BCP 47 tag). DSA asks it in its own name, with its own icon.
+    pub fn owner_mode(language: &str) -> ApprovalRequest {
+        ApprovalRequest {
+            app: AppInfo {
+                label: "Desktop Subsystem for Android".to_string(),
+                ..Default::default()
+            },
+            purpose: Purpose::OwnerMode,
+            ..Default::default()
+        }
+        .with_language(language)
+    }
+
+    /// The request to loosen the computer's app install policy, `what` saying what changes, in
+    /// `language` (a BCP 47 tag). DSA asks it in its own name, with its own icon.
+    pub fn install_policy(what: &str, language: &str) -> ApprovalRequest {
+        ApprovalRequest {
+            app: AppInfo {
+                label: "Desktop Subsystem for Android".to_string(),
+                ..Default::default()
+            },
+            purpose: Purpose::InstallPolicy,
+            command: vec![what.to_string()],
+            ..Default::default()
+        }
+        .with_language(language)
+    }
+
+    /// Whether DSA asks this itself, under its own name and icon, rather than an app.
+    pub fn asked_by_dsa(&self) -> bool {
+        matches!(self.purpose, Purpose::OwnerMode | Purpose::InstallPolicy)
+    }
+
+    /// The sentence of the owner check in `language`: the account's owner confirms it is them
+    /// before who asks runs what it asks for.
+    pub fn owner_check_text_in(&self, language: UiLanguage) -> String {
+        fill(
+            crate::ui_text::root_approval::owner_words(language).check,
+            &[
+                ("who", &self.name_in(language)),
+                ("command", &self.command_text_in(language)),
+            ],
+        )
     }
 
     /// The requesting app's package.
@@ -356,6 +423,12 @@ impl ApprovalRequest {
             Purpose::Run if self.interactive => words.interactive_shell.to_string(),
             Purpose::Run => words.shell.to_string(),
             Purpose::KeepRoot => words.any_command.to_string(),
+            Purpose::OwnerMode => crate::ui_text::root_approval::owner_words(language)
+                .mode_command
+                .to_string(),
+            Purpose::InstallPolicy => crate::ui_text::install_policy::words(language)
+                .loosen_command
+                .to_string(),
         }
     }
 
@@ -373,6 +446,11 @@ impl ApprovalRequest {
     pub fn what(&self) -> String {
         match self.purpose {
             Purpose::KeepRoot => "root without asking each time".to_string(),
+            Purpose::OwnerMode => "owner-only approval of its root requests".to_string(),
+            Purpose::InstallPolicy => format!(
+                "loosening the app install policy ({})",
+                self.command.join(", ")
+            ),
             Purpose::Run if self.command.is_empty() => command_text(&[], self.interactive),
             Purpose::Run => format!("`{}`", self.command_line()),
         }
@@ -387,6 +465,17 @@ impl ApprovalRequest {
     /// package beside it, and what they want. When several apps share the user ID, it lists
     /// all of them and says they share a user ID.
     pub fn message_in(&self, language: UiLanguage) -> String {
+        if self.purpose == Purpose::OwnerMode {
+            return crate::ui_text::root_approval::owner_words(language)
+                .mode
+                .to_string();
+        }
+        if self.purpose == Purpose::InstallPolicy {
+            return fill(
+                crate::ui_text::install_policy::words(language).loosen,
+                &[("what", &self.command.join(", "))],
+            );
+        }
         let words = prompt_words(language);
         // Only a command is named in the sentence; a shell and keeping root have sentences of
         // their own.
@@ -411,7 +500,9 @@ impl ApprovalRequest {
                 .collect::<Vec<_>>()
                 .join(", ");
             let sentence = match self.purpose {
-                Purpose::KeepRoot => words.shared_keep_root,
+                Purpose::KeepRoot | Purpose::OwnerMode | Purpose::InstallPolicy => {
+                    words.shared_keep_root
+                }
                 Purpose::Run if self.command.is_empty() => words.shared_shell,
                 Purpose::Run => words.shared_run,
             };
@@ -429,7 +520,7 @@ impl ApprovalRequest {
             _ => fill(words.android_app, &[("app", &named(&self.app))]),
         };
         let sentence = match self.purpose {
-            Purpose::KeepRoot => words.keep_root,
+            Purpose::KeepRoot | Purpose::OwnerMode | Purpose::InstallPolicy => words.keep_root,
             Purpose::Run if self.command.is_empty() => words.open_shell,
             Purpose::Run => words.run,
         };
@@ -787,12 +878,138 @@ fn quote_word(word: &str) -> String {
     }
 }
 
-/// How the platform's administrator prompt answered.
+/// A host account, as the platform read it from the OS.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Account {
+    /// What the platform compares accounts by: a SID on Windows, a user ID on macOS and Linux.
+    pub id: String,
+    /// The name the log shows beside the ID; empty when the OS gave none.
+    pub name: String,
+}
+
+impl Account {
+    /// The account with the ID `id` and the name `name`.
+    pub fn new(id: &str, name: &str) -> Account {
+        Account {
+            id: id.to_string(),
+            name: name.to_string(),
+        }
+    }
+
+    /// The account as the log shows it: its name with its ID, or its ID alone.
+    pub fn shown(&self) -> String {
+        let name = self.name.trim();
+        if name.is_empty() || name == self.id {
+            self.id.clone()
+        } else {
+            format!("{name} ({})", self.id)
+        }
+    }
+}
+
+/// Who gave an administrator approval, as the platform read it from the OS when the answer
+/// came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Approver {
+    /// The account the administrator approval authenticated or ran as: the elevated token's
+    /// user on Windows, the account the rights dialog authenticated on macOS.
+    Account(Account),
+    /// No administrator dialog was shown, as on Windows with User Account Control off, and the
+    /// person is one of the computer's administrators.
+    NoDialog,
+    /// An administrator approved, and the platform cannot tell which one (polkit does not say).
+    /// `trace` says how the OS's own record of it can be found.
+    Unnamed { trace: String },
+}
+
+/// An administrator approval: who gave it, and the account the Android session belongs to,
+/// both as the OS said at the request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminApproval {
+    pub approver: Approver,
+    pub owner: Account,
+}
+
+impl AdminApproval {
+    /// Whether the owner check has to follow this approval: only when it did not come from
+    /// the account Android belongs to. The same account is asked once; another account's
+    /// approval (an administrator's password typed for a standard user), an approval with no
+    /// dialog (User Account Control off) and one whose account the platform cannot name all
+    /// leave the owner unconfirmed.
+    pub fn needs_owner_check(&self) -> bool {
+        match &self.approver {
+            Approver::Account(account) => account.id != self.owner.id,
+            Approver::NoDialog | Approver::Unnamed { .. } => true,
+        }
+    }
+
+    /// Who approved, for the log.
+    pub fn approver_shown(&self) -> String {
+        match &self.approver {
+            Approver::Account(account) => account.shown(),
+            Approver::NoDialog => format!(
+                "no administrator dialog (none is shown on this computer), {} is one of its \
+                 administrators",
+                self.owner.shown()
+            ),
+            Approver::Unnamed { trace } => {
+                format!("an administrator the system does not name ({trace})")
+            }
+        }
+    }
+}
+
+/// One step of the approval procedure: the administrator approval, then, when it has to
+/// follow, the owner check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// The host's administrator approval.
+    Admin,
+    /// The check that the owner of the account Android belongs to is the one answering.
+    Owner,
+}
+
+/// How each of an account's root requests is approved. Kept per host account; `Admin` unless
+/// the account switched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ApprovalMode {
+    /// The administrator approval, and the owner check after it when another account approved.
+    #[default]
+    Admin,
+    /// The owner check alone. Switching to it takes one administrator approval.
+    Owner,
+}
+
+impl ApprovalMode {
+    /// The mode's word in the settings, the command line and the log.
+    pub fn code(self) -> &'static str {
+        match self {
+            ApprovalMode::Admin => "admin",
+            ApprovalMode::Owner => "owner",
+        }
+    }
+
+    /// The mode a word names, if it names one.
+    pub fn from_code(code: &str) -> Option<ApprovalMode> {
+        match code.trim().to_ascii_lowercase().as_str() {
+            "admin" => Some(ApprovalMode::Admin),
+            "owner" => Some(ApprovalMode::Owner),
+            _ => None,
+        }
+    }
+}
+
+/// How the platform's administrator prompt, or its owner check, answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptAnswer {
-    /// An administrator approved: the platform confirmed the answer came with administrator
-    /// rights (an elevated process, an authorization right, a polkit decision).
+    /// Approved by the account Android belongs to itself: for the administrator prompt, the
+    /// platform confirmed the answer came with administrator rights (an elevated process, an
+    /// authorization right, a polkit decision) from that account; for the owner check, the
+    /// account's owner confirmed it is them.
     Approved,
+    /// An administrator approved, and the platform says which account did (or that no dialog
+    /// was shown), so the host can tell whether the owner check has to follow.
+    ApprovedBy(AdminApproval),
     /// The prompt refused: wrong credentials, a refusal, or the account may not approve.
     Denied,
     /// The person dismissed the prompt without answering.
@@ -818,6 +1035,49 @@ pub trait ApprovalPrompt: Send + Sync {
     /// later answer, if any, is ignored either way.
     fn withdraw(&self, request: &ApprovalRequest) {
         let _ = request;
+    }
+
+    /// Asks the owner of the account Android belongs to to confirm it is them (Windows Hello,
+    /// Touch ID or the login password, polkit's own authentication), naming the app and showing
+    /// its icon where the platform can, and waits at most `timeout`. [`PromptAnswer::Approved`]
+    /// says the owner confirmed. It runs on a thread of its own, like [`Self::ask`].
+    fn check_owner(&self, request: &ApprovalRequest, timeout: Duration) -> PromptAnswer {
+        let _ = (request, timeout);
+        PromptAnswer::Unavailable("this computer cannot check who is at it".to_string())
+    }
+
+    /// Takes down the owner check for `request` after it timed out, where the platform can.
+    fn withdraw_owner_check(&self, request: &ApprovalRequest) {
+        let _ = request;
+    }
+
+    /// The owner check as proof ([`crate::owner_proof`]): asks the account's owner to confirm
+    /// it is them, as [`Self::check_owner`] does, and answers `challenge` with the account's
+    /// key or credentials, within `timeout`. Asked instead of [`Self::check_owner`] when the
+    /// service verifies the owner check itself ([`RootApproval::with_owner_keys`]). A platform
+    /// that only answers [`Self::check_owner`] gives no proof, and that bare answer is refused.
+    ///
+    /// A round that makes a key ([`KeyStep::Create`], [`KeyStep::Replace`]) asks the account's
+    /// credentials first and hands them to `gate`, and makes the key only once the gate
+    /// passed them, so the person sees the credential prompt before the key's own dialog.
+    fn prove_owner(
+        &self,
+        request: &ApprovalRequest,
+        challenge: &OwnerChallenge,
+        gate: &CredentialGate,
+        timeout: Duration,
+    ) -> OwnerProof {
+        let _ = (challenge, gate);
+        match self.check_owner(request, timeout) {
+            PromptAnswer::Approved => OwnerProof::Passed,
+            other => OwnerProof::Failed(other),
+        }
+    }
+
+    /// The account Android belongs to, as the OS says now, for the log. `None` when the
+    /// platform cannot say, and the log names the session's user as the service knows it.
+    fn owner(&self) -> Option<Account> {
+        None
     }
 }
 
@@ -873,10 +1133,26 @@ impl FolderApprover {
 
 impl ApprovalPrompt for FolderApprover {
     fn ask(&self, request: &ApprovalRequest, timeout: Duration) -> PromptAnswer {
+        self.answer_from(ANSWER_FILE, request, timeout)
+    }
+
+    fn check_owner(&self, request: &ApprovalRequest, timeout: Duration) -> PromptAnswer {
+        self.answer_from(OWNER_ANSWER_FILE, request, timeout)
+    }
+}
+
+impl FolderApprover {
+    /// Records `request`, then waits at most `timeout` for an answer in the file `name`.
+    fn answer_from(
+        &self,
+        name: &str,
+        request: &ApprovalRequest,
+        timeout: Duration,
+    ) -> PromptAnswer {
         if let Err(why) = self.record_request(request) {
             return PromptAnswer::Unavailable(why);
         }
-        let path = self.dir.join(ANSWER_FILE);
+        let path = self.dir.join(name);
         let deadline = Instant::now() + timeout;
         loop {
             if let Ok(text) = fs::read_to_string(&path) {
@@ -945,7 +1221,7 @@ pub enum Outcome {
 impl Outcome {
     fn of(answer: PromptAnswer) -> Outcome {
         match answer {
-            PromptAnswer::Approved => Outcome::Approved,
+            PromptAnswer::Approved | PromptAnswer::ApprovedBy(_) => Outcome::Approved,
             PromptAnswer::Denied => Outcome::Denied,
             PromptAnswer::Cancelled => Outcome::Cancelled,
             PromptAnswer::NotAdministrator => Outcome::NotAdministrator,
@@ -1004,6 +1280,57 @@ impl Outcome {
     }
 }
 
+impl Outcome {
+    /// The sentence su prints when the owner check ended this way, empty when it passed.
+    fn owner_reason(&self) -> String {
+        match self {
+            Outcome::Approved => String::new(),
+            Outcome::Denied | Outcome::NotAdministrator => {
+                "the owner of this computer account did not confirm it was them".to_string()
+            }
+            Outcome::Cancelled => {
+                "the check that the account's owner is at the computer was dismissed".to_string()
+            }
+            Outcome::TimedOut => DecisionDenied::TimedOut.describe().to_string(),
+            Outcome::Unavailable(why) => {
+                format!("the computer could not check that the account's owner is at it: {why}")
+            }
+        }
+    }
+
+    /// How the owner check went, for the log.
+    fn owner_how(&self, timeout: Duration) -> String {
+        match self {
+            Outcome::Approved => "confirmed by the account's owner".to_string(),
+            Outcome::Denied | Outcome::NotAdministrator => {
+                "refused: the owner check was not passed".to_string()
+            }
+            Outcome::Cancelled => "refused: the owner check was dismissed".to_string(),
+            Outcome::TimedOut => format!(
+                "refused: timed out with no answer within {} seconds",
+                timeout.as_secs()
+            ),
+            Outcome::Unavailable(why) => {
+                format!("refused: the owner check could not be shown ({why})")
+            }
+        }
+    }
+
+    fn reason_for(&self, step: Step) -> String {
+        match step {
+            Step::Admin => self.reason(),
+            Step::Owner => self.owner_reason(),
+        }
+    }
+
+    fn how_for(&self, step: Step, timeout: Duration) -> String {
+        match step {
+            Step::Admin => self.how(timeout),
+            Step::Owner => self.owner_how(timeout),
+        }
+    }
+}
+
 /// Asks `prompt` about `request` and waits at most `timeout` for its answer. A prompt that
 /// does not answer in time is withdrawn and the request has timed out; a prompt that fails
 /// (its thread panics) leaves the request denied, and the host keeps running.
@@ -1012,25 +1339,116 @@ pub fn ask_admin(
     request: &ApprovalRequest,
     timeout: Duration,
 ) -> Outcome {
+    Outcome::of(ask_step(prompt, request, timeout, Step::Admin))
+}
+
+/// Asks `prompt` for one step of the procedure, the administrator approval or the owner check,
+/// on a thread of its own, and waits at most `timeout`. A step that does not answer in time is
+/// withdrawn and has timed out; one whose thread panics could not be shown.
+pub fn ask_step(
+    prompt: &Arc<dyn ApprovalPrompt>,
+    request: &ApprovalRequest,
+    timeout: Duration,
+    step: Step,
+) -> PromptAnswer {
     let (tx, rx) = mpsc::channel();
     let (asked, question) = (Arc::clone(prompt), request.clone());
-    let spawned = thread::Builder::new()
-        .name("dsa-admin-prompt".into())
-        .spawn(move || {
-            let _ = tx.send(asked.ask(&question, timeout));
-        });
+    let name = match step {
+        Step::Admin => "dsa-admin-prompt",
+        Step::Owner => "dsa-owner-check",
+    };
+    let spawned = thread::Builder::new().name(name.into()).spawn(move || {
+        let answer = match step {
+            Step::Admin => asked.ask(&question, timeout),
+            Step::Owner => asked.check_owner(&question, timeout),
+        };
+        let _ = tx.send(answer);
+    });
     if let Err(why) = spawned {
-        return Outcome::Unavailable(format!("no thread for the prompt: {why}"));
+        return PromptAnswer::Unavailable(format!("no thread for the prompt: {why}"));
     }
     match rx.recv_timeout(timeout) {
-        Ok(answer) => Outcome::of(answer),
+        Ok(answer) => answer,
         Err(RecvTimeoutError::Timeout) => {
-            prompt.withdraw(request);
-            Outcome::TimedOut
+            match step {
+                Step::Admin => prompt.withdraw(request),
+                Step::Owner => prompt.withdraw_owner_check(request),
+            }
+            PromptAnswer::TimedOut
         }
         Err(RecvTimeoutError::Disconnected) => {
-            Outcome::Unavailable("the prompt ended without an answer".to_string())
+            PromptAnswer::Unavailable("the prompt ended without an answer".to_string())
         }
+    }
+}
+
+/// Asks `prompt` for the owner check of `request` as proof answering `challenge`, with the
+/// round's credential `gate`, on a thread of its own, and waits at most `timeout`, as
+/// [`ask_step`] does: a check that does not answer in time is withdrawn and has timed out; one
+/// whose thread panics could not be shown.
+pub fn ask_proof(
+    prompt: &Arc<dyn ApprovalPrompt>,
+    request: &ApprovalRequest,
+    challenge: &OwnerChallenge,
+    gate: CredentialGate,
+    timeout: Duration,
+) -> OwnerProof {
+    let (tx, rx) = mpsc::channel();
+    let (asked, question, sent) = (Arc::clone(prompt), request.clone(), challenge.clone());
+    let spawned = thread::Builder::new()
+        .name("dsa-owner-check".into())
+        .spawn(move || {
+            let _ = tx.send(asked.prove_owner(&question, &sent, &gate, timeout));
+        });
+    if let Err(why) = spawned {
+        return OwnerProof::Failed(PromptAnswer::Unavailable(format!(
+            "no thread for the owner check: {why}"
+        )));
+    }
+    match rx.recv_timeout(timeout) {
+        Ok(proof) => proof,
+        Err(RecvTimeoutError::Timeout) => {
+            prompt.withdraw_owner_check(request);
+            OwnerProof::Failed(PromptAnswer::TimedOut)
+        }
+        Err(RecvTimeoutError::Disconnected) => OwnerProof::Failed(PromptAnswer::Unavailable(
+            "the owner check ended without an answer".to_string(),
+        )),
+    }
+}
+
+/// Why the owner check did not pass: how it ended, or why its answer was no proof.
+enum OwnerRefusal {
+    Ended(Outcome),
+    NoProof(String),
+}
+
+/// Who approved a request that passed the procedure, for the log.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Approvers {
+    /// The account that gave the administrator approval, as the log shows it; empty when none
+    /// was asked (owner-only approval).
+    pub admin: String,
+    /// The account whose owner passed the owner check; empty when none was asked.
+    pub owner: String,
+}
+
+/// A source of the account's approval mode, read at each request.
+pub type ModeSource = Arc<dyn Fn() -> ApprovalMode + Send + Sync>;
+
+/// A [`ModeSource`] that reads `user`'s mode from `store` at each request. A mode the store
+/// cannot read is `admin`, the stricter of the two for an account that never chose.
+pub fn mode_from_settings(store: Arc<dyn SettingsStore>, user: &str) -> ModeSource {
+    let user = user.to_string();
+    Arc::new(move || store.root_approval(&user).unwrap_or_default())
+}
+
+/// Two parts of how a request went, one after the other.
+fn joined(first: &str, second: &str) -> String {
+    if first.is_empty() {
+        second.to_string()
+    } else {
+        format!("{first}, then {second}")
     }
 }
 
@@ -1063,7 +1481,13 @@ struct BootPolicy {
 pub struct RootApproval {
     user: String,
     levels: LevelSource,
+    /// The account's approval mode, read at each request.
+    mode: ModeSource,
     prompt: Arc<dyn ApprovalPrompt>,
+    /// The rules that make the owner check proof the service verifies itself, where the
+    /// platform's check runs outside the deciding process; `None` where the platform asks the
+    /// system's own authority directly, whose answer is already verified.
+    owner_proofs: Option<Arc<OwnerProofs>>,
     log: LogLine,
     /// A fixed time for every prompt, which tests set; `None` picks it by [`prompt_timeout`].
     timeout: Option<Duration>,
@@ -1084,8 +1508,16 @@ impl RootApproval {
         prompt: Arc<dyn ApprovalPrompt>,
         log: LogLine,
     ) -> RootApproval {
-        let levels = levels_from_settings(store, user);
+        let levels = levels_from_settings(Arc::clone(&store), user);
         RootApproval::with_levels(user, prompt, levels, log)
+            .with_mode(mode_from_settings(store, user))
+    }
+
+    /// Reads the account's approval mode from `mode` at each request instead. Without it, every
+    /// request takes the administrator approval.
+    pub fn with_mode(mut self, mode: ModeSource) -> RootApproval {
+        self.mode = mode;
+        self
     }
 
     /// The same, with the switch and the levels read from `levels` at each request.
@@ -1098,7 +1530,9 @@ impl RootApproval {
         let approval = RootApproval {
             user: user.to_string(),
             levels,
+            mode: Arc::new(ApprovalMode::default),
             prompt,
+            owner_proofs: None,
             log,
             timeout: None,
             screen_reader: None,
@@ -1110,6 +1544,20 @@ impl RootApproval {
         };
         approval.restart();
         approval
+    }
+
+    /// Takes the owner check only as proof this service verifies itself
+    /// ([`crate::owner_proof`]): a signature by the account's key of a challenge made for the
+    /// request, or the account's credentials, checked with `keys`, the platform's key
+    /// operations. The accounts' public keys are kept in `store`. A bare answer that the check
+    /// passed is then refused.
+    pub fn with_owner_keys(
+        mut self,
+        keys: Arc<dyn OwnerKeys>,
+        store: Arc<dyn SettingsStore>,
+    ) -> RootApproval {
+        self.owner_proofs = Some(Arc::new(OwnerProofs::new(keys, store)));
+        self
     }
 
     /// Gives every prompt `timeout`, whether or not a screen reader runs, instead of the time
@@ -1266,6 +1714,8 @@ impl RootApproval {
         let asked = Instant::now();
         let package = request.package();
         let (decision, level) = self.decide_now(package);
+        let mode = (self.mode)();
+        let mut approvers = Approvers::default();
         let result = match decision {
             Decision::Deny => Err((
                 DecisionDenied::NotAllowed.describe().to_string(),
@@ -1276,14 +1726,14 @@ impl RootApproval {
             // prompt to close still has its answer before su's own limit.
             Decision::PromptHost => {
                 let timeout = self.prompt_time();
-                self.prompt(request, asked + timeout, timeout)
+                self.prompt(request, asked + timeout, timeout, mode, &mut approvers)
             }
         };
         let (approved, reason, how) = match result {
             Ok(how) => (true, String::new(), how),
             Err((reason, how)) => (false, reason, how),
         };
-        self.write(request, &how);
+        self.write_with(request, &how, mode, &approvers);
         control::SuDecision {
             request_id: request.request_id,
             approved,
@@ -1310,6 +1760,8 @@ impl RootApproval {
         request: &ApprovalRequest,
         deadline: Instant,
         timeout: Duration,
+        mode: ApprovalMode,
+        approvers: &mut Approvers,
     ) -> Result<String, (String, String)> {
         let package = request.package();
         let timed_out = || {
@@ -1332,14 +1784,7 @@ impl RootApproval {
             }
             Decision::PromptHost => {}
         }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(timed_out());
-        }
-        let outcome = ask_admin(&self.prompt, request, left);
-        if outcome != Outcome::Approved {
-            return Err((outcome.reason(), outcome.how(timeout)));
-        }
+        let how = self.procedure(request, deadline, timeout, mode, approvers)?;
         // The feature or the level may have changed while the prompt was open.
         if self.decide_now(package).0 == Decision::Deny {
             return Err((
@@ -1348,7 +1793,136 @@ impl RootApproval {
             ));
         }
         self.record_approval(package);
-        Ok(outcome.how(timeout))
+        Ok(how)
+    }
+
+    /// The approval procedure for `request`, within `deadline`. In the `admin` mode: the
+    /// administrator approval, then the owner check only when the approval did not come from
+    /// the account Android belongs to, so one person is never asked twice. In the `owner` mode:
+    /// the owner check alone. `Ok` says how it was approved; `Err` gives the reason su prints
+    /// and how it went for the log. `approvers` is filled with who approved, as far as it went.
+    fn procedure(
+        &self,
+        request: &ApprovalRequest,
+        deadline: Instant,
+        timeout: Duration,
+        mode: ApprovalMode,
+        approvers: &mut Approvers,
+    ) -> Result<String, (String, String)> {
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let timed_out = |step: Step| {
+            let outcome = Outcome::TimedOut;
+            (outcome.reason_for(step), outcome.how_for(step, timeout))
+        };
+        let owner_check = |approvers: &mut Approvers, how: String| {
+            if left().is_zero() {
+                return Err(timed_out(Step::Owner));
+            }
+            match self.owner_check(request, deadline) {
+                Ok(proof) => {
+                    approvers.owner = self.owner_shown();
+                    let passed = Outcome::Approved.owner_how(timeout);
+                    let passed = match proof {
+                        Some(proof) => format!("{passed} ({proof})"),
+                        None => passed,
+                    };
+                    Ok(joined(&how, &passed))
+                }
+                Err(OwnerRefusal::Ended(outcome)) => {
+                    let refused = outcome.owner_how(timeout);
+                    Err((outcome.owner_reason(), joined(&how, &refused)))
+                }
+                Err(OwnerRefusal::NoProof(why)) => Err((
+                    Outcome::Denied.owner_reason(),
+                    joined(&how, &format!("refused: {why}")),
+                )),
+            }
+        };
+        if mode == ApprovalMode::Owner {
+            return owner_check(approvers, String::new());
+        }
+        let left_now = left();
+        if left_now.is_zero() {
+            return Err(timed_out(Step::Admin));
+        }
+        let answer = ask_step(&self.prompt, request, left_now, Step::Admin);
+        let approval = match answer {
+            PromptAnswer::Approved => None,
+            PromptAnswer::ApprovedBy(approval) => Some(approval),
+            other => {
+                let outcome = Outcome::of(other);
+                return Err((outcome.reason(), outcome.how(timeout)));
+            }
+        };
+        let how = Outcome::Approved.how(timeout);
+        match approval {
+            None => {
+                approvers.admin = self.owner_shown();
+                Ok(how)
+            }
+            Some(approval) => {
+                approvers.admin = approval.approver_shown();
+                if approval.needs_owner_check() {
+                    owner_check(approvers, how)
+                } else {
+                    Ok(how)
+                }
+            }
+        }
+    }
+
+    /// The owner check of `request`, within `deadline`. Where the service verifies it itself
+    /// ([`Self::with_owner_keys`]), it takes proof: a fresh challenge for the account's key, and
+    /// when the key no longer verifies, one more round that checks the account's credentials
+    /// and replaces the key. The account's first key, too, is made only after its credentials
+    /// passed the round's gate. `Ok` says how the owner proved it, when by proof.
+    fn owner_check(
+        &self,
+        request: &ApprovalRequest,
+        deadline: Instant,
+    ) -> Result<Option<String>, OwnerRefusal> {
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let Some(proofs) = &self.owner_proofs else {
+            // The platform asked the system's own authority directly: its answer is verified.
+            let outcome = Outcome::of(ask_step(&self.prompt, request, left(), Step::Owner));
+            return match outcome {
+                Outcome::Approved => Ok(None),
+                other => Err(OwnerRefusal::Ended(other)),
+            };
+        };
+        let unavailable = |why: String| OwnerRefusal::Ended(Outcome::Unavailable(why));
+        let mut step = proofs.first_step(&self.user).map_err(unavailable)?;
+        loop {
+            let left = left();
+            if left.is_zero() {
+                return Err(OwnerRefusal::Ended(Outcome::TimedOut));
+            }
+            let challenge = proofs
+                .issue(&self.user, request, step, deadline)
+                .map_err(unavailable)?;
+            let gate = CredentialGate::new(proofs, &self.user, &challenge);
+            let proof = ask_proof(&self.prompt, request, &challenge, gate, left);
+            match proofs.verify(&self.user, &challenge, proof) {
+                Verdict::Passed(how) => return Ok(Some(how)),
+                Verdict::Replace if step == KeyStep::Sign => step = KeyStep::Replace,
+                Verdict::Replace => {
+                    return Err(OwnerRefusal::NoProof(
+                        "the owner check's key does not verify".to_string(),
+                    ))
+                }
+                Verdict::Refused(why) => return Err(OwnerRefusal::NoProof(why)),
+                Verdict::Failed(answer) => return Err(OwnerRefusal::Ended(Outcome::of(answer))),
+            }
+        }
+    }
+
+    /// The account Android belongs to, as the platform says now, or the session's user as the
+    /// service knows it.
+    fn owner_shown(&self) -> String {
+        self.prompt
+            .owner()
+            .map(|account| account.shown())
+            .unwrap_or_else(|| self.user.clone())
     }
 
     /// The prompt's turn, or `None` when `deadline` passes first.
@@ -1379,22 +1953,90 @@ impl RootApproval {
         let asked = Instant::now();
         let timeout = self.prompt_time();
         let deadline = asked + timeout;
-        let outcome = match self.wait_for_turn(deadline) {
-            None => Outcome::TimedOut,
+        let mode = (self.mode)();
+        let mut approvers = Approvers::default();
+        let result = match self.wait_for_turn(deadline) {
+            None => {
+                let outcome = Outcome::TimedOut;
+                Err((outcome.reason(), outcome.how(timeout)))
+            }
+            Some(_turn) => self.procedure(&request, deadline, timeout, mode, &mut approvers),
+        };
+        match result {
+            Ok(how) => {
+                self.write_with(&request, &how, mode, &approvers);
+                Ok(())
+            }
+            Err((reason, how)) => {
+                self.write_with(&request, &how, mode, &approvers);
+                Err(reason)
+            }
+        }
+    }
+
+    /// Asks one administrator approval to let this account's root requests ask only its owner
+    /// from now on, as switching to the `owner` mode needs. The owner check is not asked: the
+    /// switch is the administrator's word, and every request after it asks the owner. `Ok`
+    /// names who approved, for the log of the switch; `Err` says why not.
+    pub fn approve_owner_mode(&self, request: ApprovalRequest) -> Result<String, String> {
+        let asked = Instant::now();
+        let timeout = self.prompt_time();
+        let deadline = asked + timeout;
+        let answer = match self.wait_for_turn(deadline) {
+            None => PromptAnswer::TimedOut,
             Some(_turn) => {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
-                    Outcome::TimedOut
+                    PromptAnswer::TimedOut
                 } else {
-                    ask_admin(&self.prompt, &request, left)
+                    ask_step(&self.prompt, &request, left, Step::Admin)
                 }
             }
         };
-        self.write(&request, &outcome.how(timeout));
-        match outcome {
-            Outcome::Approved => Ok(()),
-            other => Err(other.reason()),
-        }
+        let approver = match &answer {
+            PromptAnswer::Approved => Some(self.owner_shown()),
+            PromptAnswer::ApprovedBy(approval) => Some(approval.approver_shown()),
+            _ => None,
+        };
+        let outcome = Outcome::of(answer);
+        let approvers = Approvers {
+            admin: approver.clone().unwrap_or_default(),
+            owner: String::new(),
+        };
+        self.write_with(
+            &request,
+            &outcome.how(timeout),
+            ApprovalMode::Admin,
+            &approvers,
+        );
+        approver.ok_or_else(|| outcome.reason())
+    }
+
+    /// One line in the host log about `request`, with the time, the user, the app, how it went,
+    /// the approval mode, and who gave the administrator approval and passed the owner check.
+    fn write_with(
+        &self,
+        request: &ApprovalRequest,
+        how: &str,
+        mode: ApprovalMode,
+        approvers: &Approvers,
+    ) {
+        let asked = |who: &str| {
+            if who.is_empty() {
+                "not asked".to_string()
+            } else {
+                who.to_string()
+            }
+        };
+        self.write(
+            request,
+            &format!(
+                "{how} (mode {}, administrator approval: {}, owner check: {})",
+                mode.code(),
+                asked(&approvers.admin),
+                asked(&approvers.owner),
+            ),
+        );
     }
 
     /// One line in the host log about `request`, with the time, the user and the app.
@@ -1402,6 +2044,23 @@ impl RootApproval {
         let since_epoch = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default();
+        if request.purpose == Purpose::OwnerMode {
+            (self.log)(&format!(
+                "root: {} {}: switching to owner-only approval of root requests: {how}",
+                utc_stamp(since_epoch),
+                self.user,
+            ));
+            return;
+        }
+        if request.purpose == Purpose::InstallPolicy {
+            (self.log)(&format!(
+                "install policy: {} {}: {}: {how}",
+                utc_stamp(since_epoch),
+                self.user,
+                request.what(),
+            ));
+            return;
+        }
         let id = if request.purpose == Purpose::Run {
             format!(" (request {})", request.request_id)
         } else {

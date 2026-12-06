@@ -2,7 +2,8 @@
 //! images as PNG.
 //!
 //! macOS sends no notice when the pasteboard changes; its change count goes up instead, so
-//! the window manager reads [`Pasteboard::changed`] on a timer and passes on what changed.
+//! the window manager reads [`Pasteboard::changed`] when an app becomes active (the user
+//! bringing an Android window forward to paste) and passes on what changed.
 //! What the host put there itself is not sent back to the guest. An image is read as
 //! `public.png`, or as `public.tiff` made into PNG; an image from the guest is written as both,
 //! since some programs read only TIFF.

@@ -18,15 +18,16 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+
 use std::time::{Duration, SystemTime};
 
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use crate::drag::{self, DragChunk, DragItem, DragRead};
-use crate::host_api::HostApiClient;
+use crate::follower::{Reconnect, ServiceStarts};
+use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 
 /// The most items one share carries.
 pub const MAX_SHARE_ITEMS: usize = 100;
@@ -404,43 +405,46 @@ pub fn share_one(
 
 /// How long a request to the service is waited for.
 const ANSWER: Duration = Duration::from_secs(5);
-/// How long the watch waits for a share before it looks at `stop` again.
-const POLL: Duration = Duration::from_millis(200);
-/// How long the watcher waits before it connects again.
-const RETRY: Duration = Duration::from_secs(2);
 
 /// Shows what the caller's Android shares in `ui` until `stop` is set, one share at a time,
-/// with the files copied under `spool`. A lost connection is made again.
+/// with the files copied under `spool`. A lost connection is made again as [`Reconnect`]
+/// says, so a service that is away wakes nothing until `starts` says it listens.
 pub fn serve(
     connector: &mut dyn Connector,
+    starts: &mut dyn ServiceStarts,
     build: &str,
     ui: &mut dyn ShareUi,
     spool: &Path,
-    stop: &AtomicBool,
+    stop: &Stop,
     log: &dyn Fn(&str),
 ) {
     let mut warned = false;
-    while !stop.load(Ordering::Relaxed) {
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
         let stream = HostApiClient::connect(connector, build, ANSWER)
-            .and_then(|client| client.watch_shares());
-        let mut stream = match stream {
+            .and_then(|client| client.watch_shares())
+            .and_then(|stream| stream.closer().map(|closer| (stream, closer)));
+        let (mut stream, closer) = match stream {
             Ok(stream) => stream,
             Err(why) => {
                 if !warned {
                     log(&format!("share: cannot take Android's shares yet: {why}"));
                     warned = true;
                 }
-                wait(stop, RETRY);
                 continue;
             }
         };
         warned = false;
-        while !stop.load(Ordering::Relaxed) {
-            let request = match stream.next(POLL) {
+        // The watch waits for the next share with no time limit; the stop ends it at once.
+        let _closing = stop.close_on_stop(closer);
+        loop {
+            let request = match stream.next(UNTIL_CLOSED) {
                 Ok(None) => continue,
                 Ok(Some(request)) => request,
                 Err(why) => {
-                    log(&format!("share: the service connection ended: {why}"));
+                    if !stop.is_stopped() {
+                        log(&format!("share: the service connection ended: {why}"));
+                    }
                     break;
                 }
             };
@@ -484,16 +488,6 @@ pub fn serve(
                 log(&format!("share: the outcome did not reach Android: {why}"));
             }
         }
-        wait(stop, RETRY);
-    }
-}
-
-/// Sleeps `time`, or less once `stop` is set.
-fn wait(stop: &AtomicBool, time: Duration) {
-    let step = Duration::from_millis(50);
-    let mut waited = Duration::ZERO;
-    while waited < time && !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(step);
-        waited += step;
+        reach.ended();
     }
 }

@@ -69,8 +69,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(windows)]
 mod windows_host {
     use std::io::BufRead;
-    use std::os::windows::io::IntoRawHandle;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, OnceLock};
     use std::thread;
     use std::time::Duration;
@@ -390,18 +389,18 @@ mod windows_host {
         }
     }
 
-    static CONSOLE_STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    static CONSOLE_STOP: OnceLock<dsa_transport::Stop> = OnceLock::new();
 
     unsafe extern "system" fn on_console_control(_kind: u32) -> BOOL {
         if let Some(stop) = CONSOLE_STOP.get() {
-            stop.store(true, Ordering::Relaxed);
+            stop.stop();
         }
         1
     }
 
     fn serve_in_foreground(config: HostConfig) -> Result<(), String> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let _ = CONSOLE_STOP.set(Arc::clone(&stop));
+        let stop = dsa_transport::Stop::new();
+        let _ = CONSOLE_STOP.set(stop.clone());
         // SAFETY: a handler with the right signature, installed once.
         unsafe { SetConsoleCtrlHandler(Some(on_console_control), 1) };
         service::serve(config, &build(), stop)
@@ -418,64 +417,55 @@ mod windows_host {
     }
 
     /// Sends everything written to standard error to the end of `path`, and keeps the file
-    /// bounded as every host log is (`dsa_host_core::log_file`): it moves aside now when it is
-    /// over the limit, and a thread looks again every minute while the service runs.
+    /// bounded as every host log is (`dsa_host_core::log_file`): standard error becomes a pipe
+    /// that a thread reads and writes through a `RotatingLog`, which moves the file aside when
+    /// the bytes written add up to its check and the file is over the limit. Nothing looks at
+    /// the file on a timer, and the thread wakes only when something is written.
     fn redirect_stderr(path: &std::path::Path) -> Result<(), String> {
-        use dsa_host_core::console_log::rotate_if_large;
-        use dsa_host_core::log_file::{CHECK_INTERVAL, ROTATE_AT_BYTES};
+        use std::io::Read;
+        use std::os::windows::io::FromRawHandle;
 
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)
-                .map_err(|e| format!("creating {}: {e}", folder.display()))?;
-        }
-        let _ = rotate_if_large(path, ROTATE_AT_BYTES);
-        let handle = open_stderr_log(path)?;
-        // SAFETY: a valid file handle, closed only once another has replaced it.
-        if unsafe { SetStdHandle(STD_ERROR_HANDLE, handle) } == 0 {
+        use dsa_host_core::log_file::RotatingLog;
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+
+        let mut log = RotatingLog::open(path)
+            .map_err(|e| format!("opening the log {}: {e}", path.display()))?;
+        let mut read: HANDLE = std::ptr::null_mut();
+        let mut write: HANDLE = std::ptr::null_mut();
+        // SAFETY: out pointers to two handles; no security attributes, so neither is
+        // inherited by a child process.
+        if unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), 64 * 1024) } == 0 {
             return Err(format!(
-                "writing the log to {}: {}",
-                path.display(),
+                "making the log's pipe: {}",
                 std::io::Error::last_os_error()
             ));
         }
-        let path = path.to_path_buf();
-        let mut current = handle as usize;
+        // SAFETY: the read end just made, owned by this file from now on.
+        let mut reader = unsafe { std::fs::File::from_raw_handle(read as _) };
+        // SAFETY: a valid handle, which standard error keeps for the life of the process.
+        if unsafe { SetStdHandle(STD_ERROR_HANDLE, write) } == 0 {
+            let why = std::io::Error::last_os_error();
+            // SAFETY: the write end just made, which nothing else has.
+            unsafe { CloseHandle(write) };
+            return Err(format!("writing the log to {}: {why}", path.display()));
+        }
         thread::Builder::new()
-            .name("service log rotation".into())
-            .spawn(move || loop {
-                thread::sleep(CHECK_INTERVAL);
-                // Moved aside while the handle is open (Rust opens files so they may be);
-                // the old handle then writes to the older copy until it is replaced.
-                if !matches!(rotate_if_large(&path, ROTATE_AT_BYTES), Ok(true)) {
-                    continue;
+            .name("service log".into())
+            .spawn(move || {
+                let mut buffer = vec![0u8; 64 * 1024];
+                loop {
+                    match reader.read(&mut buffer) {
+                        Ok(0) => return,
+                        Ok(n) => {
+                            let _ = log.write(&buffer[..n]);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => return,
+                    }
                 }
-                let Ok(next) = open_stderr_log(&path) else {
-                    continue;
-                };
-                // SAFETY: a valid file handle; the one it replaces is closed below.
-                if unsafe { SetStdHandle(STD_ERROR_HANDLE, next) } == 0 {
-                    // SAFETY: the handle just opened, which nothing else has.
-                    unsafe { CloseHandle(next) };
-                    continue;
-                }
-                let old = std::mem::replace(&mut current, next as usize);
-                // A write that took the old handle just before the switch finishes first.
-                thread::sleep(Duration::from_secs(5));
-                // SAFETY: the handle opened before, which standard error no longer uses.
-                unsafe { CloseHandle(old as HANDLE) };
             })
-            .map_err(|e| format!("starting the log rotation: {e}"))?;
+            .map_err(|e| format!("starting the service's log: {e}"))?;
         Ok(())
-    }
-
-    /// Opens `path` to append to, as a raw handle for standard error.
-    fn open_stderr_log(path: &std::path::Path) -> Result<HANDLE, String> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .map_err(|e| format!("opening the log {}: {e}", path.display()))?;
-        Ok(file.into_raw_handle() as HANDLE)
     }
 
     fn one_vm(config: HostConfig) -> Result<(), String> {
@@ -548,9 +538,9 @@ mod windows_host {
                 )
             });
         }
-        let power_stop = Arc::new(AtomicBool::new(false));
+        let power_stop = dsa_transport::Stop::new();
         {
-            let (power, stop) = (Arc::clone(&power), Arc::clone(&power_stop));
+            let (power, stop) = (Arc::clone(&power), power_stop.clone());
             thread::spawn(move || dsa_host_windows::power::follow(power, stop));
         }
         // And the computer's sleep, for as long as this runs.
@@ -594,7 +584,7 @@ mod windows_host {
             }
         }
 
-        power_stop.store(true, Ordering::Relaxed);
+        power_stop.stop();
         session.stop();
         let grace = Duration::from_secs(config.stop_timeout_secs + 15);
         if !session.wait_for(SessionState::Stopped, grace) {

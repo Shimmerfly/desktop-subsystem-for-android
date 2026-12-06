@@ -6,7 +6,6 @@
 //! window manager in the user's desktop session, where the host's passkey prompt can show; the
 //! service hands it only ceremonies it has checked ([`crate::passkeys`]).
 
-use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,10 +17,13 @@ use dsa_protocol::host_api::{decode, send};
 use dsa_transport::local::Peer;
 use dsa_transport::{Connection, TransportError};
 
-use super::{error, ClientError, HostApiClient, HostApiService, UserAndroid, CLIPBOARD_POLL};
+use super::{
+    carry_stream, error, pass_on, ClientError, HostApiClient, HostApiService, UserAndroid,
+};
 use crate::backup::{BackupReport, BackupService, BACKUP_RUN_WAIT, RESTORE_WAIT};
 use crate::host_keys::KeyProtection;
 use crate::passkeys::{Ceremony, CeremonyResult, PasskeyEvent};
+use crate::queue::Bell;
 use crate::session::KeyMintKeyState;
 use crate::tasks::TaskRequestError;
 
@@ -396,52 +398,45 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match watch.try_recv() {
-                    Ok(PasskeyEvent::Ceremony { id, ceremony }) => {
+        let bell = Bell::new();
+        watch.ring(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "watches passkey ceremonies",
+            bell,
+            |out| {
+                pass_on(&watch, |event| match event {
+                    PasskeyEvent::Ceremony { id, ceremony } => {
                         let frame = Body::PasskeyCeremony(ceremony_to_wire(id, &ceremony));
-                        if send(&mut *connection, frame).is_err() {
-                            let _ = android.passkey_result(
-                                id,
-                                CeremonyResult::Unavailable(
-                                    "the desktop session that was to ask went away".into(),
-                                ),
-                            );
-                            return;
+                        if out.send(frame) {
+                            return true;
                         }
+                        let _ = android.passkey_result(
+                            id,
+                            CeremonyResult::Unavailable(
+                                "the desktop session that was to ask went away".into(),
+                            ),
+                        );
+                        false
                     }
-                    Ok(PasskeyEvent::Withdrawn { id }) => {
-                        let frame =
-                            Body::PasskeyCeremonyWithdrawn(types::PasskeyCeremonyWithdrawn {
-                                ceremony_id: id,
-                            });
-                        if send(&mut *connection, frame).is_err() {
-                            return;
-                        }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
+                    PasskeyEvent::Withdrawn { id } => out.send(Body::PasskeyCeremonyWithdrawn(
+                        types::PasskeyCeremonyWithdrawn { ceremony_id: id },
+                    )),
+                })
+            },
+            |frame, _| {
+                if decode(&frame).is_err() {
+                    return true;
                 }
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-            };
-            if decode(&frame).is_ok() {
                 eprintln!(
                     "local API: a client of {} sent something on a connection that watches \
                      passkey ceremonies; closing its connection",
                     peer.user
                 );
-                connection.close();
-                return;
-            }
-        }
+                false
+            },
+        );
     }
 
     pub(super) fn report_passkey_ceremony(
@@ -584,15 +579,15 @@ impl HostApiClient {
 
 /// A connection that watches the caller's passkey ceremonies.
 pub struct PasskeyCeremonyWatch {
-    connection: Box<dyn Connection>,
+    pub(super) connection: Box<dyn Connection>,
 }
 
 impl PasskeyCeremonyWatch {
-    /// The next ceremony or withdrawal, waiting at most `timeout`. `Ok(None)` means nothing
-    /// came in time; an error means the connection has ended or the service sent something
-    /// else.
+    /// The next ceremony or withdrawal, waiting at most `timeout`, or with no time limit for
+    /// [`super::UNTIL_CLOSED`]. `Ok(None)` means nothing came in time; an error means the
+    /// connection has ended or the service sent something else.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<PasskeyEvent>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(super::wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),

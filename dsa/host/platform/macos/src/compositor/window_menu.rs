@@ -3,13 +3,14 @@
 //! A Mac app's window commands live in its Window menu, so that is where the items of an
 //! Android desktop window's window menu go. After macOS's own items (Minimize, Zoom) and a
 //! separator come New Window (only for an app that supports several windows), Screenshot,
-//! Aspect Ratio, Open by Default and App Info, then another separator, Bring All to Front,
-//! and the list of the app's windows, which AppKit keeps. The same items open from a
+//! Aspect Ratio, Open by Default, App Info and Key Mapping, then another separator, Bring All
+//! to Front, and the list of the app's windows, which AppKit keeps. The same items open from a
 //! secondary click on the band of a window whose app draws its own title bar, where the
 //! window has no title of macOS's own to click.
 //!
 //! Each Android item acts on the app's front window. The window host takes the screenshot
-//! itself, since it has the window's frames; every other item goes to the window manager as
+//! itself, since it has the window's frames, and opens the key map's editor over the game
+//! itself, since it has the window's keys; every other item goes to the window manager as
 //! `FromHost::MenuChosen`.
 //!
 //! The words are in the first of the user's preferred languages DSA has a translation for,
@@ -18,6 +19,7 @@
 use dsa_host_core::compositor::window_hosts::MenuAction;
 use dsa_host_core::compositor::window_menu::{android_items as shared_items, AndroidItem};
 use dsa_host_core::ui_language::UiLanguage;
+use dsa_host_core::ui_text::key_map::key_map_text;
 use dsa_host_core::ui_text::window_menu::dsa_menu_text;
 
 /// One entry of the Window menu, before the window list AppKit adds.
@@ -31,6 +33,8 @@ pub enum WindowMenuItem {
     AspectRatio,
     OpenByDefault,
     AppInfo,
+    /// Opens the key map's editor over the game, or closes it.
+    KeyMapping,
     BringAllToFront,
 }
 
@@ -50,10 +54,12 @@ pub fn window_menu(new_window: bool) -> Vec<WindowMenuItem> {
 /// The Android desktop window's items alone, as the band's secondary click shows them after
 /// Minimize and Zoom.
 pub fn android_items(new_window: bool) -> Vec<WindowMenuItem> {
-    shared_items(false, new_window)
+    let mut items: Vec<WindowMenuItem> = shared_items(false, new_window)
         .into_iter()
         .filter_map(WindowMenuItem::of_android)
-        .collect()
+        .collect();
+    items.push(WindowMenuItem::KeyMapping);
+    items
 }
 
 impl WindowMenuItem {
@@ -92,6 +98,7 @@ pub fn tag(item: WindowMenuItem) -> isize {
         WindowMenuItem::AspectRatio => 3,
         WindowMenuItem::OpenByDefault => 4,
         WindowMenuItem::AppInfo => 5,
+        WindowMenuItem::KeyMapping => 6,
         _ => 0,
     }
 }
@@ -104,13 +111,14 @@ pub fn from_tag(tag: isize) -> Option<WindowMenuItem> {
         WindowMenuItem::AspectRatio,
         WindowMenuItem::OpenByDefault,
         WindowMenuItem::AppInfo,
+        WindowMenuItem::KeyMapping,
     ]
     .into_iter()
     .find(|item| self::tag(*item) == tag)
 }
 
-/// What the window manager does for an entry; `None` for Screenshot, which the window host
-/// takes, and for macOS's own entries.
+/// What the window manager does for an entry; `None` for Screenshot and Key Mapping, which the
+/// window host carries out, and for macOS's own entries.
 pub fn action(item: WindowMenuItem) -> Option<MenuAction> {
     item.android().and_then(AndroidItem::action)
 }
@@ -145,6 +153,7 @@ pub struct MenuText {
     pub aspect_ratio: &'static str,
     pub open_by_default: &'static str,
     pub app_info: &'static str,
+    pub key_mapping: &'static str,
     pub bring_all_to_front: &'static str,
     pub hide_app: &'static str,
     pub hide_others: &'static str,
@@ -252,6 +261,12 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
                     aspect_ratio: word(own[2], shared.aspect_ratio, true),
                     open_by_default: word(own[3], shared.open_by_default, true),
                     app_info: word(own[4], shared.app_info, false),
+                    // English menus capitalize each word; the others say it as every host does.
+                    key_mapping: word(
+                        (lang == UiLanguage::English).then_some("Key Mapping"),
+                        key_map_text(lang).menu_item,
+                        false,
+                    ),
                     bring_all_to_front: os.bring_all_to_front,
                     hide_app: os.hide_app,
                     hide_others: os.hide_others,
@@ -421,6 +436,7 @@ pub fn label(text: &MenuText, item: WindowMenuItem) -> Option<&'static str> {
         WindowMenuItem::AspectRatio => text.aspect_ratio,
         WindowMenuItem::OpenByDefault => text.open_by_default,
         WindowMenuItem::AppInfo => text.app_info,
+        WindowMenuItem::KeyMapping => text.key_mapping,
         WindowMenuItem::BringAllToFront => text.bring_all_to_front,
     })
 }
@@ -468,6 +484,7 @@ mod tests {
                 AspectRatio,
                 OpenByDefault,
                 AppInfo,
+                KeyMapping,
                 Separator,
                 BringAllToFront,
             ]
@@ -503,8 +520,9 @@ mod tests {
             Some(MenuAction::OpenByDefault)
         );
         assert_eq!(action(WindowMenuItem::AppInfo), Some(MenuAction::AppInfo));
-        // The window host takes the screenshot itself.
+        // The window host takes the screenshot and opens the key map's editor itself.
         assert_eq!(action(WindowMenuItem::Screenshot), None);
+        assert_eq!(action(WindowMenuItem::KeyMapping), None);
         // macOS carries out its own entries.
         assert_eq!(
             system_action(WindowMenuItem::Minimize),

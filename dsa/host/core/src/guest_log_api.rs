@@ -8,7 +8,7 @@
 //! the operating system reports for the connection.
 
 use std::io::{self, Write};
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -16,20 +16,18 @@ use dsa_protocol::host_api::types::{
     self, envelope::Body, response, Envelope, ErrorCode, Response,
 };
 use dsa_protocol::host_api::{decode, send};
+use dsa_transport::local::Peer;
 use dsa_transport::{Connection, TransportError};
 
 use crate::diagnostics::{memory_files, write_archive, HostFile};
 use crate::guest_log::{LogDumpEvent, LogEntry, LogFilter};
-use crate::host_api::{ClientError, UserAndroid};
+use crate::host_api::{carry_stream, ClientError, UserAndroid};
 use crate::memory::{snapshot_json, MemorySnapshot};
+use crate::queue::Bell;
 use crate::tasks::TaskRequestError;
 
 /// The most records one frame to a client carries.
 const ENTRIES_PER_FRAME: usize = 512;
-
-/// How long a connection that reads the log waits for records before it looks whether its
-/// client is still there.
-const LOG_POLL: Duration = Duration::from_millis(100);
 
 /// How long a dump waits for Android's next records before it gives up.
 const DUMP_WAIT: Duration = Duration::from_secs(30);
@@ -68,17 +66,29 @@ fn send_entries(
     end: bool,
     problem: Option<&str>,
 ) -> bool {
+    send_entries_with(
+        &mut |body| send(&mut *connection, body).is_ok(),
+        entries,
+        end,
+        problem,
+    )
+}
+
+/// Sends `entries` in frames of at most [`ENTRIES_PER_FRAME`] through `send_body`, which says
+/// whether each went out.
+fn send_entries_with(
+    send_body: &mut dyn FnMut(Body) -> bool,
+    entries: &[LogEntry],
+    end: bool,
+    problem: Option<&str>,
+) -> bool {
     let count = entries.len().div_ceil(ENTRIES_PER_FRAME);
     if count == 0 {
-        return send(
-            connection,
-            Body::LogEntries(types::LogEntries {
-                entries: Vec::new(),
-                end,
-                error: problem.unwrap_or_default().to_string(),
-            }),
-        )
-        .is_ok();
+        return send_body(Body::LogEntries(types::LogEntries {
+            entries: Vec::new(),
+            end,
+            error: problem.unwrap_or_default().to_string(),
+        }));
     }
     for (i, chunk) in entries.chunks(ENTRIES_PER_FRAME).enumerate() {
         let last = i + 1 == count;
@@ -91,30 +101,17 @@ fn send_entries(
                 String::new()
             },
         };
-        if send(connection, Body::LogEntries(frame)).is_err() {
+        if !send_body(Body::LogEntries(frame)) {
             return false;
         }
     }
     true
 }
 
-/// Whether the client has gone away, or broke the rules by sending something on a connection
-/// that only receives.
-fn client_gone(connection: &mut dyn Connection) -> bool {
-    match connection.recv(Some(Duration::from_millis(1))) {
-        Err(TransportError::Timeout) => false,
-        Err(_) => true,
-        Ok(_) => {
-            eprintln!("local API: a client sent a frame on a connection that reads the log");
-            connection.close();
-            true
-        }
-    }
-}
-
 /// Serves a `WatchLog` request on its own connection.
 pub fn serve_watch_log(
     mut connection: Box<dyn Connection>,
+    peer: &Peer,
     android: Result<Arc<dyn UserAndroid>, String>,
     id: u64,
     watch: &types::WatchLog,
@@ -156,25 +153,43 @@ pub fn serve_watch_log(
     if !send_entries(&mut *connection, &log.history, false, problem.as_deref()) {
         return;
     }
-    loop {
-        match log.entries.recv_timeout(LOG_POLL) {
-            Ok(entry) => {
-                let mut batch = vec![entry];
-                batch.extend(log.entries.try_iter().take(ENTRIES_PER_FRAME * 4));
-                if !send_entries(&mut *connection, &batch, false, None) {
-                    return;
+    let bell = Bell::new();
+    log.entries.ring(&bell);
+    carry_stream(
+        connection,
+        peer,
+        "reads the log",
+        bell,
+        |out| loop {
+            let mut batch = Vec::new();
+            let mut ended = false;
+            while batch.len() < ENTRIES_PER_FRAME * 4 {
+                match log.entries.try_recv() {
+                    Ok(entry) => batch.push(entry),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        ended = true;
+                        break;
+                    }
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                connection.close();
-                return;
+            if !batch.is_empty()
+                && !send_entries_with(&mut |body| out.send(body), &batch, false, None)
+            {
+                return false;
             }
-        }
-        if client_gone(&mut *connection) {
-            return;
-        }
-    }
+            if ended {
+                return false;
+            }
+            if batch.is_empty() {
+                return true;
+            }
+        },
+        |_, _| {
+            eprintln!("local API: a client sent a frame on a connection that reads the log");
+            false
+        },
+    );
 }
 
 fn serve_dump(

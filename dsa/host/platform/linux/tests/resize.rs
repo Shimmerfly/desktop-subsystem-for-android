@@ -550,11 +550,13 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
             }
         });
     }
-    if let Err(why) =
-        api.ensure_running(Duration::from_secs(600), Duration::from_secs(2), |state| {
+    if let Err(why) = api.ensure_running(
+        Duration::from_secs(600),
+        || client(&socket, Duration::from_secs(10)).watch_status(),
+        |state| {
             eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-        })
-    {
+        },
+    ) {
         fail(
             format!("Android did not become ready: {why}"),
             &service,

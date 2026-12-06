@@ -44,7 +44,7 @@ fn scratch(name: &str) -> PathBuf {
 
 /// The host's side of one connection: the handshake, the request, then `answer`.
 fn host_answers(listener: &mut MemoryListener, answer: KeyMintRootKey) {
-    let mut connection = listener.accept(WAIT).expect("the daemon connects");
+    let mut connection = listener.accept(Some(WAIT)).expect("the daemon connects");
     host_accept(
         connection.as_mut(),
         &local_hello(Role::Host, "dsa-hostd test"),
@@ -272,7 +272,7 @@ fn fr36_keymint_key_of_the_wrong_length_is_not_used_or_asked_again() {
 fn fr36_keymint_key_is_not_given_to_a_guest_with_another_secret() {
     let (mut listener, mut connector) = memory::pair();
     let host = thread::spawn(move || {
-        let mut connection = listener.accept(WAIT).expect("the daemon connects");
+        let mut connection = listener.accept(Some(WAIT)).expect("the daemon connects");
         let accepted = host_accept(
             connection.as_mut(),
             &local_hello(Role::Host, "dsa-hostd test"),
@@ -324,4 +324,35 @@ fn fr36_keymint_key_file_text_is_read_strictly() {
         "none the host gave no reason\n"
     );
     assert_eq!(keymint_key::PORT, 5604);
+}
+
+#[test]
+fn fr36_keymint_is_told_when_it_may_upgrade_keys_made_before_signing() {
+    use keymint_key::{
+        store_unlocked_boot_keys, unlocked_boot_keys_from_bootconfig, UNLOCKED_BOOT_KEYS_FILE_NAME,
+    };
+    let with = "androidboot.verifiedbootstate = \"green\"\n\
+                androidboot.dsa.keymint.unlocked_boot_keys = \"upgrade\"\n";
+    assert!(unlocked_boot_keys_from_bootconfig(with));
+    for without in [
+        "androidboot.verifiedbootstate = \"green\"\n",
+        "androidboot.dsa.keymint.unlocked_boot_keys = \"no\"\n",
+        "androidboot.dsa.keymint.unlocked_boot_keys_x = \"upgrade\"\n",
+        "",
+    ] {
+        assert!(!unlocked_boot_keys_from_bootconfig(without), "{without:?}");
+    }
+
+    let dir = scratch("unlocked-boot-keys");
+    let file = dir.join(UNLOCKED_BOOT_KEYS_FILE_NAME);
+    store_unlocked_boot_keys(&dir, true).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "upgrade\n");
+    // Made anew when written again, although the file is read-only.
+    store_unlocked_boot_keys(&dir, true).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "upgrade\n");
+    store_unlocked_boot_keys(&dir, false).unwrap();
+    assert!(!file.exists());
+    // Nothing to remove is not an error.
+    store_unlocked_boot_keys(&dir, false).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }

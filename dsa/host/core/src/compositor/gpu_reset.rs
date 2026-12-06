@@ -264,6 +264,16 @@ impl GpuResetWindows {
             .collect()
     }
 
+    /// When [`tick`](Self::tick) has a window to close next, if its app does not come back
+    /// first: the earliest a kept window has waited [`RELAUNCH_WAIT`]. `None` while no window
+    /// is kept.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.kept
+            .values()
+            .map(|kept| kept.since + RELAUNCH_WAIT)
+            .min()
+    }
+
     /// Every task is gone (the guest cannot be reached): the kept windows close too.
     pub fn close_all(&mut self) -> Vec<WindowChange> {
         let kept: Vec<i32> = self.kept.keys().copied().collect();
@@ -588,6 +598,18 @@ mod tests {
             vec![WindowChange::Close { task_id: 9 }]
         );
         assert!(!resets.is_kept(9));
+    }
+
+    #[test]
+    fn nfr3_a_kept_window_is_due_once_when_its_app_had_its_time() {
+        let now = Instant::now();
+        let (_, mut resets) = attached(now);
+        assert_eq!(resets.next_due(), None, "nothing is kept");
+        resets.gpu_reset(now);
+        resets.guest_changes(vec![WindowChange::Close { task_id: 9 }], now);
+        assert_eq!(resets.next_due(), Some(now + RELAUNCH_WAIT));
+        resets.tick(now + RELAUNCH_WAIT);
+        assert_eq!(resets.next_due(), None, "closed, nothing waits");
     }
 
     #[test]

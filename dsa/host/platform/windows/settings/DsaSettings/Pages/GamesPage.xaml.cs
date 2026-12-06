@@ -14,8 +14,9 @@ public partial class GamesPage : Page
 {
     private static GamesViewModel ViewModel => App.Games;
 
-    /// <summary>How long the controller watch waits before it watches again.</summary>
-    private static readonly TimeSpan WatchRetry = TimeSpan.FromSeconds(3);
+    /// <summary>The statuses the app's status watch says: a watch of the page that ended
+    /// starts again on the next one.</summary>
+    private readonly StatusTurns _turns = new();
 
     private CancellationTokenSource? _watch;
 
@@ -23,13 +24,14 @@ public partial class GamesPage : Page
     {
         InitializeComponent();
         DataContext = ViewModel;
+        StatusFollow.Attach(this, _turns.Tell);
         Loaded += async (_, _) =>
         {
             _watch?.Cancel();
             _watch = new CancellationTokenSource();
-            var watch = ViewModel.WatchControllersAsync(WatchRetry, _watch.Token);
+            var watch = ViewModel.WatchControllersAsync(_turns, _watch.Token);
             // The list follows the apps as they are installed and uninstalled.
-            var apps = ViewModel.WatchAppsAsync(WatchRetry, _watch.Token);
+            var apps = ViewModel.WatchAppsAsync(_turns, _watch.Token);
             await ViewModel.RefreshAsync();
             await ViewModel.RefreshControlsAsync();
             await Task.WhenAll(watch, apps);

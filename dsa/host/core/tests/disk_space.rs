@@ -6,14 +6,12 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use dsa_host_core::disk::gpt::{grow_last_partition, partitions};
 use dsa_host_core::disk::space::{
-    plan_data_disk, reserve_bytes, reserve_changed, should_compact, target_disk_bytes,
-    DataDiskPlan, GuestSpace, SpaceFollower, COMPACT_SLACK, DATA_DISK_OVERHEAD, FOLLOW_INTERVAL,
-    FOLLOW_REFRESH, FOLLOW_STEP, FOLLOW_UNANSWERED, GIB, HOST_MARGIN, LARGEST_DATA_DISK, MIB,
-    RESERVE_STEP,
+    compact_decision, plan_data_disk, reserve_bytes, reserve_changed, target_disk_bytes,
+    volume_moved, DataDiskPlan, GuestSpace, SpaceFollower, COMPACT_SLACK, DATA_DISK_OVERHEAD,
+    FOLLOW_STEP, GIB, HOST_MARGIN, LARGEST_DATA_DISK, MIB, RESERVE_STEP,
 };
 use dsa_host_core::disk::{fit_data_disk, fitted_sizes, DiskBackend, DATA_PARTITION};
 
@@ -321,6 +319,15 @@ fn guest(total: u64, free: u64, reserve: u64, unwritten: u64) -> GuestSpace {
         free_bytes: free,
         reserve_bytes: reserve,
         unwritten_bytes: unwritten,
+        used_bytes: total.saturating_sub(free).saturating_sub(reserve),
+    }
+}
+
+/// A guest that reports using `used` bytes of its disk.
+fn using(used: u64) -> GuestSpace {
+    GuestSpace {
+        used_bytes: used,
+        ..guest(1000 * GIB, 500 * GIB, 0, 0)
     }
 }
 
@@ -417,61 +424,84 @@ fn nfr9_the_reserve_is_sent_when_it_must_grow_or_has_moved_a_step() {
 
 #[test]
 fn nfr9_a_file_much_larger_than_the_guest_uses_is_compacted() {
-    // The owner's disk: 22.1 GB file, 11.9 GB used.
-    let space = guest(64 * GIB, 52 * GIB, 0, 0);
-    assert!(should_compact(22_104 * MIB, Some(&space)));
+    // The owner's disk on 2026-12-04: 22.1 GB file, 11.9 GB used.
+    assert!(compact_decision(22_104 * MIB, Some(&using(11_900 * MIB))).compact);
+}
+
+#[test]
+fn nfr9_the_measured_disk_is_compacted() {
+    // The owner's PC on 2026-12-06 (1.1.1-dev.76): android.vhdx 135,672 MiB long, sparse,
+    // 47,962 MiB on the volume; Android uses about 14 GB (dumpsys diskstats). The decision
+    // goes by what the file holds on the volume.
+    let decision = compact_decision(47_962 * MIB, Some(&using(14 * GIB)));
+    assert!(decision.compact, "{}", decision.why);
+    assert!(decision.why.contains("47962 MiB"), "{}", decision.why);
+    assert!(decision.why.contains("14336 MiB"), "{}", decision.why);
+}
+
+#[test]
+fn nfr9_a_sparse_file_long_but_holding_what_the_guest_uses_is_not_compacted() {
+    // Its length counts ranges that take nothing on the volume; only what it holds does.
+    let decision = compact_decision(14 * GIB + 300 * MIB, Some(&using(14 * GIB)));
+    assert!(!decision.compact, "{}", decision.why);
 }
 
 #[test]
 fn nfr9_a_file_close_to_what_the_guest_uses_is_not_compacted() {
-    // 12 GiB used, the reserve file left out: it is allocated but never written.
-    let space = guest(1000 * GIB, 688 * GIB, 300 * GIB, 0);
-    assert_eq!(space.used_bytes(), 12 * GIB);
-    assert!(!should_compact(12 * GIB + COMPACT_SLACK, Some(&space)));
-    assert!(should_compact(12 * GIB + COMPACT_SLACK + MIB, Some(&space)));
+    let space = using(12 * GIB);
+    assert!(!compact_decision(12 * GIB + COMPACT_SLACK, Some(&space)).compact);
+    assert!(compact_decision(12 * GIB + COMPACT_SLACK + MIB, Some(&space)).compact);
+    // The reason names both numbers either way, for the log.
+    let kept = compact_decision(12 * GIB + COMPACT_SLACK, Some(&space));
+    assert!(
+        kept.why.contains("12800 MiB") && kept.why.contains("12288 MiB"),
+        "{}",
+        kept.why
+    );
 }
 
 #[test]
 fn nfr9_without_a_report_the_file_is_compacted() {
-    assert!(should_compact(GIB, None));
+    let decision = compact_decision(GIB, None);
+    assert!(decision.compact);
+    assert!(decision.why.contains("did not say"), "{}", decision.why);
 }
 
 #[test]
-fn nfr9_the_guest_is_asked_at_once_and_then_only_when_the_volume_moves() {
-    let start = Instant::now();
+fn nfr9_the_guest_is_asked_at_the_first_event_and_then_only_when_the_volume_moved() {
     let mut follow = SpaceFollower::new();
-    assert!(follow.should_ask(100 * GIB, start));
-    follow.answered(100 * GIB, start);
-    // Small moves, or the guest's own writes within a step, ask nothing.
-    let later = start + FOLLOW_INTERVAL * 2;
-    assert!(!follow.should_ask(100 * GIB - FOLLOW_STEP + MIB, later));
+    assert!(follow.should_ask(100 * GIB));
+    follow.answered(100 * GIB);
+    // Events that moved the free space by less than a step, as the guest's own writes do, ask
+    // nothing.
+    assert!(!follow.should_ask(100 * GIB - FOLLOW_STEP + MIB));
+    assert!(!follow.should_ask(100 * GIB));
     // A larger move asks.
-    assert!(follow.should_ask(100 * GIB - FOLLOW_STEP, later));
-    // But not again within the interval.
-    assert!(!follow.should_ask(90 * GIB, later + Duration::from_secs(1)));
-    follow.answered(90 * GIB, later + Duration::from_secs(1));
-    let again = later + Duration::from_secs(1) + FOLLOW_INTERVAL;
-    assert!(follow.should_ask(80 * GIB, again));
+    assert!(follow.should_ask(100 * GIB - FOLLOW_STEP));
+    follow.answered(90 * GIB);
+    assert!(follow.should_ask(80 * GIB));
 }
 
 #[test]
-fn nfr9_the_guest_is_asked_again_after_a_while_however_still_the_volume() {
-    let start = Instant::now();
+fn nfr9_one_question_is_out_at_a_time() {
+    // A burst of the OS's notifications while the guest has not answered sends one question.
     let mut follow = SpaceFollower::new();
-    assert!(follow.should_ask(100 * GIB, start));
-    follow.answered(100 * GIB, start);
-    assert!(!follow.should_ask(100 * GIB, start + FOLLOW_REFRESH - Duration::from_secs(1)));
-    assert!(follow.should_ask(100 * GIB, start + FOLLOW_REFRESH));
-}
-
-#[test]
-fn nfr9_a_guest_that_does_not_answer_is_not_asked_every_few_seconds() {
-    let start = Instant::now();
-    let mut follow = SpaceFollower::new();
-    assert!(follow.should_ask(100 * GIB, start));
-    assert!(!follow.should_ask(10 * GIB, start + FOLLOW_INTERVAL));
-    assert!(follow.should_ask(10 * GIB, start + FOLLOW_UNANSWERED));
+    assert!(follow.should_ask(100 * GIB));
+    assert!(!follow.should_ask(10 * GIB));
+    assert!(!follow.should_ask(5 * GIB));
+    // The answer, or a report the guest sent by itself, lets the next event ask.
+    follow.answered(5 * GIB);
+    assert!(follow.should_ask(GIB));
     // A guest that connects anew is asked at once.
     follow.reset();
-    assert!(follow.should_ask(10 * GIB, start + FOLLOW_UNANSWERED));
+    assert!(follow.should_ask(GIB));
+}
+
+#[test]
+fn nfr9_a_host_volume_watch_passes_on_only_moves_that_matter() {
+    // The host's files change all day; the watch wakes the session only once they add up to a
+    // step, either way.
+    assert!(!volume_moved(100 * GIB, 100 * GIB - FOLLOW_STEP + MIB));
+    assert!(volume_moved(100 * GIB, 100 * GIB - FOLLOW_STEP));
+    assert!(volume_moved(100 * GIB, 100 * GIB + FOLLOW_STEP));
 }

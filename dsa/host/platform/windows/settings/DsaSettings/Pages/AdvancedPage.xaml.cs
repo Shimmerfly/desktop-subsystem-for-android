@@ -12,7 +12,38 @@ public partial class AdvancedPage : Page
     {
         InitializeComponent();
         DataContext = ViewModel;
+        // A change of the settings from elsewhere, the organization's policy among them, is
+        // taken when the watch says it, so locks and the install mode follow without a restart.
+        StatusFollow.Attach(this, StatusFollow.Once(news =>
+            news.Kind == StatusNewsKind.Settings ? ViewModel.FollowSettingsAsync() : System.Threading.Tasks.Task.CompletedTask));
         Loaded += async (_, _) => await ViewModel.LoadAsync();
+    }
+
+    private async void OnInstallPolicyChosen(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string mode })
+        {
+            await ViewModel.SetInstallPolicyAsync(mode);
+        }
+    }
+
+    /// <summary>Adds what was typed to the allowlist; the boxes are emptied once it is
+    /// added.</summary>
+    private async void OnAddAllowlistEntry(object sender, RoutedEventArgs e)
+    {
+        if (await ViewModel.AddAllowlistEntryAsync(AllowlistShaEntry.Text ?? "", AllowlistPackageEntry.Text ?? ""))
+        {
+            AllowlistShaEntry.Text = "";
+            AllowlistPackageEntry.Text = "";
+        }
+    }
+
+    private async void OnRemoveAllowlistEntry(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string entry })
+        {
+            await ViewModel.RemoveAllowlistEntryAsync(entry);
+        }
     }
 
     private async void OnLinksToggled(object sender, RoutedEventArgs e) =>
@@ -237,11 +268,53 @@ public partial class AdvancedPage : Page
     private async void OnResizeTraceToggled(object sender, RoutedEventArgs e) =>
         await ViewModel.SetResizeTraceAsync(ResizeTraceSwitch.IsChecked == true);
 
-    private async void OnRootElevationToggled(object sender, RoutedEventArgs e) =>
-        await ViewModel.SetRootElevationAsync(RootElevationSwitch.IsChecked == true);
+    /// <summary>Turning root elevation on first asks which approval mode to use; cancelling
+    /// leaves it off. The chosen mode is saved with the feature in one run of dsa, so the one
+    /// administrator approval that turning it on needs gives both.</summary>
+    private async void OnRootElevationToggled(object sender, RoutedEventArgs e)
+    {
+        var on = RootElevationSwitch.IsChecked == true;
+        if (on && !ViewModel.RootElevation)
+        {
+            var mode = await Shell.ChooseRootApproval();
+            if (mode is null)
+            {
+                RootElevationSwitch.IsChecked = false;
+                return;
+            }
+            await ViewModel.TurnRootElevationOnAsync(mode, Shell.CurrentUserSid());
+            return;
+        }
+        await ViewModel.SetRootElevationAsync(on);
+    }
 
-    private void OnRootElevationAsAdministrator(object sender, RoutedEventArgs e) =>
-        ChangeAsAdministrator("root-elevation", !ViewModel.RootElevation);
+    private async void OnRootElevationAsAdministrator(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.RootElevation)
+        {
+            ChangeAsAdministrator("root-elevation", false);
+            return;
+        }
+        var mode = await Shell.ChooseRootApproval();
+        if (mode is null)
+        {
+            return;
+        }
+        var problem = await Shell.RunDsaElevated(DsaService.RootElevationOnArguments(mode, Shell.CurrentUserSid()));
+        if (problem is not null)
+        {
+            await Shell.Tell(App.Text.Get("SettingsErrorBar.Title"), problem);
+        }
+        await ViewModel.LoadAsync();
+    }
+
+    private async void OnRootApprovalChosen(object sender, SelectionChangedEventArgs e)
+    {
+        if (RootApprovalBox.SelectedIndex >= 0 && ViewModel.Loaded && !ViewModel.IsBusy)
+        {
+            await ViewModel.SetRootApprovalAsync(RootApprovalBox.SelectedIndex);
+        }
+    }
 
     private void OnInputTraceAsAdministrator(object sender, RoutedEventArgs e) =>
         ChangeAsAdministrator("input-trace", !ViewModel.InputTrace);

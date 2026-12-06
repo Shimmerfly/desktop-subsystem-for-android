@@ -141,6 +141,7 @@ fn updating(session: Arc<Session>) -> Arc<dyn UserAndroid> {
         trial_running: Arc::new(AtomicBool::new(false)),
         rollback: Default::default(),
         image_restart: Default::default(),
+        check_now: Default::default(),
     })
 }
 
@@ -173,6 +174,7 @@ fn bluetooth_is_served_through(wrap: fn(Arc<Session>) -> Arc<dyn UserAndroid>) {
         Body::BluetoothUse(control::BluetoothUse {
             radio: true,
             hal: false,
+            busy: false,
         }),
     );
     let next = |stream: &mut dsa_host_core::host_api::BluetoothServiceStream| {
@@ -189,6 +191,7 @@ fn bluetooth_is_served_through(wrap: fn(Arc<Session>) -> Arc<dyn UserAndroid>) {
         Body::BluetoothUse(control::BluetoothUse {
             radio: true,
             hal: false,
+            busy: false,
         })
     );
 
@@ -219,6 +222,7 @@ fn bluetooth_is_served_through(wrap: fn(Arc<Session>) -> Arc<dyn UserAndroid>) {
             address: HEADPHONES,
             address_type: control::BluetoothAddressType::Public as i32,
             transport: control::BluetoothTransport::Classic as i32,
+            wait: false,
         }),
     );
     assert!(matches!(

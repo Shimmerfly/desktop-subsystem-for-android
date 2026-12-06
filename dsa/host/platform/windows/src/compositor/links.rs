@@ -7,7 +7,6 @@
 //! program, and an app in Android must never be able to do that.
 
 use dsa_host_core::links::web_url;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use dsa_transport::Connector;
@@ -57,9 +56,16 @@ impl LinkOpener for ShellOpener {
 pub fn follow(
     mut connector: Box<dyn Connector>,
     opener: &mut dyn LinkOpener,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let log = |message: &str| note(logger.as_deref(), message);
-    dsa_host_core::links::follow(&mut *connector, BUILD, opener, &stop, &log);
+    dsa_host_core::links::follow(
+        &mut *connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        BUILD,
+        opener,
+        &stop,
+        &log,
+    );
 }

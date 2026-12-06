@@ -249,3 +249,85 @@ fn fr14_a_newer_development_build_of_the_same_revision_replaces_the_older() {
         "17.0.0-16373615-15-dev.7"
     );
 }
+
+/// A guest in which Android never finishes starting, as dev.73's did when its KeyMint key
+/// helper failed.
+struct NeverStarts;
+
+impl dsa_host_core::update::trial::Boot for NeverStarts {
+    fn boot(
+        &mut self,
+        image: &InstalledImage,
+        _: &Path,
+        _: std::time::Duration,
+    ) -> Result<(), String> {
+        Err(format!(
+            "{} did not finish booting: the KeyMint key helper failed",
+            image.version
+        ))
+    }
+    fn halt(&mut self) {}
+}
+
+fn start_on_trial(store: &ImageStore) -> dsa_host_core::update::trial::Outcome {
+    dsa_host_core::update::trial::start(store, &mut NeverStarts, std::time::Duration::from_secs(1))
+        .unwrap()
+}
+
+#[test]
+fn fr14_a_newer_image_replaces_a_failed_trial_image() {
+    // The owner's computer: dev.64 started there, but never under this DSA's protocol
+    // definition, so dev.73 on trial cannot go back to it, and dev.73 does not start.
+    let dev64 = installed("17.0.0-16373615-16.1-dev.64", 1637361516);
+    let (store, root) = store_with(&dev64);
+    let dev73 = "17.0.0-16373615-16.1-dev.73";
+    install(&store, &image_folder(dev73, 1637361516, &project_key())).unwrap();
+    assert!(matches!(
+        start_on_trial(&store),
+        dsa_host_core::update::trial::Outcome::KeptNoWayBack { .. }
+    ));
+
+    // The fixed dev.74 is taken in its place.
+    let dev74 = "17.0.0-16373615-16.1-dev.74";
+    let now = install(&store, &image_folder(dev74, 1637361516, &project_key())).unwrap();
+    assert_eq!(now.version, dev74);
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, dev74);
+    assert!(state.on_trial, "the new image boots on trial");
+    assert_eq!(state.failed_trial(), None, "and has not failed");
+    assert_eq!(
+        state.previous,
+        Some(dev64),
+        "the last image that started stays"
+    );
+    assert_eq!(state.failed, [dev73]);
+    assert!(
+        state.failed_reasons[dev73].contains("KeyMint key helper failed"),
+        "{:?}",
+        state.failed_reasons
+    );
+    assert!(!root.join("images").join(dev73).exists());
+    assert!(root.join("images").join(dev74).exists());
+}
+
+#[test]
+fn fr14_a_trial_image_still_booting_keeps_the_new_image_waiting() {
+    // Nobody has started Android since dev.73 was put in place, or its trial still runs: it
+    // may yet start, so it is not thrown away for dev.74.
+    let dev64 = installed("17.0.0-16373615-16.1-dev.64", 1637361516);
+    let (store, root) = store_with(&dev64);
+    let dev73 = "17.0.0-16373615-16.1-dev.73";
+    install(&store, &image_folder(dev73, 1637361516, &project_key())).unwrap();
+    let before = store.state().unwrap();
+    assert!(before.trial_holds_updates());
+    let why = install(
+        &store,
+        &image_folder("17.0.0-16373615-16.1-dev.74", 1637361516, &project_key()),
+    )
+    .unwrap_err();
+    assert!(matches!(why, UpdateError::Refused(_)), "{why}");
+    assert!(why.to_string().contains("still on trial"), "{why}");
+    assert_eq!(store.state().unwrap(), before, "nothing changed");
+    assert!(root.join("images").join(dev73).exists());
+    assert!(store.trial_in_the_way().unwrap().is_some());
+}

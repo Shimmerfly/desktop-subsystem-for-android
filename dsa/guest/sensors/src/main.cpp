@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // dsa-sensors: the guest's sensors HAL. It shows the host computer's accelerometer,
-// gyroscope, orientation and light sensors to Android, each only when the computer has it.
+// gyroscope, orientation, light, magnetic field, pressure, proximity and hinge angle sensors to
+// Android, each only when the computer has it.
 
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
@@ -47,7 +48,8 @@ int main() {
             if (const std::shared_ptr<Sensors> sensors = current()) {
                 sensors->hostConnected();
             }
-        });
+        },
+        connectSensorPort, dsa::device_ports::systemPortNews());
     link.start();
 
     const std::optional<std::vector<HostSensor>> host = link.waitForList(kListTimeout);

@@ -74,11 +74,11 @@ pub use provider::CoreLocation;
 
 #[cfg(target_os = "macos")]
 mod provider {
-    use std::sync::mpsc::Sender;
+    use dsa_host_core::queue::Sender;
     use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
 
-    use dsa_host_core::location::{Access, LocationEvent, LocationProvider};
+    use dsa_host_core::location::{Access, AccessWatch, LocationEvent, LocationProvider};
     use objc2::encode::{Encode, Encoding, RefEncode};
     use objc2::msg_send;
     use objc2::rc::Retained;
@@ -112,6 +112,44 @@ mod provider {
     const ERROR_UNKNOWN: isize = 0;
 
     static EVENTS: Mutex<Option<Sender<LocationEvent>>> = Mutex::new(None);
+
+    /// The follower's callback for a change of the location permission, while it watches.
+    static ACCESS: Mutex<Option<Box<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+
+    /// The location manager that hears permission changes for [`ACCESS`] while location
+    /// services are off and nothing runs.
+    struct Watching {
+        manager: Retained<AnyObject>,
+        _delegate: Retained<AnyObject>,
+    }
+
+    // Only touched on the main thread, where `on_main` runs.
+    unsafe impl Send for Watching {}
+
+    static WATCHING: Mutex<Option<Watching>> = Mutex::new(None);
+
+    /// Ends the watch of the permission: the callback goes, and the manager with it.
+    struct AccessWatched;
+
+    impl Drop for AccessWatched {
+        fn drop(&mut self) {
+            if let Ok(mut access) = ACCESS.lock() {
+                *access = None;
+            }
+            on_main(|| {
+                let watching = WATCHING.lock().ok().and_then(|mut w| w.take());
+                if let Some(watching) = watching {
+                    // SAFETY: the manager made on this thread, let go of its delegate.
+                    unsafe {
+                        let _: () = msg_send![
+                            &*watching.manager,
+                            setDelegate: std::ptr::null::<AnyObject>()
+                        ];
+                    }
+                }
+            });
+        }
+    }
 
     fn emit(event: LocationEvent) {
         if let Ok(events) = EVENTS.lock() {
@@ -171,6 +209,11 @@ mod provider {
         _: Sel,
         manager: *mut AnyObject,
     ) {
+        if let Ok(watching) = ACCESS.lock() {
+            if let Some(changed) = watching.as_ref() {
+                changed();
+            }
+        }
         if let Some((access, detail)) = access(status_of(manager)) {
             emit(LocationEvent::Status {
                 access,
@@ -295,6 +338,37 @@ mod provider {
                 }
             });
             Ok(())
+        }
+
+        fn watch_access(
+            &mut self,
+            changed: Box<dyn Fn() + Send + Sync>,
+        ) -> Result<AccessWatch, String> {
+            delegate_class()?;
+            *ACCESS.lock().map_err(|_| "lock failed".to_string())? = Some(changed);
+            // A manager with the delegate hears the switch for location services, and the
+            // user's permission for DSA, turned: CoreLocation calls
+            // locationManagerDidChangeAuthorization: on each.
+            on_main(|| unsafe {
+                let (Ok(manager_class), Ok(delegate_class)) =
+                    (class(c"CLLocationManager"), delegate_class())
+                else {
+                    return;
+                };
+                let manager: Option<Retained<AnyObject>> = msg_send![manager_class, new];
+                let delegate: Option<Retained<AnyObject>> = msg_send![delegate_class, new];
+                let (Some(manager), Some(delegate)) = (manager, delegate) else {
+                    return;
+                };
+                let _: () = msg_send![&*manager, setDelegate: &*delegate];
+                if let Ok(mut watching) = WATCHING.lock() {
+                    *watching = Some(Watching {
+                        manager,
+                        _delegate: delegate,
+                    });
+                }
+            });
+            Ok(Box::new(AccessWatched))
         }
 
         fn stop(&mut self) {

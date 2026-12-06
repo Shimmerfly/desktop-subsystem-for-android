@@ -2,8 +2,6 @@
 //! the user's session over the local API (the in-memory transport), which answers them with
 //! fake host services, and the answers come back to the guest the same way.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,7 +15,7 @@ use dsa_host_core::language::relay::{Relay, Served};
 use dsa_host_core::language::server::{self, Backends, Log};
 use dsa_host_core::language::{
     Heard, HeardSink, Listen, Listening, Mistake, Pcm, RecognitionFailure, SpeakError, Speech,
-    SpeechRecognizer, SpeechSynthesizer, SpellChecker, Voice, Voices,
+    SpeechRecognizer, SpeechStop, SpeechSynthesizer, SpellChecker, Voice, Voices,
 };
 use dsa_host_core::session::SessionState;
 use dsa_host_core::tasks::TaskRequestError;
@@ -73,7 +71,7 @@ impl SpeechSynthesizer for Host {
     fn speak(
         &mut self,
         speech: &Speech,
-        _: &AtomicBool,
+        _: &SpeechStop,
         sound: &mut dyn FnMut(Pcm),
     ) -> Result<(), SpeakError> {
         if speech.voice_id == "missing" {
@@ -216,7 +214,7 @@ impl UserAndroid for Guest {
     }
     fn share_clipboard(&self, _: bool) {}
     fn host_clipboard(&self, _: String) {}
-    fn watch_clipboard(&self) -> Option<Receiver<String>> {
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
     fn serve_language(&self) -> Option<Served> {
@@ -241,14 +239,14 @@ impl UserAndroid for Guest {
 struct Serving {
     /// What the client told the guest of the host's voices as it started.
     announced: Vec<Body>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     client: Option<thread::JoinHandle<()>>,
     _service: RunningService,
 }
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.stop();
         if let Some(client) = self.client.take() {
             let _ = client.join();
         }
@@ -262,9 +260,9 @@ fn serve(guest: &Arc<Guest>, host: Host) -> Serving {
         Ok(Arc::clone(&android) as Arc<dyn UserAndroid>)
     }));
     let service = RunningService::start(Box::new(listener), androids);
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let client = {
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         thread::spawn(move || {
             let (speech, recognition, spelling) = (host.clone(), host.clone(), host);
             let backends = Backends {
@@ -273,7 +271,14 @@ fn serve(guest: &Arc<Guest>, host: Host) -> Serving {
                 spelling: Box::new(move || Box::new(spelling) as Box<dyn SpellChecker>),
             };
             let log: Log = Arc::new(|_: &str| {});
-            server::serve(&mut connector, "test", backends, &stop, log);
+            server::serve(
+                &mut connector,
+                &mut dsa_host_core::follower::NoStarts,
+                "test",
+                backends,
+                &stop,
+                log,
+            );
         })
     };
     let deadline = Instant::now() + WAIT;
@@ -523,4 +528,29 @@ fn nfr5_requests_fail_in_the_guest_when_the_host_session_goes_away() {
         assert!(Instant::now() < deadline, "the guest was not told");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn fr26_a_stop_ends_the_wait_for_the_speech_at_once_with_no_timer() {
+    let stop = Arc::new(SpeechStop::new());
+    let (woke_tx, woke) = std::sync::mpsc::channel();
+    stop.on_stop(move || {
+        let _ = woke_tx.send(());
+    });
+    // Nothing wakes while the speech goes on.
+    assert!(woke.recv_timeout(Duration::from_millis(200)).is_err());
+    let setter = Arc::clone(&stop);
+    let started = Instant::now();
+    thread::spawn(move || setter.set());
+    woke.recv_timeout(Duration::from_secs(5))
+        .expect("the wake runs when the stop is set");
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(stop.is_set());
+    // A wake registered after the stop runs at once, and setting it again runs nothing twice.
+    let (late_tx, late) = std::sync::mpsc::channel();
+    stop.on_stop(move || {
+        let _ = late_tx.send(());
+    });
+    late.try_recv().expect("a late wake runs at once");
+    stop.set();
 }

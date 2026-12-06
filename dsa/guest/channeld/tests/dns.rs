@@ -54,7 +54,7 @@ fn host(mut listener: memory::MemoryListener, stop: Arc<AtomicBool>) -> thread::
     let service = Arc::new(DnsService::new(Arc::new(HostOnlyResolver)));
     thread::spawn(move || {
         while !stop.load(Ordering::SeqCst) {
-            let Ok(mut connection) = listener.accept(Duration::from_millis(100)) else {
+            let Ok(mut connection) = listener.accept(Some(Duration::from_millis(100))) else {
                 continue;
             };
             host_accept(
@@ -228,7 +228,7 @@ fn fr28_a_host_that_does_not_answer_in_time_gets_the_program_servfail() {
     // A host that passes the handshake and then reads the query without answering.
     let (mut listener, guest_side) = memory::pair();
     let host = thread::spawn(move || {
-        let mut connection = listener.accept(WAIT).unwrap();
+        let mut connection = listener.accept(Some(WAIT)).unwrap();
         host_accept(
             connection.as_mut(),
             &local_hello(Role::Host, "dsa-hostd silent"),

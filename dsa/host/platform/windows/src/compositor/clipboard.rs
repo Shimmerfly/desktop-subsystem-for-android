@@ -15,8 +15,8 @@
 //! What the window manager put on the clipboard itself is not passed back: the clipboard
 //! window ignores changes it made, and [`sync`] does not send the clip it was just given.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Receiver;
+use dsa_host_core::queue::Receiver;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 
@@ -34,12 +34,18 @@ pub fn sync(
     connector: Box<dyn Connector>,
     clipboard: &mut dyn HostClipboard,
     changes: Receiver<Clip>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
-    clipboard::sync(connector, BUILD, clipboard, changes, stop, &|line| {
-        note(logger.as_deref(), line)
-    });
+    clipboard::sync(
+        connector,
+        BUILD,
+        clipboard,
+        changes,
+        &stop,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        &|line| note(logger.as_deref(), line),
+    );
 }
 
 /// A message-only window that listens for changes to the user's clipboard, reads its text and
@@ -61,7 +67,7 @@ impl ClipboardWindow {
     /// Opens the window on a thread of its own. Each text or image the user copies afterwards
     /// goes to the returned receiver. An error says why the clipboard cannot be followed.
     pub fn open() -> Result<(ClipboardWindow, Receiver<Clip>), String> {
-        let (changes_tx, changes) = std::sync::mpsc::channel();
+        let (changes_tx, changes) = dsa_host_core::queue::channel();
         let (ready_tx, ready) = std::sync::mpsc::channel();
         let hwnd = Arc::new(std::sync::atomic::AtomicIsize::new(0));
         let slot = Arc::clone(&hwnd);
@@ -153,7 +159,7 @@ mod window {
 
     thread_local! {
         /// Where the window's thread sends what the user copies.
-        static CHANGES: RefCell<Option<Sender<Clip>>> = const { RefCell::new(None) };
+        static CHANGES: RefCell<Option<dsa_host_core::queue::Sender<Clip>>> = const { RefCell::new(None) };
     }
 
     fn wide(text: &str) -> Vec<u16> {
@@ -211,7 +217,7 @@ mod window {
     /// Opens the window, says whether it did, and runs its messages until it is closed.
     pub(super) fn run(
         slot: Arc<AtomicIsize>,
-        changes: Sender<Clip>,
+        changes: dsa_host_core::queue::Sender<Clip>,
         ready: Sender<Result<(), String>>,
     ) {
         CHANGES.with(|slot| *slot.borrow_mut() = Some(changes));

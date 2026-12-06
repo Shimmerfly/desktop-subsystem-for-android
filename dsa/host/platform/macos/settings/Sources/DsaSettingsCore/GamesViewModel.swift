@@ -80,14 +80,18 @@ extension DsaService {
     }
 }
 
-/// The Games page. Its game convenience section holds "Keep game focus": the installed games
-/// and the apps the user added, each with a switch, games first, off for every app until the
-/// user turns it on. "Add app" opens a picker of the other installed apps, searchable by name
-/// and package, and adds the ones picked; an added app stays until the user removes it, and a
-/// game cannot be removed. "Select all" turns every app of the list on, and pressed again
-/// every one off. What the list holds is the service's (`dsa games`); the page only shows it,
-/// and follows it as apps are installed and uninstalled. Reading the list never starts
-/// Android.
+/// The Games page. Its sections are, top to bottom, the game controllers, the keyboard to touch
+/// maps, and last game convenience. The controllers section lists every controller this Mac
+/// sees, each given to Android or kept away, with its battery and a live input test that
+/// follows `dsa gamepads watch`. The key map section lists every app's keyboard to touch map,
+/// with its switch, export, import and delete; the maps are made on the game's window itself.
+/// Game convenience holds "Keep game focus": the installed games and the apps the user added,
+/// each with a switch, games first, off for every app until the user turns it on. "Add app"
+/// opens a picker of the other installed apps, searchable by name and package, and adds the
+/// ones picked; an added app stays until the user removes it, and a game cannot be removed.
+/// "Select all" turns every app of the list on, and pressed again every one off. What the list
+/// holds is the service's (`dsa games`); the page only shows it, and follows it as apps are
+/// installed and uninstalled. Reading the list never starts Android.
 @MainActor
 public final class GamesViewModel: ObservableObject {
     private let service: DsaService
@@ -102,6 +106,15 @@ public final class GamesViewModel: ObservableObject {
     @Published public var pickerSearch = ""
     @Published public private(set) var error: String?
     @Published public private(set) var isBusy = false
+
+    /// The controllers, each keeping its row while it stays connected.
+    @Published public private(set) var controllers: [GamepadRow] = []
+    /// Whether a window manager of the user reads the controllers, as dsa last said.
+    @Published public private(set) var controllersWatched = false
+    /// Whether dsa said what the controllers are since the page was shown.
+    @Published public private(set) var controllersRead = false
+    /// Every app's key map; nil until read.
+    @Published public private(set) var keyMapList: [KeyMapEntry]?
 
     public init(service: DsaService, text: TextSource, stream: LogStream? = nil) {
         self.service = service
@@ -122,6 +135,23 @@ public final class GamesViewModel: ObservableObject {
                        icon: $0.iconPng.isEmpty ? nil : $0.iconPng)
         }
     }
+
+    /// Whether the controllers are read and none is connected.
+    public var hasNoControllers: Bool { controllersRead && controllersWatched && controllers.isEmpty }
+
+    /// Whether no window manager of the user reads the controllers, so none can be listed.
+    public var controllersUnwatched: Bool { controllersRead && !controllersWatched }
+
+    public var keyMaps: [KeyMapRow] {
+        (keyMapList ?? []).map {
+            KeyMapRow(package: $0.package, label: $0.label.isEmpty ? $0.package : $0.label,
+                      detail: text.format("GamesKeyMap_Detail", $0.controls.count,
+                                          $0.controls.map(\.label).joined(separator: ", ")),
+                      on: $0.on, icon: $0.iconPng.isEmpty ? nil : $0.iconPng)
+        }
+    }
+
+    public var hasNoKeyMaps: Bool { keyMapList?.isEmpty == true }
 
     public var pickerOpen: Bool { addable != nil }
 
@@ -161,9 +191,30 @@ public final class GamesViewModel: ObservableObject {
         isBusy = false
     }
 
-    /// Reads the list and its switches.
+    /// Reads the list and its switches, the controllers and the key maps. Each is read even
+    /// when another fails, and the first failure is shown.
     public func refresh() async {
-        await run { list = try await service.games() }
+        await run {
+            var failure: Error?
+            do {
+                list = try await service.games()
+            } catch {
+                failure = error
+            }
+            do {
+                applyControllers(try await service.gamepads())
+            } catch {
+                failure = failure ?? error
+            }
+            do {
+                keyMapList = try await service.keyMaps()
+            } catch {
+                failure = failure ?? error
+            }
+            if let failure {
+                throw failure
+            }
+        }
     }
 
     public func setKeepFocus(_ package: String, _ on: Bool) async {
@@ -245,28 +296,106 @@ public final class GamesViewModel: ObservableObject {
         }
     }
 
-    /// Follows the list until the task is cancelled, watching again after `retry` seconds
-    /// whenever the watch ends, as it does when the service restarts.
-    public func watch(retry: Double) async {
-        while !Task.isCancelled {
-            do {
-                try await watchOnce()
-            } catch {
-                // The service is away: the page keeps what it shows, and watches again below.
+    /// Follows the list until the task is cancelled. When the watch ends, as it does when the
+    /// service restarts, it watches again once `news` says a status: the app's one watch of
+    /// the status says one when the service listens again and when Android's state changes,
+    /// so a service that is away wakes nothing here.
+    public func watch(news: AsyncStream<StatusNews>) async {
+        await watchAgainOnStatus(news) { try await self.watchOnce() }
+    }
+
+    /// Takes the controllers as dsa last reported them. A controller already shown keeps its
+    /// row and only its values change; the list itself changes only when one comes or goes.
+    public func applyControllers(_ reported: GamepadList) {
+        let keys = reported.controllers.map(\.key)
+        if controllers.map(\.key) != keys {
+            var kept: [String: GamepadRow] = [:]
+            for row in controllers {
+                kept[row.key] = row
             }
-            if Task.isCancelled {
-                return
-            }
-            try? await Task.sleep(nanoseconds: UInt64(retry * 1_000_000_000))
+            controllers = reported.controllers.map { kept[$0.key] ?? GamepadRow(key: $0.key, name: $0.name) }
+        }
+        for (row, pad) in zip(controllers, reported.controllers) {
+            row.update(pad, text)
+        }
+        if controllersWatched != reported.watched {
+            controllersWatched = reported.watched
+        }
+        if !controllersRead {
+            controllersRead = true
         }
     }
 
-    /// Lets go of the list, the picker and their icons, for a page that is left.
+    /// Gives Android a controller, or keeps it away.
+    public func setControllerAndroid(_ key: String, _ on: Bool) async {
+        await run { applyControllers(try await service.setGamepadAndroid(key, on)) }
+    }
+
+    /// Runs a controller's motors for a moment.
+    public func rumble(_ key: String) async {
+        await run { try await service.rumbleGamepad(key) }
+    }
+
+    public func setKeyMapOn(_ package: String, _ on: Bool) async {
+        await run { keyMapList = try await service.setKeyMapOn(package, on) }
+    }
+
+    public func deleteKeyMap(_ package: String) async {
+        await run { keyMapList = try await service.deleteKeyMap(package) }
+    }
+
+    /// Writes an app's key map to `file`, which the user chose.
+    public func exportKeyMap(_ package: String, _ file: String) async {
+        await run { try await service.exportKeyMap(package, file) }
+    }
+
+    /// Reads a key map from `file`, which the user chose, for the app it names.
+    public func importKeyMap(_ file: String) async {
+        await run { keyMapList = try await service.importKeyMap(file) }
+    }
+
+    /// Follows the controllers through `dsa gamepads watch` once, until it ends or the task is
+    /// cancelled. The watch prints a line only when a controller comes, goes or moves, so the
+    /// input test shows what the controller does without the page asking. Does nothing
+    /// without a stream.
+    public func watchControllersOnce() async throws {
+        guard let stream else {
+            return
+        }
+        for try await line in stream.lines(DsaService.gamepadsWatchArgs) {
+            if let reported = DsaService.parseGamepadsLine(line) {
+                applyControllers(reported)
+            }
+        }
+    }
+
+    /// Follows the controllers until the task is cancelled. When the watch ends, as it does
+    /// when the service restarts, it watches again once `news` says a status, so a service
+    /// that is away wakes nothing here.
+    public func watchControllers(news: AsyncStream<StatusNews>) async {
+        await watchAgainOnStatus(news) { try await self.watchControllersOnce() }
+    }
+
+    /// Follows the apps and the controllers together while the page is shown, until the task
+    /// is cancelled. Each watch hears the status on a stream of its own (`appsNews` and
+    /// `controllersNews`), since a stream has one reader.
+    public func watchPage(appsNews: AsyncStream<StatusNews>, controllersNews: AsyncStream<StatusNews>) async {
+        async let apps: Void = watch(news: appsNews)
+        async let pads: Void = watchControllers(news: controllersNews)
+        _ = await (apps, pads)
+    }
+
+    /// Lets go of the list, the picker, the controllers, the key maps and their icons, for a
+    /// page that is left. The page reads them afresh when it is shown again.
     public func release() {
         if isBusy {
             return
         }
         list = nil
         closePicker()
+        controllers = []
+        controllersWatched = false
+        controllersRead = false
+        keyMapList = nil
     }
 }

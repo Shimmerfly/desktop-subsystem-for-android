@@ -15,6 +15,16 @@ pwsh dsa/host/platform/windows/installer/build.ps1 -Version 0.1.0 -Kernel bzImag
 
 The results land in `dsa/target/installer/`.
 
+The package also installs DSA's Group Policy templates, `policy/dsa.admx` and a `dsa.adml`
+for each of the 14 interface languages, into `%WINDIR%\PolicyDefinitions`, where the Local
+Group Policy Editor finds them under Administrative Templates, Desktop Subsystem for Android.
+A domain's administrator copies the same files to the central store. Each policy writes a
+value under `HKLM\Software\Policies\Desktop Subsystem for Android`, which the service follows
+at once: which apps can be installed (open, no-sideload or allowlist, and the allowed signing
+certificates), root elevation and its approval mode, developer mode and adb, the alternative
+stores and microG, and Google Play. A value set there wins over what users choose, and the
+settings app shows it as managed by the organization.
+
 `-PlaceholderKernel` builds a test package instead, which only checks the installer: its
 kernel and graphics library are empty stand-ins. It cannot be taken for the real one. Its
 files are `dsa-test-<version>.msi` and `setup-test-<version>.exe`, its product name ends in

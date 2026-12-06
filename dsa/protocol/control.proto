@@ -1028,6 +1028,10 @@ message GuestDiskSpace {
   uint64 unwritten_bytes = 4;
   // Why /data could not be read, when it could not; the other fields are zero then.
   string error = 5;
+  // The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
+  // guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
+  // file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+  uint64 used_bytes = 6;
 }
 
 // Host to guest, to the control daemon: how large /data may be and how much of its free space
@@ -1237,6 +1241,16 @@ message DeviceIdle {
   bool idle = 1;
 }
 
+// Host to guest, for the control daemon alone: the host has just started listening on one of
+// the guest's device ports (sound, video decoding, sensors, cameras). The host sends it each
+// time it starts listening on one, as when its window manager or device lender starts or binds
+// the ports of a new VM, and, when the daemon connects, once for each port it started
+// listening on during this boot. The daemon counts these in a system property; a HAL that
+// could not reach its port waits for the count to change instead of trying again on a timer.
+message DevicePortListening {
+  uint32 port = 1;
+}
+
 // Text on a clipboard, in either direction. Host to guest: the user's host clipboard got new
 // text, which becomes the guest's primary clip. Guest to host: the guest's primary clip changed
 // to text, which becomes the user's host clipboard. Neither side sends back what it was just
@@ -1434,6 +1448,47 @@ message SuDecision {
   // Why it was refused, in words the person can act on, for su to print and the log to keep;
   // empty when approved.
   string reason = 3;
+}
+
+// Guest to host, from the agent, which is Android's required package verifier: an install
+// (by any path: a store, a browser or file app, the host, adb) waits for the host's answer,
+// an InstallVerdict with the same request_id. The host decides it by the computer's install
+// policy. Android refuses the install when the answer does not come in time.
+message InstallCheck {
+  // Pairs the check with its InstallVerdict; unique while the agent runs.
+  uint64 request_id = 1;
+  // The package being installed or updated, and its version code.
+  string package_name = 2;
+  int64 version_code = 3;
+  // The app's name as the APK gives it; empty when it gives none.
+  string label = 4;
+  // The SHA-256 of the APK's signing certificates, as lower-case hex.
+  repeated string signers = 5;
+  // The package that made the install (Android's initiating installer); empty when Android
+  // names none, as for adb run as root.
+  string installer_package = 6;
+  // Whether that package is a system app.
+  bool installer_system = 7;
+  // The SHA-256 of that package's signing certificates, as lower-case hex.
+  repeated string installer_signers = 8;
+}
+
+// Host to guest, to the agent: whether the install of an InstallCheck may go on.
+message InstallVerdict {
+  uint64 request_id = 1;
+  bool allowed = 2;
+  // Why it was refused, in words a person can act on, for the guest's log; empty when
+  // allowed.
+  string reason = 3;
+}
+
+// Host to guest, to the agent: whether any install is restricted now. The host sends it once
+// the agent has connected and whenever the policy changes. The agent keeps it, so an install
+// asked about while the host cannot be reached is refused while installs are restricted, and
+// it has Android verify every install, adb's included, and refuse one the verifier does not
+// answer in time.
+message InstallPolicyState {
+  bool restricted = 1;
 }
 
 // Guest to host, from the agent: a notification an app posted, or a new version of one it
@@ -2129,7 +2184,9 @@ message VideoSlotReturned {
 // names). Its slots start 64 KiB in. The graphics memory comes as two regions, "graphics_grants"
 // (which the guest only reads: the renderer's table of which part of the other each guest process
 // may map) and "graphics_memory" (which the guest writes: apps' host-visible memory and staging
-// copies); the guest hands the kernel both at once.
+// copies); the guest hands the kernel both at once. "print_documents" is memory the guest's
+// agent writes and the host reads: the PDFs apps print (PrintLayout.slot_offset). It starts with
+// the same kind of header, its first eight bytes "DSAPDOC1", and its slots start 64 KiB in.
 message GuestSharedMemory {
   string name = 1;
   uint64 guest_physical_address = 2;
@@ -2149,8 +2206,8 @@ message VideoError {
   string error = 1;
 }
 
-// The sensor port: the host's motion and light sensors, shown to the guest by its sensors
-// HAL. The HAL opens the connection with a Hello of ROLE_GUEST_SENSORS; the host answers
+// The sensor port: the host's motion, light and environment sensors, shown to the guest by
+// its sensors HAL. The HAL opens the connection with a Hello of ROLE_GUEST_SENSORS; the host answers
 // HelloAccepted and then a SensorList. The host runs a sensor only while the HAL has it on
 // (SensorActivate), and stops every sensor when the connection ends.
 
@@ -2166,6 +2223,17 @@ enum SensorKind {
   SENSOR_KIND_ROTATION_VECTOR = 3;
   // Illuminance, in lux.
   SENSOR_KIND_LIGHT = 4;
+  // The magnetic field, in microtesla: x, y, z, then how well the host's sensor is
+  // calibrated, as Android's sensor status (0 unreliable, 1 low, 2 medium, 3 high).
+  SENSOR_KIND_MAGNETIC_FIELD = 5;
+  // Air pressure, in hectopascals.
+  SENSOR_KIND_PRESSURE = 6;
+  // The distance to the nearest object, in centimetres. A sensor that only knows near or far
+  // gives 0 for near and its max_range for far.
+  SENSOR_KIND_PROXIMITY = 7;
+  // The angle between the two halves of a foldable or convertible, in degrees: 0 closed, 180
+  // flat open, 360 folded all the way back.
+  SENSOR_KIND_HINGE_ANGLE = 8;
 }
 
 // One sensor this computer has. `max_range` and `resolution` are in the kind's units;
@@ -2214,10 +2282,10 @@ message SensorReadings {
 // in the user's session, which does them with the host's Bluetooth API. The host's adapter is
 // never handed to the guest, so the host and its other Bluetooth devices keep it.
 //
-// Nothing of Bluetooth runs while the guest does not use it. The agent says when an app that
-// uses Bluetooth is open, and the HAL says when Android's stack runs (BluetoothUse, which
-// dsa-channeld sends for both together); the host watches its adapter and does Bluetooth only
-// while one of them does.
+// Nothing of Bluetooth runs while the guest does not use it. The agent says when an app uses
+// Bluetooth (with a window open, in the background, or for a companion device), and the HAL
+// says when Android's stack runs (BluetoothUse, which dsa-channeld sends for both together); the
+// host watches its adapter and does Bluetooth only while one of them does.
 //
 // Addresses are 48-bit values with the first octet of the printed form most significant
 // (AA:BB:CC:DD:EE:FF is 0xAABBCCDDEEFF). UUIDs are 16 octets in the order they are printed.
@@ -2283,11 +2351,17 @@ message HostBluetoothDevice {
 
 // Guest to host, from dsa-channeld: what the guest's processes want of Bluetooth together. It
 // is sent when that changes, when the host connects, and when a process that wanted it dies.
+//
+// dsa-channeld also hands the joint message to the guest's processes that use Bluetooth, so the
+// agent hears `busy` from the HAL without asking.
 message BluetoothUse {
-  // An app that uses Bluetooth is open: the host watches its adapter and its paired devices.
+  // An app uses Bluetooth: the host watches its adapter and its paired devices.
   bool radio = 1;
   // Android's Bluetooth stack runs: the host serves the HAL's requests.
   bool hal = 2;
+  // Android's stack holds something an app asked for: a scan, a connection or one it waits for,
+  // an advertisement, or a GATT server it serves. The agent keeps the adapter on while it does.
+  bool busy = 3;
 }
 
 // Host to guest: the host's adapter and the devices paired with it. Sent when the guest starts
@@ -2299,6 +2373,9 @@ message HostBluetoothAdapter {
   repeated HostBluetoothDevice paired = 4;
   // Why the radio is not on, in words for the logs.
   string detail = 5;
+  // The host can play the low energy peripheral role: advertise and serve GATT. Without it the
+  // guest's controller offers neither, and Android's apps see no advertiser.
+  bool peripheral = 6;
 }
 
 // Guest to host, from the HAL: the discovery the stack runs now. Both false stops it.
@@ -2331,6 +2408,17 @@ message BluetoothConnect {
   uint64 address = 2;
   BluetoothAddressType address_type = 3;
   BluetoothTransport transport = 4;
+  // Over low energy: the host waits for the device to come in reach, from its own reconnection
+  // event, instead of failing at once, until it connects or the guest cancels the request
+  // (BluetoothConnectCancel). Android's stack waits so for a device it connects to on its own.
+  bool wait = 5;
+}
+
+// Guest to host, from the HAL: the stack no longer waits for the connection a BluetoothConnect
+// asked for. The host stops waiting and answers that request with BLUETOOTH_OUTCOME_FAILED, or
+// lets go of the connection if it was made meanwhile.
+message BluetoothConnectCancel {
+  uint32 request_id = 1;
 }
 
 // An RFCOMM service of a BR/EDR device. `channel` is its server channel (1 to 30).
@@ -2361,6 +2449,13 @@ message BluetoothGattAttribute {
   uint32 end_handle = 5;
   // A characteristic's value handle.
   uint32 value_handle = 6;
+  // In a database the guest serves: the permissions the stack gave a characteristic's value or
+  // a descriptor, as Android's BluetoothGattCharacteristic and BluetoothGattDescriptor number
+  // them (read 0x01, read encrypted 0x02, read encrypted with protection from a man in the
+  // middle 0x04, write 0x10, write encrypted 0x20, write encrypted with that protection 0x40,
+  // signed write 0x80, signed write with that protection 0x100). The host's GATT server asks a
+  // central for the same protection before it passes a request on.
+  uint32 permissions = 7;
 }
 
 // Host to guest: the answer to a BluetoothConnect. `link` names the connection from now on.
@@ -2475,6 +2570,123 @@ message BluetoothName {
   uint32 request_id = 1;
   BluetoothOutcome outcome = 2;
   string name = 3;
+}
+
+// The low energy peripheral role: an app advertises (BluetoothLeAdvertiser) and serves GATT
+// (BluetoothGattServer) through the host's adapter. The HAL sees both as the stack drives its
+// controller: the advertisement as HCI commands, and the GATT server's database as the image's
+// Bluetooth app hands each service over while the stack adds it (a vendor-specific HCI
+// command). The host advertises and publishes the database with its own Bluetooth, and every
+// request a remote central makes of it comes back to the stack as that central's own requests
+// over a connection of its own, so the app's callbacks name the central that made them.
+
+// Guest to host, from the HAL: what one of the stack's advertising sets advertises now. `on`
+// false stops that set. Each set advertises on its own, as on a phone's controller.
+message BluetoothAdvertise {
+  bool on = 1;
+  // Centrals may connect: the GATT database is served.
+  bool connectable = 2;
+  // Centrals may ask for the scan response.
+  bool scannable = 3;
+  // The advertising data and the scan response as the stack set them: length, type, data, and
+  // so on (31 octets at most each).
+  bytes data = 4;
+  bytes scan_response = 5;
+  // The set, as the stack numbers its advertising instances (0 to 15).
+  uint32 set = 6;
+}
+
+// Guest to host, from the HAL: the database of the stack's GATT server, the services apps
+// added, in handle order, with the stack's own handles (a characteristic's `value_handle`, a
+// descriptor's handle). Sent whenever an app adds or removes a service, whether or not it
+// advertises: the host publishes it at once. The stack's own GAP and GATT services are not in
+// it; the host has its own. Empty: no app serves GATT.
+message BluetoothServe {
+  repeated BluetoothGattAttribute attributes = 1;
+}
+
+enum BluetoothCentralRequestKind {
+  BLUETOOTH_CENTRAL_REQUEST_KIND_UNSPECIFIED = 0;
+  BLUETOOTH_CENTRAL_REQUEST_KIND_READ = 1;
+  BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE = 2;
+  // A write the central wants no answer to; the guest answers none.
+  BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE_WITHOUT_RESPONSE = 3;
+  // The central turned the characteristic's notifications or indications on or off, at
+  // `handle` (its value); `subscription` is the configuration's bits (1 notify, 2 indicate).
+  BLUETOOTH_CENTRAL_REQUEST_KIND_SUBSCRIBE = 4;
+}
+
+// Host to guest: a remote central's request of the database the guest serves. The HAL makes it
+// of the stack over that central's connection, which it opens first if there is none.
+message BluetoothCentralRequest {
+  uint32 request_id = 1;
+  uint64 central = 2;
+  BluetoothAddressType central_type = 3;
+  BluetoothCentralRequestKind kind = 4;
+  // The stack's handle of the attribute.
+  uint32 handle = 5;
+  uint32 offset = 6;
+  bytes value = 7;
+  uint32 subscription = 8;
+  // The central's ATT MTU, as the host agreed it.
+  uint32 mtu = 9;
+  // How the central's connection to the host is protected, as far as the host knows. The HAL
+  // gives the central's connection to the stack the same protection before it makes the
+  // request, as a phone's controller reports a link's encryption, so the stack grants or
+  // refuses an attribute that asks for encryption as a phone would.
+  BluetoothLinkSecurity security = 10;
+}
+
+// The protection of a remote central's connection to the host.
+enum BluetoothLinkSecurity {
+  // Not known to be encrypted.
+  BLUETOOTH_LINK_SECURITY_NONE = 0;
+  // Encrypted with a key from a pairing without protection from a man in the middle.
+  BLUETOOTH_LINK_SECURITY_ENCRYPTED = 1;
+  // Encrypted with a key from a pairing with protection from a man in the middle.
+  BLUETOOTH_LINK_SECURITY_AUTHENTICATED = 2;
+}
+
+// Guest to host, from the HAL: the stack's answer to a BluetoothCentralRequest. `att_error` is
+// the ATT error the stack answered with, or 0.
+message BluetoothCentralAnswer {
+  uint32 request_id = 1;
+  uint32 att_error = 2;
+  bytes value = 3;
+}
+
+// Host to guest: a remote central disconnected from the host.
+message BluetoothCentralGone {
+  uint64 central = 1;
+}
+
+// Guest to host, from the HAL: the stack notifies or indicates a characteristic's value to a
+// central (BluetoothGattServer.notifyCharacteristicChanged). The host answers with
+// BluetoothServerNotified once the central has it (for an indication, once it confirmed).
+message BluetoothServerNotify {
+  uint32 request_id = 1;
+  uint64 central = 2;
+  // The stack's handle of the characteristic's value.
+  uint32 handle = 3;
+  bytes value = 4;
+  bool indication = 5;
+}
+
+// Host to guest: the answer to a BluetoothServerNotify.
+message BluetoothServerNotified {
+  uint32 request_id = 1;
+  BluetoothOutcome outcome = 2;
+}
+
+// Guest to host, from the HAL: the connection parameters the stack asked for on a low energy
+// connection (an app's requestConnectionPriority), in HCI units: the longest interval (1.25 ms
+// steps), the latency, and the supervision timeout (10 ms steps). The host asks its own
+// Bluetooth for the nearest it offers.
+message BluetoothLinkParameters {
+  uint32 link = 1;
+  uint32 interval_max = 2;
+  uint32 latency = 3;
+  uint32 timeout = 4;
 }
 
 // Guest to host, from the control daemon: the answer to a ClockProbe, sent as soon as the
@@ -3131,10 +3343,28 @@ enum PrintOutcome {
   PRINT_OUTCOME_FAILED = 3;
 }
 
-// Guest to host, from the agent's print service: a print job an app queued, whose document
-// follows as PrintJobChunk pieces in order. The document is a PDF of `size` bytes, at most
-// 128 MiB. The host shows its print dialog once the whole document has arrived, and answers
-// with PrintJobResult. The settings are what the user chose in Android's print dialog.
+// How the printer prints on both sides of the paper.
+enum PrintDuplex {
+  // One side only.
+  PRINT_DUPLEX_NONE = 0;
+  // Both sides, turned on the long edge.
+  PRINT_DUPLEX_LONG_EDGE = 1;
+  // Both sides, turned on the short edge.
+  PRINT_DUPLEX_SHORT_EDGE = 2;
+}
+
+// A run of pages, numbered from 0, both ends included.
+message PrintPageRange {
+  uint32 first = 1;
+  uint32 last = 2;
+}
+
+// Guest to host, from the agent: an app started printing. Android's own print screen is not
+// shown: the host opens its print dialog at once, where the user picks the printer, copies,
+// pages and paper and sees the preview. The host asks for the document with PrintLayout, as
+// often as the user's choices change what the app lays out, and ends the job with
+// PrintJobResult. The guest ends it with PrintJobCancel when the app or the user cancels it
+// there.
 message PrintJob {
   // The agent's number for the job, unique while the agent's connection lasts.
   uint32 job_id = 1;
@@ -3143,35 +3373,87 @@ message PrintJob {
   string app_label = 3;
   // The document's name, as the app gave it.
   string document_name = 4;
-  uint64 size = 5;
-  // The document's pages; 0 when the app did not say.
-  uint32 page_count = 6;
-  uint32 copies = 7;
-  bool color = 8;
-  bool duplex = 9;
-  bool landscape = 10;
-  // The paper's size, in thousandths of an inch; 0 when unknown.
-  uint32 media_width_mils = 11;
-  uint32 media_height_mils = 12;
 }
 
-// Guest to host: one piece of a print job's document. Pieces come in order, each at most
-// 256 KiB, and the one that reaches the job's size ends it.
+// Host to guest: lay the job's document out for these settings and write these pages. The
+// agent passes them to the app's layout and write calls and answers with PrintDocument, or
+// with PrintLayoutFailed. A newer PrintLayout for the same job replaces one still under way,
+// which the agent cancels in the app.
+//
+// When the host shares memory with the guest for print documents (GuestSharedMemory named
+// "print_documents"), the layout names a slot of it: the agent writes the app's PDF there, once,
+// and the host reads it where it lies, so the document crosses the channel without a copy. The
+// slot is the guest's to write until the agent answers this layout, once, with PrintDocument or
+// PrintLayoutFailed (a layout a newer one replaced is answered too), or cancels its job with
+// PrintJobCancel, or its connection ends; only then does the host hand the slot out again.
+message PrintLayout {
+  uint32 job_id = 1;
+  // The host's number for this layout, rising within the job; the answer carries it.
+  uint32 layout_id = 2;
+  // The paper's size as it stands upright, in thousandths of an inch.
+  uint32 media_width_mils = 3;
+  uint32 media_height_mils = 4;
+  // The paper is turned on its side.
+  bool landscape = 5;
+  bool color = 6;
+  PrintDuplex duplex = 7;
+  // The printer's resolution, in dots per inch; 0 when the host does not know it.
+  uint32 dpi = 8;
+  // True while the user looks at the preview; false for the document that is printed.
+  bool preview = 9;
+  // The pages to write; empty for every page.
+  repeated PrintPageRange pages = 10;
+  // The slot for the document: `slot_length` bytes from `slot_offset` of the shared region whose
+  // header carries `region_id`. A `slot_length` of 0 names no slot, and the document comes in
+  // PrintJobChunk pieces.
+  uint64 region_id = 11;
+  uint64 slot_offset = 12;
+  uint64 slot_length = 13;
+}
+
+// Guest to host: the document the app wrote for a PrintLayout. It is a PDF of `size` bytes, at
+// most 128 MiB. When `in_slot` is true it lies at the start of the slot the layout named and no
+// pieces follow; otherwise its PrintJobChunk pieces follow in order.
+message PrintDocument {
+  uint32 job_id = 1;
+  uint32 layout_id = 2;
+  uint64 size = 3;
+  // How many pages the whole document has, as the app's layout said; 0 when it did not say.
+  uint32 page_count = 4;
+  // The pages of the whole document the PDF holds, in order; empty when it holds every page.
+  repeated PrintPageRange written = 5;
+  // The PDF lies in the layout's slot.
+  bool in_slot = 6;
+}
+
+// Guest to host: one piece of a document. Pieces come in order, each at most 256 KiB, and the
+// one that reaches the document's size ends it.
 message PrintJobChunk {
   uint32 job_id = 1;
   uint64 offset = 2;
   bytes data = 3;
+  uint32 layout_id = 4;
 }
 
-// Guest to host: the job was canceled in Android, by the app or the user, before the host
-// answered it. The host drops it, or leaves it unprinted if its dialog is already open, and
-// sends no result for it.
+// Guest to host: the app could not lay out or write the document for a PrintLayout; the
+// message is the app's reason. The job stays open: the user may change the settings, or
+// cancel.
+message PrintLayoutFailed {
+  uint32 job_id = 1;
+  uint32 layout_id = 2;
+  string message = 3;
+}
+
+// Guest to host: the job was canceled in Android, by the app or the user, or the app went
+// away. The host closes its print dialog, or stops printing, and sends no result for it. The
+// agent also sends it once a job the host answered has ended with the app. Either way it says
+// the agent writes no slot of the job any more.
 message PrintJobCancel {
   uint32 job_id = 1;
 }
 
-// Host to guest: what became of a print job. The agent ends the job in Android's print
-// spooler the same way: completed, canceled, or failed with the message.
+// Host to guest: what became of a print job. The agent ends it with the app: the app hears
+// that printing is over, and the job ends printed, canceled, or failed with the message.
 message PrintJobResult {
   uint32 job_id = 1;
   PrintOutcome outcome = 2;
@@ -3220,7 +3502,9 @@ message CameraDevice {
 
 // Host to guest, first on each connection: the cameras an app in the guest may use now. A
 // camera the user has blocked in the computer's privacy settings is not listed, nor is one
-// that cannot be opened.
+// that cannot be opened. On a connection that has opened no camera, the host sends it again
+// each time its operating system reports that the cameras, or the user's permission to use
+// them, changed, so the guest never asks.
 message CameraList {
   repeated CameraDevice cameras = 1;
 }
@@ -3941,6 +4225,9 @@ message Envelope {
     RootElevationConfig root_elevation_config = 411;
     SuRequest su_request = 412;
     SuDecision su_decision = 413;
+    InstallCheck install_check = 450;
+    InstallVerdict install_verdict = 451;
+    InstallPolicyState install_policy_state = 452;
     AddonImageRead addon_image_read = 414;
     AddonImagePart addon_image_part = 415;
     DeviceIdle device_idle = 42;
@@ -4020,6 +4307,9 @@ message Envelope {
     PrintJobChunk print_job_chunk = 221;
     PrintJobCancel print_job_cancel = 222;
     PrintJobResult print_job_result = 223;
+    PrintLayout print_layout = 224;
+    PrintDocument print_document = 225;
+    PrintLayoutFailed print_layout_failed = 226;
     GuestMemoryPressure guest_memory_pressure = 141;
     LocationRequest location_request = 200;
     LocationStatus location_status = 201;
@@ -4120,8 +4410,18 @@ message Envelope {
     BluetoothPaired bluetooth_paired = 818;
     BluetoothNameRequest bluetooth_name_request = 819;
     BluetoothName bluetooth_name = 820;
+    BluetoothConnectCancel bluetooth_connect_cancel = 821;
+    BluetoothAdvertise bluetooth_advertise = 822;
+    BluetoothServe bluetooth_serve = 823;
+    BluetoothCentralRequest bluetooth_central_request = 824;
+    BluetoothCentralAnswer bluetooth_central_answer = 825;
+    BluetoothCentralGone bluetooth_central_gone = 826;
+    BluetoothServerNotify bluetooth_server_notify = 827;
+    BluetoothServerNotified bluetooth_server_notified = 828;
+    BluetoothLinkParameters bluetooth_link_parameters = 829;
     GuestDiskSpaceQuery guest_disk_space_query = 830;
     GuestDiskSpace guest_disk_space = 831;
     GuestDiskReserve guest_disk_reserve = 832;
+    DevicePortListening device_port_listening = 833;
   }
 }

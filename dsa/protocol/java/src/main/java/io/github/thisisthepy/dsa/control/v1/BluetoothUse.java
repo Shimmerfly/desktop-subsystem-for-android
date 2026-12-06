@@ -7,6 +7,8 @@ package io.github.thisisthepy.dsa.control.v1;
  * <pre>
  * Guest to host, from dsa-channeld: what the guest's processes want of Bluetooth together. It
  * is sent when that changes, when the host connects, and when a process that wanted it dies.
+ * dsa-channeld also hands the joint message to the guest's processes that use Bluetooth, so the
+ * agent hears `busy` from the HAL without asking.
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.BluetoothUse}
@@ -22,7 +24,7 @@ public  final class BluetoothUse extends
   private boolean radio_;
   /**
    * <pre>
-   * An app that uses Bluetooth is open: the host watches its adapter and its paired devices.
+   * An app uses Bluetooth: the host watches its adapter and its paired devices.
    * </pre>
    *
    * <code>bool radio = 1;</code>
@@ -34,7 +36,7 @@ public  final class BluetoothUse extends
   }
   /**
    * <pre>
-   * An app that uses Bluetooth is open: the host watches its adapter and its paired devices.
+   * An app uses Bluetooth: the host watches its adapter and its paired devices.
    * </pre>
    *
    * <code>bool radio = 1;</code>
@@ -46,7 +48,7 @@ public  final class BluetoothUse extends
   }
   /**
    * <pre>
-   * An app that uses Bluetooth is open: the host watches its adapter and its paired devices.
+   * An app uses Bluetooth: the host watches its adapter and its paired devices.
    * </pre>
    *
    * <code>bool radio = 1;</code>
@@ -92,6 +94,47 @@ public  final class BluetoothUse extends
   private void clearHal() {
     
     hal_ = false;
+  }
+
+  public static final int BUSY_FIELD_NUMBER = 3;
+  private boolean busy_;
+  /**
+   * <pre>
+   * Android's stack holds something an app asked for: a scan, a connection or one it waits for,
+   * an advertisement, or a GATT server it serves. The agent keeps the adapter on while it does.
+   * </pre>
+   *
+   * <code>bool busy = 3;</code>
+   * @return The busy.
+   */
+  @java.lang.Override
+  public boolean getBusy() {
+    return busy_;
+  }
+  /**
+   * <pre>
+   * Android's stack holds something an app asked for: a scan, a connection or one it waits for,
+   * an advertisement, or a GATT server it serves. The agent keeps the adapter on while it does.
+   * </pre>
+   *
+   * <code>bool busy = 3;</code>
+   * @param value The busy to set.
+   */
+  private void setBusy(boolean value) {
+    
+    busy_ = value;
+  }
+  /**
+   * <pre>
+   * Android's stack holds something an app asked for: a scan, a connection or one it waits for,
+   * an advertisement, or a GATT server it serves. The agent keeps the adapter on while it does.
+   * </pre>
+   *
+   * <code>bool busy = 3;</code>
+   */
+  private void clearBusy() {
+    
+    busy_ = false;
   }
 
   public static io.github.thisisthepy.dsa.control.v1.BluetoothUse parseFrom(
@@ -179,6 +222,8 @@ public  final class BluetoothUse extends
    * <pre>
    * Guest to host, from dsa-channeld: what the guest's processes want of Bluetooth together. It
    * is sent when that changes, when the host connects, and when a process that wanted it dies.
+   * dsa-channeld also hands the joint message to the guest's processes that use Bluetooth, so the
+   * agent hears `busy` from the HAL without asking.
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.BluetoothUse}
@@ -196,7 +241,7 @@ public  final class BluetoothUse extends
 
     /**
      * <pre>
-     * An app that uses Bluetooth is open: the host watches its adapter and its paired devices.
+     * An app uses Bluetooth: the host watches its adapter and its paired devices.
      * </pre>
      *
      * <code>bool radio = 1;</code>
@@ -208,7 +253,7 @@ public  final class BluetoothUse extends
     }
     /**
      * <pre>
-     * An app that uses Bluetooth is open: the host watches its adapter and its paired devices.
+     * An app uses Bluetooth: the host watches its adapter and its paired devices.
      * </pre>
      *
      * <code>bool radio = 1;</code>
@@ -222,7 +267,7 @@ public  final class BluetoothUse extends
     }
     /**
      * <pre>
-     * An app that uses Bluetooth is open: the host watches its adapter and its paired devices.
+     * An app uses Bluetooth: the host watches its adapter and its paired devices.
      * </pre>
      *
      * <code>bool radio = 1;</code>
@@ -274,6 +319,49 @@ public  final class BluetoothUse extends
       return this;
     }
 
+    /**
+     * <pre>
+     * Android's stack holds something an app asked for: a scan, a connection or one it waits for,
+     * an advertisement, or a GATT server it serves. The agent keeps the adapter on while it does.
+     * </pre>
+     *
+     * <code>bool busy = 3;</code>
+     * @return The busy.
+     */
+    @java.lang.Override
+    public boolean getBusy() {
+      return instance.getBusy();
+    }
+    /**
+     * <pre>
+     * Android's stack holds something an app asked for: a scan, a connection or one it waits for,
+     * an advertisement, or a GATT server it serves. The agent keeps the adapter on while it does.
+     * </pre>
+     *
+     * <code>bool busy = 3;</code>
+     * @param value The busy to set.
+     * @return This builder for chaining.
+     */
+    public Builder setBusy(boolean value) {
+      copyOnWrite();
+      instance.setBusy(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * Android's stack holds something an app asked for: a scan, a connection or one it waits for,
+     * an advertisement, or a GATT server it serves. The agent keeps the adapter on while it does.
+     * </pre>
+     *
+     * <code>bool busy = 3;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearBusy() {
+      copyOnWrite();
+      instance.clearBusy();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.BluetoothUse)
   }
   @java.lang.Override
@@ -292,10 +380,11 @@ public  final class BluetoothUse extends
           java.lang.Object[] objects = new java.lang.Object[] {
             "radio_",
             "hal_",
+            "busy_",
           };
           java.lang.String info =
-              "\u0000\u0002\u0000\u0000\u0001\u0002\u0002\u0000\u0000\u0000\u0001\u0007\u0002\u0007" +
-              "";
+              "\u0000\u0003\u0000\u0000\u0001\u0003\u0003\u0000\u0000\u0000\u0001\u0007\u0002\u0007" +
+              "\u0003\u0007";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

@@ -27,9 +27,8 @@ pub use mac::{serve, SharingPicker};
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::sync::atomic::AtomicBool;
     use std::sync::mpsc::{channel, Sender};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
 
     use dsa_host_core::share::{self, ShareContent, ShareOutcome, ShareUi};
@@ -57,14 +56,27 @@ mod mac {
     const EDGE_MIN_Y: usize = 1;
 
     /// Shows what the user's Android shares until `stop`.
-    pub fn serve(mut connector: Box<dyn Connector>, stop: Arc<AtomicBool>, log: Log) {
+    pub fn serve(
+        mut connector: Box<dyn Connector>,
+        mut starts: Box<dyn dsa_host_core::follower::ServiceStarts>,
+        stop: dsa_transport::Stop,
+        log: Log,
+    ) {
         let Some(spool) = default_spool_dir() else {
             log("share: the home folder is not known, so nothing can be shared with the Mac");
             return;
         };
         let mut ui = SharingPicker;
         let line = move |line: &str| log(line);
-        share::serve(&mut *connector, BUILD, &mut ui, &spool, &stop, &line);
+        share::serve(
+            &mut *connector,
+            &mut *starts,
+            BUILD,
+            &mut ui,
+            &spool,
+            &stop,
+            &line,
+        );
     }
 
     /// Where the open menu's choice goes: shared (true) or closed (false).

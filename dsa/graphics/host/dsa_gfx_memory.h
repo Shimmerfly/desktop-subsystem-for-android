@@ -23,6 +23,16 @@ void dsa_gfx_memory_process_ended(void);
 void dsa_gfx_memory_process_identified(uint64_t puid, uint32_t pid, const char* name);
 void dsa_gfx_memory_process_forget(uint64_t puid);
 
+/* Something happened that may leave the trim work: a guest's graphics stream carried commands,
+ * a guest process ended, a display was let go of, the shared graphics memory was taken over.
+ * Wakes the trim when it sleeps with no time limit; costs an atomic store and load otherwise,
+ * so it may be called for every read of a guest's stream (dsa_trim_wake.h). */
+void dsa_gfx_trim_work(void);
+
+/* Names the calling thread `name` (at most 15 characters), so a thread list and a test can tell
+ * the renderer's own threads from the driver's (dsa_gfx_heap_trim.cpp). */
+void dsa_gfx_name_thread(const char* name);
+
 /* The process's heaps (dsa_gfx_heap_trim.cpp): gives the free memory they keep committed back
  * to the system, as far as each allocator can without moving anything. */
 void dsa_gfx_compact_heaps(void);

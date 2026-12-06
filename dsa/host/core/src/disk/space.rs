@@ -13,18 +13,28 @@
 //!   volume has free, less [`HOST_MARGIN`], and Android's own low storage handling starts
 //!   before the volume is full. The reserve file is allocated but never written, so it takes
 //!   no room in the host's disk file.
-//! - **When to ask.** The guest's own writes take the same room from `/data` and from the
-//!   host volume, so they need no new reserve. Only what else changes on the volume does: the
-//!   host watches its free space and asks the guest how `/data` stands when it has moved
-//!   ([`SpaceFollower`]), then sends the reserve for the answer.
+//! - **When to ask.** The guest's own writes to `/data` take the same room from `/data` and from
+//!   the host volume, and what it frees comes back to both, so they need no new reserve. Only
+//!   what else changes on the volume does, and the host learns it from events, never from a
+//!   look on a timer: Android finished booting (or the control daemon connected again, or the
+//!   guest thawed), the OS said the volume changed ([`VolumeChanged`]), or the guest reported
+//!   without being asked because it wrote to the volume outside `/data`, or because its own
+//!   writes took a step of the free space the host last gave it (the OS reports a host file
+//!   that stays open while it grows only once it closes, so the host's last word may be old;
+//!   the host's answer reads the volume as it is then). At each, the host asks
+//!   the guest how `/data` stands when the volume's free space has moved since the last answer
+//!   ([`SpaceFollower`]), then sends the reserve for the answer. Nothing wakes while the volume
+//!   stands still, Doze included.
 //! - **The disk file.** The guest discards what it frees, and on a host that lets the disk
-//!   file stay sparse the discard frees the file's space at once. What is left (blocks the
-//!   discard could not free, or every block on a host without sparse disk files) is given back
-//!   by compacting the file after the VM stops ([`should_compact`]).
+//!   file stay sparse the discard frees the file's space at once. Blocks freed before the
+//!   discards (an older disk) are discarded by the guest's trim, once for each build. What is
+//!   left (blocks the discard could not free, or every block on a host without sparse disk
+//!   files) is given back by compacting the file after the VM stops, when it holds much more
+//!   than the guest reports it uses ([`compact_decision`]).
 //!
 //! The rules are here, once; a host supplies the volume's numbers and runs the disk calls.
 
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 /// One mebibyte.
 pub const MIB: u64 = 1 << 20;
@@ -42,7 +52,7 @@ pub const LARGEST_DATA_DISK: u64 = (16 << 40) - GIB;
 
 /// How much of the host volume's free space the guest may never take, so the guest's writes
 /// stop (with Android's "storage full", not a disk error) before the volume is full, and the
-/// host keeps room for what it writes between two looks at its free space.
+/// host keeps room for what it writes before the guest has its new reserve.
 pub const HOST_MARGIN: u64 = 512 * MIB;
 
 /// The reserve is sized in steps of this, rounded up, so it changes only when the host volume
@@ -52,15 +62,17 @@ pub const RESERVE_STEP: u64 = 64 * MIB;
 /// How far the host volume's free space may move before the host asks the guest again.
 pub const FOLLOW_STEP: u64 = 256 * MIB;
 
-/// The shortest time between two questions to the guest.
-pub const FOLLOW_INTERVAL: Duration = Duration::from_secs(5);
+/// What a host calls when its OS says the volume that holds the guest's disk changed (a file
+/// on it was made, removed or grew) and its free space has moved since the host last called it
+/// ([`volume_moved`]). The session reads the volume's free space again when it handles it.
+pub type VolumeChanged = Arc<dyn Fn() + Send + Sync>;
 
-/// The longest time between two questions to the guest, however still the volume stands, so a
-/// reserve that went wrong is put right within this time.
-pub const FOLLOW_REFRESH: Duration = Duration::from_secs(600);
-
-/// How long a question the guest has not answered stands before it is asked again.
-pub const FOLLOW_UNANSWERED: Duration = Duration::from_secs(60);
+/// Whether a host volume's free space moved from `last` to `now` bytes by enough to matter to
+/// the guest's reserve. A host's volume watch passes on only such changes, so the files the host
+/// writes all day wake the session only once they add up.
+pub fn volume_moved(last: u64, now: u64) -> bool {
+    last.abs_diff(now) >= FOLLOW_STEP
+}
 
 /// How much more than the guest uses the disk file may hold before it is compacted after the
 /// VM stops.
@@ -95,16 +107,9 @@ pub struct GuestSpace {
     pub reserve_bytes: u64,
     /// Data written in the guest that is not on its disk yet.
     pub unwritten_bytes: u64,
-}
-
-impl GuestSpace {
-    /// The bytes the guest's files take, the reserve file left out: what the disk file must
-    /// hold at least.
-    pub fn used_bytes(&self) -> u64 {
-        self.total_bytes
-            .saturating_sub(self.free_bytes)
-            .saturating_sub(self.reserve_bytes)
-    }
+    /// The ext4 blocks in use on `/data` and `/metadata`, the reserve file's left out, as the
+    /// guest counts them: what the disk file must hold at least.
+    pub used_bytes: u64,
 }
 
 /// The size the user's disk is grown to on a host volume of `volume_total` bytes: `/data`'s
@@ -176,28 +181,57 @@ pub fn reserve_changed(current: u64, wanted: u64) -> bool {
     wanted > current || current - wanted >= RESERVE_STEP
 }
 
-/// Whether the user's disk file, which takes `file_bytes` of the host volume, is worth
+/// Whether to compact the user's disk file after the VM stopped, and why, for the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactDecision {
+    pub compact: bool,
+    pub why: String,
+}
+
+/// Whether the user's disk file, which holds `held_bytes` of the host volume, is worth
 /// compacting after the VM stopped, when the guest last reported `guest` (`None` when it did
-/// not report in that boot). A file that holds more than [`COMPACT_SLACK`] above what the guest
-/// uses is; without a report it is compacted, since stops are rare and an idle compaction of a
-/// file with nothing to give back is quick.
-pub fn should_compact(file_bytes: u64, guest: Option<&GuestSpace>) -> bool {
+/// not report in that boot). `held_bytes` is what the file takes on the volume (a sparse
+/// file's allocated size), not its length: the space given back is what counts, and a sparse
+/// file's length holds ranges that take nothing. A file that holds more than
+/// [`COMPACT_SLACK`] above what the guest uses is compacted; without a report it is, since
+/// stops are rare and a compaction of a file with nothing to give back costs only a read of it.
+pub fn compact_decision(held_bytes: u64, guest: Option<&GuestSpace>) -> CompactDecision {
+    let mib = |bytes: u64| bytes >> 20;
     match guest {
-        None => true,
-        Some(guest) => file_bytes > guest.used_bytes().saturating_add(COMPACT_SLACK),
+        None => CompactDecision {
+            compact: true,
+            why: format!(
+                "it holds {} MiB and Android did not say this boot how much it uses",
+                mib(held_bytes)
+            ),
+        },
+        Some(guest) => {
+            let limit = guest.used_bytes.saturating_add(COMPACT_SLACK);
+            CompactDecision {
+                compact: held_bytes > limit,
+                why: format!(
+                    "it holds {} MiB and Android uses {} MiB; it is compacted when it holds \
+                     more than {} MiB above that",
+                    mib(held_bytes),
+                    mib(guest.used_bytes),
+                    mib(COMPACT_SLACK)
+                ),
+            }
+        }
     }
 }
 
-/// When the host asks the guest how `/data` stands. The host looks at its volume often (a few
-/// seconds apart); the guest is asked only when the volume's free space moved by at least
-/// [`FOLLOW_STEP`] since the last answer, at most every [`FOLLOW_INTERVAL`], and at least every
-/// [`FOLLOW_REFRESH`].
+/// When the host asks the guest how `/data` stands, at each event that may have moved the
+/// host volume's free space: the first time, and then when the free space moved by at least
+/// [`FOLLOW_STEP`] since the guest last answered. While a question is unanswered no other is
+/// sent; a guest that connects anew is asked at once ([`SpaceFollower::reset`]). There is no
+/// time in it: it is asked only at events, and asks nothing on its own.
 #[derive(Debug, Clone, Default)]
 pub struct SpaceFollower {
-    /// The host volume's free space when the guest last answered, and when that was.
-    answered: Option<(u64, Instant)>,
-    /// When the guest was last asked.
-    asked: Option<Instant>,
+    /// The host volume's free space when the guest last answered.
+    answered: Option<u64>,
+    /// A question was sent and not answered yet.
+    asking: bool,
 }
 
 impl SpaceFollower {
@@ -205,42 +239,28 @@ impl SpaceFollower {
         SpaceFollower::default()
     }
 
-    /// Forgets every answer, for a guest that connected anew: it is asked at the next look.
+    /// Forgets every answer, for a guest that connected anew: it is asked at the next event.
     pub fn reset(&mut self) {
         *self = SpaceFollower::default();
     }
 
-    /// The host volume has `host_free` bytes free at `now`: whether to ask the guest now. When
-    /// it says so, the question counts as asked.
-    pub fn should_ask(&mut self, host_free: u64, now: Instant) -> bool {
-        if let Some(asked) = self.asked {
-            // A question still unanswered is asked again only after a while: a guest that
-            // cannot answer is not asked every few seconds.
-            let unanswered = self.answered.is_none_or(|(_, at)| at < asked);
-            let wait = if unanswered {
-                FOLLOW_UNANSWERED
-            } else {
-                FOLLOW_INTERVAL
-            };
-            if now.saturating_duration_since(asked) < wait {
-                return false;
-            }
+    /// An event came while the host volume has `host_free` bytes free: whether to ask the
+    /// guest now. When it says so, the question counts as asked.
+    pub fn should_ask(&mut self, host_free: u64) -> bool {
+        if self.asking {
+            return false;
         }
-        let due = match self.answered {
-            None => true,
-            Some((free, at)) => {
-                free.abs_diff(host_free) >= FOLLOW_STEP
-                    || now.saturating_duration_since(at) >= FOLLOW_REFRESH
-            }
-        };
-        if due {
-            self.asked = Some(now);
-        }
+        let due = self
+            .answered
+            .is_none_or(|free| volume_moved(free, host_free));
+        self.asking = due;
         due
     }
 
-    /// The guest answered at `now`, while the host volume had `host_free` bytes free.
-    pub fn answered(&mut self, host_free: u64, now: Instant) {
-        self.answered = Some((host_free, now));
+    /// The guest answered, or reported without being asked, while the host volume had
+    /// `host_free` bytes free.
+    pub fn answered(&mut self, host_free: u64) {
+        self.answered = Some(host_free);
+        self.asking = false;
     }
 }

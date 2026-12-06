@@ -4,7 +4,7 @@
 #include "controller.h"
 
 #include <algorithm>
-#include <random>
+#include <utility>
 
 #include "hci_opcodes.h"
 
@@ -80,14 +80,9 @@ constexpr uint8_t kVersion50 = 0x09;
 constexpr uint16_t kConnectionInterval = 0x0018;
 constexpr uint16_t kSupervisionTimeout = 0x01F4;
 
-std::mt19937_64& random() {
-    static std::mt19937_64 engine{std::random_device{}()};
-    return engine;
-}
-
 Bytes randomBytes(size_t count) {
     Bytes out(count);
-    for (auto& byte : out) byte = static_cast<uint8_t>(random()());
+    secureRandom(out.data(), out.size());
     return out;
 }
 
@@ -125,7 +120,9 @@ Bytes name248(const std::string& name) {
 
 }  // namespace
 
-Controller::Controller() = default;
+Controller::Controller(std::string bondFile) : mBondFile(std::move(bondFile)) {
+    loadCentralBonds();
+}
 
 // ---- Out ----
 
@@ -201,8 +198,39 @@ uint32_t Controller::request(Pending pending, int64_t nowMs) {
 
 void Controller::sendUse() {
     v1::Envelope envelope;
-    envelope.mutable_bluetooth_use()->set_hal(mOpen);
+    auto* use = envelope.mutable_bluetooth_use();
+    use->set_hal(mOpen);
+    mBusyTold = mOpen && busy();
+    use->set_busy(mBusyTold);
     toHost(envelope);
+}
+
+// The host hears when the stack starts or stops holding something for an app, so the agent
+// keeps the adapter on while it does.
+void Controller::tellBusy() {
+    if (mOpen && (mOpen && busy()) != mBusyTold) sendUse();
+}
+
+bool Controller::busy() const {
+    if (mLeScan || mInquiry || mInitiating.active) return true;
+    for (const auto& [number, set] : mSets) {
+        if (set.enabled) return true;
+    }
+    for (const auto& [handle, link] : mLinks) {
+        // Over LE every connection is an app's; over BR/EDR one is while an app's RFCOMM
+        // socket is open on it (the stack's own profile connections are not).
+        if (link.le) return true;
+        for (const auto& [dlci, dlc] : link.dlcs) {
+            if (dlc.stream != 0) return true;
+        }
+    }
+    return false;
+}
+
+size_t Controller::advertisingSets() const {
+    size_t count = 0;
+    for (const auto& [number, set] : mSets) count += set.enabled ? 1 : 0;
+    return count;
 }
 
 void Controller::sendScan() {
@@ -214,6 +242,7 @@ void Controller::sendScan() {
 }
 
 std::vector<Outgoing> Controller::take() {
+    tellBusy();
     std::vector<Outgoing> out(std::make_move_iterator(mOut.begin()), std::make_move_iterator(mOut.end()));
     mOut.clear();
     return out;
@@ -241,6 +270,12 @@ void Controller::close() {
     mLeScan = false;
     mInquiry = false;
     mInitiating = Initiating{};
+    mSets.clear();
+    // The host takes the database down as it hears the stack stopped.
+    mServed.clear();
+    mServing.clear();
+    mHostAudio.clear();
+    mMultiAdvertising = false;
     if (mOpen) {
         sendScan();
     }
@@ -297,6 +332,11 @@ void Controller::dropLink(uint16_t handle, uint8_t reason, bool tell) {
     for (auto it = mPending.begin(); it != mPending.end();) {
         it = it->second.handle == handle ? mPending.erase(it) : std::next(it);
     }
+    // A central's requests the stack never answered are answered for it, so the host does
+    // not keep them.
+    for (const ClientOp& op : found->clientOps) {
+        if (op.requestId != 0) answerCentral(op.requestId, 0x0E, {});
+    }
     mLinks.erase(handle);
     if (tell) {
         Bytes out;
@@ -317,11 +357,12 @@ void Controller::connectionComplete(uint8_t code, uint64_t address, uint16_t han
     event(kConnectionComplete, out);
 }
 
-void Controller::leConnectionComplete(uint8_t code, Link* made, uint64_t address, uint8_t type) {
+void Controller::leConnectionComplete(uint8_t code, Link* made, uint64_t address, uint8_t type,
+                                      uint8_t role) {
     Bytes out;
     put8(out, code);
     put16(out, made ? made->handle : 0);
-    put8(out, 0x00);  // central
+    put8(out, role);  // 0 central, 1 peripheral
     put8(out, type);
     putAddress(out, address);
     put16(out, kConnectionInterval);
@@ -384,34 +425,54 @@ void Controller::endInquiry(bool tell) {
     }
 }
 
-// Tries the next device an LE connection may go to; the host connects to one at a time.
+// Asks the host to wait for each device an LE connection may go to, as a controller listens
+// for all of them at once. The host connects when one comes in reach, from its own
+// reconnection event; nothing is tried again on a timer. A device the host could not wait
+// for is asked for again when it is heard advertising.
 void Controller::initiate(int64_t nowMs) {
     Initiating& init = mInitiating;
-    if (!init.active || init.trying != 0 || !mRadioOn) return;
+    if (!init.active || !mRadioOn) return;
     std::vector<std::pair<uint8_t, uint64_t>> targets;
     if (init.acceptList) {
         targets.assign(mAcceptList.begin(), mAcceptList.end());
     } else {
         targets.push_back({init.peerType, init.peer});
     }
-    for (const auto& [type, address] : targets) {
-        if (linkTo(address, true) != nullptr || init.tried.count(address) != 0) continue;
-        init.trying = address;
-        init.tryingType = type;
+    for (const auto& target : targets) {
+        const uint8_t type = target.first;
+        const uint64_t address = target.second;
+        if (linkTo(address, true) != nullptr || init.failed.count(address) != 0) continue;
+        const bool waiting = std::any_of(init.waiting.begin(), init.waiting.end(),
+                                         [&](const auto& entry) { return entry.second.second == address; });
+        if (waiting) continue;
+        Pending pending{Pending::Kind::LeConnect, 0, address, type, 0, 0, 0};
+        pending.wait = true;
+        const uint32_t id = request(pending, nowMs);
+        init.waiting[id] = {type, address};
         v1::Envelope envelope;
         auto* connect = envelope.mutable_bluetooth_connect();
-        connect->set_request_id(request({Pending::Kind::LeConnect, 0, address, type, 0, 0, 0}, nowMs));
+        connect->set_request_id(id);
         connect->set_address(address);
         connect->set_address_type(typeTo(type));
         connect->set_transport(v1::BLUETOOTH_TRANSPORT_LE);
+        connect->set_wait(true);
         toHost(envelope);
-        return;
     }
-    // Every device was tried; they are tried again a little later, as a controller keeps
-    // listening for them.
-    if (nowMs - init.lastRoundMs >= kInitiateRetryMs) {
-        init.tried.clear();
-        init.lastRoundMs = nowMs;
+}
+
+// The host stops waiting for the LE connections asked for (or for `only`).
+void Controller::cancelWaits(std::optional<std::pair<uint8_t, uint64_t>> only) {
+    Initiating& init = mInitiating;
+    for (auto it = init.waiting.begin(); it != init.waiting.end();) {
+        if (only && (it->second.first != only->first || it->second.second != only->second)) {
+            ++it;
+            continue;
+        }
+        v1::Envelope envelope;
+        envelope.mutable_bluetooth_connect_cancel()->set_request_id(it->first);
+        toHost(envelope);
+        mPending.erase(it->first);
+        it = init.waiting.erase(it);
     }
 }
 
@@ -445,6 +506,10 @@ void Controller::command(const Bytes& packet, int64_t nowMs) {
             mScanEnable = 0;
             if (scanning) sendScan();
             complete(opcode, {kSuccess});
+            // The stack starts anew: its GATT server has no services yet, and its Bluetooth app
+            // hears which audio devices the host has connected.
+            clearServed();
+            tellHostAudio(true);
             return;
         }
         case op::READ_LOCAL_NAME: {
@@ -534,8 +599,30 @@ void Controller::command(const Bytes& packet, int64_t nowMs) {
         case op::READ_SIMPLE_PAIRING_MODE:
             complete(opcode, {kSuccess, 1});
             return;
-        case op::LE_GET_VENDOR_CAPABILITIES:
-            complete(opcode, {kUnknownCommand});
+        case op::LE_GET_VENDOR_CAPABILITIES: {
+            if (!mPeripheral) {
+                complete(opcode, {kUnknownCommand});
+                return;
+            }
+            // Android's base capabilities: the advertising instances, and nothing offloaded
+            // (no private address resolution, batched scans, filters or energy reports).
+            Bytes out{kSuccess, kAdvertisingSets, 0};
+            put16(out, 0);
+            putBytes(out, Bytes{0, 0, 0, 0});
+            complete(opcode, out);
+            return;
+        }
+        case op::LE_MULTI_ADVT:
+            multiAdvertising(params);
+            return;
+        case op::DSA_GATT_SERVICE:
+            gattService(Bytes(packet.begin() + 3, packet.begin() + 3 + length));
+            return;
+        case op::LE_SET_ADVERTISING_PARAMETERS:
+        case op::LE_SET_ADVERTISING_DATA:
+        case op::LE_SET_SCAN_RESPONSE_DATA:
+        case op::LE_SET_ADVERTISING_ENABLE:
+            advertisingCommand(opcode, params);
             return;
         case op::READ_SCAN_ENABLE:
             complete(opcode, {kSuccess, mScanEnable});
@@ -684,10 +771,6 @@ void Controller::command(const Bytes& packet, int64_t nowMs) {
         case op::SET_EVENT_FILTER:
         case op::SET_CONTROLLER_TO_HOST_FLOW_CONTROL:
         case op::HOST_BUFFER_SIZE:
-        case op::LE_SET_ADVERTISING_PARAMETERS:
-        case op::LE_SET_ADVERTISING_DATA:
-        case op::LE_SET_SCAN_RESPONSE_DATA:
-        case op::LE_SET_ADVERTISING_ENABLE:
         case op::LE_SET_SCAN_PARAMETERS:
         case op::LE_SET_HOST_CHANNEL_CLASSIFICATION:
             // Settings of a radio the host owns: taken, and nothing changes.
@@ -701,10 +784,12 @@ void Controller::command(const Bytes& packet, int64_t nowMs) {
         case op::LE_REMOVE_DEVICE_FROM_FILTER_ACCEPT_LIST: {
             const uint8_t type = params.u8();
             const uint64_t address = params.address();
+            const std::pair<uint8_t, uint64_t> entry{static_cast<uint8_t>(type & 1), address};
             if (opcode == op::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST) {
-                mAcceptList.insert({static_cast<uint8_t>(type & 1), address});
+                mAcceptList.insert(entry);
             } else {
-                mAcceptList.erase({static_cast<uint8_t>(type & 1), address});
+                mAcceptList.erase(entry);
+                if (mInitiating.active && mInitiating.acceptList) cancelWaits(entry);
             }
             complete(opcode, {kSuccess});
             initiate(nowMs);
@@ -1103,7 +1188,6 @@ void Controller::leCommand(uint16_t opcode, Reader& in, int64_t nowMs) {
             mInitiating.ownType = ownType;
             mInitiating.latency = latency;
             mInitiating.timeout = timeout;
-            mInitiating.lastRoundMs = nowMs;
             initiate(nowMs);
             return;
         }
@@ -1113,6 +1197,7 @@ void Controller::leCommand(uint16_t opcode, Reader& in, int64_t nowMs) {
                 return;
             }
             complete(opcode, {kSuccess});
+            cancelWaits();
             for (auto it = mPending.begin(); it != mPending.end();) {
                 it = it->second.kind == Pending::Kind::LeConnect ? mPending.erase(it) : std::next(it);
             }
@@ -1126,11 +1211,23 @@ void Controller::leCommand(uint16_t opcode, Reader& in, int64_t nowMs) {
             const uint16_t maximum = in.u16();
             const uint16_t latency = in.u16();
             const uint16_t timeout = in.u16();
-            if (link(handle) == nullptr) {
+            Link* updated = link(handle);
+            if (updated == nullptr) {
                 status(kUnknownConnection, opcode);
                 return;
             }
             status(kSuccess, opcode);
+            // An app's requestConnectionPriority: the host asks its own Bluetooth for the
+            // nearest parameters it offers.
+            if (updated->le && !updated->peripheral && updated->hostLink != 0) {
+                v1::Envelope envelope;
+                auto* parameters = envelope.mutable_bluetooth_link_parameters();
+                parameters->set_link(updated->hostLink);
+                parameters->set_interval_max(maximum);
+                parameters->set_latency(latency);
+                parameters->set_timeout(timeout);
+                toHost(envelope);
+            }
             Bytes out{kSuccess};
             put16(out, handle);
             put16(out, maximum);
@@ -1180,9 +1277,17 @@ void Controller::leCommand(uint16_t opcode, Reader& in, int64_t nowMs) {
         case op::LE_REMOTE_CONNECTION_PARAMETER_REQUEST_REPLY:
         case op::LE_REMOTE_CONNECTION_PARAMETER_REQUEST_NEGATIVE_REPLY: {
             const uint16_t handle = static_cast<uint16_t>(in.u16() & 0x0FFF);
-            Bytes out{link(handle) ? kSuccess : kUnknownConnection};
+            Link* found = link(handle);
+            Bytes out{found ? kSuccess : kUnknownConnection};
             put16(out, handle);
             complete(opcode, out);
+            // The stack answered the key request of a remote central this side plays: the
+            // link is encrypted with the key it gave, or stays as it was without one.
+            if (found != nullptr && found->peripheral && found->keyAsked &&
+                (opcode == op::LE_LONG_TERM_KEY_REQUEST_REPLY ||
+                 opcode == op::LE_LONG_TERM_KEY_REQUEST_NEGATIVE_REPLY)) {
+                keyAnswered(*found, opcode == op::LE_LONG_TERM_KEY_REQUEST_REPLY, nowMs);
+            }
             return;
         }
         default:
@@ -1231,7 +1336,16 @@ void Controller::acl(const Bytes& packet, int64_t nowMs) {
 void Controller::hostMessage(const v1::Envelope& envelope, int64_t nowMs) {
     switch (envelope.body_case()) {
         case v1::Envelope::kHostBluetoothAdapter:
-            adapter(envelope.host_bluetooth_adapter());
+            adapter(envelope.host_bluetooth_adapter(), nowMs);
+            return;
+        case v1::Envelope::kBluetoothCentralRequest:
+            centralRequest(envelope.bluetooth_central_request(), nowMs);
+            return;
+        case v1::Envelope::kBluetoothCentralGone:
+            centralGone(envelope.bluetooth_central_gone().central());
+            return;
+        case v1::Envelope::kBluetoothServerNotified:
+            serverNotified(envelope.bluetooth_server_notified());
             return;
         case v1::Envelope::kBluetoothAdvertisement:
             advertisement(envelope.bluetooth_advertisement(), nowMs);
@@ -1272,10 +1386,11 @@ void Controller::hostMessage(const v1::Envelope& envelope, int64_t nowMs) {
     }
 }
 
-void Controller::adapter(const v1::HostBluetoothAdapter& state) {
+void Controller::adapter(const v1::HostBluetoothAdapter& state, int64_t nowMs) {
     const bool wasOn = mRadioOn;
     mAdapterKnown = true;
     mRadioOn = state.radio() == v1::BLUETOOTH_RADIO_ON;
+    mPeripheral = mRadioOn && state.peripheral();
     if (mRadioOn && state.address() != 0) {
         // The stack reads the address once, as it starts; one the host gives later than that is
         // kept for the next start.
@@ -1300,22 +1415,36 @@ void Controller::adapter(const v1::HostBluetoothAdapter& state) {
         for (const auto& [handle, link] : mLinks) handles.push_back(handle);
         for (uint16_t handle : handles) dropLink(handle, kRemoteUserTerminated, true);
         endInquiry(true);
+        // The host let go of what it waited for: nothing of it will be answered.
+        for (const auto& [id, target] : mInitiating.waiting) mPending.erase(id);
+        mInitiating.waiting.clear();
+        mInitiating.failed.clear();
     }
-    if (!wasOn && mRadioOn && (mLeScan || mInquiry)) {
-        sendScan();
+    if (!wasOn && mRadioOn) {
+        if (mLeScan || mInquiry) sendScan();
+        initiate(nowMs);
+        // The database the stack serves is published again, before what it advertises goes on
+        // the air again.
+        if (!mServed.empty()) tellServe();
+        for (const auto& [number, set] : mSets) {
+            if (set.enabled) tellAdvertise(number);
+        }
     }
     mirrorHostConnections();
+    // The stack's Bluetooth app hears of the host's audio devices as they come and go.
+    if (mOpen) tellHostAudio(false);
 }
 
 void Controller::advertisement(const v1::BluetoothAdvertisement& heard, int64_t nowMs) {
     const uint64_t address = heard.address() & 0xFFFF'FFFF'FFFFull;
     const uint8_t type = typeOf(heard.address_type());
-    // A device the stack waits to connect to, heard advertising: tried at once.
-    if (mInitiating.active && mInitiating.trying == 0 && mInitiating.tried.count(address) != 0) {
+    // A device the stack waits to connect to that the host could not wait for, heard
+    // advertising: asked for again at once.
+    if (mInitiating.active && mInitiating.failed.count(address) != 0) {
         const bool wanted = mInitiating.acceptList ? mAcceptList.count({type, address}) != 0
                                                     : mInitiating.peer == address;
         if (wanted) {
-            mInitiating.tried.erase(address);
+            mInitiating.failed.erase(address);
             initiate(nowMs);
         }
     }
@@ -1370,7 +1499,8 @@ void Controller::found(const v1::BluetoothFound& found) {
 }
 
 void Controller::connected(const v1::BluetoothConnected& answer) {
-    auto pending = mPending.find(answer.request_id());
+    const uint32_t id = answer.request_id();
+    auto pending = mPending.find(id);
     if (pending == mPending.end()) {
         // Too late: the stack gave up on it. The host lets it go.
         if (answer.outcome() == v1::BLUETOOTH_OUTCOME_OK) {
@@ -1386,11 +1516,19 @@ void Controller::connected(const v1::BluetoothConnected& answer) {
     if (!answer.name().empty()) mNames[asked.address] = answer.name();
 
     if (asked.kind == Pending::Kind::LeConnect) {
-        mInitiating.trying = 0;
+        const bool wanted = mInitiating.active && mInitiating.waiting.erase(id) != 0;
         if (!ok) {
-            mInitiating.tried.insert(asked.address);
+            if (mInitiating.active) mInitiating.failed.insert(asked.address);
             return;
         }
+        if (!wanted) {
+            v1::Envelope envelope;
+            envelope.mutable_bluetooth_disconnect()->set_link(answer.link());
+            toHost(envelope);
+            return;
+        }
+        // One device came: the host stops waiting for the others.
+        cancelWaits();
         Link& made = addLink(asked.address, true);
         made.peerType = asked.tag;
         made.ownType = mInitiating.ownType;
@@ -1492,9 +1630,22 @@ void Controller::tick(int64_t nowMs) {
     if (mInquiry && nowMs >= mInquiryEndMs) {
         endInquiry(true);
     }
+    // A pairing or encryption the stack never finished: the central's requests go on with the
+    // protection the link has.
+    std::vector<uint16_t> unsecured;
+    for (const auto& [handle, link] : mLinks) {
+        if (link.securing && nowMs - link.securingSinceMs >= kSecuringTimeoutMs) unsecured.push_back(handle);
+    }
+    for (uint16_t handle : unsecured) {
+        Link* found = link(handle);
+        if (found == nullptr) continue;
+        found->central = CentralPairing{};
+        found->keyAsked = false;
+        securityDone(*found, nowMs);
+    }
     std::vector<uint32_t> expired;
     for (const auto& [id, pending] : mPending) {
-        if (nowMs - pending.sentMs >= kHostTimeoutMs) expired.push_back(id);
+        if (!pending.wait && nowMs - pending.sentMs >= kHostTimeoutMs) expired.push_back(id);
     }
     for (uint32_t id : expired) {
         const Pending asked = mPending[id];
@@ -1545,7 +1696,22 @@ void Controller::tick(int64_t nowMs) {
         }
         mPending.erase(id);
     }
-    initiate(nowMs);
+}
+
+int64_t Controller::nextDeadline() const {
+    int64_t next = -1;
+    auto sooner = [&](int64_t at) {
+        if (next < 0 || at < next) next = at;
+    };
+    if (mOpen && !mAdapterKnown) sooner(mOpenedMs + kAdapterWaitMs);
+    if (mInquiry) sooner(mInquiryEndMs);
+    for (const auto& [id, pending] : mPending) {
+        if (!pending.wait) sooner(pending.sentMs + kHostTimeoutMs);
+    }
+    for (const auto& [handle, link] : mLinks) {
+        if (link.securing) sooner(link.securingSinceMs + kSecuringTimeoutMs);
+    }
+    return next;
 }
 
 }  // namespace dsa::bluetooth

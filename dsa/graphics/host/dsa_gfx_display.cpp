@@ -18,6 +18,7 @@
 #include "dsa_gfx_backend.h"
 #include "dsa_frame_crop.h"
 #include "dsa_gfx_display.h"
+#include "dsa_gfx_memory.h"
 
 #include <algorithm>
 #include <chrono>
@@ -806,6 +807,8 @@ void run(Presenter* presenter) {
                     presenter->buffers.erase(display_id);
                 }
             }
+            /* What the window's display held may now be the trim's to give back. */
+            dsa_gfx_trim_work();
         }
         for (const auto& [display_id, frame] : frames) {
             CopyHold hold(frame.color_buffer);
@@ -1828,6 +1831,10 @@ void run(PixelPresenter* presenter) {
             for (uint32_t display_id : forget) {
                 forget_display(*presenter, display_id);
             }
+        }
+        if (!forget.empty()) {
+            /* What the window's display held may now be the trim's to give back. */
+            dsa_gfx_trim_work();
         }
 #endif
         for (const auto& [display_id, frame] : frames) {

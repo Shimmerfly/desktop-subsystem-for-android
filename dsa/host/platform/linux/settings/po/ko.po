@@ -1263,8 +1263,8 @@ msgstr "제거됨. Android를 다시 시작할 때까지 Google 앱이 남아 �
 msgid "Installed: {0}."
 msgstr "설치됨: {0}."
 
-msgid "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now."
-msgstr "{0}의 이미지를 다시 만들어야 해서 Android가 Google 앱 없이 시작합니다. DSA가 이미지를 만들 패키지를 다시 내려받지 못했으며, 나중에 다시 시도합니다. 지금 하려면 Google Play를 다시 설치하세요."
+msgid "{0} needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now."
+msgstr "{0}의 이미지를 다시 만들어야 해서 Android가 Google 앱 없이 시작합니다.\nDSA가 이미지를 만들 패키지를 다시 내려받지 못했으며, 나중에 다시 시도합니다.\n지금 하려면 Google Play를 다시 설치하세요."
 
 msgid "Not installed."
 msgstr "설치되지 않음."
@@ -1275,8 +1275,8 @@ msgstr "LiteGapps 프로젝트에서 받음: {0}"
 msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
 msgstr "Android {1}용 LiteGapps 패키지의 Google Play 서비스 {0}: {2}"
 
-msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
-msgstr "이 패키지의 Google Play 서비스는 이 Android에서 동작하지 않아 Google 로그인이 실패합니다.\n다음에 Android가 시작할 때 DSA가 이 Android용과 다음 Android 버전용 패키지를 다시 내려받아 뒤의 것에서 서비스를 가져옵니다. 지금 하려면 Google Play를 다시 설치하세요.\n그때까지는 지금 이미지를 계속 쓰며, 내려받지 못하면 DSA가 나중에 다시 시도합니다.\nDSA는 내려받은 패키지를 보관하지 않습니다. 이미지를 만들면 바로 지웁니다."
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts,\nDSA downloads the packages for this Android and the next Android version again and takes the services from the latter.\nInstall Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "이 패키지의 Google Play 서비스는 이 Android에서 동작하지 않아 Google 로그인이 실패합니다.\n다음에 Android가 시작할 때\nDSA가 이 Android용과 다음 Android 버전용 패키지를 다시 내려받아 뒤의 것에서 서비스를 가져옵니다.\n지금 하려면 Google Play를 다시 설치하세요.\n그때까지는 지금 이미지를 계속 쓰며, 내려받지 못하면 DSA가 나중에 다시 시도합니다.\nDSA는 내려받은 패키지를 보관하지 않습니다. 이미지를 만들면 바로 지웁니다."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Google Play를 받아 설치하고 있습니다. 몇 분 걸릴 수 있습니다."
@@ -1882,8 +1882,14 @@ msgstr "Android를 멈췄다가 다시 시작합니다.\n\n앱 창이 닫힙니�
 msgid "Alternative stores"
 msgstr "대체 스토어"
 
-msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
-msgstr "DSA가 스토어를 공식 사이트에서 받아 서명한 곳을 확인한 뒤 다른 앱처럼 설치합니다. DSA에는 이 스토어들이 들어 있지 않으며, 각 이름은 그 소유자의 상표입니다. 설치한 스토어는 다른 앱처럼 앱 목록에 보이며, 지울 때도 앱 목록에서 지웁니다."
+msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
+msgstr "DSA가 스토어를 공식 사이트에서 받아 서명한 곳을 확인한 뒤 다른 앱처럼 설치합니다.\nDSA에는 이 스토어들이 들어 있지 않으며, 각 이름은 그 소유자의 상표입니다.\n설치한 스토어는 다른 앱처럼 앱 목록에 보이며, 지울 때도 앱 목록에서 지웁니다."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "Google Play가 설치되어 있어 설치할 수 없습니다. microG는 같은 패키지 이름을 씁니다. 먼저 Google Play를 제거하세요."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "microG가 설치되어 있어 설치할 수 없습니다. Google Play는 같은 패키지 이름을 씁니다. 먼저 microG를 제거하세요."
 
 msgid "Installed, version {0}"
 msgstr "설치됨, 버전 {0}"
@@ -1894,8 +1900,8 @@ msgstr "받아서 설치하는 중…"
 msgid "Not installed: {0}"
 msgstr "설치하지 못했습니다: {0}"
 
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "여러 프로세스가 함께 쓰는 메모리입니다. 창 화면과 그래픽 버퍼가 여기에 들어갑니다. 쓰던 앱을 닫으면 풀립니다."
+msgid "Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."
+msgstr "여러 프로세스가 함께 쓰는 메모리입니다. 창 화면과 그래픽 버퍼가 여기에 들어갑니다.\n쓰던 앱을 닫으면 풀립니다."
 
 msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
 msgstr "지금 아무것도 쓰지 않는 메모리입니다. Android가 PC에 돌려주므로 PC의 RAM을 차지하지 않습니다."
@@ -1953,3 +1959,149 @@ msgstr "추가함 · {0}"
 
 msgid "The game settings could not be read or changed"
 msgstr "게임 설정을 읽거나 바꾸지 못했습니다"
+
+msgid "Game controllers"
+msgstr "게임 컨트롤러"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Linux가 아는 컨트롤러입니다. Android에 연결한 컨트롤러는 지금 쓰는 창의 앱으로 갑니다."
+
+msgid "No game controller is connected."
+msgstr "연결된 게임 컨트롤러가 없습니다."
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "데스크톱에 로그인하면 컨트롤러를 읽습니다."
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "배터리 약 {0}%"
+
+msgid "Wired"
+msgstr "유선"
+
+msgid "Wireless"
+msgstr "무선"
+
+msgid "Bluetooth"
+msgstr "블루투스"
+
+msgid "Connection unknown"
+msgstr "연결 방식 모름"
+
+msgid "Connect to Android"
+msgstr "Android에 연결"
+
+msgid "Input test"
+msgstr "입력 시험"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "단추: {0}\n왼쪽 스틱 {1}, {2} · 오른쪽 스틱 {3}, {4}\n트리거 {5}, {6}"
+
+msgid "none"
+msgstr "없음"
+
+msgid "Vibrate"
+msgstr "진동"
+
+msgid "Keyboard to touch mapping"
+msgstr "키보드 키 터치 매핑"
+
+msgid "Key maps"
+msgstr "키 매핑"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "터치만 받는 게임을 키보드와 마우스로 합니다. 게임을 열고 Ctrl+Shift+E를 누르거나 창 메뉴에서 키 매핑을 고르십시오.\n게임 중에 Ctrl+Shift+K로 매핑을 켜고 끄며, Ctrl+Shift+H로 키 표시를 보이거나 감춥니다."
+
+msgid "Import"
+msgstr "가져오기"
+
+msgid "Export"
+msgstr "내보내기"
+
+msgid "Delete"
+msgstr "삭제"
+
+msgid "No game has a key map yet."
+msgstr "아직 키 매핑이 있는 게임이 없습니다."
+
+msgid "{0} controls: {1}"
+msgstr "컨트롤 {0}개: {1}"
+
+msgid "Export the key map"
+msgstr "키 매핑 내보내기"
+
+msgid "Import a key map"
+msgstr "키 매핑 가져오기"
+
+msgid "DSA key maps (*.json)"
+msgstr "DSA 키 매핑 (*.json)"
+
+msgid "Who approves root requests"
+msgstr "루트 권한 요청을 승인하는 사람"
+
+msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
+Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "이 계정만의 설정입니다. 요청마다 관리자가 승인하고, 다른 계정이 승인했으면 이어서 내 암호로 확인합니다. 본인만이면 내 암호로 본인인지만 확인합니다.
+본인만으로 바꾸려면 관리자 승인이 한 번 필요하고, 되돌릴 때는 필요하지 않습니다."
+
+msgid "An administrator (default)"
+msgstr "관리자(기본)"
+
+msgid "Only you"
+msgstr "본인만"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit이 승인한 관리자를 기록하지 않음"
+
+msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "이 PC의 polkit은 루트 요청을 승인한 관리자를 기록하지 않습니다. 기록하려면 polkit의 로그 수준을 INFO로 낮추세요. polkit이 다시 시작할 때까지 유지됩니다: {0}"
+
+msgid "Managed by your organization"
+msgstr "조직에서 관리함"
+
+msgid "Open (default)"
+msgstr "제한 없음(기본)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "다른 Android처럼 모든 설치를 허용합니다."
+
+msgid "Block external APKs"
+msgstr "외부 APK 차단"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "스토어 앱에서 하는 설치와 허용 목록의 인증서로 서명한 APK만 설치됩니다."
+
+msgid "Allowlist only"
+msgstr "허용 목록만"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "허용 목록의 인증서로 서명한 APK만 설치됩니다. 스토어 앱에서 설치할 때도 같습니다."
+
+msgid "Any app this certificate signs"
+msgstr "이 인증서로 서명한 모든 앱"
+
+msgid "Management"
+msgstr "관리"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Android에 설치할 수 있는 앱을 정합니다. 이 컴퓨터의 모든 사용자에게 적용됩니다.\n제한을 풀 때는 관리자 권한을 묻고, 제한을 강화할 때는 묻지 않습니다."
+
+msgid "The install policy was not changed"
+msgstr "설치 정책을 바꾸지 못했습니다"
+
+msgid "Install allowlist"
+msgstr "설치 허용 목록"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "목록의 인증서로 서명한 앱은 어느 모드에서나 설치할 수 있습니다.\n인증서의 SHA-256을 입력하십시오. 그 앱만 허용하려면 한 칸 띄우고 패키지 이름을 덧붙이십시오."
+
+msgid "Add a certificate"
+msgstr "인증서 추가"
+
+msgid "The allowlist was not changed"
+msgstr "허용 목록을 바꾸지 못했습니다"
+
+msgid "The allowlist is empty."
+msgstr "허용 목록이 비어 있습니다."

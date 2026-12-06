@@ -1263,8 +1263,8 @@ msgstr "Đã gỡ bỏ. Các ứng dụng Google vẫn ở trong Android cho đ�
 msgid "Installed: {0}."
 msgstr "Đã cài: {0}."
 
-msgid "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now."
-msgstr "Cần tạo lại ảnh của {0}, nên Android khởi động mà không có ứng dụng Google. DSA không tải lại được các gói để tạo ảnh và sẽ thử lại sau. Hãy cài lại Google Play để làm việc này ngay."
+msgid "{0} needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now."
+msgstr "Cần tạo lại ảnh của {0}, nên Android khởi động mà không có ứng dụng Google.\nDSA không tải lại được các gói để tạo ảnh và sẽ thử lại sau.\nHãy cài lại Google Play để làm việc này ngay."
 
 msgid "Not installed."
 msgstr "Chưa cài đặt."
@@ -1275,8 +1275,8 @@ msgstr "Tải từ dự án LiteGapps: {0}"
 msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
 msgstr "Dịch vụ Google Play {0} từ gói LiteGapps cho Android {1}: {2}"
 
-msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
-msgstr "Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.\nLần tới khi Android khởi động, DSA tải lại các gói cho Android này và cho phiên bản Android tiếp theo, rồi lấy dịch vụ từ gói sau. Hãy cài lại Google Play để làm việc này ngay.\nTrong lúc đó ảnh hiện tại vẫn được dùng, và nếu DSA không tải được, nó sẽ thử lại sau.\nDSA không giữ gói nào đã tải: nó xóa chúng ngay khi tạo xong ảnh."
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts,\nDSA downloads the packages for this Android and the next Android version again and takes the services from the latter.\nInstall Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.\nLần tới khi Android khởi động,\nDSA tải lại các gói cho Android này và cho phiên bản Android tiếp theo, rồi lấy dịch vụ từ gói sau.\nHãy cài lại Google Play để làm việc này ngay.\nTrong lúc đó ảnh hiện tại vẫn được dùng, và nếu DSA không tải được, nó sẽ thử lại sau.\nDSA không giữ gói nào đã tải: nó xóa chúng ngay khi tạo xong ảnh."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Đang tải và cài Google Play. Việc này có thể mất vài phút."
@@ -1878,8 +1878,14 @@ msgstr "Android dừng rồi khởi động lại.\n\nCác cửa sổ ứng dụ
 msgid "Alternative stores"
 msgstr "Cửa hàng thay thế"
 
-msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
-msgstr "DSA tải cửa hàng từ trang chính thức, kiểm tra ai đã ký và cài đặt như mọi ứng dụng khác. DSA không đi kèm các cửa hàng này, và mỗi tên là nhãn hiệu của chủ sở hữu. Các cửa hàng đã cài xuất hiện trong danh sách ứng dụng như mọi ứng dụng khác, và bạn gỡ chúng ngay tại đó."
+msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
+msgstr "DSA tải cửa hàng từ trang chính thức, kiểm tra ai đã ký và cài đặt như mọi ứng dụng khác.\nDSA không đi kèm các cửa hàng này, và mỗi tên là nhãn hiệu của chủ sở hữu.\nCác cửa hàng đã cài xuất hiện trong danh sách ứng dụng như mọi ứng dụng khác, và bạn gỡ chúng ngay tại đó."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "Không khả dụng khi Google Play đang được cài đặt: microG dùng cùng tên gói. Hãy gỡ Google Play trước."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "Không khả dụng khi microG đang được cài đặt: Google Play dùng cùng tên gói. Hãy gỡ cài đặt microG trước."
 
 msgid "Installed, version {0}"
 msgstr "Đã cài đặt, phiên bản {0}"
@@ -1890,8 +1896,8 @@ msgstr "Đang tải và cài đặt…"
 msgid "Not installed: {0}"
 msgstr "Chưa cài đặt: {0}"
 
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "Bộ nhớ nhiều tiến trình dùng chung, như hình ảnh cửa sổ và bộ đệm đồ họa. Được giải phóng khi các ứng dụng dùng nó đóng lại."
+msgid "Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."
+msgstr "Bộ nhớ nhiều tiến trình dùng chung, như hình ảnh cửa sổ và bộ đệm đồ họa.\nĐược giải phóng khi các ứng dụng dùng nó đóng lại."
 
 msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
 msgstr "Bộ nhớ hiện không có gì dùng. Android trả lại cho PC, nên nó không chiếm RAM của PC."
@@ -1949,3 +1955,149 @@ msgstr "Đã thêm · {0}"
 
 msgid "The game settings could not be read or changed"
 msgstr "Không thể đọc hoặc thay đổi cài đặt trò chơi"
+
+msgid "Game controllers"
+msgstr "Tay cầm chơi game"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Các tay cầm Linux nhận ra. Tay cầm đã kết nối với Android sẽ gửi tới ứng dụng của cửa sổ bạn đang dùng."
+
+msgid "No game controller is connected."
+msgstr "Chưa có tay cầm nào được kết nối."
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "Tay cầm được đọc khi bạn đăng nhập vào màn hình nền."
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "Pin khoảng {0}%"
+
+msgid "Wired"
+msgstr "Có dây"
+
+msgid "Wireless"
+msgstr "Không dây"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+msgid "Connection unknown"
+msgstr "Không rõ kiểu kết nối"
+
+msgid "Connect to Android"
+msgstr "Kết nối với Android"
+
+msgid "Input test"
+msgstr "Kiểm tra đầu vào"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "Nút: {0}\nCần trái {1}, {2} · Cần phải {3}, {4}\nCò {5}, {6}"
+
+msgid "none"
+msgstr "không có"
+
+msgid "Vibrate"
+msgstr "Rung"
+
+msgid "Keyboard to touch mapping"
+msgstr "Gán phím bàn phím thành chạm"
+
+msgid "Key maps"
+msgstr "Gán phím"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "Chơi game chỉ nhận cảm ứng bằng bàn phím và chuột. Mở game rồi nhấn Ctrl+Shift+E, hoặc chọn Gán phím trong menu cửa sổ.\nKhi chơi, Ctrl+Shift+K bật hoặc tắt gán phím và Ctrl+Shift+H hiện hoặc ẩn gợi ý phím."
+
+msgid "Import"
+msgstr "Nhập"
+
+msgid "Export"
+msgstr "Xuất"
+
+msgid "Delete"
+msgstr "Xóa"
+
+msgid "No game has a key map yet."
+msgstr "Chưa có game nào được gán phím."
+
+msgid "{0} controls: {1}"
+msgstr "{0} điều khiển: {1}"
+
+msgid "Export the key map"
+msgstr "Xuất gán phím"
+
+msgid "Import a key map"
+msgstr "Nhập gán phím"
+
+msgid "DSA key maps (*.json)"
+msgstr "Gán phím DSA (*.json)"
+
+msgid "Who approves root requests"
+msgstr "Ai phê duyệt yêu cầu root"
+
+msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
+Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "Cài đặt riêng của tài khoản bạn. Quản trị viên phê duyệt mỗi yêu cầu, và nếu tài khoản khác phê duyệt thì tiếp theo là mật khẩu của chính bạn. Với Chỉ bạn, chỉ mật khẩu của bạn xác minh đó là bạn.
+Chuyển sang Chỉ bạn cần quản trị viên phê duyệt một lần; chuyển lại thì không cần."
+
+msgid "An administrator (default)"
+msgstr "Quản trị viên (mặc định)"
+
+msgid "Only you"
+msgstr "Chỉ bạn"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit không ghi lại quản trị viên đã phê duyệt"
+
+msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "polkit trên PC này không ghi lại quản trị viên đã phê duyệt yêu cầu root. Để ghi lại, hãy hạ mức nhật ký của polkit xuống INFO, có hiệu lực cho đến khi polkit khởi động lại: {0}"
+
+msgid "Managed by your organization"
+msgstr "Do tổ chức của bạn quản lý"
+
+msgid "Open (default)"
+msgstr "Mở (mặc định)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "Mọi lượt cài đặt đều được phép, như trên mọi Android."
+
+msgid "Block external APKs"
+msgstr "Chặn APK bên ngoài"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "Cho phép cài đặt từ một ứng dụng cửa hàng và các APK được ký bằng chứng chỉ có trong danh sách cho phép."
+
+msgid "Allowlist only"
+msgstr "Chỉ danh sách cho phép"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "Chỉ cài được APK ký bằng chứng chỉ có trong danh sách cho phép, kể cả từ ứng dụng cửa hàng."
+
+msgid "Any app this certificate signs"
+msgstr "Mọi ứng dụng do chứng chỉ này ký"
+
+msgid "Management"
+msgstr "Quản lý"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Các ứng dụng mà Android được cài. Áp dụng cho mọi người dùng của máy tính này.\nNới lỏng sẽ hỏi quyền của quản trị viên; thắt chặt thì không."
+
+msgid "The install policy was not changed"
+msgstr "Chính sách cài đặt chưa được thay đổi"
+
+msgid "Install allowlist"
+msgstr "Danh sách cho phép cài đặt"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "Ứng dụng ký bằng chứng chỉ trong danh sách cài được ở mọi chế độ.\nHãy nhập SHA-256 của chứng chỉ, rồi thêm tên gói sau một dấu cách để chỉ cho phép ứng dụng đó."
+
+msgid "Add a certificate"
+msgstr "Thêm chứng chỉ"
+
+msgid "The allowlist was not changed"
+msgstr "Danh sách cho phép chưa được thay đổi"
+
+msgid "The allowlist is empty."
+msgstr "Danh sách cho phép đang trống."

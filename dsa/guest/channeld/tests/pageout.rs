@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use dsa_guest_channeld::pageout::{
@@ -367,7 +366,7 @@ fn frame(body: Body) -> Vec<u8> {
 
 #[test]
 fn nfr2_the_router_says_which_packages_have_a_window() {
-    let (to_host, _host) = mpsc::channel();
+    let (to_host, _host) = dsa_guest_channeld::to_host::channel();
     let router = Router::new(to_host, |_| Err("no agent here".to_string()));
     router
         .from_guest(

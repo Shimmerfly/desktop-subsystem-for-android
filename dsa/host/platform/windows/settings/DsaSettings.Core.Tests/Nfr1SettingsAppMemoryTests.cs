@@ -59,17 +59,11 @@ public class Nfr1SettingsAppMemoryTests
         Assert.False(PagePolling.ShouldPoll(loaded: true, windowVisible: true, windowMinimized: true));
         Assert.False(PagePolling.ShouldPoll(loaded: true, windowVisible: false, windowMinimized: false));
         Assert.False(PagePolling.ShouldPoll(loaded: false, windowVisible: true, windowMinimized: false));
-        var pages = Path.GetDirectoryName(Find("DsaSettings", "Pages", "MemoryPage.xaml.cs"))!;
-        foreach (var file in Directory.GetFiles(pages, "*.xaml.cs"))
-        {
-            var code = File.ReadAllText(file);
-            if (!code.Contains("DispatcherTimer"))
-            {
-                continue;
-            }
-            Assert.Contains("PollingTimers.Attach(this", code);
-            Assert.DoesNotMatch(@"_\w*[tT]imer\.Start\(\)", code);
-        }
+        // The one dsa process that follows the service runs only while a page is shown, and
+        // ends when none is.
+        var follow = File.ReadAllText(Find("DsaSettings", "StatusFollow.cs"));
+        Assert.Contains("PagePolling.ShouldPoll(", follow);
+        Assert.Contains("running.Cancel();", follow);
     }
 
     [Fact]
@@ -118,8 +112,8 @@ public class Nfr1SettingsAppMemoryTests
             Assert.True(compaction.Polled());
         }
         Assert.Equal(new MemoryTrim(true, false), MemoryTrim.After(WindowChange.Polled));
-        var timers = File.ReadAllText(Find("DsaSettings", "PollingTimers.cs"));
-        Assert.Contains("WorkingSetTrim.Polled(", timers);
+        var follow = File.ReadAllText(Find("DsaSettings", "StatusFollow.cs"));
+        Assert.Contains("WorkingSetTrim.Polled(", follow);
     }
 
     [Fact]

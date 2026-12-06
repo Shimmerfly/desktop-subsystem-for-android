@@ -23,11 +23,11 @@ guest are platform neutral so Linux and macOS hosts can follow.
   - `dsa/kernel/`: the guest kernel configuration (binder built in) and its build.
   - `dsa/apps/`: the default apps the image ships, as patches over pinned upstream sources
     (LineageOS apps and AOSP DocumentsUI) and the scripts that fetch and build them.
-- `docs/INTENT.md`: why the project exists, decisions (D1 to D13), rejected alternatives.
+- `docs/INTENT.md`: why the project exists, decisions (D1 onward), rejected alternatives.
 - `docs/RESEARCH.md`: the investigations behind decisions: what was checked, how, and what
   was found.
 - `docs/SPEC.md`: requirements (`FR-*`, `NFR-*`, `PR-*`) with acceptance criteria.
-- `PROJECT.md`: scope, milestones (M0 to M9), open questions.
+- `PROJECT.md`: the roadmap: what comes next, deferred work, and questions not decided yet.
 
 The layout above is the agreed shape. Most of those folders do not exist yet; a folder is
 created by the first change that puts real code in it.
@@ -57,6 +57,13 @@ created by the first change that puts real code in it.
    evidence, so it is never made on an agent's own judgement.
 6. Resolved open questions are removed from `PROJECT.md` and recorded as decisions in
    INTENT and SPEC, once the question has actually been answered by the person who asked it.
+7. **`PROJECT.md` is kept current by these events, without being asked each time.** Every
+   release updates it in the release's own change: what the release finished leaves the
+   roadmap (CHANGELOG keeps it). Work that is deferred, or a question left for the owner, is
+   added in the change that defers or raises it, and other documents point to that entry
+   instead of keeping lists of their own. Any other edit to `PROJECT.md` still waits to be
+   asked for (2). Before this rule it went unchanged from 2026-11-08 past two releases,
+   because nothing ever called for an edit.
 
 ## Branches
 

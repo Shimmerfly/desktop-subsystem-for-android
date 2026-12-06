@@ -1263,8 +1263,8 @@ msgstr "已移除。在 Android 重启之前，Google 应用仍保留在 Android
 msgid "Installed: {0}."
 msgstr "已安装：{0}。"
 
-msgid "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now."
-msgstr "需要重新制作 {0} 的映像，因此 Android 启动时没有 Google 应用。DSA 无法重新下载制作映像所需的软件包，稍后会再试。要立即完成，请重新安装 Google Play。"
+msgid "{0} needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now."
+msgstr "需要重新制作 {0} 的映像，因此 Android 启动时没有 Google 应用。\nDSA 无法重新下载制作映像所需的软件包，稍后会再试。\n要立即完成，请重新安装 Google Play。"
 
 msgid "Not installed."
 msgstr "未安装。"
@@ -1275,8 +1275,8 @@ msgstr "从 LiteGapps 项目下载：{0}"
 msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
 msgstr "来自 Android {1} 版 LiteGapps 软件包的 Google Play 服务 {0}：{2}"
 
-msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
-msgstr "此软件包中的 Google Play 服务无法在此 Android 上运行，因此 Google 登录会失败。\n下次 Android 启动时，DSA 会重新下载适用于此 Android 和下一个 Android 版本的软件包，并从后者获取服务。要立即完成，请重新安装 Google Play。\n在此之前仍使用现有映像；如果 DSA 无法下载，会稍后再试。\nDSA 不保留任何已下载的软件包：映像制作完成后立即删除。"
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts,\nDSA downloads the packages for this Android and the next Android version again and takes the services from the latter.\nInstall Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "此软件包中的 Google Play 服务无法在此 Android 上运行，因此 Google 登录会失败。\n下次 Android 启动时，\nDSA 会重新下载适用于此 Android 和下一个 Android 版本的软件包，并从后者获取服务。\n要立即完成，请重新安装 Google Play。\n在此之前仍使用现有映像；如果 DSA 无法下载，会稍后再试。\nDSA 不保留任何已下载的软件包：映像制作完成后立即删除。"
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "正在下载并安装 Google Play。这可能需要几分钟。"
@@ -1878,8 +1878,14 @@ msgstr "Android 会停止并重新启动。\n\n它的应用窗口会关闭。启
 msgid "Alternative stores"
 msgstr "其他应用商店"
 
-msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
-msgstr "DSA 从官方网站下载应用商店，确认签名者后，像其他应用一样安装。DSA 不附带这些应用商店，各名称是其所有者的商标。已安装的应用商店会像其他应用一样显示在应用列表中，卸载也在应用列表中进行。"
+msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
+msgstr "DSA 从官方网站下载应用商店，确认签名者后，像其他应用一样安装。\nDSA 不附带这些应用商店，各名称是其所有者的商标。\n已安装的应用商店会像其他应用一样显示在应用列表中，卸载也在应用列表中进行。"
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "已安装 Google Play 时不可用：microG 使用相同的软件包名称。请先移除 Google Play。"
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "已安装 microG 时不可用：Google Play 使用相同的软件包名称。请先卸载 microG。"
 
 msgid "Installed, version {0}"
 msgstr "已安装，版本 {0}"
@@ -1890,8 +1896,8 @@ msgstr "正在下载并安装…"
 msgid "Not installed: {0}"
 msgstr "未安装：{0}"
 
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "多个进程共用的内存，例如窗口画面和图形缓冲区。使用它的应用关闭后即释放。"
+msgid "Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."
+msgstr "多个进程共用的内存，例如窗口画面和图形缓冲区。\n使用它的应用关闭后即释放。"
 
 msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
 msgstr "当前没有任何东西在用的内存。Android 会把它还给电脑，因此不占用电脑的内存。"
@@ -1949,3 +1955,149 @@ msgstr "已添加 · {0}"
 
 msgid "The game settings could not be read or changed"
 msgstr "无法读取或更改游戏设置"
+
+msgid "Game controllers"
+msgstr "游戏控制器"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Linux 识别到的控制器。连接到 Android 的控制器会输入到你正在使用的窗口的应用。"
+
+msgid "No game controller is connected."
+msgstr "未连接游戏控制器。"
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "登录桌面后即可读取控制器。"
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "电量约 {0}%"
+
+msgid "Wired"
+msgstr "有线"
+
+msgid "Wireless"
+msgstr "无线"
+
+msgid "Bluetooth"
+msgstr "蓝牙"
+
+msgid "Connection unknown"
+msgstr "连接方式未知"
+
+msgid "Connect to Android"
+msgstr "连接到 Android"
+
+msgid "Input test"
+msgstr "输入测试"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "按钮: {0}\n左摇杆 {1}, {2} · 右摇杆 {3}, {4}\n扳机 {5}, {6}"
+
+msgid "none"
+msgstr "无"
+
+msgid "Vibrate"
+msgstr "振动"
+
+msgid "Keyboard to touch mapping"
+msgstr "键盘触控映射"
+
+msgid "Key maps"
+msgstr "按键映射"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "用键盘和鼠标玩只支持触控的游戏。打开游戏后按 Ctrl+Shift+E，或在窗口菜单中选择按键映射。\n游戏时按 Ctrl+Shift+K 开启或关闭映射，按 Ctrl+Shift+H 显示或隐藏按键提示。"
+
+msgid "Import"
+msgstr "导入"
+
+msgid "Export"
+msgstr "导出"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "No game has a key map yet."
+msgstr "还没有游戏设置按键映射。"
+
+msgid "{0} controls: {1}"
+msgstr "{0} 个控件: {1}"
+
+msgid "Export the key map"
+msgstr "导出按键映射"
+
+msgid "Import a key map"
+msgstr "导入按键映射"
+
+msgid "DSA key maps (*.json)"
+msgstr "DSA 按键映射 (*.json)"
+
+msgid "Who approves root requests"
+msgstr "由谁批准 root 请求"
+
+msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
+Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "这是你自己的设置。每次请求都由管理员批准，如果是其他帐户批准，随后用你自己的密码验证。选择仅限本人时，只用你自己的密码验证是你本人。
+切换为仅限本人需要管理员批准一次，切换回来则不需要。"
+
+msgid "An administrator (default)"
+msgstr "管理员 (默认)"
+
+msgid "Only you"
+msgstr "仅限本人"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit 不记录批准的管理员"
+
+msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "此电脑的 polkit 不会记录批准 root 请求的管理员。要记录它，请将 polkit 的日志级别降低到 INFO，此设置在 polkit 重新启动前有效：{0}"
+
+msgid "Managed by your organization"
+msgstr "由您的组织管理"
+
+msgid "Open (default)"
+msgstr "不限制 (默认)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "与任何 Android 一样，允许所有安装。"
+
+msgid "Block external APKs"
+msgstr "阻止外部 APK"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "只允许通过商店应用安装，以及由允许列表中的证书签名的 APK。"
+
+msgid "Allowlist only"
+msgstr "仅限允许列表"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "只有由允许列表中的证书签名的 APK 才能安装，来自商店应用也一样。"
+
+msgid "Any app this certificate signs"
+msgstr "此证书签名的所有应用"
+
+msgid "Management"
+msgstr "管理"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "决定 Android 可以安装哪些应用。此设置适用于这台电脑的所有用户。\n放宽限制时会请求管理员权限，收紧限制则不会。"
+
+msgid "The install policy was not changed"
+msgstr "安装策略未更改"
+
+msgid "Install allowlist"
+msgstr "安装允许列表"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "由列表中的证书签名的应用在任何模式下都可以安装。\n请输入证书的 SHA-256。如只允许某个应用，请在空格后加上其软件包名称。"
+
+msgid "Add a certificate"
+msgstr "添加证书"
+
+msgid "The allowlist was not changed"
+msgstr "允许列表未更改"
+
+msgid "The allowlist is empty."
+msgstr "允许列表为空。"

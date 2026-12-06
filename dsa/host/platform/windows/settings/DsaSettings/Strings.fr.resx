@@ -1036,6 +1036,10 @@ Il n'est ni affilié à Microsoft ou Google, ni approuvé ou parrainé par eux.<
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android is a trademark of Google LLC.</value>
   </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
+  </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>Impossible d'ouvrir le dossier</value>
   </data>
@@ -2557,6 +2561,33 @@ Utilisez Modifier en tant qu'administrateur, et Windows demandera l'autorisation
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Chaque demande est consignée dans le journal du service avec l'application, l'heure, la décision et la commande.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Qui approuve les demandes root</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Un réglage propre à votre compte. Passer à Vous seul demande une fois l'approbation d'un administrateur ; revenir en arrière n'en demande aucune.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>Un administrateur (par défaut)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Vous seul</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Activer les demandes root</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Choisissez qui approuve les demandes root de vos applications Android. Vous pourrez le changer plus tard sur cette page.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>Le Contrôle de compte d'utilisateur demande à un administrateur à chaque fois. Si un autre compte approuve, Windows Hello vérifie ensuite qu'il s'agit bien de vous.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>À chaque fois, Windows Hello (ou votre mot de passe Windows) vérifie seulement qu'il s'agit bien de vous. Un administrateur approuve ce choix une fois.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Activer</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Choisissez le niveau de chaque application dans la page Applications. Chaque utilisateur choisit pour les applications de son Android.</value>
   </data>
@@ -2767,6 +2798,12 @@ Obtenez la version x86_64 ou arm64-v8a de l'application.</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Ouvrir</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Indisponible tant que Google Play est installé : microG utilise les mêmes noms de paquets. Supprimez d'abord Google Play.</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>Indisponible tant que microG est installé : Google Play utilise les mêmes noms de paquets. Désinstallez d'abord microG.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Jeux</value>
   </data>
@@ -2909,5 +2946,92 @@ Mappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le ma
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Mappages des touches DSA (*.json)</value>
+  </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>La stratégie de l'organisation a bloqué cette installation</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>{0} ne peut pas être installée sur ce PC : {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>Géré par votre organisation</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>Gestion</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>La modification n'a pas été faite</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>En attente de l'accord d'un administrateur</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>Ce changement autorise plus d'applications : Windows demande donc l'accord d'un administrateur du PC. Il s'applique une fois accordé.</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>Installation d'applications</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>Les applications qu'Android peut installer sur ce PC, pour tous. Un mode plus ouvert demande l'accord d'un administrateur.</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>Ouvert</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>Toutes les installations sont autorisées, quelle que soit la provenance de l'application.</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>Bloquer les APK externes</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>Seulement les applications des boutiques installées et les APK dont le signataire est dans la liste autorisée.</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>Liste autorisée uniquement</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>Seulement les applications dont le signataire est dans la liste autorisée, boutiques comprises.</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>Signataires autorisés</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>Les applications signées par ces certificats s'installent dans les modes restreints : toutes, ou un seul paquet.</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>Aucun signataire dans la liste autorisée pour l'instant.</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>Toutes les applications signées par ce certificat</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>SHA-256 du certificat : {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>Supprimer</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>Ajouter un signataire</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>Collez le SHA-256 du certificat, et un paquet pour n'autoriser que cette application. L'ajout demande un accord.</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256, 64 chiffres hexadécimaux (deux-points acceptés)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>SHA-256 du certificat</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>Nom du paquet (facultatif), comme com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>Nom du paquet</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>Ajouter</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>Le SHA-256 d'un certificat compte 64 chiffres hexadécimaux (0 à 9 et A à F), avec ou sans deux-points.</value>
   </data>
 </root>

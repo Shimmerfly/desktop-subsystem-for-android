@@ -49,7 +49,9 @@ public enum ApkInstallKind
 /// APK's, and <see cref="Apks"/>, <see cref="Obbs"/> and <see cref="TotalSize"/> say what
 /// installing it sends. <see cref="RunsArm64"/> says whether this PC's Android runs arm64-v8a
 /// code, natively or through its ARM translator, and is null when dsa could not ask the
-/// service.</summary>
+/// service. <see cref="RefusedByPolicy"/> is why this computer's install policy, set by its
+/// administrator or its organization, would refuse the app, in dsa's words; null when it would
+/// not.</summary>
 public sealed record ApkDetails(
     string Package,
     string? Label,
@@ -73,7 +75,8 @@ public sealed record ApkDetails(
     int SplitCount = 0,
     IReadOnlyList<string>? Obbs = null,
     long TotalSize = 0,
-    bool? RunsArm64 = null)
+    bool? RunsArm64 = null,
+    string? RefusedByPolicy = null)
 {
     /// <summary>Whether the file is a split-APK bundle rather than one APK.</summary>
     public bool IsBundle => Format != "apk";
@@ -150,7 +153,8 @@ public sealed record ApkDetails(
             Long(root, "total_size"),
             root.TryGetProperty("runs_arm64", out var arm64) && arm64.ValueKind is JsonValueKind.True or JsonValueKind.False
                 ? arm64.GetBoolean()
-                : null);
+                : null,
+            Text(root, "refused_by_policy") is { Length: > 0 } refused ? refused : null);
     }
 
     private static ApkIcon? ReadIcon(JsonElement icon)

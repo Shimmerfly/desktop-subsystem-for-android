@@ -10,7 +10,6 @@
 //! never seen. Whether the user shared or closed the window goes back to Android.
 
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -30,7 +29,7 @@ const SHARE_WINDOW_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// Shows what the user's Android shares until `stop`.
 pub fn serve(
     mut connector: Box<dyn Connector>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let Some(spool) = crate::paths::UserRoot::current().map(|root| root.share_spool()) else {
@@ -42,7 +41,15 @@ pub fn serve(
     };
     let log = |line: &str| note(logger.as_deref(), line);
     let mut ui = WindowsShareUi;
-    share::serve(&mut *connector, BUILD, &mut ui, &spool, &stop, &log);
+    share::serve(
+        &mut *connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        BUILD,
+        &mut ui,
+        &spool,
+        &stop,
+        &log,
+    );
 }
 
 /// Windows' share window, which includes Nearby sharing.

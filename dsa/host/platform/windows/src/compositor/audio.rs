@@ -6,8 +6,9 @@
 //! in the guest's own format (48 kHz, stereo, 16-bit); Windows converts to the device's mix
 //! format and mixes it with every other program. A thread per stream fills the device's
 //! buffer each time the device asks, from the stream's jitter buffer, and never waits on
-//! the guest. When the user picks another default device, or the device goes away, the
-//! stream moves to the new default within a second.
+//! the guest. When the user picks another default device, or the device goes away, Windows
+//! says so (`IMMNotificationClient`) and the stream moves to the new default at once; with no
+//! device to play on, it waits for Windows to report one. Nothing here wakes on a timer.
 //!
 //! Windows' volume mixer is the only volume the guest's sound has: the guest sends every
 //! output at full scale. Each output's client is in an audio session of the app it plays
@@ -16,6 +17,8 @@
 //! own window program. The session plays at the volume Android gives the app, and takes a new
 //! one when the app sets its volume or a volume key is pressed in Android. A volume or a mute
 //! the user sets on the line is heard through the session's events and goes back to Android.
+//! A change of what an output plays, or of its volume, wakes its thread
+//! ([`AppVolumes::listen`]).
 //! The guest's shared output, which every sound of an app without an output of its own plays
 //! on, is DSA's line.
 
@@ -24,7 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dsa_host_core::app_audio::{session_id, AppStream, AppVolumes};
 use dsa_host_core::audio::{
@@ -33,20 +36,23 @@ use dsa_host_core::audio::{
 };
 use windows::core::{implement, BOOL, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, AudioSessionDisconnectReason, AudioSessionState, IAudioClient,
-    IAudioRenderClient, IAudioSessionControl, IAudioSessionEvents, IAudioSessionEvents_Impl,
-    IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
-    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX,
-    WAVE_FORMAT_PCM,
+    eConsole, eRender, AudioSessionDisconnectReason, AudioSessionState, EDataFlow, ERole,
+    IAudioClient, IAudioRenderClient, IAudioSessionControl, IAudioSessionEvents,
+    IAudioSessionEvents_Impl, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
+    IMMNotificationClient_Impl, ISimpleAudioVolume, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE, WAVEFORMATEX, WAVE_FORMAT_PCM,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
     COINIT_MULTITHREADED,
 };
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
+};
 
 /// The guest's format, which the client asks Windows to convert from.
 pub(super) const FORMAT: DeviceFormat = DeviceFormat {
@@ -57,15 +63,6 @@ pub(super) const FORMAT: DeviceFormat = DeviceFormat {
 
 /// The device buffer each client asks for: 20 ms, in 100 ns units.
 const BUFFER_DURATION: i64 = 20 * 10_000;
-
-/// How often the stream checks which device is the default.
-const DEFAULT_CHECK: Duration = Duration::from_secs(1);
-
-/// How long the stream waits before it opens a device again after one failed.
-const RETRY: Duration = Duration::from_millis(500);
-
-/// How often the stream looks at which app its output plays and how loud.
-const APP_CHECK: Duration = Duration::from_millis(50);
 
 /// The context the window manager's own changes of a session carry, so the session's events
 /// tell them apart from the user's.
@@ -88,6 +85,7 @@ impl DefaultOutput {
 
 struct WasapiPlayback {
     stop: Arc<AtomicBool>,
+    wake: Arc<Wake>,
     device_frames: Arc<AtomicU32>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -101,6 +99,7 @@ impl Playback for WasapiPlayback {
 impl Drop for WasapiPlayback {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.wake.set();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -110,10 +109,12 @@ impl Drop for WasapiPlayback {
 impl AudioDevice for DefaultOutput {
     fn play(&self, name: &str, source: SharedBuffer) -> Result<Box<dyn Playback>, String> {
         let stop = Arc::new(AtomicBool::new(false));
+        let wake = Wake::new()?;
         let device_frames = Arc::new(AtomicU32::new(0));
         let (opened_tx, opened_rx) = mpsc::channel();
         let thread = {
             let stop = Arc::clone(&stop);
+            let wake = Arc::clone(&wake);
             let device_frames = Arc::clone(&device_frames);
             let log = Arc::clone(&self.log);
             let volumes = Arc::clone(&self.volumes);
@@ -126,12 +127,13 @@ impl AudioDevice for DefaultOutput {
                         volumes: &volumes,
                         log: &*log,
                     };
-                    render(&stream, source, &stop, &device_frames, opened_tx)
+                    render(&stream, source, &stop, &wake, &device_frames, opened_tx)
                 })
                 .map_err(|e| format!("no thread to play on: {e}"))?
         };
         let playback = WasapiPlayback {
             stop,
+            wake,
             device_frames,
             thread: Some(thread),
         };
@@ -184,18 +186,168 @@ impl Event {
         }
         Ok(Event(handle))
     }
-
-    /// Whether the event was set within `timeout`.
-    pub(super) fn wait(&self, timeout: Duration) -> bool {
-        // SAFETY: a valid event handle this struct owns.
-        unsafe { WaitForSingleObject(self.0, timeout.as_millis() as u32) == WAIT_OBJECT_0 }
-    }
 }
 
 impl Drop for Event {
     fn drop(&mut self) {
         // SAFETY: the handle CreateEventW returned, closed once.
         unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// An event a stream's thread waits on beside its device's, set when the thread has something
+/// to do that the device does not signal: the stream stops, Windows reports a change of the
+/// audio devices, or what the output plays changed. The reason is in a flag beside it.
+pub(super) struct Wake(Event);
+
+// SAFETY: an event handle may be set and waited on from any thread.
+unsafe impl Send for Wake {}
+// SAFETY: as above; setting it takes no exclusive access.
+unsafe impl Sync for Wake {}
+
+impl Wake {
+    pub(super) fn new() -> Result<Arc<Wake>, String> {
+        Ok(Arc::new(Wake(Event::new()?)))
+    }
+
+    pub(super) fn set(&self) {
+        // SAFETY: a valid event handle this struct owns.
+        unsafe { SetEvent((self.0).0) };
+    }
+
+    /// Sleeps until the event is set.
+    pub(super) fn wait(&self) {
+        // SAFETY: a valid event handle this struct owns.
+        unsafe { WaitForSingleObject((self.0).0, INFINITE) };
+    }
+}
+
+/// What a stream's wait ended on.
+pub(super) enum Woken {
+    /// The device wants sound, or has some.
+    Device,
+    /// The stream's [`Wake`]: look at the flags.
+    Wake,
+}
+
+/// Sleeps until the device's event or the stream's wake is set, with no time limit: a device
+/// that went away is reported through the wake by Windows' notification of the change.
+pub(super) fn wait_either(device: &Event, wake: &Wake) -> Woken {
+    // The wake first, so it is never held back by a device that signals at every period.
+    let handles = [(wake.0).0, device.0];
+    // SAFETY: two valid event handles that outlive the call.
+    let which = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+    if which == WAIT_OBJECT_0 {
+        Woken::Wake
+    } else {
+        Woken::Device
+    }
+}
+
+/// Windows' reports of a change to the audio devices of one direction: the default device
+/// changed, or a device came, went, or was turned on or off. Each sets a flag and the
+/// stream's wake.
+#[implement(IMMNotificationClient)]
+struct EndpointNotices {
+    flow: EDataFlow,
+    changed: Arc<AtomicBool>,
+    wake: Arc<Wake>,
+}
+
+impl EndpointNotices {
+    fn report(&self) {
+        self.changed.store(true, Ordering::SeqCst);
+        self.wake.set();
+    }
+}
+
+impl IMMNotificationClient_Impl for EndpointNotices_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows::core::Result<()> {
+        self.report();
+        Ok(())
+    }
+
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        self.report();
+        Ok(())
+    }
+
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        self.report();
+        Ok(())
+    }
+
+    fn OnDefaultDeviceChanged(
+        &self,
+        flow: EDataFlow,
+        role: ERole,
+        _: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        if flow == self.flow && role == eConsole {
+            self.report();
+        }
+        Ok(())
+    }
+
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
+/// A stream's hearing of Windows' reports of a change to the audio devices; dropping it ends
+/// it.
+pub(super) struct EndpointWatch {
+    enumerator: IMMDeviceEnumerator,
+    client: IMMNotificationClient,
+    changed: Arc<AtomicBool>,
+}
+
+impl EndpointWatch {
+    pub(super) fn start(
+        enumerator: &IMMDeviceEnumerator,
+        flow: EDataFlow,
+        wake: &Arc<Wake>,
+    ) -> Result<EndpointWatch, String> {
+        let changed = Arc::new(AtomicBool::new(false));
+        let client: IMMNotificationClient = EndpointNotices {
+            flow,
+            changed: Arc::clone(&changed),
+            wake: Arc::clone(wake),
+        }
+        .into();
+        // SAFETY: an enumerator of this thread's COM and a client it may call from any thread.
+        unsafe { enumerator.RegisterEndpointNotificationCallback(&client) }
+            .map_err(|e| format!("Windows does not report changes of the audio devices: {e}"))?;
+        Ok(EndpointWatch {
+            enumerator: enumerator.clone(),
+            client,
+            changed,
+        })
+    }
+
+    /// Whether Windows reported a change since the last call.
+    pub(super) fn changed(&self) -> bool {
+        self.changed.swap(false, Ordering::SeqCst)
+    }
+}
+
+impl Drop for EndpointWatch {
+    fn drop(&mut self) {
+        // SAFETY: the client this watch registered, on the same enumerator.
+        let _ = unsafe {
+            self.enumerator
+                .UnregisterEndpointNotificationCallback(&self.client)
+        };
+    }
+}
+
+/// Whether the client's device is no longer the default of `flow`: another is, or there is
+/// none.
+pub(super) fn moved_from(enumerator: &IMMDeviceEnumerator, flow: EDataFlow, id: &str) -> bool {
+    // SAFETY: an enumerator of this thread's COM.
+    match unsafe { enumerator.GetDefaultAudioEndpoint(flow, eConsole) } {
+        Ok(device) => device_id(&device).map(|now| now != id).unwrap_or(true),
+        Err(_) => true,
     }
 }
 
@@ -521,6 +673,7 @@ fn render(
     stream: &Stream,
     source: SharedBuffer,
     stop: &AtomicBool,
+    wake: &Arc<Wake>,
     device_frames: &AtomicU32,
     opened: mpsc::Sender<Result<(), String>>,
 ) {
@@ -546,6 +699,19 @@ fn render(
                 )
             }
         };
+    let devices = match EndpointWatch::start(&enumerator, eRender, wake) {
+        Ok(devices) => devices,
+        Err(e) => return report(&mut opened, Err(e)),
+    };
+    // What the output plays, or its volume, changed.
+    let replayed = Arc::new(AtomicBool::new(false));
+    let _listening = {
+        let (replayed, wake) = (Arc::clone(&replayed), Arc::clone(wake));
+        stream.volumes.listen(move || {
+            replayed.store(true, Ordering::SeqCst);
+            wake.set();
+        })
+    };
     let mut renderer = match Renderer::new(FORMAT, source) {
         Ok(renderer) => renderer,
         Err(e) => return report(&mut opened, Err(e)),
@@ -567,38 +733,34 @@ fn render(
                 if opened.is_some() {
                     return report(&mut opened, Err(e));
                 }
-                log(&format!("audio stream {name}: {e}"));
-                thread::sleep(RETRY);
+                log(&format!(
+                    "audio stream {name}: {e}; waiting for Windows to report an output device"
+                ));
+                wake.wait();
                 continue;
             }
         };
-        let mut checked = Instant::now();
-        let mut app_checked = Instant::now();
         while !stop.load(Ordering::Relaxed) {
-            client.event.wait(Duration::from_millis(100));
-            if !fill(&client, &mut renderer) {
-                log(&format!(
-                    "audio stream {name}: the output device went away; moving to the default"
-                ));
-                break;
-            }
-            if app_checked.elapsed() >= APP_CHECK {
-                app_checked = Instant::now();
-                if !follow_app(&mut client, stream) {
-                    break;
+            match wait_either(&client.event, wake) {
+                Woken::Device => {
+                    if !fill(&client, &mut renderer) {
+                        log(&format!(
+                            "audio stream {name}: the output device went away; moving to the \
+                             default"
+                        ));
+                        break;
+                    }
                 }
-            }
-            if checked.elapsed() >= DEFAULT_CHECK {
-                checked = Instant::now();
-                let moved = default_device(&enumerator)
-                    .and_then(|d| device_id(&d))
-                    .map(|id| id != client.id)
-                    .unwrap_or(false);
-                if moved {
-                    log(&format!(
-                        "audio stream {name}: the default output device changed"
-                    ));
-                    break;
+                Woken::Wake => {
+                    if replayed.swap(false, Ordering::SeqCst) && !follow_app(&mut client, stream) {
+                        break;
+                    }
+                    if devices.changed() && moved_from(&enumerator, eRender, &client.id) {
+                        log(&format!(
+                            "audio stream {name}: the default output device changed"
+                        ));
+                        break;
+                    }
                 }
             }
         }

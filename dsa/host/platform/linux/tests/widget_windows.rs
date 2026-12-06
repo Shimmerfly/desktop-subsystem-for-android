@@ -4,7 +4,6 @@
 //! rows. What the test does with the pointer is what the seat passes on; what reaches the fake
 //! Android is what the service would tell the guest.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -29,6 +28,7 @@ const WAIT: Duration = Duration::from_secs(10);
 struct DeskWindows {
     desk: Arc<Mutex<Desk>>,
     effects: Arc<Mutex<Vec<Effect>>>,
+    bell: Arc<Mutex<Option<dsa_host_core::queue::Bell>>>,
 }
 
 impl DeskWindows {
@@ -45,6 +45,7 @@ impl DeskWindows {
                 decode,
             ))),
             effects: Arc::default(),
+            bell: Arc::default(),
         }
     }
 
@@ -54,6 +55,9 @@ impl DeskWindows {
         let out = f(&mut desk);
         let effects = desk.take_effects();
         self.effects.lock().unwrap().extend(effects);
+        if let Some(bell) = self.bell.lock().unwrap().as_ref() {
+            bell.ring();
+        }
         out
     }
 
@@ -63,6 +67,11 @@ impl DeskWindows {
 }
 
 impl WidgetWindows for DeskWindows {
+    fn ring_on_reports(&mut self, bell: &dsa_host_core::queue::Bell) {
+        *self.bell.lock().unwrap() = Some(bell.clone());
+        bell.ring();
+    }
+
     fn command(&mut self, command: WindowCommand) {
         self.with(|desk| desk.command(command, Instant::now()));
     }
@@ -128,16 +137,17 @@ fn placed() -> (
 fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
     let (_service, android, widget_id, connect) = placed();
     let windows = DeskWindows::new(2);
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let syncing = {
         let mut windows = windows.clone();
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         let connector = connect();
         thread::spawn(move || {
             dsa_host_core::widget_windows::sync(
                 connector,
+                &mut dsa_host_core::follower::NoStarts,
                 &mut windows,
-                stop,
+                &stop,
                 "widget-test",
                 Arc::new(|_: &str| {}),
             )
@@ -271,7 +281,7 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
         "Esc that closed the menu ends the edit"
     );
 
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     syncing.join().unwrap();
 }
 
@@ -279,16 +289,17 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
 fn fr12_right_clicking_a_widget_resizes_or_removes_it() {
     let (_service, android, widget_id, connect) = placed();
     let windows = DeskWindows::new(1);
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let syncing = {
         let mut windows = windows.clone();
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         let connector = connect();
         thread::spawn(move || {
             dsa_host_core::widget_windows::sync(
                 connector,
+                &mut dsa_host_core::follower::NoStarts,
                 &mut windows,
-                stop,
+                &stop,
                 "widget-test",
                 Arc::new(|_: &str| {}),
             )
@@ -365,6 +376,6 @@ fn fr12_right_clicking_a_widget_resizes_or_removes_it() {
         .take_effects()
         .contains(&Effect::Close { widget_id }));
 
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     syncing.join().unwrap();
 }

@@ -46,11 +46,13 @@ class DeviceGoneTrimTests(unittest.TestCase):
         self.assertNotIn("s_gone", own)
 
     def test_nfr1_the_trim_runs_on_the_trim_thread_and_says_what_it_gave_back(self):
-        run = self.memory[self.memory.index("void trim_run()"):]
-        run = run[:run.index("\nvoid start_trim()")]
+        run = self.memory[self.memory.index("bool trim_look()"):]
+        run = run[:run.index("\nvoid trim_run()")]
         self.assertIn("trim_after_devices_gone();", run)
+        # A trim still to come brings the trim thread back a moment later.
+        self.assertIn("waiting |= s_gone.pending();", run)
         trim = self.memory[self.memory.index("void trim_after_devices_gone()"):]
-        trim = trim[:trim.index("\nvoid trim_run()")]
+        trim = trim[:trim.index("\nbool trim_look()")]
         self.assertIn("emu->trimCommandPool();", trim)
         self.assertIn("dsa_gfx_compact_heaps();", trim)
         self.assertIn("dsa_gfx_log_line('N', line);", trim)
