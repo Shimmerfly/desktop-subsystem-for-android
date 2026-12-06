@@ -61,7 +61,7 @@ use dsa_host_core::memory::start_mb;
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::program_service::ProgramSettings;
 
-use crate::vm::{console_pipe_path, is_sid, AndroidVmConfig};
+use crate::vm::{console_pipe_path, is_sid, AndroidVmConfig, SocketPorts};
 
 /// `<dir>\<sid>\data.vhdx`. Built as text so it is a Windows path on every platform the
 /// tests run on.
@@ -683,6 +683,11 @@ impl HostConfig {
             addon_disk,
             zram_disk,
             socket_sids,
+            socket_ports: SocketPorts {
+                control_port: self.control_port,
+                log_port: self.log_port,
+                service_sid: service_account_unless_system(),
+            },
             page_reporting_order: self.page_reporting_order,
             console_pipe: Some(console_pipe_path(vm_name)),
             image_version: match (&self.system_image, &self.first_image) {
@@ -744,3 +749,24 @@ fn host_memory_bytes() -> u64 {
         0
     }
 }
+
+/// The SID of the account this process runs as, unless it is SYSTEM (`S-1-5-18`), the account
+/// the installed service runs as. Someone running `dsa-hostd` by hand serves the service's
+/// Hyper-V socket ports from their own account, so the VM lets that account listen on them
+/// too. `None` when the account cannot be read, which leaves those ports to SYSTEM alone.
+fn service_account_unless_system() -> Option<String> {
+    #[cfg(windows)]
+    {
+        crate::account::current_user_sid()
+            .ok()
+            .filter(|sid| sid != LOCAL_SYSTEM_SID)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// The SID of the LocalSystem account.
+#[cfg(windows)]
+const LOCAL_SYSTEM_SID: &str = "S-1-5-18";

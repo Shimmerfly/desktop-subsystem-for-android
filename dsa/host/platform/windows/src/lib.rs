@@ -108,8 +108,6 @@ pub mod file_share;
 #[cfg(windows)]
 pub mod graphics_device;
 pub mod graphics_region;
-#[cfg(windows)]
-pub mod guest_communication_services;
 pub mod guest_performance;
 pub mod guid;
 #[cfg(windows)]
@@ -125,6 +123,8 @@ pub mod host_virtualization;
 pub mod https;
 #[cfg(windows)]
 pub mod hvsocket;
+#[cfg(windows)]
+pub mod hvsocket_registration;
 #[cfg(windows)]
 pub mod installed_apps;
 pub mod installer_actions;

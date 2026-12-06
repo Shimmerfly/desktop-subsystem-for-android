@@ -24,7 +24,34 @@ quitting stops the VM first.
   `system_image` and `data_disk` are the Android images, which are not built yet.
 
 The settings are described in `src/host_config.rs`; unknown keys are an error. When
-`user_sid` is absent, the user running `dsa-hostd` may use the VM's Hyper-V sockets.
+`user_sid` is absent, the user running `dsa-hostd` is the VM's user.
+
+### Who may use each Hyper-V socket port
+
+Nothing is registered in the machine's registry for the VM's Hyper-V sockets. The VM's HCS
+document carries a service table with an entry for every vsock port DSA uses
+(`dsa_host_core::vsock_ports`), and each entry says who may listen on the port and who may
+dial it:
+
+| Port | Carries | Listens | Dials |
+|---|---|---|---|
+| `control_port` (5000) | the control channel | the service | the guest |
+| `log_port` (5001) | Android's log | the service | the guest |
+| 5590 | the shared folders' file server | the service | the guest |
+| 5604 | KeyMint's root key | the service | the guest |
+| 5605 | DNS queries | the service | the guest |
+| 5566, 5567 | the graphics streams | the renderer (`dsa-gfx`), or the window manager | the guest |
+| 5568, 5569, 5572, 5580 | audio, video, camera, sensors | the window manager (`dsa-wm`) | the guest |
+| 5555 | adb, in developer mode | the guest | the service |
+| 5591 | Android's shared storage | the guest | the service |
+
+- The service's ports admit SYSTEM only (`D:P(A;;FA;;;SY)`), so no process in a user's
+  session can listen on one before the service does.
+- The window manager's and the renderer's ports admit SYSTEM and the VM's user.
+- A port the table does not name admits SYSTEM only, for listening and for dialing.
+- Run by hand from an elevated prompt, `dsa-hostd` serves the service's ports from the
+  administrator's own account, so the VM it makes admits that account where it admits
+  SYSTEM. The installed service runs as SYSTEM and adds no one.
 
 ### Serving users
 
@@ -100,8 +127,8 @@ that builds their paths. The settings app and the installer follow the same layo
 | `tmp\` | temporary files of the user's processes, when one cannot be avoided |
 
 Outside them DSA writes only the Start menu shortcuts, its key `HKLM\SOFTWARE\thisisthepy\DSA`,
-the `Run` value that starts `dsa-wm`, the `.apk` association and context menu entries, the
-Hyper-V socket service registrations, in each user's classes the notification protocol
+the `Run` value that starts `dsa-wm`, the `.apk` association and context menu entries, in
+each user's classes the notification protocol
 and each app's AppUserModelID, and each app's entry in the user's list of installed apps.
 
 - No program uses the system's or the user's temporary folder. The service clears what
