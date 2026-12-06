@@ -390,6 +390,99 @@ message ReportGraphics {
   string detail = 2;
 }
 
+// The graphics memory the caller's Android shares with the caller's graphics renderer grows
+// and shrinks with use. The service gives the VM a window of guest physical addresses for it,
+// as large as the host's memory unless the user's settings cap it, and backs only the pieces
+// the renderer asks for: each is new memory, committed whole and reading as zeros, which the
+// renderer opens by name and hands to one guest process as a grant. When the guest has let
+// go of the grant the renderer drops the piece, and its pages and its commit go back to the
+// host while Android runs. Nothing is backed or dropped but on these requests.
+
+// Backs `length` bytes at `offset` of the window (both whole 64 KiB granules). The service
+// answers GraphicsMemoryGrowth: the piece, or why it was refused (the cap is reached, the host
+// would not commit the memory, or the caller's Android has no window), in which case the
+// renderer copies that allocation through the graphics stream instead.
+message GrowGraphicsMemory {
+  uint64 offset = 1;
+  uint64 length = 2;
+}
+
+// Drops the piece at `offset`, whose grant the guest has let go of. The service answers Done,
+// also when there is no piece there.
+message ShrinkGraphicsMemory {
+  uint64 offset = 1;
+}
+
+// Asks which pieces are backed now, which a renderer that starts again needs: it drops each
+// whose grant the guest no longer holds. The service answers GraphicsMemoryPieces.
+message ListGraphicsMemory {}
+
+// The grants table and the release slots grow and shrink with use too, a unit of 8192 entries
+// at a time: the first unit is there while Android runs, and the renderer asks for the next
+// when every entry is in use, and lets the last go once none of its entries is.
+
+// Backs the unit `unit` of the table, the one after the last backed. The service answers
+// GraphicsMemoryGrowth: the unit (`offset` is the unit, `length` its bytes, the table's part
+// then the slots' part) or why it was refused, in which case the renderer copies that
+// allocation through the graphics stream instead.
+message GrowGraphicsTable {
+  uint64 unit = 1;
+}
+
+// Drops the unit `unit` of the table, the last backed, none of whose entries is in use. The
+// service answers Done, also when that is not the last unit.
+message ShrinkGraphicsTable {
+  uint64 unit = 1;
+}
+
+// A backed piece of the window, and the name of the section that backs it, which only the
+// caller may open.
+message GraphicsMemoryPiece {
+  uint64 offset = 1;
+  uint64 length = 2;
+  string section_name = 3;
+}
+
+// Why a piece was not backed.
+enum GraphicsMemoryRefusal {
+  GRAPHICS_MEMORY_REFUSAL_UNSPECIFIED = 0;
+  // The offset or length is not whole granules, lies outside the window, or overlaps a piece.
+  GRAPHICS_MEMORY_REFUSAL_OUTSIDE = 1;
+  // The cap the user's settings set is reached.
+  GRAPHICS_MEMORY_REFUSAL_CAP_REACHED = 2;
+  // The host would not commit the memory: its commit limit is reached.
+  GRAPHICS_MEMORY_REFUSAL_COMMIT_REFUSED = 3;
+  // The caller's Android runs without the window, or is not running. `detail` says why when
+  // something refused the window this boot.
+  GRAPHICS_MEMORY_REFUSAL_NO_WINDOW = 4;
+  // Something else, which `detail` says.
+  GRAPHICS_MEMORY_REFUSAL_FAILED = 5;
+}
+
+// The answer to GrowGraphicsMemory: the piece when it was backed (`refused` is then
+// UNSPECIFIED), otherwise why not.
+message GraphicsMemoryGrowth {
+  GraphicsMemoryPiece piece = 1;
+  GraphicsMemoryRefusal refused = 2;
+  string detail = 3;
+}
+
+// The answer to ListGraphicsMemory: the window's size, the cap (0 for none but the host's
+// memory), and every piece backed now. All three are 0 or empty while the caller's Android
+// runs without the window; `unavailable` then says why when something refused it this boot
+// (the host would not take the device the window comes through, say), in which case Android
+// started without it and host-visible memory is copied through the graphics stream. Empty
+// while the window is there, while Android is not running, and when the settings turn it off.
+message GraphicsMemoryPieces {
+  uint64 window = 1;
+  uint64 cap = 2;
+  repeated GraphicsMemoryPiece pieces = 3;
+  string unavailable = 4;
+  // The units of the grants table backed now past the first, in order (`offset` is the unit,
+  // `length` its bytes), which a renderer that starts again maps as they are.
+  repeated GraphicsMemoryPiece table_units = 5;
+}
+
 // Freezes the caller's Android: its processes stop until a task window is shown again. Its
 // notifications, alarms and widgets stop with them. Returns at once with the status.
 message FreezeSession {}
@@ -3687,6 +3780,11 @@ message Request {
     ReportDevicePort report_device_port = 810;
     WatchStatus watch_status = 820;
     WatchMemory watch_memory = 821;
+    GrowGraphicsMemory grow_graphics_memory = 840;
+    ShrinkGraphicsMemory shrink_graphics_memory = 841;
+    ListGraphicsMemory list_graphics_memory = 842;
+    GrowGraphicsTable grow_graphics_table = 843;
+    ShrinkGraphicsTable shrink_graphics_table = 844;
   }
 }
 
@@ -3729,6 +3827,8 @@ message Response {
     WidgetPreviews widget_previews = 740;
     Gamepads gamepads = 760;
     KeyMaps key_maps = 763;
+    GraphicsMemoryGrowth graphics_memory_growth = 840;
+    GraphicsMemoryPieces graphics_memory_pieces = 841;
   }
 }
 

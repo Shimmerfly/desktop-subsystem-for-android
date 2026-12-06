@@ -234,7 +234,8 @@ VKAPI_ATTR VkResult VKAPI_CALL counted_allocate(VkDevice device,
     if (allocation.import != Import::Nothing) {
         allocation.kind = Kind::Imported;
     } else if (info->memoryTypeIndex < s_types.memoryTypeCount &&
-               (s_types.memoryTypes[info->memoryTypeIndex].propertyFlags &
+               (dsa::guestTypeFlags(s_types.memoryTypes[info->memoryTypeIndex].propertyFlags,
+                                    why) &
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
         allocation.kind = Kind::HostVisible;
     }
@@ -953,9 +954,14 @@ extern "C" DSA_GFX_EXPORT size_t dsa_gfx_describe_guest_allocations(char* out, s
             dsa::AllocationRecord record;
             record.bytes = entry.allocation.bytes;
             record.memoryType = entry.allocation.memory_type;
-            record.typeFlags = entry.allocation.memory_type < s_types.memoryTypeCount
-                                   ? s_types.memoryTypes[entry.allocation.memory_type].propertyFlags
-                                   : 0;
+            /* What the guest asked for: memory only the GPU sees reads as device-local, though
+             * the host type behind it is host visible. */
+            record.typeFlags =
+                entry.allocation.memory_type < s_types.memoryTypeCount
+                    ? dsa::guestTypeFlags(
+                          s_types.memoryTypes[entry.allocation.memory_type].propertyFlags,
+                          entry.allocation.why)
+                    : 0;
             record.dedicated = entry.allocation.dedicated;
             record.why = entry.allocation.why;
             const std::string age = dsa::ageText(now, entry.allocation.created_us);

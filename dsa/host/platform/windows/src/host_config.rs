@@ -279,12 +279,12 @@ pub struct HostConfig {
     /// memory is taken only while a document is printed.
     #[serde(default)]
     pub print_shared_memory_mb: Option<u64>,
-    /// The size in MiB of the memory the VM shares with the graphics renderer (512 when absent,
-    /// 0 for none). Apps' Vulkan host-visible memory and gralloc buffers' CPU uploads and read
-    /// backs go there instead of through the graphics stream; the size is fixed when the VM is
-    /// made and only reserved. The system's commit limit is charged only for what grants used,
-    /// up to the most at once, until the VM stops, and memory is taken only where the guest or
-    /// the GPU writes, which the renderer gives back when an app frees it.
+    /// A cap in MiB on the memory the VM shares with the graphics renderer (no cap but the
+    /// host's memory when absent, 0 for none). Apps' Vulkan host-visible memory and gralloc
+    /// buffers' CPU uploads and read backs go there instead of through the graphics stream. It
+    /// grows piece by piece as apps allocate and each piece goes back to the host, its memory
+    /// and its commit, as soon as the app lets go of it, while Android runs; nothing is held
+    /// for an app that is gone. With a cap, what would pass it is copied through the stream.
     #[serde(default)]
     pub graphics_shared_memory_mb: Option<u64>,
     /// Give the Android VM Hyper-V's paravirtualized GPU (GPU-PV, the guest's `/dev/dxg`), as
@@ -664,6 +664,7 @@ impl HostConfig {
         let graphics_region = crate::graphics_region::graphics_region(
             socket_sids.first().map(String::as_str),
             self.graphics_shared_memory_mb,
+            host_memory_bytes(),
         );
         let print_region = crate::print_section::print_region(
             socket_sids.first().map(String::as_str),
@@ -728,5 +729,18 @@ impl HostConfigFile for HostConfig {
     }
     fn freeze_after_minutes(&self) -> Option<u64> {
         self.freeze_after_minutes
+    }
+}
+
+/// The host's physical memory in bytes, which the graphics memory's window is as large as when
+/// the settings set no cap; 0 when Windows cannot say.
+fn host_memory_bytes() -> u64 {
+    #[cfg(windows)]
+    {
+        crate::power::read_memory().map_or(0, |(total_kb, _)| total_kb * 1024)
+    }
+    #[cfg(not(windows))]
+    {
+        0
     }
 }

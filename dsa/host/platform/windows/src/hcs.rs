@@ -350,6 +350,12 @@ impl ComputeSystem {
         })
     }
 
+    /// The compute system's handle, for the device virtualization API, which takes it to host
+    /// the VM's emulated devices (`crate::graphics_device`). It stays valid while `self` lives.
+    pub fn raw_handle(&self) -> HCS_SYSTEM {
+        self.handle
+    }
+
     /// Boots the VM.
     pub fn start(&self, timeout: Duration) -> Result<(), HcsError> {
         self.system_operation(

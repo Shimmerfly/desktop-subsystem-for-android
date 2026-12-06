@@ -116,6 +116,17 @@ inline std::string memoryTypeText(uint32_t flags) {
     return text;
 }
 
+// The flags of the type the guest asked for, from those of the host type that backs it. Memory
+// the guest asked to have only on the GPU (the device-only type the renderer adds where the
+// driver has no device-local type that is not host visible) is backed by a host-visible type,
+// but is never mapped, granted or copied: the list shows it as what it is, device-local only.
+inline uint32_t guestTypeFlags(uint32_t hostFlags, AllocationWhy why) {
+    if (why == AllocationWhy::GpuOnly) {
+        return hostFlags & ~(kTypeHostVisible | kTypeHostCoherent | kTypeHostCached);
+    }
+    return hostFlags;
+}
+
 // What an allocation is dedicated to.
 enum class Dedicated : uint8_t { Nothing, Image, Buffer };
 

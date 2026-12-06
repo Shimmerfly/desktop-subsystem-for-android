@@ -313,6 +313,18 @@ pub trait UserAndroid: Send + Sync {
     fn device_port_listening(&self, port: u32) {
         let _ = port;
     }
+    /// The graphics memory window of this Android's running VM, through which its renderer
+    /// backs and drops the pieces it grants: `None` by default, and while the VM runs without
+    /// one.
+    fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
+        None
+    }
+    /// Why this Android's running VM has no graphics memory window although one was
+    /// configured: what refused it this boot. `None` by default, while the window is there,
+    /// while the VM is not running, and when the settings turn it off.
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        None
+    }
     /// The http and https links this Android opens from now on, while they go to the host.
     /// `None` when this Android does not send its links.
     fn watch_links(&self) -> Option<Receiver<String>> {
@@ -1150,6 +1162,12 @@ impl UserAndroid for Session {
     }
     fn device_port_listening(&self, port: u32) {
         Session::device_port_listening(self, port)
+    }
+    fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
+        Session::graphics_memory(self)
+    }
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        Session::graphics_memory_unavailable(self)
     }
     fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
         Session::developer_mode(self, on, port)
@@ -6968,6 +6986,25 @@ impl HostApiService {
                 self.report_touch_gestures(peer, report)
             }
             Some(request::Body::ReportGraphics(report)) => self.report_graphics(peer, report),
+            Some(request::Body::GrowGraphicsMemory(grow)) => {
+                self.grow_graphics_memory(peer, grow.offset, grow.length)
+            }
+            Some(request::Body::ShrinkGraphicsMemory(shrink)) => {
+                if let Some(memory) = self.graphics_memory_of(peer) {
+                    memory.shrink(shrink.offset);
+                }
+                response::Body::Done(types::Done {})
+            }
+            Some(request::Body::ListGraphicsMemory(_)) => self.list_graphics_memory(peer),
+            Some(request::Body::GrowGraphicsTable(grow)) => {
+                self.grow_graphics_table(peer, grow.unit)
+            }
+            Some(request::Body::ShrinkGraphicsTable(shrink)) => {
+                if let Some(memory) = self.graphics_memory_of(peer) {
+                    memory.shrink_table(shrink.unit);
+                }
+                response::Body::Done(types::Done {})
+            }
             Some(request::Body::ReportDevicePort(report)) => {
                 match self.androids.android(&peer.user) {
                     Err(why) => error(ErrorCode::Unavailable, why),
@@ -7156,6 +7193,11 @@ impl HostApiService {
                         | request::Body::ReportTouchGestures(_)
                         | request::Body::ReportDevicePort(_)
                         | request::Body::ReportGraphics(_)
+                        | request::Body::GrowGraphicsMemory(_)
+                        | request::Body::ShrinkGraphicsMemory(_)
+                        | request::Body::ListGraphicsMemory(_)
+                        | request::Body::GrowGraphicsTable(_)
+                        | request::Body::ShrinkGraphicsTable(_)
                         | request::Body::WatchGeocoding(_)
                         | request::Body::ReportGeocode(_)
                         | request::Body::WatchShares(_)
@@ -8595,6 +8637,107 @@ impl HostApiService {
             .unwrap_or_default()
     }
 
+    /// The graphics memory window of the caller's running Android, when it has one.
+    fn graphics_memory_of(
+        &self,
+        peer: &Peer,
+    ) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
+        self.androids
+            .android(&peer.user)
+            .ok()
+            .and_then(|android| android.graphics_memory())
+    }
+
+    /// Backs a piece of the caller's graphics memory window for its renderer, which hands it
+    /// to a guest process as a grant; or says why not, and the renderer copies instead.
+    fn grow_graphics_memory(&self, peer: &Peer, offset: u64, length: u64) -> response::Body {
+        let grown = match self.graphics_memory_of(peer) {
+            Some(memory) => memory.grow(offset, length),
+            None => Err(crate::graphics_memory::PieceRefusal::NoWindow),
+        };
+        self.graphics_growth(peer, grown)
+    }
+
+    /// Backs the next unit of the caller's grants table for its renderer, which found every
+    /// entry in use; or says why not, and the renderer copies instead.
+    fn grow_graphics_table(&self, peer: &Peer, unit: u64) -> response::Body {
+        let grown = match self.graphics_memory_of(peer) {
+            Some(memory) => memory.grow_table(unit),
+            None => Err(crate::graphics_memory::PieceRefusal::NoWindow),
+        };
+        self.graphics_growth(peer, grown)
+    }
+
+    /// The answer to a request to back graphics memory.
+    fn graphics_growth(
+        &self,
+        peer: &Peer,
+        grown: Result<crate::graphics_memory::Piece, crate::graphics_memory::PieceRefusal>,
+    ) -> response::Body {
+        use crate::graphics_memory::PieceRefusal;
+        use types::GraphicsMemoryRefusal as Refusal;
+        // Without a window, the detail says what refused it this boot, when something did.
+        let unavailable = match &grown {
+            Err(PieceRefusal::NoWindow) => self.graphics_memory_unavailable_of(peer),
+            _ => None,
+        };
+        let growth = match grown {
+            Ok(piece) => types::GraphicsMemoryGrowth {
+                piece: Some(graphics_piece_to_wire(&piece)),
+                refused: Refusal::Unspecified as i32,
+                detail: String::new(),
+            },
+            Err(why) => types::GraphicsMemoryGrowth {
+                piece: None,
+                refused: match why {
+                    PieceRefusal::Outside | PieceRefusal::Overlaps => Refusal::Outside,
+                    PieceRefusal::CapReached => Refusal::CapReached,
+                    PieceRefusal::CommitRefused(_) => Refusal::CommitRefused,
+                    PieceRefusal::NoWindow => Refusal::NoWindow,
+                    PieceRefusal::Failed(_) => Refusal::Failed,
+                } as i32,
+                detail: match unavailable {
+                    Some(reason) => format!("{}: {reason}", why.text()),
+                    None => why.text(),
+                },
+            },
+        };
+        response::Body::GraphicsMemoryGrowth(growth)
+    }
+
+    /// The caller's graphics memory window and the pieces backed in it now.
+    fn list_graphics_memory(&self, peer: &Peer) -> response::Body {
+        let Some(memory) = self.graphics_memory_of(peer) else {
+            return response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces {
+                unavailable: self
+                    .graphics_memory_unavailable_of(peer)
+                    .unwrap_or_default(),
+                ..types::GraphicsMemoryPieces::default()
+            });
+        };
+        let window = memory.window();
+        response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces {
+            window: window.window_bytes,
+            cap: window.cap_bytes.unwrap_or(0),
+            pieces: memory.pieces().iter().map(graphics_piece_to_wire).collect(),
+            unavailable: String::new(),
+            table_units: memory
+                .table_pieces()
+                .iter()
+                .map(graphics_piece_to_wire)
+                .collect(),
+        })
+    }
+
+    /// Why the caller's running Android has no graphics memory window, when something refused
+    /// it this boot.
+    fn graphics_memory_unavailable_of(&self, peer: &Peer) -> Option<String> {
+        self.androids
+            .android(&peer.user)
+            .ok()
+            .and_then(|android| android.graphics_memory_unavailable())
+    }
+
     /// Keeps what the caller's window manager says its graphics renderer runs on: for the
     /// settings it reports next, and to keep an Android with nothing to draw on from starting.
     fn report_graphics(&self, peer: &Peer, report: types::ReportGraphics) -> response::Body {
@@ -9410,6 +9553,71 @@ pub fn report_device_port(api: &mut dyn Connector, build: &str, port: u32) -> Re
         .map_err(|e| format!("the service was not told of device port {port}: {e}"))
 }
 
+/// A piece of the caller's graphics memory window, as the service answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsPiece {
+    pub offset: u64,
+    pub length: u64,
+    pub section_name: String,
+}
+
+impl GraphicsPiece {
+    fn from_wire(piece: &types::GraphicsMemoryPiece) -> GraphicsPiece {
+        GraphicsPiece {
+            offset: piece.offset,
+            length: piece.length,
+            section_name: piece.section_name.clone(),
+        }
+    }
+}
+
+fn graphics_piece_to_wire(piece: &crate::graphics_memory::Piece) -> types::GraphicsMemoryPiece {
+    types::GraphicsMemoryPiece {
+        offset: piece.offset,
+        length: piece.length,
+        section_name: piece.name.clone(),
+    }
+}
+
+/// The caller's graphics memory window, as the service answers ListGraphicsMemory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GraphicsMemoryList {
+    /// The window's size in bytes; 0 while Android runs without one.
+    pub window: u64,
+    /// The cap the user's settings set, in bytes; 0 for none but the host's memory.
+    pub cap: u64,
+    /// Every piece backed now.
+    pub pieces: Vec<GraphicsPiece>,
+    /// The units of the grants table backed now past the first, in order: each piece's offset
+    /// is its unit.
+    pub table_units: Vec<GraphicsPiece>,
+    /// Why Android runs without the window, when something refused it this boot: Android
+    /// started without it, and host-visible memory is copied through the graphics stream.
+    pub unavailable: Option<String>,
+}
+
+/// A GraphicsMemoryGrowth as the client reads it.
+fn growth_from_wire(growth: types::GraphicsMemoryGrowth) -> Result<GraphicsPiece, GraphicsRefusal> {
+    match growth.piece {
+        Some(piece) if growth.refused == 0 => Ok(GraphicsPiece::from_wire(&piece)),
+        _ => Err(GraphicsRefusal {
+            commit_refused: growth.refused == types::GraphicsMemoryRefusal::CommitRefused as i32,
+            cap_reached: growth.refused == types::GraphicsMemoryRefusal::CapReached as i32,
+            detail: growth.detail,
+        }),
+    }
+}
+
+/// Why the service did not back a piece of graphics memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsRefusal {
+    /// The host would not commit the memory.
+    pub commit_refused: bool,
+    /// The cap the user's settings set is reached.
+    pub cap_reached: bool,
+    pub detail: String,
+}
+
 /// The client end of the local API.
 pub struct HostApiClient {
     connection: Box<dyn Connection>,
@@ -9504,6 +9712,83 @@ impl HostApiClient {
         self.done(request::Body::ReportDevicePort(types::ReportDevicePort {
             port,
         }))
+    }
+
+    /// Asks the service to back `length` bytes at `offset` of the caller's graphics memory
+    /// window. The piece, or why it was refused.
+    pub fn grow_graphics_memory(
+        &mut self,
+        offset: u64,
+        length: u64,
+    ) -> Result<Result<GraphicsPiece, GraphicsRefusal>, ClientError> {
+        let timeout = self.timeout;
+        match self.exchange(
+            request::Body::GrowGraphicsMemory(types::GrowGraphicsMemory { offset, length }),
+            timeout,
+        )? {
+            response::Body::GraphicsMemoryGrowth(growth) => Ok(growth_from_wire(growth)),
+            _ => Err(ClientError::Malformed(
+                "expected graphics memory pieces".into(),
+            )),
+        }
+    }
+
+    /// Asks the service to back the unit `unit` of the caller's grants table. The unit (its
+    /// offset is the unit), or why it was refused.
+    pub fn grow_graphics_table(
+        &mut self,
+        unit: u64,
+    ) -> Result<Result<GraphicsPiece, GraphicsRefusal>, ClientError> {
+        let timeout = self.timeout;
+        match self.exchange(
+            request::Body::GrowGraphicsTable(types::GrowGraphicsTable { unit }),
+            timeout,
+        )? {
+            response::Body::GraphicsMemoryGrowth(growth) => Ok(growth_from_wire(growth)),
+            _ => Err(ClientError::Malformed(
+                "expected a unit of the graphics grants table".into(),
+            )),
+        }
+    }
+
+    /// Tells the service no entry of the unit `unit` of the grants table is in use, and it
+    /// drops it.
+    pub fn shrink_graphics_table(&mut self, unit: u64) -> Result<(), ClientError> {
+        self.done(request::Body::ShrinkGraphicsTable(
+            types::ShrinkGraphicsTable { unit },
+        ))
+    }
+
+    /// Tells the service the guest let go of the piece at `offset`, which it then drops.
+    pub fn shrink_graphics_memory(&mut self, offset: u64) -> Result<(), ClientError> {
+        self.done(request::Body::ShrinkGraphicsMemory(
+            types::ShrinkGraphicsMemory { offset },
+        ))
+    }
+
+    /// The caller's graphics memory window: its size, its cap (0 for none), every piece backed
+    /// now, and why there is none when something refused it this boot.
+    pub fn list_graphics_memory(&mut self) -> Result<GraphicsMemoryList, ClientError> {
+        let timeout = self.timeout;
+        match self.exchange(
+            request::Body::ListGraphicsMemory(types::ListGraphicsMemory {}),
+            timeout,
+        )? {
+            response::Body::GraphicsMemoryPieces(list) => Ok(GraphicsMemoryList {
+                window: list.window,
+                cap: list.cap,
+                pieces: list.pieces.iter().map(GraphicsPiece::from_wire).collect(),
+                unavailable: Some(list.unavailable).filter(|why| !why.is_empty()),
+                table_units: list
+                    .table_units
+                    .iter()
+                    .map(GraphicsPiece::from_wire)
+                    .collect(),
+            }),
+            _ => Err(ClientError::Malformed(
+                "expected graphics memory pieces".into(),
+            )),
+        }
     }
 
     /// Tells the service what the caller's graphics renderer runs on, which the settings then

@@ -540,6 +540,23 @@ pub trait GuestLauncher: Send + 'static {
         None
     }
 
+    /// The running guest's graphics memory window (`crate::graphics_memory`), whose pieces the
+    /// renderer backs and drops through the local API while the guest runs. None by default,
+    /// and for a launcher whose guest has no such window: host-visible memory is then copied
+    /// through the graphics stream.
+    fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
+        None
+    }
+
+    /// Why the running guest has no graphics memory window although one was configured: what
+    /// refused it this boot (the host would not take the device it comes through, say), in
+    /// which case the guest started without it and host-visible memory is copied through the
+    /// graphics stream. None by default, while the window is there, and when the settings turn
+    /// it off.
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        None
+    }
+
     /// What the guest cannot run without and is missing now, as a sentence saying so and what
     /// to do; `None` when nothing is. The launcher tries to provide it each time it is asked.
     /// The session asks before it starts the guest, and about once a second while the guest
@@ -860,9 +877,21 @@ pub trait MemoryResizer: Send + 'static {
 /// Says the device name a guest is given: the computer's name, as its last boot found it.
 pub type DeviceNameSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
+/// The running VM's graphics memory: its window when it has one, and why not when something
+/// refused it this boot.
+#[derive(Default)]
+struct RunningGraphicsMemory {
+    window: Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>>,
+    unavailable: Option<String>,
+}
+
 struct Shared {
     status: Mutex<(SessionState, Option<StopReason>)>,
     vm_id: Mutex<Option<String>>,
+    /// The running VM's graphics memory window, through which its renderer backs and drops
+    /// the pieces it grants, set while the VM runs with one; and, while it runs without one
+    /// that something refused, why.
+    graphics_memory: Mutex<RunningGraphicsMemory>,
     changed: Condvar,
     subscribers: Mutex<Vec<Sender<SessionEvent>>>,
     /// Rung at every change of state ([`Session::ring_on_change`]).
@@ -1312,6 +1341,13 @@ impl Shared {
     /// Records the guest VM's runtime ID. A change rings the bells that follow the state: a
     /// window manager binds its ports to the VM and hears of a new one at once.
     fn set_vm_id(&self, vm_id: Option<String>) {
+        if vm_id.is_none() {
+            // The window goes with the VM; a renderer that asks now is refused.
+            *self
+                .graphics_memory
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = RunningGraphicsMemory::default();
+        }
         let mut known = self.vm_id.lock().unwrap_or_else(|e| e.into_inner());
         if *known == vm_id {
             return;
@@ -1850,6 +1886,7 @@ impl Session {
         let shared = Arc::new(Shared {
             status: Mutex::new((SessionState::Stopped, None)),
             vm_id: Mutex::new(None),
+            graphics_memory: Mutex::new(RunningGraphicsMemory::default()),
             changed: Condvar::new(),
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
@@ -3143,6 +3180,30 @@ impl Session {
     /// a HAL that could not reach the port tries again then rather than on a timer.
     pub fn device_port_listening(&self, port: u32) {
         let _ = self.commands.send(Command::DevicePortListening(port));
+    }
+
+    /// The running VM's graphics memory window, when it has one: the renderer's requests to
+    /// back and drop pieces go straight to it, without waiting on the session's worker.
+    pub fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
+        self.shared
+            .graphics_memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .window
+            .clone()
+    }
+
+    /// Why the running VM has no graphics memory window although one was configured: what
+    /// refused it this boot. Android started without it, and host-visible memory is copied
+    /// through the graphics stream. None while the window is there, while the VM is not
+    /// running, and when the settings turn it off.
+    pub fn graphics_memory_unavailable(&self) -> Option<String> {
+        self.shared
+            .graphics_memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unavailable
+            .clone()
     }
 
     /// Records the host's system settings (time zone, languages, regional format, theme and
@@ -7759,7 +7820,16 @@ impl Worker {
             return;
         }
         // The guest renders while it boots, before the agent connects, and the compositor
-        // binds its sockets to this ID, so it is known from the moment the guest runs.
+        // binds its sockets to this ID, so it is known from the moment the guest runs. Its
+        // graphics memory window is there from then on too, for the renderer's first grant.
+        *self
+            .shared
+            .graphics_memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = RunningGraphicsMemory {
+            window: self.launcher.graphics_memory(),
+            unavailable: self.launcher.graphics_memory_unavailable(),
+        };
         self.shared.set_vm_id(self.launcher.vm_id());
         self.memory_generation = self.memory_generation.wrapping_add(1);
         self.memory_growth = self.launcher.memory_range_mb().map(|(base, max)| {
