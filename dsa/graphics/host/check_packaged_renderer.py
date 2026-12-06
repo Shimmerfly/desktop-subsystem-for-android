@@ -11,7 +11,11 @@ folder, DSA.app, or a Linux package's staged tree), this fails when:
   libgfxstream_backend.dylib, or the renderer's static archive);
 - dsa-gfx (dsa-gfx.exe on Windows) is missing, imports a gfxstream library (its PE import table,
   its ELF DT_NEEDED entries, or its Mach-O LC_LOAD_DYLIB commands), or does not hold the
-  renderer's own code.
+  renderer's own code;
+- a macOS dsa-gfx is linked for another macOS than the one DSA's app declares
+  (LSMinimumSystemVersion in dsa/host/platform/macos/packaging/Info.plist): the renderer's
+  archive is built for that one, and a program linked for an older one made the linker warn on
+  every object of it.
 
 It reads the binaries itself, so it needs no dumpbin, readelf or otool.
 
@@ -22,6 +26,7 @@ the renderer, and nothing may ship beside it all the same.
 """
 
 import argparse
+import plistlib
 import re
 import struct
 import sys
@@ -37,6 +42,21 @@ LIBRARY = re.compile(
     re.IGNORECASE)
 
 PROGRAMS = ("dsa-gfx.exe", "dsa-gfx")
+
+# The macOS app's own Info.plist, which says the oldest macOS DSA runs on.
+APP_PLIST = Path(__file__).resolve().parents[2] / "host/platform/macos/packaging/Info.plist"
+
+
+def app_macos_version() -> str:
+    """The oldest macOS DSA's app declares, such as "13.0"."""
+    with APP_PLIST.open("rb") as plist:
+        return plistlib.load(plist)["LSMinimumSystemVersion"]
+
+
+def version_parts(text: str) -> tuple:
+    """A version as numbers, with missing parts as zero: "13.0" and "13.0.0" are one."""
+    parts = [int(part) for part in text.split(".")]
+    return tuple(parts + [0] * (3 - len(parts)))
 
 
 def is_library(name: str) -> bool:
@@ -153,6 +173,42 @@ def macho_dylibs(data: bytes) -> list:
     return dylibs
 
 
+def macho_minimum_macos(data: bytes) -> list:
+    """The macOS each slice of a Mach-O file is linked for (LC_BUILD_VERSION, or the older
+    LC_VERSION_MIN_MACOSX), as "13.0.0"; a slice that says none gives no entry."""
+    magic, = struct.unpack_from(">I", data, 0)
+    if magic in (0xCAFEBABE, 0xCAFEBABF):
+        wide = magic == 0xCAFEBABF
+        count, = struct.unpack_from(">I", data, 4)
+        versions = []
+        for i in range(count):
+            if wide:
+                _, _, offset, size, _, _ = struct.unpack_from(">IIQQII", data, 8 + 32 * i)
+            else:
+                _, _, offset, size, _ = struct.unpack_from(">IIIII", data, 8 + 20 * i)
+            versions += macho_minimum_macos(data[offset:offset + size])
+        return versions
+    little, = struct.unpack_from("<I", data, 0)
+    if little not in (0xFEEDFACE, 0xFEEDFACF):
+        raise ValueError("not a Mach-O file")
+    header = 32 if little == 0xFEEDFACF else 28
+    commands, = struct.unpack_from("<I", data, 16)
+    at = header
+    for _ in range(commands):
+        command, size = struct.unpack_from("<II", data, at)
+        packed = None
+        if command == 0x32:  # LC_BUILD_VERSION
+            platform, packed = struct.unpack_from("<II", data, at + 8)
+            if platform != 1:  # PLATFORM_MACOS
+                packed = None
+        elif command == 0x24:  # LC_VERSION_MIN_MACOSX
+            packed, = struct.unpack_from("<I", data, at + 8)
+        if packed is not None:
+            return [f"{packed >> 16}.{(packed >> 8) & 0xFF}.{packed & 0xFF}"]
+        at += size
+    return []
+
+
 def imports_of(data: bytes) -> list:
     """What a program loads, whichever of the three formats it is."""
     if data[:2] == b"MZ":
@@ -186,7 +242,20 @@ def problems_in(folder: Path, renderer: bool = True) -> list:
         if renderer and RENDERER_MARKER not in data:
             problems.append(f"{program.relative_to(folder)} does not hold the renderer: it was "
                             "built without the gfxstream feature")
+        if data[:2] != b"MZ" and data[:4] != b"\x7fELF":
+            problems += macos_target_problems(program.relative_to(folder), data)
     return problems
+
+
+def macos_target_problems(name, data: bytes) -> list:
+    """Whether a macOS dsa-gfx is linked for the macOS DSA's app declares."""
+    declared = app_macos_version()
+    versions = macho_minimum_macos(data)
+    if not versions:
+        return [f"{name} does not say which macOS it is linked for; the app declares {declared}"]
+    return [f"{name} is linked for macOS {version}, but the app and the renderer's archive are "
+            f"for {declared}" for version in versions
+            if version_parts(version) != version_parts(declared)]
 
 
 def main() -> int:

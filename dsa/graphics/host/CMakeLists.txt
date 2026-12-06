@@ -2,6 +2,27 @@
 # SPDX-License-Identifier: Apache-2.0
 
 cmake_minimum_required(VERSION 3.22)
+
+# The oldest macOS the renderer's archive is built for: the one DSA's macOS app declares
+# (LSMinimumSystemVersion). dsa-gfx is linked for the same one (the link list says it, and
+# sys/build.rs hands it to rustc), so no object in the link is newer than the program. It is
+# read before project(), which takes it; other hosts ignore it.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../host/platform/macos/packaging/Info.plist"
+    DSA_GFX_APP_PLIST)
+if(NOT DSA_GFX_APP_PLIST MATCHES
+        "<key>LSMinimumSystemVersion</key>[ \t\r\n]*<string>([0-9.]+)</string>")
+    message(FATAL_ERROR "the macOS app's Info.plist names no LSMinimumSystemVersion")
+endif()
+set(DSA_GFX_MACOS_TARGET "${CMAKE_MATCH_1}")
+if(DEFINED CMAKE_OSX_DEPLOYMENT_TARGET AND NOT CMAKE_OSX_DEPLOYMENT_TARGET STREQUAL ""
+        AND NOT CMAKE_OSX_DEPLOYMENT_TARGET STREQUAL DSA_GFX_MACOS_TARGET)
+    message(FATAL_ERROR
+        "the renderer is built for macOS ${CMAKE_OSX_DEPLOYMENT_TARGET}, but the macOS app "
+        "declares ${DSA_GFX_MACOS_TARGET}: dsa-gfx would link objects newer than itself")
+endif()
+set(CMAKE_OSX_DEPLOYMENT_TARGET "${DSA_GFX_MACOS_TARGET}" CACHE STRING
+    "The oldest macOS the renderer runs on, as the macOS app declares it" FORCE)
+
 project(host_gfxstream LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -156,8 +177,14 @@ target_include_directories(dsa_gfx_renderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
 target_include_directories(dsa_gfx_renderer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 # On macOS the frames are copied into the window manager's IOSurfaces, which the
 # presentation holds (CFRetain) while it has them imported.
+#
+# gfxstream's OpenGL translator (EGL_translator_static: MacNative.m) and gl-host-common
+# (macTouchOpenGL.m) call OpenGL and CGL directly but name only AppKit and IOSurface:
+# gfxstream's own shared library is linked with "-undefined dynamic_lookup", which leaves
+# those calls to whatever loaded OpenGL. A program that links the archive must name the
+# framework, or its link stops at _glBindTexture, _CGLTexImageIOSurface2D and the rest.
 if(APPLE)
-    target_link_libraries(dsa_gfx_renderer PRIVATE "-framework CoreFoundation")
+    target_link_libraries(dsa_gfx_renderer PRIVATE "-framework CoreFoundation" "-framework OpenGL")
 endif()
 
 # The shared library, built only for the renderer's own tests (test_host_renderer.py calls its
@@ -200,36 +227,9 @@ set_property(GLOBAL PROPERTY DSA_GFX_ARCHIVES "")
 set_property(GLOBAL PROPERTY DSA_GFX_OBJECTS "")
 set_property(GLOBAL PROPERTY DSA_GFX_BUILT "")
 set_property(GLOBAL PROPERTY DSA_GFX_SYSTEM_LIBRARIES "")
+set_property(GLOBAL PROPERTY DSA_GFX_FRAMEWORKS "")
 
-function(dsa_gfx_add_system_library item)
-    if(item MATCHES "^-framework[ \t]")
-        separate_arguments(words UNIX_COMMAND "${item}")
-        foreach(word IN LISTS words)
-            set_property(GLOBAL APPEND PROPERTY DSA_GFX_SYSTEM_LIBRARIES "${word}")
-        endforeach()
-        return()
-    endif()
-    if(item MATCHES "^\\$<")
-        # Decided when the build is generated: a system library named under a condition.
-        if(WIN32)
-            set(item "$<$<BOOL:${item}>:${item}.lib>")
-        else()
-            set(item "$<$<BOOL:${item}>:-l${item}>")
-        endif()
-    elseif(item MATCHES "^-" OR IS_ABSOLUTE "${item}" OR item MATCHES "[/\\\\]")
-        # A linker flag, or a library named by its file.
-    elseif(WIN32)
-        if(NOT item MATCHES "\\.[Ll][Ii][Bb]$")
-            set(item "${item}.lib")
-        endif()
-    else()
-        set(item "-l${item}")
-    endif()
-    get_property(known GLOBAL PROPERTY DSA_GFX_SYSTEM_LIBRARIES)
-    if(NOT "${item}" IN_LIST known)
-        set_property(GLOBAL APPEND PROPERTY DSA_GFX_SYSTEM_LIBRARIES "${item}")
-    endif()
-endfunction()
+include("${CMAKE_CURRENT_SOURCE_DIR}/link_list.cmake")
 
 function(dsa_gfx_collect item)
     if(item MATCHES "^::@" OR item MATCHES "^\\$<INSTALL_INTERFACE:")
@@ -289,14 +289,7 @@ dsa_gfx_collect(dsa_gfx_renderer)
 get_property(DSA_GFX_ARCHIVES GLOBAL PROPERTY DSA_GFX_ARCHIVES)
 get_property(DSA_GFX_OBJECTS GLOBAL PROPERTY DSA_GFX_OBJECTS)
 get_property(DSA_GFX_BUILT GLOBAL PROPERTY DSA_GFX_BUILT)
-get_property(DSA_GFX_SYSTEM_LIBRARIES GLOBAL PROPERTY DSA_GFX_SYSTEM_LIBRARIES)
-# The C++ library the archive's code needs; the MSVC library comes with each object's own
-# default library records.
-if(APPLE)
-    list(APPEND DSA_GFX_SYSTEM_LIBRARIES "-lc++")
-elseif(NOT WIN32)
-    list(APPEND DSA_GFX_SYSTEM_LIBRARIES "-lstdc++")
-endif()
+dsa_gfx_link_arguments(DSA_GFX_SYSTEM_LIBRARIES)
 
 # Staging distribution target
 set(DIST_DIR "${CMAKE_BINARY_DIR}/dist" CACHE PATH "Distribution directory")
@@ -305,9 +298,15 @@ set(DSA_GFX_ARCHIVE
 
 # What a program that links the archive must also link, one linker argument a line, in the
 # form its linker takes (dsa/graphics/host/sys/build.rs reads it).
+# On macOS its first line also says which macOS the archive was built for, which the program
+# must be linked for too.
 list(JOIN DSA_GFX_SYSTEM_LIBRARIES "\n" DSA_GFX_LINK_LINES)
+set(DSA_GFX_LINK_HEAD "")
+if(APPLE)
+    set(DSA_GFX_LINK_HEAD "# macos-deployment-target ${CMAKE_OSX_DEPLOYMENT_TARGET}\n")
+endif()
 file(GENERATE OUTPUT "${DIST_DIR}/lib/dsa_gfx_backend.link"
-    CONTENT "${DSA_GFX_LINK_LINES}\n")
+    CONTENT "${DSA_GFX_LINK_HEAD}${DSA_GFX_LINK_LINES}\n")
 
 # One archive from all of them. Each tool keeps every member, also those of the same name in
 # two libraries: lib.exe (or llvm-lib) on Windows, libtool on macOS, and an ar script

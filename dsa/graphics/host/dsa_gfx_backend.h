@@ -95,6 +95,13 @@ DSA_GFX_EXPORT int dsa_gfx_simulate_device_loss(void);
 DSA_GFX_EXPORT uint64_t dsa_gfx_device_generation(void);
 DSA_GFX_EXPORT uint64_t dsa_gfx_device_losses(void);
 
+/* Calls cb(context) each time dsa_gfx_device_losses or dsa_gfx_device_generation changes, on
+ * the renderer thread that changed it, so the embedder reads them then rather than looking
+ * again and again. The call must return at once (wake a thread, nothing more). NULL stops it.
+ * It may be set before dsa_gfx_init. */
+typedef void (*dsa_gfx_device_state_fn)(void* context);
+DSA_GFX_EXPORT void dsa_gfx_set_device_state_callback(dsa_gfx_device_state_fn cb, void* context);
+
 /* gfxstream renderer features to set beside the backend's own, as a comma-separated list of
  * `Name:enabled` or `Name:disabled` (gfxstream's STREAM_RENDERER_PARAM_RENDERER_FEATURES).
  * The embedder sets them before dsa_gfx_init for the Vulkan implementation it chose: on Dozen

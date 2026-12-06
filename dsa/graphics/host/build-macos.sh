@@ -47,9 +47,10 @@ if command -v ninja >/dev/null; then
     generator=(-G Ninja)
 fi
 
+# The macOS the archive is built for comes from the app's Info.plist (CMakeLists.txt reads
+# it), and its link list says it, so dsa-gfx is linked for the same one.
 cmake -B "$out" -S "$here" ${generator[@]+"${generator[@]}"} \
     -DCMAKE_BUILD_TYPE="$config" \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
     -DCMAKE_PREFIX_PATH="$brew_prefix" \
     -DSCRATCH_DIR="$scratch" \
     -DDIST_DIR="$out/dist"

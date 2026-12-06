@@ -1,5 +1,7 @@
 """Tests for the standalone host gfxstream renderer build scripts and CMake glue."""
 
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -466,6 +468,71 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertIn('VC\\Tools\\Llvm\\$VsLlvmArch\\bin', script)
         self.assertLess(script.index("$VsClangBin;$env:PATH"),
                         script.index("$HasClangCl = "))
+
+
+class LinkListTests(unittest.TestCase):
+    """The renderer's link list (dsa_gfx_backend.link): one linker argument a line, every
+    library and framework the archive's objects need, for the macOS the app declares."""
+
+    def link_list(self, platform: str, items: list) -> list:
+        cmake = shutil.which("cmake")
+        if not cmake:
+            self.skipTest("cmake is not installed")
+        run = subprocess.run(
+            [cmake, f"-DDSA_GFX_LINK_PLATFORM={platform}",
+             "-DDSA_GFX_LINK_ITEMS=" + ";".join(items), "-P", str(HERE / "link_list.cmake")],
+            capture_output=True, text=True, check=True)
+        out = run.stdout + run.stderr
+        body = out[out.index("LINK LIST BEGIN") + len("LINK LIST BEGIN"):out.index("LINK LIST END")]
+        return [line for line in body.splitlines() if line]
+
+    def test_pr3_an_item_naming_several_libraries_becomes_one_argument_each(self):
+        # gfxstream's EGL translator links "-ldl -lpthread" as one item on Linux; one line of
+        # it asked the linker for a library called "dl -lpthread".
+        lines = self.link_list("linux", ["-ldl -lpthread", "-ldl", "rt", "-Wl,-Bsymbolic"])
+        self.assertEqual(lines, ["-ldl", "-lpthread", "-lrt", "-Wl,-Bsymbolic", "-lstdc++"])
+
+    def test_pr3_each_framework_is_named_once_as_two_arguments(self):
+        lines = self.link_list("macos", [
+            "-framework Foundation", "-framework AppKit -framework IOKit",
+            "-framework AppKit -framework QuartzCore -framework IOSurface",
+            "-framework CoreFoundation", "-framework OpenGL"])
+        frameworks = [lines[i + 1] for i, line in enumerate(lines) if line == "-framework"]
+        self.assertEqual(frameworks, ["Foundation", "AppKit", "IOKit", "QuartzCore", "IOSurface",
+                                      "CoreFoundation", "OpenGL"])
+        self.assertEqual(lines[-2:], ["-lc++", "-lobjc"])
+        for line in lines:
+            self.assertFalse(line.startswith("-") and " " in line, line)
+
+    def test_pr3_windows_libraries_keep_their_names(self):
+        self.assertEqual(self.link_list("windows", ["d3d9", "Shlwapi.lib", "ws2_32"]),
+                         ["d3d9.lib", "Shlwapi.lib", "ws2_32.lib"])
+
+    def test_pr3_the_list_carries_every_framework_the_macos_objects_call(self):
+        # gfxstream's MacNative.m and macTouchOpenGL.m call OpenGL and CGL, but its CMake names
+        # only AppKit and IOSurface (its shared library left them to -undefined dynamic_lookup).
+        cmake = CMAKE_FILE.read_text(encoding="utf-8")
+        self.assertIn('"-framework CoreFoundation" "-framework OpenGL"', cmake)
+        self.assertIn('include("${CMAKE_CURRENT_SOURCE_DIR}/link_list.cmake")', cmake)
+        self.assertIn("dsa_gfx_link_arguments(DSA_GFX_SYSTEM_LIBRARIES)", cmake)
+
+    def test_pr3_the_archive_and_dsa_gfx_are_built_for_the_macos_the_app_declares(self):
+        cmake = CMAKE_FILE.read_text(encoding="utf-8")
+        # Read before project(), which takes it, and written into the list.
+        self.assertLess(cmake.index("LSMinimumSystemVersion"), cmake.index("project(host_gfxstream"))
+        self.assertIn("# macos-deployment-target ${CMAKE_OSX_DEPLOYMENT_TARGET}", cmake)
+        sys_dir = HERE / "sys"
+        build = (sys_dir / "build.rs").read_text(encoding="utf-8")
+        self.assertIn('"# macos-deployment-target "', build)
+        self.assertIn("cargo:macos_deployment_target={target}", build)
+        rule = (sys_dir / "link_renderer.rs").read_text(encoding="utf-8")
+        self.assertIn("DEP_DSA_GFX_BACKEND_MACOS_DEPLOYMENT_TARGET", rule)
+        self.assertIn("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET={target}", rule)
+
+    def test_pr3_the_build_script_refuses_a_line_with_several_flags(self):
+        build = (HERE / "sys" / "build.rs").read_text(encoding="utf-8")
+        self.assertIn("line.starts_with('-') && line.contains(char::is_whitespace)", build)
+
 
 if __name__ == "__main__":
     unittest.main()

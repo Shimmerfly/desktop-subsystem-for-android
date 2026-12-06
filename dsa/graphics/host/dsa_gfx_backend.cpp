@@ -29,6 +29,7 @@
 #include "RenderChannelImpl.h"
 #include "RenderThread.h"
 #include "RenderThreadInfo.h"
+#include "dsa_device_remake.h"
 #include "dsa_direct_stream.h"
 #include "dsa_graphics_memory.h"
 #include "vulkan/VkCommonOperations.h"
@@ -308,6 +309,11 @@ extern "C" DSA_GFX_EXPORT uint64_t dsa_gfx_device_generation(void) {
         return 0;
     }
     return fb->getEmulationVk().deviceGeneration();
+}
+
+extern "C" DSA_GFX_EXPORT void dsa_gfx_set_device_state_callback(dsa_gfx_device_state_fn cb,
+                                                                  void* context) {
+    dsa::DeviceStateListener::set(cb, context);
 }
 
 extern "C" DSA_GFX_EXPORT uint64_t dsa_gfx_device_losses(void) {

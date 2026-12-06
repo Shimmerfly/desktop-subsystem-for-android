@@ -28,8 +28,44 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <mutex>
 
 namespace dsa {
+
+// Who hears that the device was found lost or made again: the embedder's call
+// (dsa_gfx_set_device_state_callback), made on the thread that changed the counts. The
+// embedder only wakes its own thread there, so the window manager learns of a reset the
+// moment the renderer finds it, and nothing has to look in between.
+class DeviceStateListener {
+   public:
+    using Fn = void (*)(void* context);
+
+    static void set(Fn fn, void* context) {
+        std::lock_guard<std::mutex> lock(mutex());
+        slot() = Slot{fn, context};
+    }
+
+    static void changed() {
+        std::lock_guard<std::mutex> lock(mutex());
+        if (slot().fn) {
+            slot().fn(slot().context);
+        }
+    }
+
+   private:
+    struct Slot {
+        Fn fn = nullptr;
+        void* context = nullptr;
+    };
+    static std::mutex& mutex() {
+        static std::mutex m;
+        return m;
+    }
+    static Slot& slot() {
+        static Slot s;
+        return s;
+    }
+};
 
 // The longest the renderer waits for one GPU job, and the slice it waits in.
 inline constexpr uint64_t kGpuWaitBudgetNs = 3000ull * 1000ull * 1000ull;
@@ -80,6 +116,7 @@ class DeviceRemake {
             return false;
         }
         losses_.fetch_add(1);
+        DeviceStateListener::changed();
         return true;
     }
 
@@ -108,6 +145,9 @@ class DeviceRemake {
             lost_.store(false);
         }
         remaking_.store(false);
+        if (made) {
+            DeviceStateListener::changed();
+        }
     }
 
     // How many times the device was found lost, and how many times it was made again.

@@ -131,6 +131,34 @@ void nfr5_making_the_device_again_is_retried_soon_and_never_less_than_once_a_sec
 
 }  // namespace
 
+int heard = 0;
+
+void count_change(void* context) {
+    check(context == &heard, "nfr3_the_listener_hears_each_loss_and_each_new_device_and_nothing_else",
+          "the listener is given its context");
+    heard++;
+}
+
+void nfr3_the_listener_hears_each_loss_and_each_new_device_and_nothing_else() {
+    const char* test = "nfr3_the_listener_hears_each_loss_and_each_new_device_and_nothing_else";
+    dsa::DeviceStateListener::set(count_change, &heard);
+    dsa::DeviceRemake remake;
+    check(heard == 0, test, "a device that was never lost says nothing");
+    check(remake.lost(), test, "a new loss");
+    check(heard == 1, test, "the loss is heard at once");
+    check(!remake.lost(), test, "the same loss again");
+    check(heard == 1, test, "the same loss is not heard twice");
+    check(remake.claim(), test, "one caller makes it again");
+    remake.finished(false);
+    check(heard == 1, test, "a try that failed changes no count");
+    check(remake.claim(), test, "it is tried again");
+    remake.finished(true);
+    check(heard == 2, test, "the new device is heard");
+    dsa::DeviceStateListener::set(nullptr, nullptr);
+    check(remake.lost(), test, "a second loss");
+    check(heard == 2, test, "nobody hears once the listener is gone");
+}
+
 int main() {
     nfr5_a_lost_device_is_unusable_and_one_caller_makes_it_again();
     nfr5_a_device_that_could_not_be_made_stays_lost_and_is_tried_again();
@@ -139,6 +167,7 @@ int main() {
     nfr5_a_gpu_wait_ends_at_once_when_another_thread_found_the_device_lost();
     nfr5_a_gpu_wait_returns_what_the_fence_says();
     nfr5_making_the_device_again_is_retried_soon_and_never_less_than_once_a_second();
+    nfr3_the_listener_hears_each_loss_and_each_new_device_and_nothing_else();
     if (failures) {
         return EXIT_FAILURE;
     }
