@@ -185,9 +185,6 @@ pub fn max_window_size(provider: &widgets::WidgetProvider, dpi: u32) -> (i32, i3
 /// placeholder, and the log says so.
 pub const NO_FRAME: Duration = Duration::from_secs(10);
 
-/// How often the widget windows are checked for an image that never came.
-pub const NO_FRAME_CHECK: Duration = Duration::from_secs(5);
-
 /// Whether a window that has waited for an image since `waiting_since` (None: it has one) is
 /// overdue at `now`, and not logged yet.
 pub fn frame_overdue(waiting_since: Option<Instant>, noted: bool, now: Instant) -> bool {
@@ -195,6 +192,16 @@ pub fn frame_overdue(waiting_since: Option<Instant>, noted: bool, now: Instant) 
         Some(since) => !noted && now.saturating_duration_since(since) >= NO_FRAME,
         None => false,
     }
+}
+
+/// When a window that has waited for an image since `waiting_since` becomes overdue
+/// ([`frame_overdue`]), for a timer set for that moment alone. `None` once its image came or
+/// its wait was logged: nothing is then due, and no timer runs for it.
+pub fn frame_check_at(waiting_since: Option<Instant>, noted: bool) -> Option<Instant> {
+    if noted {
+        return None;
+    }
+    waiting_since.map(|since| since + NO_FRAME)
 }
 
 /// The corner radius of a widget window's placeholder, in device-independent pixels.
@@ -711,6 +718,18 @@ pub fn to_frame(x: i32, y: i32, frame: (u32, u32)) -> (f32, f32) {
 mod tests {
     use super::*;
     use crate::widgets::{RESIZE_HORIZONTAL, RESIZE_VERTICAL};
+
+    /// A window waiting for its first image needs one check, when its wait would be logged;
+    /// one that has an image, or whose wait was logged, needs none, so nothing runs on a
+    /// period while the widgets' images are there.
+    #[test]
+    fn nfr3_a_widget_window_needs_a_frame_check_only_while_it_waits_for_its_first_image() {
+        let opened = Instant::now();
+        assert_eq!(frame_check_at(Some(opened), false), Some(opened + NO_FRAME));
+        assert!(frame_overdue(Some(opened), false, opened + NO_FRAME));
+        assert_eq!(frame_check_at(Some(opened), true), None);
+        assert_eq!(frame_check_at(None, false), None);
+    }
 
     /// A widget being edited is framed by four corner brackets on the corners of its frame,
     /// and a resize starts on them: from a corner for a widget resized both ways,

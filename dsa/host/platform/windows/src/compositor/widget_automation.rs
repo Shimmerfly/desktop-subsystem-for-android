@@ -65,6 +65,11 @@ pub const WM_WIDGET_FOCUS: u32 = WM_APP + 0x51;
 /// Posted to a widget window to raise the events of the tree's changes that came.
 pub const WM_WIDGET_TREE: u32 = WM_APP + 0x52;
 
+/// Posted to a widget window when something its tree's watch waits on happened: the first
+/// client subscribed to its events or the last one went, or the watch ended by itself. The
+/// window then looks whether the watch goes on ([`WidgetTree::tick`]).
+pub const WM_WIDGET_LOOK: u32 = WM_APP + 0x53;
+
 /// Dials the service's local API for a widget's tree, one connection at a time: a watch holds
 /// it only while it connects.
 pub type TreeConnect = Arc<Mutex<Box<dyn Connector>>>;
@@ -99,6 +104,9 @@ pub struct WidgetView {
     /// Changes waiting for the window's thread to raise their events, each with the tree's
     /// names from before it.
     pending: Vec<(Changes, Vec<(u32, String)>)>,
+    /// How many event subscriptions clients hold on the window (AdviseEventAdded less
+    /// AdviseEventRemoved): while any does, a client listens, which keeps the watch.
+    listeners: i32,
 }
 
 fn lock(view: &Mutex<WidgetView>) -> MutexGuard<'_, WidgetView> {
@@ -183,10 +191,13 @@ fn free_variant(mut variant: VARIANT) {
 }
 
 /// The widget window: a Pane that takes the keyboard, whose children are the widget's nodes.
+/// UI Automation tells it as clients subscribe to its events and let go of them, which is how
+/// the window learns, with nothing polled, that the last client went.
 #[implement(
     IRawElementProviderSimple,
     IRawElementProviderFragment,
-    IRawElementProviderFragmentRoot
+    IRawElementProviderFragmentRoot,
+    IRawElementProviderAdviseEvents
 )]
 struct PaneProvider {
     view: Arc<Mutex<WidgetView>>,
@@ -412,6 +423,38 @@ impl IRawElementProviderFragmentRoot_Impl for PaneProvider_Impl {
             _ => none(),
         }
     }
+}
+
+impl IRawElementProviderAdviseEvents_Impl for PaneProvider_Impl {
+    fn AdviseEventAdded(&self, _: UIA_EVENT_ID, _: *const SAFEARRAY) -> windows::core::Result<()> {
+        // The first listener keeps the watch: the window looks then.
+        if listeners_changed(&self.view, 1) {
+            let _ = post(&self.view, WM_WIDGET_LOOK);
+        }
+        Ok(())
+    }
+
+    fn AdviseEventRemoved(
+        &self,
+        _: UIA_EVENT_ID,
+        _: *const SAFEARRAY,
+    ) -> windows::core::Result<()> {
+        // The last listener going starts the watch's grace: the window looks then.
+        if listeners_changed(&self.view, -1) {
+            let _ = post(&self.view, WM_WIDGET_LOOK);
+        }
+        Ok(())
+    }
+}
+
+/// Counts a subscription in (`by` 1) or out (-1) of the window's listeners. True when it was
+/// the first in or the last out. A removal UI Automation reports twice never leaves the count
+/// below none, nor says the last went twice.
+fn listeners_changed(view: &Mutex<WidgetView>, by: i32) -> bool {
+    let mut view = lock(view);
+    let before = view.listeners;
+    view.listeners = (before + by).max(0);
+    (before == 0) != (view.listeners == 0)
 }
 
 impl NodeProvider {
@@ -688,6 +731,8 @@ pub struct WidgetTree {
     watch: Option<Watch>,
     connect: Option<TreeConnect>,
     logger: Option<Arc<CompositorLogger>>,
+    /// Whether a client listened at the last look, so the last one going is seen.
+    was_listening: bool,
 }
 
 impl WidgetTree {
@@ -704,6 +749,7 @@ impl WidgetTree {
             watch: None,
             connect,
             logger,
+            was_listening: false,
         }
     }
 
@@ -738,6 +784,7 @@ impl WidgetTree {
         let spawned = thread::Builder::new()
             .name("dsa-wm-widget-accessibility".into())
             .spawn(move || {
+                let view = Arc::clone(&thread_view);
                 watch(
                     widget_id,
                     connect,
@@ -745,7 +792,9 @@ impl WidgetTree {
                     actions,
                     thread_stop,
                     logger,
-                )
+                );
+                // Ended by itself or stopped: the window looks, and lets a finished watch go.
+                let _ = post(&view, WM_WIDGET_LOOK);
             });
         match spawned {
             Ok(thread) => self.watch = Some(Watch { stop, thread }),
@@ -779,12 +828,22 @@ impl WidgetTree {
         view.pending.push((changes, names));
     }
 
-    /// Checks, every so often on the window's thread, whether clients have gone; Android
-    /// stops reading the widget once they have.
-    pub fn tick(&mut self, view: &Arc<Mutex<WidgetView>>) {
-        // SAFETY: a plain query.
-        let listening = unsafe { UiaClientsAreListening() }.as_bool();
-        if self.presence.poll(Instant::now(), listening) == Some(PresenceChange::Stop) {
+    /// Looks, on the window's thread, whether clients have gone (Android stops reading the
+    /// widget once they have) and whether the watch ended by itself, and returns when it is due
+    /// to look again: when a watch kept for clients that no longer listen has been quiet for
+    /// the grace. It is asked when something it waits on happens (a client asks for the tree,
+    /// the first client subscribes to the window's events or the last one goes, the watch
+    /// ends: [`WM_WIDGET_LOOK`]) and at that time, never on a schedule. `None` while nothing
+    /// is due: no watch runs, or a client listens.
+    pub fn tick(&mut self, view: &Arc<Mutex<WidgetView>>) -> Option<Instant> {
+        let listening = lock(view).listeners > 0;
+        let now = Instant::now();
+        if self.was_listening && !listening {
+            // The last listener went just now: the grace starts from here.
+            let _ = self.presence.poll(now, true);
+        }
+        self.was_listening = listening;
+        if self.presence.poll(now, listening) == Some(PresenceChange::Stop) {
             self.stop(view);
             let _ = post(view, WM_WIDGET_TREE);
         }
@@ -797,6 +856,7 @@ impl WidgetTree {
             self.stop(view);
             self.presence.end();
         }
+        self.presence.due(listening)
     }
 
     /// The window is closing: the watch stops.
