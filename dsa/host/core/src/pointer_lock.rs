@@ -1,12 +1,14 @@
 //! Pointer lock: a task window that hides the pointer over itself, keeps it inside its client
 //! area, and reads the mouse's own motion instead of the pointer's place.
 //!
-//! The window locks the pointer for a reason ([`LockReason`]). Today the one reason is an app's
-//! pointer capture: a view of the task's app called `View.requestPointerCapture`, as a first
-//! person game does to turn its view with the mouse, and Android granted it. The guest says so,
-//! and the window manager passes it on to the window ([`PointerLock::guest_capture`]). A second
-//! reason, the key map's mouse view control, which turns the mouse's motion into a drag of a
-//! touch, can be added beside it; the app's own capture goes first while both hold.
+//! The window locks the pointer for a reason ([`LockReason`]). One is an app's pointer capture:
+//! a view of the task's app called `View.requestPointerCapture`, as a first person game does to
+//! turn its view with the mouse, and Android granted it. The guest says so, and the window
+//! manager passes it on to the window ([`PointerLock::guest_capture`]). The other is the key
+//! map's mouse view control, which turns the mouse's motion into a drag of a touch for a game
+//! that only takes touch ([`PointerLock::mouse_view`]). The app's own capture goes first while
+//! both hold: the motion is then the app's, and the mouse view has none until the app lets go
+//! ([`LockStep::view_lost`], [`PointerLock::view_motion`]).
 //!
 //! [`PointerLock`] decides, for one window, whether the pointer is locked: while a reason holds,
 //! the window is the active one, it is not minimized and it has not closed. While it is locked,
@@ -32,6 +34,8 @@ pub enum LockReason {
     /// A view of the task's app holds pointer capture in Android. It goes before any other
     /// reason: while it holds, the mouse is the app's.
     AppCapture,
+    /// The key map's mouse view is on: the mouse's motion drags a touch in its area.
+    MouseView,
 }
 
 /// What the mouse did, as the window system reads it from the device itself while the pointer
@@ -72,6 +76,10 @@ pub struct LockStep {
     pub lock: Option<bool>,
     /// What to send Android, in order.
     pub send: Vec<InputEvent>,
+    /// The mouse view had the mouse's motion before this step and has it no longer (the app
+    /// took capture, or the lock ended): the key map lifts the mouse view's touch, which the
+    /// next motion it gets presses again.
+    pub view_lost: bool,
 }
 
 /// One task window's pointer lock.
@@ -136,14 +144,36 @@ impl PointerLock {
     /// longer does. `mapper` is the window's pointer state: a lock that begins ends the mouse's
     /// press and hover there first.
     pub fn guest_capture(&mut self, captured: bool, mapper: &mut PointerMapper) -> LockStep {
-        if captured {
-            // A capture the app takes after a close request is a new one: the window stayed.
-            self.close_asked = false;
-            self.reasons.insert(LockReason::AppCapture);
-        } else {
-            self.reasons.remove(&LockReason::AppCapture);
-        }
-        self.settle(mapper)
+        self.step(mapper, |lock, mapper| {
+            if captured {
+                // A capture the app takes after a close request is a new one: the window
+                // stayed.
+                lock.close_asked = false;
+                lock.reasons.insert(LockReason::AppCapture);
+            } else {
+                lock.reasons.remove(&LockReason::AppCapture);
+                // The app let go: the buttons it held are no longer its, whatever has the
+                // mouse next.
+                if lock.locked {
+                    lock.buttons = 0;
+                }
+            }
+            lock.settle(mapper)
+        })
+    }
+
+    /// The key map's mouse view turned on (`on`) or off. While it is on and no app holds
+    /// capture, the pointer is locked and the mouse's motion is the mouse view's
+    /// ([`PointerLock::view_motion`]).
+    pub fn mouse_view(&mut self, on: bool, mapper: &mut PointerMapper) -> LockStep {
+        self.step(mapper, |lock, mapper| {
+            if on {
+                lock.reasons.insert(LockReason::MouseView);
+            } else {
+                lock.reasons.remove(&LockReason::MouseView);
+            }
+            lock.settle(mapper)
+        })
     }
 
     /// The window became the active one (`active`), or another window did: another window
@@ -152,12 +182,14 @@ impl PointerLock {
         if self.active == active {
             return LockStep::default();
         }
-        self.active = active;
-        let mut step = self.settle(mapper);
-        if !active {
-            self.release_app_capture(&mut step);
-        }
-        step
+        self.step(mapper, |lock, mapper| {
+            lock.active = active;
+            let mut step = lock.settle(mapper);
+            if !active {
+                lock.release_app_capture(&mut step);
+            }
+            step
+        })
     }
 
     /// The window was minimized (`minimized`), or shown again. Minimizing lets go of an app's
@@ -166,12 +198,14 @@ impl PointerLock {
         if self.minimized == minimized {
             return LockStep::default();
         }
-        self.minimized = minimized;
-        let mut step = self.settle(mapper);
-        if minimized {
-            self.release_app_capture(&mut step);
-        }
-        step
+        self.step(mapper, |lock, mapper| {
+            lock.minimized = minimized;
+            let mut step = lock.settle(mapper);
+            if minimized {
+                lock.release_app_capture(&mut step);
+            }
+            step
+        })
     }
 
     /// The user asked the window to close (its close button, Alt+F4, the system's close). An
@@ -181,10 +215,12 @@ impl PointerLock {
         if self.closed {
             return LockStep::default();
         }
-        self.close_asked = true;
-        let mut step = self.settle(mapper);
-        self.release_app_capture(&mut step);
-        step
+        self.step(mapper, |lock, mapper| {
+            lock.close_asked = true;
+            let mut step = lock.settle(mapper);
+            lock.release_app_capture(&mut step);
+            step
+        })
     }
 
     /// The window is gone (destroyed, or its task ended). An app's capture is let go, and the
@@ -193,13 +229,44 @@ impl PointerLock {
         if self.closed {
             return LockStep::default();
         }
-        let asked = self.close_asked;
-        self.closed = true;
-        let mut step = self.settle(mapper);
-        // A capture already let go for the close request is not let go twice.
-        if !asked {
-            self.release_app_capture(&mut step);
+        self.step(mapper, |lock, mapper| {
+            let asked = lock.close_asked;
+            lock.closed = true;
+            let mut step = lock.settle(mapper);
+            // A capture already let go for the close request is not let go twice.
+            if !asked {
+                lock.release_app_capture(&mut step);
+            }
+            step
+        })
+    }
+
+    /// Whether the mouse view has the mouse's motion now: the pointer is locked, and for it.
+    pub fn view_has_mouse(&self) -> bool {
+        self.locked && self.owner() == Some(LockReason::MouseView)
+    }
+
+    /// The motion of the mouse's raw report that the mouse view drags its touch by, in the
+    /// mouse's own counts: `None` unless the mouse view has the mouse, or for a report that
+    /// did not move. Its buttons and wheel are not the mouse view's.
+    pub fn view_motion(&self, report: &RawMouse) -> Option<(f32, f32)> {
+        if !self.view_has_mouse() {
+            return None;
         }
+        let finite = |value: f32| if value.is_finite() { value } else { 0.0 };
+        let (dx, dy) = (finite(report.dx), finite(report.dy));
+        (dx != 0.0 || dy != 0.0).then_some((dx, dy))
+    }
+
+    /// Runs one change of the lock, and says whether the mouse view lost the mouse by it.
+    fn step(
+        &mut self,
+        mapper: &mut PointerMapper,
+        change: impl FnOnce(&mut PointerLock, &mut PointerMapper) -> LockStep,
+    ) -> LockStep {
+        let had = self.view_has_mouse();
+        let mut step = change(self, mapper);
+        step.view_lost = had && !self.view_has_mouse();
         step
     }
 
@@ -482,6 +549,77 @@ mod tests {
             .collect();
         assert_eq!(buttons_sent, vec![buttons::PRIMARY, 0]);
         assert_eq!(captured(&clicked[0]).dx, 2.0);
+    }
+
+    fn moved(dx: f32, dy: f32) -> RawMouse {
+        RawMouse {
+            dx,
+            dy,
+            ..RawMouse::default()
+        }
+    }
+
+    #[test]
+    fn fr44_the_mouse_view_locks_the_pointer_and_takes_its_motion() {
+        let mut mouse = mapper();
+        let mut lock = PointerLock::new(7, true);
+        let step = lock.mouse_view(true, &mut mouse);
+        assert_eq!(step.lock, Some(true));
+        assert!(!step.view_lost);
+        assert!(lock.view_has_mouse());
+        assert!(!lock.passes_pointer());
+        assert_eq!(lock.view_motion(&moved(3.0, -2.0)), Some((3.0, -2.0)));
+        // The motion is the mouse view's: nothing goes to the app as a captured mouse.
+        assert!(lock.raw(moved(3.0, -2.0)).is_empty());
+        assert_eq!(lock.view_motion(&RawMouse::default()), None);
+        let step = lock.mouse_view(false, &mut mouse);
+        assert_eq!(step.lock, Some(false));
+        assert!(step.view_lost);
+        assert_eq!(lock.view_motion(&moved(1.0, 0.0)), None);
+        assert!(lock.passes_pointer());
+    }
+
+    #[test]
+    fn fr44_an_apps_pointer_capture_comes_before_the_mouse_view() {
+        let mut mouse = mapper();
+        let mut lock = PointerLock::new(7, true);
+        lock.mouse_view(true, &mut mouse);
+        // The app takes capture: the pointer stays locked, and the motion is the app's.
+        let step = lock.guest_capture(true, &mut mouse);
+        assert_eq!(step.lock, None);
+        assert!(step.view_lost);
+        assert_eq!(lock.owner(), Some(LockReason::AppCapture));
+        assert_eq!(lock.view_motion(&moved(4.0, 0.0)), None);
+        assert_eq!(captured(&lock.raw(moved(4.0, 0.0))[0]).dx, 4.0);
+        // The app holds a button and lets go of capture: the motion is the mouse view's again.
+        lock.raw(RawMouse::button(MouseButton::Right, true));
+        let step = lock.guest_capture(false, &mut mouse);
+        assert_eq!(step.lock, None);
+        assert!(!step.view_lost);
+        assert_eq!(lock.view_motion(&moved(4.0, 0.0)), Some((4.0, 0.0)));
+        // Turning the mouse view on while the app holds capture gives it nothing.
+        let mut lock = PointerLock::new(7, true);
+        lock.guest_capture(true, &mut mouse);
+        let step = lock.mouse_view(true, &mut mouse);
+        assert_eq!(step.lock, None);
+        assert_eq!(lock.view_motion(&moved(1.0, 1.0)), None);
+    }
+
+    #[test]
+    fn fr44_the_mouse_view_lets_the_pointer_go_with_the_focus() {
+        let mut mouse = mapper();
+        let mut lock = PointerLock::new(7, true);
+        lock.mouse_view(true, &mut mouse);
+        let step = lock.focus(false, &mut mouse);
+        assert_eq!(step.lock, Some(false));
+        assert!(step.view_lost);
+        // No app capture was held, so Android is asked for nothing.
+        assert!(!released(&step));
+        let mut lock = PointerLock::new(7, true);
+        lock.mouse_view(true, &mut mouse);
+        let step = lock.minimized(true, &mut mouse);
+        assert_eq!(step.lock, Some(false));
+        assert!(step.view_lost);
     }
 
     #[test]
