@@ -147,10 +147,9 @@ public static class Announce
         {
             peer = UIElementAutomationPeer.FromElement(window) ?? UIElementAutomationPeer.CreatePeerForElement(window);
         }
-        peer?.RaiseNotificationEvent(
-            AutomationNotificationKind.Other,
-            important ? AutomationNotificationProcessing.ImportantMostRecent : AutomationNotificationProcessing.MostRecent,
-            words,
-            "DsaSettingsNotice");
+        if (peer is not null)
+        {
+            UiaNotification.Send(peer, "Other", important ? "ImportantMostRecent" : "MostRecent", words, "DsaSettingsNotice");
+        }
     }
 }

@@ -279,10 +279,7 @@ public sealed class ProcessDsaRunner : IDsaRunner
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
-        foreach (var arg in args)
-        {
-            start.ArgumentList.Add(arg);
-        }
+        start.SetArguments(args);
         using var process = new Process { StartInfo = start };
         try
         {

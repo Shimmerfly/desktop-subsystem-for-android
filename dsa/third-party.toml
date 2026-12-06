@@ -70,24 +70,53 @@ part = "setup"
 distribution = "build-only"
 source = "https://github.com/microsoft/dotnet"
 
-# The settings app (settings\DsaSettings.exe).
+# The settings app and the APK Installer (settings\DsaSettings.exe, DsaApkInstaller.exe). They
+# run on the .NET Framework in Windows, which DSA does not ship, and each is one executable:
+# the libraries below are merged into it when it is built.
 
 [[component]]
 name = "WPF UI"
-package = "WPF-UI"
 version = "3.0.5"
 license = "MIT"
 part = "settings"
 distribution = "linked"
+# Built from the 3.0.5 source (settings\WpfUi\fetch-wpf-ui.ps1) with one change, so its
+# theme manager finds its dictionaries in the merged executable.
+modified = true
 source = "https://github.com/lepoco/wpfui"
 
 [[component]]
-name = ".NET runtime and WPF"
-version = "8.0"
+name = "System.Text.Json"
+package = "System.Text.Json"
+version = "8.0.5"
 license = "MIT"
 part = "settings"
 distribution = "linked"
 source = "https://github.com/dotnet/runtime"
+
+[[component]]
+name = "System.Text.Json's .NET libraries (Microsoft.Bcl.AsyncInterfaces 8.0.0, System.Text.Encodings.Web 8.0.0, System.Memory 4.5.5, System.Buffers 4.5.1, System.Numerics.Vectors 4.5.0, System.Runtime.CompilerServices.Unsafe 6.0.0, System.Threading.Tasks.Extensions 4.5.4, System.ValueTuple 4.5.0)"
+license = "MIT"
+part = "settings"
+distribution = "linked"
+source = "https://github.com/dotnet/runtime"
+
+[[component]]
+name = "PolySharp (compiler support types generated into the executables)"
+version = "1.15.0"
+license = "MIT"
+part = "settings"
+distribution = "linked"
+source = "https://github.com/Sergio0694/PolySharp"
+
+[[component]]
+name = "ILRepack and ILRepack.Lib.MSBuild.Task (build time only: merge the libraries into each executable)"
+package = "ILRepack.Lib.MSBuild.Task"
+version = "2.0.40"
+license = "MIT AND Apache-2.0"
+part = "settings"
+distribution = "build-only"
+source = "https://github.com/ravibpatel/ILRepack.Lib.MSBuild.Task"
 
 # The host graphics path (gfxstream_backend.dll), from dsa/graphics/fetch.sh.
 

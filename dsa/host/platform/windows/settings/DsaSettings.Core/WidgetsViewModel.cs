@@ -90,7 +90,7 @@ public sealed class WidgetAppRow : ObservableObject
     private void Apply(bool expanded, int shown)
     {
         _expanded = expanded;
-        _shown = Math.Clamp(shown, 0, _all.Count);
+        _shown = Math.Min(Math.Max(shown, 0), _all.Count);
         // One list for as long as the page shows the same cards, so the grid is not drawn anew
         // each time something else about the app changes.
         _cards = _expanded ? _all.Take(_shown).ToList() : Array.Empty<WidgetCard>();

@@ -25,7 +25,7 @@ public static class AndroidPathData
                 tokens.Add(c.ToString());
                 i++;
             }
-            else if (c is '-' or '+' or '.' || char.IsAsciiDigit(c))
+            else if (c is '-' or '+' or '.' || IsDigit(c))
             {
                 var start = i;
                 if (c is '-' or '+')
@@ -33,7 +33,7 @@ public static class AndroidPathData
                     i++;
                 }
                 var dot = false;
-                while (i < data.Length && (char.IsAsciiDigit(data[i]) || (data[i] == '.' && !dot)))
+                while (i < data.Length && (IsDigit(data[i]) || (data[i] == '.' && !dot)))
                 {
                     dot |= data[i] == '.';
                     i++;
@@ -45,10 +45,10 @@ public static class AndroidPathData
                     {
                         exponent++;
                     }
-                    if (exponent < data.Length && char.IsAsciiDigit(data[exponent]))
+                    if (exponent < data.Length && IsDigit(data[exponent]))
                     {
                         i = exponent;
-                        while (i < data.Length && char.IsAsciiDigit(data[i]))
+                        while (i < data.Length && IsDigit(data[i]))
                         {
                             i++;
                         }
@@ -76,4 +76,6 @@ public static class AndroidPathData
         }
         return output.ToString();
     }
+
+    private static bool IsDigit(char c) => c >= '0' && c <= '9';
 }

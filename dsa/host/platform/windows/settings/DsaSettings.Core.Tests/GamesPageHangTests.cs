@@ -10,6 +10,7 @@ namespace Dsa.Settings.Core.Tests;
 /// end, each turn keeping the closure of the turn before. These tests read and change a list of
 /// the shape a real PC prints (many apps, each with its icon) and hold that each call finishes,
 /// leaves the page idle, and allocates in proportion to what it reads.</summary>
+[Collection(nameof(AllocationMeasured))]
 public class GamesPageHangTests
 {
     /// <summary>How long a call may take before the test calls it hung. A call that works
@@ -51,15 +52,17 @@ public class GamesPageHangTests
         "{\"apps\":[" + string.Join(",", Enumerable.Range(0, count).Select(i => App(i, keepFocus))) + "]}";
 
     /// <summary>Runs <paramref name="call"/> on a thread of its own, so a call that never returns
-    /// fails the test instead of stopping the run, and returns what it allocated. The fake dsa
-    /// answers at once, so the whole call runs on that one thread.</summary>
+    /// fails the test instead of stopping the run, and returns what it allocated. .NET Framework
+    /// counts allocations for the whole app domain, not one thread, so these tests run alone
+    /// (<see cref="AllocationMeasured"/>) and nothing else allocates meanwhile.</summary>
     private static async Task<long> Finishes(Func<Task> call)
     {
+        AppDomain.MonitoringIsEnabled = true;
         var run = Task.Run(async () =>
         {
-            var before = GC.GetAllocatedBytesForCurrentThread();
+            var before = AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize;
             await call();
-            return GC.GetAllocatedBytesForCurrentThread() - before;
+            return AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize - before;
         });
         return await run.WaitAsync(Hung);
     }
@@ -145,4 +148,11 @@ public class GamesPageHangTests
         // Taking a watched list reads nothing more.
         Assert.Equal(new[] { "games list --json" }, cli.Calls);
     }
+}
+
+/// <summary>Tests that measure what a call allocates. They run after the others and one at a
+/// time, because .NET Framework counts the allocations of every thread in the app domain.</summary>
+[CollectionDefinition(nameof(AllocationMeasured), DisableParallelization = true)]
+public sealed class AllocationMeasured
+{
 }

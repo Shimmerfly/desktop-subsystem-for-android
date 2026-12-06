@@ -121,7 +121,7 @@ public class Nfr1SettingsAppHangTests
     {
         var flight = new SingleFlight();
         var runs = 0;
-        var held = new TaskCompletionSource();
+        var held = new TaskCompletionSource<bool>();
         Task Poll()
         {
             runs++;
@@ -131,13 +131,13 @@ public class Nfr1SettingsAppHangTests
         Assert.True(flight.Running);
         Assert.Same(first, flight.RunAsync(Poll));
         Assert.Equal(1, runs);
-        held.SetResult();
+        held.SetResult(true);
         await first;
         Assert.False(flight.Running);
-        held = new TaskCompletionSource();
+        held = new TaskCompletionSource<bool>();
         _ = flight.RunAsync(Poll);
         Assert.Equal(2, runs);
-        held.SetResult();
+        held.SetResult(true);
     }
 
     [Fact]

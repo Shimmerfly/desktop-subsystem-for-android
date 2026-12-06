@@ -6,54 +6,43 @@
     It is its own program, apart from the settings app, so Windows shows it under its own name
     and icon in the taskbar and in Open with. It is the same kind of app as the settings app (a
     WPF app with WPF UI, MIT) and shares its core (DsaSettings.Core: the dsa command, the view
-    models) and its strings, so one UI stack and one set of translations serve both. It is
-    published self-contained into the settings app's folder, where both share one copy of the
-    .NET runtime.
+    models) and its strings, so one UI stack and one set of translations serve both. Like the
+    settings app it runs on the .NET Framework 4.8 in Windows and is one executable, with its
+    libraries merged in when it is built (MergeIntoExe.targets), installed in the settings
+    app's folder.
   -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net48</TargetFramework>
     <UseWPF>true</UseWPF>
     <RootNamespace>Dsa.ApkInstaller</RootNamespace>
     <AssemblyName>DsaApkInstaller</AssemblyName>
     <AssemblyTitle>APK Installer</AssemblyTitle>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\apk-installer.ico</ApplicationIcon>
-    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
-    <SelfContained>true</SelfContained>
+    <!-- A 64-bit process on the machine's own processor, as the settings app's
+         (DsaSettings.csproj). -->
+    <PlatformTarget Condition="'$(Platform)' == 'ARM64'">ARM64</PlatformTarget>
+    <PlatformTarget Condition="'$(Platform)' != 'ARM64'">x64</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
     <ImplicitUsings>enable</ImplicitUsings>
     <NeutralLanguage>en</NeutralLanguage>
     <!-- The fourteen interface languages, as the settings app lists them. -->
-    <SatelliteResourceLanguages>en;ko;ja;zh-CN;zh-TW;zh-Hans;zh-Hant;es;fr;de;pt-BR;ru;it;vi;id;tr</SatelliteResourceLanguages>
+    <SatelliteResourceLanguages>en;ko;ja;zh-CN;zh-TW;es;fr;de;pt-BR;ru;it;vi;id;tr</SatelliteResourceLanguages>
     <DebugType>embedded</DebugType>
-    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
-    <!-- Precompiled like the settings app it is published beside, so the assemblies they
-         share stay ReadyToRun whichever is published last. -->
-    <PublishReadyToRun>true</PublishReadyToRun>
-    <!-- The settings app's runtime settings, for the same reasons (DsaSettings.csproj): one
-         workstation heap with no background GC thread, no profile instrumentation, and
-         ReadyToRun code that is never compiled a second time. -->
-    <ServerGarbageCollection>false</ServerGarbageCollection>
-    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
-    <TieredPGO>false</TieredPGO>
-    <TieredCompilation>false</TieredCompilation>
+    <!-- Every library is merged into the executable, so no binding redirect has anything to
+         redirect. -->
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <ILRepackTargetsFile>$(MSBuildThisFileDirectory)..\MergeIntoExe.targets</ILRepackTargetsFile>
   </PropertyGroup>
 
   <ItemGroup>
-    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
-    <!-- Windows' national language support instead of ICU and the collators it builds in the
-         process's heap. -->
-    <RuntimeHostConfigurationOption Include="System.Globalization.UseNls" Value="true" />
-    <!-- Touch and pen through Windows' pointer messages, without the Tablet PC input libraries
-         (wisp, tpcps, PenIMC) and their two input threads. -->
-    <RuntimeHostConfigurationOption Include="Switch.System.Windows.Input.Stylus.EnablePointerSupport" Value="true" />
+    <PackageReference Include="ILRepack.Lib.MSBuild.Task" Version="2.0.40" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="WPF-UI" Version="3.0.5" />
-  </ItemGroup>
-
-  <ItemGroup>
+    <!-- WPF UI, built from its pinned source with the one change that lets it work merged. -->
+    <ProjectReference Include="..\WpfUi\Wpf.Ui.csproj" />
     <ProjectReference Include="..\DsaSettings.Core\DsaSettings.Core.csproj" />
   </ItemGroup>
 
@@ -77,6 +66,8 @@
     <Compile Include="..\DsaSettings\StartupPlacement.cs" Link="StartupPlacement.cs" />
     <!-- The settings app's memory trim, on the same rules (MemoryTrim in DsaSettings.Core). -->
     <Compile Include="..\DsaSettings\WorkingSetTrim.cs" Link="WorkingSetTrim.cs" />
+    <!-- UI Automation notifications where the framework has them (4.8.1 and later). -->
+    <Compile Include="..\DsaSettings\UiaNotification.cs" Link="UiaNotification.cs" />
   </ItemGroup>
 
   <!-- The settings app's title bar colours: the bar shows whether the window has the focus,

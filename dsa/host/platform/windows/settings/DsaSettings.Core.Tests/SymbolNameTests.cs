@@ -88,7 +88,7 @@ public class SymbolNameTests
                 && !file.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar))
             .SelectMany(file => name.Matches(File.ReadAllText(file))
                 .Select(m => (file: Path.GetFileName(file),
-                    symbol: m.Groups.Values.Skip(1).First(g => g.Success).Value)))
+                    symbol: m.Groups.Values().Skip(1).First(g => g.Success).Value)))
             .Where(use => !symbols.Contains(use.symbol))
             .Select(use => $"{use.file}: {use.symbol}")
             .Distinct()
@@ -117,7 +117,7 @@ public class SymbolNameTests
                 && !file.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar))
             .SelectMany(file => name.Matches(File.ReadAllText(file))
                 .Select(m => (file: Path.GetFileName(file),
-                    symbol: m.Groups.Values.Skip(1).First(g => g.Success).Value)))
+                    symbol: m.Groups.Values().Skip(1).First(g => g.Success).Value)))
             .Where(use => points.TryGetValue(use.symbol, out var point) && point > 0xFFFF)
             .Select(use => $"{use.file}: {use.symbol} (U+{points[use.symbol]:X})")
             .Distinct()

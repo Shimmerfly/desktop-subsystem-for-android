@@ -87,7 +87,7 @@ public sealed class ProgramUpdateViewModel : ObservableObject
         _phase = phase;
         if (!string.IsNullOrEmpty(version))
         {
-            _version = version;
+            _version = version!;
         }
         ChangedAll();
     }
