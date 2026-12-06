@@ -1639,6 +1639,13 @@ mod daemon {
         ) {
             say!("cannot take CAP_DAC_OVERRIDE out of effect: {error}");
         }
+        // CAP_SYS_ADMIN likewise, for one call alone: the disk trim's FITRIM, once for each
+        // build, on the data disk thread.
+        if let Err(error) = dsa_guest_channeld::app_cgroups::system::lower_capability(
+            dsa_guest_channeld::app_cgroups::system::CAP_SYS_ADMIN,
+        ) {
+            say!("cannot take CAP_SYS_ADMIN out of effect: {error}");
+        }
         let secret = match std::fs::read_to_string(&options.bootconfig) {
             Ok(text) => match secret_from_bootconfig(&text) {
                 Some(secret) => secret,
@@ -1725,8 +1732,14 @@ mod daemon {
                 .on_gamepads(gamepads)
                 .on_key_map_touches(key_map_touches)
                 // /data as large as the host's volume, its free space the volume's.
+                // Its boot trims the disk once for each build, which the build's time and
+                // number name (a fingerprint can be longer than a property read returns).
                 .on_data_disk(Arc::new(DataDisk::new(
                     Box::new(dsa_guest_channeld::data_disk::system::SystemVolume::of_system()),
+                    dsa_guest_channeld::data_disk::build_name(
+                        &read_property("ro.build.version.incremental"),
+                        &read_property("ro.build.date.utc"),
+                    ),
                     data_disk_to_host,
                     |line| say!("{line}"),
                 )))

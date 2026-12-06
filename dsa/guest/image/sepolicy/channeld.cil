@@ -247,6 +247,17 @@
 (allow dsa_channeld labeledfs (filesystem (getattr)))
 (allow dsa_channeld vendor_data_file (file (ioctl)))
 (allowx dsa_channeld vendor_data_file (ioctl file (0x6610)))
+;
+; Once for each build the daemon trims both file systems of the guest's disk (FITRIM, which
+; asks sys_admin), so the host's disk file gives back blocks freed before they were discarded:
+; /data through the same reserve file, and /metadata through its own folder, which it opens
+; for that call alone, and whose blocks in use it reads (statfs, the filesystem getattr above).
+; It records the build in /data/vendor/dsa/disk, which the vendor data rules above cover.
+; sys_admin is in effect only around that call (dsa-channeld.rc).
+(allow dsa_channeld self (capability (sys_admin)))
+(allowx dsa_channeld vendor_data_file (ioctl file (0x5879)))
+(allow dsa_channeld metadata_file (dir (search open read getattr ioctl)))
+(allowx dsa_channeld metadata_file (ioctl dir (0x5879)))
 
 ; The host's game controllers: the daemon makes each one a gamepad on /dev/uinput, reports its
 ; buttons, sticks and triggers there, and reads the rumble effects apps play on it.

@@ -66,7 +66,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertRegex(cil, r"\(allow dsa_channeld self \(capability \([^)]*\bsys_nice\b[^)]*\bsys_ptrace\b")
         rc = (here / "dsa-channeld.rc").read_text()
         service = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
-        self.assertIn("capabilities SYS_NICE SYS_PTRACE SYS_RESOURCE DAC_OVERRIDE\n", service)
+        self.assertIn("capabilities SYS_NICE SYS_PTRACE SYS_RESOURCE SYS_ADMIN DAC_OVERRIDE\n", service)
 
     def test_nfr2_channeld_may_arm_a_cpu_stall_trigger_on_each_app_process_group(self):
         # An app process that runs where it is is heard through a CPU stall trigger on its
@@ -99,9 +99,54 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("discard", data[3].split(","))
         self.assertIn("minixdf", data[3].split(","))
         self.assertIn("discard", metadata[3].split(","))
+        # statfs counts every block in use on both, their own metadata too: the daemon reports
+        # that as what the host's disk file must hold at least.
+        self.assertIn("minixdf", metadata[3].split(","))
         # The direct-mapped mode's table keeps the same options.
         mapped = make_image.direct_mapped_fstab(fstab)
         self.assertIn(" ".join(data), mapped)
+        self.assertIn(" ".join(metadata), mapped)
+
+    # The types the trim names, which AOSP's platform policy has declared since Android 9 and
+    # each supported release still does: /metadata is metadata_file, /data/vendor is
+    # vendor_data_file, and an ext4 with labels is labeledfs.
+    TRIM_TYPES_BY_ANDROID = {
+        "16": {"vendor_data_file", "metadata_file", "labeledfs", "system_data_root_file"},
+        "17": {"vendor_data_file", "metadata_file", "labeledfs", "system_data_root_file"},
+    }
+
+    def test_nfr9_channeld_trims_data_and_metadata_once_for_each_build(self):
+        # FITRIM (_IOWR('X', 121, struct fstrim_range), 0xC0185879) asks CAP_SYS_ADMIN. init
+        # gives it to the daemon, which keeps it out of effect but for that call, and the
+        # policy allows the ioctl on the reserve file (/data) and on /metadata's folder, with
+        # types that Android 16 and 17 both declare.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.TRIM_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        rules = [
+            "(allow dsa_channeld self (capability (sys_admin)))",
+            "(allowx dsa_channeld vendor_data_file (ioctl file (0x5879)))",
+            "(allow dsa_channeld metadata_file (dir (search open read getattr ioctl)))",
+            "(allowx dsa_channeld metadata_file (ioctl dir (0x5879)))",
+            "(allow dsa_channeld labeledfs (filesystem (getattr)))",
+        ]
+        for rule in rules:
+            self.assertIn(rule, cil)
+        named = {"vendor_data_file", "metadata_file", "labeledfs"}
+        for android, types in self.TRIM_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        rc = (here / "dsa-channeld.rc").read_text()
+        service = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
+        self.assertRegex(service, r"capabilities [A-Z_ ]*\bSYS_ADMIN\b")
+        source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
+        self.assertIn("pub const FITRIM: u32 = 0xC018_5879;", source)
+        self.assertIn('pub const TRIMMED: &str = "/data/vendor/dsa/disk/trimmed";', source)
+        self.assertIn('pub const METADATA: &str = "/metadata";', source)
+        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
+        self.assertIn("app_cgroups::system::CAP_SYS_ADMIN,", main)
 
     def test_nfr9_channeld_may_grow_data_and_hold_its_reserve(self):
         # The daemon grows /data online (EXT4_IOC_RESIZE_FS, which asks CAP_SYS_RESOURCE) and
