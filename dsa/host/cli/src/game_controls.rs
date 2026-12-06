@@ -24,7 +24,9 @@
 //! each with `package`, `label`, `icon_png`, `on` and `controls` (each with `kind`, `keys`,
 //! `mouse_button`, `x`, `y`, `radius`, `dx`, `dy`, `interval_ms`, `sensitivity` and `label`).
 //! A `mouse-view` control takes no key: its `label` is the shortcut that turns it on, and its
-//! `sensitivity` the touch pixels it moves for each count of the mouse. `import` also
+//! `sensitivity` the touch pixels it moves for each count of the mouse. A control the left
+//! button works (`mouse_button` 1, `label` `LMB`) works only while the mouse view is on, and
+//! the list says so; otherwise the left button is the app's click. `import` also
 //! says how many of the file's controls it left out because they had no key or mouse button
 //! and would do nothing (`left_out` with `--json`), so the Games page can say so.
 //!
@@ -436,6 +438,9 @@ pub fn key_maps_text(
                         line.push(' ');
                         line.push_str(&key_map::sensitivity_label(control.sensitivity));
                     }
+                    if control.mouse_button == key_map::LEFT_BUTTON {
+                        line.push_str(" (only while the mouse view is on)");
+                    }
                     line
                 })
                 .collect();
@@ -551,6 +556,35 @@ mod tests {
         assert_eq!(control["kind"], "mouse-view");
         assert_eq!(control["sensitivity"], 1.5);
         assert_eq!(control["label"], keys);
+    }
+
+    #[test]
+    fn fr44_the_key_map_list_says_the_left_button_works_only_with_the_mouse_view() {
+        let fire = key_map::KeyControl {
+            mouse_button: key_map::LEFT_BUTTON,
+            ..key_map::KeyControl::new(key_map::ControlKind::Repeat, 0.8, 0.7)
+        };
+        let map = KeyMap {
+            package_name: "com.example.game".into(),
+            on: true,
+            controls: vec![
+                fire,
+                key_map::KeyControl::new(key_map::ControlKind::MouseView, 0.5, 0.5),
+            ],
+        };
+        let text = key_maps_text(std::slice::from_ref(&map), &[], false);
+        assert!(
+            text.contains("repeat LMB (only while the mouse view is on)"),
+            "{text}"
+        );
+        let json: Value =
+            serde_json::from_str(&key_maps_text(std::slice::from_ref(&map), &[], true)).unwrap();
+        let control = &json["maps"][0]["controls"][0];
+        assert_eq!(control["mouse_button"], 1);
+        assert_eq!(control["label"], "LMB");
+        // Exported and imported as it is.
+        let (imported, left_out) = key_map::import(&key_map::export(&map)).unwrap();
+        assert_eq!((imported, left_out), (map, 0));
     }
 
     #[test]
