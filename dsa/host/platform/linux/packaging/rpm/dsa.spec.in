@@ -38,7 +38,8 @@ AutoReqProv:    no
 
 %install
 mkdir -p %{buildroot}
-cp -a @STAGE@/. %{buildroot}/
+# Hard links into the build root, as nothing here changes a file and the image is gigabytes.
+cp -al @STAGE@/. %{buildroot}/
 
 %files -f @FILES@
 %defattr(-,root,root,-)

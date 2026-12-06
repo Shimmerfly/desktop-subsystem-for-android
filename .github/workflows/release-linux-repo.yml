@@ -12,10 +12,11 @@
 # stable channel and the pre-release one. Build each version's packages with the --channel
 # of its release (build-packages.sh), so a first installation registers that channel.
 #
-# It runs only by hand, after the packages of a version are attached to its release, and only
+# "Image release" (release-image.yml) starts it after it attaches a version's .deb and .rpm
+# files to the release, when the signing key is set, and it can be run by hand. It runs only
 # on main or develop: "Site release" refuses any other branch or a tag before it builds. The
-# packages must be built with --repo-key set to the public half of the same key. It needs
-# these repository secrets:
+# packages must be built with --repo-key set to the public half of the same key, which the
+# image release does with the same secret. It needs these repository secrets:
 #   DSA_REPO_GPG_KEY          the ASCII-armored secret GPG key that signs the repositories
 #   DSA_REPO_GPG_PASSPHRASE   its passphrase, if it has one
 # Pages must be set to deploy from GitHub Actions.
