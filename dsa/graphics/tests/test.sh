@@ -35,6 +35,17 @@ mkdir -p "$out"
     "$here/readback_latency_test.cpp" -o "$out/readback_latency_test"
 "$out/readback_latency_test"
 
+# The guest stream the render thread reads and answers itself (host patch 0053).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$here/../include" \
+    "$here/direct_stream_test.cpp" -o "$out/direct_stream_test"
+"$out/direct_stream_test"
+
+# Which grants of the shared graphics memory need no flush or invalidate (host patch 0054,
+# guest/mesa 0020).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$here/../include" \
+    "$here/shared_coherence_test.cpp" -o "$out/shared_coherence_test"
+"$out/shared_coherence_test"
+
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$here/../include" \
     "$here/shadow_memory_test.cpp" -o "$out/shadow_memory_test"
 "$out/shadow_memory_test"

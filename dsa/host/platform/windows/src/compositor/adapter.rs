@@ -1329,7 +1329,15 @@ unsafe extern "C" fn stream_read_trampoline(
     };
 
     // With no time limit: the thread sleeps until the guest sends, closes the stream, or the
-    // renderer closes it (a write of nothing, below).
+    // renderer closes it (a write of nothing, below). Straight into the renderer's buffer where
+    // the transport reads raw bytes: no allocation and no second copy for each read.
+    let target = std::slice::from_raw_parts_mut(buf as *mut u8, count);
+    if let Some(read) = conn.recv_into(target) {
+        return match read {
+            Ok(n) if n > 0 => n.min(c_int::MAX as usize) as c_int,
+            _ => -1,
+        };
+    }
     match conn.recv(None) {
         Ok(bytes) => {
             if bytes.is_empty() {
