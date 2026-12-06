@@ -164,20 +164,29 @@ public sealed partial class GamesViewModel : ObservableObject
         ChangedAll();
     }
 
-    private Task Run(Func<Task<IReadOnlyList<GameApp>>> work) =>
-        Run(async () => _apps = await work().ConfigureAwait(true));
+    /// <summary>Runs <paramref name="work"/> and keeps the list it brings. It has its own name,
+    /// not a second <c>Run</c>: an async lambda that ends in a value converts to both
+    /// <c>Func&lt;Task&gt;</c> and <c>Func&lt;Task&lt;T&gt;&gt;</c>, and C# picks the latter, so an
+    /// overload that passed such a lambda to <c>Run</c> called itself. The JIT made that a tail
+    /// call, a loop that never returned to the dispatcher and kept every closure it made
+    /// alive, each one holding the one before.</summary>
+    private Task RunList(Func<Task<IReadOnlyList<GameApp>>> work) =>
+        Run(async () =>
+        {
+            _apps = await work().ConfigureAwait(true);
+        });
 
     /// <summary>Reads the list and its switches.</summary>
-    public Task RefreshAsync() => Run(_service.GamesAsync);
+    public Task RefreshAsync() => RunList(_service.GamesAsync);
 
     /// <summary>Turns keep game focus on or off for <paramref name="package"/>.</summary>
-    public Task SetKeepFocusAsync(string package, bool on) => Run(() => _service.SetKeepFocusAsync(package, on));
+    public Task SetKeepFocusAsync(string package, bool on) => RunList(() => _service.SetKeepFocusAsync(package, on));
 
     /// <summary>Turns every app of the list on, or every one off when every one is on already.</summary>
-    public Task SelectAllAsync() => Run(_service.SelectAllGamesAsync);
+    public Task SelectAllAsync() => RunList(_service.SelectAllGamesAsync);
 
     /// <summary>Takes an app the user added off the list. A game has no Remove.</summary>
-    public Task RemoveAsync(string package) => Run(() => _service.RemoveGameAsync(package));
+    public Task RemoveAsync(string package) => RunList(() => _service.RemoveGameAsync(package));
 
     /// <summary>Add app: reads the installed apps that are not on the list and opens the picker
     /// with none picked.</summary>
