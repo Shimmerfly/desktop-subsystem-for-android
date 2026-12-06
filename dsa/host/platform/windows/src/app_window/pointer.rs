@@ -10,6 +10,11 @@
 //! messages, which this module handles itself, so Windows does not also turn them into
 //! mouse messages; the few mouse messages it still makes from them are dropped.
 //!
+//! While a pointer capture of the task's app holds the mouse, the window locks the pointer
+//! (`dsa_host_core::pointer_lock`, with the system's calls in [`super::pointer_lock`]): the
+//! mouse's own motion, buttons and wheel go to the app as a captured mouse, and none of the
+//! mouse messages go out as pointer events. Touch and pen go on as before.
+//!
 //! The window is never registered for `WM_TOUCH` (`RegisterTouchWindow`). A window that is
 //! gets a finger as `WM_TOUCH` in place of pointer messages, and when it leaves `WM_TOUCH` to
 //! Windows, the finger becomes mouse messages marked as made from touch, which this module
@@ -26,6 +31,7 @@ use dsa_host_core::input::{
     buttons, Capture, ContactPhase, InputEvent, MouseButton, PointerAction, PointerMapper,
     PointerTool, WindowGeometry, WindowInput,
 };
+use dsa_host_core::pointer_lock::{LockStep, PointerLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
@@ -38,15 +44,18 @@ use windows_sys::Win32::UI::Input::Pointer::{
     POINTER_TOUCH_INFO,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetMessageExtraInfo, RemovePropW, SetPropW, PEN_FLAG_BARREL, PEN_FLAG_ERASER,
-    PEN_FLAG_INVERTED, PEN_MASK_PRESSURE, PEN_MASK_TILT_X, PEN_MASK_TILT_Y, POINTER_INPUT_TYPE,
-    PT_PEN, PT_TOUCH, TOUCH_MASK_PRESSURE, WHEEL_DELTA, WM_CAPTURECHANGED, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+    GetClientRect, GetMessageExtraInfo, RemovePropW, SetPropW, HTCLIENT, PEN_FLAG_BARREL,
+    PEN_FLAG_ERASER, PEN_FLAG_INVERTED, PEN_MASK_PRESSURE, PEN_MASK_TILT_X, PEN_MASK_TILT_Y,
+    POINTER_INPUT_TYPE, PT_PEN, PT_TOUCH, TOUCH_MASK_PRESSURE, WHEEL_DELTA, WM_CAPTURECHANGED,
+    WM_INPUT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEFIRST,
+    WM_MOUSEHWHEEL, WM_MOUSELAST, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NCMOUSEMOVE,
+    WM_NCXBUTTONDBLCLK, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP,
+    WM_POINTERUPDATE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    XBUTTON1, XBUTTON2,
 };
 
 use super::drag_source::DragStarter;
+use super::pointer_lock::RawDecoder;
 
 /// The mouse left the window (`TrackMouseEvent`). windows-sys keeps it with the common
 /// controls, which this crate does not otherwise need.
@@ -311,6 +320,10 @@ pub struct PointerWindow {
     /// How each point of the client area is moved before it is converted, while an app
     /// overlay's window follows its app's drag ([`InputRemap`]); `None` leaves them.
     remap: Cell<Option<InputRemap>>,
+    /// Whether the pointer is locked, and for what: a pointer capture of the task's app.
+    lock: RefCell<PointerLock>,
+    /// Reads the mouse's raw reports while the pointer is locked.
+    raw: Cell<RawDecoder>,
 }
 
 impl PointerWindow {
@@ -331,6 +344,151 @@ impl PointerWindow {
             leave: RefCell::new(LeaveWatch::default()),
             drags,
             remap: Cell::new(None),
+            // A window learns that it is the active one from its first WM_ACTIVATE.
+            lock: RefCell::new(PointerLock::new(task_id, false)),
+            raw: Cell::new(RawDecoder::default()),
+        }
+    }
+
+    /// Whether a view of the task's app holds pointer capture now, as the guest says.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is the window, on this thread.
+    pub unsafe fn pointer_capture(&self, hwnd: HWND, captured: bool) {
+        self.lock_step(hwnd, |lock, mapper| lock.guest_capture(captured, mapper));
+    }
+
+    /// The window became the active one, or stopped being it (`WM_ACTIVATE`).
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is the window, on this thread.
+    pub unsafe fn activated(&self, hwnd: HWND, active: bool) {
+        self.lock_step(hwnd, |lock, mapper| lock.focus(active, mapper));
+    }
+
+    /// The window was minimized, or shown again (`WM_SIZE`).
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is the window, on this thread.
+    pub unsafe fn minimized(&self, hwnd: HWND, minimized: bool) {
+        self.lock_step(hwnd, |lock, mapper| lock.minimized(minimized, mapper));
+    }
+
+    /// The window closes (`WM_CLOSE`, or its destruction): a pointer capture it held the
+    /// pointer for is let go, and the pointer is free.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is the window, on this thread.
+    pub unsafe fn closing(&self, hwnd: HWND) {
+        self.lock_step(hwnd, |lock, mapper| lock.closing(mapper));
+    }
+
+    /// The window moved or changed size: a locked pointer is kept inside its new client area.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is the window, on this thread.
+    pub unsafe fn placed(&self, hwnd: HWND) {
+        if self.lock.try_borrow().is_ok_and(|lock| lock.locked()) {
+            super::pointer_lock::clip(hwnd);
+        }
+    }
+
+    /// Takes a step of the pointer lock, does what it asks of the system, and sends what it
+    /// sends Android.
+    unsafe fn lock_step(
+        &self,
+        hwnd: HWND,
+        step: impl FnOnce(&mut PointerLock, &mut PointerMapper) -> LockStep,
+    ) {
+        let step = {
+            let (Ok(mut lock), Ok(mut mapper)) =
+                (self.lock.try_borrow_mut(), self.mapper.try_borrow_mut())
+            else {
+                return;
+            };
+            step(&mut lock, &mut mapper)
+        };
+        match step.lock {
+            Some(true) => {
+                // A press the mouse held is called off below; the window no longer holds it.
+                ReleaseCapture();
+                self.raw.set(RawDecoder::default());
+                super::pointer_lock::lock(hwnd);
+            }
+            Some(false) => super::pointer_lock::unlock(),
+            None => {}
+        }
+        for event in step.send {
+            // The sender ends only when the compositor stops; input then has nowhere to go.
+            let _ = self.events.send(event);
+        }
+    }
+
+    /// What the window does with a message while the pointer is locked: the whole window is
+    /// its client area (no title bar to drag, no edge to size, no caption button under a
+    /// pointer nobody sees), the pointer stays hidden, the mouse's raw reports go to the app,
+    /// and the mouse messages go nowhere. `None` while it is not locked, and for every other
+    /// message.
+    ///
+    /// # Safety
+    ///
+    /// `_hwnd` is the window the message is for, on this thread.
+    pub unsafe fn locked_message(
+        &self,
+        _hwnd: HWND,
+        message: u32,
+        _wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<LRESULT> {
+        if !self.lock.try_borrow().is_ok_and(|lock| lock.locked()) {
+            return None;
+        }
+        match message {
+            WM_NCHITTEST => Some(HTCLIENT as LRESULT),
+            WM_SETCURSOR => {
+                super::pointer_lock::hide();
+                Some(1)
+            }
+            WM_INPUT => {
+                if let Some((report, screen)) = super::pointer_lock::read(lparam) {
+                    let mut decoder = self.raw.get();
+                    let raw =
+                        decoder.decode(report, super::pointer_lock::buttons_swapped(), screen);
+                    self.raw.set(decoder);
+                    let events = match self.lock.try_borrow_mut() {
+                        Ok(mut lock) => lock.raw(raw),
+                        Err(_) => Vec::new(),
+                    };
+                    for event in events {
+                        let _ = self.events.send(event);
+                    }
+                }
+                // Windows' own handling of WM_INPUT frees the report.
+                None
+            }
+            WM_MOUSEFIRST..=WM_MOUSELAST | WM_NCMOUSEMOVE..=WM_NCXBUTTONDBLCLK | WM_MOUSELEAVE => {
+                // A mouse message made from a touch or a pen is still theirs.
+                if (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&message)
+                    && made_from_touch_or_pen(GetMessageExtraInfo())
+                {
+                    return None;
+                }
+                if message == WM_MOUSELEAVE {
+                    self.tracking_leave.set(false);
+                }
+                // An X button message that is handled returns TRUE.
+                Some(if matches!(message, WM_XBUTTONDOWN | WM_XBUTTONUP) {
+                    1
+                } else {
+                    0
+                })
+            }
+            _ => None,
         }
     }
 

@@ -942,6 +942,12 @@ unsafe extern "system" fn task_window_proc(
                 return 0;
             }
         }
+        // While the pointer is locked for an app's pointer capture, the mouse is the app's
+        // alone: nothing of the window's own (its title bar, its edges, a revealed band) takes
+        // it, and the pointer stays hidden.
+        if let Some(result) = data.pointer.locked_message(hwnd, message, wparam, lparam) {
+            return result;
+        }
         // A window that fills its monitor shows its title bar on Alt alone too, and hides it
         // on Esc or a press in the app. It sees every key first, F11 too, so Alt+F11 is never
         // taken for Alt alone.
@@ -1018,6 +1024,9 @@ unsafe extern "system" fn task_window_proc(
             // lets Android sleep once no window is shown.
             if let Some(data) = window_data(hwnd) {
                 let minimized = wparam as u32 == SIZE_MINIMIZED;
+                // A minimized window lets a pointer capture go, and holds the pointer for one
+                // again once it is shown.
+                data.pointer.minimized(hwnd, minimized);
                 // A minimized window lets its swapchain go, and a restored one shows its
                 // newest frame again before the frame of its size goes up below.
                 if let Some(presenter) = data.presenter.borrow().clone() {
@@ -1322,6 +1331,10 @@ unsafe extern "system" fn task_window_proc(
             let result = DefWindowProcW(hwnd, message, wparam, lparam);
             // The key map's hints and editor follow the window.
             super::key_mapping::window_moved(hwnd as isize);
+            // A pointer held for a pointer capture stays inside the client area where it is now.
+            if let Some(data) = window_data(hwnd) {
+                data.pointer.placed(hwnd);
+            }
             if let Some(data) = window_data(hwnd).filter(|_| trace_detailed()) {
                 let pos = &*(lparam as *const WINDOWPOS);
                 let rect = window_rect(hwnd);
@@ -1484,6 +1497,12 @@ unsafe extern "system" fn task_window_proc(
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
         WM_ACTIVATE => {
+            // Any other window that takes the foreground, the window menu's too, takes the
+            // pointer back from a pointer capture.
+            if let Some(data) = window_data(hwnd) {
+                data.pointer
+                    .activated(hwnd, (wparam & 0xffff) as u32 != WA_INACTIVE);
+            }
             // The window menu takes the foreground while it is open; the window stays the
             // user's, and the app keeps its focus, as under Windows' own menu.
             let menu_took_it = (wparam & 0xffff) as u32 == WA_INACTIVE
@@ -1517,6 +1536,7 @@ unsafe extern "system" fn task_window_proc(
         WM_CLOSE => {
             // The window manager asks Android to end the task and closes the window.
             if let Some(data) = window_data(hwnd) {
+                data.pointer.closing(hwnd);
                 (data.report)(FromHost::Closed {
                     task_id: data.task_id,
                 });
@@ -1555,6 +1575,8 @@ unsafe extern "system" fn task_window_proc(
         WM_NCDESTROY => {
             drop_target::revoke(hwnd as isize);
             if let Some(data) = window_data(hwnd) {
+                // A window that goes without WM_CLOSE frees the pointer too.
+                data.pointer.closing(hwnd);
                 data.ime.detach();
                 if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
                     tree.close(hwnd as isize);
@@ -2803,11 +2825,16 @@ impl Ui {
                             }
                         }
                     }
+                    ToHost::PointerCapture { task_id, captured } => {
+                        if let Some(hwnd) = self.open.get(&task_id) {
+                            if let Some(data) = window_data(*hwnd) {
+                                data.pointer.pointer_capture(*hwnd, captured);
+                            }
+                        }
+                    }
                     // The window host's `WindowTasks` takes it, before it reaches this thread;
                     // the window itself shows the same.
                     ToHost::ShownTask { .. } => {}
-                    // The window's pointer lock takes it (Windows' own change).
-                    ToHost::PointerCapture { .. } => {}
                     // Only an overlay's window is placed by its app, and those are taken
                     // above.
                     ToHost::Overlay { .. } => {}

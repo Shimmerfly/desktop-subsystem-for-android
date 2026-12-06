@@ -32,6 +32,7 @@ pub mod live_icon;
 pub mod messages;
 pub mod overlay;
 pub mod pointer;
+pub mod pointer_lock;
 pub mod screenshot;
 pub mod splash;
 pub mod starting_splash;
