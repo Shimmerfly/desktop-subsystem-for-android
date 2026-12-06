@@ -2,9 +2,13 @@ import DsaSettingsCore
 import SwiftUI
 
 /// The Google Play item: whether Google's apps are installed, the buttons that install and
-/// remove them, and what to know about Google's terms and registering this device.
+/// remove them, and what to know about Google's terms and registering this device. Where the
+/// organization's policy does not allow Google Play, the install button does not move and the
+/// item says who decided it.
 struct GappsSection: View {
     @ObservedObject var vm: GappsViewModel
+    /// Whether the organization's policy lets Google Play be installed on this computer.
+    var allowed = true
 
     var body: some View {
         Section(heading: T("GappsHeader.Text")) {
@@ -18,7 +22,7 @@ struct GappsSection: View {
             if vm.servicesUpdateNeeded {
                 Banner(kind: .info, title: T("GappsStatusCard.Header"), message: vm.servicesUpdateText)
             }
-            if vm.blocked {
+            if vm.microgBlocks(allowed: allowed) {
                 Note(text: vm.blockedText)
             }
             if vm.restartNeeded {
@@ -26,8 +30,11 @@ struct GappsSection: View {
             }
             ButtonRow(title: T("GappsInstallCard.Header"),
                       detail: vm.isInstalling ? T("GappsInstalling.Text") : T("GappsInstallCard.Description"),
-                      action: T("GappsInstallButton.Content"), enabled: vm.canInstall, busy: vm.isInstalling) {
-                Task { await vm.install() }
+                      action: T("GappsInstallButton.Content"), enabled: vm.canInstall(allowed: allowed), busy: vm.isInstalling) {
+                Task { await vm.install(allowed: allowed) }
+            }
+            if !allowed {
+                ManagedNote(detail: T("GappsNotAllowed.Text"))
             }
             ButtonRow(title: T("GappsRemoveCard.Header"), detail: T("GappsRemoveCard.Description"),
                       action: T("GappsRemoveButton.Content"), enabled: vm.canRemove, busy: vm.isBusy && !vm.isInstalling) {

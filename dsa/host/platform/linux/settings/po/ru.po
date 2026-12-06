@@ -2053,3 +2053,51 @@ msgstr "polkit не записывает одобрившего админист
 
 msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
 msgstr "polkit на этом компьютере не записывает, какой администратор одобрил запрос root. Чтобы записывать это, понизьте уровень журнала polkit до INFO; это действует до перезапуска polkit: {0}"
+
+msgid "Managed by your organization"
+msgstr "Управляется вашей организацией"
+
+msgid "Open (default)"
+msgstr "Без ограничений (по умолчанию)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "Разрешена любая установка, как на любом Android."
+
+msgid "Block external APKs"
+msgstr "Блокировать сторонние APK"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "Разрешены установки из приложения-магазина и APK, подписанные сертификатом из списка разрешённых."
+
+msgid "Allowlist only"
+msgstr "Только список разрешённых"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "Устанавливаются только APK, подписанные сертификатом из списка разрешённых, даже из приложения-магазина."
+
+msgid "Any app this certificate signs"
+msgstr "Любое приложение, подписанное этим сертификатом"
+
+msgid "Management"
+msgstr "Управление"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Какие приложения может устанавливать Android. Действует для всех пользователей этого компьютера.\nОслабление требует разрешения администратора, ужесточение не требует."
+
+msgid "The install policy was not changed"
+msgstr "Политика установки не изменена"
+
+msgid "Install allowlist"
+msgstr "Список разрешённых для установки"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "Приложения, подписанные сертификатом из списка, устанавливаются в любом режиме.\nВведите SHA-256 сертификата, а чтобы разрешить только одно приложение, через пробел имя его пакета."
+
+msgid "Add a certificate"
+msgstr "Добавить сертификат"
+
+msgid "The allowlist was not changed"
+msgstr "Список разрешённых не изменён"
+
+msgid "The allowlist is empty."
+msgstr "Список разрешённых пуст."

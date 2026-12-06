@@ -1954,6 +1954,168 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertFalse(runtime & granted)
         self.assertEqual(make_image.AGENT_PERMISSIONS_SOURCE.read_text(), listed)
 
+    def test_fr45_the_agent_is_the_required_package_verifier_on_every_release(self):
+        # The package manager finds its required verifiers once at boot: the system apps whose
+        # receiver takes PACKAGE_NEEDS_VERIFICATION for the APK MIME type, and sends each one
+        # the broadcast with PACKAGE_VERIFICATION_AGENT as the receiver permission (frameworks/
+        # base at the commits the Android 16 and 17 images are built from, 45034f06 and
+        # 94b4c163, VerifyingSession and PackageManagerService). An install the agent does not
+        # answer in time is refused (framework patch 0018, checked below); the agent sets the
+        # user restriction ensure_verify_apps while installs are restricted, so that adb's
+        # installs are verified too. Each release's case: the names below are the ones that
+        # release declares.
+        names = {
+            16: {"android.intent.action.PACKAGE_NEEDS_VERIFICATION",
+                 "android.permission.PACKAGE_VERIFICATION_AGENT",
+                 "android.permission.BIND_PACKAGE_VERIFIER", "android.permission.MANAGE_USERS",
+                 "apk_tmp_file", "platform_app"},
+            17: {"android.intent.action.PACKAGE_NEEDS_VERIFICATION",
+                 "android.permission.PACKAGE_VERIFICATION_AGENT",
+                 "android.permission.BIND_PACKAGE_VERIFIER", "android.permission.MANAGE_USERS",
+                 "apk_tmp_file", "platform_app"},
+        }
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        agent = make_image.REPO / "dsa/guest/agent"
+        manifest = (agent / "src/main/AndroidManifest.xml").read_text()
+        listed = (agent / "privapp-permissions-dsa-agent.xml").read_text()
+        policy = (Path(make_image.__file__).with_name("sepolicy") / "agent.cil").read_text()
+        receiver = manifest[manifest.index('android:name=".platform.InstallVerificationReceiver"'):]
+        receiver = receiver[:receiver.index("</receiver>")]
+        for major in supported["supported_majors"]:
+            with self.subTest(android=major):
+                declared = names[major]
+                self.assertIn('android:permission="android.permission.BIND_PACKAGE_VERIFIER"', receiver)
+                self.assertIn('<action android:name="android.intent.action.PACKAGE_NEEDS_VERIFICATION" />', receiver)
+                self.assertIn('<data android:mimeType="application/vnd.android.package-archive" />', receiver)
+                for permission in ("android.permission.PACKAGE_VERIFICATION_AGENT",
+                                   "android.permission.MANAGE_USERS"):
+                    self.assertIn(permission, declared)
+                    self.assertIn(f'<uses-permission android:name="{permission}" />', manifest)
+                    self.assertIn(f'<permission name="{permission}" />', listed)
+                self.assertIn("(allow platform_app apk_tmp_file (file (open read getattr map)))", policy)
+                for rule in re.findall(r"^\(allow (\S+) (apk_\w+)", policy, re.M):
+                    self.assertLessEqual(set(rule), declared)
+        # Nothing in the image turns package verification off.
+        image = Path(make_image.__file__).parent
+        for path in image.rglob("*"):
+            if path.is_file() and path.suffix in (".rc", ".prop", ".py", ".xml") and path.name != "test_make_image.py":
+                text = path.read_text(errors="replace")
+                for setting in ("package_verifier_enable", "verifier_verify_adb_installs"):
+                    self.assertNotIn(setting, text, path)
+
+    def test_fr45_the_image_with_google_play_keeps_within_the_required_verifier_limit(self):
+        # The package manager finds its required verifiers once at boot (every system app with
+        # a receiver for PACKAGE_NEEDS_VERIFICATION and the APK type) and stops system_server,
+        # at every boot, when there are more than REQUIRED_VERIFIERS_MAX_COUNT
+        # (PackageManagerService.getRequiredButNotReallyRequiredVerifiersLPr). With Google Play
+        # the Play Store adds its own verifier beside the agent. Each required verifier gets the
+        # broadcast with its own timeout; a refusal from any one ends the install at once, and
+        # the install goes on only once every one has allowed it (PackageVerificationState), so
+        # the agent's refusal ends it whatever Play answers, and Play can neither answer for the
+        # agent nor extend the agent's timeout (verifyPendingInstall, extendTimeout take the
+        # caller's uid). Each release's case: the limit read at the frameworks/base commits the
+        # images are built from (16: 45034f06, 17: 94b4c163).
+        limits = {16: 2, 17: 2}
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        agent = (make_image.REPO / "dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
+        receivers = agent.count('<action android:name="android.intent.action.PACKAGE_NEEDS_VERIFICATION" />')
+        # The host refuses to make a Google image that would pass the limit beside the agent.
+        package = (make_image.REPO / "dsa/host/core/src/gapps/package.rs").read_text()
+        host_limit = int(re.search(r"pub const REQUIRED_VERIFIERS_MAX: usize = (\d+);", package).group(1))
+        host_guest = int(re.search(r"pub const GUEST_REQUIRED_VERIFIERS: usize = (\d+);", package).group(1))
+        self.assertEqual(receivers, 1)
+        self.assertEqual(host_guest, receivers)
+        play_store_verifiers = 1
+        for major in supported["supported_majors"]:
+            with self.subTest(android=major):
+                self.assertEqual(host_limit, limits[major])
+                self.assertLessEqual(receivers + play_store_verifiers, limits[major])
+        # The agent's receiver takes the APK type, which the boot's search and every install's
+        # broadcast both carry; without it the agent would not be a verifier at all.
+        receiver = agent[agent.index('android:name=".platform.InstallVerificationReceiver"'):]
+        receiver = receiver[:receiver.index("</receiver>")]
+        self.assertIn('<data android:mimeType="application/vnd.android.package-archive" />', receiver)
+
+    def test_fr45_the_agents_timeout_is_a_refusal_and_another_verifiers_keeps_the_platform_default(self):
+        # Android gives all the required verifiers of an install one code at timeout
+        # (VerifyingSession.verificationCodeAtTimeout). Framework patch 0018 chooses it for each
+        # one: a refusal for the agent, known by its package name and the platform's
+        # certificate, and for any other required verifier, such as Google Play's, Android's own
+        # code, without the ensure_verify_apps the agent sets. The image takes the patched
+        # package manager in the framework build's services.jar and signs the agent with the
+        # platform key, the certificate the patch compares the agent's with. Each release's
+        # case: the names the patch uses, read at the frameworks/base commits the images are
+        # built from (16: 45034f06, 17: 94b4c163).
+        declared = {
+            16: {"VerifyingSession.verificationCodeAtTimeout",
+                 "VerifyingSession.getDefaultVerificationResponse",
+                 "Computer.getPackage(String)", "PackageManagerService.PLATFORM_PACKAGE_NAME",
+                 "PackageManagerServiceUtils.compareSignatures(SigningDetails, SigningDetails)",
+                 "UserManagerService.getUserRestrictionSource", "UserManager.ENSURE_VERIFY_APPS",
+                 "UserManager.RESTRICTION_SOURCE_DEVICE_OWNER",
+                 "UserManager.RESTRICTION_SOURCE_PROFILE_OWNER"},
+            17: {"VerifyingSession.verificationCodeAtTimeout",
+                 "VerifyingSession.getDefaultVerificationResponse",
+                 "Computer.getPackage(String)", "PackageManagerService.PLATFORM_PACKAGE_NAME",
+                 "PackageManagerServiceUtils.compareSignatures(SigningDetails, SigningDetails)",
+                 "UserManagerService.getUserRestrictionSource", "UserManager.ENSURE_VERIFY_APPS",
+                 "UserManager.RESTRICTION_SOURCE_DEVICE_OWNER",
+                 "UserManager.RESTRICTION_SOURCE_PROFILE_OWNER"},
+        }
+        uses = {
+            "VerifyingSession.verificationCodeAtTimeout": "verificationCodeAtTimeout",
+            "VerifyingSession.getDefaultVerificationResponse": "getDefaultVerificationResponse",
+            "Computer.getPackage(String)": "snapshot.getPackage(",
+            "PackageManagerService.PLATFORM_PACKAGE_NAME": "PackageManagerService.PLATFORM_PACKAGE_NAME",
+            "PackageManagerServiceUtils.compareSignatures(SigningDetails, SigningDetails)":
+                "PackageManagerServiceUtils.compareSignatures(platform.getSigningDetails(),",
+            "UserManagerService.getUserRestrictionSource": "mPm.mUserManager.getUserRestrictionSource(",
+            "UserManager.ENSURE_VERIFY_APPS": "UserManager.ENSURE_VERIFY_APPS",
+            "UserManager.RESTRICTION_SOURCE_DEVICE_OWNER": "UserManager.RESTRICTION_SOURCE_DEVICE_OWNER",
+            "UserManager.RESTRICTION_SOURCE_PROFILE_OWNER": "UserManager.RESTRICTION_SOURCE_PROFILE_OWNER",
+        }
+        repo = make_image.REPO
+        supported = json.loads((repo / "dsa/android-versions.json").read_text())
+        base = repo / "dsa/guest/framework/patches/frameworks/base"
+        manifest = (repo / "dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
+        agent_package = re.search(r'package="([^"]+)"', manifest).group(1)
+        # The agent is signed with the platform key, and the image takes services.jar from the
+        # framework build, which applies every patch of its release.
+        self.assertIn('certificate="build/make/target/product/security/platform.x509.pem"', make_image.AGENT_APKCERTS)
+        self.assertEqual(make_image.SERVICES_JAR, "SYSTEM/framework/services.jar")
+        self.assertIn('SERVICES_JAR: "system/framework/services.jar"',
+                      (repo / "dsa/guest/framework/framework_lock.py").read_text())
+        for major in supported["supported_majors"]:
+            with self.subTest(android=major):
+                (timeout,) = (base / f"android{major}").glob("0018-*.patch")
+                (signature,) = (base / f"android{major}").glob("0017-*.patch")
+                text = timeout.read_text().replace("\r\n", "\n")
+                added = "\n".join(line[1:] for line in text.splitlines()
+                                  if line.startswith("+") and not line.startswith("+++"))
+                # The agent's own code at timeout is a refusal...
+                self.assertIn("dsaIsAgent(snapshot, requiredVerifierPackage)\n"
+                              "                            ? PackageManager.VERIFICATION_REJECT : verificationCodeAtTimeout,",
+                              added)
+                # ...known by the name 0017 gives the agent and by the platform's certificate.
+                self.assertIn(f'static final String DSA_AGENT_PACKAGE = "{agent_package}";', signature.read_text())
+                self.assertIn("ComputerEngine.DSA_AGENT_PACKAGE.equals(packageName)", added)
+                self.assertIn("agent.getSigningDetails()) == PackageManager.SIGNATURE_MATCH;", added)
+                # Another verifier's is Android's, with only the agent's restriction left out.
+                self.assertIn("} else if (dsaDefaultVerificationResponseOfOthers()\n"
+                              "                == PackageManager.VERIFICATION_ALLOW) {", added)
+                self.assertIn("-        } else if (getDefaultVerificationResponse() == PackageManager.VERIFICATION_ALLOW) {",
+                              text)
+                for name, written in uses.items():
+                    self.assertIn(name, declared[major])
+                    self.assertIn(written, text, name)
+        # The agent keeps ensure_verify_apps for adb's installs and no longer turns every
+        # verifier's timeout into a refusal through verifier_default_response.
+        port = (repo / "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/"
+                "AndroidInstallVerifier.kt").read_text()
+        self.assertIn("users.setUserRestriction(UserManager.ENSURE_VERIFY_APPS, restricted)", port)
+        for source in (repo / "dsa/guest").rglob("*.kt"):
+            self.assertNotIn("verifier_default_response", source.read_text(errors="replace"), source)
+
     def test_fr3_an_agent_needs_a_system_ext_partition(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

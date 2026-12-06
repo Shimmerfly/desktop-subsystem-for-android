@@ -2947,4 +2947,91 @@ Android はこれを拒否します。</value>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA キー割り当て (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>組織のポリシーによりインストールがブロックされました</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>この PC には {0} をインストールできません: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>組織によって管理されています</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>管理</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>変更できませんでした</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>管理者の承認を待っています</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>この変更はより多くのアプリを許可するため、Windows がこの PC の管理者に承認を求めます。承認されると適用されます。</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>アプリのインストール</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>この PC のすべてのユーザーについて、Android にインストールできるアプリを決めます。制限を緩めるには管理者の承認が必要です。</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>すべて許可</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>入手元にかかわらず、すべてのインストールを許可します。</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>外部 APK をブロック</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>インストール済みのストアのアプリと、署名が許可リストにある APK だけをインストールします。</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>許可リストのみ</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>ストアのアプリも含め、署名が許可リストにあるアプリだけをインストールします。</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>許可された署名者</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>これらの証明書で署名されたアプリは制限モードでもインストールできます。証明書ごと、またはパッケージ 1 つを許可します。</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>許可リストにはまだ署名者がありません。</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>この証明書で署名されたすべてのアプリ</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>証明書の SHA-256: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>削除</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>署名者を追加</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>証明書の SHA-256 を貼り付け、そのアプリだけを許可するならパッケージ名も入力します。追加には管理者の承認が必要です。</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256 (16 進数 64 桁、コロン可)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>証明書の SHA-256</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>パッケージ名 (省略可)、例: com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>パッケージ名</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>追加</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>証明書の SHA-256 は 16 進数 (0 から 9、A から F) 64 桁です。コロンはあってもなくてもかまいません。</value>
+  </data>
 </root>

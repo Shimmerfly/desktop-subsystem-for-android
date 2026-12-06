@@ -20,6 +20,8 @@ pub fn consent_key(capability: &str) -> String {
 
 #[cfg(windows)]
 pub use system::ConsentWatch;
+#[cfg(windows)]
+pub(crate) use system::{follow_with, Followed};
 
 #[cfg(windows)]
 mod system {
@@ -28,8 +30,9 @@ mod system {
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER,
-        HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_THREAD_AGNOSTIC,
+        RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, RegQueryInfoKeyW, HKEY,
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET,
+        REG_NOTIFY_THREAD_AGNOSTIC,
     };
     use windows_sys::Win32::System::Threading::{
         CreateEventW, RegisterWaitForSingleObject, UnregisterWaitEx, INFINITE, WT_EXECUTEDEFAULT,
@@ -41,20 +44,25 @@ mod system {
     struct Armed {
         key: HKEY,
         event: HANDLE,
+        /// Whether a change in the key's subkeys counts too.
+        subtree: bool,
+        /// The changes that count (`REG_NOTIFY_CHANGE_*`).
+        filter: u32,
         changed: Arc<dyn Fn() + Send + Sync>,
     }
 
     impl Armed {
-        /// Asks Windows to signal the event at the next write under the key or its subkeys.
-        /// A notification fires once, so this is done again after each. Thread agnostic, so
-        /// the thread that asked may end before it fires.
+        /// Asks Windows to signal the event at the next change of the kinds the watch counts,
+        /// in the key (and its subkeys, when the watch takes them). A notification fires once,
+        /// so this is done again after each. Thread agnostic, so the thread that asked may end
+        /// before it fires.
         fn arm(&self) -> bool {
             // SAFETY: the key and the event this watch owns, asynchronously.
             unsafe {
                 RegNotifyChangeKeyValue(
                     self.key,
-                    1,
-                    REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_THREAD_AGNOSTIC,
+                    i32::from(self.subtree),
+                    self.filter | REG_NOTIFY_THREAD_AGNOSTIC,
                     self.event,
                     1,
                 ) == 0
@@ -71,9 +79,42 @@ mod system {
     }
 
     /// One key followed: its handles and the thread pool's wait on its event.
-    struct Followed {
+    pub(crate) struct Followed {
         wait: HANDLE,
         armed: *mut Armed,
+    }
+
+    // SAFETY: the wait may be unregistered, and the key asked about, from any thread; the
+    // callback it holds is Send + Sync.
+    unsafe impl Send for Followed {}
+
+    impl Followed {
+        /// Whether the followed key has been deleted since it was opened: Windows then answers
+        /// every use of its handle with `ERROR_KEY_DELETED`, and a key made again under the same
+        /// name is another key, which this watch does not hear.
+        pub(crate) fn key_deleted(&self) -> bool {
+            const ERROR_KEY_DELETED: u32 = 1018;
+            // SAFETY: boxed in `follow_with` and freed only in Drop, so it is alive here.
+            let key = unsafe { &*self.armed }.key;
+            // SAFETY: an open key; nothing is asked for but whether it still answers.
+            let status = unsafe {
+                RegQueryInfoKeyW(
+                    key,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            status == ERROR_KEY_DELETED
+        }
     }
 
     impl Drop for Followed {
@@ -81,7 +122,7 @@ mod system {
             // SAFETY: the wait this registered; INVALID_HANDLE_VALUE returns only after a
             // callback in progress has finished, so the context and its handles are free.
             unsafe { UnregisterWaitEx(self.wait, INVALID_HANDLE_VALUE) };
-            // SAFETY: boxed in `follow`, and no callback can use it any more.
+            // SAFETY: boxed in `follow_with`, and no callback can use it any more.
             let armed = unsafe { Box::from_raw(self.armed) };
             // SAFETY: the key and the event `follow` opened.
             unsafe {
@@ -93,11 +134,31 @@ mod system {
 
     /// Opens `path` under `root` and has the thread pool call `changed` after each write
     /// under it. `None` when the key is not there or cannot be followed.
-    fn follow(root: HKEY, path: &str, changed: &Arc<dyn Fn() + Send + Sync>) -> Option<Followed> {
+    pub(crate) fn follow(
+        root: HKEY,
+        path: &str,
+        changed: &Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<Followed> {
+        follow_with(root, path, true, REG_NOTIFY_CHANGE_LAST_SET, 0, changed)
+    }
+
+    /// Opens `path` under `root`, with `access` beside `KEY_NOTIFY`, and has the thread pool
+    /// call `changed` after each change of the kinds `filter` names (`REG_NOTIFY_CHANGE_*`),
+    /// in the key and, when `subtree` is set, its subkeys. `None` when the key is not there or
+    /// cannot be followed.
+    pub(crate) fn follow_with(
+        root: HKEY,
+        path: &str,
+        subtree: bool,
+        filter: u32,
+        access: u32,
+        changed: &Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<Followed> {
         let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
         let mut key: HKEY = std::ptr::null_mut();
         // SAFETY: a null-terminated path and a key handle to fill.
-        let status = unsafe { RegOpenKeyExW(root, wide.as_ptr(), 0, KEY_NOTIFY, &mut key) };
+        let status =
+            unsafe { RegOpenKeyExW(root, wide.as_ptr(), 0, KEY_NOTIFY | access, &mut key) };
         if status != 0 || key.is_null() {
             return None;
         }
@@ -111,6 +172,8 @@ mod system {
         let armed = Box::into_raw(Box::new(Armed {
             key,
             event,
+            subtree,
+            filter,
             changed: Arc::clone(changed),
         }));
         // SAFETY: just boxed; nothing else reaches it yet.

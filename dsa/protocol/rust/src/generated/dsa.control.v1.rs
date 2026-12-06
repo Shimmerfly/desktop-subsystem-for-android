@@ -1475,6 +1475,59 @@ pub struct SuDecision {
     #[prost(string, tag = "3")]
     pub reason: ::prost::alloc::string::String,
 }
+/// Guest to host, from the agent, which is Android's required package verifier: an install
+/// (by any path: a store, a browser or file app, the host, adb) waits for the host's answer,
+/// an InstallVerdict with the same request_id. The host decides it by the computer's install
+/// policy. Android refuses the install when the answer does not come in time.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InstallCheck {
+    /// Pairs the check with its InstallVerdict; unique while the agent runs.
+    #[prost(uint64, tag = "1")]
+    pub request_id: u64,
+    /// The package being installed or updated, and its version code.
+    #[prost(string, tag = "2")]
+    pub package_name: ::prost::alloc::string::String,
+    #[prost(int64, tag = "3")]
+    pub version_code: i64,
+    /// The app's name as the APK gives it; empty when it gives none.
+    #[prost(string, tag = "4")]
+    pub label: ::prost::alloc::string::String,
+    /// The SHA-256 of the APK's signing certificates, as lower-case hex.
+    #[prost(string, repeated, tag = "5")]
+    pub signers: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The package that made the install (Android's initiating installer); empty when Android
+    /// names none, as for adb run as root.
+    #[prost(string, tag = "6")]
+    pub installer_package: ::prost::alloc::string::String,
+    /// Whether that package is a system app.
+    #[prost(bool, tag = "7")]
+    pub installer_system: bool,
+    /// The SHA-256 of that package's signing certificates, as lower-case hex.
+    #[prost(string, repeated, tag = "8")]
+    pub installer_signers: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// Host to guest, to the agent: whether the install of an InstallCheck may go on.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InstallVerdict {
+    #[prost(uint64, tag = "1")]
+    pub request_id: u64,
+    #[prost(bool, tag = "2")]
+    pub allowed: bool,
+    /// Why it was refused, in words a person can act on, for the guest's log; empty when
+    /// allowed.
+    #[prost(string, tag = "3")]
+    pub reason: ::prost::alloc::string::String,
+}
+/// Host to guest, to the agent: whether any install is restricted now. The host sends it once
+/// the agent has connected and whenever the policy changes. The agent keeps it, so an install
+/// asked about while the host cannot be reached is refused while installs are restricted, and
+/// it has Android verify every install, adb's included, and refuse one the verifier does not
+/// answer in time.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InstallPolicyState {
+    #[prost(bool, tag = "1")]
+    pub restricted: bool,
+}
 /// Guest to host, from the agent: a notification an app posted, or a new version of one it
 /// posted before under the same key, which replaces it. Only notifications a person would see
 /// come: not the ongoing notice of a foreground service, and not a group's summary, whose
@@ -4427,7 +4480,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4539,6 +4592,12 @@ pub mod envelope {
         SuRequest(super::SuRequest),
         #[prost(message, tag = "413")]
         SuDecision(super::SuDecision),
+        #[prost(message, tag = "450")]
+        InstallCheck(super::InstallCheck),
+        #[prost(message, tag = "451")]
+        InstallVerdict(super::InstallVerdict),
+        #[prost(message, tag = "452")]
+        InstallPolicyState(super::InstallPolicyState),
         #[prost(message, tag = "414")]
         AddonImageRead(super::AddonImageRead),
         #[prost(message, tag = "415")]

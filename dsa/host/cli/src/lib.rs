@@ -922,6 +922,32 @@ pub enum Change {
     RootElevation(bool),
     /// How the account's root requests are approved: "admin" or "owner".
     RootApproval(String),
+    /// The computer's install mode.
+    InstallPolicy(dsa_host_core::install_policy::Mode),
+    /// The whole install allowlist.
+    InstallAllowlist(Vec<dsa_host_core::install_policy::AllowEntry>),
+    /// One entry more on the install allowlist.
+    InstallAllowlistAdd(dsa_host_core::install_policy::AllowEntry),
+    /// One entry off the install allowlist.
+    InstallAllowlistRemove(dsa_host_core::install_policy::AllowEntry),
+}
+
+impl Change {
+    /// The name of the setting the change is to, as the organization's policy names what it
+    /// manages; `None` for a setting no policy decides.
+    fn managed_name(&self) -> Option<&'static str> {
+        use dsa_host_core::org_policy::settings_names as names;
+        Some(match self {
+            Change::RootElevation(_) => names::ROOT_ELEVATION,
+            Change::RootApproval(_) => names::ROOT_APPROVAL,
+            Change::DeveloperMode(_) => names::DEVELOPER_MODE,
+            Change::InstallPolicy(_) => names::INSTALL_POLICY,
+            Change::InstallAllowlist(_)
+            | Change::InstallAllowlistAdd(_)
+            | Change::InstallAllowlistRemove(_) => names::INSTALL_ALLOWLIST,
+            _ => return None,
+        })
+    }
 }
 
 impl Change {
@@ -947,6 +973,18 @@ impl Change {
             "input-trace" => switch().map(Change::InputTrace),
             "resize-trace" => switch().map(Change::ResizeTrace),
             "root-elevation" => switch().map(Change::RootElevation),
+            "install-policy" => {
+                dsa_host_core::install_policy::Mode::parse(value).map(Change::InstallPolicy)
+            }
+            "install-allowlist" => parse_install_allowlist(value).map(Change::InstallAllowlist),
+            "install-allowlist-add" => {
+                dsa_host_core::install_policy::AllowEntry::parse(value)
+                    .map(Change::InstallAllowlistAdd)
+            }
+            "install-allowlist-remove" => {
+                dsa_host_core::install_policy::AllowEntry::parse(value)
+                    .map(Change::InstallAllowlistRemove)
+            }
             "root-approval" => dsa_host_core::root_approval::ApprovalMode::from_code(value)
                 .map(|mode| Change::RootApproval(mode.code().to_string()))
                 .ok_or_else(|| format!("root-approval is admin or owner, not {value:?}")),
@@ -973,7 +1011,9 @@ impl Change {
             _ => Err(format!(
                 "there is no setting {name:?}; the settings are render-gpu, freeze, \
                  clipboard, links-in-android, program-updates, prerelease-updates, \
-                 image-updates, input-trace, resize-trace, root-elevation, root-approval, memory-limit, developer-mode, adb-port, adb-auto-connect, \
+                 image-updates, input-trace, resize-trace, root-elevation, root-approval, \
+                 install-policy, install-allowlist, install-allowlist-add, \
+                 install-allowlist-remove, memory-limit, developer-mode, adb-port, adb-auto-connect, \
                  arm-translation, stop-without-asking, file-sharing, shared-folders, \
                  advanced-networking, touch-gestures-off, app-fullscreen, app-immersive, \
                  app-top-edge-reveal, image-auto-restart, host-certificates, vulkan-driver and \
@@ -981,6 +1021,24 @@ impl Change {
             )),
         }
     }
+}
+
+/// The allowlist `dsa settings set install-allowlist` takes: `none`, or entries separated by
+/// `;`, each a signing certificate's SHA-256 and optionally a space and a package, such as
+/// `ab12...ef com.example.notes; cd34...01`.
+fn parse_install_allowlist(
+    value: &str,
+) -> Result<Vec<dsa_host_core::install_policy::AllowEntry>, String> {
+    if value.trim().eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    let items: Vec<&str> = value.split(';').collect();
+    dsa_host_core::install_policy::parse_allowlist(&items).map_err(|why| {
+        format!(
+            "install-allowlist is none or entries separated by ';', each a certificate's SHA-256 \
+             and optionally a package: {why}"
+        )
+    })
 }
 
 /// The folders `dsa settings set shared-folders` takes: `all`, `none`, or names separated by
@@ -3380,6 +3438,11 @@ pub fn settings_json(report: &SettingsReport) -> Value {
     // expands.
     settings["root_approval"] = Value::from(report.root_approval.as_str());
     settings["root_approver_unrecorded"] = Value::from(report.root_approver_unrecorded);
+    settings["install_policy"] = Value::from(report.install.policy.mode.code());
+    settings["install_allowlist"] = Value::from(report.install.policy.allowlist_text());
+    settings["managed"] = Value::from(report.install.managed.clone());
+    settings["alternative_stores_allowed"] = Value::from(report.install.alternative_stores_allowed);
+    settings["google_play_allowed"] = Value::from(report.install.google_play_allowed);
     settings
 }
 
@@ -4251,6 +4314,27 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             }
         ),
         format!(
+            "Install policy: {} ({})",
+            report.install.policy.mode,
+            match report.install.policy.mode {
+                dsa_host_core::install_policy::Mode::Open => "every install goes through",
+                dsa_host_core::install_policy::Mode::NoSideload => {
+                    "installs from a store app, and APKs signed by a certificate on the allowlist"
+                }
+                dsa_host_core::install_policy::Mode::Allowlist => {
+                    "only APKs signed by a certificate on the allowlist"
+                }
+            }
+        ),
+        if report.install.policy.allowlist.is_empty() {
+            "Install allowlist: empty".to_string()
+        } else {
+            format!(
+                "Install allowlist: {}",
+                report.install.policy.allowlist_text().join("; ")
+            )
+        },
+        format!(
             "Memory limit: {}",
             match settings.memory_limit_mb {
                 0 => "automatic".to_string(),
@@ -4345,6 +4429,30 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             certificate.issuer,
             describe_certificate_source(&certificate.source, &certificate.location)
         ));
+    }
+    if !report.install.alternative_stores_allowed {
+        lines.push(
+            "Alternative stores and microG: not allowed (managed by your organization)".into(),
+        );
+    }
+    if !report.install.google_play_allowed {
+        lines.push("Google Play: not allowed (managed by your organization)".into());
+    }
+    // What the organization's policy decides is marked where it is shown, so a person sees
+    // why it does not change.
+    let managed_lines = [
+        ("install-policy", "Install policy:"),
+        ("install-allowlist", "Install allowlist:"),
+        ("root-elevation", "Root elevation:"),
+        ("root-approval", "Root approval:"),
+        ("developer-mode", "Developer mode:"),
+    ];
+    for (name, start) in managed_lines {
+        if report.install.is_managed(name) {
+            if let Some(line) = lines.iter_mut().find(|line| line.starts_with(start)) {
+                line.push_str(" [managed by your organization]");
+            }
+        }
     }
     lines.push(format!("Service version: {}", facts.version));
     if let Some(version) = &facts.android_version {
@@ -4645,7 +4753,51 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
         );
     }
     let mut report = client.settings().map_err(|e| e.to_string())?;
-    if let Some(change) = &invocation.change {
+    // A setting the organization's policy decides is refused here, with why, before asking the
+    // service, which refuses it too.
+    if let Some(name) = invocation.change.as_ref().and_then(Change::managed_name) {
+        if report.install.is_managed(name) {
+            return Err(format!(
+                "{name} is managed by your organization on this computer, so it cannot be \
+                 changed here; ask whoever manages this computer"
+            ));
+        }
+    }
+    let install_change = match &invocation.change {
+        Some(Change::InstallPolicy(mode)) => Some(dsa_host_core::install_policy::InstallPolicy {
+            mode: *mode,
+            ..report.install.policy.clone()
+        }),
+        Some(Change::InstallAllowlist(list)) => {
+            Some(dsa_host_core::install_policy::InstallPolicy {
+                allowlist: list.clone(),
+                ..report.install.policy.clone()
+            })
+        }
+        Some(Change::InstallAllowlistAdd(entry)) => {
+            let mut policy = report.install.policy.clone();
+            if !policy.allowlist.contains(entry) {
+                policy.allowlist.push(entry.clone());
+                policy.allowlist.sort();
+            }
+            Some(policy)
+        }
+        Some(Change::InstallAllowlistRemove(entry)) => {
+            let mut policy = report.install.policy.clone();
+            if !policy.allowlist.contains(entry) {
+                return Err(format!("{entry} is not on the install allowlist"));
+            }
+            policy.allowlist.retain(|kept| kept != entry);
+            Some(policy)
+        }
+        _ => None,
+    };
+    if let Some(policy) = install_change {
+        client
+            .set_install_policy(&policy)
+            .map_err(|e| e.to_string())?;
+        report = client.settings().map_err(|e| e.to_string())?;
+    } else if let Some(change) = &invocation.change {
         let mut wanted = report.settings.clone();
         match change {
             Change::RenderGpu(value) => {
@@ -4680,6 +4832,10 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             Change::HostCertificates(on) => wanted.host_certificates = *on,
             Change::RootElevation(on) => wanted.root_elevation = *on,
             Change::RootApproval(_) => {}
+            Change::InstallPolicy(_)
+            | Change::InstallAllowlist(_)
+            | Change::InstallAllowlistAdd(_)
+            | Change::InstallAllowlistRemove(_) => unreachable!("answered above"),
         }
         let account = invocation.account.as_deref().unwrap_or_default();
         if let Change::RootApproval(mode) = change {
@@ -5107,6 +5263,19 @@ fn install(
     // sent, judged by every APK of a bundle, whichever splits it would send.
     file.check_translation(client.arm_translation().ok().as_ref())
         .map_err(|refusal| describe_file_refusal(path, &refusal))?;
+    // An app the computer's install policy refuses is not sent: the guest would refuse it too.
+    let mut file = file;
+    if let Ok(report) = client.settings() {
+        if let dsa_host_core::install_policy::Verdict::Refused(why) =
+            dsa_host_core::install_policy::check_install_file(
+                &mut file,
+                &report.install.policy,
+                report.install.locks(),
+            )
+        {
+            return Err(format!("{} was not installed: {why}", path.display()));
+        }
+    }
     let (name, outcome) = match file {
         InstallFile::Apk(mut apk) => {
             drop(client);
@@ -5399,6 +5568,13 @@ fn install_gapps(
     mut client: HostApiClient,
     connector: &mut dyn Connector,
 ) -> Result<String, String> {
+    // The organization's policy is checked before Android is started for it; the service
+    // checks microG once Android runs, in the order every host keeps.
+    let (_, google_play_allowed) = policy_allows(&mut client);
+    if !google_play_allowed {
+        let block = alt_stores::Block::OrganizationGooglePlay;
+        return Err(format!("Google Play was not installed: {}", block.reason()));
+    }
     start_for_gapps(invocation, &mut client, connector)?;
     drop(client);
     let mut shown: Option<(gapps::Stage, u64)> = None;
@@ -5468,11 +5644,12 @@ fn remove_gapps(invocation: &Invocation, mut client: HostApiClient) -> Result<St
 }
 
 /// Where Google Play stands as one JSON object, with what stands in the way of installing it
-/// (`blocked_by`: `microg`, or null; [`gapps_blocked`]) and why (`blocked_reason`).
-pub fn gapps_json(status: &GappsStatus, blocked: Option<alt_stores::Exclusion>) -> Value {
+/// (`blocked_by`: `organization`, `microg`, or null; [`gapps_blocked`]) and why
+/// (`blocked_reason`).
+pub fn gapps_json(status: &GappsStatus, blocked: Option<alt_stores::Block>) -> Value {
     json!({
-        "blocked_by": blocked.map(alt_stores::Exclusion::code),
-        "blocked_reason": blocked.map(alt_stores::Exclusion::reason),
+        "blocked_by": blocked.map(alt_stores::Block::code),
+        "blocked_reason": blocked.map(alt_stores::Block::reason),
         "package": status.package.as_ref().map(|package| json!({
             "variant": package.variant,
             "version": package.version,
@@ -5610,7 +5787,7 @@ pub fn describe_gapps(status: &GappsStatus, done: Option<&str>) -> String {
 fn show_gapps(
     invocation: &Invocation,
     status: &GappsStatus,
-    blocked: Option<alt_stores::Exclusion>,
+    blocked: Option<alt_stores::Block>,
     done: Option<&str>,
 ) -> String {
     if invocation.json {
@@ -5657,29 +5834,60 @@ fn asked_play_packages(client: &mut HostApiClient) -> Result<alt_stores::PlayPac
     })
 }
 
-/// What stands in the way of installing Google Play: microG, when the running Android has it.
-fn gapps_blocked(client: &mut HostApiClient) -> Option<alt_stores::Exclusion> {
-    alt_stores::google_play_blocked(&play_packages(client))
+/// What stands in the way of installing Google Play, in the order every host checks it: the
+/// organization's policy (`google_play_allowed`), then microG when the running Android has it
+/// (`android_running`; the packages cannot be asked about otherwise).
+fn gapps_blocked(
+    client: &mut HostApiClient,
+    google_play_allowed: bool,
+    android_running: bool,
+) -> Option<alt_stores::Block> {
+    let play = if google_play_allowed && android_running {
+        play_packages(client)
+    } else {
+        alt_stores::PlayPackages::default()
+    };
+    alt_stores::google_play_install_blocked(google_play_allowed, &play)
+}
+
+/// Whether the organization's policy allows the alternative stores and microG, and Google
+/// Play, as the service reports it. A service that cannot report its settings is taken to
+/// allow them: it refuses what its policy forbids itself, and Android's verifier refuses the
+/// install whatever the command line was told.
+fn policy_allows(client: &mut HostApiClient) -> (bool, bool) {
+    client.settings().map_or((true, true), |report| {
+        (
+            report.install.alternative_stores_allowed,
+            report.install.google_play_allowed,
+        )
+    })
 }
 
 /// Where each alternative store stands: its state and what stands in the way of installing it.
 pub type StoreRow = (
     alt_stores::Store,
     alt_stores::State,
-    Option<alt_stores::Exclusion>,
+    Option<alt_stores::Block>,
 );
 
-/// Each store's row, from the apps installed in the user's Android, whether the user installed
-/// Google Play, and what Android has of the packages Google Play and microG both take.
+/// Each store's row, from the apps installed in the user's Android, whether the organization's
+/// policy allows the alternative stores and microG (`stores_allowed`), whether the user
+/// installed Google Play, and what Android has of the packages Google Play and microG both take.
 pub fn store_rows(
     installed: &[dsa_host_core::tasks::AppInfo],
+    stores_allowed: bool,
     google_play_installed: bool,
     play: &alt_stores::PlayPackages,
 ) -> Vec<StoreRow> {
     alt_stores::states(installed, play)
         .into_iter()
         .map(|(store, state)| {
-            let blocked = alt_stores::blocked(store.id, google_play_installed, play);
+            let blocked = alt_stores::store_install_blocked(
+                store.id,
+                stores_allowed,
+                google_play_installed,
+                play,
+            );
             (store, state, blocked)
         })
         .collect()
@@ -5688,7 +5896,7 @@ pub fn store_rows(
 /// Where each alternative store stands, as one JSON object: `stores`, in the order the settings
 /// apps show them, each with its `id`, `name`, `package`, `homepage`, whether it is
 /// `installed`, its `version`, and what stands in the way of installing it (`blocked_by`:
-/// `google_play`, or null) and why (`blocked_reason`).
+/// `organization`, `google_play`, or null) and why (`blocked_reason`).
 pub fn stores_json(rows: &[StoreRow]) -> Value {
     let stores: Vec<Value> = rows
         .iter()
@@ -5704,8 +5912,8 @@ pub fn stores_json(rows: &[StoreRow]) -> Value {
                 "homepage": store.homepage,
                 "installed": matches!(state, alt_stores::State::Installed { .. }),
                 "version": version,
-                "blocked_by": blocked.map(alt_stores::Exclusion::code),
-                "blocked_reason": blocked.map(alt_stores::Exclusion::reason),
+                "blocked_by": blocked.map(alt_stores::Block::code),
+                "blocked_reason": blocked.map(alt_stores::Block::reason),
             })
         })
         .collect();
@@ -5751,7 +5959,8 @@ fn current_store_rows(client: &mut HostApiClient) -> Result<Vec<StoreRow>, Strin
         .unwrap_or_default();
     let google_play = client.gapps().map_err(|e| e.to_string())?.package.is_some();
     let play = play_packages(client);
-    Ok(store_rows(&installed, google_play, &play))
+    let (stores_allowed, _) = policy_allows(client);
+    Ok(store_rows(&installed, stores_allowed, google_play, &play))
 }
 
 /// `dsa stores install <store>`: downloads the store's newest APKs from its official address
@@ -5766,12 +5975,23 @@ fn install_store(
 ) -> Result<String, String> {
     let id = alt_stores::StoreId::parse(invocation.package.as_deref().unwrap_or_default())?;
     let store = id.store();
+    // The organization's policy first, before Android is started for it, then for microG
+    // Google Play, which needs Android running to tell; the order every host keeps.
+    let (stores_allowed, _) = policy_allows(&mut client);
+    if !stores_allowed {
+        let block = alt_stores::Block::OrganizationStores;
+        return Err(format!(
+            "{} was not installed: {}",
+            store.name,
+            block.reason()
+        ));
+    }
     if id == alt_stores::StoreId::MicroG {
         start_for_gapps(invocation, &mut client, connector)?;
         let google_play = client.gapps().map_err(|e| e.to_string())?.package.is_some();
         let play = asked_play_packages(&mut client)?;
-        if let Some(blocked) = alt_stores::microg_blocked(google_play, &play) {
-            return Err(blocked.reason().to_string());
+        if let Some(blocked) = alt_stores::store_install_blocked(id, true, google_play, &play) {
+            return Err(blocked.reason());
         }
     }
     drop(client);
@@ -6308,7 +6528,24 @@ fn apk_info(invocation: &Invocation, connector: &mut dyn Connector) -> Result<St
     let mut kind = None;
     let mut device = None;
     let mut arm64 = None;
+    // Whether the computer's install policy refuses the app, by the rule the guest's verifier
+    // applies, so the install window shows the reason instead of starting.
+    let mut refused_by_policy: Option<String> = None;
     if let Ok(mut client) = connect(connector, None, false, Duration::from_secs(5)) {
+        if let Ok(report) = client.settings() {
+            let signers: Vec<Vec<u8>> = info.signer.iter().map(|s| s.sha256()).collect();
+            if let dsa_host_core::install_policy::Verdict::Refused(why) =
+                dsa_host_core::install_policy::check_host_install(
+                    &report.install.policy,
+                    report.install.locks(),
+                    &info.package,
+                    info.label.as_deref().unwrap_or_default(),
+                    &signers,
+                )
+            {
+                refused_by_policy = Some(why);
+            }
+        }
         if bundle.is_some() {
             device = Some(bundle_device(Some(&mut client)));
         }
@@ -6344,10 +6581,14 @@ fn apk_info(invocation: &Invocation, connector: &mut dyn Connector) -> Result<St
         add_install_files(&mut json, &info, chosen);
         if let Value::Object(fields) = &mut json {
             fields.insert("runs_arm64".into(), json!(arm64));
+            fields.insert("refused_by_policy".into(), json!(refused_by_policy));
         }
         json.to_string()
     } else {
         let mut text = describe_apk(&info, installed.as_ref(), kind);
+        if let Some(why) = &refused_by_policy {
+            let _ = write!(text, "\nNot installable on this computer: {why}");
+        }
         if let Some((bundle, selection)) = chosen {
             let _ = write!(text, "\n{}", describe_bundle(bundle, selection));
         }
@@ -6825,12 +7066,10 @@ pub fn run_with_starter(
         Command::ArmTranslationUseDefault => return use_default_translator(invocation, client),
         Command::GappsStatus => {
             let status = client.gapps().map_err(|e| e.to_string())?;
-            // Android, when it runs, says whether microG stands in Google Play's way.
-            let blocked = if status.guest.is_some() {
-                gapps_blocked(&mut client)
-            } else {
-                None
-            };
+            // The organization's policy, and Android, when it runs, says whether microG stands
+            // in Google Play's way.
+            let (_, google_play_allowed) = policy_allows(&mut client);
+            let blocked = gapps_blocked(&mut client, google_play_allowed, status.guest.is_some());
             return Ok(show_gapps(invocation, &status, blocked, None));
         }
         Command::GappsInstall => return install_gapps(invocation, client, connector),

@@ -106,6 +106,19 @@
     <!-- Installing the APKs the host sends, without asking the user to confirm each one. -->
     <uses-permission android:name="android.permission.INSTALL_PACKAGES" />
     <!--
+      Being Android's required package verifier, which every install waits for: the package
+      manager sends PACKAGE_NEEDS_VERIFICATION only to a system app that holds this, and takes
+      the answer (verifyPendingInstall) only from one. The host decides each install by the
+      computer's install policy (platform/AndroidInstallVerifier.kt).
+    -->
+    <uses-permission android:name="android.permission.PACKAGE_VERIFICATION_AGENT" />
+    <!--
+      Setting the ensure_verify_apps user restriction while installs are restricted, so adb
+      cannot skip the verifier. An install the agent leaves unanswered is refused by the
+      patched package manager, not by this restriction.
+    -->
+    <uses-permission android:name="android.permission.MANAGE_USERS" />
+    <!--
       Putting an installed app's expansion (OBB) files in its folder under Android/obb/: Android
       opens those folders to an installer only while it holds the storage permissions too.
       They are runtime permissions, which the image grants by default.
@@ -578,5 +591,21 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!--
+          Android's required package verifier (platform/AndroidInstallVerifier.kt): every
+          install, by any path, waits for its answer, which the host gives by the computer's
+          install policy. Only the platform holds BIND_PACKAGE_VERIFIER, so only the package
+          manager can send it the broadcast.
+        -->
+        <receiver
+            android:name=".platform.InstallVerificationReceiver"
+            android:directBootAware="true"
+            android:exported="true"
+            android:permission="android.permission.BIND_PACKAGE_VERIFIER">
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_NEEDS_VERIFICATION" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

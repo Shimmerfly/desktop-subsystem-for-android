@@ -156,12 +156,31 @@ public final class GappsViewModel: ObservableObject {
     public var hasPackage: Bool { info?.package != nil }
     /// Install is offered while no package is installed, while the installed one must be
     /// installed again, and while its Google Play services do not work on this Android.
-    public var canInstall: Bool {
-        canChange && !blocked && (!hasPackage || reinstallNeeded || servicesUpdateNeeded)
+    public var canInstall: Bool { canInstall(allowed: true) }
+    /// Install as the organization's policy leaves it (`allowed`): never while it forbids
+    /// Google Play.
+    public func canInstall(allowed: Bool) -> Bool {
+        canChange && block(allowed: allowed).isEmpty
+            && (!hasPackage || reinstallNeeded || servicesUpdateNeeded)
+    }
+    /// What stands in the way of installing Google Play, in the order every host checks: the
+    /// organization's policy (`organization`, shown as managed by the organization), then
+    /// microG (`microg`); empty when nothing does. The policy (`allowed`) comes from the
+    /// settings, which follow its changes as they come; a status read while it held may still
+    /// name the organization.
+    public func block(allowed: Bool) -> String {
+        if !allowed {
+            return "organization"
+        }
+        let by = info?.blockedBy ?? ""
+        return by == "organization" ? "" : by
     }
     /// microG is installed, which takes the same package names as Google Play, so Google Play
     /// cannot be installed until microG is removed.
     public var blocked: Bool { info?.blockedBy == "microg" }
+    /// Whether the microG note shows under the organization's policy (`allowed`): the lock
+    /// comes first and is shown instead.
+    public func microgBlocks(allowed: Bool) -> Bool { block(allowed: allowed) == "microg" }
     /// Why Install is off while microG is installed; empty otherwise.
     public var blockedText: String { blocked ? text.get("Gapps_BlockedByMicrog") : "" }
     /// The installed package's own Google Play services do not work on this Android.
@@ -264,8 +283,8 @@ public final class GappsViewModel: ObservableObject {
         info = try? await service.gapps()
     }
 
-    public func install() async {
-        if !canInstall { return }
+    public func install(allowed: Bool = true) async {
+        if !canInstall(allowed: allowed) { return }
         await act(installing: true) { try await service.installGapps() }
     }
 

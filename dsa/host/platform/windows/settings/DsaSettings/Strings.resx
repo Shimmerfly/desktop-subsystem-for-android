@@ -2948,4 +2948,91 @@ While you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or h
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA key maps (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>Organization policy blocked this installation</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>{0} cannot be installed on this PC: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>Managed by your organization</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>Management</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>The change was not made</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>Waiting for an administrator's approval</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>This change lets more apps in, so Windows asks an administrator of this PC to approve it. It applies once approved.</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>App installs</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>Which apps Android may install on this PC, for every user. A freer mode needs an administrator's approval.</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>Open</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>Every install is allowed, wherever the app comes from.</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>Block external APKs</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>Only apps from installed stores, and APKs whose signer is on the allowlist.</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>Allowlist only</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>Only apps whose signer is on the allowlist, apps from stores included.</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>Allowed signers</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>Apps signed with these certificates install in the restricted modes: every app of a certificate, or one package.</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>No signer is on the allowlist yet.</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>Every app this certificate signs</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>Certificate SHA-256: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>Remove</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>Add a signer</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>Paste the certificate's SHA-256, and a package name to allow only that app. Adding needs an administrator's approval.</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256, 64 hex digits (colons allowed)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>Certificate SHA-256</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>Package name (optional), such as com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>Package name</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>Add</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>A certificate's SHA-256 is 64 hex digits (0 to 9 and A to F), with or without colons.</value>
+  </data>
 </root>

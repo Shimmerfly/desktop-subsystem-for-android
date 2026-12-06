@@ -38,7 +38,11 @@ public sealed partial class SettingsViewModel
         {
             status = string.Format(CultureInfo.CurrentCulture, _text.Get("AltStore_Failed"), error);
         }
-        else if (store.BlockedBy == "google_play" && !store.Installed)
+        else if (StoreBlock(store) == "organization" && !store.Installed)
+        {
+            status = _text.Get("Managed_ByOrganization");
+        }
+        else if (StoreBlock(store) == "google_play" && !store.Installed)
         {
             status = _text.Get("AltStore_BlockedByGooglePlay");
         }
@@ -53,11 +57,21 @@ public sealed partial class SettingsViewModel
             status = _text.Get("AltStore_NotInstalled");
         }
         return new AltStoreRow(store.Id, store.Name, store.Package, status,
-            CanInstall: !_busy && !store.Installed && store.BlockedBy.Length == 0,
+            CanInstall: !_busy && !store.Installed && StoreBlock(store).Length == 0,
             CanOpen: !_busy && store.Installed,
             IsInstalling: installing,
             IsInstalled: store.Installed);
     }
+
+    /// <summary>What stands in the way of installing <paramref name="store"/>, in the order
+    /// every host checks it: the organization's policy (<c>organization</c>), then Google Play
+    /// for microG (<c>google_play</c>); empty when nothing does. The policy is taken from the
+    /// settings, which follow its changes as they come; a store list read before a change may
+    /// still name the organization.</summary>
+    private string StoreBlock(AltStoreInfo store) =>
+        !AlternativeStoresAllowed ? "organization"
+        : store.BlockedBy == "organization" ? ""
+        : store.BlockedBy;
 
     /// <summary>Reads where the stores stand. A service that cannot say leaves every store
     /// offered for install.</summary>
@@ -76,7 +90,7 @@ public sealed partial class SettingsViewModel
 
     public async Task InstallStoreAsync(string id)
     {
-        if (_busy || _stores.FirstOrDefault(s => s.Id == id) is not { BlockedBy.Length: 0 })
+        if (_busy || _stores.FirstOrDefault(s => s.Id == id) is not { } store || StoreBlock(store).Length > 0)
         {
             return;
         }

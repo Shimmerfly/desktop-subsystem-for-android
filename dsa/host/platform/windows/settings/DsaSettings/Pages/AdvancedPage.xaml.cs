@@ -12,7 +12,38 @@ public partial class AdvancedPage : Page
     {
         InitializeComponent();
         DataContext = ViewModel;
+        // A change of the settings from elsewhere, the organization's policy among them, is
+        // taken when the watch says it, so locks and the install mode follow without a restart.
+        StatusFollow.Attach(this, StatusFollow.Once(news =>
+            news.Kind == StatusNewsKind.Settings ? ViewModel.FollowSettingsAsync() : System.Threading.Tasks.Task.CompletedTask));
         Loaded += async (_, _) => await ViewModel.LoadAsync();
+    }
+
+    private async void OnInstallPolicyChosen(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string mode })
+        {
+            await ViewModel.SetInstallPolicyAsync(mode);
+        }
+    }
+
+    /// <summary>Adds what was typed to the allowlist; the boxes are emptied once it is
+    /// added.</summary>
+    private async void OnAddAllowlistEntry(object sender, RoutedEventArgs e)
+    {
+        if (await ViewModel.AddAllowlistEntryAsync(AllowlistShaEntry.Text ?? "", AllowlistPackageEntry.Text ?? ""))
+        {
+            AllowlistShaEntry.Text = "";
+            AllowlistPackageEntry.Text = "";
+        }
+    }
+
+    private async void OnRemoveAllowlistEntry(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string entry })
+        {
+            await ViewModel.RemoveAllowlistEntryAsync(entry);
+        }
     }
 
     private async void OnLinksToggled(object sender, RoutedEventArgs e) =>

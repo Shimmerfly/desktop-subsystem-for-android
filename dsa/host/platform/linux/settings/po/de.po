@@ -2053,3 +2053,51 @@ msgstr "polkit zeichnet den genehmigenden Administrator nicht auf"
 
 msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
 msgstr "Das polkit dieses PCs zeichnet nicht auf, welcher Administrator eine root-Anfrage genehmigt hat. Um es aufzuzeichnen, senken Sie die Protokollstufe von polkit auf INFO; das gilt bis zum Neustart von polkit: {0}"
+
+msgid "Managed by your organization"
+msgstr "Von Ihrer Organisation verwaltet"
+
+msgid "Open (default)"
+msgstr "Offen (Standard)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "Jede Installation ist erlaubt, wie auf jedem Android."
+
+msgid "Block external APKs"
+msgstr "Externe APKs blockieren"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "Installationen aus einer Store-App sind erlaubt, ebenso APKs, die mit einem Zertifikat der Zulassungsliste signiert sind."
+
+msgid "Allowlist only"
+msgstr "Nur Zulassungsliste"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "Nur APKs, die mit einem Zertifikat der Zulassungsliste signiert sind, werden installiert, auch aus einer Store-App."
+
+msgid "Any app this certificate signs"
+msgstr "Jede App, die dieses Zertifikat signiert"
+
+msgid "Management"
+msgstr "Verwaltung"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Welche Apps Android installieren darf. Das gilt für alle Benutzer dieses Computers.\nZum Lockern wird die Erlaubnis eines Administrators erfragt, zum Verschärfen nicht."
+
+msgid "The install policy was not changed"
+msgstr "Die Installationsrichtlinie wurde nicht geändert"
+
+msgid "Install allowlist"
+msgstr "Zulassungsliste für Installationen"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "Apps, die mit einem Zertifikat der Liste signiert sind, lassen sich in jedem Modus installieren.\nGeben Sie den SHA-256 des Zertifikats ein. Um nur eine App zuzulassen, folgt nach einem Leerzeichen ihr Paketname."
+
+msgid "Add a certificate"
+msgstr "Zertifikat hinzufügen"
+
+msgid "The allowlist was not changed"
+msgstr "Die Zulassungsliste wurde nicht geändert"
+
+msgid "The allowlist is empty."
+msgstr "Die Zulassungsliste ist leer."

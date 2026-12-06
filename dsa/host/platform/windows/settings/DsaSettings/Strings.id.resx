@@ -2947,4 +2947,91 @@ Pemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau m
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Pemetaan tombol DSA (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>Kebijakan organisasi memblokir pemasangan ini</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>{0} tidak dapat dipasang di PC ini: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>Dikelola oleh organisasi Anda</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>Pengelolaan</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>Perubahan tidak dibuat</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>Menunggu persetujuan administrator</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>Perubahan ini mengizinkan lebih banyak aplikasi, jadi Windows meminta persetujuan administrator PC ini. Berlaku setelah disetujui.</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>Pemasangan aplikasi</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>Aplikasi yang boleh dipasang Android di PC ini, untuk semua pengguna. Mode yang lebih longgar perlu persetujuan.</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>Terbuka</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>Semua pemasangan diizinkan, dari mana pun aplikasinya berasal.</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>Blokir APK eksternal</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>Hanya aplikasi dari toko yang terpasang dan APK yang penandatangannya ada di daftar izin.</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>Hanya daftar izin</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>Hanya aplikasi yang penandatangannya ada di daftar izin, termasuk dari toko.</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>Penanda tangan yang diizinkan</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>Aplikasi bertanda tangan sertifikat ini bisa dipasang di mode terbatas: semua aplikasinya atau satu paket.</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>Belum ada penanda tangan di daftar izin.</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>Semua aplikasi yang ditandatangani sertifikat ini</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>SHA-256 sertifikat: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>Hapus</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>Tambahkan penanda tangan</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>Tempel SHA-256 sertifikat, dan nama paket untuk mengizinkan satu aplikasi saja. Menambah perlu persetujuan.</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256, 64 digit heksadesimal (boleh dengan titik dua)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>SHA-256 sertifikat</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>Nama paket (opsional), misalnya com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>Nama paket</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>Tambah</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>SHA-256 sertifikat terdiri dari 64 digit heksadesimal (0 sampai 9 dan A sampai F), dengan atau tanpa titik dua.</value>
+  </data>
 </root>

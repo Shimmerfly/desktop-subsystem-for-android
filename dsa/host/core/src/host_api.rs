@@ -384,6 +384,22 @@ pub trait UserAndroid: Send + Sync {
     fn approve_owner_mode(&self) -> Result<String, String> {
         Err("this computer cannot ask its administrator for root approval".into())
     }
+    /// Asks the computer's administrator once, in this user's session and through the prompt
+    /// su calls use, to loosen the computer's app install policy as `what` says. `Ok` names
+    /// who approved; `Err` says why not.
+    fn approve_install_policy(&self, what: &str) -> Result<String, String> {
+        let _ = what;
+        Err("this computer cannot ask its administrator for approval".into())
+    }
+    /// Has this Android decide each install by `policy` and `locks`: the guest's verifier asks
+    /// the host about every install, and the host answers by them from now on.
+    fn set_install_policy(
+        &self,
+        policy: crate::install_policy::InstallPolicy,
+        locks: crate::install_policy::Locks,
+    ) {
+        let _ = (policy, locks);
+    }
     /// The address (a WebDAV URL on the loopback address) the host's file manager opens this
     /// Android's shared storage at. It starts this Android when it is stopped.
     fn android_files(&self) -> Result<String, String> {
@@ -1170,6 +1186,16 @@ impl UserAndroid for Session {
     }
     fn approve_owner_mode(&self) -> Result<String, String> {
         Session::approve_owner_mode(self)
+    }
+    fn approve_install_policy(&self, what: &str) -> Result<String, String> {
+        Session::approve_install_policy(self, what)
+    }
+    fn set_install_policy(
+        &self,
+        policy: crate::install_policy::InstallPolicy,
+        locks: crate::install_policy::Locks,
+    ) {
+        Session::set_install_policy(self, policy, locks)
     }
     fn android_files(&self) -> Result<String, String> {
         Session::android_files(self)
@@ -2576,6 +2602,48 @@ pub struct SettingsReport {
     /// The root certificates added to the computer that the caller's Android is given while
     /// `settings.host_certificates` is on. Empty from a service that does not report them.
     pub imported_certificates: Vec<crate::host_certificates::ImportedCertificate>,
+    /// The install policy, and what the organization's policy manages.
+    pub install: InstallPolicyReport,
+}
+
+/// The install policy as the service reports it with the settings, and what the
+/// organization's policy manages on the computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallPolicyReport {
+    pub policy: crate::install_policy::InstallPolicy,
+    /// The settings the organization's policy decides, by the names `dsa settings set` takes.
+    pub managed: Vec<String>,
+    /// Whether the alternative stores and microG may be installed.
+    pub alternative_stores_allowed: bool,
+    /// Whether Google Play may be installed and used.
+    pub google_play_allowed: bool,
+}
+
+impl Default for InstallPolicyReport {
+    /// What a service older than the install policy means: open, nothing managed, nothing
+    /// locked.
+    fn default() -> InstallPolicyReport {
+        InstallPolicyReport {
+            policy: Default::default(),
+            managed: Vec::new(),
+            alternative_stores_allowed: true,
+            google_play_allowed: true,
+        }
+    }
+}
+
+impl InstallPolicyReport {
+    /// Whether the organization's policy decides the setting `name`.
+    pub fn is_managed(&self, name: &str) -> bool {
+        self.managed.iter().any(|managed| managed == name)
+    }
+
+    /// The locks the install rule applies, as the service reported them.
+    pub fn locks(&self) -> crate::install_policy::Locks {
+        crate::install_policy::Locks {
+            alternative_stores: self.alternative_stores_allowed,
+        }
+    }
 }
 
 /// How a user's Android reaches the network.
@@ -3137,6 +3205,8 @@ pub struct HostApiService {
     androids: Arc<dyn UserAndroids>,
     program: Option<Arc<dyn UpdateProgram>>,
     settings: Option<(Arc<dyn SettingsStore>, ServiceFacts)>,
+    /// The organization's policy the settings follow, for the settings it decides.
+    org_policy: Option<Arc<crate::org_policy::OrganizationPolicy>>,
     android_version: Option<AndroidVersionSource>,
     /// Says whether the computer's authorization service keeps no record of the approving
     /// administrator at its default settings; reported with the settings.
@@ -3249,6 +3319,7 @@ impl HostApiService {
             androids,
             program: None,
             settings: None,
+            org_policy: None,
             android_version: None,
             root_approver_unrecorded: None,
             network: None,
@@ -3416,6 +3487,60 @@ impl HostApiService {
     pub fn with_android_version(mut self, source: AndroidVersionSource) -> HostApiService {
         self.android_version = Some(source);
         self
+    }
+
+    /// Follows the organization's `policy`: the settings report the settings it decides as
+    /// managed, the service refuses to change them, and each change of the policy reaches every
+    /// running Android at once (the install policy, root elevation and developer mode), without
+    /// a restart. The settings store given to [`Self::with_settings`] must be a
+    /// [`crate::org_policy::ManagedSettings`] over the same policy, so what it decides wins
+    /// everywhere the settings are read.
+    pub fn with_organization_policy(
+        mut self,
+        policy: Arc<crate::org_policy::OrganizationPolicy>,
+    ) -> HostApiService {
+        if let Some((store, _)) = &self.settings {
+            let store = Arc::clone(store);
+            let androids = Arc::clone(&self.androids);
+            let saves = Arc::clone(&self.settings_saves);
+            policy.on_change(Box::new(move |_, _| {
+                for (user, android) in androids.existing() {
+                    apply_managed(android.as_ref(), store.as_ref(), &user);
+                }
+                // What the settings report changed, so every watch of the status says so and
+                // the settings apps show the new locks without asking on a timer.
+                saves.saved();
+            }));
+        }
+        self.org_policy = Some(policy);
+        self
+    }
+
+    /// The organization's policy as it stands; none when the service follows none.
+    fn org_policy_now(&self) -> crate::org_policy::OrgPolicy {
+        self.org_policy
+            .as_ref()
+            .map(|policy| policy.current())
+            .unwrap_or_default()
+    }
+
+    /// The install policy, the settings the organization manages and the locks, into `wire`.
+    fn install_policy_now(&self, store: &dyn SettingsStore, wire: &mut types::Settings) {
+        let policy = store.install_policy().unwrap_or_else(|why| {
+            eprintln!("local API: {why}");
+            Default::default()
+        });
+        wire.install_policy = policy.mode.code().to_string();
+        wire.install_allowlist = policy.allowlist_text();
+        wire.managed = self
+            .org_policy_now()
+            .managed()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let locks = store.locks();
+        wire.alternative_stores_allowed = locks.alternative_stores_allowed();
+        wire.google_play_allowed = locks.google_play_allowed();
     }
 
     /// Reports with the settings whether the computer's authorization service keeps no
@@ -5481,6 +5606,9 @@ impl HostApiService {
                 ),
             );
         }
+        if let Some(why) = crate::org_policy::root_approval_refusal(&self.org_policy_now(), mode) {
+            return error(ErrorCode::NotAllowed, why);
+        }
         let current = store.root_approval(&account).unwrap_or_default();
         let approved_by = match mode {
             ApprovalMode::Owner if current != ApprovalMode::Owner => {
@@ -5530,6 +5658,91 @@ impl HostApiService {
                 }
             );
         }
+        response::Body::Done(types::Done {})
+    }
+
+    /// Sets the computer's install policy. Tightening goes through at once; loosening (a freer
+    /// mode, or an allowlist entry it does not have) takes one approval of the computer's
+    /// administrators: an administrator caller gives it by asking, and a caller that is not
+    /// one is asked for it in its own session, through the prompt root elevation uses. A part
+    /// the organization's policy decides is refused. Every running Android follows the new
+    /// policy at once, and the change is logged with who asked and who approved.
+    fn set_install_policy(&self, peer: &Peer, set: types::SetInstallPolicy) -> response::Body {
+        use crate::install_policy::{parse_allowlist, InstallPolicy, Mode};
+        let Some((store, _facts)) = &self.settings else {
+            return Self::no_settings();
+        };
+        let wanted = match (Mode::parse(&set.mode), parse_allowlist(&set.allowlist)) {
+            (Ok(mode), Ok(allowlist)) => InstallPolicy { mode, allowlist },
+            (Err(why), _) | (_, Err(why)) => return error(ErrorCode::InvalidSetting, why),
+        };
+        if let Some(why) =
+            crate::org_policy::install_policy_refusal(&self.org_policy_now(), &wanted)
+        {
+            return error(ErrorCode::NotAllowed, why);
+        }
+        let current = match store.install_policy() {
+            Ok(current) => current,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        if current == wanted {
+            return response::Body::Done(types::Done {});
+        }
+        let loosened = current.loosened_by(&wanted);
+        let approved_by = if loosened.is_empty() {
+            None
+        } else if peer.administrator {
+            Some(format!("{}, an administrator, by asking", peer.user))
+        } else {
+            let what = loosened.join(", ");
+            let approved = self
+                .androids
+                .android(&peer.user)
+                .and_then(|android| android.approve_install_policy(&what));
+            match approved {
+                Ok(approver) => Some(approver),
+                Err(why) => {
+                    eprintln!(
+                        "install policy: {} {}: loosening ({what}) was not allowed: {why}",
+                        now_stamp(),
+                        peer.user
+                    );
+                    return error(
+                        ErrorCode::NotAllowed,
+                        format!(
+                            "loosening the app install policy needs one approval of the \
+                             computer's administrators, and it was not given: {why}"
+                        ),
+                    );
+                }
+            }
+        };
+        if let Err(why) = store.set_install_policy(&wanted) {
+            return error(ErrorCode::Unavailable, why);
+        }
+        self.settings_saves.saved();
+        let mut users = self.androids.existing();
+        if !users.iter().any(|(user, _)| *user == peer.user) {
+            if let Ok(android) = self.androids.android(&peer.user) {
+                users.push((peer.user.clone(), android));
+            }
+        }
+        for (_, android) in &users {
+            crate::install_policy::apply(android.as_ref(), store.as_ref());
+        }
+        eprintln!(
+            "install policy: {} {}: changed from {} ({} allowlist entries) to {} ({} entries){}",
+            now_stamp(),
+            peer.user,
+            current.mode,
+            current.allowlist.len(),
+            wanted.mode,
+            wanted.allowlist.len(),
+            match &approved_by {
+                Some(approver) => format!(", loosening approved by {approver}"),
+                None => " (tightening needs no approval)".to_string(),
+            }
+        );
         response::Body::Done(types::Done {})
     }
 
@@ -6621,6 +6834,7 @@ impl HostApiService {
             Some(request::Body::SetRunAsArm(set)) => self.set_run_as_arm(peer, set),
             Some(request::Body::SetAppRoot(set)) => self.set_app_root(peer, set),
             Some(request::Body::SetRootApproval(set)) => self.set_root_approval(peer, set),
+            Some(request::Body::SetInstallPolicy(set)) => self.set_install_policy(peer, set),
             Some(request::Body::CloseTask(close)) => self.request(
                 peer,
                 TaskRequest::Close {
@@ -6911,6 +7125,7 @@ impl HostApiService {
                         | request::Body::SetRunAsArm(_)
                         | request::Body::SetAppRoot(_)
                         | request::Body::SetRootApproval(_)
+                        | request::Body::SetInstallPolicy(_)
                         | request::Body::BackupNow(_)
                         | request::Body::GetBackup(_)
                         | request::Body::RestoreBackup(_)
@@ -7963,6 +8178,12 @@ impl HostApiService {
         let Some((store, _)) = &self.settings else {
             return refuse(connection, Self::no_settings());
         };
+        // The organization's policy is checked first, as every host orders it
+        // (`alt_stores::google_play_install_blocked`); microG is checked once Android runs.
+        if !store.locks().google_play_allowed() {
+            let why = alt_stores::Block::OrganizationGooglePlay.reason();
+            return refuse(connection, error(ErrorCode::NotAllowed, why));
+        }
         let Some(source) = &self.gapps else {
             let why = "this service cannot download Google Play; update DSA".to_string();
             return refuse(connection, error(ErrorCode::Unavailable, why));
@@ -7994,13 +8215,9 @@ impl HostApiService {
                 return refuse(connection, error(ErrorCode::Unavailable, why))
             }
         };
-        if let Some(exclusion) = alt_stores::google_play_blocked(&play) {
-            eprintln!(
-                "gapps: refused Google Play for {}: {}",
-                peer.user,
-                exclusion.reason()
-            );
-            let why = exclusion.reason().to_string();
+        if let Some(block) = alt_stores::google_play_install_blocked(true, &play) {
+            let why = block.reason();
+            eprintln!("gapps: refused Google Play for {}: {why}", peer.user);
             return refuse(connection, error(ErrorCode::InstallRefused, why));
         }
         let Some(guest) = android.gapps() else {
@@ -8333,6 +8550,7 @@ impl HostApiService {
                     .code()
                     .to_string();
                 wire.root_approver_unrecorded = self.approver_unrecorded_now();
+                self.install_policy_now(store.as_ref(), &mut wire);
                 self.touch_gestures_now(&peer.user, &mut wire);
                 self.graphics_now(&peer.user, &mut wire);
                 wire.imported_certificates = self.host_certificates_now(&peer.user);
@@ -8538,6 +8756,10 @@ impl HostApiService {
                 }
             },
         };
+        // What the organization's policy decides is not the caller's to change, whoever asks.
+        if let Some(why) = crate::org_policy::settings_refusal(&self.org_policy_now(), &wanted) {
+            return error(ErrorCode::NotAllowed, why);
+        }
         // The update and trace settings apply to every user of the machine, so only an
         // administrator may change them; the caller's own settings are theirs to change.
         let machine = store.machine();
@@ -8673,6 +8895,7 @@ impl HostApiService {
                     .code()
                     .to_string();
                 wire.root_approver_unrecorded = self.approver_unrecorded_now();
+                self.install_policy_now(store.as_ref(), &mut wire);
                 self.touch_gestures_now(&peer.user, &mut wire);
                 self.graphics_now(&peer.user, &mut wire);
                 wire.imported_certificates = self.host_certificates_now(&peer.user);
@@ -8705,6 +8928,22 @@ fn now_stamp() -> String {
             .duration_since(std::time::SystemTime::UNIX_EPOCH)
             .unwrap_or_default(),
     )
+}
+
+/// Has `android` (the Android of `user`) follow what the organization's policy and the
+/// settings in `store` decide now: the install policy, root elevation, and developer mode with
+/// adb. Called for every running Android when the organization's policy changes.
+fn apply_managed(android: &dyn UserAndroid, store: &dyn SettingsStore, user: &str) {
+    crate::install_policy::apply(android, store);
+    crate::root_elevation::apply(android, store, user);
+    match store.get(user) {
+        Ok(settings) => {
+            if let Err(why) = android.developer_mode(settings.developer_mode, settings.adb_port) {
+                eprintln!("organization policy: developer mode for {user}: {why}");
+            }
+        }
+        Err(why) => eprintln!("organization policy: the settings of {user}: {why}"),
+    }
 }
 
 fn on_off(value: bool) -> &'static str {
@@ -8763,6 +9002,11 @@ fn settings_to_wire(settings: &Settings, facts: &ServiceFacts) -> types::Setting
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        install_policy: String::new(),
+        install_allowlist: Vec::new(),
+        managed: Vec::new(),
+        alternative_stores_allowed: true,
+        google_play_allowed: true,
         network: None,
         program_updates_available: facts.program_updates_available,
         update_channel_available: facts.update_channel_available,
@@ -8827,6 +9071,13 @@ fn settings_from_wire(settings: types::Settings) -> SettingsReport {
         adb_shell_root: settings.adb_shell_root,
         root_approval: settings.root_approval,
         root_approver_unrecorded: settings.root_approver_unrecorded,
+        install: install_policy_from_wire(
+            &settings.install_policy,
+            &settings.install_allowlist,
+            settings.managed.clone(),
+            settings.alternative_stores_allowed,
+            settings.google_play_allowed,
+        ),
         imported_certificates: settings
             .imported_certificates
             .into_iter()
@@ -8841,6 +9092,35 @@ fn settings_from_wire(settings: types::Settings) -> SettingsReport {
                 },
             )
             .collect(),
+    }
+}
+
+/// The install policy a Settings message carries. An empty mode is a service older than the
+/// install policy, which installs everything and locks nothing; a value that does not read is
+/// shown as it is closest to (an unknown mode as the most restricted, entries that do not read
+/// left out), since the service decides installs, not the client.
+fn install_policy_from_wire(
+    mode: &str,
+    allowlist: &[String],
+    managed: Vec<String>,
+    alternative_stores_allowed: bool,
+    google_play_allowed: bool,
+) -> InstallPolicyReport {
+    use crate::install_policy::{AllowEntry, InstallPolicy, Mode};
+    if mode.trim().is_empty() {
+        return InstallPolicyReport::default();
+    }
+    InstallPolicyReport {
+        policy: InstallPolicy {
+            mode: Mode::from_code(mode).unwrap_or(Mode::Allowlist),
+            allowlist: allowlist
+                .iter()
+                .filter_map(|entry| AllowEntry::parse(entry).ok())
+                .collect(),
+        },
+        managed,
+        alternative_stores_allowed,
+        google_play_allowed,
     }
 }
 
@@ -9736,6 +10016,27 @@ impl HostApiClient {
             response::Body::AppRootResult(result) => Ok(result),
             _ => Err(ClientError::Malformed(
                 "expected how setting the app's root level went".into(),
+            )),
+        }
+    }
+
+    /// Sets the computer's install policy: `mode` and the whole `allowlist`. Loosening it waits
+    /// for one administrator approval when the caller is not an administrator, so the answer is
+    /// awaited as long as su would wait. The error says why it was refused.
+    pub fn set_install_policy(
+        &mut self,
+        policy: &crate::install_policy::InstallPolicy,
+    ) -> Result<(), ClientError> {
+        match self.exchange(
+            request::Body::SetInstallPolicy(types::SetInstallPolicy {
+                mode: policy.mode.code().to_string(),
+                allowlist: policy.allowlist_text(),
+            }),
+            self.timeout.max(crate::root_elevation::ANSWER_TIMEOUT),
+        )? {
+            response::Body::Done(_) => Ok(()),
+            _ => Err(ClientError::Malformed(
+                "expected the install policy to be set".into(),
             )),
         }
     }

@@ -114,10 +114,15 @@
                         <StackPanel>
                             <TextBlock Text="{l:Text DeveloperModeCard.Header}" Style="{StaticResource CardTitle}" />
                             <TextBlock Text="{l:Text DeveloperModeCard.Description}" Style="{StaticResource CardDescription}" />
+                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0"
+                                        Visibility="{Binding DeveloperModeManaged, Converter={StaticResource Visible}}">
+                                <ui:SymbolIcon Symbol="LockClosed24" FontSize="12" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                <TextBlock Text="{l:Text Managed_ByOrganization}" Style="{StaticResource CardDescription}" />
+                            </StackPanel>
                         </StackPanel>
                     </ui:CardControl.Header>
                     <ui:ToggleSwitch x:Name="DeveloperModeSwitch" IsChecked="{Binding DeveloperMode, Mode=OneWay}"
-                                     IsEnabled="{Binding CanChange, Mode=OneWay}" Click="OnDeveloperModeToggled"
+                                     IsEnabled="{Binding CanChangeDeveloperMode, Mode=OneWay}" Click="OnDeveloperModeToggled"
                                      AutomationProperties.Name="{l:Text DeveloperModeCard.Header}" />
                 </ui:CardControl>
                 <ui:CardControl Icon="{ui:SymbolIcon ArrowSync24}">
@@ -127,10 +132,15 @@
                             <TextBlock Text="{l:Text AdbAutoConnectCard.Description}" Style="{StaticResource CardDescription}" />
                             <TextBlock Text="{Binding AdbAutoConnectStateText, Mode=OneWay}"
                                        Style="{StaticResource CardDescription}" Margin="0,4,0,0" />
+                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0"
+                                        Visibility="{Binding DeveloperModeManaged, Converter={StaticResource Visible}}">
+                                <ui:SymbolIcon Symbol="LockClosed24" FontSize="12" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                <TextBlock Text="{l:Text Managed_ByOrganization}" Style="{StaticResource CardDescription}" />
+                            </StackPanel>
                         </StackPanel>
                     </ui:CardControl.Header>
                     <ui:ToggleSwitch x:Name="AdbAutoConnectSwitch" IsChecked="{Binding AdbAutoConnect, Mode=OneWay}"
-                                     IsEnabled="{Binding CanChange, Mode=OneWay}" Click="OnAdbAutoConnectToggled"
+                                     IsEnabled="{Binding CanChangeDeveloperMode, Mode=OneWay}" Click="OnAdbAutoConnectToggled"
                                      AutomationProperties.Name="{l:Text AdbAutoConnectCard.Header}" />
                 </ui:CardControl>
                 <ui:CardControl Icon="{ui:SymbolIcon PlugConnected24}">
@@ -153,12 +163,17 @@
                                                AutomationProperties.Name="{l:ItemName CopyButton.ToolTip, Item=AdbCard.Header}" />
                                 </Grid>
                             </Border>
+                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0"
+                                        Visibility="{Binding DeveloperModeManaged, Converter={StaticResource Visible}}">
+                                <ui:SymbolIcon Symbol="LockClosed24" FontSize="12" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                <TextBlock Text="{l:Text Managed_ByOrganization}" Style="{StaticResource CardDescription}" />
+                            </StackPanel>
                         </StackPanel>
                     </ui:CardControl.Header>
                     <StackPanel Style="{StaticResource CardControls}">
                         <TextBlock Text="{l:Text AdbPortLabel.Text}" Style="{StaticResource CardValue}" Margin="0,0,8,0" />
                         <ui:TextBox x:Name="AdbPortBox" Width="90" ClearButtonEnabled="False" Text="{Binding AdbPort, Mode=OneWay}"
-                                    IsEnabled="{Binding CanChange, Mode=OneWay}" LostFocus="OnAdbPortChanged"
+                                    IsEnabled="{Binding CanChangeDeveloperMode, Mode=OneWay}" LostFocus="OnAdbPortChanged"
                                     KeyDown="OnAdbPortKeyDown" AutomationProperties.Name="{l:Text AdbPortLabel.Text}" />
                     </StackPanel>
                 </ui:CardControl>

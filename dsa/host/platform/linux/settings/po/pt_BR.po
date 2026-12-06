@@ -2053,3 +2053,51 @@ msgstr "O polkit não registra o administrador que aprova"
 
 msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
 msgstr "O polkit deste PC não registra qual administrador aprovou uma solicitação de root. Para registrar, reduza o nível de log do polkit para INFO, o que vale até o polkit reiniciar: {0}"
+
+msgid "Managed by your organization"
+msgstr "Gerenciado pela sua organização"
+
+msgid "Open (default)"
+msgstr "Aberta (padrão)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "Qualquer instalação é permitida, como em qualquer Android."
+
+msgid "Block external APKs"
+msgstr "Bloquear APKs externos"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "São permitidas as instalações feitas por um app de loja e os APKs assinados por um certificado da lista de permissões."
+
+msgid "Allowlist only"
+msgstr "Somente a lista de permissões"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "Só são instalados os APKs assinados por um certificado da lista de permissões, mesmo vindos de um app de loja."
+
+msgid "Any app this certificate signs"
+msgstr "Qualquer app assinado por este certificado"
+
+msgid "Management"
+msgstr "Gerenciamento"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Quais apps o Android pode instalar. Vale para todos os usuários deste computador.\nAfrouxar pede a permissão de um administrador; restringir, não."
+
+msgid "The install policy was not changed"
+msgstr "A política de instalação não foi alterada"
+
+msgid "Install allowlist"
+msgstr "Lista de permissões de instalação"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "Apps assinados por um certificado da lista podem ser instalados em qualquer modo.\nDigite o SHA-256 do certificado e, para permitir só um app, o nome do pacote depois de um espaço."
+
+msgid "Add a certificate"
+msgstr "Adicionar um certificado"
+
+msgid "The allowlist was not changed"
+msgstr "A lista de permissões não foi alterada"
+
+msgid "The allowlist is empty."
+msgstr "A lista de permissões está vazia."

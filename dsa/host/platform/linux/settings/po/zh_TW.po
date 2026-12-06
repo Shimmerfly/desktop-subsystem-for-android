@@ -2053,3 +2053,51 @@ msgstr "polkit 不會記錄核准的系統管理員"
 
 msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
 msgstr "這部電腦的 polkit 不會記錄核准 root 要求的系統管理員。若要記錄，請將 polkit 的記錄層級降低為 INFO，此設定在 polkit 重新啟動前有效：{0}"
+
+msgid "Managed by your organization"
+msgstr "由您的組織管理"
+
+msgid "Open (default)"
+msgstr "不限制 (預設)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "與任何 Android 一樣，允許所有安裝。"
+
+msgid "Block external APKs"
+msgstr "封鎖外部 APK"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "只允許透過商店應用程式安裝，以及由允許清單中的憑證簽署的 APK。"
+
+msgid "Allowlist only"
+msgstr "僅限允許清單"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "只有由允許清單中的憑證簽署的 APK 才能安裝，來自商店應用程式也一樣。"
+
+msgid "Any app this certificate signs"
+msgstr "此憑證簽署的所有應用程式"
+
+msgid "Management"
+msgstr "管理"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "決定 Android 可以安裝哪些應用程式。此設定適用於這台電腦的所有使用者。\n放寬限制時會要求系統管理員權限，收緊限制則不會。"
+
+msgid "The install policy was not changed"
+msgstr "安裝原則未變更"
+
+msgid "Install allowlist"
+msgstr "安裝允許清單"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "由清單中的憑證簽署的應用程式在任何模式下都能安裝。\n請輸入憑證的 SHA-256。若只允許某個應用程式，請在空格後加上其套件名稱。"
+
+msgid "Add a certificate"
+msgstr "新增憑證"
+
+msgid "The allowlist was not changed"
+msgstr "允許清單未變更"
+
+msgid "The allowlist is empty."
+msgstr "允許清單是空的。"

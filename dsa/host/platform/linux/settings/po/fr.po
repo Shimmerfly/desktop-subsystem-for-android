@@ -2053,3 +2053,51 @@ msgstr "polkit n'enregistre pas l'administrateur qui approuve"
 
 msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
 msgstr "Le polkit de ce PC n'enregistre pas l'administrateur qui a approuvé une demande root. Pour l'enregistrer, abaissez le niveau de journalisation de polkit à INFO, ce qui dure jusqu'au redémarrage de polkit : {0}"
+
+msgid "Managed by your organization"
+msgstr "Géré par votre organisation"
+
+msgid "Open (default)"
+msgstr "Ouverte (par défaut)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "Toute installation est acceptée, comme sur n'importe quel Android."
+
+msgid "Block external APKs"
+msgstr "Bloquer les APK externes"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "Les applications de magasin peuvent installer, ainsi que tout APK signé par un certificat de la liste d'autorisation."
+
+msgid "Allowlist only"
+msgstr "Liste d'autorisation uniquement"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "Seuls les APK signés par un certificat de la liste d'autorisation s'installent, même depuis une application de magasin."
+
+msgid "Any app this certificate signs"
+msgstr "Toute application signée par ce certificat"
+
+msgid "Management"
+msgstr "Gestion"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Les applications qu'Android peut installer. Cela s'applique à tous les utilisateurs de cet ordinateur.\nL'assouplir demande l'autorisation d'un administrateur ; la durcir, non."
+
+msgid "The install policy was not changed"
+msgstr "La stratégie d'installation n'a pas été modifiée"
+
+msgid "Install allowlist"
+msgstr "Liste d'autorisation des installations"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "Les applications signées par un certificat de la liste s'installent dans tous les modes.\nSaisissez le SHA-256 du certificat, puis un nom de paquet après une espace pour n'autoriser que cette application."
+
+msgid "Add a certificate"
+msgstr "Ajouter un certificat"
+
+msgid "The allowlist was not changed"
+msgstr "La liste d'autorisation n'a pas été modifiée"
+
+msgid "The allowlist is empty."
+msgstr "La liste d'autorisation est vide."

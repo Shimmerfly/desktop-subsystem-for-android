@@ -1355,6 +1355,19 @@ impl UserAndroid for WithProgramStatus {
     fn approve_keep_root(&self, package: &str) -> Result<(), String> {
         self.android.approve_keep_root(package)
     }
+    fn approve_owner_mode(&self) -> Result<String, String> {
+        self.android.approve_owner_mode()
+    }
+    fn approve_install_policy(&self, what: &str) -> Result<String, String> {
+        self.android.approve_install_policy(what)
+    }
+    fn set_install_policy(
+        &self,
+        policy: crate::install_policy::InstallPolicy,
+        locks: crate::install_policy::Locks,
+    ) {
+        self.android.set_install_policy(policy, locks)
+    }
     fn android_files(&self) -> Result<String, String> {
         self.android.android_files()
     }

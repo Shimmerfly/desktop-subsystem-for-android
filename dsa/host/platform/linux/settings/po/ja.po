@@ -2053,3 +2053,51 @@ msgstr "polkit は承認した管理者を記録しません"
 
 msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
 msgstr "この PC の polkit は、root の要求を承認した管理者を記録しません。記録するには、polkit のログ レベルを INFO に下げてください。polkit が再起動するまで有効です: {0}"
+
+msgid "Managed by your organization"
+msgstr "組織によって管理されています"
+
+msgid "Open (default)"
+msgstr "制限なし (既定)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "ほかの Android と同じく、すべてのインストールを許可します。"
+
+msgid "Block external APKs"
+msgstr "外部 APK をブロック"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "ストア アプリからのインストールと、許可リストの証明書で署名された APK だけがインストールされます。"
+
+msgid "Allowlist only"
+msgstr "許可リストのみ"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "許可リストの証明書で署名された APK だけがインストールされます。ストア アプリからでも同じです。"
+
+msgid "Any app this certificate signs"
+msgstr "この証明書で署名されたすべてのアプリ"
+
+msgid "Management"
+msgstr "管理"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Android にインストールできるアプリを決めます。このコンピューターのすべてのユーザーに適用されます。\n制限を緩めるときは管理者の許可を求めます。強めるときは求めません。"
+
+msgid "The install policy was not changed"
+msgstr "インストール ポリシーは変更されませんでした"
+
+msgid "Install allowlist"
+msgstr "インストール許可リスト"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "一覧の証明書で署名されたアプリは、どのモードでもインストールできます。\n証明書の SHA-256 を入力してください。そのアプリだけを許可するには、スペースの後にパッケージ名を続けます。"
+
+msgid "Add a certificate"
+msgstr "証明書を追加"
+
+msgid "The allowlist was not changed"
+msgstr "許可リストは変更されませんでした"
+
+msgid "The allowlist is empty."
+msgstr "許可リストは空です。"

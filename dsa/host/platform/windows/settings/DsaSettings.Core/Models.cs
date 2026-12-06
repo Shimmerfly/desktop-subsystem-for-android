@@ -122,8 +122,21 @@ public sealed record SettingsInfo(
     GraphicsState Graphics = GraphicsState.Unknown,
     string? GraphicsDetail = null,
     bool AppTopEdgeReveal = false,
-    string RootApproval = "admin")
+    string RootApproval = "admin",
+    string InstallPolicy = "open",
+    IReadOnlyList<string>? InstallAllowlist = null,
+    IReadOnlyList<string>? Managed = null,
+    bool AlternativeStoresAllowed = true,
+    bool GooglePlayAllowed = true)
 {
+    /// <summary>The allowlist's entries, each "&lt;sha256&gt;" or "&lt;sha256&gt; &lt;package&gt;";
+    /// none from a service that does not report it.</summary>
+    public IReadOnlyList<string> Allowlist => InstallAllowlist ?? Array.Empty<string>();
+
+    /// <summary>The settings the organization's policy decides on this computer, by the names
+    /// <c>dsa settings set</c> takes; none from a service that does not report them.</summary>
+    public IReadOnlyList<string> ManagedSettings => Managed ?? Array.Empty<string>();
+
     /// <summary>The Windows folders that can be shared with Android, in the order the service
     /// keeps them.</summary>
     public static readonly IReadOnlyList<string> AllFolders =

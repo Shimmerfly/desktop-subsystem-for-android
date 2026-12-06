@@ -315,6 +315,11 @@
                             <TextBlock Text="{Binding GappsBlockedText, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding GappsBlocked, Converter={StaticResource Visible}}" />
                             <TextBlock Text="{l:Text GappsCard.Description}" Style="{StaticResource CardDescription}" />
+                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0"
+                                        Visibility="{Binding GooglePlayLocked, Converter={StaticResource Visible}}">
+                                <ui:SymbolIcon Symbol="LockClosed24" FontSize="12" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                <TextBlock Text="{l:Text Managed_ByOrganization}" Style="{StaticResource CardDescription}" />
+                            </StackPanel>
                         </StackPanel>
                     </ui:CardControl.Header>
                     <StackPanel Style="{StaticResource CardControls}">
@@ -380,6 +385,13 @@
 
                 <TextBlock Text="{l:Text AltStoresHeader.Text}" Style="{StaticResource SectionHeader}" />
                 <TextBlock Text="{l:Text AltStoresCard.Description}" Style="{StaticResource CardDescription}" Margin="0,0,0,8" />
+                <!-- The organization's policy can forbid every alternative store and microG: their
+                     install buttons are locked, and this says why. -->
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8"
+                            Visibility="{Binding AlternativeStoresLocked, Converter={StaticResource Visible}}">
+                    <ui:SymbolIcon Symbol="LockClosed24" FontSize="12" Margin="0,0,4,0" VerticalAlignment="Center" />
+                    <TextBlock Text="{l:Text Managed_ByOrganization}" Style="{StaticResource CardDescription}" />
+                </StackPanel>
                 <ItemsControl ItemsSource="{Binding AltStores, Mode=OneWay}" Focusable="False">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
@@ -463,6 +475,11 @@
                             <!-- Why the switch does not move for this user. -->
                             <TextBlock Text="{l:Text RootElevationAdminReason.Text}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding RootElevationNeedsAdministrator, Converter={StaticResource Visible}}" />
+                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0"
+                                        Visibility="{Binding RootElevationManaged, Converter={StaticResource Visible}}">
+                                <ui:SymbolIcon Symbol="LockClosed24" FontSize="12" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                <TextBlock Text="{l:Text Managed_ByOrganization}" Style="{StaticResource CardDescription}" />
+                            </StackPanel>
                         </StackPanel>
                     </ui:CardControl.Header>
                     <StackPanel Style="{StaticResource CardControls}">
@@ -487,6 +504,11 @@
                         <StackPanel>
                             <TextBlock Text="{l:Text RootApprovalCard.Header}" Style="{StaticResource CardTitle}" />
                             <TextBlock Text="{l:Text RootApprovalCard.Description}" Style="{StaticResource CardDescription}" />
+                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0"
+                                        Visibility="{Binding RootApprovalManaged, Converter={StaticResource Visible}}">
+                                <ui:SymbolIcon Symbol="LockClosed24" FontSize="12" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                <TextBlock Text="{l:Text Managed_ByOrganization}" Style="{StaticResource CardDescription}" />
+                            </StackPanel>
                         </StackPanel>
                     </ui:CardControl.Header>
                     <ComboBox x:Name="RootApprovalBox" MinWidth="280"
@@ -506,6 +528,114 @@
                     </StackPanel>
                 </ui:CardAction>
                 <TextBlock Text="{l:Text RootNote.Text}" Style="{StaticResource Note}" />
+
+                <!-- Management: which apps this computer lets Android install, and the signing
+                     certificates it lets through. A stricter mode, or an entry taken off, applies
+                     at once; a freer mode or a new entry waits for an administrator's approval,
+                     which the service asks Windows for. What the organization's policy decides is
+                     locked and says so. -->
+                <TextBlock Text="{l:Text ManagementHeader.Text}" Style="{StaticResource SectionHeader}" />
+                <ui:InfoBar Title="{l:Text ManagementErrorBar.Title}" Message="{Binding ManagementError, Mode=OneWay}"
+                            Severity="Error" IsClosable="False" IsOpen="{Binding HasManagementError, Mode=OneWay}" />
+                <ui:InfoBar Title="{l:Text ManagementApprovalBar.Title}" Message="{l:Text ManagementApprovalBar.Message}"
+                            Severity="Informational" IsClosable="False" IsOpen="{Binding IsAwaitingApproval, Mode=OneWay}" />
+                <ui:CardControl Icon="{ui:SymbolIcon ShieldLock24}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="{l:Text InstallPolicyCard.Header}" Style="{StaticResource CardTitle}" />
+                            <TextBlock Text="{l:Text InstallPolicyCard.Description}" Style="{StaticResource CardDescription}" />
+                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0"
+                                        Visibility="{Binding InstallPolicyManaged, Converter={StaticResource Visible}}">
+                                <ui:SymbolIcon Symbol="LockClosed24" FontSize="12" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                <TextBlock Text="{l:Text Managed_ByOrganization}" Style="{StaticResource CardDescription}" />
+                            </StackPanel>
+                            <StackPanel Margin="0,8,0,0">
+                                <RadioButton x:Name="InstallPolicyOpenButton" GroupName="InstallPolicy" Tag="open" Margin="0,0,0,6"
+                                             IsChecked="{Binding InstallPolicyOpen, Mode=OneWay}"
+                                             IsEnabled="{Binding CanChangeInstallPolicy, Mode=OneWay}" Click="OnInstallPolicyChosen"
+                                             AutomationProperties.Name="{l:Text InstallPolicy_Open}"
+                                             AutomationProperties.HelpText="{l:Text InstallPolicy_OpenDescription}">
+                                    <StackPanel>
+                                        <TextBlock Text="{l:Text InstallPolicy_Open}" Style="{StaticResource CardTitle}" />
+                                        <TextBlock Text="{l:Text InstallPolicy_OpenDescription}" Style="{StaticResource CardDescription}" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton x:Name="InstallPolicyNoSideloadButton" GroupName="InstallPolicy" Tag="no-sideload" Margin="0,0,0,6"
+                                             IsChecked="{Binding InstallPolicyNoSideload, Mode=OneWay}"
+                                             IsEnabled="{Binding CanChangeInstallPolicy, Mode=OneWay}" Click="OnInstallPolicyChosen"
+                                             AutomationProperties.Name="{l:Text InstallPolicy_NoSideload}"
+                                             AutomationProperties.HelpText="{l:Text InstallPolicy_NoSideloadDescription}">
+                                    <StackPanel>
+                                        <TextBlock Text="{l:Text InstallPolicy_NoSideload}" Style="{StaticResource CardTitle}" />
+                                        <TextBlock Text="{l:Text InstallPolicy_NoSideloadDescription}" Style="{StaticResource CardDescription}" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton x:Name="InstallPolicyAllowlistButton" GroupName="InstallPolicy" Tag="allowlist"
+                                             IsChecked="{Binding InstallPolicyAllowlist, Mode=OneWay}"
+                                             IsEnabled="{Binding CanChangeInstallPolicy, Mode=OneWay}" Click="OnInstallPolicyChosen"
+                                             AutomationProperties.Name="{l:Text InstallPolicy_Allowlist}"
+                                             AutomationProperties.HelpText="{l:Text InstallPolicy_AllowlistDescription}">
+                                    <StackPanel>
+                                        <TextBlock Text="{l:Text InstallPolicy_Allowlist}" Style="{StaticResource CardTitle}" />
+                                        <TextBlock Text="{l:Text InstallPolicy_AllowlistDescription}" Style="{StaticResource CardDescription}" />
+                                    </StackPanel>
+                                </RadioButton>
+                            </StackPanel>
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                </ui:CardControl>
+                <ui:CardControl Icon="{ui:SymbolIcon Certificate24}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="{l:Text AllowlistCard.Header}" Style="{StaticResource CardTitle}" />
+                            <TextBlock Text="{l:Text AllowlistCard.Description}" Style="{StaticResource CardDescription}" />
+                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0"
+                                        Visibility="{Binding InstallAllowlistManaged, Converter={StaticResource Visible}}">
+                                <ui:SymbolIcon Symbol="LockClosed24" FontSize="12" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                <TextBlock Text="{l:Text Managed_ByOrganization}" Style="{StaticResource CardDescription}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                </ui:CardControl>
+                <TextBlock Text="{l:Text AllowlistNone.Text}" Style="{StaticResource Note}"
+                           Visibility="{Binding HasNoAllowlist, Converter={StaticResource Visible}}" />
+                <l:RowList ItemsSource="{Binding AllowlistRows, Mode=OneWay}">
+                    <l:RowList.ItemTemplate>
+                        <DataTemplate>
+                            <ui:CardControl Icon="{ui:SymbolIcon Certificate24}"
+                                            AutomationProperties.Name="{Binding Label}"
+                                            AutomationProperties.HelpText="{Binding Detail}">
+                                <ui:CardControl.Header>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Label}" Style="{StaticResource CardTitle}" />
+                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
+                                    </StackPanel>
+                                </ui:CardControl.Header>
+                                <ui:Button Content="{l:Text AllowlistRemoveButton.Content}" Click="OnRemoveAllowlistEntry"
+                                           Tag="{Binding Entry}" IsEnabled="{Binding CanRemove, Mode=OneWay}"
+                                           AutomationProperties.Name="{l:ItemName AllowlistRemoveButton.Content}" />
+                            </ui:CardControl>
+                        </DataTemplate>
+                    </l:RowList.ItemTemplate>
+                </l:RowList>
+                <ui:CardControl Icon="{ui:SymbolIcon Add24}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="{l:Text AllowlistAddCard.Header}" Style="{StaticResource CardTitle}" />
+                            <TextBlock Text="{l:Text AllowlistAddCard.Description}" Style="{StaticResource CardDescription}" />
+                            <ui:TextBox x:Name="AllowlistShaEntry" Margin="0,6,0,0" PlaceholderText="{l:Text AllowlistShaEntry.Placeholder}"
+                                        IsEnabled="{Binding CanEditAllowlist, Mode=OneWay}"
+                                        AutomationProperties.Name="{l:Text AllowlistShaEntry.Name}" />
+                            <ui:TextBox x:Name="AllowlistPackageEntry" Margin="0,6,0,0" PlaceholderText="{l:Text AllowlistPackageEntry.Placeholder}"
+                                        IsEnabled="{Binding CanEditAllowlist, Mode=OneWay}"
+                                        AutomationProperties.Name="{l:Text AllowlistPackageEntry.Name}" />
+                            <TextBlock Text="{Binding AllowlistInputProblem, Mode=OneWay}" Style="{StaticResource CardDescription}" Margin="0,4,0,0"
+                                       Visibility="{Binding HasAllowlistInputProblem, Converter={StaticResource Visible}}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <ui:Button Content="{l:Text AllowlistAddButton.Content}" Click="OnAddAllowlistEntry"
+                               IsEnabled="{Binding CanEditAllowlist, Mode=OneWay}" />
+                </ui:CardControl>
 
                 <TextBlock Text="{l:Text DiagnosticsHeader.Text}" Style="{StaticResource SectionHeader}" />
                 <ui:CardControl Icon="{ui:SymbolIcon Bug24}">

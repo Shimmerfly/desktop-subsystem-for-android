@@ -40,6 +40,7 @@ pub(crate) mod attr {
     pub const TARGET_SDK_VERSION: u32 = 0x0101_0270;
     pub const DRAWABLE: u32 = 0x0101_0199;
     pub const VERSION_CODE_MAJOR: u32 = 0x0101_0576;
+    pub const MIME_TYPE: u32 = 0x0101_0026;
 }
 
 /// The largest manifest read.
@@ -217,10 +218,34 @@ impl ApkInfo {
     }
 }
 
+/// The intent Android's package manager sends each required package verifier, for the APK's
+/// MIME type, [`APK_MIME_TYPE`].
+pub const PACKAGE_NEEDS_VERIFICATION: &str = "android.intent.action.PACKAGE_NEEDS_VERIFICATION";
+/// The MIME type of an APK, which the verification intent carries.
+pub const APK_MIME_TYPE: &str = "application/vnd.android.package-archive";
+
+/// What a system image needs to know of an APK it carries, read from its manifest alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestFacts {
+    pub package: String,
+    /// The permissions it asks for, in the manifest's order, each once.
+    pub permissions: Vec<String>,
+    /// How many of its receivers take [`PACKAGE_NEEDS_VERIFICATION`] for an APK. As a system
+    /// app, each makes it one of Android's required package verifiers, which the package
+    /// manager finds once at boot.
+    pub package_verifiers: usize,
+}
+
 /// The package an APK names and the permissions it asks for, read from its manifest alone: no
 /// resource, icon or signature is read, so a large app's file is read only as far as its
 /// manifest. The permissions are in the manifest's order, each once.
 pub fn requested_permissions<R: Read + Seek>(reader: R) -> Result<(String, Vec<String>), String> {
+    manifest_facts(reader).map(|facts| (facts.package, facts.permissions))
+}
+
+/// What a system image needs to know of an APK, read from its manifest alone, as
+/// [`requested_permissions`] reads it.
+pub fn manifest_facts<R: Read + Seek>(reader: R) -> Result<ManifestFacts, String> {
     let mut archive = Archive::open(reader)?;
     let entry = archive
         .entry("AndroidManifest.xml")
@@ -251,7 +276,61 @@ pub fn requested_permissions<R: Read + Seek>(reader: R) -> Result<(String, Vec<S
             }
         }
     }
-    Ok((package, permissions))
+    let package_verifiers = package_verifiers(&manifest);
+    Ok(ManifestFacts {
+        package,
+        permissions,
+        package_verifiers,
+    })
+}
+
+/// The elements inside the one at `at`, in document order.
+fn inside(elements: &[axml::Element], at: usize) -> &[axml::Element] {
+    let depth = elements[at].depth;
+    let end = elements[at + 1..]
+        .iter()
+        .position(|element| element.depth <= depth)
+        .map_or(elements.len(), |n| at + 1 + n);
+    &elements[at + 1..end]
+}
+
+/// How many receivers of `manifest` take [`PACKAGE_NEEDS_VERIFICATION`] for an APK: an intent
+/// filter with that action and a type an APK matches (its own, `application/*` or `*/*`). A
+/// receiver disabled in the manifest is counted too, since its app can turn it on, and a
+/// scheme the filter names is not looked at: a receiver is never left out that Android could
+/// count.
+fn package_verifiers(manifest: &axml::Document) -> usize {
+    let pool = &manifest.pool;
+    let elements = &manifest.elements;
+    let takes_apks = |kind: &str| {
+        matches!(
+            kind.trim().to_ascii_lowercase().as_str(),
+            APK_MIME_TYPE | "application/*" | "*/*" | "*"
+        )
+    };
+    (0..elements.len())
+        .filter(|&at| elements[at].depth == 2 && elements[at].name == "receiver")
+        .filter(|&receiver| {
+            let inner = inside(elements, receiver);
+            (0..inner.len())
+                .filter(|&at| inner[at].depth == 3 && inner[at].name == "intent-filter")
+                .any(|filter| {
+                    let parts = inside(inner, filter);
+                    let action = parts.iter().any(|part| {
+                        part.name == "action"
+                            && part.string(attr::NAME, "name", pool).as_deref()
+                                == Some(PACKAGE_NEEDS_VERIFICATION)
+                    });
+                    let apk = parts.iter().any(|part| {
+                        part.name == "data"
+                            && part
+                                .string(attr::MIME_TYPE, "mimeType", pool)
+                                .is_some_and(|kind| takes_apks(&kind))
+                    });
+                    action && apk
+                })
+        })
+        .count()
 }
 
 /// Who an APK says it is and who signed it: what deciding whether one app may stand in for
@@ -621,6 +700,60 @@ mod tests {
         let signer = info.signer.as_ref().expect("signed");
         assert_eq!(signer.certificate, b"\x30\x03\x02\x01\x07");
         assert_eq!(info.signers(), vec![signer.sha256()]);
+    }
+
+    #[test]
+    fn fr45_the_package_verifier_receivers_of_a_manifest_are_counted() {
+        use super::fixture::{document, Attr, El};
+        use crate::apk_info::axml::TYPE_INT_BOOLEAN;
+        let receiver = |kind: &str, action: &str, enabled: bool| {
+            let mut receiver = vec![Attr::Str("name", attr::NAME, ".Verifier")];
+            if !enabled {
+                receiver.push(Attr::Typed("enabled", 0x0101_000e, TYPE_INT_BOOLEAN, 0));
+            }
+            let manifest = document(&[
+                El(
+                    "manifest",
+                    vec![Attr::Str("package", 0, "com.example.store")],
+                    false,
+                ),
+                El("application", vec![], false),
+                El("receiver", receiver, false),
+                El("intent-filter", vec![], false),
+                El("action", vec![Attr::Str("name", attr::NAME, action)], true),
+                El(
+                    "data",
+                    vec![Attr::Str("mimeType", attr::MIME_TYPE, kind)],
+                    true,
+                ),
+            ]);
+            let apk = archive(&[("AndroidManifest.xml", &manifest[..])], b"");
+            manifest_facts(Cursor::new(apk)).unwrap().package_verifiers
+        };
+        // The APK's type, or a wildcard it matches, counts; a receiver its app can turn on
+        // later counts too.
+        for kind in [APK_MIME_TYPE, "application/*", "*/*"] {
+            assert_eq!(
+                receiver(kind, PACKAGE_NEEDS_VERIFICATION, true),
+                1,
+                "{kind}"
+            );
+        }
+        assert_eq!(
+            receiver(APK_MIME_TYPE, PACKAGE_NEEDS_VERIFICATION, false),
+            1
+        );
+        // Another type or another action is not a verifier.
+        assert_eq!(receiver("image/png", PACKAGE_NEEDS_VERIFICATION, true), 0);
+        assert_eq!(
+            receiver(APK_MIME_TYPE, "android.intent.action.PACKAGE_ADDED", true),
+            0
+        );
+        // An app with no receiver has none, and reads as requested_permissions reads it.
+        let facts = manifest_facts(Cursor::new(notes_apk())).unwrap();
+        assert_eq!(facts.package_verifiers, 0);
+        let (package, permissions) = requested_permissions(Cursor::new(notes_apk())).unwrap();
+        assert_eq!((facts.package, facts.permissions), (package, permissions));
     }
 
     #[test]

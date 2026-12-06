@@ -2947,4 +2947,91 @@ Khi chơi, Ctrl+Shift+K bật hoặc tắt gán phím và Ctrl+Shift+H hiện ho
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Gán phím DSA (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>Chính sách của tổ chức đã chặn lượt cài đặt này</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>Không thể cài {0} trên PC này: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>Do tổ chức của bạn quản lý</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>Quản lý</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>Chưa thay đổi được</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>Đang chờ quản trị viên chấp thuận</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>Thay đổi này cho phép thêm ứng dụng nên Windows yêu cầu quản trị viên PC này chấp thuận. Thay đổi áp dụng khi được chấp thuận.</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>Cài đặt ứng dụng</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>Những ứng dụng Android được cài trên PC này, cho mọi người dùng. Chế độ thoáng hơn cần quản trị viên chấp thuận.</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>Mở</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>Cho phép mọi lượt cài đặt, dù ứng dụng đến từ đâu.</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>Chặn APK bên ngoài</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>Chỉ ứng dụng từ cửa hàng đã cài và APK có người ký nằm trong danh sách cho phép.</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>Chỉ danh sách cho phép</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>Chỉ ứng dụng có người ký nằm trong danh sách cho phép, kể cả từ cửa hàng.</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>Người ký được phép</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>Ứng dụng ký bằng các chứng chỉ này được cài trong chế độ hạn chế: mọi ứng dụng của chứng chỉ hoặc một gói.</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>Chưa có người ký nào trong danh sách cho phép.</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>Mọi ứng dụng được ký bằng chứng chỉ này</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>SHA-256 của chứng chỉ: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>Gỡ bỏ</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>Thêm người ký</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>Dán SHA-256 của chứng chỉ, thêm tên gói nếu chỉ cho phép một ứng dụng. Việc thêm cần được chấp thuận.</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256, 64 chữ số thập lục phân (có thể có dấu hai chấm)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>SHA-256 của chứng chỉ</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>Tên gói (không bắt buộc), ví dụ com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>Tên gói</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>Thêm</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>SHA-256 của chứng chỉ gồm 64 chữ số thập lục phân (0 đến 9 và A đến F), có hoặc không có dấu hai chấm.</value>
+  </data>
 </root>

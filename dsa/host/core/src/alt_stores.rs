@@ -289,11 +289,6 @@ fn collect_paths(value: &serde_json::Value, out: &mut Vec<String>) {
     }
 }
 
-/// Lower-case hex of `bytes`.
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// Whether `apk` is `store`'s package, signed by the certificate recorded for it. The reason
 /// says what differs, so a user can tell a changed source from a broken download.
 pub fn check(store: &Store, apk: &ApkInfo) -> Result<(), String> {
@@ -316,8 +311,9 @@ pub fn check_package(store: &Store, package: &str, apk: &ApkInfo) -> Result<(), 
             store.name
         )
     })?;
-    let got = hex(&signer.sha256());
-    if got != store.certificate_sha256 {
+    let digest = signer.sha256();
+    if !crate::apk_info::signing::certificate_is(&digest, store.certificate_sha256) {
+        let got = crate::hex::encode(&digest);
         return Err(format!(
             "the file downloaded for {} is signed by a certificate with SHA-256 {got}, not by \
              {}'s ({}), so it was not installed",
@@ -510,7 +506,7 @@ impl PlayPackages {
 /// Whether `package` is signed by microG's certificate and no other.
 pub fn microg_signed(package: &InstalledPackage) -> bool {
     match package.signer_sha256.as_slice() {
-        [only] => hex(only) == MICROG_CERTIFICATE_SHA256,
+        [only] => crate::apk_info::signing::certificate_is(only, MICROG_CERTIFICATE_SHA256),
         _ => false,
     }
 }
@@ -537,6 +533,72 @@ pub fn blocked(
         StoreId::MicroG => microg_blocked(google_play_installed, play),
         StoreId::OneStore | StoreId::Aurora | StoreId::FDroid => None,
     }
+}
+
+/// What stands in the way of an install DSA makes of a store, microG or Google Play. Every host
+/// checks in one order: the organization's policy first, because it holds whatever the user's
+/// Android has and needs no running Android to tell, then the rival that takes the same package
+/// names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Block {
+    /// The organization's policy does not allow the alternative stores and microG.
+    OrganizationStores,
+    /// The organization's policy does not allow DSA's Google Play installer.
+    OrganizationGooglePlay,
+    /// Google Play and microG stand in each other's way.
+    Exclusion(Exclusion),
+}
+
+impl Block {
+    /// The code the command line's JSON gives for it, which the settings apps show in the
+    /// user's language: `organization`, `google_play` or `microg`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Block::OrganizationStores | Block::OrganizationGooglePlay => "organization",
+            Block::Exclusion(exclusion) => exclusion.code(),
+        }
+    }
+
+    /// Why the install is refused, in English, for the command line and the log.
+    pub fn reason(self) -> String {
+        match self {
+            Block::OrganizationStores => crate::org_policy::managed_refusal(
+                crate::org_policy::settings_names::ALTERNATIVE_STORES,
+                "not allowed",
+            ),
+            Block::OrganizationGooglePlay => crate::org_policy::managed_refusal(
+                crate::org_policy::settings_names::GOOGLE_PLAY,
+                "not allowed",
+            ),
+            Block::Exclusion(exclusion) => exclusion.reason().to_string(),
+        }
+    }
+}
+
+/// What stands in the way of DSA installing `store`, in [`Block`]'s order: the organization's
+/// policy (`stores_allowed` false), then for microG Google Play.
+pub fn store_install_blocked(
+    store: StoreId,
+    stores_allowed: bool,
+    google_play_installed: bool,
+    play: &PlayPackages,
+) -> Option<Block> {
+    if !stores_allowed {
+        return Some(Block::OrganizationStores);
+    }
+    blocked(store, google_play_installed, play).map(Block::Exclusion)
+}
+
+/// What stands in the way of DSA installing Google Play, in [`Block`]'s order: the
+/// organization's policy (`google_play_allowed` false), then microG.
+pub fn google_play_install_blocked(
+    google_play_allowed: bool,
+    play: &PlayPackages,
+) -> Option<Block> {
+    if !google_play_allowed {
+        return Some(Block::OrganizationGooglePlay);
+    }
+    google_play_blocked(play).map(Block::Exclusion)
 }
 
 /// Where one store stands for the user.
@@ -792,7 +854,7 @@ mod tests {
         // The recorded value is the SHA-256 of microG's real certificate, not a placeholder.
         let certificate = microg_certificate();
         assert_eq!(
-            hex(&Sha256::digest(&certificate)),
+            crate::hex::encode(&Sha256::digest(&certificate)),
             microg.certificate_sha256
         );
         assert_eq!(ALL.last(), Some(&StoreId::MicroG));
@@ -910,7 +972,7 @@ mod tests {
             &MICROG_CERTIFICATE_SHA256.to_ascii_uppercase(),
             &GOOGLE_CERTIFICATE_SHA256.to_ascii_uppercase()
         ));
-        let other = hex(&Sha256::digest(b"some other app's certificate"));
+        let other = crate::hex::encode(&Sha256::digest(b"some other app's certificate"));
         assert!(!may_present_signature(&other, GOOGLE_CERTIFICATE_SHA256));
         assert!(!may_present_signature(
             GOOGLE_CERTIFICATE_SHA256,
@@ -1052,5 +1114,74 @@ mod tests {
         assert!(micro.reason().contains("microG is installed"));
         assert!(micro.reason().contains("com.google.android.gms"));
         assert_eq!(micro.code(), "microg");
+    }
+
+    #[test]
+    fn fr45_the_organization_lock_comes_before_the_microg_exclusion() {
+        let signed = |certificate: &[u8]| InstalledPackage {
+            version_code: 1,
+            version_name: "1".into(),
+            signer_sha256: vec![Sha256::digest(certificate).to_vec()],
+        };
+        let nothing = PlayPackages::default();
+        let microg = PlayPackages {
+            services: Some(signed(&microg_certificate())),
+            store: None,
+        };
+        let google = PlayPackages {
+            services: Some(signed(b"Google's certificate stands in here")),
+            store: None,
+        };
+
+        // Nothing in the way: every store and Google Play may be installed.
+        for id in ALL {
+            assert_eq!(store_install_blocked(id, true, false, &nothing), None);
+        }
+        assert_eq!(google_play_install_blocked(true, &nothing), None);
+
+        // The lock covers every store and microG, whatever the user's Android has, and it is
+        // named first even where Google Play also stands in microG's way.
+        for id in ALL {
+            assert_eq!(
+                store_install_blocked(id, false, false, &nothing),
+                Some(Block::OrganizationStores)
+            );
+            assert_eq!(
+                store_install_blocked(id, false, true, &google),
+                Some(Block::OrganizationStores)
+            );
+        }
+        // The Google Play lock comes before microG standing in Google Play's way.
+        assert_eq!(
+            google_play_install_blocked(false, &microg),
+            Some(Block::OrganizationGooglePlay)
+        );
+
+        // Without the lock, the exclusion answers as before.
+        assert_eq!(
+            store_install_blocked(StoreId::MicroG, true, true, &nothing),
+            Some(Block::Exclusion(Exclusion::GooglePlayInstalled))
+        );
+        assert_eq!(
+            google_play_install_blocked(true, &microg),
+            Some(Block::Exclusion(Exclusion::MicrogInstalled))
+        );
+
+        // The codes the settings apps read, and reasons that say who decides.
+        assert_eq!(Block::OrganizationStores.code(), "organization");
+        assert_eq!(Block::OrganizationGooglePlay.code(), "organization");
+        assert!(Block::OrganizationStores
+            .reason()
+            .contains("managed by your organization"));
+        assert!(Block::OrganizationStores
+            .reason()
+            .contains("alternative-stores"));
+        assert!(Block::OrganizationGooglePlay
+            .reason()
+            .contains("google-play"));
+        assert_eq!(
+            Block::Exclusion(Exclusion::MicrogInstalled).reason(),
+            Exclusion::MicrogInstalled.reason()
+        );
     }
 }

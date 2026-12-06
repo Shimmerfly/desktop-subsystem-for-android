@@ -264,10 +264,71 @@ pub fn fingerprint(digest: &[u8]) -> String {
         .join(":")
 }
 
+/// A signing certificate's SHA-256 as DSA keeps and compares it: 64 lower-case hex digits.
+/// Takes the forms people copy it in: upper or lower case, with or without the colons
+/// `apksigner` and `keytool` print, with spaces around it. Anything else is refused with what
+/// it should look like.
+pub fn normalise_certificate_sha256(text: &str) -> Result<String, String> {
+    let digits: String = text
+        .trim()
+        .chars()
+        .filter(|c| *c != ':')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if digits.len() == 64 && digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(digits)
+    } else {
+        Err(format!(
+            "{:?} is not a certificate's SHA-256; write the 64 hex digits apksigner prints, \
+             with or without the colons",
+            text.trim()
+        ))
+    }
+}
+
+/// Whether the certificate digest `digest` (raw SHA-256 bytes) is the one `recorded` names, in
+/// any form [`normalise_certificate_sha256`] takes. This is the one comparison every check of
+/// a signer against a recorded certificate goes through: the alternative stores' downloads and
+/// the install policy's allowlist.
+pub fn certificate_is(digest: &[u8], recorded: &str) -> bool {
+    match normalise_certificate_sha256(recorded) {
+        Ok(recorded) => crate::hex::encode(digest) == recorded,
+        Err(_) => false,
+    }
+}
+
+/// As [`certificate_is`], for a digest already written as hex in any form
+/// [`normalise_certificate_sha256`] takes, as the guest reports a signer.
+pub fn certificate_hex_is(digest_hex: &str, recorded: &str) -> bool {
+    match (
+        normalise_certificate_sha256(digest_hex),
+        normalise_certificate_sha256(recorded),
+    ) {
+        (Ok(digest), Ok(recorded)) => digest == recorded,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::apk_info::fixture::{archive, signing_block, v2_value};
+
+    #[test]
+    fn fr45_a_certificate_digest_is_compared_in_any_form_it_is_copied_in() {
+        let digest = Sha256::digest(b"certificate").to_vec();
+        let lower = crate::hex::encode(&digest);
+        assert!(certificate_is(&digest, &lower));
+        assert!(certificate_is(&digest, &lower.to_ascii_uppercase()));
+        assert!(certificate_is(
+            &digest,
+            &format!("  {}  ", fingerprint(&digest))
+        ));
+        assert!(certificate_hex_is(&fingerprint(&digest), &lower));
+        assert!(!certificate_is(&digest, &lower[..62]));
+        assert!(!certificate_is(&Sha256::digest(b"other"), &lower));
+        assert!(normalise_certificate_sha256("not hex").is_err());
+    }
     use std::io::Cursor;
 
     #[test]

@@ -1365,6 +1365,54 @@ struct SuDecisionDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 SuDecisionDefaultTypeInternal _SuDecision_default_instance_;
+PROTOBUF_CONSTEXPR InstallCheck::InstallCheck(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.signers_)*/{}
+  , /*decltype(_impl_.installer_signers_)*/{}
+  , /*decltype(_impl_.package_name_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.label_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.installer_package_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.request_id_)*/uint64_t{0u}
+  , /*decltype(_impl_.version_code_)*/int64_t{0}
+  , /*decltype(_impl_.installer_system_)*/false
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct InstallCheckDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR InstallCheckDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~InstallCheckDefaultTypeInternal() {}
+  union {
+    InstallCheck _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 InstallCheckDefaultTypeInternal _InstallCheck_default_instance_;
+PROTOBUF_CONSTEXPR InstallVerdict::InstallVerdict(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.reason_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.request_id_)*/uint64_t{0u}
+  , /*decltype(_impl_.allowed_)*/false
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct InstallVerdictDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR InstallVerdictDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~InstallVerdictDefaultTypeInternal() {}
+  union {
+    InstallVerdict _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 InstallVerdictDefaultTypeInternal _InstallVerdict_default_instance_;
+PROTOBUF_CONSTEXPR InstallPolicyState::InstallPolicyState(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.restricted_)*/false
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct InstallPolicyStateDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR InstallPolicyStateDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~InstallPolicyStateDefaultTypeInternal() {}
+  union {
+    InstallPolicyState _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 InstallPolicyStateDefaultTypeInternal _InstallPolicyState_default_instance_;
 PROTOBUF_CONSTEXPR GuestNotification::GuestNotification(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.buttons_)*/{}
@@ -31317,6 +31365,918 @@ void SuDecision::InternalSwap(SuDecision* other) {
 
 std::string SuDecision::GetTypeName() const {
   return "dsa.control.v1.SuDecision";
+}
+
+
+// ===================================================================
+
+class InstallCheck::_Internal {
+ public:
+};
+
+InstallCheck::InstallCheck(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.InstallCheck)
+}
+InstallCheck::InstallCheck(const InstallCheck& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  InstallCheck* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.signers_){from._impl_.signers_}
+    , decltype(_impl_.installer_signers_){from._impl_.installer_signers_}
+    , decltype(_impl_.package_name_){}
+    , decltype(_impl_.label_){}
+    , decltype(_impl_.installer_package_){}
+    , decltype(_impl_.request_id_){}
+    , decltype(_impl_.version_code_){}
+    , decltype(_impl_.installer_system_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  _impl_.package_name_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.package_name_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_package_name().empty()) {
+    _this->_impl_.package_name_.Set(from._internal_package_name(), 
+      _this->GetArenaForAllocation());
+  }
+  _impl_.label_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.label_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_label().empty()) {
+    _this->_impl_.label_.Set(from._internal_label(), 
+      _this->GetArenaForAllocation());
+  }
+  _impl_.installer_package_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.installer_package_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_installer_package().empty()) {
+    _this->_impl_.installer_package_.Set(from._internal_installer_package(), 
+      _this->GetArenaForAllocation());
+  }
+  ::memcpy(&_impl_.request_id_, &from._impl_.request_id_,
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.installer_system_) -
+    reinterpret_cast<char*>(&_impl_.request_id_)) + sizeof(_impl_.installer_system_));
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.InstallCheck)
+}
+
+inline void InstallCheck::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.signers_){arena}
+    , decltype(_impl_.installer_signers_){arena}
+    , decltype(_impl_.package_name_){}
+    , decltype(_impl_.label_){}
+    , decltype(_impl_.installer_package_){}
+    , decltype(_impl_.request_id_){uint64_t{0u}}
+    , decltype(_impl_.version_code_){int64_t{0}}
+    , decltype(_impl_.installer_system_){false}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+  _impl_.package_name_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.package_name_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  _impl_.label_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.label_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  _impl_.installer_package_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.installer_package_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+}
+
+InstallCheck::~InstallCheck() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.InstallCheck)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void InstallCheck::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+  _impl_.signers_.~RepeatedPtrField();
+  _impl_.installer_signers_.~RepeatedPtrField();
+  _impl_.package_name_.Destroy();
+  _impl_.label_.Destroy();
+  _impl_.installer_package_.Destroy();
+}
+
+void InstallCheck::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void InstallCheck::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.InstallCheck)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.signers_.Clear();
+  _impl_.installer_signers_.Clear();
+  _impl_.package_name_.ClearToEmpty();
+  _impl_.label_.ClearToEmpty();
+  _impl_.installer_package_.ClearToEmpty();
+  ::memset(&_impl_.request_id_, 0, static_cast<size_t>(
+      reinterpret_cast<char*>(&_impl_.installer_system_) -
+      reinterpret_cast<char*>(&_impl_.request_id_)) + sizeof(_impl_.installer_system_));
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* InstallCheck::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // uint64 request_id = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
+          _impl_.request_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // string package_name = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
+          auto str = _internal_mutable_package_name();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      // int64 version_code = 3;
+      case 3:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 24)) {
+          _impl_.version_code_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // string label = 4;
+      case 4:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 34)) {
+          auto str = _internal_mutable_label();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      // repeated string signers = 5;
+      case 5:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 42)) {
+          ptr -= 1;
+          do {
+            ptr += 1;
+            auto str = _internal_add_signers();
+            ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+            CHK_(ptr);
+            CHK_(::_pbi::VerifyUTF8(str, nullptr));
+            if (!ctx->DataAvailable(ptr)) break;
+          } while (::PROTOBUF_NAMESPACE_ID::internal::ExpectTag<42>(ptr));
+        } else
+          goto handle_unusual;
+        continue;
+      // string installer_package = 6;
+      case 6:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 50)) {
+          auto str = _internal_mutable_installer_package();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      // bool installer_system = 7;
+      case 7:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 56)) {
+          _impl_.installer_system_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // repeated string installer_signers = 8;
+      case 8:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 66)) {
+          ptr -= 1;
+          do {
+            ptr += 1;
+            auto str = _internal_add_installer_signers();
+            ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+            CHK_(ptr);
+            CHK_(::_pbi::VerifyUTF8(str, nullptr));
+            if (!ctx->DataAvailable(ptr)) break;
+          } while (::PROTOBUF_NAMESPACE_ID::internal::ExpectTag<66>(ptr));
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* InstallCheck::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.InstallCheck)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // uint64 request_id = 1;
+  if (this->_internal_request_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt64ToArray(1, this->_internal_request_id(), target);
+  }
+
+  // string package_name = 2;
+  if (!this->_internal_package_name().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_package_name().data(), static_cast<int>(this->_internal_package_name().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.InstallCheck.package_name");
+    target = stream->WriteStringMaybeAliased(
+        2, this->_internal_package_name(), target);
+  }
+
+  // int64 version_code = 3;
+  if (this->_internal_version_code() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteInt64ToArray(3, this->_internal_version_code(), target);
+  }
+
+  // string label = 4;
+  if (!this->_internal_label().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_label().data(), static_cast<int>(this->_internal_label().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.InstallCheck.label");
+    target = stream->WriteStringMaybeAliased(
+        4, this->_internal_label(), target);
+  }
+
+  // repeated string signers = 5;
+  for (int i = 0, n = this->_internal_signers_size(); i < n; i++) {
+    const auto& s = this->_internal_signers(i);
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      s.data(), static_cast<int>(s.length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.InstallCheck.signers");
+    target = stream->WriteString(5, s, target);
+  }
+
+  // string installer_package = 6;
+  if (!this->_internal_installer_package().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_installer_package().data(), static_cast<int>(this->_internal_installer_package().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.InstallCheck.installer_package");
+    target = stream->WriteStringMaybeAliased(
+        6, this->_internal_installer_package(), target);
+  }
+
+  // bool installer_system = 7;
+  if (this->_internal_installer_system() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteBoolToArray(7, this->_internal_installer_system(), target);
+  }
+
+  // repeated string installer_signers = 8;
+  for (int i = 0, n = this->_internal_installer_signers_size(); i < n; i++) {
+    const auto& s = this->_internal_installer_signers(i);
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      s.data(), static_cast<int>(s.length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.InstallCheck.installer_signers");
+    target = stream->WriteString(8, s, target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.InstallCheck)
+  return target;
+}
+
+size_t InstallCheck::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.InstallCheck)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // repeated string signers = 5;
+  total_size += 1 *
+      ::PROTOBUF_NAMESPACE_ID::internal::FromIntSize(_impl_.signers_.size());
+  for (int i = 0, n = _impl_.signers_.size(); i < n; i++) {
+    total_size += ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+      _impl_.signers_.Get(i));
+  }
+
+  // repeated string installer_signers = 8;
+  total_size += 1 *
+      ::PROTOBUF_NAMESPACE_ID::internal::FromIntSize(_impl_.installer_signers_.size());
+  for (int i = 0, n = _impl_.installer_signers_.size(); i < n; i++) {
+    total_size += ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+      _impl_.installer_signers_.Get(i));
+  }
+
+  // string package_name = 2;
+  if (!this->_internal_package_name().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_package_name());
+  }
+
+  // string label = 4;
+  if (!this->_internal_label().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_label());
+  }
+
+  // string installer_package = 6;
+  if (!this->_internal_installer_package().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_installer_package());
+  }
+
+  // uint64 request_id = 1;
+  if (this->_internal_request_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(this->_internal_request_id());
+  }
+
+  // int64 version_code = 3;
+  if (this->_internal_version_code() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int64SizePlusOne(this->_internal_version_code());
+  }
+
+  // bool installer_system = 7;
+  if (this->_internal_installer_system() != 0) {
+    total_size += 1 + 1;
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void InstallCheck::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const InstallCheck*>(
+      &from));
+}
+
+void InstallCheck::MergeFrom(const InstallCheck& from) {
+  InstallCheck* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.InstallCheck)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  _this->_impl_.signers_.MergeFrom(from._impl_.signers_);
+  _this->_impl_.installer_signers_.MergeFrom(from._impl_.installer_signers_);
+  if (!from._internal_package_name().empty()) {
+    _this->_internal_set_package_name(from._internal_package_name());
+  }
+  if (!from._internal_label().empty()) {
+    _this->_internal_set_label(from._internal_label());
+  }
+  if (!from._internal_installer_package().empty()) {
+    _this->_internal_set_installer_package(from._internal_installer_package());
+  }
+  if (from._internal_request_id() != 0) {
+    _this->_internal_set_request_id(from._internal_request_id());
+  }
+  if (from._internal_version_code() != 0) {
+    _this->_internal_set_version_code(from._internal_version_code());
+  }
+  if (from._internal_installer_system() != 0) {
+    _this->_internal_set_installer_system(from._internal_installer_system());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void InstallCheck::CopyFrom(const InstallCheck& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.InstallCheck)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool InstallCheck::IsInitialized() const {
+  return true;
+}
+
+void InstallCheck::InternalSwap(InstallCheck* other) {
+  using std::swap;
+  auto* lhs_arena = GetArenaForAllocation();
+  auto* rhs_arena = other->GetArenaForAllocation();
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  _impl_.signers_.InternalSwap(&other->_impl_.signers_);
+  _impl_.installer_signers_.InternalSwap(&other->_impl_.installer_signers_);
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.package_name_, lhs_arena,
+      &other->_impl_.package_name_, rhs_arena
+  );
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.label_, lhs_arena,
+      &other->_impl_.label_, rhs_arena
+  );
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.installer_package_, lhs_arena,
+      &other->_impl_.installer_package_, rhs_arena
+  );
+  ::PROTOBUF_NAMESPACE_ID::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(InstallCheck, _impl_.installer_system_)
+      + sizeof(InstallCheck::_impl_.installer_system_)
+      - PROTOBUF_FIELD_OFFSET(InstallCheck, _impl_.request_id_)>(
+          reinterpret_cast<char*>(&_impl_.request_id_),
+          reinterpret_cast<char*>(&other->_impl_.request_id_));
+}
+
+std::string InstallCheck::GetTypeName() const {
+  return "dsa.control.v1.InstallCheck";
+}
+
+
+// ===================================================================
+
+class InstallVerdict::_Internal {
+ public:
+};
+
+InstallVerdict::InstallVerdict(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.InstallVerdict)
+}
+InstallVerdict::InstallVerdict(const InstallVerdict& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  InstallVerdict* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.reason_){}
+    , decltype(_impl_.request_id_){}
+    , decltype(_impl_.allowed_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  _impl_.reason_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.reason_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_reason().empty()) {
+    _this->_impl_.reason_.Set(from._internal_reason(), 
+      _this->GetArenaForAllocation());
+  }
+  ::memcpy(&_impl_.request_id_, &from._impl_.request_id_,
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.allowed_) -
+    reinterpret_cast<char*>(&_impl_.request_id_)) + sizeof(_impl_.allowed_));
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.InstallVerdict)
+}
+
+inline void InstallVerdict::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.reason_){}
+    , decltype(_impl_.request_id_){uint64_t{0u}}
+    , decltype(_impl_.allowed_){false}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+  _impl_.reason_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.reason_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+}
+
+InstallVerdict::~InstallVerdict() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.InstallVerdict)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void InstallVerdict::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+  _impl_.reason_.Destroy();
+}
+
+void InstallVerdict::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void InstallVerdict::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.InstallVerdict)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.reason_.ClearToEmpty();
+  ::memset(&_impl_.request_id_, 0, static_cast<size_t>(
+      reinterpret_cast<char*>(&_impl_.allowed_) -
+      reinterpret_cast<char*>(&_impl_.request_id_)) + sizeof(_impl_.allowed_));
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* InstallVerdict::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // uint64 request_id = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
+          _impl_.request_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // bool allowed = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 16)) {
+          _impl_.allowed_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // string reason = 3;
+      case 3:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 26)) {
+          auto str = _internal_mutable_reason();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* InstallVerdict::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.InstallVerdict)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // uint64 request_id = 1;
+  if (this->_internal_request_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt64ToArray(1, this->_internal_request_id(), target);
+  }
+
+  // bool allowed = 2;
+  if (this->_internal_allowed() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteBoolToArray(2, this->_internal_allowed(), target);
+  }
+
+  // string reason = 3;
+  if (!this->_internal_reason().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_reason().data(), static_cast<int>(this->_internal_reason().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.InstallVerdict.reason");
+    target = stream->WriteStringMaybeAliased(
+        3, this->_internal_reason(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.InstallVerdict)
+  return target;
+}
+
+size_t InstallVerdict::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.InstallVerdict)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // string reason = 3;
+  if (!this->_internal_reason().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_reason());
+  }
+
+  // uint64 request_id = 1;
+  if (this->_internal_request_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(this->_internal_request_id());
+  }
+
+  // bool allowed = 2;
+  if (this->_internal_allowed() != 0) {
+    total_size += 1 + 1;
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void InstallVerdict::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const InstallVerdict*>(
+      &from));
+}
+
+void InstallVerdict::MergeFrom(const InstallVerdict& from) {
+  InstallVerdict* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.InstallVerdict)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (!from._internal_reason().empty()) {
+    _this->_internal_set_reason(from._internal_reason());
+  }
+  if (from._internal_request_id() != 0) {
+    _this->_internal_set_request_id(from._internal_request_id());
+  }
+  if (from._internal_allowed() != 0) {
+    _this->_internal_set_allowed(from._internal_allowed());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void InstallVerdict::CopyFrom(const InstallVerdict& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.InstallVerdict)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool InstallVerdict::IsInitialized() const {
+  return true;
+}
+
+void InstallVerdict::InternalSwap(InstallVerdict* other) {
+  using std::swap;
+  auto* lhs_arena = GetArenaForAllocation();
+  auto* rhs_arena = other->GetArenaForAllocation();
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.reason_, lhs_arena,
+      &other->_impl_.reason_, rhs_arena
+  );
+  ::PROTOBUF_NAMESPACE_ID::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(InstallVerdict, _impl_.allowed_)
+      + sizeof(InstallVerdict::_impl_.allowed_)
+      - PROTOBUF_FIELD_OFFSET(InstallVerdict, _impl_.request_id_)>(
+          reinterpret_cast<char*>(&_impl_.request_id_),
+          reinterpret_cast<char*>(&other->_impl_.request_id_));
+}
+
+std::string InstallVerdict::GetTypeName() const {
+  return "dsa.control.v1.InstallVerdict";
+}
+
+
+// ===================================================================
+
+class InstallPolicyState::_Internal {
+ public:
+};
+
+InstallPolicyState::InstallPolicyState(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.InstallPolicyState)
+}
+InstallPolicyState::InstallPolicyState(const InstallPolicyState& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  InstallPolicyState* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.restricted_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  _this->_impl_.restricted_ = from._impl_.restricted_;
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.InstallPolicyState)
+}
+
+inline void InstallPolicyState::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.restricted_){false}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+}
+
+InstallPolicyState::~InstallPolicyState() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.InstallPolicyState)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void InstallPolicyState::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+}
+
+void InstallPolicyState::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void InstallPolicyState::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.InstallPolicyState)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.restricted_ = false;
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* InstallPolicyState::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // bool restricted = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
+          _impl_.restricted_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* InstallPolicyState::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.InstallPolicyState)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // bool restricted = 1;
+  if (this->_internal_restricted() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteBoolToArray(1, this->_internal_restricted(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.InstallPolicyState)
+  return target;
+}
+
+size_t InstallPolicyState::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.InstallPolicyState)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // bool restricted = 1;
+  if (this->_internal_restricted() != 0) {
+    total_size += 1 + 1;
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void InstallPolicyState::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const InstallPolicyState*>(
+      &from));
+}
+
+void InstallPolicyState::MergeFrom(const InstallPolicyState& from) {
+  InstallPolicyState* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.InstallPolicyState)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (from._internal_restricted() != 0) {
+    _this->_internal_set_restricted(from._internal_restricted());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void InstallPolicyState::CopyFrom(const InstallPolicyState& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.InstallPolicyState)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool InstallPolicyState::IsInitialized() const {
+  return true;
+}
+
+void InstallPolicyState::InternalSwap(InstallPolicyState* other) {
+  using std::swap;
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  swap(_impl_.restricted_, other->_impl_.restricted_);
+}
+
+std::string InstallPolicyState::GetTypeName() const {
+  return "dsa.control.v1.InstallPolicyState";
 }
 
 
@@ -85964,6 +86924,9 @@ class Envelope::_Internal {
   static const ::dsa::control::v1::RootElevationConfig& root_elevation_config(const Envelope* msg);
   static const ::dsa::control::v1::SuRequest& su_request(const Envelope* msg);
   static const ::dsa::control::v1::SuDecision& su_decision(const Envelope* msg);
+  static const ::dsa::control::v1::InstallCheck& install_check(const Envelope* msg);
+  static const ::dsa::control::v1::InstallVerdict& install_verdict(const Envelope* msg);
+  static const ::dsa::control::v1::InstallPolicyState& install_policy_state(const Envelope* msg);
   static const ::dsa::control::v1::AddonImageRead& addon_image_read(const Envelope* msg);
   static const ::dsa::control::v1::AddonImagePart& addon_image_part(const Envelope* msg);
   static const ::dsa::control::v1::DeviceIdle& device_idle(const Envelope* msg);
@@ -86368,6 +87331,18 @@ Envelope::_Internal::su_request(const Envelope* msg) {
 const ::dsa::control::v1::SuDecision&
 Envelope::_Internal::su_decision(const Envelope* msg) {
   return *msg->_impl_.body_.su_decision_;
+}
+const ::dsa::control::v1::InstallCheck&
+Envelope::_Internal::install_check(const Envelope* msg) {
+  return *msg->_impl_.body_.install_check_;
+}
+const ::dsa::control::v1::InstallVerdict&
+Envelope::_Internal::install_verdict(const Envelope* msg) {
+  return *msg->_impl_.body_.install_verdict_;
+}
+const ::dsa::control::v1::InstallPolicyState&
+Envelope::_Internal::install_policy_state(const Envelope* msg) {
+  return *msg->_impl_.body_.install_policy_state_;
 }
 const ::dsa::control::v1::AddonImageRead&
 Envelope::_Internal::addon_image_read(const Envelope* msg) {
@@ -87928,6 +88903,51 @@ void Envelope::set_allocated_su_decision(::dsa::control::v1::SuDecision* su_deci
     _impl_.body_.su_decision_ = su_decision;
   }
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.su_decision)
+}
+void Envelope::set_allocated_install_check(::dsa::control::v1::InstallCheck* install_check) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (install_check) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(install_check);
+    if (message_arena != submessage_arena) {
+      install_check = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, install_check, submessage_arena);
+    }
+    set_has_install_check();
+    _impl_.body_.install_check_ = install_check;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.install_check)
+}
+void Envelope::set_allocated_install_verdict(::dsa::control::v1::InstallVerdict* install_verdict) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (install_verdict) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(install_verdict);
+    if (message_arena != submessage_arena) {
+      install_verdict = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, install_verdict, submessage_arena);
+    }
+    set_has_install_verdict();
+    _impl_.body_.install_verdict_ = install_verdict;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.install_verdict)
+}
+void Envelope::set_allocated_install_policy_state(::dsa::control::v1::InstallPolicyState* install_policy_state) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (install_policy_state) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(install_policy_state);
+    if (message_arena != submessage_arena) {
+      install_policy_state = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, install_policy_state, submessage_arena);
+    }
+    set_has_install_policy_state();
+    _impl_.body_.install_policy_state_ = install_policy_state;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.install_policy_state)
 }
 void Envelope::set_allocated_addon_image_read(::dsa::control::v1::AddonImageRead* addon_image_read) {
   ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
@@ -91131,6 +92151,21 @@ Envelope::Envelope(const Envelope& from)
           from._internal_su_decision());
       break;
     }
+    case kInstallCheck: {
+      _this->_internal_mutable_install_check()->::dsa::control::v1::InstallCheck::MergeFrom(
+          from._internal_install_check());
+      break;
+    }
+    case kInstallVerdict: {
+      _this->_internal_mutable_install_verdict()->::dsa::control::v1::InstallVerdict::MergeFrom(
+          from._internal_install_verdict());
+      break;
+    }
+    case kInstallPolicyState: {
+      _this->_internal_mutable_install_policy_state()->::dsa::control::v1::InstallPolicyState::MergeFrom(
+          from._internal_install_policy_state());
+      break;
+    }
     case kAddonImageRead: {
       _this->_internal_mutable_addon_image_read()->::dsa::control::v1::AddonImageRead::MergeFrom(
           from._internal_addon_image_read());
@@ -92457,6 +93492,24 @@ void Envelope::clear_body() {
     case kSuDecision: {
       if (GetArenaForAllocation() == nullptr) {
         delete _impl_.body_.su_decision_;
+      }
+      break;
+    }
+    case kInstallCheck: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.install_check_;
+      }
+      break;
+    }
+    case kInstallVerdict: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.install_verdict_;
+      }
+      break;
+    }
+    case kInstallPolicyState: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.install_policy_state_;
       }
       break;
     }
@@ -94974,6 +96027,30 @@ const char* Envelope::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
         } else
           goto handle_unusual;
         continue;
+      // .dsa.control.v1.InstallCheck install_check = 450;
+      case 450:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
+          ptr = ctx->ParseMessage(_internal_mutable_install_check(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .dsa.control.v1.InstallVerdict install_verdict = 451;
+      case 451:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 26)) {
+          ptr = ctx->ParseMessage(_internal_mutable_install_verdict(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .dsa.control.v1.InstallPolicyState install_policy_state = 452;
+      case 452:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 34)) {
+          ptr = ctx->ParseMessage(_internal_mutable_install_policy_state(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
       // .dsa.control.v1.GeocodeRequest geocode_request = 470;
       case 470:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 178)) {
@@ -96814,6 +97891,27 @@ uint8_t* Envelope::_InternalSerialize(
         _Internal::display_size(this).GetCachedSize(), target, stream);
   }
 
+  // .dsa.control.v1.InstallCheck install_check = 450;
+  if (_internal_has_install_check()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(450, _Internal::install_check(this),
+        _Internal::install_check(this).GetCachedSize(), target, stream);
+  }
+
+  // .dsa.control.v1.InstallVerdict install_verdict = 451;
+  if (_internal_has_install_verdict()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(451, _Internal::install_verdict(this),
+        _Internal::install_verdict(this).GetCachedSize(), target, stream);
+  }
+
+  // .dsa.control.v1.InstallPolicyState install_policy_state = 452;
+  if (_internal_has_install_policy_state()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(452, _Internal::install_policy_state(this),
+        _Internal::install_policy_state(this).GetCachedSize(), target, stream);
+  }
+
   // .dsa.control.v1.GeocodeRequest geocode_request = 470;
   if (_internal_has_geocode_request()) {
     target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
@@ -97767,6 +98865,27 @@ size_t Envelope::ByteSizeLong() const {
       total_size += 2 +
         ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
           *_impl_.body_.su_decision_);
+      break;
+    }
+    // .dsa.control.v1.InstallCheck install_check = 450;
+    case kInstallCheck: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.install_check_);
+      break;
+    }
+    // .dsa.control.v1.InstallVerdict install_verdict = 451;
+    case kInstallVerdict: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.install_verdict_);
+      break;
+    }
+    // .dsa.control.v1.InstallPolicyState install_policy_state = 452;
+    case kInstallPolicyState: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.install_policy_state_);
       break;
     }
     // .dsa.control.v1.AddonImageRead addon_image_read = 414;
@@ -99420,6 +100539,21 @@ void Envelope::MergeFrom(const Envelope& from) {
           from._internal_su_decision());
       break;
     }
+    case kInstallCheck: {
+      _this->_internal_mutable_install_check()->::dsa::control::v1::InstallCheck::MergeFrom(
+          from._internal_install_check());
+      break;
+    }
+    case kInstallVerdict: {
+      _this->_internal_mutable_install_verdict()->::dsa::control::v1::InstallVerdict::MergeFrom(
+          from._internal_install_verdict());
+      break;
+    }
+    case kInstallPolicyState: {
+      _this->_internal_mutable_install_policy_state()->::dsa::control::v1::InstallPolicyState::MergeFrom(
+          from._internal_install_policy_state());
+      break;
+    }
     case kAddonImageRead: {
       _this->_internal_mutable_addon_image_read()->::dsa::control::v1::AddonImageRead::MergeFrom(
           from._internal_addon_image_read());
@@ -100777,6 +101911,18 @@ Arena::CreateMaybeMessage< ::dsa::control::v1::SuRequest >(Arena* arena) {
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::SuDecision*
 Arena::CreateMaybeMessage< ::dsa::control::v1::SuDecision >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::SuDecision >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::InstallCheck*
+Arena::CreateMaybeMessage< ::dsa::control::v1::InstallCheck >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::InstallCheck >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::InstallVerdict*
+Arena::CreateMaybeMessage< ::dsa::control::v1::InstallVerdict >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::InstallVerdict >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::InstallPolicyState*
+Arena::CreateMaybeMessage< ::dsa::control::v1::InstallPolicyState >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::InstallPolicyState >(arena);
 }
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::GuestNotification*
 Arena::CreateMaybeMessage< ::dsa::control::v1::GuestNotification >(Arena* arena) {

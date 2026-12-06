@@ -40,14 +40,24 @@ public sealed partial class SettingsViewModel
 
     /// <summary>Install is offered while no package is installed, while the installed one
     /// must be installed again, and while its Google Play services do not work on this
-    /// Android.</summary>
+    /// Android. Never while the organization's policy forbids Google Play.</summary>
     public bool CanInstallGapps =>
-        CanChange && !GappsBlocked
+        CanChange && GappsBlock.Length == 0
         && (!HasGappsPackage || GappsReinstallNeeded || GappsServicesUpdateNeeded);
 
+    /// <summary>What stands in the way of installing Google Play, in the order every host
+    /// checks it: the organization's policy (<c>organization</c>, shown as managed by the
+    /// organization), then microG (<c>microg</c>); empty when nothing does. The policy is taken
+    /// from the settings, which follow its changes as they come.</summary>
+    public string GappsBlock =>
+        !GooglePlayAllowed ? "organization"
+        : _gapps?.BlockedBy is { } by && by != "organization" ? by
+        : "";
+
     /// <summary>microG is installed, which takes the same package names as Google Play, so
-    /// Google Play cannot be installed until microG is removed.</summary>
-    public bool GappsBlocked => _gapps is { BlockedBy: "microg" };
+    /// Google Play cannot be installed until microG is removed. The organization's lock comes
+    /// first and is shown instead.</summary>
+    public bool GappsBlocked => GappsBlock == "microg";
 
     /// <summary>Why Install is off while microG is installed.</summary>
     public string GappsBlockedText => GappsBlocked ? _text.Get("Gapps_BlockedByMicrog") : "";
@@ -147,7 +157,8 @@ public sealed partial class SettingsViewModel
         ChangedAll();
     }
 
-    public Task InstallGappsAsync() => ChangeGappsAsync(_service.InstallGappsAsync, installing: true);
+    public Task InstallGappsAsync() =>
+        GappsBlock.Length == 0 ? ChangeGappsAsync(_service.InstallGappsAsync, installing: true) : Task.CompletedTask;
 
     public Task RemoveGappsAsync() => ChangeGappsAsync(_service.RemoveGappsAsync, installing: false);
 

@@ -93,18 +93,32 @@ public final class StoresViewModel: ObservableObject {
 
     public var isBusy: Bool { installing != nil }
 
-    public func canInstall(_ store: AltStoreInfo) -> Bool { !isBusy && !store.installed && store.blockedBy.isEmpty }
+    /// What stands in the way of installing `store`, in the order every host checks: the
+    /// organization's policy (`organization`, shown as managed by the organization), then
+    /// Google Play for microG (`google_play`); empty when nothing does. The policy (`allowed`)
+    /// comes from the settings, which follow its changes as they come; a list read while it
+    /// held may still name the organization.
+    public func block(_ store: AltStoreInfo, allowed: Bool = true) -> String {
+        if !allowed {
+            return "organization"
+        }
+        return store.blockedBy == "organization" ? "" : store.blockedBy
+    }
+
+    public func canInstall(_ store: AltStoreInfo, allowed: Bool = true) -> Bool {
+        !isBusy && !store.installed && block(store, allowed: allowed).isEmpty
+    }
     public func canOpen(_ store: AltStoreInfo) -> Bool { !isBusy && store.installed }
 
     /// One line on where the store stands.
-    public func status(_ store: AltStoreInfo) -> String {
+    public func status(_ store: AltStoreInfo, allowed: Bool = true) -> String {
         if installing == store.id {
             return text.get("AltStore_Installing")
         }
         if let error = errors[store.id] {
             return text.format("AltStore_Failed", error)
         }
-        if store.blockedBy == "google_play" && !store.installed {
+        if block(store, allowed: allowed) == "google_play" && !store.installed {
             return text.get("AltStore_BlockedByGooglePlay")
         }
         if store.installed {
@@ -119,8 +133,9 @@ public final class StoresViewModel: ObservableObject {
         stores = (try? await service.stores()) ?? AltStoreInfo.defaults
     }
 
-    public func install(_ id: String) async {
-        guard !isBusy, let store = stores.first(where: { $0.id == id }), store.blockedBy.isEmpty else { return }
+    public func install(_ id: String, allowed: Bool = true) async {
+        guard !isBusy, let store = stores.first(where: { $0.id == id }),
+              block(store, allowed: allowed).isEmpty else { return }
         installing = id
         errors[id] = nil
         do {

@@ -109,6 +109,13 @@ public final class DsaService {
         s.imageAutoRestart = json.bool("image_auto_restart", missing: true)
         s.hostCertificates = json.bool("host_certificates", missing: true)
         s.importedCertificates = json["imported_certificates"].items.filter(\.isObject).map(readImportedCertificate)
+        // A service from before the install policy says none of these: open, an empty
+        // allowlist, nothing managed and everything allowed.
+        s.installPolicy = json.optionalString("install_policy").flatMap { $0.isEmpty ? nil : $0 } ?? "open"
+        s.installAllowlist = json.strings("install_allowlist")
+        s.managed = json.strings("managed")
+        s.alternativeStoresAllowed = json.bool("alternative_stores_allowed", missing: true)
+        s.googlePlayAllowed = json.bool("google_play_allowed", missing: true)
         return s
     }
 
@@ -185,6 +192,19 @@ public final class DsaService {
     /// How this account's root requests are approved: "admin" or "owner". Switching to "owner"
     /// waits for one administrator approval, which the service asks for; switching back needs none.
     public func setRootApproval(_ mode: String) async throws -> SettingsInfo { try await set("root-approval", mode) }
+    /// Chooses how apps may be installed: "open", "no-sideload" or "allowlist". A freer mode
+    /// waits for an administrator's approval, which the service asks for; a stricter one needs
+    /// none.
+    public func setInstallPolicy(_ mode: String) async throws -> SettingsInfo { try await set("install-policy", mode) }
+    /// Adds `entry` (a certificate's SHA-256, then optionally a space and a package) to the
+    /// install allowlist. It waits for an administrator's approval, which the service asks for.
+    public func addInstallAllowlistEntry(_ entry: String) async throws -> SettingsInfo {
+        try await set("install-allowlist-add", entry)
+    }
+    /// Takes `entry`, as the settings list it, off the install allowlist. It needs no approval.
+    public func removeInstallAllowlistEntry(_ entry: String) async throws -> SettingsInfo {
+        try await set("install-allowlist-remove", entry)
+    }
     /// Sets the most memory the user's Android may grow to, in MiB; 0 is automatic.
     public func setMemoryLimit(_ mb: Int) async throws -> SettingsInfo { try await set("memory-limit", mb == 0 ? "auto" : String(mb)) }
 
@@ -333,6 +353,20 @@ public final class DsaService {
         let json = try Json.parse(result.output)
         return InstallReport(installed: json.bool("installed"), status: json.string("status"),
                              package: json.optionalString("package"), detail: json.string("message"))
+    }
+
+    /// What `dsa apk-info <path> --json` says of an APK before it is installed: its name and
+    /// package, and why the computer's install policy refuses it, if it does. It never starts
+    /// Android.
+    public func apkPolicyCheck(_ path: String) async throws -> ApkPolicyCheck {
+        DsaService.readApkPolicyCheck(try await runJson(["apk-info", path]))
+    }
+
+    static func readApkPolicyCheck(_ json: Json) -> ApkPolicyCheck {
+        let label = json.string("label")
+        let refused = json.string("refused_by_policy")
+        return ApkPolicyCheck(label: label.isEmpty ? nil : label, package: json.string("package"),
+                              refusedByPolicy: refused.isEmpty ? nil : refused)
     }
 
     /// Reads dsa's line for something Android refused, `not <verb> (<reason>): <detail>`.

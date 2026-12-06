@@ -15,9 +15,10 @@ public partial class NetworkPage : Page
     {
         InitializeComponent();
         DataContext = ViewModel;
-        // Where adb auto-connect stands is read again when the watch says it moved.
+        // Where adb auto-connect stands, and whether the organization's policy decides developer
+        // mode, are read again when the watch says the settings changed.
         StatusFollow.Attach(this, StatusFollow.Once(news =>
-            news.Kind == StatusNewsKind.Settings ? ViewModel.PollAdbAutoConnectAsync() : Task.CompletedTask));
+            news.Kind == StatusNewsKind.Settings ? ViewModel.FollowSettingsAsync() : Task.CompletedTask));
         Loaded += async (_, _) =>
         {
             await ViewModel.LoadAsync();

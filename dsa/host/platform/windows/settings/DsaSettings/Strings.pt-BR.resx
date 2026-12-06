@@ -2947,4 +2947,91 @@ no menu da janela. Durante o jogo, Ctrl+Shift+K liga ou desliga o mapeamento e C
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Mapeamentos de teclas do DSA (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>A política da organização bloqueou esta instalação</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>{0} não pode ser instalado neste PC: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>Gerenciado pela sua organização</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>Gerenciamento</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>A alteração não foi feita</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>Aguardando a aprovação de um administrador</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>Esta alteração permite mais apps, então o Windows pede a aprovação de um administrador deste PC. Ela vale depois de aprovada.</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>Instalação de apps</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>Quais apps o Android pode instalar neste PC, para todos os usuários. Um modo mais aberto precisa de aprovação.</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>Aberto</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>Toda instalação é permitida, venha o app de onde vier.</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>Bloquear APKs externos</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>Só apps de lojas instaladas e APKs cujo assinante está na lista de permitidos.</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>Somente a lista de permitidos</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>Só apps cujo assinante está na lista de permitidos, inclusive os das lojas.</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>Assinantes permitidos</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>Apps assinados com estes certificados são instalados nos modos restritos: todos os do certificado ou um pacote.</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>Ainda não há assinantes na lista de permitidos.</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>Todos os apps assinados por este certificado</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>SHA-256 do certificado: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>Remover</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>Adicionar um assinante</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>Cole o SHA-256 do certificado e, para permitir só um app, o nome do pacote. Adicionar precisa de aprovação.</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256, 64 dígitos hexadecimais (dois-pontos permitidos)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>SHA-256 do certificado</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>Nome do pacote (opcional), como com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>Nome do pacote</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>Adicionar</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>O SHA-256 de um certificado tem 64 dígitos hexadecimais (0 a 9 e A a F), com ou sem dois-pontos.</value>
+  </data>
 </root>

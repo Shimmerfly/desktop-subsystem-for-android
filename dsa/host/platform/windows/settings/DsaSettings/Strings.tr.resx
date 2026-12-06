@@ -2947,4 +2947,91 @@ Tuş eşleme'yi seçin. Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shif
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA tuş eşlemeleri (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>Kuruluş ilkesi bu yüklemeyi engelledi</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>{0} bu bilgisayara yüklenemez: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>Kuruluşunuz tarafından yönetiliyor</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>Yönetim</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>Değişiklik yapılamadı</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>Bir yöneticinin onayı bekleniyor</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>Bu değişiklik daha fazla uygulamaya izin verdiği için Windows bir yöneticiden onay ister. Onaylanınca uygulanır.</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>Uygulama yükleme</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>Android'in bu bilgisayarda tüm kullanıcılar için yükleyebileceği uygulamalar. Daha serbest bir mod onay gerektirir.</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>Açık</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>Uygulama nereden gelirse gelsin her yüklemeye izin verilir.</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>Harici APK'ları engelle</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>Yalnızca yüklü mağazalardan gelen uygulamalar ve imzalayanı izin listesinde olan APK'lar.</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>Yalnızca izin listesi</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>Yalnızca imzalayanı izin listesinde olan uygulamalar, mağazadan gelenler de dahil.</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>İzin verilen imzalayanlar</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>Bu sertifikalarla imzalanan uygulamalar kısıtlı modlarda yüklenir: sertifikanın tümü ya da tek bir paket.</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>İzin listesinde henüz imzalayan yok.</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>Bu sertifikanın imzaladığı tüm uygulamalar</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>Sertifika SHA-256: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>Kaldır</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>İmzalayan ekle</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>Sertifikanın SHA-256 değerini yapıştırın, tek bir uygulama için paket adını da girin. Eklemek onay gerektirir.</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256, 64 onaltılık basamak (iki nokta kullanılabilir)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>Sertifika SHA-256</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>Paket adı (isteğe bağlı), örneğin com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>Paket adı</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>Ekle</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>Bir sertifikanın SHA-256 değeri 64 onaltılık basamaktır (0 ile 9 ve A ile F arası), iki noktalı ya da iki noktasız.</value>
+  </data>
 </root>

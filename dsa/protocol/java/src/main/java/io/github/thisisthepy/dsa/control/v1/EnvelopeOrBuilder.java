@@ -580,6 +580,39 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.SuDecision getSuDecision();
 
   /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   * @return Whether the installCheck field is set.
+   */
+  boolean hasInstallCheck();
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   * @return The installCheck.
+   */
+  io.github.thisisthepy.dsa.control.v1.InstallCheck getInstallCheck();
+
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   * @return Whether the installVerdict field is set.
+   */
+  boolean hasInstallVerdict();
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   * @return The installVerdict.
+   */
+  io.github.thisisthepy.dsa.control.v1.InstallVerdict getInstallVerdict();
+
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   * @return Whether the installPolicyState field is set.
+   */
+  boolean hasInstallPolicyState();
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   * @return The installPolicyState.
+   */
+  io.github.thisisthepy.dsa.control.v1.InstallPolicyState getInstallPolicyState();
+
+  /**
    * <code>.dsa.control.v1.AddonImageRead addon_image_read = 414;</code>
    * @return Whether the addonImageRead field is set.
    */

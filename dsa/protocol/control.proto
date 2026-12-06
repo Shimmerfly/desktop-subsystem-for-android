@@ -1446,6 +1446,47 @@ message SuDecision {
   string reason = 3;
 }
 
+// Guest to host, from the agent, which is Android's required package verifier: an install
+// (by any path: a store, a browser or file app, the host, adb) waits for the host's answer,
+// an InstallVerdict with the same request_id. The host decides it by the computer's install
+// policy. Android refuses the install when the answer does not come in time.
+message InstallCheck {
+  // Pairs the check with its InstallVerdict; unique while the agent runs.
+  uint64 request_id = 1;
+  // The package being installed or updated, and its version code.
+  string package_name = 2;
+  int64 version_code = 3;
+  // The app's name as the APK gives it; empty when it gives none.
+  string label = 4;
+  // The SHA-256 of the APK's signing certificates, as lower-case hex.
+  repeated string signers = 5;
+  // The package that made the install (Android's initiating installer); empty when Android
+  // names none, as for adb run as root.
+  string installer_package = 6;
+  // Whether that package is a system app.
+  bool installer_system = 7;
+  // The SHA-256 of that package's signing certificates, as lower-case hex.
+  repeated string installer_signers = 8;
+}
+
+// Host to guest, to the agent: whether the install of an InstallCheck may go on.
+message InstallVerdict {
+  uint64 request_id = 1;
+  bool allowed = 2;
+  // Why it was refused, in words a person can act on, for the guest's log; empty when
+  // allowed.
+  string reason = 3;
+}
+
+// Host to guest, to the agent: whether any install is restricted now. The host sends it once
+// the agent has connected and whenever the policy changes. The agent keeps it, so an install
+// asked about while the host cannot be reached is refused while installs are restricted, and
+// it has Android verify every install, adb's included, and refuse one the verifier does not
+// answer in time.
+message InstallPolicyState {
+  bool restricted = 1;
+}
+
 // Guest to host, from the agent: a notification an app posted, or a new version of one it
 // posted before under the same key, which replaces it. Only notifications a person would see
 // come: not the ongoing notice of a foreground service, and not a group's summary, whose
@@ -4180,6 +4221,9 @@ message Envelope {
     RootElevationConfig root_elevation_config = 411;
     SuRequest su_request = 412;
     SuDecision su_decision = 413;
+    InstallCheck install_check = 450;
+    InstallVerdict install_verdict = 451;
+    InstallPolicyState install_policy_state = 452;
     AddonImageRead addon_image_read = 414;
     AddonImagePart addon_image_part = 415;
     DeviceIdle device_idle = 42;

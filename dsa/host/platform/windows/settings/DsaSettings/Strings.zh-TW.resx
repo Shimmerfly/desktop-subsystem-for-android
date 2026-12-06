@@ -2947,4 +2947,91 @@ Android 會拒絕安裝。</value>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA 按鍵對應 (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>組織原則已封鎖此安裝</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>無法在這部電腦上安裝 {0}：{1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>由您的組織管理</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>管理</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>無法變更</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>正在等候系統管理員核准</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>此變更會允許更多應用程式，因此 Windows 會請這部電腦的系統管理員核准。核准後即生效。</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>應用程式安裝</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>決定這部電腦所有使用者的 Android 可以安裝哪些應用程式。放寬限制需要系統管理員核准。</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>全部允許</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>無論應用程式來自何處，都允許安裝。</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>封鎖外部 APK</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>只安裝來自已安裝商店的應用程式，以及簽署在允許清單中的 APK。</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>僅限允許清單</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>只安裝簽署在允許清單中的應用程式，來自商店的也一樣。</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>允許的簽署者</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>以這些憑證簽署的應用程式在限制模式下也能安裝。可允許憑證的所有應用程式，或只允許一個套件。</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>允許清單中還沒有簽署者。</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>此憑證簽署的所有應用程式</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>憑證 SHA-256：{0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>移除</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>新增簽署者</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>貼上憑證的 SHA-256；只允許某個應用程式時，再填寫套件名稱。新增需要系統管理員核准。</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256，64 位十六進位數（可含冒號）</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>憑證 SHA-256</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>套件名稱（選填），例如 com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>套件名稱</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>新增</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>憑證的 SHA-256 是 64 位十六進位數（0 到 9、A 到 F），可以帶冒號，也可以不帶。</value>
+  </data>
 </root>

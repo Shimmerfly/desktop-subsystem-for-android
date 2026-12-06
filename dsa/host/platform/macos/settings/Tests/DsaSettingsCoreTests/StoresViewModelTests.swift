@@ -107,6 +107,41 @@ final class StoresViewModelTests: XCTestCase {
         XCTAssertEqual(gappsVm.blockedText, "Gapps_BlockedByMicrog")
     }
 
+    func test_fr45_the_organization_lock_is_shown_before_the_microg_exclusion() async {
+        // The policy forbids the stores, microG and Google Play while Google Play stands in
+        // microG's way and microG in Google Play's: nothing installs and neither names the other.
+        let (cli, vm) = make()
+        cli.answer("stores status --json", microg(#""installed":false,"version":"","blocked_by":"google_play""#))
+        await vm.load()
+        for store in vm.stores {
+            XCTAssertEqual(vm.block(store, allowed: false), "organization")
+            XCTAssertFalse(vm.canInstall(store, allowed: false))
+            XCTAssertEqual(vm.status(store, allowed: false), "AltStore_NotInstalled")
+        }
+        await vm.install("fdroid", allowed: false)
+        XCTAssertFalse(cli.called("stores install fdroid --json"))
+        let gappsCli = FakeCli()
+        let gappsVm = GappsViewModel(service: DsaService(cli: gappsCli), text: KeyText())
+        gappsCli.answer("gapps status --json", gapps(blockedBy: "microg"))
+        await gappsVm.load()
+        XCTAssertEqual(gappsVm.block(allowed: false), "organization")
+        XCTAssertFalse(gappsVm.microgBlocks(allowed: false))
+        XCTAssertFalse(gappsVm.canInstall(allowed: false))
+        await gappsVm.install(allowed: false)
+        XCTAssertFalse(gappsCli.called("gapps install --json"))
+
+        // The policy lifts: a list read while it held no longer blocks, and the exclusion shows.
+        let (staleCli, staleVm) = make()
+        staleCli.answer("stores status --json", microg(#""installed":false,"version":"","blocked_by":"google_play""#)
+            .replacingOccurrences(of: #""version":""},"#, with: #""version":"","blocked_by":"organization"},"#))
+        await staleVm.load()
+        XCTAssertEqual(staleVm.stores[0].blockedBy, "organization")
+        XCTAssertTrue(staleVm.canInstall(staleVm.stores[0], allowed: true))
+        XCTAssertEqual(staleVm.status(staleVm.stores[1], allowed: true), "AltStore_BlockedByGooglePlay")
+        XCTAssertTrue(gappsVm.microgBlocks(allowed: true))
+        XCTAssertFalse(gappsVm.canInstall(allowed: true))
+    }
+
     func test_fr43_alternative_store_strings_exist_in_every_language() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Resources/Localizable.xcstrings")

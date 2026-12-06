@@ -1099,6 +1099,14 @@ where
     prepare_machine_tmp(&config, build);
     let grace = Duration::from_secs(config.stop_timeout_secs + 15);
     let store = service_settings_store(&config, build);
+    // Group Policy wins over what users choose, and is followed without a restart.
+    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(Arc::new(
+        crate::org_policy::GroupPolicy,
+    ));
+    let store: Arc<dyn SettingsStore> = Arc::new(dsa_host_core::org_policy::ManagedSettings::new(
+        store,
+        Arc::clone(&org_policy),
+    ));
     // A store that cannot be opened turns image updates off; Android still starts from the
     // image it has, and the reason is shown with the Android version.
     let preset_dir = installer_preset_dir();
@@ -1281,6 +1289,8 @@ where
                 }
                 // Root elevation: the computer's switch, and the level of each of their apps.
                 dsa_host_core::root_elevation::apply(android.as_ref(), factory_store.as_ref(), sid);
+                // The install policy the guest's verifier is answered by.
+                dsa_host_core::install_policy::apply(android.as_ref(), factory_store.as_ref());
             }
             Err(why) => eprintln!("{factory_build}: no Android for {sid}: {why}"),
         }
@@ -1322,6 +1332,7 @@ where
             reset_images,
         )))
         .with_settings(Arc::clone(&store), facts)
+        .with_organization_policy(Arc::clone(&org_policy))
         .with_host_memory(Arc::clone(&host_memory))
         // The network of each user's running Android: its mode, addresses and DNS servers.
         .with_network(Arc::new(

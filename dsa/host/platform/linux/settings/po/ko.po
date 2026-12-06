@@ -2057,3 +2057,51 @@ msgstr "polkit이 승인한 관리자를 기록하지 않음"
 
 msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
 msgstr "이 PC의 polkit은 루트 요청을 승인한 관리자를 기록하지 않습니다. 기록하려면 polkit의 로그 수준을 INFO로 낮추세요. polkit이 다시 시작할 때까지 유지됩니다: {0}"
+
+msgid "Managed by your organization"
+msgstr "조직에서 관리함"
+
+msgid "Open (default)"
+msgstr "제한 없음(기본)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "다른 Android처럼 모든 설치를 허용합니다."
+
+msgid "Block external APKs"
+msgstr "외부 APK 차단"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "스토어 앱에서 하는 설치와 허용 목록의 인증서로 서명한 APK만 설치됩니다."
+
+msgid "Allowlist only"
+msgstr "허용 목록만"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "허용 목록의 인증서로 서명한 APK만 설치됩니다. 스토어 앱에서 설치할 때도 같습니다."
+
+msgid "Any app this certificate signs"
+msgstr "이 인증서로 서명한 모든 앱"
+
+msgid "Management"
+msgstr "관리"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Android에 설치할 수 있는 앱을 정합니다. 이 컴퓨터의 모든 사용자에게 적용됩니다.\n제한을 풀 때는 관리자 권한을 묻고, 제한을 강화할 때는 묻지 않습니다."
+
+msgid "The install policy was not changed"
+msgstr "설치 정책을 바꾸지 못했습니다"
+
+msgid "Install allowlist"
+msgstr "설치 허용 목록"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "목록의 인증서로 서명한 앱은 어느 모드에서나 설치할 수 있습니다.\n인증서의 SHA-256을 입력하십시오. 그 앱만 허용하려면 한 칸 띄우고 패키지 이름을 덧붙이십시오."
+
+msgid "Add a certificate"
+msgstr "인증서 추가"
+
+msgid "The allowlist was not changed"
+msgstr "허용 목록을 바꾸지 못했습니다"
+
+msgid "The allowlist is empty."
+msgstr "허용 목록이 비어 있습니다."

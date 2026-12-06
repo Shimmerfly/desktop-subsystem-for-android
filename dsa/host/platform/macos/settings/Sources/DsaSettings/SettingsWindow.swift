@@ -179,7 +179,8 @@ struct SettingsWindow: View {
         case .updates: UpdatesPage(vm: model.settings, android: model.android, general: model.general, update: model.programUpdate, status: model.status)
         case .identity: DeviceIdentityPage(vm: model.identity)
         case .network: NetworkPage(vm: model.settings, status: model.status)
-        case .advanced: AdvancedPage(vm: model.settings, gapps: model.gapps, stores: model.stores, widevine: model.widevine, backup: model.backup)
+        case .advanced: AdvancedPage(vm: model.settings, gapps: model.gapps, stores: model.stores, widevine: model.widevine,
+                                     backup: model.backup, status: model.status)
         case .logs: LogsPage(vm: model.logs)
         case .about: AboutPage(vm: model.settings)
         }

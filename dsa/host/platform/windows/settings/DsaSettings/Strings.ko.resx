@@ -2945,4 +2945,91 @@ Android가 설치를 거부합니다.</value>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA 키 매핑 (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>조직 정책으로 설치가 막혔습니다</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>{0}을(를) 이 PC에 설치할 수 없습니다: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>조직에서 관리함</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>관리</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>바꾸지 못했습니다</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>관리자의 승인을 기다리고 있습니다</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>이 변경은 더 많은 앱을 허용하므로 Windows가 이 PC의 관리자에게 승인을 요청합니다. 승인되면 적용됩니다.</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>앱 설치</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>이 PC의 모든 사용자에 대해 Android가 설치할 수 있는 앱을 정합니다. 더 자유로운 모드는 관리자의 승인이 필요합니다.</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>모두 허용</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>앱을 어디서 받았든 모든 설치를 허용합니다.</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>외부 APK 차단</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>설치된 스토어에서 받은 앱과 서명이 허용 목록에 있는 APK만 설치됩니다.</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>허용 목록만</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>스토어에서 받은 앱을 포함해, 서명이 허용 목록에 있는 앱만 설치됩니다.</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>허용된 서명</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>이 인증서로 서명된 앱은 제한 모드에서도 설치됩니다. 인증서의 모든 앱이나 패키지 하나만 허용합니다.</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>허용 목록에 아직 서명이 없습니다.</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>이 인증서로 서명된 모든 앱</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>인증서 SHA-256: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>제거</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>서명 추가</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>인증서의 SHA-256을 붙여 넣고, 그 앱만 허용하려면 패키지 이름도 넣습니다. 추가하려면 관리자의 승인이 필요합니다.</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256, 16진수 64자리 (콜론 가능)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>인증서 SHA-256</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>패키지 이름 (선택), 예: com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>패키지 이름</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>추가</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>인증서의 SHA-256은 16진수(0부터 9, A부터 F) 64자리이며, 콜론은 있어도 없어도 됩니다.</value>
+  </data>
 </root>

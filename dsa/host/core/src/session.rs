@@ -1003,6 +1003,12 @@ struct Shared {
     /// The user's root elevation settings, and whether the running boot started with the
     /// feature on.
     root_config: Mutex<RootElevationNow>,
+    /// The computer's install policy and what the organization's policy locks, by which the
+    /// host answers the guest's verifier about each install.
+    install_policy: Mutex<(
+        crate::install_policy::InstallPolicy,
+        crate::install_policy::Locks,
+    )>,
     /// Who decides the su calls of the guest's apps, once the platform says, with a way to
     /// send each decision from the thread that waits for the administrator.
     root_approval: Mutex<Option<(Arc<RootApproval>, Sender<Command>)>>,
@@ -1899,6 +1905,7 @@ impl Session {
             device_name: Mutex::new(None),
             display_monitors: Mutex::new(None),
             root_config: Mutex::new(RootElevationNow::default()),
+            install_policy: Mutex::new(Default::default()),
             root_approval: Mutex::new(None),
             prompt_language: Mutex::new(String::new()),
             host_services: Mutex::new(host_services::HostServices::default()),
@@ -2228,6 +2235,54 @@ impl Session {
         if let Some(body) = self.shared.root_elevation_body(false) {
             send_quietly(&self.shared, &self.commands, body);
         }
+    }
+
+    /// Has the host answer the guest's verifier by `policy` and `locks` from now on, and tells
+    /// the agent whether installs are restricted, which it keeps for an install asked about
+    /// while the host cannot be reached.
+    pub fn set_install_policy(
+        &self,
+        policy: crate::install_policy::InstallPolicy,
+        locks: crate::install_policy::Locks,
+    ) {
+        let restricted = crate::install_policy::refuses_any(&policy, locks);
+        let changed = {
+            let mut now = self
+                .shared
+                .install_policy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let changed = crate::install_policy::refuses_any(&now.0, now.1) != restricted;
+            *now = (policy, locks);
+            changed
+        };
+        if changed {
+            send_quietly(
+                &self.shared,
+                &self.commands,
+                Body::InstallPolicyState(control::InstallPolicyState { restricted }),
+            );
+        }
+    }
+
+    /// Asks the computer's administrator once, through the same prompt as su calls, to loosen
+    /// the computer's app install policy as `what` says. `Ok` names who approved; `Err` says
+    /// why not, including when this host has no prompt to ask through.
+    pub fn approve_install_policy(&self, what: &str) -> Result<String, String> {
+        let approval = self
+            .shared
+            .root_approval
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(approval, _)| Arc::clone(approval));
+        let Some(approval) = approval else {
+            return Err("this computer cannot ask its administrator for approval".into());
+        };
+        approval.approve_owner_mode(crate::root_approval::ApprovalRequest::install_policy(
+            what,
+            &self.shared.prompt_language(),
+        ))
     }
 
     /// The folders shared now, as the user's setting says.
@@ -6074,6 +6129,71 @@ impl Worker {
     /// take up to a minute to answer (five while a screen reader runs), and sends the decision
     /// back to the guest's su relay. A
     /// host that cannot ask an administrator refuses at once, so su does not wait for nothing.
+    /// Answers the guest's verifier about one install by the computer's install policy. A
+    /// refused install is written to the log with the app, its signers, who installed it and
+    /// the mode, and the user's desktop shows a notification with the app's name.
+    fn install_check(&mut self, check: control::InstallCheck) {
+        use crate::install_policy::{decide, log_line, InstallRequest, InstallerFacts, Verdict};
+        let (policy, locks) = self
+            .shared
+            .install_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let label = if check.label.trim().is_empty() {
+            self.shared
+                .installed_app(&check.package_name)
+                .map(|app| app.label)
+                .unwrap_or_default()
+        } else {
+            check.label.clone()
+        };
+        let request = InstallRequest {
+            package: check.package_name.clone(),
+            label,
+            signers: check.signers.clone(),
+            installer: InstallerFacts {
+                package: check.installer_package.clone(),
+                system: check.installer_system,
+                signers: check.installer_signers.clone(),
+            },
+        };
+        let verdict = decide(&policy, locks, &request);
+        eprintln!("{}", log_line(&policy, &request, &verdict));
+        let reason = match &verdict {
+            Verdict::Allowed => String::new(),
+            Verdict::Refused(why) => why.clone(),
+        };
+        self.send_body(Body::InstallVerdict(control::InstallVerdict {
+            request_id: check.request_id,
+            allowed: verdict.allowed(),
+            reason,
+        }));
+        if !verdict.allowed() {
+            let language =
+                crate::ui_language::UiLanguage::from_tag_or_english(&self.shared.prompt_language());
+            let words = crate::ui_text::install_policy::words(language);
+            self.shared
+                .publish_notification(NotificationEvent::Posted(Notification {
+                    key: format!(
+                        "dsa:install-policy:{}:{}",
+                        check.package_name, check.request_id
+                    ),
+                    package_name: check.package_name.clone(),
+                    app_label: "Desktop Subsystem for Android".to_string(),
+                    title: words.blocked.to_string(),
+                    text: request.name().to_string(),
+                    importance: 3,
+                    clearable: true,
+                    when_millis: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|since| since.as_millis() as i64)
+                        .unwrap_or_default(),
+                    ..Default::default()
+                }));
+        }
+    }
+
     fn su_request(&mut self, request: control::SuRequest) {
         let approval = self
             .shared
@@ -7300,6 +7420,19 @@ impl Worker {
             if let Some(body) = self.shared.root_elevation_body(true) {
                 self.send_body(body);
             }
+            // The new agent learns whether installs are restricted, so it refuses an install
+            // asked about while the host cannot be reached, and has Android verify every one.
+            let restricted = {
+                let now = self
+                    .shared
+                    .install_policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                crate::install_policy::refuses_any(&now.0, now.1)
+            };
+            self.send_body(Body::InstallPolicyState(control::InstallPolicyState {
+                restricted,
+            }));
             // A new agent keeps Android's backup manager from backing up to the host until it
             // hears that the user turned backup on.
             let body = self.shared.backup_setting_body();
@@ -8532,6 +8665,7 @@ impl Worker {
                 self.shared.set_location(Wanted::from_control(&request))
             }
             Some(Body::SuRequest(request)) => self.su_request(request),
+            Some(Body::InstallCheck(check)) => self.install_check(check),
             Some(
                 body @ (Body::BackupUpload(_)
                 | Body::BackupCommit(_)
@@ -8660,6 +8794,8 @@ impl Worker {
             | Some(Body::ClockProbe(_))
             | Some(Body::RootElevationConfig(_))
             | Some(Body::SuDecision(_))
+            | Some(Body::InstallVerdict(_))
+            | Some(Body::InstallPolicyState(_))
             | Some(Body::AudioOutputOpen(_))
             | Some(Body::AudioOutputReady(_))
             | Some(Body::AudioPcm(_))

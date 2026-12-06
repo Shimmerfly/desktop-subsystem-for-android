@@ -1075,6 +1075,67 @@ pub fn root_record_notice(unrecorded: bool) -> Option<(String, String)> {
     })
 }
 
+/// What a setting the organization's policy decides says beside its lock.
+pub fn managed_text() -> String {
+    tr("Managed by your organization")
+}
+
+/// A row's subtitle with the organization's lock: "Managed by your organization" first, then
+/// what the row says anyway, so the reason it cannot be changed is read before the rest.
+pub fn managed_subtitle(subtitle: &str, managed: bool) -> String {
+    match (managed, subtitle.is_empty()) {
+        (false, _) => subtitle.to_string(),
+        (true, true) => managed_text(),
+        (true, false) => format!("{}\n{subtitle}", managed_text()),
+    }
+}
+
+/// The install policy's modes, in the order the Management item lists them: each mode's name
+/// as `dsa settings set install-policy` takes it, its title and what it lets through.
+pub fn install_modes() -> Vec<(&'static str, String, String)> {
+    dsa_host_core::install_policy::MODES
+        .iter()
+        .map(|mode| {
+            use dsa_host_core::install_policy::Mode;
+            let (title, explanation) = match mode {
+                Mode::Open => (
+                    "Open (default)",
+                    "Every install goes through, as on any Android.",
+                ),
+                Mode::NoSideload => (
+                    "Block external APKs",
+                    "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist.",
+                ),
+                Mode::Allowlist => (
+                    "Allowlist only",
+                    "Only APKs signed by a certificate on the allowlist install, even from a store app.",
+                ),
+            };
+            (mode.code(), tr(title), tr(explanation))
+        })
+        .collect()
+}
+
+/// Where `mode` is among [`install_modes`]; an unknown mode shows as the default, Open.
+pub fn install_mode_index(mode: &str) -> usize {
+    dsa_host_core::install_policy::MODES
+        .iter()
+        .position(|known| known.code() == mode)
+        .unwrap_or(0)
+}
+
+/// An allowlist entry's row: the package it allows as the title, or that it allows any app the
+/// certificate signs, and the certificate under it.
+pub fn allowlist_entry(entry: &str) -> (String, String) {
+    let mut words = entry.split_whitespace();
+    let sha256 = words.next().unwrap_or_default();
+    let title = match words.next() {
+        Some(package) => package.to_string(),
+        None => tr("Any app this certificate signs"),
+    };
+    (title, trf("SHA-256 {0}", &[sha256]))
+}
+
 /// Why Android refused to uninstall an app, in words.
 pub fn uninstall_reason(status: &str) -> String {
     tr(match status {

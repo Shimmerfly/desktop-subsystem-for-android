@@ -72,6 +72,9 @@ public  final class Envelope extends
     ROOT_ELEVATION_CONFIG(411),
     SU_REQUEST(412),
     SU_DECISION(413),
+    INSTALL_CHECK(450),
+    INSTALL_VERDICT(451),
+    INSTALL_POLICY_STATE(452),
     ADDON_IMAGE_READ(414),
     ADDON_IMAGE_PART(415),
     DEVICE_IDLE(42),
@@ -334,6 +337,9 @@ public  final class Envelope extends
         case 411: return ROOT_ELEVATION_CONFIG;
         case 412: return SU_REQUEST;
         case 413: return SU_DECISION;
+        case 450: return INSTALL_CHECK;
+        case 451: return INSTALL_VERDICT;
+        case 452: return INSTALL_POLICY_STATE;
         case 414: return ADDON_IMAGE_READ;
         case 415: return ADDON_IMAGE_PART;
         case 42: return DEVICE_IDLE;
@@ -3145,6 +3151,156 @@ public  final class Envelope extends
    */
   private void clearSuDecision() {
     if (bodyCase_ == 413) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int INSTALL_CHECK_FIELD_NUMBER = 450;
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  @java.lang.Override
+  public boolean hasInstallCheck() {
+    return bodyCase_ == 450;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.InstallCheck getInstallCheck() {
+    if (bodyCase_ == 450) {
+       return (io.github.thisisthepy.dsa.control.v1.InstallCheck) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.InstallCheck.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  private void setInstallCheck(io.github.thisisthepy.dsa.control.v1.InstallCheck value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 450;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  private void mergeInstallCheck(io.github.thisisthepy.dsa.control.v1.InstallCheck value) {
+    value.getClass();
+  if (bodyCase_ == 450 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.InstallCheck.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.InstallCheck.newBuilder((io.github.thisisthepy.dsa.control.v1.InstallCheck) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 450;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  private void clearInstallCheck() {
+    if (bodyCase_ == 450) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int INSTALL_VERDICT_FIELD_NUMBER = 451;
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  @java.lang.Override
+  public boolean hasInstallVerdict() {
+    return bodyCase_ == 451;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.InstallVerdict getInstallVerdict() {
+    if (bodyCase_ == 451) {
+       return (io.github.thisisthepy.dsa.control.v1.InstallVerdict) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.InstallVerdict.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  private void setInstallVerdict(io.github.thisisthepy.dsa.control.v1.InstallVerdict value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 451;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  private void mergeInstallVerdict(io.github.thisisthepy.dsa.control.v1.InstallVerdict value) {
+    value.getClass();
+  if (bodyCase_ == 451 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.InstallVerdict.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.InstallVerdict.newBuilder((io.github.thisisthepy.dsa.control.v1.InstallVerdict) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 451;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  private void clearInstallVerdict() {
+    if (bodyCase_ == 451) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int INSTALL_POLICY_STATE_FIELD_NUMBER = 452;
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  @java.lang.Override
+  public boolean hasInstallPolicyState() {
+    return bodyCase_ == 452;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.InstallPolicyState getInstallPolicyState() {
+    if (bodyCase_ == 452) {
+       return (io.github.thisisthepy.dsa.control.v1.InstallPolicyState) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.InstallPolicyState.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  private void setInstallPolicyState(io.github.thisisthepy.dsa.control.v1.InstallPolicyState value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 452;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  private void mergeInstallPolicyState(io.github.thisisthepy.dsa.control.v1.InstallPolicyState value) {
+    value.getClass();
+  if (bodyCase_ == 452 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.InstallPolicyState.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.InstallPolicyState.newBuilder((io.github.thisisthepy.dsa.control.v1.InstallPolicyState) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 452;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  private void clearInstallPolicyState() {
+    if (bodyCase_ == 452) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -15508,6 +15664,150 @@ public  final class Envelope extends
     }
 
     /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    @java.lang.Override
+    public boolean hasInstallCheck() {
+      return instance.hasInstallCheck();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.InstallCheck getInstallCheck() {
+      return instance.getInstallCheck();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    public Builder setInstallCheck(io.github.thisisthepy.dsa.control.v1.InstallCheck value) {
+      copyOnWrite();
+      instance.setInstallCheck(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    public Builder setInstallCheck(
+        io.github.thisisthepy.dsa.control.v1.InstallCheck.Builder builderForValue) {
+      copyOnWrite();
+      instance.setInstallCheck(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    public Builder mergeInstallCheck(io.github.thisisthepy.dsa.control.v1.InstallCheck value) {
+      copyOnWrite();
+      instance.mergeInstallCheck(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    public Builder clearInstallCheck() {
+      copyOnWrite();
+      instance.clearInstallCheck();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    @java.lang.Override
+    public boolean hasInstallVerdict() {
+      return instance.hasInstallVerdict();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.InstallVerdict getInstallVerdict() {
+      return instance.getInstallVerdict();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    public Builder setInstallVerdict(io.github.thisisthepy.dsa.control.v1.InstallVerdict value) {
+      copyOnWrite();
+      instance.setInstallVerdict(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    public Builder setInstallVerdict(
+        io.github.thisisthepy.dsa.control.v1.InstallVerdict.Builder builderForValue) {
+      copyOnWrite();
+      instance.setInstallVerdict(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    public Builder mergeInstallVerdict(io.github.thisisthepy.dsa.control.v1.InstallVerdict value) {
+      copyOnWrite();
+      instance.mergeInstallVerdict(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    public Builder clearInstallVerdict() {
+      copyOnWrite();
+      instance.clearInstallVerdict();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    @java.lang.Override
+    public boolean hasInstallPolicyState() {
+      return instance.hasInstallPolicyState();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.InstallPolicyState getInstallPolicyState() {
+      return instance.getInstallPolicyState();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    public Builder setInstallPolicyState(io.github.thisisthepy.dsa.control.v1.InstallPolicyState value) {
+      copyOnWrite();
+      instance.setInstallPolicyState(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    public Builder setInstallPolicyState(
+        io.github.thisisthepy.dsa.control.v1.InstallPolicyState.Builder builderForValue) {
+      copyOnWrite();
+      instance.setInstallPolicyState(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    public Builder mergeInstallPolicyState(io.github.thisisthepy.dsa.control.v1.InstallPolicyState value) {
+      copyOnWrite();
+      instance.mergeInstallPolicyState(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    public Builder clearInstallPolicyState() {
+      copyOnWrite();
+      instance.clearInstallPolicyState();
+      return this;
+    }
+
+    /**
      * <code>.dsa.control.v1.AddonImageRead addon_image_read = 414;</code>
      */
     @java.lang.Override
@@ -25050,6 +25350,9 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.AddonImageRead.class,
             io.github.thisisthepy.dsa.control.v1.AddonImagePart.class,
             io.github.thisisthepy.dsa.control.v1.DisplaySize.class,
+            io.github.thisisthepy.dsa.control.v1.InstallCheck.class,
+            io.github.thisisthepy.dsa.control.v1.InstallVerdict.class,
+            io.github.thisisthepy.dsa.control.v1.InstallPolicyState.class,
             io.github.thisisthepy.dsa.control.v1.GeocodeRequest.class,
             io.github.thisisthepy.dsa.control.v1.GeocodeResult.class,
             io.github.thisisthepy.dsa.control.v1.ShareToHost.class,
@@ -25134,7 +25437,7 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.DevicePortListening.class,
           };
           java.lang.String info =
-              "\u0000\u00f7\u0001\u0000\u0001\u0341\u00f7\u0000\u0000\u0000\u0001<\u0000\u0002<" +
+              "\u0000\u00fa\u0001\u0000\u0001\u0341\u00fa\u0000\u0000\u0000\u0001<\u0000\u0002<" +
               "\u0000\u0003<\u0000\u0004<\u0000\u0005<\u0000\u0006<\u0000\u0007<\u0000\b<\u0000" +
               "\t<\u0000\n<\u0000\u000b<\u0000\f<\u0000\r<\u0000\u000e<\u0000\u000f<\u0000\u0010" +
               "<\u0000\u0011<\u0000\u0012<\u0000\u0013<\u0000\u0014<\u0000\u0015<\u0000\u0016<\u0000" +
@@ -25156,20 +25459,20 @@ public  final class Envelope extends
               "<\u0000\u0161<\u0000\u0162<\u0000\u0179<\u0000\u017c<\u0000\u017d<\u0000\u017e<\u0000" +
               "\u017f<\u0000\u0192<\u0000\u0193<\u0000\u0194<\u0000\u0195<\u0000\u0196<\u0000\u0197" +
               "<\u0000\u0198<\u0000\u0199<\u0000\u019a<\u0000\u019b<\u0000\u019c<\u0000\u019d<\u0000" +
-              "\u019e<\u0000\u019f<\u0000\u01a0<\u0000\u01d6<\u0000\u01d7<\u0000\u01d8<\u0000\u01d9" +
-              "<\u0000\u026c<\u0000\u026d<\u0000\u026e<\u0000\u026f<\u0000\u0270<\u0000\u0271<\u0000" +
-              "\u0272<\u0000\u0273<\u0000\u0274<\u0000\u0275<\u0000\u0276<\u0000\u0277<\u0000\u0280" +
-              "<\u0000\u0281<\u0000\u0282<\u0000\u0283<\u0000\u0284<\u0000\u0285<\u0000\u0286<\u0000" +
-              "\u0287<\u0000\u0288<\u0000\u0289<\u0000\u028a<\u0000\u028b<\u0000\u028c<\u0000\u028d" +
-              "<\u0000\u028e<\u0000\u028f<\u0000\u0290<\u0000\u0291<\u0000\u0292<\u0000\u02a8<\u0000" +
-              "\u02a9<\u0000\u02aa<\u0000\u02ab<\u0000\u02ac<\u0000\u02b2<\u0000\u02b3<\u0000\u02c6" +
-              "<\u0000\u02cb<\u0000\u02da<\u0000\u02db<\u0000\u02e4<\u0000\u02e5<\u0000\u0320<\u0000" +
-              "\u0321<\u0000\u0322<\u0000\u0323<\u0000\u0324<\u0000\u0325<\u0000\u0326<\u0000\u0327" +
-              "<\u0000\u0328<\u0000\u0329<\u0000\u032a<\u0000\u032b<\u0000\u032c<\u0000\u032d<\u0000" +
-              "\u032e<\u0000\u032f<\u0000\u0330<\u0000\u0331<\u0000\u0332<\u0000\u0333<\u0000\u0334" +
-              "<\u0000\u0335<\u0000\u0336<\u0000\u0337<\u0000\u0338<\u0000\u0339<\u0000\u033a<\u0000" +
-              "\u033b<\u0000\u033c<\u0000\u033d<\u0000\u033e<\u0000\u033f<\u0000\u0340<\u0000\u0341" +
-              "<\u0000";
+              "\u019e<\u0000\u019f<\u0000\u01a0<\u0000\u01c2<\u0000\u01c3<\u0000\u01c4<\u0000\u01d6" +
+              "<\u0000\u01d7<\u0000\u01d8<\u0000\u01d9<\u0000\u026c<\u0000\u026d<\u0000\u026e<\u0000" +
+              "\u026f<\u0000\u0270<\u0000\u0271<\u0000\u0272<\u0000\u0273<\u0000\u0274<\u0000\u0275" +
+              "<\u0000\u0276<\u0000\u0277<\u0000\u0280<\u0000\u0281<\u0000\u0282<\u0000\u0283<\u0000" +
+              "\u0284<\u0000\u0285<\u0000\u0286<\u0000\u0287<\u0000\u0288<\u0000\u0289<\u0000\u028a" +
+              "<\u0000\u028b<\u0000\u028c<\u0000\u028d<\u0000\u028e<\u0000\u028f<\u0000\u0290<\u0000" +
+              "\u0291<\u0000\u0292<\u0000\u02a8<\u0000\u02a9<\u0000\u02aa<\u0000\u02ab<\u0000\u02ac" +
+              "<\u0000\u02b2<\u0000\u02b3<\u0000\u02c6<\u0000\u02cb<\u0000\u02da<\u0000\u02db<\u0000" +
+              "\u02e4<\u0000\u02e5<\u0000\u0320<\u0000\u0321<\u0000\u0322<\u0000\u0323<\u0000\u0324" +
+              "<\u0000\u0325<\u0000\u0326<\u0000\u0327<\u0000\u0328<\u0000\u0329<\u0000\u032a<\u0000" +
+              "\u032b<\u0000\u032c<\u0000\u032d<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000\u0331" +
+              "<\u0000\u0332<\u0000\u0333<\u0000\u0334<\u0000\u0335<\u0000\u0336<\u0000\u0337<\u0000" +
+              "\u0338<\u0000\u0339<\u0000\u033a<\u0000\u033b<\u0000\u033c<\u0000\u033d<\u0000\u033e" +
+              "<\u0000\u033f<\u0000\u0340<\u0000\u0341<\u0000";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

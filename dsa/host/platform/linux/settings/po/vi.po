@@ -2053,3 +2053,51 @@ msgstr "polkit không ghi lại quản trị viên đã phê duyệt"
 
 msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
 msgstr "polkit trên PC này không ghi lại quản trị viên đã phê duyệt yêu cầu root. Để ghi lại, hãy hạ mức nhật ký của polkit xuống INFO, có hiệu lực cho đến khi polkit khởi động lại: {0}"
+
+msgid "Managed by your organization"
+msgstr "Do tổ chức của bạn quản lý"
+
+msgid "Open (default)"
+msgstr "Mở (mặc định)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "Mọi lượt cài đặt đều được phép, như trên mọi Android."
+
+msgid "Block external APKs"
+msgstr "Chặn APK bên ngoài"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "Cho phép cài đặt từ một ứng dụng cửa hàng và các APK được ký bằng chứng chỉ có trong danh sách cho phép."
+
+msgid "Allowlist only"
+msgstr "Chỉ danh sách cho phép"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "Chỉ cài được APK ký bằng chứng chỉ có trong danh sách cho phép, kể cả từ ứng dụng cửa hàng."
+
+msgid "Any app this certificate signs"
+msgstr "Mọi ứng dụng do chứng chỉ này ký"
+
+msgid "Management"
+msgstr "Quản lý"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Các ứng dụng mà Android được cài. Áp dụng cho mọi người dùng của máy tính này.\nNới lỏng sẽ hỏi quyền của quản trị viên; thắt chặt thì không."
+
+msgid "The install policy was not changed"
+msgstr "Chính sách cài đặt chưa được thay đổi"
+
+msgid "Install allowlist"
+msgstr "Danh sách cho phép cài đặt"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "Ứng dụng ký bằng chứng chỉ trong danh sách cài được ở mọi chế độ.\nHãy nhập SHA-256 của chứng chỉ, rồi thêm tên gói sau một dấu cách để chỉ cho phép ứng dụng đó."
+
+msgid "Add a certificate"
+msgstr "Thêm chứng chỉ"
+
+msgid "The allowlist was not changed"
+msgstr "Danh sách cho phép chưa được thay đổi"
+
+msgid "The allowlist is empty."
+msgstr "Danh sách cho phép đang trống."

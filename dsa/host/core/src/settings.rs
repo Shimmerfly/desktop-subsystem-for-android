@@ -36,6 +36,8 @@
 //!                              "app_full_screen": {"fullscreen": "screen",
 //!                                                    "immersive": "window",
 //!                                                    "top_edge_reveal": false}}
+//! <dir>/install-policy.json  {"mode": "no-sideload", "allowlist": ["<sha256> <package>"]},
+//!                             the computer's install policy, while it is not open
 //! <dir>/users/<user>.app-windows.json
 //!                             the user's window settings for each app
 //! <dir>/users/<user>.arm-translation.json
@@ -68,6 +70,7 @@ use crate::arm_translation::{Package, Translator};
 use crate::file_share;
 use crate::games::GameSettings;
 use crate::gapps::GappsPackage;
+use crate::install_policy::{parse_allowlist, InstallPolicy, Mode};
 use crate::update::program::ReleaseChannel;
 use crate::widevine::WidevinePackage;
 
@@ -552,6 +555,23 @@ pub trait SettingsStore: Send + Sync {
         let _ = (user, key);
         Err("this service keeps no owner check keys".into())
     }
+    /// The computer's install policy: which installs Android lets through. Open, with an empty
+    /// allowlist, unless someone changed it.
+    fn install_policy(&self) -> Result<InstallPolicy, String> {
+        Ok(InstallPolicy::default())
+    }
+    /// Replaces the computer's install policy. Whether the caller may is the service's
+    /// question, not the store's.
+    fn set_install_policy(&self, policy: &InstallPolicy) -> Result<(), String> {
+        let _ = policy;
+        Err("this service keeps no install policy".into())
+    }
+    /// What the organization's policy locks for every user of the computer (the alternative
+    /// stores and microG, and Google Play). Nothing is locked unless an organization policy
+    /// says so; see [`crate::org_policy::ManagedSettings`].
+    fn locks(&self) -> crate::org_policy::Locked {
+        crate::org_policy::Locked::default()
+    }
 }
 
 /// An account's stored root approval state, kept per user in
@@ -571,6 +591,31 @@ impl RootApprovalFile {
         self.owner_key.is_empty()
             && crate::root_approval::ApprovalMode::from_code(&self.mode)
                 .is_none_or(|mode| mode == crate::root_approval::ApprovalMode::Admin)
+    }
+}
+
+/// The computer's install policy as `<dir>/install-policy.json` keeps it, while it is not the
+/// default (open, with no allowlist).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+struct InstallPolicyFile {
+    mode: String,
+    #[serde(default)]
+    allowlist: Vec<String>,
+}
+
+impl InstallPolicyFile {
+    fn of(policy: &InstallPolicy) -> InstallPolicyFile {
+        InstallPolicyFile {
+            mode: policy.mode.code().to_string(),
+            allowlist: policy.allowlist_text(),
+        }
+    }
+
+    fn policy(&self) -> Result<InstallPolicy, String> {
+        Ok(InstallPolicy {
+            mode: Mode::parse(&self.mode)?,
+            allowlist: parse_allowlist(&self.allowlist)?,
+        })
     }
 }
 
@@ -666,6 +711,10 @@ impl FileSettings {
 
     fn machine_file(&self) -> PathBuf {
         self.dir.join("machine.json")
+    }
+
+    fn install_policy_file(&self) -> PathBuf {
+        self.dir.join("install-policy.json")
     }
 
     fn user_file(&self, user: &str) -> Result<PathBuf, String> {
@@ -1052,6 +1101,33 @@ impl SettingsStore for FileSettings {
             })
     }
 
+    fn install_policy(&self) -> Result<InstallPolicy, String> {
+        let file = self.install_policy_file();
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        match read_json::<InstallPolicyFile>(&file)? {
+            None => Ok(InstallPolicy::default()),
+            Some(stored) => stored.policy().map_err(|why| {
+                format!(
+                    "the install policy in {} is not usable: {why}",
+                    file.display()
+                )
+            }),
+        }
+    }
+
+    fn set_install_policy(&self, policy: &InstallPolicy) -> Result<(), String> {
+        let file = self.install_policy_file();
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if *policy == InstallPolicy::default() {
+            return match std::fs::remove_file(&file) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("removing {}: {e}", file.display())),
+            };
+        }
+        write_json(&file, &InstallPolicyFile::of(policy))
+    }
+
     fn set_root_owner_key(&self, user: &str, key: Option<&[u8]>) -> Result<(), String> {
         let file = self.root_approval_file(user)?;
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1108,6 +1184,7 @@ pub struct MemorySettings {
     root_apps: Mutex<std::collections::HashMap<String, Vec<RootApp>>>,
     root_approval: Mutex<std::collections::HashMap<String, crate::root_approval::ApprovalMode>>,
     root_owner_keys: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    install_policy: Mutex<InstallPolicy>,
 }
 
 impl SettingsStore for MemorySettings {
@@ -1318,6 +1395,22 @@ impl SettingsStore for MemorySettings {
             .cloned())
     }
 
+    fn install_policy(&self) -> Result<InstallPolicy, String> {
+        Ok(self
+            .install_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone())
+    }
+
+    fn set_install_policy(&self, policy: &InstallPolicy) -> Result<(), String> {
+        *self
+            .install_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = policy.clone();
+        Ok(())
+    }
+
     fn set_root_owner_key(&self, user: &str, key: Option<&[u8]>) -> Result<(), String> {
         let mut all = self
             .root_owner_keys
@@ -1353,6 +1446,25 @@ mod tests {
             "freeze is off unless the user turns it on"
         );
         assert_eq!(store.machine(), MachineSettings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr45_the_install_policy_is_open_until_changed_and_is_kept() {
+        let dir = scratch("install-policy");
+        let store = FileSettings::new(&dir);
+        assert_eq!(store.install_policy().unwrap(), InstallPolicy::default());
+        let chosen = InstallPolicy {
+            mode: Mode::NoSideload,
+            allowlist: parse_allowlist(&[
+                "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99 com.example.notes",
+            ])
+            .unwrap(),
+        };
+        store.set_install_policy(&chosen).unwrap();
+        assert_eq!(FileSettings::new(&dir).install_policy().unwrap(), chosen);
+        store.set_install_policy(&InstallPolicy::default()).unwrap();
+        assert!(!dir.join("install-policy.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

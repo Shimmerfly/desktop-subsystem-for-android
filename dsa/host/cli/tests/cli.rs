@@ -1279,6 +1279,7 @@ fn pr3_the_settings_show_the_vulkan_driver_and_what_the_renderer_runs_on() {
     use dsa_host_core::graphics_state::GraphicsState;
     use dsa_host_core::host_api::SettingsReport;
     let report = SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings {
             vulkan_driver: "dozen".into(),
             ..Default::default()
@@ -1473,6 +1474,7 @@ fn fr28_the_settings_list_the_root_certificates_found_and_where() {
     use dsa_host_core::host_api::SettingsReport;
     use dsa_host_core::host_certificates::ImportedCertificate;
     let report = SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings::default(),
         facts: Default::default(),
         network: None,
@@ -1513,6 +1515,7 @@ fn fr5_the_touch_gestures_line_says_why_it_cannot_be_used_and_is_hidden_without_
     use dsa_host_core::host_api::SettingsReport;
     use dsa_host_core::touch_gestures::TouchGesturesState;
     let report = |state: TouchGesturesState| SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings::default(),
         facts: Default::default(),
         network: None,
@@ -4601,6 +4604,7 @@ fn fr29_android_files_open_as_a_dav_location_on_linux() {
 fn fr15_settings_say_where_program_updates_come_from() {
     use dsa_host_core::host_api::{ServiceFacts, SettingsReport};
     let report = SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings::default(),
         facts: ServiceFacts {
             version: "0.0.9".into(),
@@ -5039,6 +5043,7 @@ fn fr43_dsa_stores_json_lists_every_store_with_its_state() {
     };
     let json = dsa_cli::stores_json(&dsa_cli::store_rows(
         &[app],
+        true,
         false,
         &alt_stores::PlayPackages::default(),
     ));
@@ -5060,7 +5065,7 @@ fn fr43_dsa_stores_json_lists_every_store_with_its_state() {
 fn fr43_microg_and_google_play_exclude_each_other() {
     use dsa_host_core::alt_stores;
     // Google Play installed: microG's row says so, with the reason, and the app stores do not.
-    let rows = dsa_cli::store_rows(&[], true, &alt_stores::PlayPackages::default());
+    let rows = dsa_cli::store_rows(&[], true, true, &alt_stores::PlayPackages::default());
     let json = dsa_cli::stores_json(&rows);
     let stores = json["stores"].as_array().unwrap();
     assert_eq!(stores[3]["id"], "microg");
@@ -5085,13 +5090,52 @@ fn fr43_microg_and_google_play_exclude_each_other() {
         reinstall_needed: false,
         services_update_needed: false,
     };
-    let json = dsa_cli::gapps_json(&status, Some(alt_stores::Exclusion::MicrogInstalled));
+    let json = dsa_cli::gapps_json(
+        &status,
+        Some(alt_stores::Block::Exclusion(
+            alt_stores::Exclusion::MicrogInstalled,
+        )),
+    );
     assert_eq!(json["blocked_by"], "microg");
     assert!(json["blocked_reason"]
         .as_str()
         .unwrap()
         .contains("microG is installed"));
     assert!(dsa_cli::gapps_json(&status, None)["blocked_by"].is_null());
+}
+
+#[test]
+fn fr45_the_organization_lock_is_shown_before_the_microg_exclusion() {
+    use dsa_host_core::alt_stores;
+    // The policy forbids the alternative stores and microG while Google Play is installed:
+    // every row, microG's included, names the organization, not Google Play.
+    let rows = dsa_cli::store_rows(&[], false, true, &alt_stores::PlayPackages::default());
+    let json = dsa_cli::stores_json(&rows);
+    let stores = json["stores"].as_array().unwrap();
+    assert_eq!(stores.len(), 4);
+    for store in stores {
+        assert_eq!(store["blocked_by"], "organization", "{store}");
+        assert!(store["blocked_reason"]
+            .as_str()
+            .unwrap()
+            .contains("managed by your organization"));
+    }
+    let text = dsa_cli::describe_stores(&rows);
+    assert!(!text.contains("Google Play is installed"), "{text}");
+    // Google Play locked while microG is installed: the organization is named.
+    let status = dsa_host_core::host_api::GappsStatus {
+        package: None,
+        guest: None,
+        restart_needed: false,
+        reinstall_needed: false,
+        services_update_needed: false,
+    };
+    let json = dsa_cli::gapps_json(&status, Some(alt_stores::Block::OrganizationGooglePlay));
+    assert_eq!(json["blocked_by"], "organization");
+    assert!(json["blocked_reason"]
+        .as_str()
+        .unwrap()
+        .contains("google-play"));
 }
 
 /// LiteGapps' file host, from memory: one x86_64 build for API level 36.
@@ -5281,6 +5325,7 @@ fn fr15_dsa_settings_chooses_whether_to_take_prereleases() {
 
     use dsa_host_core::host_api::{ServiceFacts, SettingsReport};
     let report = |prereleases: bool, available: bool| SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings {
             prerelease_updates: prereleases,
             ..Default::default()
@@ -5322,6 +5367,7 @@ fn fr15_dsa_settings_chooses_whether_to_take_prereleases() {
 fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
     use dsa_host_core::host_api::{ServiceFacts, SettingsReport};
     let report = SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings {
             root_elevation: true,
             ..Default::default()
@@ -5366,6 +5412,7 @@ fn fr35_dsa_settings_says_when_polkit_does_not_record_the_approver() {
     use dsa_host_core::host_api::SettingsReport;
     use dsa_host_core::ui_text::root_approval::POLKIT_INFO_COMMAND;
     let report = |unrecorded: bool| SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings::default(),
         facts: Default::default(),
         network: None,
@@ -5405,6 +5452,7 @@ fn fr35_dsa_settings_names_the_approval_mode_in_one_plain_sentence() {
     use dsa_host_core::host_api::SettingsReport;
     for mode in ["admin", "owner"] {
         let report = SettingsReport {
+            install: Default::default(),
             settings: dsa_host_core::settings::Settings::default(),
             facts: Default::default(),
             network: None,
@@ -5424,4 +5472,67 @@ fn fr35_dsa_settings_names_the_approval_mode_in_one_plain_sentence() {
         assert!(line.contains(mode), "{line}");
         assert!(!line.contains("  "), "a run of spaces in: {line}");
     }
+}
+
+#[test]
+fn fr45_dsa_settings_sets_the_install_policy_and_refuses_what_the_organization_manages() {
+    use dsa_cli::Change;
+    use dsa_host_core::host_api::{HostApiService, ServiceFacts};
+    use dsa_host_core::install_policy::Mode;
+    use dsa_host_core::org_policy::{ManagedSettings, OrgPolicy, OrganizationPolicy};
+    use dsa_host_core::settings::MemorySettings;
+    assert_eq!(
+        parse(&args("settings set install-policy no-sideload"))
+            .unwrap()
+            .change,
+        Some(Change::InstallPolicy(Mode::NoSideload))
+    );
+    assert!(parse(&args("settings set install-policy closed")).is_err());
+    assert!(parse(&args("settings set install-allowlist-add nothex")).is_err());
+
+    let policy = OrganizationPolicy::fixed(OrgPolicy {
+        developer_mode: Some(false),
+        ..OrgPolicy::default()
+    });
+    let store = Arc::new(ManagedSettings::new(
+        Arc::new(MemorySettings::default()),
+        policy.clone(),
+    ));
+    let ((listener, _, _), endpoint) = local_pair();
+    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_settings(store, ServiceFacts::default())
+        .with_organization_policy(policy);
+    let _service = RunningService::start_service(listener, service);
+
+    let shown = json_of(&dsa(&endpoint, "settings --json"));
+    assert_eq!(shown["install_policy"], "open");
+    assert_eq!(shown["managed"][0], "developer-mode");
+    assert_eq!(shown["alternative_stores_allowed"], true);
+    // Tightening needs no approval.
+    let tightened = json_of(&dsa(
+        &endpoint,
+        "settings set install-policy no-sideload --json",
+    ));
+    assert_eq!(tightened["install_policy"], "no-sideload");
+    let entry = format!("{} com.example.notes", "ab".repeat(32));
+    // Removing what is not there says so.
+    let missing = dsa_words(
+        &endpoint,
+        &["settings", "set", "install-allowlist-remove", &entry],
+    );
+    assert!(!missing.status.success());
+    // A managed setting is refused with why.
+    let refused = dsa(&endpoint, "settings set developer-mode on");
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("managed by your organization"),
+        "{}",
+        stderr(&refused)
+    );
+    let text = stdout(&dsa(&endpoint, "settings"));
+    assert!(text.contains("Install policy: no-sideload"), "{text}");
+    assert!(
+        text.contains("Developer mode: off (adb port 58526) [managed by your organization]"),
+        "{text}"
+    );
 }

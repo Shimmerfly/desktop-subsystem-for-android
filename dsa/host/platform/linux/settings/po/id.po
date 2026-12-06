@@ -2053,3 +2053,51 @@ msgstr "polkit tidak mencatat administrator yang menyetujui"
 
 msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
 msgstr "polkit di PC ini tidak mencatat administrator mana yang menyetujui permintaan root. Untuk mencatatnya, turunkan tingkat log polkit ke INFO, yang berlaku hingga polkit dimulai ulang: {0}"
+
+msgid "Managed by your organization"
+msgstr "Dikelola oleh organisasi Anda"
+
+msgid "Open (default)"
+msgstr "Terbuka (default)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "Setiap penginstalan diizinkan, seperti di Android mana pun."
+
+msgid "Block external APKs"
+msgstr "Blokir APK eksternal"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "Penginstalan dari aplikasi toko diizinkan, begitu pula APK yang ditandatangani sertifikat di daftar izin."
+
+msgid "Allowlist only"
+msgstr "Hanya daftar izin"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "Hanya APK yang ditandatangani sertifikat di daftar izin yang terinstal, bahkan dari aplikasi toko."
+
+msgid "Any app this certificate signs"
+msgstr "Aplikasi apa pun yang ditandatangani sertifikat ini"
+
+msgid "Management"
+msgstr "Pengelolaan"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Aplikasi mana yang boleh diinstal Android. Ini berlaku untuk setiap pengguna komputer ini.\nMelonggarkannya meminta izin administrator; mengetatkannya tidak."
+
+msgid "The install policy was not changed"
+msgstr "Kebijakan penginstalan tidak diubah"
+
+msgid "Install allowlist"
+msgstr "Daftar izin penginstalan"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "Aplikasi yang ditandatangani sertifikat di daftar dapat diinstal dalam mode apa pun.\nMasukkan SHA-256 sertifikat, lalu nama paket setelah spasi untuk mengizinkan aplikasi itu saja."
+
+msgid "Add a certificate"
+msgstr "Tambahkan sertifikat"
+
+msgid "The allowlist was not changed"
+msgstr "Daftar izin tidak diubah"
+
+msgid "The allowlist is empty."
+msgstr "Daftar izin kosong."
