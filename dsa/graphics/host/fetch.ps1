@@ -129,6 +129,8 @@ git -C $GfxstreamDir clean -fdx
 # out of memory the GPU still has.
 # Without 0052 a driver that reports every device-local type host visible leaves the guest no type
 # an app need not map, and every image lands in host-visible memory.
+# Without 0053 every call a guest waits on wakes three renderer threads in turn, and its bytes are
+# copied between them, where the render thread could read and answer the guest itself.
 # A patch that does not apply stops the fetch.
 $PatchDir = Join-Path $RepoRoot "dsa/graphics/patches"
 $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
@@ -179,7 +181,8 @@ $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0049-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0050-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0051-*.patch") +
-    @(Get-ChildItem -Path $PatchDir -Filter "0052-*.patch")
+    @(Get-ChildItem -Path $PatchDir -Filter "0052-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0053-*.patch")
 foreach ($Patch in $Patches) {
     Write-Host "Applying patch: $($Patch.Name)"
     git -C $GfxstreamDir apply --recount $Patch.FullName

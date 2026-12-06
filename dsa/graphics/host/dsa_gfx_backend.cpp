@@ -16,7 +16,6 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "aemu/base/system/System.h"
@@ -27,7 +26,10 @@
 #include "render-utils/RenderChannel.h"
 #include "render-utils/Renderer.h"
 #include "FrameBuffer.h"
+#include "RenderChannelImpl.h"
+#include "RenderThread.h"
 #include "RenderThreadInfo.h"
+#include "dsa_direct_stream.h"
 #include "dsa_graphics_memory.h"
 #include "vulkan/VkCommonOperations.h"
 #include "vulkan/VkDecoderGlobalState.h"
@@ -616,6 +618,32 @@ extern "C" DSA_GFX_EXPORT int dsa_gfx_channel_read(void* handle, void* buf, size
     }
 }
 
+/* The guest stream a render thread reads and answers itself (dsa_direct_stream.h). */
+struct DirectStreamUser {
+    dsa_stream_read_fn read_cb;
+    dsa_stream_write_fn write_cb;
+    void* user_data;
+};
+
+static int direct_stream_read(void* user, void* buf, size_t count) {
+    auto* stream = static_cast<DirectStreamUser*>(user);
+    int n = 0;
+    do {
+        n = stream->read_cb(stream->user_data, buf, count);
+    } while (n == 0);
+    if (n > 0) {
+        /* The guest's commands may leave the renderer's trim work (buffers it closed, objects
+         * it destroyed): the trim wakes, if it sleeps (dsa_trim_wake.h). */
+        dsa_gfx_trim_work();
+    }
+    return n;
+}
+
+static int direct_stream_write(void* user, const void* buf, size_t count) {
+    auto* stream = static_cast<DirectStreamUser*>(user);
+    return stream->write_cb(stream->user_data, buf, count);
+}
+
 extern "C" DSA_GFX_EXPORT int dsa_gfx_serve_stream(dsa_stream_read_fn read_cb,
                                                   dsa_stream_write_fn write_cb,
                                                   void* user_data) {
@@ -630,79 +658,46 @@ extern "C" DSA_GFX_EXPORT int dsa_gfx_serve_stream(dsa_stream_read_fn read_cb,
     if (!channel) {
         return -2;
     }
+    auto* impl = static_cast<gfxstream::RenderChannelImpl*>(channel.get());
 
-    std::atomic<bool> stopped{false};
-    const auto channel_stopped = [&channel] {
-        return (channel->state() & gfxstream::RenderChannel::State::Stopped) !=
-               gfxstream::RenderChannel::State::Empty;
-    };
+    /* The render thread reads the guest's socket and writes its answers there itself: a call
+     * the guest waits on wakes that one thread, and no bytes are queued or copied between
+     * threads (dsa_direct_stream.h, patch 0053). It is registered before anything is read from
+     * the guest, and an empty buffer wakes the render thread, which waits on the channel for
+     * the guest's first bytes, so that it takes the stream instead. */
+    DirectStreamUser user{read_cb, write_cb, user_data};
+    const dsa::DirectStream direct{direct_stream_read, direct_stream_write, &user};
+    dsa::directStreams().add(impl, &direct);
+    channel->tryWrite(gfxstream::RenderChannel::Buffer());
 
-    /* Thread 1: pump Host -> Guest. It sleeps until the render thread has an answer for the
-     * guest or the channel stops: a guest process that sends nothing wakes nothing here. */
-    std::thread host_to_guest([&]() {
-        dsa_gfx_name_thread("dsa-gfx-reply");
-        for (;;) {
-            gfxstream::RenderChannel::Buffer out_buf;
-            const auto res = channel->tryRead(&out_buf);
-            if (res == gfxstream::RenderChannel::IoResult::TryAgain) {
-                if (channel_stopped()) {
-                    break;
-                }
-                channel->waitUntilReadable();
-                continue;
-            }
-            if (res != gfxstream::RenderChannel::IoResult::Ok) {
-                break;
-            }
+    /* This thread sleeps until the channel stops: the guest closed the stream, the renderer
+     * ended it (a fatal guest command, a failed write), or the window manager stopped it. Only
+     * a reply that went into the channel before the render thread took the stream would wake
+     * it earlier; it goes to the guest in order. */
+    for (;;) {
+        gfxstream::RenderChannel::Buffer out_buf;
+        const auto res = channel->tryRead(&out_buf);
+        if (res == gfxstream::RenderChannel::IoResult::Ok) {
             if (out_buf.size() > 0 && write_cb(user_data, out_buf.data(), out_buf.size()) < 0) {
                 break;
             }
-        }
-        stopped.store(true, std::memory_order_relaxed);
-        channel->stop();
-        /* The calling thread may be waiting for the guest's next bytes, with no time limit:
-         * closing the stream ends that wait (dsa_stream_write_fn). */
-        write_cb(user_data, nullptr, 0);
-    });
-
-    /* Calling thread: pump Guest -> Host. Its reads wait for the guest with no time limit and
-     * end when the stream closes. */
-    std::vector<char> in_buf(64 * 1024);
-    while (!stopped.load(std::memory_order_relaxed)) {
-        int n = read_cb(user_data, in_buf.data(), in_buf.size());
-        if (n < 0) {
-            stopped.store(true, std::memory_order_relaxed);
-            channel->stop();
-            break;
-        }
-        if (n == 0) {
             continue;
         }
-        /* The guest's commands may leave the renderer's trim work (buffers it closed, objects
-         * it destroyed): the trim wakes, if it sleeps (dsa_trim_wake.h). */
-        dsa_gfx_trim_work();
-        gfxstream::RenderChannel::Buffer buf(in_buf.data(), in_buf.data() + n);
-        auto res = channel->tryWrite(std::move(buf));
-        while (res == gfxstream::RenderChannel::IoResult::TryAgain && !stopped.load(std::memory_order_relaxed)) {
-            channel->waitUntilWritable();
-            if (channel_stopped()) {
-                stopped.store(true, std::memory_order_relaxed);
-                break;
-            }
-            res = channel->tryWrite(std::move(buf));
-        }
-        if (res == gfxstream::RenderChannel::IoResult::Error) {
-            stopped.store(true, std::memory_order_relaxed);
+        if (res != gfxstream::RenderChannel::IoResult::TryAgain ||
+            (channel->state() & gfxstream::RenderChannel::State::Stopped) !=
+                gfxstream::RenderChannel::State::Empty) {
             break;
         }
+        channel->waitUntilReadable();
     }
 
-    stopped.store(true, std::memory_order_relaxed);
-    /* Wakes the host to guest pump from its wait, which then ends. */
+    /* Closing the stream ends a read the render thread may still wait in (a write of nothing,
+     * dsa_stream_write_fn). The stream's callbacks are not called once the render thread has
+     * finished, so only then do they go. */
     channel->stop();
-    if (host_to_guest.joinable()) {
-        host_to_guest.join();
-    }
+    write_cb(user_data, nullptr, 0);
+    impl->renderThread()->waitForFinished();
+    dsa::directStreams().remove(impl);
     return 0;
 }
 
