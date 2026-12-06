@@ -8,9 +8,10 @@
 // A connection carries requests and their responses, until the client sends WatchTasks.
 // From the answer to that request on, the connection carries only TaskEvent frames from
 // the service; a client that sends anything more on it is disconnected. In the same way,
-// from the answer to StreamInput on, the connection carries only PointerEvent, KeyEvent and
-// text input frames (ImeComposition, ImeCommit, ImeDeleteSurrounding, ImeSetSelection and
-// ImeSetComposingRegion) from the client, and the service answers none of them.
+// from the answer to StreamInput on, the connection carries only PointerEvent, KeyEvent, text
+// input frames (ImeComposition, ImeCommit, ImeDeleteSurrounding, ImeSetSelection and
+// ImeSetComposingRegion) and pointer capture frames (PointerCapture, CapturedPointer) from the
+// client, and the service answers none of them.
 // From the answer to WatchLog on, the connection carries only LogEntries frames from the
 // service, and from the answer to CollectDiagnostics on, only DiagnosticsData frames.
 //
@@ -316,8 +317,8 @@ message RequestTaskFrame {
 }
 
 // Turns the connection into a stream of input for the caller's Android: after the answer
-// (Done), the client sends only PointerEvent, KeyEvent and text input frames, which the
-// service passes on as they come, without answering them. Input is never waited on, so a pointer that moves
+// (Done), the client sends only PointerEvent, KeyEvent, text input and pointer capture frames,
+// which the service passes on as they come, without answering them. Input is never waited on, so a pointer that moves
 // fast is not held back by the answers.
 message StreamInput {}
 
@@ -1554,6 +1555,29 @@ message ImeSetComposingRegion {
   uint32 end = 3;
 }
 
+// Whether a view of an app in a task holds pointer capture (the control protocol's
+// PointerCapture). From the service, in a TaskEvent: the app took it (`captured`) or it ended.
+// From the client, sent on a connection that streams input with `captured` clear only: the
+// task's window lost the focus, was minimized or closed, and Android is to end the app's capture.
+message PointerCapture {
+  int32 task_id = 1;
+  bool captured = 2;
+}
+
+// The mouse in a task's window while the task holds pointer capture, sent on a connection that
+// streams input: the mouse's own motion since the previous one, without the host's pointer
+// acceleration (positive `dx` to the right, positive `dy` toward the user), the buttons held
+// after it as PointerEvent.buttons counts them, and the wheel's turn in notches as
+// PointerEvent.scroll_x and scroll_y count it.
+message CapturedPointer {
+  int32 task_id = 1;
+  float dx = 2;
+  float dy = 3;
+  uint32 buttons = 4;
+  float scroll_x = 5;
+  float scroll_y = 6;
+}
+
 // A rectangle in Android display pixels: left and top inclusive, right and bottom
 // exclusive.
 message Rect {
@@ -1908,6 +1932,8 @@ message TaskEvent {
     // An app asks for one of its shortcuts on the desktop. It is passed on as it comes and is
     // not part of the tasks a late watcher starts from.
     PinShortcutRequest pin_shortcut = 8;
+    // Whether a view of the task's app holds pointer capture now.
+    PointerCapture pointer_capture = 9;
   }
 }
 
@@ -3727,6 +3753,8 @@ message Envelope {
     ImeDeleteSurrounding ime_delete_surrounding = 333;
     ImeSetSelection ime_set_selection = 334;
     ImeSetComposingRegion ime_set_composing_region = 335;
+    PointerCapture pointer_capture = 336;
+    CapturedPointer captured_pointer = 337;
     OpenLink open_link = 12;
     FileChunk file_chunk = 13;
     ClipboardText clipboard_text = 11;

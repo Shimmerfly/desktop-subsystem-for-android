@@ -396,6 +396,20 @@ std::map<std::string, v1::Envelope> Cases() {
     region->set_start(0);
     region->set_end(1);
   }
+  {
+    v1::PointerCapture* capture = cases["pointer_capture"].mutable_pointer_capture();
+    capture->set_task_id(42);
+    capture->set_captured(true);
+  }
+  cases["pointer_capture_released"].mutable_pointer_capture()->set_task_id(42);
+  {
+    v1::CapturedPointer* captured = cases["captured_pointer"].mutable_captured_pointer();
+    captured->set_task_id(42);
+    captured->set_dx(1.5f);
+    captured->set_dy(-2.0f);
+    captured->set_buttons(1);
+    captured->set_scroll_y(0.5f);
+  }
   cases["screen_state_off"].mutable_screen_state()->set_on(false);
   cases["screen_state_on"].mutable_screen_state()->set_on(true);
   {

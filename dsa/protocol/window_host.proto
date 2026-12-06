@@ -260,6 +260,18 @@ message ImeEditor {
   uint32 composition_end = 8;
 }
 
+// Window manager to window host: whether a view of the task's app holds pointer capture
+// (View.requestPointerCapture), as a game that turns its view with the mouse asks for. While it
+// does and the window is the active one, the window hides the pointer over itself, keeps it
+// inside its client area, and sends the mouse's own motion, buttons and wheel to Android as
+// captured pointer input instead of its pointer events. When the window loses the focus, is
+// minimized or closes while the app holds capture, the window asks Android to end it, so the user
+// always gets the pointer back. Sent on each change; a window opens without it.
+message SetPointerCapture {
+  int32 task_id = 1;
+  bool captured = 2;
+}
+
 // Window host to window manager: the task's window was minimized (`shown` false), or shown
 // again after it was. A window that opens is shown until it says otherwise.
 message WindowShown {
@@ -636,5 +648,6 @@ message Envelope {
     SurfaceCall surface_call = 67;
     SurfaceAnswer surface_answer = 68;
     WindowHeld window_held = 69;
+    SetPointerCapture set_pointer_capture = 70;
   }
 }

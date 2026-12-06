@@ -49,6 +49,7 @@ use dsa_protocol::control::{
 use dsa_protocol::control::{
     DevicePortListening, GuestDiskReserve, GuestDiskSpace, GuestDiskSpaceQuery,
 };
+use dsa_protocol::control::{CapturedPointer, PointerCapture};
 use dsa_protocol::control::{GuestSharedMemory, VideoSlotReturned};
 use dsa_protocol::control::{NotificationButton, NotificationButtonClicked};
 use dsa_protocol::control::{
@@ -495,6 +496,31 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 scroll_x: 0.5,
                 scroll_y: -1.0,
                 ..PointerEvent::default()
+            })),
+        ),
+        (
+            "pointer_capture",
+            wrap(Body::PointerCapture(PointerCapture {
+                task_id: 42,
+                captured: true,
+            })),
+        ),
+        (
+            "pointer_capture_released",
+            wrap(Body::PointerCapture(PointerCapture {
+                task_id: 42,
+                captured: false,
+            })),
+        ),
+        (
+            "captured_pointer",
+            wrap(Body::CapturedPointer(CapturedPointer {
+                task_id: 42,
+                dx: 1.5,
+                dy: -2.0,
+                buttons: 1,
+                scroll_x: 0.0,
+                scroll_y: 0.5,
             })),
         ),
         (
