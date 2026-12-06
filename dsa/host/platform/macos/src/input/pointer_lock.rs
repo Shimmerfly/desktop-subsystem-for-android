@@ -3,14 +3,35 @@
 //!
 //! While the pointer is locked it is hidden (`NSCursor hide`), put in the middle of the window's
 //! content (`CGWarpMouseCursorPosition`) and held there: the mouse no longer moves it
-//! (`CGAssociateMouseAndMouseCursorPosition(false)`), so it never leaves the window, while the
-//! window's mouse events still come, each with the mouse's motion in its deltas (`deltaX`,
-//! `deltaY`). Unlocking lets the mouse move the pointer again and shows it.
+//! (`CGAssociateMouseAndMouseCursorPosition(false)`), so it never leaves the window. Unlocking
+//! lets the mouse move the pointer again and shows it.
+//!
+//! The mouse's motion while locked is read raw, as Android gives a captured mouse's: the counts
+//! each mouse reports on IOKit's HID interface (`IOHIDManager`, the generic desktop X and Y of
+//! every mouse and pointing device), before the system's pointer speed and acceleration, which
+//! the window's mouse events (`deltaX`, `deltaY`) carry. The manager is made, opened and put on
+//! the main run loop when the lock begins, and closed and released when it ends, so nothing is
+//! read and nothing runs while no window holds the pointer. The run loop delivers each report's
+//! values as they come; a run loop observer takes what one turn of the loop brought as one
+//! motion ([`HidMotion`]), once the turn's sources are done, so a report's X and Y go together
+//! and no timer waits for anything.
+//!
+//! A trackpad has no counts of its own (its fingers move the pointer), so its motion still comes
+//! from the window's events (subtype `NSEventSubtypeTouch`). While the HID manager has matched
+//! no mouse, the window's deltas are the motion; if it cannot be opened at all, that is logged
+//! and they stay the motion for the lock.
+
+use std::cell::RefCell;
+use std::ffi::c_void;
 
 use objc2::msg_send;
+use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 
-use crate::objc::{class, CGPoint, CGRect};
+use super::pointer::HidMotion;
+use crate::objc::{class, ns_string, CGPoint, CGRect};
+
+type CFTypeRef = *const c_void;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
@@ -19,12 +40,95 @@ extern "C" {
     fn CGWarpMouseCursorPosition(position: CGPoint) -> i32;
 }
 
-/// Hides the pointer, puts it in the middle of `view` and holds it there.
+#[link(name = "IOKit", kind = "framework")]
+extern "C" {
+    fn IOHIDManagerCreate(allocator: CFTypeRef, options: u32) -> CFTypeRef;
+    fn IOHIDManagerSetDeviceMatchingMultiple(manager: CFTypeRef, multiple: CFTypeRef);
+    fn IOHIDManagerRegisterDeviceMatchingCallback(
+        manager: CFTypeRef,
+        callback: Option<DeviceCallback>,
+        context: *mut c_void,
+    );
+    fn IOHIDManagerRegisterDeviceRemovalCallback(
+        manager: CFTypeRef,
+        callback: Option<DeviceCallback>,
+        context: *mut c_void,
+    );
+    fn IOHIDManagerRegisterInputValueCallback(
+        manager: CFTypeRef,
+        callback: Option<ValueCallback>,
+        context: *mut c_void,
+    );
+    fn IOHIDManagerScheduleWithRunLoop(manager: CFTypeRef, run_loop: CFTypeRef, mode: CFTypeRef);
+    fn IOHIDManagerUnscheduleFromRunLoop(manager: CFTypeRef, run_loop: CFTypeRef, mode: CFTypeRef);
+    /// The result is an `IOReturn`, 0 on success.
+    fn IOHIDManagerOpen(manager: CFTypeRef, options: u32) -> i32;
+    fn IOHIDManagerClose(manager: CFTypeRef, options: u32) -> i32;
+    fn IOHIDValueGetElement(value: CFTypeRef) -> CFTypeRef;
+    fn IOHIDValueGetIntegerValue(value: CFTypeRef) -> isize;
+    fn IOHIDElementGetUsagePage(element: CFTypeRef) -> u32;
+    fn IOHIDElementGetUsage(element: CFTypeRef) -> u32;
+    /// A `Boolean`.
+    fn IOHIDElementIsRelative(element: CFTypeRef) -> u8;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    static kCFRunLoopCommonModes: CFTypeRef;
+    fn CFRunLoopGetMain() -> CFTypeRef;
+    fn CFRunLoopObserverCreate(
+        allocator: CFTypeRef,
+        activities: usize,
+        repeats: u8,
+        order: isize,
+        callout: ObserverCallback,
+        context: *const c_void,
+    ) -> CFTypeRef;
+    fn CFRunLoopAddObserver(run_loop: CFTypeRef, observer: CFTypeRef, mode: CFTypeRef);
+    fn CFRunLoopObserverInvalidate(observer: CFTypeRef);
+    fn CFRelease(object: CFTypeRef);
+}
+
+/// `IOHIDDeviceCallback`: (context, result, sender, device).
+type DeviceCallback = unsafe extern "C" fn(*mut c_void, i32, *mut c_void, CFTypeRef);
+/// `IOHIDValueCallback`: (context, result, sender, value).
+type ValueCallback = unsafe extern "C" fn(*mut c_void, i32, *mut c_void, CFTypeRef);
+/// `CFRunLoopObserverCallBack`: (observer, activity, info).
+type ObserverCallback = unsafe extern "C" fn(CFTypeRef, usize, *mut c_void);
+
+/// `kCFRunLoopBeforeTimers | kCFRunLoopBeforeWaiting`: the start of each turn of the run loop,
+/// which follows the turn that handled a device's report, and the moment it would sleep.
+const TURN_DONE: usize = (1 << 1) | (1 << 5);
+/// The generic desktop usages of a mouse and of a pointing device.
+const USAGE_MOUSE: i32 = 0x02;
+const USAGE_POINTER: i32 = 0x01;
+
+/// What reads one locked window's mouse.
+struct RawReader {
+    /// The window's content view, kept while the reader lives; the motion goes to it.
+    view: Retained<AnyObject>,
+    on_motion: fn(&AnyObject, f32, f32),
+    /// The HID manager and the run loop observer; null when the manager could not be opened.
+    manager: CFTypeRef,
+    observer: CFTypeRef,
+    /// The mice the manager has matched and not seen removed.
+    devices: usize,
+    motion: HidMotion,
+}
+
+thread_local! {
+    /// The reader of the window whose pointer is locked; there is at most one, on the main
+    /// thread, where the locks and the run loop's callbacks are.
+    static READER: RefCell<Option<RawReader>> = const { RefCell::new(None) };
+}
+
+/// Hides the pointer, puts it in the middle of `view`, holds it there, and starts reading the
+/// mouse's raw motion, which goes to `on_motion` with the view.
 ///
 /// # Safety
 ///
 /// `view` is a view in a window, on the main thread.
-pub unsafe fn lock(view: &AnyObject) {
+pub unsafe fn lock(view: &AnyObject, on_motion: fn(&AnyObject, f32, f32)) {
     if let Some(middle) = middle_on_display(view) {
         CGWarpMouseCursorPosition(middle);
     }
@@ -37,17 +141,191 @@ pub unsafe fn lock(view: &AnyObject) {
     if let Ok(cursors) = class(c"NSCursor") {
         let _: () = msg_send![cursors, hide];
     }
+    stop_reading();
+    start_reading(view, on_motion);
 }
 
-/// Lets the mouse move the pointer again and shows it.
+/// Stops reading the mouse, lets it move the pointer again and shows it.
 ///
 /// # Safety
 ///
 /// On the main thread, once for each [`lock`].
 pub unsafe fn unlock() {
+    stop_reading();
     CGAssociateMouseAndMouseCursorPosition(1);
     if let Ok(cursors) = class(c"NSCursor") {
         let _: () = msg_send![cursors, unhide];
+    }
+}
+
+/// Whether a mouse's motion while the pointer is locked comes from its raw HID counts. When it
+/// does, the window's mouse events carry the same motion accelerated and are not used for it;
+/// a trackpad's still are.
+pub fn reads_raw_motion() -> bool {
+    READER.with(|reader| {
+        reader
+            .borrow()
+            .as_ref()
+            .is_some_and(|reader| !reader.manager.is_null() && reader.devices > 0)
+    })
+}
+
+/// Makes, opens and schedules the HID manager for the lock of `view`.
+unsafe fn start_reading(view: &AnyObject, on_motion: fn(&AnyObject, f32, f32)) {
+    let Some(view_kept) = Retained::retain(view as *const AnyObject as *mut AnyObject) else {
+        return;
+    };
+    let mut reader = RawReader {
+        view: view_kept,
+        on_motion,
+        manager: std::ptr::null(),
+        observer: std::ptr::null(),
+        devices: 0,
+        motion: HidMotion::default(),
+    };
+    let manager = IOHIDManagerCreate(std::ptr::null(), 0);
+    if manager.is_null() {
+        eprintln!(
+            "pointer lock: macOS made no HID manager; a game that holds the pointer gets the \
+             cursor's accelerated motion"
+        );
+        READER.with(|slot| *slot.borrow_mut() = Some(reader));
+        return;
+    }
+    let matching = mice_matching();
+    IOHIDManagerSetDeviceMatchingMultiple(
+        manager,
+        Retained::as_ptr(&matching) as *const AnyObject as CFTypeRef,
+    );
+    IOHIDManagerRegisterDeviceMatchingCallback(manager, Some(device_matched), std::ptr::null_mut());
+    IOHIDManagerRegisterDeviceRemovalCallback(manager, Some(device_removed), std::ptr::null_mut());
+    IOHIDManagerRegisterInputValueCallback(manager, Some(input_value), std::ptr::null_mut());
+    let run_loop = CFRunLoopGetMain();
+    IOHIDManagerScheduleWithRunLoop(manager, run_loop, kCFRunLoopCommonModes);
+    // The reader is in place before the manager opens: opening reports the mice already there.
+    reader.manager = manager;
+    READER.with(|slot| *slot.borrow_mut() = Some(reader));
+    let opened = IOHIDManagerOpen(manager, 0);
+    if opened != 0 {
+        eprintln!(
+            "pointer lock: macOS did not open the mice for reading (IOReturn {opened:#x}); a game \
+             that holds the pointer gets the cursor's accelerated motion"
+        );
+        IOHIDManagerUnscheduleFromRunLoop(manager, run_loop, kCFRunLoopCommonModes);
+        CFRelease(manager);
+        READER.with(|slot| {
+            if let Some(reader) = slot.borrow_mut().as_mut() {
+                reader.manager = std::ptr::null();
+                reader.devices = 0;
+            }
+        });
+        return;
+    }
+    let observer = CFRunLoopObserverCreate(
+        std::ptr::null(),
+        TURN_DONE,
+        1,
+        0,
+        turn_done,
+        std::ptr::null(),
+    );
+    if !observer.is_null() {
+        CFRunLoopAddObserver(run_loop, observer, kCFRunLoopCommonModes);
+    }
+    READER.with(|slot| {
+        if let Some(reader) = slot.borrow_mut().as_mut() {
+            reader.observer = observer;
+        }
+    });
+}
+
+/// Closes and releases the HID manager and the observer, if a reader runs.
+unsafe fn stop_reading() {
+    let Some(reader) = READER.with(|slot| slot.borrow_mut().take()) else {
+        return;
+    };
+    if !reader.observer.is_null() {
+        CFRunLoopObserverInvalidate(reader.observer);
+        CFRelease(reader.observer);
+    }
+    if !reader.manager.is_null() {
+        IOHIDManagerUnscheduleFromRunLoop(
+            reader.manager,
+            CFRunLoopGetMain(),
+            kCFRunLoopCommonModes,
+        );
+        IOHIDManagerClose(reader.manager, 0);
+        CFRelease(reader.manager);
+    }
+}
+
+/// The devices to read: every mouse and pointing device on the generic desktop page.
+unsafe fn mice_matching() -> Retained<AnyObject> {
+    let numbers = class(c"NSNumber").expect("Foundation has NSNumber");
+    let dictionaries = class(c"NSMutableDictionary").expect("Foundation has NSMutableDictionary");
+    let arrays = class(c"NSArray").expect("Foundation has NSArray");
+    let page_key = ns_string("DeviceUsagePage");
+    let usage_key = ns_string("DeviceUsage");
+    let page: *mut AnyObject = msg_send![numbers, numberWithInt: 0x01i32];
+    let mut each: Vec<*mut AnyObject> = Vec::new();
+    for usage in [USAGE_MOUSE, USAGE_POINTER] {
+        let usage: *mut AnyObject = msg_send![numbers, numberWithInt: usage];
+        let dictionary: *mut AnyObject = msg_send![dictionaries, dictionary];
+        let _: () = msg_send![dictionary, setObject: page, forKey: &*page_key];
+        let _: () = msg_send![dictionary, setObject: usage, forKey: &*usage_key];
+        each.push(dictionary);
+    }
+    let array: *mut AnyObject =
+        msg_send![arrays, arrayWithObjects: each.as_ptr(), count: each.len()];
+    Retained::retain(array).expect("NSArray makes an array")
+}
+
+unsafe extern "C" fn device_matched(_: *mut c_void, _: i32, _: *mut c_void, _: CFTypeRef) {
+    READER.with(|slot| {
+        if let Some(reader) = slot.borrow_mut().as_mut() {
+            reader.devices += 1;
+        }
+    });
+}
+
+unsafe extern "C" fn device_removed(_: *mut c_void, _: i32, _: *mut c_void, _: CFTypeRef) {
+    READER.with(|slot| {
+        if let Some(reader) = slot.borrow_mut().as_mut() {
+            reader.devices = reader.devices.saturating_sub(1);
+        }
+    });
+}
+
+unsafe extern "C" fn input_value(_: *mut c_void, _: i32, _: *mut c_void, value: CFTypeRef) {
+    if value.is_null() {
+        return;
+    }
+    let element = IOHIDValueGetElement(value);
+    if element.is_null() {
+        return;
+    }
+    let page = IOHIDElementGetUsagePage(element);
+    let usage = IOHIDElementGetUsage(element);
+    let relative = IOHIDElementIsRelative(element) != 0;
+    let count = IOHIDValueGetIntegerValue(value) as i64;
+    READER.with(|slot| {
+        if let Some(reader) = slot.borrow_mut().as_mut() {
+            reader.motion.value(page, usage, relative, count);
+        }
+    });
+}
+
+/// A turn of the run loop is done: the motion it brought goes to the view, as one report.
+unsafe extern "C" fn turn_done(_: CFTypeRef, _: usize, _: *mut c_void) {
+    // Taken out first: the motion's handling may end the lock, which drops the reader.
+    let taken = READER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let reader = slot.as_mut()?;
+        let (dx, dy) = reader.motion.take()?;
+        Some((reader.view.clone(), reader.on_motion, dx, dy))
+    });
+    if let Some((view, on_motion, dx, dy)) = taken {
+        on_motion(&view, dx, dy);
     }
 }
 

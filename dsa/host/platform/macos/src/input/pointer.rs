@@ -69,9 +69,74 @@ pub fn pen_tilt((x, y): (f64, f64)) -> (f32, f32) {
     (degrees(x), -degrees(y))
 }
 
+/// `NSEventSubtypeTouch`: a mouse event that a finger on a trackpad made.
+pub const SUBTYPE_TOUCH: i16 = 3;
+
+/// The HID usage page of the generic desktop controls, and its relative X and Y axes: a mouse's
+/// motion in its own counts, before the system's pointer speed and acceleration.
+pub const HID_GENERIC_DESKTOP: u32 = 0x01;
+pub const HID_X: u32 = 0x30;
+pub const HID_Y: u32 = 0x31;
+
+/// A mouse's raw motion while the pointer is locked, gathered from its HID input values
+/// (IOKit's `IOHIDValue`s) until the run loop has delivered all of one report.
+///
+/// A report's X and Y come as separate values, one after the other, in the same turn of the
+/// run loop; they are summed here and taken ([`HidMotion::take`]) once that turn's sources are
+/// done, so an app gets one captured motion per report with both axes, as Android's input
+/// reader makes one per report of a real mouse. The counts are the mouse's own: positive X to
+/// the right, positive Y toward the user, with no scaling.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HidMotion {
+    dx: i64,
+    dy: i64,
+}
+
+impl HidMotion {
+    /// One input value of an element on `page` with `usage`, `relative` when the element
+    /// reports changes rather than places (a mouse's axes do; a tablet's do not).
+    pub fn value(&mut self, page: u32, usage: u32, relative: bool, count: i64) {
+        if page != HID_GENERIC_DESKTOP || !relative {
+            return;
+        }
+        match usage {
+            HID_X => self.dx = self.dx.saturating_add(count),
+            HID_Y => self.dy = self.dy.saturating_add(count),
+            _ => {}
+        }
+    }
+
+    /// The motion gathered since the last take, as (dx, dy); `None` when the mouse has not
+    /// moved.
+    pub fn take(&mut self) -> Option<(f32, f32)> {
+        let motion = std::mem::take(self);
+        (motion != HidMotion::default()).then_some((motion.dx as f32, motion.dy as f32))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr5_captured_motion_on_macos_is_the_mouses_raw_counts() {
+        let mut motion = HidMotion::default();
+        // One report: X then Y, as the HID values come. The counts go as they are, with none of
+        // the pointer speed or acceleration the system gives the cursor.
+        motion.value(HID_GENERIC_DESKTOP, HID_X, true, 3);
+        motion.value(HID_GENERIC_DESKTOP, HID_Y, true, -2);
+        // A button, a wheel and an absolute axis (a tablet's) are not motion.
+        motion.value(0x09, 0x01, false, 1);
+        motion.value(HID_GENERIC_DESKTOP, 0x38, true, 1);
+        motion.value(HID_GENERIC_DESKTOP, HID_X, false, 500);
+        assert_eq!(motion.take(), Some((3.0, -2.0)));
+        // Taken once; nothing moved since.
+        assert_eq!(motion.take(), None);
+        // Two reports in one turn of the run loop add up.
+        motion.value(HID_GENERIC_DESKTOP, HID_X, true, 1);
+        motion.value(HID_GENERIC_DESKTOP, HID_X, true, 1);
+        assert_eq!(motion.take(), Some((2.0, 0.0)));
+    }
 
     #[test]
     fn fr5_a_pens_tilt_is_in_degrees_toward_the_right_and_the_user() {

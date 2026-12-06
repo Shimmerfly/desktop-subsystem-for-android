@@ -37,6 +37,7 @@ use objc2::sel;
 use super::keys::{guest_key, locks, modifier_change, ModifierChange};
 use super::pointer::{
     button, client_pixel, pen_pressure, pen_tilt, scroll_notches, SUBTYPE_TABLET_POINT,
+    SUBTYPE_TOUCH,
 };
 use super::text_input::TextInputClient;
 use crate::compositor::key_map::{self, EditorPointer};
@@ -222,6 +223,17 @@ unsafe fn is_pen(event: *mut AnyObject) -> bool {
     subtype == SUBTYPE_TABLET_POINT
 }
 
+/// Whether a mouse event came from a finger on a trackpad.
+unsafe fn is_touch(event: *mut AnyObject) -> bool {
+    let event_type: usize = msg_send![event, type];
+    // Only the mouse event types carry a subtype; asking a key event would raise.
+    if !matches!(event_type, 1..=7 | 25..=27) {
+        return false;
+    }
+    let subtype: i16 = msg_send![event, subtype];
+    subtype == SUBTYPE_TOUCH
+}
+
 /// Whether the pointer is locked for the view's window now.
 fn locked(view: &AnyObject) -> bool {
     with_state(view, |state| state.lock.locked()).unwrap_or(false)
@@ -247,6 +259,19 @@ fn raw(view: &AnyObject, report: RawMouse) {
     }
 }
 
+/// The mouse's raw motion while the pointer is locked, in its own counts, as the HID manager
+/// read it ([`super::pointer_lock`]).
+fn raw_motion(view: &AnyObject, dx: f32, dy: f32) {
+    raw(
+        view,
+        RawMouse {
+            dx,
+            dy,
+            ..RawMouse::default()
+        },
+    );
+}
+
 /// Takes a step of the view's pointer lock, sends what it sends Android, and does what it asks
 /// of the system.
 fn lock_step(
@@ -264,7 +289,7 @@ fn lock_step(
         return;
     };
     match lock {
-        Some(true) => unsafe { super::pointer_lock::lock(view) },
+        Some(true) => unsafe { super::pointer_lock::lock(view, raw_motion) },
         Some(false) => unsafe { super::pointer_lock::unlock() },
         None => {}
     }
@@ -512,9 +537,14 @@ unsafe extern "C-unwind" fn mouse_up(this: &AnyObject, _: Sel, event: *mut AnyOb
 }
 
 unsafe extern "C-unwind" fn mouse_moved(this: &AnyObject, _: Sel, event: *mut AnyObject) {
-    // While the pointer is locked it stands still, and the event's deltas are the mouse's
-    // motion.
+    // While the pointer is locked it stands still. A mouse's motion then comes raw from its HID
+    // counts (`pointer_lock`), and this event carries the same motion accelerated, so it is not
+    // used; a trackpad's, which has no counts of its own, is the event's deltas, as is a mouse's
+    // when no HID mouse could be read.
     if locked(this) && !is_pen(event) {
+        if super::pointer_lock::reads_raw_motion() && !is_touch(event) {
+            return;
+        }
         let dx: f64 = msg_send![event, deltaX];
         let dy: f64 = msg_send![event, deltaY];
         raw(
