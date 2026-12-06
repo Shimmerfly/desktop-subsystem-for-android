@@ -39,9 +39,13 @@ odm_dlkm /odm_dlkm ext4 noatime,ro,errors=panic wait,logical,first_stage_mount,s
 # volume its disk is grown to, without the share its own metadata takes off. On both, statfs
 # then counts every block in use, the file system's own metadata too, which dsa-channeld reports
 # to the host as what the disk file must hold at least.
+# noinit_itable on /data: the kernel never zeroes the part of an inode table that holds no used
+# inode. /data is as large as the host volume, and those zeros would take about 1.5% of it in the
+# host's disk file. Nothing reads that part: ext4 and e2fsck stop at each group's count of inodes
+# ever used, and DSA's kernel leaves the tables of groups an online resize adds unzeroed too.
 /dev/block/by-name/metadata /metadata ext4 nodev,noatime,nosuid,discard,minixdf wait,check,formattable,first_stage_mount
 /dev/block/by-name/misc /misc emmc defaults defaults
-/dev/block/by-name/userdata /data ext4 nodev,noatime,nosuid,errors=panic,discard,minixdf latemount,wait,check,quota,formattable,checkpoint=block,fileencryption=aes-256-xts:aes-256-hctr2
+/dev/block/by-name/userdata /data ext4 nodev,noatime,nosuid,errors=panic,discard,minixdf,noinit_itable latemount,wait,check,quota,formattable,checkpoint=block,fileencryption=aes-256-xts:aes-256-hctr2
 # Compressed swap, turned on by swapon_all (dsa-memory.rc). fs_mgr writes a stream count to
 # zram's max_comp_streams for any value of 0 or more, its default, and skips the device when
 # that file is missing. The guest's kernel no longer has it (zram keeps a stream per CPU), so

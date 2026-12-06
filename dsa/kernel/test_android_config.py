@@ -489,12 +489,48 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("+\tif (sbi->rsv_conversion_wq)\n+\t\tflush_workqueue(sbi->rsv_conversion_wq);", patch)
         self.assertIn("+\tif (WARN_ON_ONCE(!wq))\n+\t\twq = system_unbound_wq;", patch)
 
+    def test_nfr9_an_online_resize_leaves_new_inode_tables_unzeroed(self):
+        # /data grows online to the host volume. Under noinit_itable (fstab.dsa) the upstream
+        # resize zeroed every new group's whole inode table at once, which the host's sparse disk
+        # file then held in full: about 1.5% of the growth. The patch leaves the new tables
+        # uninitialized, as mke2fs's lazy init does, without the zeroed mark.
+        patch = (PATCHES / "ext4-resize-itable-uninit.patch").read_text()
+        self.assertIn("+++ b/fs/ext4/resize.c", patch)
+        self.assertIn("-			if (!test_opt(sb, INIT_INODE_TABLE))", patch)
+        self.assertIn("-				flex_gd->bg_flags[i] |= EXT4_BG_INODE_ZEROED;", patch)
+        # A file system without group checksums has no uninitialized tables; it keeps zeroing.
+        self.assertIn(" 			flex_gd->bg_flags[i] = EXT4_BG_INODE_ZEROED;", patch)
+        self.assertNotIn("+			flex_gd->bg_flags[i] |= EXT4_BG_INODE_ZEROED", patch)
+
+    def test_nfr9_ext4_notifies_once_when_free_space_falls_below_the_watch(self):
+        # The guest asks the host before its own writes use up a step of the free space the
+        # host last gave it. The event is ext4's: the first allocation that leaves fewer free
+        # clusters than /sys/fs/ext4/<device>/free_watch notifies it once and clears it.
+        patch = (PATCHES / "ext4-free-watch.patch").read_text()
+        for name in ("fs/ext4/ext4.h", "fs/ext4/balloc.c", "fs/ext4/sysfs.c"):
+            self.assertIn(f"+++ b/{name}", patch)
+        # Checked where every allocation claims its clusters, delayed or not.
+        self.assertIn(" \t\tpercpu_counter_add(&sbi->s_dirtyclusters_counter, nclusters);\n"
+                      "+\t\text4_free_watch_check(sbi);\n", patch)
+        # Free as statfs counts it, notified once, from a context that may hold a spinlock.
+        self.assertIn("+\tif (percpu_counter_read_positive(&sbi->s_freeclusters_counter) -", patch)
+        self.assertIn("+\tif (atomic64_cmpxchg(&sbi->s_free_watch, watch, 0) == watch &&", patch)
+        self.assertIn("+\t\tkernfs_notify(sbi->s_free_watch_kn);", patch)
+        self.assertIn("+EXT4_ATTR_FUNC(free_watch, 0600);", patch)
+        self.assertIn("+\tATTR_LIST(free_watch),", patch)
+        self.assertIn('+\tsbi->s_free_watch_kn = sysfs_get_dirent(sbi->s_kobj.sd, "free_watch");', patch)
+        self.assertIn("+\t\tsysfs_put(sbi->s_free_watch_kn);", patch)
+
     def test_nfr1_the_ext4_patch_hunks_count_their_lines(self):
         # git apply refuses a hunk whose header miscounts its lines.
         header = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
         old_left = new_left = 0
         current = None
-        for line in (PATCHES / "ext4-rsv-conversion-read-only.patch").read_text().splitlines():
+        lines = []
+        for name in ("ext4-rsv-conversion-read-only.patch", "ext4-resize-itable-uninit.patch",
+                     "ext4-free-watch.patch"):
+            lines += (PATCHES / name).read_text().splitlines()
+        for line in lines:
             match = header.match(line)
             if match:
                 self.assertEqual((old_left, new_left), (0, 0), current)

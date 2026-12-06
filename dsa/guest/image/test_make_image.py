@@ -148,6 +148,114 @@ class ImageLayoutTests(unittest.TestCase):
         main = (here.parent / "channeld" / "src" / "main.rs").read_text()
         self.assertIn("app_cgroups::system::CAP_SYS_ADMIN,", main)
 
+    # The types the inode table work names, in each supported release's platform policy:
+    # /data's partition is userdata_block_device, /dev/block and its links block_device.
+    ITABLE_TYPES_BY_ANDROID = {
+        "16": {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device", "fsck"},
+        "17": {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device", "fsck"},
+    }
+
+    def test_nfr9_data_inode_tables_are_never_zeroed_and_older_ones_given_back(self):
+        # /data's inode tables take about 1.5% of the host volume. The kernel no longer zeroes
+        # their unused part (noinit_itable), a helper gives back what an older disk zeroed before
+        # /data is mounted, and the daemon reads the group descriptors to leave what was never
+        # written out of the use it reports. One mount table and one rc for Android 16 and 17.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.ITABLE_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        fstab = Path(__file__).with_name("fstab.dsa").read_text()
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line)
+        self.assertIn("noinit_itable", data[3].split(","))
+        self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
+        rc = (here / "dsa-channeld.rc").read_text()
+        helper = rc[rc.index("service dsa_data_itable"):]
+        helper = helper[:helper.index("\n\n")]
+        self.assertIn("/vendor/bin/dsa-channeld --data-itable", helper)
+        self.assertIn("seclabel u:r:dsa_data_itable:s0", helper)
+        self.assertIn("user root", helper)
+        self.assertIn("oneshot", helper)
+        # Before late-fs, where /data (latemount) is mounted, and waited for. No stop of the VM
+        # unmounts /data, so the journal is replayed first, by Android's e2fsck in the fsck
+        # domain, or the helper would never find the file system clean.
+        self.assertIn(
+            "on post-fs\n"
+            "    exec u:r:fsck:s0 root root -- /system/bin/e2fsck -y -E journal_only /dev/block/by-name/userdata\n"
+            "    exec_start dsa_data_itable\n",
+            rc,
+        )
+        daemon = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
+        self.assertIn("    file /dev/block/by-name/userdata r\n", daemon)
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        rules = [
+            "(allow dsa_channeld userdata_block_device (blk_file (read getattr)))",
+            "(allow init dsa_data_itable (process (transition siginh rlimitinh)))",
+            "(allow dsa_data_itable dsa_channeld_exec (file (entrypoint read getattr map execute open)))",
+            "(allow dsa_data_itable userdata_block_device (blk_file (open read write getattr ioctl)))",
+            "(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277)))",
+            "(allow fsck block_device (lnk_file (read getattr)))",
+        ]
+        for rule in rules:
+            self.assertIn(rule, cil)
+        policy = re.sub(r";[^\n]*", "", cil)
+        # The daemon never opens a block device, and neither domain touches the raw type.
+        self.assertFalse(re.search(r"\(allow dsa_channeld userdata_block_device \(blk_file \([^)]*\b(open|write|ioctl)\b", policy))
+        self.assertFalse(re.search(r"\(allow dsa_(channeld|data_itable) block_device \(blk_file", policy))
+        named = {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device", "fsck"}
+        for android, types in self.ITABLE_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        # The partition has its label, and a build that labels it keeps its own line.
+        labelled = make_image.update_vendor_file_contexts("", channeld=True)
+        self.assertIn(make_image.USERDATA_DEVICE_CONTEXT, labelled.splitlines())
+        own = "/dev/block/by-name/userdata  u:object_r:userdata_block_device:s0"
+        kept = make_image.update_vendor_file_contexts(own + "\n", channeld=True)
+        self.assertEqual([line for line in kept.splitlines() if "by-name/userdata" in line], [own])
+        source = (here.parent / "channeld" / "src" / "ext4_groups.rs").read_text()
+        self.assertIn("pub const BLKDISCARD: u32 = 0x1277;", source)
+        self.assertIn('pub const MODE: &str = "--data-itable";', source)
+        self.assertIn('pub const USERDATA: &str = "/dev/block/by-name/userdata";', source)
+        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
+        self.assertIn("Device::open_unmounted(ext4_groups::system::USERDATA)", main)
+
+    # The types the free space watch names, in each supported release's platform policy.
+    FREE_WATCH_TYPES_BY_ANDROID = {
+        "16": {"sysfs", "fs_type", "sysfs_type"},
+        "17": {"sysfs", "fs_type", "sysfs_type"},
+    }
+
+    def test_nfr9_channeld_waits_on_the_kernels_free_space_watch(self):
+        # The guest asks the host once Android's own writes take a step of the free space the
+        # host last gave it: the daemon writes a level to /sys/fs/ext4/<device>/free_watch and
+        # polls it. Its folder has a type of its own, so the daemon writes no other sysfs file,
+        # and no other release labels /sys/fs/ext4 itself (features keeps its longer path).
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.FREE_WATCH_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        for rule in [
+            '(genfscon sysfs "/fs/ext4" (u object_r dsa_sysfs_ext4 ((s0) (s0))))',
+            "(typeattributeset sysfs_type (dsa_sysfs_ext4))",
+            "(allow dsa_channeld sysfs (lnk_file (read getattr)))",
+            "(allow dsa_channeld dsa_sysfs_ext4 (dir (search)))",
+            "(allow dsa_channeld dsa_sysfs_ext4 (file (read write open getattr)))",
+        ]:
+            self.assertIn(rule, cil)
+        policy = re.sub(r";[^\n]*", "", cil)
+        self.assertFalse(re.search(r"\(allow dsa_channeld sysfs \(file \([^)]*\bwrite\b", policy))
+        self.assertEqual(make_image.genfs_label(cil, "sysfs", "/fs/ext4/sdb5/free_watch"), "dsa_sysfs_ext4")
+        named = {"sysfs", "fs_type", "sysfs_type"}
+        for android, types in self.FREE_WATCH_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
+        self.assertIn('pub const FREE_WATCH: &str = "free_watch";', source)
+        self.assertIn('Path::new("/sys/fs/ext4")', source)
+        self.assertIn('format!("/sys/dev/block/{major}:{minor}")', source)
+        kernel = (here.parents[1] / "kernel" / "patches" / "ext4-free-watch.patch").read_text()
+        self.assertIn("+EXT4_ATTR_FUNC(free_watch, 0600);", kernel)
+
     def test_nfr9_channeld_may_grow_data_and_hold_its_reserve(self):
         # The daemon grows /data online (EXT4_IOC_RESIZE_FS, which asks CAP_SYS_RESOURCE) and
         # keeps a reserve file in /data/vendor/dsa/disk, which init makes for it as the system

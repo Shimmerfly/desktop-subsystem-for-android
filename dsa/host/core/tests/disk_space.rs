@@ -6,14 +6,12 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use dsa_host_core::disk::gpt::{grow_last_partition, partitions};
 use dsa_host_core::disk::space::{
     compact_decision, plan_data_disk, reserve_bytes, reserve_changed, target_disk_bytes,
-    DataDiskPlan, GuestSpace, SpaceFollower, COMPACT_SLACK, DATA_DISK_OVERHEAD, FOLLOW_INTERVAL,
-    FOLLOW_REFRESH, FOLLOW_STEP, FOLLOW_UNANSWERED, GIB, HOST_MARGIN, LARGEST_DATA_DISK, MIB,
-    RESERVE_STEP,
+    volume_moved, DataDiskPlan, GuestSpace, SpaceFollower, COMPACT_SLACK, DATA_DISK_OVERHEAD,
+    FOLLOW_STEP, GIB, HOST_MARGIN, LARGEST_DATA_DISK, MIB, RESERVE_STEP,
 };
 use dsa_host_core::disk::{fit_data_disk, fitted_sizes, DiskBackend, DATA_PARTITION};
 
@@ -470,41 +468,40 @@ fn nfr9_without_a_report_the_file_is_compacted() {
 }
 
 #[test]
-fn nfr9_the_guest_is_asked_at_once_and_then_only_when_the_volume_moves() {
-    let start = Instant::now();
+fn nfr9_the_guest_is_asked_at_the_first_event_and_then_only_when_the_volume_moved() {
     let mut follow = SpaceFollower::new();
-    assert!(follow.should_ask(100 * GIB, start));
-    follow.answered(100 * GIB, start);
-    // Small moves, or the guest's own writes within a step, ask nothing.
-    let later = start + FOLLOW_INTERVAL * 2;
-    assert!(!follow.should_ask(100 * GIB - FOLLOW_STEP + MIB, later));
+    assert!(follow.should_ask(100 * GIB));
+    follow.answered(100 * GIB);
+    // Events that moved the free space by less than a step, as the guest's own writes do, ask
+    // nothing.
+    assert!(!follow.should_ask(100 * GIB - FOLLOW_STEP + MIB));
+    assert!(!follow.should_ask(100 * GIB));
     // A larger move asks.
-    assert!(follow.should_ask(100 * GIB - FOLLOW_STEP, later));
-    // But not again within the interval.
-    assert!(!follow.should_ask(90 * GIB, later + Duration::from_secs(1)));
-    follow.answered(90 * GIB, later + Duration::from_secs(1));
-    let again = later + Duration::from_secs(1) + FOLLOW_INTERVAL;
-    assert!(follow.should_ask(80 * GIB, again));
+    assert!(follow.should_ask(100 * GIB - FOLLOW_STEP));
+    follow.answered(90 * GIB);
+    assert!(follow.should_ask(80 * GIB));
 }
 
 #[test]
-fn nfr9_the_guest_is_asked_again_after_a_while_however_still_the_volume() {
-    let start = Instant::now();
+fn nfr9_one_question_is_out_at_a_time() {
+    // A burst of the OS's notifications while the guest has not answered sends one question.
     let mut follow = SpaceFollower::new();
-    assert!(follow.should_ask(100 * GIB, start));
-    follow.answered(100 * GIB, start);
-    assert!(!follow.should_ask(100 * GIB, start + FOLLOW_REFRESH - Duration::from_secs(1)));
-    assert!(follow.should_ask(100 * GIB, start + FOLLOW_REFRESH));
-}
-
-#[test]
-fn nfr9_a_guest_that_does_not_answer_is_not_asked_every_few_seconds() {
-    let start = Instant::now();
-    let mut follow = SpaceFollower::new();
-    assert!(follow.should_ask(100 * GIB, start));
-    assert!(!follow.should_ask(10 * GIB, start + FOLLOW_INTERVAL));
-    assert!(follow.should_ask(10 * GIB, start + FOLLOW_UNANSWERED));
+    assert!(follow.should_ask(100 * GIB));
+    assert!(!follow.should_ask(10 * GIB));
+    assert!(!follow.should_ask(5 * GIB));
+    // The answer, or a report the guest sent by itself, lets the next event ask.
+    follow.answered(5 * GIB);
+    assert!(follow.should_ask(GIB));
     // A guest that connects anew is asked at once.
     follow.reset();
-    assert!(follow.should_ask(10 * GIB, start + FOLLOW_UNANSWERED));
+    assert!(follow.should_ask(GIB));
+}
+
+#[test]
+fn nfr9_a_host_volume_watch_passes_on_only_moves_that_matter() {
+    // The host's files change all day; the watch wakes the session only once they add up to a
+    // step, either way.
+    assert!(!volume_moved(100 * GIB, 100 * GIB - FOLLOW_STEP + MIB));
+    assert!(volume_moved(100 * GIB, 100 * GIB - FOLLOW_STEP));
+    assert!(volume_moved(100 * GIB, 100 * GIB + FOLLOW_STEP));
 }

@@ -138,6 +138,22 @@ rescuer thread (`ext4-rsv-conversion`) that stays for the life of the mount, tho
 mount of a read-only device never writes. `patches/ext4-rsv-conversion-read-only.patch` makes
 the workqueue only for a mount that can write, or when a mount is remounted read-write.
 
+`/data` is as large as the host volume, and its inode tables take about 1.5% of it. Android
+mounts it with `noinit_itable`, so the kernel never zeroes the part of a table that holds no
+used inode, and the host's sparse disk file holds only what ext4 wrote. Upstream, an online
+resize under that option zeroes every new group's whole table at once instead.
+`patches/ext4-resize-itable-uninit.patch` leaves the new tables uninitialized, as mke2fs's lazy
+init does; ext4 and e2fsck never read past a group's count of inodes ever used.
+
+Android's free space on `/data` follows the host volume's: a reserve file holds what the volume
+does not have, sized as the host says when its volume changes. A host program that keeps a file
+open while it grows is reported late by Windows, so the guest also asks the host each time its
+own writes have taken a step of the free space it was last given.
+`patches/ext4-free-watch.patch` gives each ext4 mount a `free_watch` file in
+`/sys/fs/ext4/<device>/`: a byte count written there is notified once (poll `POLLPRI`) by the
+first allocation that leaves fewer free bytes, and then cleared. Until then nothing wakes, and
+each allocation costs one atomic read.
+
 ## Why the WSL kernel
 
 The WSL kernel is already tuned for this kind of VM: it carries the Hyper-V drivers
