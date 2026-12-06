@@ -491,17 +491,10 @@ replaced by a newer one of the same pointer, so a press never waits behind a que
 (`input/PointerQueue.kt`). Input for a task the host was not told about is
 dropped.
 
-- The mouse is `SOURCE_MOUSE` while it hovers, scrolls, and presses with the right or the
-  middle button. A press is `ACTION_DOWN`, then `ACTION_BUTTON_PRESS` for the button, so the
-  right button is `BUTTON_SECONDARY`: a context click, not a long press. A second button
-  while one is down is only a button press. Hovering begins with `ACTION_HOVER_ENTER` and
-  ends before a press.
-- A press that begins with the left (primary) button is a finger's touch
-  (`SOURCE_TOUCHSCREEN`, `TOOL_TYPE_FINGER`) until that button goes up: a click is a tap and
-  a drag is a swipe. A drag of the mouse's pointer type never scrolls a list an app draws
-  with Compose (Compose's scrollables take no drag from `PointerType.Mouse`), which is how
-  Settings lists the apps and how much of Google Play is drawn. Other buttons pressed during
-  it add nothing.
+- The mouse is `SOURCE_MOUSE`. A press is `ACTION_DOWN`, then `ACTION_BUTTON_PRESS` for
+  the button, so the right button is `BUTTON_SECONDARY`: a context click, not a long
+  press. A second button while one is down is only a button press. Hovering begins with
+  `ACTION_HOVER_ENTER` and ends before a press.
 - The wheel is `ACTION_SCROLL` with `AXIS_VSCROLL` and `AXIS_HSCROLL`, at the mouse's exact
   place, in notches and in the parts of a notch a high resolution wheel or a precise touchpad
   gives (half a notch is 0.5), each sent as it comes, never gathered into whole notches. Its
