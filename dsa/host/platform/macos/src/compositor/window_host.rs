@@ -618,6 +618,8 @@ fn handle(message: ToHost) {
         // The window host's `WindowTasks` took it before it reached this thread, so the
         // window's input goes to the task it shows; the window itself shows the same.
         ToHost::ShownTask { .. } => {}
+        // The window's pointer lock takes it (macOS's own change).
+        ToHost::PointerCapture { .. } => {}
         ToHost::AppMenu { new_window } => menu_bar::set_new_window(new_window),
         ToHost::AppIcon { icon_png, .. } => set_dock_icon(&icon_png),
         // The media buttons are a Windows taskbar preview's; macOS has no such preview.

@@ -165,7 +165,7 @@ use crate::guest_log::{
     LogPortMessage, LogWatch, STREAM_TAIL,
 };
 use crate::ime::{ImeCursor, ImeEditor, ImeEvent};
-use crate::input::{PointerAction, PointerEvent};
+use crate::input::{CaptureInput, PointerAction, PointerEvent};
 use crate::keys::KeyEvent;
 use crate::language;
 use crate::links::{self, LinkGate};
@@ -1837,6 +1837,9 @@ pub struct Session {
     adb_advertise: Mutex<Option<AdbAdvertise>>,
     /// The advertisement of developer mode's port and the port it names, while it lasts.
     adb_advert: Mutex<Option<(u16, Box<dyn Send>)>>,
+    /// The buttons of the captured mouse as last passed to the guest, so a press or a release
+    /// of one counts as the user acting, as a pointer's down and up do, and its motion does not.
+    captured_buttons: AtomicU32,
 }
 
 impl Session {
@@ -2028,6 +2031,7 @@ impl Session {
             adb_watcher: Mutex::new(None),
             adb_advertise: Mutex::new(None),
             adb_advert: Mutex::new(None),
+            captured_buttons: AtomicU32::new(0),
         }
     }
 
@@ -4788,6 +4792,22 @@ impl Session {
     /// Passes text composed or committed in a task's window to the guest. Needs an active
     /// session.
     pub fn ime(&self, event: &ImeEvent) -> Result<(), SessionError> {
+        self.send(dsa_protocol::encode(&control::Envelope {
+            body: Some(event.to_control()),
+        }))
+    }
+
+    /// Passes the mouse of a task that holds pointer capture, or the end of the capture, to the
+    /// guest. Needs an active session.
+    pub fn captured(&self, event: &CaptureInput) -> Result<(), SessionError> {
+        if let CaptureInput::Pointer(pointer) = event {
+            let before = self
+                .captured_buttons
+                .swap(pointer.buttons, Ordering::Relaxed);
+            if before != pointer.buttons || pointer.scroll_x != 0.0 || pointer.scroll_y != 0.0 {
+                self.shared.publish_power(GuestPower::HostInput);
+            }
+        }
         self.send(dsa_protocol::encode(&control::Envelope {
             body: Some(event.to_control()),
         }))
@@ -8506,6 +8526,12 @@ impl Worker {
                     editor.task_id
                 ),
             },
+            Some(Body::PointerCapture(capture)) => {
+                self.shared.publish_task(TaskEvent::PointerCapture {
+                    task_id: capture.task_id,
+                    captured: capture.captured,
+                })
+            }
             Some(Body::GuestMemory(memory)) => {
                 let memory = GuestMemory::from_control(memory);
                 self.shared.set_guest_memory(Some((memory, Instant::now())));
@@ -8786,6 +8812,7 @@ impl Worker {
             | Some(Body::ImeDeleteSurrounding(_))
             | Some(Body::ImeSetSelection(_))
             | Some(Body::ImeSetComposingRegion(_))
+            | Some(Body::CapturedPointer(_))
             | Some(Body::LinkHandling(_))
             | Some(Body::OpenFile(_))
             | Some(Body::FileChunk(_))

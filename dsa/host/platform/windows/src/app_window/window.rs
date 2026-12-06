@@ -2806,6 +2806,8 @@ impl Ui {
                     // The window host's `WindowTasks` takes it, before it reaches this thread;
                     // the window itself shows the same.
                     ToHost::ShownTask { .. } => {}
+                    // The window's pointer lock takes it (Windows' own change).
+                    ToHost::PointerCapture { .. } => {}
                     // Only an overlay's window is placed by its app, and those are taken
                     // above.
                     ToHost::Overlay { .. } => {}

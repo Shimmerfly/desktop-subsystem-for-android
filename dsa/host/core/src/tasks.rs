@@ -7,7 +7,7 @@
 //! and hands every change on as a [`TaskEvent`], so a compositor that connects late starts
 //! from the tasks that exist now rather than from nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::native_abi::NativeLibraries;
@@ -400,6 +400,11 @@ pub enum TaskEvent {
     /// An app asks for one of its shortcuts on the desktop. Like the cursor it is passed on as
     /// it comes and is not part of the tasks a late watcher starts from.
     PinShortcut(PinShortcutRequest),
+    /// A view of the task's app holds pointer capture now (`captured`), or no longer does. The
+    /// task's window holds the pointer for it while it is the active window. A task holding it
+    /// is part of the tasks a late watcher starts from, so a window manager that starts again
+    /// knows it.
+    PointerCapture { task_id: i32, captured: bool },
 }
 
 impl TaskEvent {
@@ -410,7 +415,8 @@ impl TaskEvent {
             TaskEvent::Removed { task_id }
             | TaskEvent::Frames { task_id, .. }
             | TaskEvent::ImeCursor { task_id, .. }
-            | TaskEvent::ImeEditor { task_id, .. } => Some(*task_id),
+            | TaskEvent::ImeEditor { task_id, .. }
+            | TaskEvent::PointerCapture { task_id, .. } => Some(*task_id),
             TaskEvent::App(_) | TaskEvent::Installed(_) | TaskEvent::PinShortcut(_) => None,
         }
     }
@@ -798,6 +804,8 @@ pub struct TaskTable {
     /// The editor last focused in each task, so a description that did not change is not
     /// passed on again.
     editors: BTreeMap<i32, crate::ime::ImeEditor>,
+    /// The tasks a view of whose app holds pointer capture.
+    captures: BTreeSet<i32>,
     /// The apps installed in the guest that a launcher lists, once the guest has said which.
     /// They stay while the guest is stopped, because its apps stay installed.
     installed: Option<Vec<AppInfo>>,
@@ -833,6 +841,7 @@ impl TaskTable {
                 let had_frames = self.frames.remove(task_id).is_some();
                 self.cursors.remove(task_id);
                 self.editors.remove(task_id);
+                self.captures.remove(task_id);
                 if let Some(task) = &removed {
                     let package = &task.package_name;
                     if !self.tasks.values().any(|t| &t.package_name == package) {
@@ -888,6 +897,17 @@ impl TaskTable {
                 }
                 self.editors.insert(*task_id, editor.clone());
                 true
+            }
+            TaskEvent::PointerCapture { task_id, captured } => {
+                // Only for a task there is a window of; a task holds it or not.
+                if !self.knows(*task_id) {
+                    return false;
+                }
+                if *captured {
+                    self.captures.insert(*task_id)
+                } else {
+                    self.captures.remove(task_id)
+                }
             }
             TaskEvent::Installed(apps) => {
                 let list = installed_list(apps);
@@ -1050,7 +1070,8 @@ impl TaskTable {
     }
 
     /// The events that bring an empty table to this one: the installed apps when they are
-    /// known, then every app, then every task, then every pairing of a task with its display.
+    /// known, then every app, then every task, then every pairing of a task with its display,
+    /// then every task that holds pointer capture.
     pub fn snapshot(&self) -> Vec<TaskEvent> {
         let installed = self.installed.clone().map(TaskEvent::Installed);
         let apps = installed
@@ -1064,7 +1085,14 @@ impl TaskTable {
                 task_id: *task_id,
                 display_id: *display_id,
             });
-        apps.chain(tasks).chain(frames).collect()
+        let captures = self
+            .captures
+            .iter()
+            .map(|task_id| TaskEvent::PointerCapture {
+                task_id: *task_id,
+                captured: true,
+            });
+        apps.chain(tasks).chain(frames).chain(captures).collect()
     }
 
     /// Forgets every task, and returns the removals that say so. The installed apps stay:
@@ -1083,6 +1111,7 @@ impl TaskTable {
         self.kept_frames.clear();
         self.apps.clear();
         self.cursors.clear();
+        self.captures.clear();
         ids.into_iter()
             .map(|task_id| TaskEvent::Removed { task_id })
             .collect()
@@ -1584,6 +1613,31 @@ mod tests {
         table.apply(&TaskEvent::Removed { task_id: 7 });
         table.apply(&TaskEvent::Updated(task(7, "Notes")));
         assert!(table.apply(&cursor(6)), "a new task's cursor is news");
+    }
+
+    #[test]
+    fn fr5_pointer_capture_is_kept_for_a_late_watcher_until_it_ends() {
+        let mut table = TaskTable::new();
+        let capture = |captured| TaskEvent::PointerCapture {
+            task_id: 7,
+            captured,
+        };
+        assert!(!table.apply(&capture(true)), "no such task");
+        table.apply(&TaskEvent::Updated(task(7, "Game")));
+        assert!(table.apply(&capture(true)));
+        assert!(!table.apply(&capture(true)), "it holds it already");
+        // A window manager that starts again knows the task holds it.
+        assert_eq!(
+            table.snapshot(),
+            vec![TaskEvent::Updated(task(7, "Game")), capture(true)]
+        );
+        assert!(table.apply(&capture(false)));
+        assert_eq!(table.snapshot(), vec![TaskEvent::Updated(task(7, "Game"))]);
+        // A task that ends holds none.
+        table.apply(&capture(true));
+        table.apply(&TaskEvent::Removed { task_id: 7 });
+        table.apply(&TaskEvent::Updated(task(7, "Game")));
+        assert_eq!(table.snapshot(), vec![TaskEvent::Updated(task(7, "Game"))]);
     }
 
     #[test]

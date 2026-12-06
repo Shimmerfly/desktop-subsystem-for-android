@@ -1966,6 +1966,7 @@ impl Manager {
                         | ToHost::TaskSize { .. }
                         | ToHost::ImeCursor { .. }
                         | ToHost::ImeEditor { .. }
+                        | ToHost::PointerCapture { .. }
                         | ToHost::CaptionTone { .. }
                         | ToHost::CaptionMode { .. }
                         | ToHost::CaptionBack { .. }

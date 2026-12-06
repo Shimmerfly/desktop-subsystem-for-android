@@ -100,7 +100,7 @@ use crate::geocode::{self, GeocodeOutcome, GeocodeQuery};
 use crate::graphics_state::GraphicsState;
 use crate::guest_log::{DiagnosticsEvent, LogDumpEvent, LogEntry, LogFilter, LogWatch};
 use crate::ime::{ImeCursor, ImeEditor, ImeEvent};
-use crate::input::{InputEvent, PointerEvent, StreamPointers};
+use crate::input::{CaptureInput, InputEvent, PointerEvent, StreamPointers};
 use crate::keys::KeyEvent;
 use crate::location::{Fix, LocationEvent, Wanted};
 use crate::memory::{
@@ -254,6 +254,9 @@ pub trait UserAndroid: Send + Sync {
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError>;
     /// Passes text composed or committed in a task's window to this Android.
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError>;
+    /// Passes the mouse of a task that holds pointer capture, or the end of the capture, to
+    /// this Android.
+    fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError>;
     /// The last report of how this Android uses its memory, if it has sent one since it
     /// started.
     fn guest_memory(&self) -> Option<GuestMemoryReport> {
@@ -1065,6 +1068,9 @@ impl UserAndroid for Session {
     }
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         Session::ime(self, event).map_err(request_error)
+    }
+    fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError> {
+        Session::captured(self, event).map_err(request_error)
     }
     fn freeze(&self) -> Result<(), TaskRequestError> {
         Session::freeze(self).map_err(request_error)
@@ -2025,6 +2031,9 @@ fn event_to_wire(event: TaskEvent) -> types::TaskEvent {
         }),
         TaskEvent::ImeEditor { task_id, editor } => Event::ImeEditor(editor.to_wire(task_id)),
         TaskEvent::PinShortcut(request) => Event::PinShortcut(pin_request_to_wire(request)),
+        TaskEvent::PointerCapture { task_id, captured } => {
+            Event::PointerCapture(types::PointerCapture { task_id, captured })
+        }
     };
     types::TaskEvent { body: Some(body) }
 }
@@ -2060,6 +2069,10 @@ fn event_from_wire(event: types::TaskEvent) -> Option<TaskEvent> {
             TaskEvent::ImeEditor { task_id, editor }
         }
         Event::PinShortcut(request) => TaskEvent::PinShortcut(pin_request_from_wire(request)?),
+        Event::PointerCapture(capture) => TaskEvent::PointerCapture {
+            task_id: capture.task_id,
+            captured: capture.captured,
+        },
     })
 }
 
@@ -2082,7 +2095,8 @@ fn tasks_to_wire(events: Vec<TaskEvent>) -> types::Tasks {
             TaskEvent::Removed { .. }
             | TaskEvent::ImeCursor { .. }
             | TaskEvent::ImeEditor { .. }
-            | TaskEvent::PinShortcut(_) => {}
+            | TaskEvent::PinShortcut(_)
+            | TaskEvent::PointerCapture { .. } => {}
         }
     }
     tasks
@@ -3808,12 +3822,25 @@ impl HostApiService {
                 return;
             }
         };
+        // The list of tasks carries no pointer capture: a task that holds one is told right
+        // after it, as the event that says so, before any change.
+        let captures: Vec<TaskEvent> = watch
+            .current
+            .iter()
+            .filter(|event| matches!(event, TaskEvent::PointerCapture { .. }))
+            .cloned()
+            .collect();
         let answer = Response {
             id,
             body: Some(response::Body::Tasks(tasks_to_wire(watch.current))),
         };
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
+        }
+        for capture in captures {
+            if send(&mut *connection, Body::TaskEvent(event_to_wire(capture))).is_err() {
+                return;
+            }
         }
         let bell = Bell::new();
         watch.events.ring(&bell);
@@ -4212,6 +4239,16 @@ impl HostApiService {
                 }) => ImeEvent::from_wire_composing_region(&region)
                     .map(InputEvent::Ime)
                     .map_err(|why| format!("dropped a composing region: {why}")),
+                Ok(Envelope {
+                    body: Some(Body::CapturedPointer(pointer)),
+                }) => CaptureInput::from_wire_pointer(&pointer)
+                    .map(InputEvent::Capture)
+                    .map_err(|why| format!("dropped a captured mouse: {why}")),
+                Ok(Envelope {
+                    body: Some(Body::PointerCapture(capture)),
+                }) => CaptureInput::from_wire_capture(&capture)
+                    .map(InputEvent::Capture)
+                    .map_err(|why| format!("dropped a pointer capture: {why}")),
                 Ok(_) => {
                     eprintln!(
                         "local API: a client of {} sent something other than input on a \
@@ -4231,8 +4268,10 @@ impl HostApiService {
                     break;
                 }
             };
-            if let Ok(InputEvent::Pointer(event)) = &event {
-                pointers.saw(event);
+            match &event {
+                Ok(InputEvent::Pointer(event)) => pointers.saw(event),
+                Ok(InputEvent::Capture(event)) => pointers.saw_capture(event),
+                _ => {}
             }
             let outcome = event.and_then(|event| match event {
                 InputEvent::Pointer(event) => android
@@ -4244,6 +4283,9 @@ impl HostApiService {
                 InputEvent::Ime(event) => android
                     .ime(&event)
                     .map_err(|why| format!("text input did not reach Android: {why}")),
+                InputEvent::Capture(event) => android
+                    .captured(&event)
+                    .map_err(|why| format!("pointer capture input did not reach Android: {why}")),
             });
             match outcome {
                 Ok(()) => failing = false,
@@ -4271,6 +4313,16 @@ impl HostApiService {
             if let Err(why) = android.pointer(&event) {
                 eprintln!(
                     "local API: {}: could not tell Android to drop a pointer: {why}",
+                    peer.user
+                );
+            }
+        }
+        // A window that held the pointer for an app's pointer capture can no longer let it go:
+        // Android ends the capture, so the app is told and gives the mouse back.
+        for release in pointers.ended_captures() {
+            if let Err(why) = android.captured(&release) {
+                eprintln!(
+                    "local API: {}: could not tell Android to end a pointer capture: {why}",
                     peer.user
                 );
             }
@@ -12675,6 +12727,9 @@ impl InputStream {
             InputEvent::Pointer(event) => self.send(event),
             InputEvent::Key(event) => self.send_key(event),
             InputEvent::Ime(event) => self.send_ime(event),
+            InputEvent::Capture(event) => {
+                send(&mut *self.connection, event.to_wire()).map_err(ClientError::Transport)
+            }
         }
     }
 }

@@ -38,7 +38,9 @@ use crate::host_api::{
     UserAndroids,
 };
 use crate::ime::{ImeCursor, ImeEvent};
-use crate::input::{buttons, PointerAction, PointerEvent, PointerTool};
+use crate::input::{
+    buttons, CaptureInput, CapturedPointer, PointerAction, PointerEvent, PointerTool,
+};
 use crate::keys::{keycode, meta, KeyAction, KeyEvent};
 use crate::notifications::{
     Notification, NotificationAction, NotificationButton, NotificationEvent,
@@ -92,6 +94,8 @@ pub struct FakeAndroid {
     pub keys: Mutex<Vec<KeyEvent>>,
     /// The text input it was given, in order.
     pub text: Mutex<Vec<ImeEvent>>,
+    /// The pointer capture input it was given (a captured mouse, a release), in order.
+    pub captured: Mutex<Vec<CaptureInput>>,
     /// Each word on whether any task window is shown, in order. Taken in every state, as a
     /// session takes it.
     pub shown: Mutex<Vec<bool>>,
@@ -298,6 +302,7 @@ impl FakeAndroid {
             pointers_refused: Mutex::new(0),
             keys: Mutex::new(Vec::new()),
             text: Mutex::new(Vec::new()),
+            captured: Mutex::new(Vec::new()),
             shown: Mutex::new(Vec::new()),
             tasks_shown: Mutex::new(Vec::new()),
             freeze_when_idle: Mutex::new(Vec::new()),
@@ -1207,6 +1212,16 @@ impl UserAndroid for FakeAndroid {
         self.text.lock().unwrap().push(event.clone());
         Ok(())
     }
+    fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError> {
+        if self.state() != SessionState::Active {
+            return Err(TaskRequestError::NotRunning(format!(
+                "Android is {}, not running",
+                self.state()
+            )));
+        }
+        self.captured.lock().unwrap().push(*event);
+        Ok(())
+    }
 }
 
 /// One [`FakeAndroid`] per user, except for the users it refuses.
@@ -1444,6 +1459,14 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr6_a_watcher_hears_the_editor_focused_in_a_task() {
             $crate::host_api_conformance::watcher_receives_editor(&mut || $make);
+        }
+        #[test]
+        fn fr5_a_watcher_hears_which_task_holds_pointer_capture() {
+            $crate::host_api_conformance::watcher_receives_pointer_capture(&mut || $make);
+        }
+        #[test]
+        fn fr5_a_captured_mouse_and_its_release_reach_the_callers_android() {
+            $crate::host_api_conformance::captured_mouse_reaches_the_caller(&mut || $make);
         }
         #[test]
         fn fr6_the_input_methods_selection_and_reconversion_reach_the_callers_android() {
@@ -2621,6 +2644,91 @@ pub fn watcher_receives_editor(make: MakeLocal<'_>) {
         TaskEvent::Updated(sample_task(4, "Notes"))
     );
     assert_eq!(next_event(&mut stream), editor);
+}
+
+pub fn watcher_receives_pointer_capture(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    android.publish(TaskEvent::PointerCapture {
+        task_id: 4,
+        captured: true,
+    });
+    // A watcher that comes after the capture hears of it right after the tasks.
+    let mut late = connect(&mut *connector).watch_tasks().expect("watching");
+    assert_eq!(
+        next_event(&mut late),
+        TaskEvent::PointerCapture {
+            task_id: 4,
+            captured: true,
+        }
+    );
+    // And of its end as it happens.
+    android.publish(TaskEvent::PointerCapture {
+        task_id: 4,
+        captured: false,
+    });
+    assert_eq!(
+        next_event(&mut late),
+        TaskEvent::PointerCapture {
+            task_id: 4,
+            captured: false,
+        }
+    );
+}
+
+/// Waits until `android` has been given `count` pieces of pointer capture input, and returns
+/// them.
+fn captured_given(android: &FakeAndroid, count: usize) -> Vec<CaptureInput> {
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let given = android.captured.lock().unwrap().clone();
+        if given.len() >= count || std::time::Instant::now() >= deadline {
+            return given;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub fn captured_mouse_reaches_the_caller(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let mut input = connect(&mut *connector)
+        .stream_input()
+        .expect("streaming input");
+    let moved = CaptureInput::Pointer(CapturedPointer {
+        task_id: 4,
+        dx: 12.5,
+        dy: -3.0,
+        buttons: buttons::PRIMARY,
+        scroll_x: 0.0,
+        scroll_y: 0.5,
+    });
+    let released = CaptureInput::Release { task_id: 4 };
+    input
+        .send_input(&crate::input::InputEvent::Capture(moved))
+        .expect("the event is sent");
+    input
+        .send_input(&crate::input::InputEvent::Capture(released))
+        .expect("the event is sent");
+    let android = androids.of(&user).unwrap();
+    assert_eq!(captured_given(&android, 2), vec![moved, released]);
+    // A window that goes away after it sent a captured mouse, and let go, leaves nothing.
+    drop(input);
+    let mut again = connect(&mut *connector)
+        .stream_input()
+        .expect("streaming input");
+    again
+        .send_input(&crate::input::InputEvent::Capture(moved))
+        .expect("the event is sent");
+    assert_eq!(captured_given(&android, 3).len(), 3);
+    // One that goes away while it holds the pointer for a capture has Android end it.
+    drop(again);
+    assert_eq!(captured_given(&android, 4).last(), Some(&released));
 }
 
 pub fn app_shortcuts_reach_the_caller(make: MakeLocal<'_>) {

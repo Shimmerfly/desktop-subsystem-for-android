@@ -373,6 +373,8 @@ impl State {
             // The compositor's session sends each window's input to the task it shows (its
             // `GpuResetWindows`); the window itself has nothing to change.
             WindowChange::ShownTask { .. } => {}
+            // The window's pointer lock takes it (Linux's own change).
+            WindowChange::PointerCapture { .. } => {}
         }
     }
 
