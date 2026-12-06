@@ -46,11 +46,13 @@
 //! - Whether the host is short of memory ([`Session::host_memory_low`]) goes to the guest
 //!   whenever it changes, and when the agent connects while the host is short. The guest
 //!   then ends its cached app processes and drops its caches, so the host gets memory back.
-//! - Once Android has booted, the session looks at the host volume that holds the guest's disk
-//!   every few seconds ([`GuestLauncher::disk_facts`]). When its free space has moved, the
+//! - Once Android has booted, the session has the launcher watch the host volume that holds
+//!   the guest's disk ([`GuestLauncher::watch_disk_volume`]), and reads the volume
+//!   ([`GuestLauncher::disk_facts`]) at that start, at each change the OS reports, when the
+//!   control daemon connects again and when the guest thaws. When its free space has moved, the
 //!   guest's daemon is asked how `/data` stands, and given the reserve that makes the space
 //!   apps see free the volume's own, and the partition `/data` grows to (see
-//!   [`crate::disk::space`]).
+//!   [`crate::disk::space`]). Nothing looks at the volume on a timer.
 //! - When the host is about to sleep ([`Session::host_sleeping`]), the guest's screen goes off
 //!   and its daemon puts its pending data on disk and says so. When the host wakes
 //!   ([`Session::host_woke`]), the guest's clock is set to the host's, and its screen comes back
@@ -598,11 +600,20 @@ pub trait GuestLauncher: Send + 'static {
     }
 
     /// The host volume that holds the running guest's disk file, and `/data`'s partition size
-    /// this boot (see [`crate::disk::space`]). The session asks every few seconds while the
-    /// guest runs, so it must not take long. `None`, the default, for a launcher that cannot
-    /// tell: the guest's free space is then left as its disk has it.
+    /// this boot (see [`crate::disk::space`]). The session asks at each event that may have
+    /// moved the volume's free space, so it must not take long. `None`, the default, for a
+    /// launcher that cannot tell: the guest's free space is then left as its disk has it.
     fn disk_facts(&mut self) -> Option<crate::disk::space::DiskFacts> {
         None
+    }
+
+    /// Calls `changed` each time the OS says the host volume that holds the running guest's
+    /// disk file changed, from now until the guest stops; the session calls this once Android
+    /// has booted. The watch waits on the OS's notification and wakes for nothing else. The
+    /// default watches nothing: the guest is then asked only when it boots, connects again,
+    /// thaws or reports by itself.
+    fn watch_disk_volume(&mut self, changed: crate::disk::space::VolumeChanged) {
+        let _ = changed;
     }
 
     /// How `/data` stood at the guest's last report, for the launcher to decide whether the
@@ -776,6 +787,8 @@ enum Command {
     Refresh(RefreshInput),
     /// Whether the host is short of memory changed.
     HostMemoryLow(bool),
+    /// The OS said the host volume that holds the guest's disk changed.
+    HostVolumeChanged,
     /// The host started listening on one of the guest's device ports.
     DevicePortListening(u32),
     /// Which tasks have their window shown changed.
@@ -1994,7 +2007,7 @@ impl Session {
             sleep_waiters: Vec::new(),
             clock_pending: None,
             disk_follow: SpaceFollower::new(),
-            next_disk_look: Instant::now(),
+            disk_pending: false,
             disk_error_logged: false,
         };
         let worker = thread::Builder::new()
@@ -5090,11 +5103,6 @@ fn hand_to_first<T: Clone>(watchers: &Mutex<Vec<crate::queue::Sender<T>>>, item:
 /// the control channel was lost, whether the guest ended or was reset.
 const POLL: Duration = Duration::from_millis(20);
 
-/// How often a running session looks at the free space of the host volume that holds the
-/// guest's disk. A look is one call to the platform, so it is cheap; the guest is asked only
-/// when the free space moved.
-const DISK_LOOK: Duration = Duration::from_secs(5);
-
 /// How long a question about ARM translation waits for the guest's control daemon.
 const ARM_TRANSLATION_WAIT: Duration = Duration::from_secs(5);
 
@@ -5415,8 +5423,8 @@ struct Worker {
     clock_pending: Option<(SystemTime, Instant)>,
     /// When the guest is asked how `/data` stands (see [`crate::disk::space`]).
     disk_follow: SpaceFollower,
-    /// When the session next looks at the host volume that holds the guest's disk.
-    next_disk_look: Instant,
+    /// The host volume changed while the guest was frozen: it is followed when it thaws.
+    disk_pending: bool,
     /// Whether the guest's last disk report was an error already logged, so it is logged once.
     disk_error_logged: bool,
 }
@@ -5450,6 +5458,8 @@ impl Worker {
                         Ok(Command::Power(state)) => self.set_power(state),
                         Ok(Command::Refresh(input)) => self.refresh_input(input),
                         Ok(Command::HostMemoryLow(low)) => self.set_host_memory_low(low),
+                        // A watch the stopped guest left is over; nothing to follow.
+                        Ok(Command::HostVolumeChanged) => {}
                         Ok(Command::DevicePortListening(port)) => self.device_port_listening(port),
                         Ok(Command::TasksShown(task_ids)) => self.set_tasks_shown(task_ids),
                         Ok(Command::CaptionCompat(packages)) => self.set_caption_compat(packages),
@@ -5487,6 +5497,8 @@ impl Worker {
                         Ok(Command::Power(state)) => self.set_power(state),
                         Ok(Command::Refresh(input)) => self.refresh_input(input),
                         Ok(Command::HostMemoryLow(low)) => self.set_host_memory_low(low),
+                        // A watch the stopped guest left is over; nothing to follow.
+                        Ok(Command::HostVolumeChanged) => {}
                         Ok(Command::DevicePortListening(port)) => self.device_port_listening(port),
                         Ok(Command::TasksShown(task_ids)) => self.set_tasks_shown(task_ids),
                         Ok(Command::CaptionCompat(packages)) => self.set_caption_compat(packages),
@@ -5628,6 +5640,10 @@ impl Worker {
             }
             Command::HostMemoryLow(low) => {
                 self.set_host_memory_low(low);
+                true
+            }
+            Command::HostVolumeChanged => {
+                self.follow_disk_space();
                 true
             }
             Command::DevicePortListening(port) => {
@@ -6858,6 +6874,9 @@ impl Worker {
             let low = self.host_memory_low;
             self.send_body(Body::HostMemory(control::HostMemory { low }));
         }
+        if std::mem::take(&mut self.disk_pending) {
+            self.ask_disk_space();
+        }
         for port in std::mem::take(&mut self.device_ports_pending) {
             self.send_body(Body::DevicePortListening(control::DevicePortListening {
                 port,
@@ -7334,6 +7353,7 @@ impl Worker {
                 "lifecycle: Android finished booting after {:.1} s",
                 now.duration_since(self.started_at).as_secs_f64()
             );
+            self.start_following_disk_space();
         }
         if boot.agent_connected == self.agent_connected {
             return;
@@ -7653,6 +7673,7 @@ impl Worker {
         self.shared.set(SessionState::Starting, None);
         self.boot_completed_at = None;
         self.disk_follow.reset();
+        self.disk_pending = false;
         self.disk_error_logged = false;
         self.agent_connected = false;
         self.agent_lost_at = None;
@@ -7866,6 +7887,10 @@ impl Worker {
         self.shared.set_sender(Some(sender));
         self.channel = Some(Channel { closer, took });
         self.shared.set_vm_id(self.launcher.vm_id());
+        // A daemon that connects again after Android booted is asked how /data stands anew;
+        // before the boot completes, the boot is what asks.
+        self.disk_follow.reset();
+        self.follow_disk_space();
         // A new boot's daemon reads no log until it is asked; with readers waiting, it starts
         // with the newest records the boot has logged.
         let mut stream = self
@@ -7952,6 +7977,10 @@ impl Worker {
                 self.set_host_memory_low(low);
                 true
             }
+            Command::HostVolumeChanged => {
+                self.follow_disk_space();
+                true
+            }
             Command::DevicePortListening(port) => {
                 self.device_port_listening(port);
                 true
@@ -8025,7 +8054,6 @@ impl Worker {
             self.tick_lifecycle();
             self.tick_refresh();
             self.tick_clock();
-            self.tick_disk_space();
             self.offer_host_clipboard();
             self.tick_notifications();
             let deadline = self.next_deadline();
@@ -8151,42 +8179,58 @@ impl Worker {
         if tracing && state != SessionState::Frozen {
             at(Some(self.next_clock_probe));
         }
-        // tick_disk_space.
-        if self.boot_completed_at.is_some() && state != SessionState::Frozen {
-            at(Some(self.next_disk_look));
-        }
         // tick_notifications.
         at(self.notification_limit.next_due());
         next
     }
 
-    /// Looks at the host volume that holds the guest's disk every few seconds once Android has
-    /// booted, and asks the guest's daemon how `/data` stands when the volume's free space has
-    /// moved (see [`crate::disk::space`]). A frozen guest cannot answer, so it is not asked.
-    fn tick_disk_space(&mut self) {
-        let now = Instant::now();
-        if now < self.next_disk_look
-            || self.boot_completed_at.is_none()
-            || self.state() == SessionState::Frozen
-        {
+    /// Something that may have moved the free space of the host volume that holds the guest's
+    /// disk happened (see [`crate::disk::space`]): the guest's daemon is asked how `/data`
+    /// stands when the volume's free space moved since its last answer. Before Android has
+    /// booted the daemon is not asked; a frozen guest cannot answer, so it is asked when it
+    /// thaws.
+    fn follow_disk_space(&mut self) {
+        if self.boot_completed_at.is_none() {
             return;
         }
-        self.next_disk_look = now + DISK_LOOK;
+        if self.state() == SessionState::Frozen {
+            self.disk_pending = true;
+            return;
+        }
+        self.ask_disk_space();
+    }
+
+    /// Asks the guest's daemon how `/data` stands when the host volume's free space moved since
+    /// its last answer.
+    fn ask_disk_space(&mut self) {
         let Some(facts) = self.launcher.disk_facts() else {
             return;
         };
-        if self.disk_follow.should_ask(facts.volume.free_bytes, now) {
+        if self.disk_follow.should_ask(facts.volume.free_bytes) {
             self.send_body(Body::GuestDiskSpaceQuery(control::GuestDiskSpaceQuery {}));
         }
+    }
+
+    /// Android has booted: the launcher watches the host volume from now until the guest stops,
+    /// and the guest is asked how `/data` stands.
+    fn start_following_disk_space(&mut self) {
+        let commands = Mutex::new(self.own_commands.clone());
+        self.launcher
+            .watch_disk_volume(std::sync::Arc::new(move || {
+                let _ = commands
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .send(Command::HostVolumeChanged);
+            }));
+        self.follow_disk_space();
     }
 
     /// The guest's daemon says how `/data` stands: it is given the reserve that makes its free
     /// space the host volume's, and `/data`'s partition to grow to, when either changed.
     fn guest_disk_space(&mut self, report: control::GuestDiskSpace) {
-        let now = Instant::now();
         let facts = self.launcher.disk_facts();
         if let Some(facts) = facts {
-            self.disk_follow.answered(facts.volume.free_bytes, now);
+            self.disk_follow.answered(facts.volume.free_bytes);
         }
         if !report.error.is_empty() {
             if !std::mem::replace(&mut self.disk_error_logged, true) {

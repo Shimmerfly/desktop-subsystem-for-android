@@ -6,6 +6,7 @@
 //!     dsa-channeld --dns-redirect
 //!     dsa-channeld --memory-report
 //!     dsa-channeld --page-cache-files
+//!     dsa-channeld --data-itable
 //!
 //! It reads the boot's secret from the kernel's bootconfig, connects to the host over
 //! vsock, and keeps the connection, connecting again whenever it is lost. While the host
@@ -20,7 +21,8 @@
 //! With `--memory-report` it only writes what the guest kernel's memory is made of (as root,
 //! when the shell asks) and exits. With `--page-cache-files`, which the memory report runs, it
 //! only writes to standard output what the page cache holds of each file and loop device, and
-//! exits.
+//! exits. With `--data-itable` (as root, before `/data` is mounted) it only gives back the
+//! zeroed, unused part of `/data`'s inode tables (`ext4_groups`) and exits.
 //! Messages go to standard error, which init sends to the kernel log.
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -1257,6 +1259,11 @@ mod daemon {
                 daily_pages: policy.daily_pages,
             };
             last_reads = backing_after.read_kb;
+            if run.written_pages() > 0 {
+                // zram's backing disk is a file on the host's volume, beside the guest's disk:
+                // what the run wrote is room /data's reserve did not count.
+                router.disk_written_elsewhere();
+            }
             let day = writeback.wrote(run.written_pages(), &backing_after);
             if let Err(why) = set_property(WRITEBACK_DAY_PROPERTY, &day.to_property()) {
                 say!("could not keep what the zram writeback wrote today: {why}");
@@ -1323,6 +1330,34 @@ mod daemon {
     /// A Linux system other than Android has no package list.
     #[cfg(not(target_os = "android"))]
     fn name_host_memory_apps() {}
+
+    /// Waits on /data's free space watch, which the disk thread arms a step below the free
+    /// space after each of the host's messages, and tells the host how /data stands each time
+    /// the kernel says Android's writes went below it. The thread sleeps in poll until then:
+    /// while Android writes nothing, Doze included, it never wakes.
+    fn watch_data_free_space(router: Arc<Router>) {
+        use dsa_guest_channeld::data_disk::system::{free_watch_path, FreeWatch};
+        use dsa_guest_channeld::data_disk::DIR;
+        let watch = match free_watch_path(std::path::Path::new(DIR))
+            .and_then(|path| FreeWatch::open(&path))
+        {
+            Ok(watch) => watch,
+            Err(why) => {
+                say!(
+                    "disk: cannot wait on /data's free space watch ({why}); the host is asked \
+                     only at its own events"
+                );
+                return;
+            }
+        };
+        loop {
+            if let Err(why) = watch.wait() {
+                say!("disk: the wait on /data's free space watch ended: {why}");
+                return;
+            }
+            router.disk_free_space_taken();
+        }
+    }
 
     /// Tells the host how much memory the guest has, so it can add memory before the guest
     /// runs out and take it back once the guest no longer needs it (see `pressure`): woken by
@@ -1597,6 +1632,14 @@ mod daemon {
                 .unwrap_or(0);
             return zram_grow::run(target, &say_line);
         }
+        if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::ext4_groups::MODE) {
+            use dsa_guest_channeld::ext4_groups::{self, system::Device};
+            // Runs before /data is mounted (dsa-channeld.rc); the open fails while it is.
+            return match Device::open_unmounted(ext4_groups::system::USERDATA) {
+                Ok(mut device) => ext4_groups::run(Ok(&mut device), &say_line),
+                Err(e) => ext4_groups::run(Err(e), &say_line),
+            };
+        }
         if std::env::args().nth(1).as_deref() == Some("--zram-backing") {
             return dsa_guest_channeld::zram_backing::setup(&say_line);
         }
@@ -1803,6 +1846,10 @@ mod daemon {
         {
             let router = Arc::clone(&router);
             thread::spawn(move || report_memory_pressure(router));
+        }
+        {
+            let router = Arc::clone(&router);
+            thread::spawn(move || watch_data_free_space(router));
         }
         {
             let router = Arc::clone(&router);

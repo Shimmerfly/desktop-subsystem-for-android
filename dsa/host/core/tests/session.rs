@@ -10,7 +10,9 @@ use std::time::Duration;
 use dsa_host_core::apk::{self, InstallPart, InstallStatus};
 use dsa_host_core::apps::UninstallStatus;
 use dsa_host_core::background::{BackgroundCommand, BackgroundEvent, MediaCommand, Playback};
-use dsa_host_core::disk::space::{reserve_bytes, DiskFacts, GuestSpace, HostVolume, GIB};
+use dsa_host_core::disk::space::{
+    reserve_bytes, DiskFacts, GuestSpace, HostVolume, VolumeChanged, GIB,
+};
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::ime::{ImeCursor, ImeEvent};
 use dsa_host_core::input::{buttons, PointerAction, PointerEvent, PointerTool};
@@ -87,6 +89,8 @@ struct Guest {
     print_region: Option<Arc<dsa_host_core::video_slots::MemoryRegion>>,
     /// Every report of how `/data` stands the session handed the launcher.
     disk_reports: Vec<GuestSpace>,
+    /// What the session asked to be called when the host volume changes, as the OS would.
+    volume_watch: Option<VolumeChanged>,
 }
 
 #[derive(Clone, Default)]
@@ -206,6 +210,10 @@ impl GuestLauncher for FakeLauncher {
 
     fn guest_disk_space(&mut self, space: &GuestSpace) {
         self.0.lock().unwrap().disk_reports.push(*space);
+    }
+
+    fn watch_disk_volume(&mut self, changed: VolumeChanged) {
+        self.0.lock().unwrap().volume_watch = Some(changed);
     }
 
     fn explain_stall(&mut self, _stall: GuestStall) -> Option<String> {
@@ -8464,6 +8472,112 @@ fn nfr9_the_guest_holds_back_what_the_host_volume_does_not_have() {
     );
     // The launcher has the report, to decide on compacting the disk file after a stop.
     assert_eq!(launcher.0.lock().unwrap().disk_reports, [space]);
+}
+
+/// The host volume now has `free` bytes free, and the OS says it changed.
+fn volume_changed(launcher: &FakeLauncher, free: u64) {
+    let watch = {
+        let mut guest = launcher.0.lock().unwrap();
+        if let Some(disk) = guest.disk.as_mut() {
+            disk.volume.free_bytes = free;
+        }
+        guest.volume_watch.clone()
+    };
+    (watch.expect("the session asked for the volume to be watched once Android booted"))();
+}
+
+#[test]
+fn nfr9_the_host_volume_is_followed_by_its_events_not_by_a_timer() {
+    let launcher = disk_launcher(1000 * GIB, 300 * GIB, 1000 * GIB);
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.windows_shown(true).unwrap();
+    session.start();
+    let mut daemon = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    // The start of Android asks, and has the launcher watch the volume.
+    assert!(matches!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskSpaceQuery(_)
+    ));
+    send_body(&mut daemon, disk_report(1000 * GIB, 299 * GIB, 0));
+    assert!(launcher.0.lock().unwrap().volume_watch.is_some());
+    // With no event, nothing asks again: the session does not look on a period.
+    assert_eq!(
+        disk_bodies(&mut daemon, Duration::from_secs(6)),
+        Vec::<Body>::new()
+    );
+    // An event that left the free space where it was asks nothing either.
+    volume_changed(&launcher, 300 * GIB);
+    assert_eq!(
+        disk_bodies(&mut daemon, Duration::from_secs(1)),
+        Vec::<Body>::new()
+    );
+    // A host file of 50 GiB: the OS says the volume changed, and the guest is asked.
+    volume_changed(&launcher, 250 * GIB);
+    assert!(matches!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskSpaceQuery(_)
+    ));
+    send_body(&mut daemon, disk_report(1000 * GIB, 299 * GIB, 0));
+    let space = GuestSpace {
+        total_bytes: 1000 * GIB,
+        free_bytes: 299 * GIB,
+        reserve_bytes: 0,
+        unwritten_bytes: 0,
+        used_bytes: 701 * GIB,
+    };
+    assert_eq!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskReserve(dsa_protocol::control::GuestDiskReserve {
+            reserve_bytes: reserve_bytes(&space, 250 * GIB),
+            data_partition_bytes: 1000 * GIB,
+        })
+    );
+}
+
+#[test]
+fn nfr9_a_report_the_guest_sends_by_itself_gets_the_reserve_for_the_volume_now() {
+    // The guest wrote to the host's volume outside /data (zram's backing disk), which no event
+    // on the host reports: it says how /data stands without being asked.
+    let launcher = disk_launcher(1000 * GIB, 300 * GIB, 1000 * GIB);
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.windows_shown(true).unwrap();
+    session.start();
+    let mut daemon = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    assert!(matches!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskSpaceQuery(_)
+    ));
+    send_body(&mut daemon, disk_report(1000 * GIB, 299 * GIB, 0));
+    assert_eq!(
+        disk_bodies(&mut daemon, Duration::from_secs(1)),
+        Vec::<Body>::new()
+    );
+    launcher
+        .0
+        .lock()
+        .unwrap()
+        .disk
+        .as_mut()
+        .unwrap()
+        .volume
+        .free_bytes = 297 * GIB;
+    send_body(&mut daemon, disk_report(1000 * GIB, 299 * GIB, 0));
+    let space = GuestSpace {
+        total_bytes: 1000 * GIB,
+        free_bytes: 299 * GIB,
+        reserve_bytes: 0,
+        unwritten_bytes: 0,
+        used_bytes: 701 * GIB,
+    };
+    assert_eq!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskReserve(dsa_protocol::control::GuestDiskReserve {
+            reserve_bytes: reserve_bytes(&space, 297 * GIB),
+            data_partition_bytes: 1000 * GIB,
+        })
+    );
 }
 
 #[test]

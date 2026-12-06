@@ -109,6 +109,9 @@ pub struct AndroidVmLauncher {
     guest_disk: Option<GuestSpace>,
     /// Whether reading the disk's volume failed, already said in the log this boot.
     volume_error_logged: bool,
+    /// The watch of the disk's volume while Android runs, which tells the session when the
+    /// volume's free space has moved (see `crate::disk_return::VolumeWatch`).
+    volume_watch: Option<crate::disk_return::VolumeWatch>,
     /// The running boot's zram backing disk, made new at each start and removed at each stop.
     zram_disk: Option<PathBuf>,
     /// Checks each boot's image before it boots, as a bootloader does (see
@@ -340,6 +343,7 @@ impl AndroidVmLauncher {
             data_partition_bytes: 0,
             guest_disk: None,
             volume_error_logged: false,
+            volume_watch: None,
             zram_disk: None,
             verifier: Arc::new(dsa_host_core::verified_boot::Verifier::built_in(None)),
         }
@@ -1077,6 +1081,8 @@ impl GuestLauncher for AndroidVmLauncher {
     }
 
     fn stop(&mut self, timeout: Duration) -> Result<(), String> {
+        // The volume no longer matters to a guest that is stopping.
+        self.volume_watch = None;
         let Some(system) = self.system.as_ref() else {
             // A start that failed part of the way may have served the console already, and
             // made the network.
@@ -1295,6 +1301,23 @@ impl GuestLauncher for AndroidVmLauncher {
 
     fn guest_disk_space(&mut self, space: &GuestSpace) {
         self.guest_disk = Some(*space);
+    }
+
+    fn watch_disk_volume(&mut self, changed: dsa_host_core::disk::space::VolumeChanged) {
+        self.volume_watch = None;
+        if self.system.is_none() {
+            return;
+        }
+        let Some(disk) = self.data_disk.as_ref() else {
+            return;
+        };
+        match crate::disk_return::VolumeWatch::start(disk, changed) {
+            Ok(watch) => self.volume_watch = Some(watch),
+            Err(why) => eprintln!(
+                "{}: {why}; Android's free space follows the volume only when Android starts or                  reports",
+                self.id
+            ),
+        }
     }
 }
 

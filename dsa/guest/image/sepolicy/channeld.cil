@@ -258,6 +258,54 @@
 (allowx dsa_channeld vendor_data_file (ioctl file (0x5879)))
 (allow dsa_channeld metadata_file (dir (search open read getattr ioctl)))
 (allowx dsa_channeld metadata_file (ioctl dir (0x5879)))
+;
+; The daemon leaves the inode tables ext4 never wrote out of the disk use it reports: it reads
+; /data's group descriptors from /data's partition (userdata_block_device), through the
+; descriptor init opens for it read only (dsa-channeld.rc, "file"). It never opens a block
+; device itself, so it gets read and getattr on that one type, and no open, write or ioctl.
+(allow dsa_channeld userdata_block_device (blk_file (read getattr)))
+;
+; /data's free space watch: after each of the host's messages the daemon writes a level to
+; /sys/fs/ext4/<device>/free_watch (DSA's kernel adds the file) and polls it, and the kernel
+; notifies it once Android's writes leave less free. The folder is named after /data's block
+; device, which the daemon finds by reading the link /sys/dev/block/<major>:<minor> (plain sysfs).
+; The ext4 folders get a type of their own, so the daemon writes to no other sysfs file; the
+; platform's longer path for /sys/fs/ext4/features keeps its own type.
+(type dsa_sysfs_ext4)
+(roletype object_r dsa_sysfs_ext4)
+(typeattributeset fs_type (dsa_sysfs_ext4))
+(typeattributeset sysfs_type (dsa_sysfs_ext4))
+(genfscon sysfs "/fs/ext4" (u object_r dsa_sysfs_ext4 ((s0) (s0))))
+(allow dsa_channeld sysfs (lnk_file (read getattr)))
+(allow dsa_channeld dsa_sysfs_ext4 (dir (search)))
+(allow dsa_channeld dsa_sysfs_ext4 (file (read write open getattr)))
+
+; /data's inode tables (dsa-channeld --data-itable, dsa-channeld.rc): before /data is mounted,
+; init runs the daemon's binary as root in this domain, which opens /data's partition
+; exclusively, reads its superblock and group descriptors, discards the zeroed blocks past each
+; group's used inodes (BLKDISCARD, 0x1277) and writes the descriptors back. It opens nothing
+; else: /dev/block/by-name is a link in block_device's folder, and the partition is
+; userdata_block_device. Android's policy keeps raw block_device to the kernel, init and
+; recovery, so the generic type is never opened here.
+(type dsa_data_itable)
+(roletype object_r dsa_data_itable)
+(typeattributeset domain (dsa_data_itable))
+(allow init dsa_data_itable (process (transition siginh rlimitinh)))
+(dontaudit init dsa_data_itable (process (noatsecure)))
+(allow dsa_data_itable dsa_channeld_exec (file (entrypoint read getattr map execute open)))
+(allow dsa_data_itable init (fd (use)))
+(allow dsa_data_itable kmsg_device (chr_file (write append getattr)))
+(allow dsa_data_itable kmsg_debug_device (chr_file (write append getattr)))
+(allow dsa_data_itable block_device (dir (search)))
+(allow dsa_data_itable block_device (lnk_file (read getattr)))
+(allow dsa_data_itable userdata_block_device (blk_file (open read write getattr ioctl)))
+(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277)))
+;
+; Before the helper, init replays /data's journal with /system/bin/e2fsck (dsa-channeld.rc), in
+; the platform's fsck domain, which may already read and write userdata_block_device and search
+; /dev/block. It reaches the partition through its by-name link, which is in block_device's
+; folder; reading the link is the one thing added.
+(allow fsck block_device (lnk_file (read getattr)))
 
 ; The host's game controllers: the daemon makes each one a gamepad on /dev/uinput, reports its
 ; buttons, sticks and triggers there, and reads the rumble effects apps play on it.

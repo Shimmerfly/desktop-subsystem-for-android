@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsa_guest_channeld::data_disk::{
-    apply, build_name, report, trim_once, unwritten_from_meminfo, used_bytes, DataDisk, DataVolume,
-    FileSystem, FsStat, METADATA_PARTITION_BYTES,
+    apply, arm_free_watch, build_name, free_watch_level, report, trim_once, unwritten_from_meminfo,
+    used_bytes, DataDisk, DataVolume, FileSystem, FsStat, FREE_STEP, METADATA_PARTITION_BYTES,
 };
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{GuestDiskReserve, GuestDiskSpace, GuestDiskSpaceQuery};
@@ -30,12 +30,16 @@ struct Volume {
     reserves: Vec<u64>,
     /// The blocks in use on /metadata; `None` makes reading it fail.
     metadata_used: Option<u64>,
+    /// The blocks /data counts as in use and never wrote; `None` makes reading them fail.
+    unwritten_metadata: Option<u64>,
     /// The build recorded as having trimmed the disk.
     trimmed: Option<String>,
     /// Set to make trimming /data fail.
     refuse_trim: bool,
     /// Everything done to the disk, in order: "trim /data", "trim /metadata", "relay".
     done: Vec<String>,
+    /// Every level the free space watch was set to.
+    armed: Vec<u64>,
 }
 
 #[derive(Clone, Default)]
@@ -85,6 +89,14 @@ impl DataVolume for Fake {
             .ok_or_else(|| std::io::Error::other("Permission denied"))
     }
 
+    fn unwritten_metadata_bytes(&mut self) -> std::io::Result<u64> {
+        self.0
+            .lock()
+            .unwrap()
+            .unwritten_metadata
+            .ok_or_else(|| std::io::Error::other("init gave no descriptor"))
+    }
+
     fn trim(&mut self, fs: FileSystem) -> std::io::Result<u64> {
         let mut v = self.0.lock().unwrap();
         if fs == FileSystem::Data && v.refuse_trim {
@@ -112,6 +124,11 @@ impl DataVolume for Fake {
         self.0.lock().unwrap().trimmed = Some(build.to_string());
         Ok(())
     }
+
+    fn arm_free_watch(&mut self, below: u64) -> std::io::Result<()> {
+        self.0.lock().unwrap().armed.push(below);
+        Ok(())
+    }
 }
 
 fn fake(total: u64, used: u64, reserve: u64) -> Fake {
@@ -120,6 +137,7 @@ fn fake(total: u64, used: u64, reserve: u64) -> Fake {
         used,
         reserve,
         metadata_used: Some(0),
+        unwritten_metadata: Some(0),
         ..Volume::default()
     })))
 }
@@ -156,12 +174,27 @@ fn nfr9_the_reported_use_is_the_file_systems_used_blocks_with_minixdf() {
     };
     let in_use = (244_577_024 - 24_824_233) * BLOCK;
     let reserve = in_use - 14 * GIB;
-    assert_eq!(used_bytes(&stat, reserve, 0), 14 * GIB);
+    assert_eq!(used_bytes(&stat, reserve, 0, 0), 14 * GIB);
     // /metadata's blocks in use count too.
-    assert_eq!(used_bytes(&stat, reserve, 6 * MIB), 14 * GIB + 6 * MIB);
+    assert_eq!(used_bytes(&stat, reserve, 0, 6 * MIB), 14 * GIB + 6 * MIB);
     // Never the host volume's numbers: what df shows as used (838 GiB, the reserve in it) is
     // not what the guest uses.
-    assert!(used_bytes(&stat, reserve, 0) < in_use / 50);
+    assert!(used_bytes(&stat, reserve, 0, 0) < in_use / 50);
+}
+
+#[test]
+fn nfr9_the_reported_use_leaves_out_the_inode_tables_never_written() {
+    // ext4 counts every group's whole inode table as in use (about 14 GiB on the owner's
+    // 933 GiB /data), but writes only the part that holds used inodes. What it never wrote
+    // the host's disk file does not hold, so the use the host compares the file with leaves it
+    // out.
+    let mut volume = fake(933 * GIB, 30 * GIB, 600 * GIB);
+    volume.0.lock().unwrap().unwritten_metadata = Some(14 * GIB);
+    assert_eq!(report(&mut volume).used_bytes, 16 * GIB);
+    // Descriptors that cannot be read take nothing off: the file is taken for fuller, never
+    // for emptier, than it may be.
+    volume.0.lock().unwrap().unwritten_metadata = None;
+    assert_eq!(report(&mut volume).used_bytes, 30 * GIB);
 }
 
 #[test]
@@ -187,6 +220,9 @@ fn nfr9_a_reserve_that_cannot_be_read_is_an_error_not_a_use() {
         fn metadata_used_bytes(&mut self) -> std::io::Result<u64> {
             Ok(0)
         }
+        fn unwritten_metadata_bytes(&mut self) -> std::io::Result<u64> {
+            Ok(0)
+        }
         fn trim(&mut self, fs: FileSystem) -> std::io::Result<u64> {
             self.0.trim(fs)
         }
@@ -198,6 +234,9 @@ fn nfr9_a_reserve_that_cannot_be_read_is_an_error_not_a_use() {
         }
         fn record_trimmed(&mut self, _build: &str) -> std::io::Result<()> {
             Ok(())
+        }
+        fn arm_free_watch(&mut self, below: u64) -> std::io::Result<()> {
+            self.0.arm_free_watch(below)
         }
     }
     let answer = report(&mut NoReserve(fake(1000 * GIB, 12 * GIB, 600 * GIB)));
@@ -438,6 +477,75 @@ fn nfr9_the_daemon_answers_the_host_and_reports_again_after_a_growth() {
     )));
 }
 
+#[test]
+fn nfr9_the_daemon_tells_the_host_when_it_wrote_to_the_volume_outside_data() {
+    // zram's backing disk is a file on the host's volume, beside the guest's disk: a writeback
+    // run takes room the reserve did not count, and no event on the host says so. The daemon
+    // reports without being asked, and the host answers with the reserve for its volume now.
+    let volume = fake(933 * GIB, 30 * GIB, 600 * GIB);
+    let (to_host, from_daemon) = dsa_guest_channeld::to_host::channel();
+    let disk = DataDisk::new(Box::new(volume), String::new(), to_host, |_| {});
+    disk.tell_host();
+    let told = guest_disk_space(&from_daemon.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert_eq!(told.total_bytes, 933 * GIB);
+    assert_eq!(told.reserve_bytes, 600 * GIB);
+}
+
+#[test]
+fn nfr9_the_free_space_watch_sits_a_step_below_the_free_space() {
+    // Android's own writes may take a step of what the host last gave before the guest asks
+    // again; near the end, half of what is left, and nothing once nothing is free.
+    assert_eq!(FREE_STEP, 256 * MIB);
+    assert_eq!(free_watch_level(300 * GIB), 300 * GIB - 256 * MIB);
+    assert_eq!(free_watch_level(512 * MIB), 256 * MIB);
+    assert_eq!(free_watch_level(300 * MIB), 150 * MIB);
+    assert_eq!(free_watch_level(0), 0);
+    let mut volume = fake(933 * GIB, 30 * GIB, 600 * GIB);
+    assert_eq!(arm_free_watch(&mut volume).unwrap(), 303 * GIB - 256 * MIB);
+    assert_eq!(volume.0.lock().unwrap().armed, [303 * GIB - 256 * MIB]);
+}
+
+#[test]
+fn nfr9_the_guest_asks_the_host_once_its_own_writes_took_a_step() {
+    // A host program that keeps a file open while it grows is seen late on the host. The guest
+    // arms the kernel's watch after each of the host's messages, a step below what it has free
+    // then; when the kernel says Android's writes went below it, the daemon reports without
+    // being asked, and arms the watch again for the free space it has then.
+    let volume = fake(933 * GIB, 30 * GIB, 600 * GIB);
+    let (to_host, from_daemon) = dsa_guest_channeld::to_host::channel();
+    let disk = DataDisk::new(Box::new(volume.clone()), String::new(), to_host, |_| {});
+    assert!(disk.handle(&Body::GuestDiskSpaceQuery(GuestDiskSpaceQuery {})));
+    let first = guest_disk_space(&from_daemon.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert_eq!(first.free_bytes, 303 * GIB);
+    // Android writes: 300 MiB, past the step.
+    volume.0.lock().unwrap().used += 300 * MIB;
+    // The kernel's notification reaches the daemon as tell_host.
+    disk.tell_host();
+    let told = guest_disk_space(&from_daemon.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert_eq!(told.free_bytes, 303 * GIB - 300 * MIB);
+    // The watch is armed after the report too, so it holds the level for the free space now.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while volume.0.lock().unwrap().armed.len() < 2 && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        volume.0.lock().unwrap().armed,
+        [303 * GIB - 256 * MIB, 303 * GIB - 300 * MIB - 256 * MIB]
+    );
+    // The host's reserve, which takes free space, sets it again below what is left.
+    assert!(disk.handle(&Body::GuestDiskReserve(GuestDiskReserve {
+        reserve_bytes: 601 * GIB,
+        data_partition_bytes: 0,
+    })));
+    while volume.0.lock().unwrap().armed.len() < 3 && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        volume.0.lock().unwrap().armed[2],
+        302 * GIB - 300 * MIB - 256 * MIB
+    );
+}
+
 /// The reserve file on a real file system: allocated without writing, and given back.
 #[cfg(target_os = "linux")]
 #[test]
@@ -452,6 +560,8 @@ fn nfr9_the_reserve_file_takes_free_space_and_gives_it_back() {
         meminfo: "/proc/meminfo".into(),
         trimmed: dir.join("trimmed"),
         metadata: dir.to_string_lossy().into_owned(),
+        userdata: None,
+        free_watch: None,
     };
     let before = volume.stat().unwrap();
     // A small reserve, which any test machine has room for.

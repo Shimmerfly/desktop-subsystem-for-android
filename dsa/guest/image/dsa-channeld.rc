@@ -22,10 +22,46 @@ service dsa_channeld /vendor/bin/dsa-channeld
     # of the trim. It too is out of effect but for that one call. The user is system, not
     # root, so init raises these in the ambient set for the exec.
     capabilities SYS_NICE SYS_PTRACE SYS_RESOURCE SYS_ADMIN DAC_OVERRIDE
+    # /data's partition, read only: the daemon reads its group descriptors to leave the inode
+    # tables ext4 never wrote out of the disk use it reports to the host. init opens it, so the
+    # daemon needs no right to open a block device, only to read this one.
+    file /dev/block/by-name/userdata r
     stdio_to_kmsg
     # Every pointer event passes through here on its way to the agent; it must not wait
     # behind apps. Only the framework's display and input threads go ahead of it.
     priority -10
+
+# /data's inode tables. They take a fixed share of /data, which is as large as the host volume
+# (about 1.5% of it, 14 GiB on a 933 GiB volume), but ext4 writes only the part that holds used
+# inodes. The rest was written with zeros after mount by the kernel's lazy init thread, or by an
+# online resize for the groups it added, and those zeros took room in the host's disk file.
+# /data is mounted with noinit_itable (fstab.dsa), so nothing zeroes them any more. Before /data is
+# mounted, dsa-channeld --data-itable gives back what an older disk already zeroed: it discards
+# the blocks past each group's used inodes and takes the group's zeroed mark off, then logs what
+# it gave back. A disk with nothing zeroed costs it a read of the group descriptors. It runs as
+# root, which opening the partition needs, in a domain of its own (channeld.cil), and opens the
+# partition exclusively, which fails while a file system is mounted from it.
+service dsa_data_itable /vendor/bin/dsa-channeld --data-itable
+    user root
+    group root
+    seclabel u:r:dsa_data_itable:s0
+    oneshot
+    disabled
+    stdio_to_kmsg
+
+# post-fs comes before late-fs, where /data (latemount) is mounted; init waits for each step.
+# The helper changes only a file system that was unmounted cleanly, and no stop of the VM unmounts
+# /data: the host's shutdown request reaches the kernel's Hyper-V shutdown driver, which calls
+# orderly_poweroff(true); Android has no /sbin/poweroff, so the kernel syncs and powers off with
+# /data still mounted, and its superblock keeps the journal's needs_recovery flag. A terminated
+# VM or a host crash leaves the same. So the journal is replayed first, by Android's own e2fsck
+# in the platform's fsck domain: -E journal_only replays it, clears the flag and exits without a
+# check, as fs_mgr's own mount and unmount would before its check. A journal
+# that could not be replayed leaves the file system marked not valid, and the helper leaves it
+# alone. fs_mgr then finds the file system clean, so its check at mount is the plain one.
+on post-fs
+    exec u:r:fsck:s0 root root -- /system/bin/e2fsck -y -E journal_only /dev/block/by-name/userdata
+    exec_start dsa_data_itable
 
 # /data's space. The host grows the guest's disk to the size of the host volume it is on, and
 # dsa-channeld grows /data to the disk and keeps a reserve file in this folder, allocated and never
