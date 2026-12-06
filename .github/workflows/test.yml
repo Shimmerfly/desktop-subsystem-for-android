@@ -657,7 +657,7 @@ jobs:
         working-directory: .
         run: |
           sudo install -d /usr/lib/dsa/bin
-          sudo install -m 0755 .scratch/vm-programs/crosvm .scratch/vm-programs/passt .scratch/vm-programs/libgfxstream_backend.so /usr/lib/dsa/bin/
+          sudo install -m 0755 .scratch/vm-programs/crosvm .scratch/vm-programs/passt /usr/lib/dsa/bin/
           sudo install -m 0644 dsa/host/platform/linux/packaging/apparmor/dsa-vm /etc/apparmor.d/dsa-vm
           sudo apparmor_parser -r -W /etc/apparmor.d/dsa-vm
           /usr/lib/dsa/bin/crosvm version

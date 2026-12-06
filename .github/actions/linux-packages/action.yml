@@ -86,14 +86,17 @@ runs:
         if [[ -n "$AVB_KEY" ]]; then
           export DSA_AVB_PUBLIC_KEY="$AVB_KEY"
         fi
-        cargo build --release -p dsa-cli -p dsa-host-linux -p dsa-settings-linux
+        # gfxstream is linked into dsa-gfx from its static library; the folder is in the
+        # environment of this one cargo command only.
+        DSA_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream" \
+          cargo build --release -p dsa-cli -p dsa-host-linux -p dsa-settings-linux \
+            --features dsa-host-linux/gfxstream
 
     - name: Make the licence bundle with crosvm's crates
       shell: bash
       run: |
         uv run dsa/host/platform/windows/installer/generate-licenses.py --workspace dsa \
           --out-dir .scratch/licenses --crosvm-crates .scratch/vm-programs/crosvm-crates.txt
-        cp .scratch/vm-programs/libgfxstream_backend.so dsa/target/release/
 
     - name: Build the packages
       shell: bash

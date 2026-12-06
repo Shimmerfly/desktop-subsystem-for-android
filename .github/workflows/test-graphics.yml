@@ -219,9 +219,10 @@ jobs:
       - name: Fetch gfxstream and host build dependencies
         run: bash dsa/graphics/host/fetch.sh .scratch
 
+      # The static library dsa-gfx links, and the shared library the smoke test loads.
       - name: Build the host graphics renderer
         run: |
-          bash dsa/graphics/host/build.sh .scratch .scratch/build-host
+          bash dsa/graphics/host/build.sh .scratch .scratch/build-host Release --test-library
           ccache --show-stats
 
       - name: Keep the compiler cache
@@ -239,12 +240,12 @@ jobs:
 
       - name: Check the renderer hands frames to the Linux host
         run: |
-          nm -D --defined-only .scratch/build-host/dist/bin/libgfxstream_backend.so \
-            | grep -q ' dsa_gfx_set_display_pixels_callback$'
+          nm --defined-only .scratch/build-host/dist/lib/libdsa_gfx_backend.a 2>/dev/null \
+            | grep -q ' T dsa_gfx_set_display_pixels_callback$'
 
       - name: Run host renderer smoke test on software Vulkan
         env:
-          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}/.scratch/build-host/dist/bin/libgfxstream_backend.so
+          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}/.scratch/build-host/dist/test/libgfxstream_backend.so
         run: |
           # Mesa names the manifest lvp_icd.json since 25, and lvp_icd.x86_64.json before it.
           icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
@@ -252,23 +253,32 @@ jobs:
           export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
           uv run dsa/graphics/host/test_host_renderer.py
 
+      # gfxstream is linked into the test program, which plays dsa-gfx, from the static
+      # library DSA_GFX_BACKEND_DIR names for the one cargo command.
       - name: Check killing the renderer process keeps the windows and frames resume
         timeout-minutes: 10
         working-directory: dsa
-        env:
-          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}/.scratch/build-host/dist/bin/libgfxstream_backend.so
         run: |
           icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
           export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
           cargo test -p dsa-host-unix --test fd_frames
-          cargo test -p dsa-host-linux --test renderer_process -- --nocapture
+          DSA_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/build-host/dist/lib" \
+            cargo test -p dsa-host-linux --features gfxstream --test renderer_process -- --nocapture
 
-      - name: Keep the host renderer library and headers
+      # dsa-gfx, which the test above built with the renderer, holds it and needs no
+      # gfxstream library.
+      - name: Check dsa-gfx holds the renderer and loads no gfxstream library
+        run: |
+          mkdir -p .scratch/renderer-check
+          cp dsa/target/debug/dsa-gfx .scratch/renderer-check/
+          uv run dsa/graphics/host/check_packaged_renderer.py .scratch/renderer-check
+
+      - name: Keep the host renderer's static library and headers
         uses: actions/upload-artifact@v4
         with:
           name: host-gfxstream-linux
           path: |
-            .scratch/build-host/dist/bin/libgfxstream_backend.so
+            .scratch/build-host/dist/lib/
             .scratch/build-host/dist/include/
           if-no-files-found: error
 
@@ -357,10 +367,11 @@ jobs:
         run: |
           & dsa/graphics/host/fetch.ps1 -ScratchDir .scratch
 
+      # The static library dsa-gfx.exe links, and the shared library the smoke test loads.
       - name: Build the host graphics renderer
         shell: pwsh
         run: |
-          & dsa/graphics/host/build.ps1 -ScratchDir .scratch -OutDir .scratch/build-host -Platform ${{ matrix.platform }}
+          & dsa/graphics/host/build.ps1 -ScratchDir .scratch -OutDir .scratch/build-host -Platform ${{ matrix.platform }} -TestLibrary
           & $env:CCACHE_EXE --show-stats
 
       - name: Keep the compiler cache
@@ -380,11 +391,12 @@ jobs:
       - name: Check the renderer is built for ${{ matrix.platform }}
         shell: pwsh
         run: |
-          $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path .scratch/build-host/dist/bin/gfxstream_backend.dll).Path)
+          # The test library is compiled from the same objects as the static library.
+          $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path .scratch/build-host/dist/test/gfxstream_backend.dll).Path)
           $pe = [BitConverter]::ToInt32($bytes, 0x3c)
           $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
           $expected = if ('${{ matrix.platform }}' -eq 'ARM64') { 0xAA64 } else { 0x8664 }
-          if ($machine -ne $expected) { throw "gfxstream_backend.dll is for machine 0x$('{0:X4}' -f $machine), not ${{ matrix.platform }}" }
+          if ($machine -ne $expected) { throw "the renderer is built for machine 0x$('{0:X4}' -f $machine), not ${{ matrix.platform }}" }
 
       - name: Download software Vulkan (Mesa Lavapipe)
         shell: pwsh
@@ -403,7 +415,7 @@ jobs:
           $dllPath = (Resolve-Path .scratch/lavapipe/vulkan_lvp.dll).Path
 
           Copy-Item $dllPath -Destination "C:\Windows\System32\vulkan_lvp.dll" -Force
-          Copy-Item $dllPath -Destination ".scratch/build-host/dist/bin/vulkan_lvp.dll" -Force
+          Copy-Item $dllPath -Destination ".scratch/build-host/dist/test/vulkan_lvp.dll" -Force
 
           $jsonObj = [ordered]@{
               ICD = [ordered]@{
@@ -422,7 +434,7 @@ jobs:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
           VK_LOADER_DEBUG: all
-          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}\.scratch\build-host\dist\bin\gfxstream_backend.dll
+          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}\.scratch\build-host\dist\test\gfxstream_backend.dll
         run: |
           uv run dsa/graphics/host/test_host_renderer.py
 
@@ -433,9 +445,9 @@ jobs:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
           VK_LOADER_DEBUG: all
-          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}\.scratch\build-host\dist\bin\gfxstream_backend.dll
+          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
-          cargo test -p dsa-host-windows --test window_manager -- pr3_compositor_serves_a_gfxstream_client --nocapture
+          cargo test -p dsa-host-windows --features gfxstream --test window_manager -- pr3_compositor_serves_a_gfxstream_client --nocapture
 
       - name: Check the host renderer survives unknown Vulkan handles on software Vulkan
         shell: pwsh
@@ -443,9 +455,9 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
-          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}\.scratch\build-host\dist\bin\gfxstream_backend.dll
+          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
-          cargo test -p dsa-host-windows --test window_manager -- nfr5_unknown_vulkan_image_is_rejected_without_reaching_the_driver --nocapture
+          cargo test -p dsa-host-windows --features gfxstream --test window_manager -- nfr5_unknown_vulkan_image_is_rejected_without_reaching_the_driver --nocapture
 
       - name: Check a guest command the renderer cannot carry out ends only that guest's stream
         shell: pwsh
@@ -453,9 +465,9 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
-          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}\.scratch\build-host\dist\bin\gfxstream_backend.dll
+          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
-          cargo test -p dsa-host-windows --test window_manager -- nfr5_a_guest_command_the_renderer_cannot_carry_out_ends_only_its_stream --nocapture
+          cargo test -p dsa-host-windows --features gfxstream --test window_manager -- nfr5_a_guest_command_the_renderer_cannot_carry_out_ends_only_its_stream --nocapture
 
       - name: Check the renderer survives a lost GPU device and makes it again
         shell: pwsh
@@ -463,9 +475,9 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
-          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}\.scratch\build-host\dist\bin\gfxstream_backend.dll
+          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
-          cargo test -p dsa-host-windows --test window_manager -- nfr5_a_lost_device_is_reported_to_the_guest_and_made_again --nocapture
+          cargo test -p dsa-host-windows --features gfxstream --test window_manager -- nfr5_a_lost_device_is_reported_to_the_guest_and_made_again --nocapture
 
       - name: Check the renderer's memory count follows every device, also after a lost one
         shell: pwsh
@@ -473,9 +485,9 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
-          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}\.scratch\build-host\dist\bin\gfxstream_backend.dll
+          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
-          cargo test -p dsa-host-windows --test window_manager -- nfr1_the_renderer_counts_every_device_after_a_lost_device --nocapture
+          cargo test -p dsa-host-windows --features gfxstream --test window_manager -- nfr1_the_renderer_counts_every_device_after_a_lost_device --nocapture
 
       - name: Check a closed color buffer's memory is freed without another call
         shell: pwsh
@@ -483,9 +495,9 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
-          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}\.scratch\build-host\dist\bin\gfxstream_backend.dll
+          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
-          cargo test -p dsa-host-windows --test window_manager -- nfr2_a_destroyed_color_buffer_is_freed_without_another_call --nocapture
+          cargo test -p dsa-host-windows --features gfxstream --test window_manager -- nfr2_a_destroyed_color_buffer_is_freed_without_another_call --nocapture
 
       - name: Check the staging buffer is made for a copy and freed when idle
         shell: pwsh
@@ -493,9 +505,9 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
-          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}\.scratch\build-host\dist\bin\gfxstream_backend.dll
+          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
-          cargo test -p dsa-host-windows --test window_manager -- nfr1_the_staging_buffer_is_made_for_a_copy_and_freed_when_idle --nocapture
+          cargo test -p dsa-host-windows --features gfxstream --test window_manager -- nfr1_the_staging_buffer_is_made_for_a_copy_and_freed_when_idle --nocapture
 
       - name: Check killing the renderer process keeps the windows and frames resume
         timeout-minutes: 10
@@ -504,9 +516,9 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
-          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}\.scratch\build-host\dist\bin\gfxstream_backend.dll
+          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
-          cargo test -p dsa-host-windows --test renderer_process -- --nocapture
+          cargo test -p dsa-host-windows --features gfxstream --test renderer_process -- --nocapture
 
       - name: Keep the window manager's and renderer's logs from the renderer process test
         if: failure()
@@ -516,21 +528,23 @@ jobs:
           path: ${{ runner.temp }}\dsa-renderer-*
           if-no-files-found: ignore
 
-      - name: Keep the host renderer library and headers
+      # What the installers link dsa-gfx.exe with: the static library and its link list.
+      - name: Keep the host renderer's static library and headers
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: |
-            .scratch/build-host/dist/bin/gfxstream_backend.dll
+            .scratch/build-host/dist/lib/
             .scratch/build-host/dist/include/
           if-no-files-found: error
 
-      - name: Keep the host renderer's symbols
+      # The shared library only the renderer's own tests load (the Dozen job's smoke test).
+      - name: Keep the renderer's test library
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}-symbols
-          path: .scratch/build-host/dist/symbols/gfxstream_backend.pdb
-          if-no-files-found: warn
+          name: ${{ matrix.artifact }}-test-library
+          path: .scratch/build-host/dist/test/gfxstream_backend.dll
+          if-no-files-found: error
 
       # The installer carries the renderer this job just built.
       - name: Install WiX 5
@@ -540,27 +554,26 @@ jobs:
           dotnet tool install --global wix --version 5.0.2
           wix extension add -g WixToolset.Util.wixext/5.0.2
 
-      - name: Build the package with gfxstream backend
+      - name: Build the package with the renderer linked into dsa-gfx.exe
         if: matrix.platform == 'x64'
         shell: pwsh
         run: |
-          $dll = (Resolve-Path .scratch/build-host/dist/bin/gfxstream_backend.dll).Path
+          $lib = (Resolve-Path .scratch/build-host/dist/lib).Path
           dsa/host/platform/windows/installer/build.ps1 -Version 0.1.0 -PlaceholderKernel `
-            -GfxstreamBackend $dll
+            -GfxstreamBackend $lib
 
-      - name: Verify gfxstream_backend.dll and dsa-gfx.exe are packaged beside dsa-wm.exe
+      # The installed folder holds programs and no gfxstream library, and dsa-gfx.exe holds
+      # the renderer without importing it (check_packaged_renderer.py reads its import table).
+      - name: Verify dsa-gfx.exe holds the renderer and is packaged beside dsa-wm.exe, with no library
         if: matrix.platform == 'x64'
         shell: pwsh
         run: |
           $msi = (Resolve-Path "dsa/target/installer/dsa-test-0.1.0.msi").Path
           Start-Process msiexec -Wait -ArgumentList "/a", "`"$msi`"", "/qn", "TARGETDIR=`"$PWD\msi-extracted`""
-          $dll = Get-ChildItem -Recurse msi-extracted -Filter "gfxstream_backend.dll"
-          if (-not $dll) {
-            throw "gfxstream_backend.dll was not found beside dsa-wm.exe in the MSI"
-          }
           $renderer = Get-ChildItem -Recurse msi-extracted -Filter "dsa-gfx.exe" | Select-Object -First 1
-          if (-not $renderer -or $renderer.DirectoryName -ne $dll.DirectoryName) {
-            throw "dsa-gfx.exe is not packaged beside gfxstream_backend.dll and dsa-wm.exe"
+          $wm = Get-ChildItem -Recurse msi-extracted -Filter "dsa-wm.exe" | Select-Object -First 1
+          if (-not $renderer -or -not $wm -or $renderer.DirectoryName -ne $wm.DirectoryName) {
+            throw "dsa-gfx.exe is not packaged beside dsa-wm.exe"
           }
           if ($renderer.VersionInfo.FileDescription -cne 'Graphics renderer for Android') {
             throw "dsa-gfx.exe calls itself '$($renderer.VersionInfo.FileDescription)'"
@@ -569,7 +582,9 @@ jobs:
           if (-not $lic) {
             throw "licenses/gfxstream.txt was not found in the MSI"
           }
-          Write-Host "Verified gfxstream_backend.dll at $($dll.FullName) and licence at $($lic.FullName)"
+          uv run dsa/graphics/host/check_packaged_renderer.py msi-extracted
+          if ($LASTEXITCODE -ne 0) { throw "the package carries a gfxstream library, or dsa-gfx.exe does not hold the renderer" }
+          Write-Host "Verified dsa-gfx.exe ($($renderer.Length) bytes) and licence at $($lic.FullName)"
 
   # The Windows renderer on Dozen (Mesa's Vulkan on Direct3D 12) over WARP, Windows' software
   # Direct3D 12 device: what a PC whose GPU has no Vulkan driver, and no Direct3D 12 driver
@@ -588,7 +603,6 @@ jobs:
     timeout-minutes: 60
     env:
       DZN_ICD: ${{ github.workspace }}\.scratch\dzn\dzn_icd.json
-      GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}\.scratch\build-host\dist\bin\gfxstream_backend.dll
     steps:
       - uses: actions/checkout@v4
 
@@ -607,6 +621,12 @@ jobs:
         with:
           name: host-gfxstream-windows
           path: .scratch/build-host/dist
+
+      - name: Take the renderer's test library the x64 job built
+        uses: actions/download-artifact@v4
+        with:
+          name: host-gfxstream-windows-test-library
+          path: .scratch/build-host/dist/test
 
       - name: Download Dozen (Mesa dzn) and set up the DXIL validator
         shell: pwsh
@@ -674,6 +694,7 @@ jobs:
           VK_LOADER_DEBUG: error,warn
           # The only device here is Dozen over WARP, so the GPU asked for by name is the WARP adapter.
           DSA_TEST_GPU_NAME: Microsoft Basic Render Driver
+          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}\.scratch\build-host\dist\test\gfxstream_backend.dll
         run: |
           uv run dsa/graphics/host/test_host_renderer.py
 
@@ -683,8 +704,9 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.DZN_ICD }}
           VK_DRIVER_FILES: ${{ env.DZN_ICD }}
+          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
-          cargo test -p dsa-host-windows --test renderer_process -- --nocapture
+          cargo test -p dsa-host-windows --features gfxstream --test renderer_process -- --nocapture
 
   # The same renderer on macOS, on Vulkan through MoltenVK over Metal.
   host-renderer-macos:
@@ -736,11 +758,12 @@ jobs:
       - name: Fetch gfxstream and host build dependencies
         run: bash dsa/graphics/host/fetch.sh .scratch
 
+      # The static library dsa-gfx links, and the shared library the smoke test loads.
       - name: Build the host graphics renderer
         env:
           DSA_GRAPHICS_TARGET: host-macos
         run: |
-          bash dsa/graphics/build.sh .scratch .scratch/build-host-macos
+          bash dsa/graphics/build.sh .scratch .scratch/build-host-macos Release --test-library
           ccache --show-stats
 
       - name: Keep the compiler cache
@@ -756,18 +779,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/cache/prune.sh superseded "$COMPILER_CACHE_PREFIX" "$COMPILER_CACHE_KEY"
 
-      - name: Check the renderer is built for arm64 and exports its entry points
+      - name: Check the renderer is built for arm64 and defines its entry points
         run: |
-          library=.scratch/build-host-macos/dist/bin/libgfxstream_backend.dylib
-          lipo -archs "$library" | grep -Fq arm64
-          nm -gU "$library" | grep -Fq _dsa_gfx_init
-          nm -gU "$library" | grep -Fq _dsa_gfx_set_display_pixels_callback
-          nm -gU "$library" | grep -Fq _dsa_gfx_set_display_iosurface_callbacks
-          nm -gU "$library" | grep -Fq _dsa_gfx_forget_display
+          library=.scratch/build-host-macos/dist/lib/libdsa_gfx_backend.a
+          lipo -info "$library" | grep -Fq arm64
+          nm -gU "$library" 2>/dev/null | grep -Fq _dsa_gfx_init
+          nm -gU "$library" 2>/dev/null | grep -Fq _dsa_gfx_set_display_pixels_callback
+          nm -gU "$library" 2>/dev/null | grep -Fq _dsa_gfx_set_display_iosurface_callbacks
+          nm -gU "$library" 2>/dev/null | grep -Fq _dsa_gfx_forget_display
 
       - name: Run host renderer smoke test on MoltenVK
         env:
-          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}/.scratch/build-host-macos/dist/bin/libgfxstream_backend.dylib
+          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}/.scratch/build-host-macos/dist/test/libgfxstream_backend.dylib
         run: |
           export VK_ICD_FILENAMES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd.json"
           export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix vulkan-loader)/lib:$(brew --prefix molten-vk)/lib"
@@ -778,22 +801,32 @@ jobs:
           export DSA_TEST_GPU_NAME=apple
           uv run dsa/graphics/host/test_host_renderer.py
 
+      # gfxstream is linked into the test program, which plays dsa-gfx, from the static
+      # library DSA_GFX_BACKEND_DIR names for the one cargo command.
       - name: Check killing the renderer process keeps the windows and frames resume
         timeout-minutes: 10
         working-directory: dsa
-        env:
-          GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}/.scratch/build-host-macos/dist/bin/libgfxstream_backend.dylib
         run: |
           export VK_ICD_FILENAMES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd.json"
           export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix vulkan-loader)/lib:$(brew --prefix molten-vk)/lib"
           export ANDROID_EMU_VK_ICD=moltenvk
-          cargo test -p dsa-host-macos --test renderer_process -- --nocapture
+          DSA_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/build-host-macos/dist/lib" \
+            cargo test -p dsa-host-macos --features gfxstream --test renderer_process -- --nocapture
 
-      - name: Keep the host renderer library and headers
+      # dsa-gfx, which the test above built with the renderer, holds it and loads no gfxstream
+      # library.
+      - name: Check dsa-gfx holds the renderer and loads no gfxstream library
+        run: |
+          mkdir -p .scratch/renderer-check
+          cp dsa/target/debug/dsa-gfx .scratch/renderer-check/
+          uv run dsa/graphics/host/check_packaged_renderer.py .scratch/renderer-check
+
+      # What the release links dsa-gfx with: the static library and its link list.
+      - name: Keep the host renderer's static library and headers
         uses: actions/upload-artifact@v4
         with:
           name: host-gfxstream-macos
           path: |
-            .scratch/build-host-macos/dist/bin/libgfxstream_backend.dylib
+            .scratch/build-host-macos/dist/lib/
             .scratch/build-host-macos/dist/include/
           if-no-files-found: error

@@ -151,7 +151,7 @@ jobs:
               /usr/share/applications/dsa-apk.desktop /etc/geoclue/conf.d/90-dsa.conf \
               /usr/share/mime/packages/io.github.thisisthepy.DSA.apk-bundles.xml \
               /etc/dsa/dsa-hostd.json /var/lib/dsa/images/17.0.0-1/image.json \
-              /usr/lib/dsa/bin/crosvm /usr/lib/dsa/bin/passt /usr/lib/dsa/bin/libgfxstream_backend.so \
+              /usr/lib/dsa/bin/crosvm /usr/lib/dsa/bin/passt \
               /etc/apparmor.d/dsa-vm \
               /usr/share/polkit-1/actions/io.github.thisisthepy.DSA.policy \
               /usr/share/doc/desktop-subsystem-for-android/crosvm-crates.txt \
@@ -182,6 +182,12 @@ jobs:
             grep -q "\.$path\$\|\.$path -> " .scratch/deb-contents || { echo "the .deb has no $path"; exit 1; }
             grep -qx "$path" .scratch/rpm-contents || { echo "the .rpm has no $path"; exit 1; }
           done
+          # gfxstream is linked into dsa-gfx: no gfxstream library is in either package, and
+          # dsa-gfx holds the renderer and needs no gfxstream library.
+          if grep -q 'gfxstream_backend' .scratch/deb-contents .scratch/rpm-contents; then
+            echo "a package carries a gfxstream library"; exit 1
+          fi
+          uv run dsa/graphics/host/check_packaged_renderer.py .scratch/packages/stage
           case "${{ matrix.arch }}" in
             amd64) kernel=/usr/lib/dsa/vm/bzImage ;;
             arm64) kernel=/usr/lib/dsa/vm/Image ;;

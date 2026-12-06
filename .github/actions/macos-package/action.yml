@@ -18,7 +18,7 @@ inputs:
     description: The Rust build cache's key
     required: true
   renderer:
-    description: The host graphics renderer (libgfxstream_backend.dylib) DSA.app carries; empty for none
+    description: The folder with the host graphics renderer's static library (libdsa_gfx_backend.a and dsa_gfx_backend.link), which dsa-gfx links; empty for a dsa-gfx without the renderer
     required: false
     default: ""
   preset-majors:
@@ -65,11 +65,20 @@ runs:
       working-directory: dsa
       env:
         AVB_KEY: ${{ inputs.avb-key }}
+        RENDERER: ${{ inputs.renderer }}
       run: |
         if [[ -n "$AVB_KEY" ]]; then
           export DSA_AVB_PUBLIC_KEY="$AVB_KEY"
         fi
-        cargo build --release -p dsa-host-macos -p dsa-cli
+        # gfxstream is linked into dsa-gfx from its static library; the folder is in the
+        # environment of this one cargo command only.
+        if [[ -n "$RENDERER" ]]; then
+          renderer="$(cd "$GITHUB_WORKSPACE" && cd "$RENDERER" && pwd)"
+          DSA_GFX_BACKEND_DIR="$renderer" \
+            cargo build --release -p dsa-host-macos -p dsa-cli --features dsa-host-macos/gfxstream
+        else
+          cargo build --release -p dsa-host-macos -p dsa-cli
+        fi
 
     - name: Package DSA.app, the installer package and the disk image
       shell: bash
@@ -83,4 +92,10 @@ runs:
         DSA_IMAGE_LIST_URL: ${{ inputs.image-list-url }}
         DSA_TRUSTED_KEY: ${{ inputs.trusted-key }}
         DSA_CHANNEL: ${{ inputs.channel }}
-      run: bash dsa/host/platform/macos/packaging/build-app.sh "$VERSION" dsa/target/release "$OUT" "$RENDERER"
+      run: |
+        bash dsa/host/platform/macos/packaging/build-app.sh "$VERSION" dsa/target/release "$OUT" "$RENDERER"
+        # DSA.app carries no gfxstream library, and its dsa-gfx loads none; with the renderer,
+        # dsa-gfx holds it.
+        without=()
+        if [[ -z "$RENDERER" ]]; then without=(--without-renderer); fi
+        python3 -I dsa/graphics/host/check_packaged_renderer.py "$OUT/DSA.app" ${without[@]+"${without[@]}"}
