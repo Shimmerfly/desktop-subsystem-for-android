@@ -58,7 +58,7 @@ fn nfr5_renderer_child_process() {
 /// gfxstream, linked into this test program.
 #[cfg(feature = "gfxstream")]
 fn linked() -> Option<&'static EntryPoints> {
-    Some(dsa_gfx_sys::linked())
+    Some(dsa_gfx_sys::linked!())
 }
 
 /// gfxstream is not linked into this test program.

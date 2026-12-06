@@ -88,7 +88,7 @@ pub struct SeatState {
     /// Whether the window's app has the pointer's buttons, so the title bar keeps out.
     pointer_in_app: bool,
     shape: Option<Shape>,
-    enter_serial: u32,
+    pub(crate) enter_serial: u32,
     touches: HashMap<i32, (i32, (f64, f64))>,
     pen: Pen,
     /// The locks on, as the guest names them.

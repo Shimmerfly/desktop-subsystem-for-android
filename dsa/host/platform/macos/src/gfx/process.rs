@@ -200,7 +200,7 @@ fn memory() -> RendererProcessMemory {
 }
 
 /// Runs the renderer for the window manager `args` names, with `renderer` the gfxstream
-/// renderer linked into this program (`dsa_gfx_sys::linked`); a program built without it passes
+/// renderer linked into this program (`dsa_gfx_sys::linked!`); a program built without it passes
 /// `None`, and its task windows show no frames. Never returns.
 pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
     let Some(fd) = address_from(args).and_then(|address| address.parse::<RawFd>().ok()) else {

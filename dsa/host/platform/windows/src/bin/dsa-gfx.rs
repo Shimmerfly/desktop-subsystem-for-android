@@ -18,7 +18,7 @@ fn main() -> std::process::ExitCode {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     #[cfg(feature = "gfxstream")]
-    let renderer = Some(dsa_gfx_sys::linked());
+    let renderer = Some(dsa_gfx_sys::linked!());
     #[cfg(not(feature = "gfxstream"))]
     let renderer = None;
     dsa_host_windows::renderer::process::run(&args, renderer)
