@@ -5,6 +5,7 @@ import io.github.thisisthepy.dsa.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.InstallPolicyState
 import io.github.thisisthepy.dsa.control.v1.InstallVerdict
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -80,6 +81,20 @@ class InstallVerificationTest {
             .build()
         assertTrue(verification.handle(state))
         assertTrue(port.restrictedNow)
+    }
+
+    @Test
+    fun fr45_an_install_goes_on_at_once_while_nothing_can_be_refused() {
+        // Android refuses an install the agent has not answered in time, so one the host would
+        // allow anyway is not left waiting for the APK to be read and the host to answer.
+        assertEquals(true, InstallVerification.answerAtOnce(restricted = false, agentRunning = true))
+        assertEquals(true, InstallVerification.answerAtOnce(restricted = false, agentRunning = false))
+    }
+
+    @Test
+    fun fr45_a_restricted_install_waits_for_the_host_or_is_refused_without_the_agent() {
+        assertNull(InstallVerification.answerAtOnce(restricted = true, agentRunning = true))
+        assertEquals(false, InstallVerification.answerAtOnce(restricted = true, agentRunning = false))
     }
 
     @Test

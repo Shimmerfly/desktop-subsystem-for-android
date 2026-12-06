@@ -5,8 +5,10 @@ import io.github.thisisthepy.dsa.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.InstallCheck
 
 /**
- * What the verifier needs from Android: answering a verification, and the settings that make
- * Android wait for the verifier and refuse an install it does not answer in time.
+ * What the verifier needs from Android: answering a verification, and the setting that makes
+ * Android verify every install, adb's included. Android refuses an install the agent has not
+ * answered in time whatever this port sets (its package manager is patched to), and gives any
+ * other required verifier that does not answer in time its own default.
  */
 interface InstallPolicyPort {
     /** Answers Android's verification [verificationId]: the install goes on, or it fails. */
@@ -20,8 +22,8 @@ interface InstallPolicyPort {
 
     /**
      * While [restricted], has Android verify every install, adb's included (even one asked to
-     * skip verification), and refuse an install the verifier does not answer in time; otherwise
-     * gives Android its defaults back.
+     * skip verification, and the shell cannot turn that off); otherwise gives Android its
+     * default back.
      */
     fun setRestricted(restricted: Boolean)
 
@@ -58,8 +60,10 @@ data class InstallToCheck(
  * decides by the computer's install policy, and answers Android with what the host said. While
  * the host cannot be asked, an install is refused if installs are restricted and let through if
  * not; an install the host has not answered when the connection is made again is asked again.
- * Android refuses an install no one answers in time while installs are restricted, so an
- * install never goes through because the agent or the host was slow.
+ * Android refuses an install the agent has not answered in time, so an install never goes
+ * through because the agent or the host was slow. While no install can be refused, the host
+ * would let every one through, so [answerAtOnce] lets it go on without asking: a streaming adb
+ * install gives the agent only a few seconds, and Android would refuse it after them.
  *
  * Runs on the agent's thread.
  */
@@ -123,6 +127,20 @@ class InstallVerification(
 
     /** How many installs wait for the host; for tests. */
     val waiting: Int get() = pending.size
+
+    companion object {
+        /**
+         * The answer to give Android at once, before the APK is read or the host is asked, or
+         * null when the host is to decide. While installs are not [restricted] (the host's last
+         * word, which Android keeps), the host would allow any install, so it goes on at once.
+         * While they are and the agent is not running, it is refused, as with no host.
+         */
+        fun answerAtOnce(restricted: Boolean, agentRunning: Boolean): Boolean? = when {
+            !restricted -> true
+            !agentRunning -> false
+            else -> null
+        }
+    }
 
     private fun envelopeOf(id: Long, install: InstallToCheck): Envelope = Envelope.newBuilder()
         .setInstallCheck(

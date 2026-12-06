@@ -6,22 +6,24 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.UserManager
-import android.provider.Settings
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.agent.install.InstallPolicyPort
 import io.github.thisisthepy.dsa.agent.install.InstallToCheck
+import io.github.thisisthepy.dsa.agent.install.InstallVerification
 import java.security.MessageDigest
 
 /**
- * Android's side of the install verifier: answering a verification, and the settings that make
- * Android wait for it.
+ * Android's side of the install verifier: answering a verification, and the setting that makes
+ * Android verify every install.
  *
  * While installs are restricted, the user restriction `ensure_verify_apps` is set: Android then
- * verifies every install, adb's too, even one that asks to skip verification, and answers an
- * install no verifier answered in time with a refusal instead of its default, which lets it
- * through. `verifier_default_response` says the same to the package manager for the timeout
- * alone. Both are kept by Android, so they hold from the first install after a restart, before
- * the host is reached. While installs are not restricted, both go back to Android's defaults.
+ * verifies every install, adb's too, even one that asks to skip verification, and the shell
+ * cannot turn the verification of adb installs off. Android keeps it, so it holds from the
+ * first install after a restart, before the host is reached, and it is the agent's own record
+ * of whether installs are restricted. It does not decide what an unanswered verification
+ * becomes: the patched package manager refuses an install the agent has not answered in time,
+ * and leaves this restriction out of the default it gives any other required verifier, such as
+ * Google Play's. While installs are not restricted, it is cleared.
  */
 class AndroidInstallPolicyPort(private val context: Context, private val log: Log) : InstallPolicyPort {
     private val users = context.getSystemService(UserManager::class.java)
@@ -51,21 +53,6 @@ class AndroidInstallPolicyPort(private val context: Context, private val log: Lo
         } catch (e: RuntimeException) {
             log.warn("install verification: setting ensure_verify_apps to $restricted failed", e)
         }
-        try {
-            val resolver = context.contentResolver
-            if (restricted) {
-                Settings.Global.putInt(resolver, DEFAULT_RESPONSE, PackageManager.VERIFICATION_REJECT)
-            } else {
-                Settings.Global.putString(resolver, DEFAULT_RESPONSE, null)
-            }
-        } catch (e: RuntimeException) {
-            log.warn("install verification: setting $DEFAULT_RESPONSE failed", e)
-        }
-    }
-
-    companion object {
-        /** The global setting the package manager answers an unanswered verification with. */
-        const val DEFAULT_RESPONSE = "verifier_default_response"
     }
 }
 
@@ -88,10 +75,12 @@ class InstallVerificationReceiver : BroadcastReceiver() {
         val installerPackage = intent.getStringExtra(PackageManager.EXTRA_VERIFICATION_INSTALLER_PACKAGE).orEmpty()
         val installerUid = intent.getIntExtra(PackageManager.EXTRA_VERIFICATION_INSTALLER_UID, -1)
         val agent = AgentApplication.agent
-        if (agent == null) {
-            // The agent is not running yet: decide as with no host.
-            val port = AndroidInstallPolicyPort(context, log)
-            port.answer(verificationId, !port.restricted())
+        val port = AndroidInstallPolicyPort(context, log)
+        // Not restricted: the host allows it, so it goes on at once. Restricted while the agent
+        // is not running yet: refused, as with no host.
+        val atOnce = InstallVerification.answerAtOnce(port.restricted(), agent != null)
+        if (atOnce != null || agent == null) {
+            port.answer(verificationId, atOnce ?: false)
             return
         }
         val pending = goAsync()
