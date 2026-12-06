@@ -296,9 +296,37 @@ message SetTaskCaption {
 // the tasks that start after it. keep_focus: the packages whose AppWindowSettings.keep_focus
 // is on, which Android does not tell that they lost the focus to another app's window while
 // their task stays visible. That list replaces the one before too, and counts at once.
+// title_bar_contract: the packages whose AppWindowSettings.title_bar_contract is on, whose
+// tasks draw their top bar under the window's title bar as if they had asked for a
+// transparent caption bar background. It counts for the tasks that start after it.
+// desktop_caption: the packages whose AppWindowSettings.title_bar_contract is on and which put
+// their controls in the title bar themselves once their tasks get the caption bar insets of
+// Android's own desktop windows (the host's built-in list says which, Chrome among them): their
+// tasks get those insets instead of having the contract forced. It counts for the tasks that
+// start after it.
 message SetCaptionCompat {
   repeated string below_title_bar = 1;
   repeated string keep_focus = 2;
+  repeated string title_bar_contract = 3;
+  repeated string desktop_caption = 4;
+}
+
+// The title bar band the caller's task windows draw at each density a task can draw at on the
+// host's monitors, so the caller's Android gives a task its band, its icon cell and caption
+// buttons included, before the task's window opens and says it (SetTaskCaption). The window
+// manager sends it when it starts and whenever the monitors or their scales change; the list
+// replaces the one before, and the service tells Android when it connects too.
+message SetCaptionGeometry {
+  repeated DensityCaption caption = 1;
+}
+
+// One density's title bar band, in that density's pixels: its height, how far the icon cell
+// reaches in from its left end and the caption buttons from its right end.
+message DensityCaption {
+  uint32 density_dpi = 1;
+  uint32 height = 2;
+  uint32 start_width = 3;
+  uint32 end_width = 4;
 }
 
 // Where a task's window shows a clear full screen request of its app: asks the caller's
@@ -3588,6 +3616,13 @@ message AppWindowSettings {
   // which otherwise holds only the games. It stays until the user removes the app from the
   // list. An app with keep_focus on counts as added too. Off by default.
   bool in_games_list = 11;
+  // Whether the app draws in the title bar: its tasks are treated as if the app had asked for a
+  // transparent caption bar background, so its top bar, such as a browser's tab strip, moves
+  // up under the window's title bar, and the empty space there drags the window. Unless the
+  // user chose, it is what the host's built-in list says (on for Firefox); the value here is
+  // always the one that works, the list included. It counts from the next time a window of
+  // the app opens.
+  bool title_bar_contract = 12;
 }
 
 // Whether an app's full screen windows show their title bar when the pointer reaches the top
@@ -3767,6 +3802,7 @@ message Request {
     RemoveWidevine remove_widevine = 702;
     LaunchPlacement launch_placement = 710;
     SetCaptionCompat set_caption_compat = 715;
+    SetCaptionGeometry set_caption_geometry = 717;
     GetWidgetPreviews get_widget_previews = 740;
     ArrangeWidgetStack arrange_widget_stack = 741;
     ListGamepads list_gamepads = 760;

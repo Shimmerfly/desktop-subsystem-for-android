@@ -122,6 +122,8 @@ fn fr22_an_agent_that_starts_after_the_host_spoke_hears_which_apps_start_below_t
         frame(Body::CaptionCompat(CaptionCompat {
             below_title_bar: packages.iter().map(|package| package.to_string()).collect(),
             keep_focus: Vec::new(),
+            title_bar_contract: Vec::new(),
+            desktop_caption: Vec::new(),
         }))
     };
     // The host says it as soon as it connects, before the agent has started.
@@ -132,6 +134,36 @@ fn fr22_an_agent_that_starts_after_the_host_spoke_hears_which_apps_start_below_t
     assert_eq!(agent.frames(), vec![first]);
     // A later word reaches the agent at once, and is the one a later subscriber hears.
     let second = compat(&[]);
+    router.from_host(&second);
+    assert_eq!(agent.frames().last(), Some(&second));
+    let again = Arc::new(Recorder::default());
+    router.subscribe(AGENT, again.clone());
+    assert_eq!(again.frames(), vec![second]);
+}
+
+#[test]
+fn fr22_an_agent_that_starts_after_the_host_spoke_hears_the_title_bar_band_at_each_density() {
+    let (router, _host) = router();
+    let geometry = |height: u32| {
+        frame(Body::CaptionGeometry(
+            dsa_protocol::control::CaptionGeometry {
+                caption: vec![dsa_protocol::control::DensityCaption {
+                    density_dpi: 262,
+                    height,
+                    start_width: 96,
+                    end_width: 276,
+                }],
+            },
+        ))
+    };
+    // The host says it as soon as it connects, before the agent has started.
+    let first = geometry(64);
+    router.from_host(&first);
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    assert_eq!(agent.frames(), vec![first]);
+    // A later word reaches the agent at once, and is the one a later subscriber hears.
+    let second = geometry(66);
     router.from_host(&second);
     assert_eq!(agent.frames().last(), Some(&second));
     let again = Arc::new(Recorder::default());

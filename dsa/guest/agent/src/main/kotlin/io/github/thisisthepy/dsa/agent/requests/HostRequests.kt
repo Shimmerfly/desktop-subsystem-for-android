@@ -94,12 +94,16 @@ interface TaskActions {
      * With [opaque] the task's app starts below the band instead: the task gets no status bar
      * inset, and the caption bar inset is one the framework consumes for the app, which then
      * has no top inset to handle.
+     *
+     * Without [statusBar] the task gets the caption bar inset alone, as a freeform task on
+     * Android's own desktop windows does: no status bar inset.
      */
     fun setCaptionInset(
         taskId: Int,
         frame: TaskBounds?,
         boundingRects: List<TaskBounds> = emptyList(),
         opaque: Boolean = false,
+        statusBar: Boolean = true,
     ): Boolean
 
     /**
@@ -129,6 +133,21 @@ interface TaskActions {
      * refused.
      */
     fun markForcedDensity(taskId: Int, forced: Boolean): Boolean = false
+
+    /**
+     * Whether the framework can tell a task's windows the title bar band over them so that they
+     * find the controls of their app's top bar in it themselves ([setCaptionBand]). Only an
+     * image whose framework carries that change can. False when it cannot, or this cannot tell.
+     */
+    fun captionBandSupported(): Boolean = false
+
+    /**
+     * Tells the activity windows of the task, now and when one is added later, that the host's
+     * title bar band over them is [height] pixels high, or with 0 that there is none. Each window
+     * then reports what can be pressed in the band as its system gesture exclusion there. False
+     * when the framework has no such change or refused.
+     */
+    fun setCaptionBand(taskId: Int, height: Int): Boolean = false
 
     /**
      * Whether the framework can keep an app's focus while another app's window has it
@@ -287,13 +306,27 @@ sealed interface RequestResult {
     data class TurnSize(val taskId: Int, val width: Int, val height: Int) : RequestResult
 
     /**
-     * The apps whose tasks start below the title bar, as the host's user chose for each, and
-     * the apps that keep their focus while another app's window has it ([keepFocus], "keep
-     * game focus").
+     * The title bar band the host's windows draw at each density its monitors have, by
+     * density, in that density's pixels. It replaces what the host said before.
+     */
+    data class CaptionGeometry(val bands: Map<Int, DensityCaption>) : RequestResult
+
+    /** One density's band: its height, and how far the icon cell and the buttons reach in. */
+    data class DensityCaption(val height: Int, val startWidth: Int, val endWidth: Int)
+
+    /**
+     * The apps whose tasks start below the title bar, as the host's user chose for each, the
+     * apps that keep their focus while another app's window has it ([keepFocus], "keep game
+     * focus"), the apps whose tasks draw in the title bar as if they had asked for a
+     * transparent caption bar background ([titleBarContract]), and the apps whose tasks get the
+     * caption bar insets of Android's own desktop windows, because they draw in the title bar by
+     * that contract themselves once they have them ([desktopCaption]).
      */
     data class CaptionCompat(
         val belowTitleBar: Set<String>,
         val keepFocus: Set<String> = emptySet(),
+        val titleBarContract: Set<String> = emptySet(),
+        val desktopCaption: Set<String> = emptySet(),
     ) : RequestResult
 
     /** A resize or density for a task the host was never told about. */
@@ -351,6 +384,14 @@ class HostRequests(
             Envelope.BodyCase.CAPTION_COMPAT -> RequestResult.CaptionCompat(
                 envelope.captionCompat.belowTitleBarList.filter { it.isNotEmpty() }.toSet(),
                 envelope.captionCompat.keepFocusList.filter { it.isNotEmpty() }.toSet(),
+                envelope.captionCompat.titleBarContractList.filter { it.isNotEmpty() }.toSet(),
+                envelope.captionCompat.desktopCaptionList.filter { it.isNotEmpty() }.toSet(),
+            )
+            Envelope.BodyCase.CAPTION_GEOMETRY -> RequestResult.CaptionGeometry(
+                envelope.captionGeometry.captionList
+                    // A value past an Int (a negative one here) is no band.
+                    .filter { it.densityDpi > 0 && it.height >= 0 && it.startWidth >= 0 && it.endWidth >= 0 }
+                    .associate { it.densityDpi to RequestResult.DensityCaption(it.height, it.startWidth, it.endWidth) },
             )
             Envelope.BodyCase.SET_TASK_CAPTION -> caption(
                 envelope.setTaskCaption.taskId,

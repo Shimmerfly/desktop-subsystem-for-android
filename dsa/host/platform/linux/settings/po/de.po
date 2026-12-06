@@ -462,6 +462,12 @@ msgstr "Unter der Titelleiste beginnen"
 msgid "For apps whose top bar is squeezed or hidden under the title bar.\nThe app starts below the title bar instead of drawing behind it.\nApplies the next time the app's window opens."
 msgstr "Für Apps, deren obere Leiste von der Titelleiste gequetscht oder verdeckt wird.\nDie App beginnt unter der Titelleiste, statt dahinter zu zeichnen.\nGilt ab dem nächsten Öffnen des App-Fensters."
 
+msgid "Draw in the title bar"
+msgstr "In der Titelleiste zeichnen"
+
+msgid "For apps with tabs or a toolbar at the top, such as a browser.\nThe app's top bar moves up into the title bar, and dragging its empty space moves the window.\nApplies the next time the app's window opens."
+msgstr "Für Apps mit Tabs oder einer Symbolleiste oben, etwa einen Browser.\nDie obere Leiste der App rückt in die Titelleiste, und Ziehen an ihren leeren Stellen verschiebt das Fenster.\nGilt ab dem nächsten Öffnen des App-Fensters."
+
 msgid "Window size when it opens"
 msgstr "Fenstergröße beim Öffnen"
 

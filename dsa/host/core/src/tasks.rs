@@ -424,6 +424,17 @@ pub struct TaskWatch {
     pub events: crate::queue::Receiver<TaskEvent>,
 }
 
+/// The title bar band a task window shows at one density, in that density's pixels: its
+/// height, how far the icon's cell reaches in from its left end and the caption buttons from
+/// its right end ([`TaskRequest::CaptionGeometry`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DensityCaption {
+    pub density_dpi: u32,
+    pub height: u32,
+    pub start_width: u32,
+    pub end_width: u32,
+}
+
 /// What the host asks of the guest about its tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskRequest {
@@ -433,11 +444,25 @@ pub enum TaskRequest {
     /// With it, the apps that keep their focus while another app's window has it
     /// (`keep_focus`, "keep game focus"): while a task of one of them stays visible, Android
     /// does not tell its app that it lost the focus. That list replaces the one before too,
-    /// and counts at once.
+    /// and counts at once. And the apps that draw in the title bar (`title_bar_contract`):
+    /// a task of one of them is treated as if its app had asked for a transparent caption bar
+    /// background, gets no top inset, and has its windows find their controls in the band
+    /// themselves. That list counts when a task starts, as the first does. And the
+    /// apps that draw in the title bar by Android's desktop caption contract themselves
+    /// (`desktop_caption`): a task of one of them gets the caption bar inset of Android's own
+    /// desktop windows, with the host's icon cell and caption buttons as its bounding
+    /// rectangles and no status bar inset, so the app finds room in the title bar and asks for
+    /// the transparent caption itself. That list counts when a task starts too.
     CaptionCompat {
         below_title_bar: Vec<String>,
         keep_focus: Vec<String>,
+        title_bar_contract: Vec<String>,
+        desktop_caption: Vec<String>,
     },
+    /// The title bar band the task windows draw at each density a task can draw at on the
+    /// host's monitors, in that density's pixels, so the guest gives a task its band before
+    /// its window opens and says it. The list replaces the one before.
+    CaptionGeometry { bands: Vec<DensityCaption> },
     /// The user closed the task's window; the agent ends the task.
     Close { task_id: i32 },
     /// Start the app's launcher activity as a new task in its own window.
@@ -535,12 +560,28 @@ impl TaskRequest {
     pub fn describe(&self) -> String {
         match self {
             TaskRequest::Close { task_id } => format!("end task {task_id}"),
+            TaskRequest::CaptionGeometry { bands } => format!(
+                "the title bar is {}",
+                bands
+                    .iter()
+                    .map(|band| format!(
+                        "{} pixels high at {} dpi, its icon {} and its buttons {} in",
+                        band.height, band.density_dpi, band.start_width, band.end_width
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,
+                title_bar_contract,
+                desktop_caption,
             } => format!(
-                "start the tasks of {} apps below the title bar, and keep the focus of {} apps",
+                "start the tasks of {} apps below the title bar, let {} apps draw in the title \
+                 bar, give {} apps the desktop caption insets, and keep the focus of {} apps",
                 below_title_bar.len(),
+                title_bar_contract.len(),
+                desktop_caption.len(),
                 keep_focus.len()
             ),
             TaskRequest::Launch { package_name } => format!("launch {package_name}"),
@@ -705,6 +746,7 @@ pub fn coalesce(requests: Vec<TaskRequest>) -> Vec<TaskRequest> {
                 (TaskRequest::WindowsShown { .. }, TaskRequest::WindowsShown { .. }) => true,
                 (TaskRequest::TasksShown { .. }, TaskRequest::TasksShown { .. }) => true,
                 (TaskRequest::CaptionCompat { .. }, TaskRequest::CaptionCompat { .. }) => true,
+                (TaskRequest::CaptionGeometry { .. }, TaskRequest::CaptionGeometry { .. }) => true,
                 (
                     TaskRequest::RequestFrame { task_id: a },
                     TaskRequest::RequestFrame { task_id: b },

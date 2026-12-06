@@ -190,14 +190,35 @@ unsafe fn x_range(view: *mut AnyObject) -> (f64, f64) {
 /// The band `window`'s title bar takes over its content: none with a standard title bar,
 /// else its height and what the window buttons and a shown back button take at its ends.
 unsafe fn band_of(window: *mut AnyObject) -> CaptionBand {
+    let Some((width, height, mut items)) = band_points(window) else {
+        return CaptionBand::default();
+    };
+    let back = TITLES.with(|titles| {
+        titles
+            .borrow()
+            .get(&(window as usize))
+            .filter(|parts| parts.back)
+            .map(|parts| Retained::as_ptr(&parts.button) as *mut AnyObject)
+    });
+    if let Some(button) = back {
+        items.push(x_range(button));
+    }
+    let scale: f64 = msg_send![window, backingScaleFactor];
+    CaptionBand::from_items(width, height, &items, scale, ITEM_GAP_POINTS)
+}
+
+/// What `window`'s title bar takes over its content, in points: the content's width, the
+/// title bar's height, and the left and right edges of the window buttons. None with a
+/// standard title bar.
+unsafe fn band_points(window: *mut AnyObject) -> Option<(f64, f64, Vec<(f64, f64)>)> {
     let mask: usize = msg_send![window, styleMask];
     if mask & STYLE_FULL_SIZE_CONTENT == 0 {
-        return CaptionBand::default();
+        return None;
     }
     let _: () = msg_send![window, layoutIfNeeded];
     let content: *mut AnyObject = msg_send![window, contentView];
     if content.is_null() {
-        return CaptionBand::default();
+        return None;
     }
     let bounds: CGRect = msg_send![content, bounds];
     // The part of the content no title bar covers, in window coordinates (from the bottom).
@@ -215,18 +236,67 @@ unsafe fn band_of(window: *mut AnyObject) -> CaptionBand {
             items.push(x_range(button));
         }
     }
-    let back = TITLES.with(|titles| {
-        titles
-            .borrow()
-            .get(&(window as usize))
-            .filter(|parts| parts.back)
-            .map(|parts| Retained::as_ptr(&parts.button) as *mut AnyObject)
-    });
-    if let Some(button) = back {
-        items.push(x_range(button));
+    Some((bounds.size.width, height, items))
+}
+
+/// The title bar band a task window shows on each screen, with the screen's DPI
+/// ([`super::sizing::dpi_of`] of its backing scale), in its pixels: what a task window there
+/// reports when it opens, back button aside, which the window manager tells the guest for each
+/// screen before any window opens on it. AppKit places the window buttons only in a window, so
+/// they are measured in a window made as a task window is, which is never shown and is closed
+/// at once. Runs on the main thread, when the window manager starts and when the screens
+/// change; empty elsewhere or when AppKit makes no window.
+pub fn screen_bands() -> Vec<(u32, CaptionBand)> {
+    if !crate::objc::is_main_thread() {
+        return Vec::new();
     }
-    let scale: f64 = msg_send![window, backingScaleFactor];
-    CaptionBand::from_items(bounds.size.width, height, &items, scale, ITEM_GAP_POINTS)
+    unsafe {
+        let (Ok(window_class), Ok(screen_class)) = (class(c"NSWindow"), class(c"NSScreen")) else {
+            return Vec::new();
+        };
+        let rect = CGRect {
+            origin: CGPoint::default(),
+            size: CGSize {
+                width: 800.0,
+                height: 600.0,
+            },
+        };
+        let allocated: Allocated<AnyObject> = msg_send![window_class, alloc];
+        let window: Option<Retained<AnyObject>> = msg_send![
+            allocated,
+            initWithContentRect: rect,
+            styleMask: STYLE_TITLED | STYLE_CLOSABLE | STYLE_MINIATURIZABLE | STYLE_RESIZABLE
+                | STYLE_FULL_SIZE_CONTENT,
+            backing: BACKING_BUFFERED,
+            defer: true
+        ];
+        let Some(window) = window else {
+            return Vec::new();
+        };
+        let _: () = msg_send![&*window, setReleasedWhenClosed: false];
+        let _: () = msg_send![&*window, setTitlebarAppearsTransparent: true];
+        let _: () = msg_send![&*window, setTitleVisibility: TITLE_HIDDEN];
+        let points = band_points(Retained::as_ptr(&window) as *mut AnyObject);
+        let _: () = msg_send![&*window, close];
+        let Some((width, height, items)) = points else {
+            return Vec::new();
+        };
+        let screens: *mut AnyObject = msg_send![screen_class, screens];
+        if screens.is_null() {
+            return Vec::new();
+        }
+        let count: usize = msg_send![screens, count];
+        (0..count)
+            .map(|index| {
+                let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
+                let scale: f64 = msg_send![screen, backingScaleFactor];
+                (
+                    super::sizing::dpi_of(scale),
+                    CaptionBand::from_items(width, height, &items, scale, ITEM_GAP_POINTS),
+                )
+            })
+            .collect()
+    }
 }
 
 /// The size of the title bar over `window`'s content, in points: the window's width and the

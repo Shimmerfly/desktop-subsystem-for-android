@@ -3927,6 +3927,7 @@ fn fr30_dsa_app_window_is_parsed() {
             fullscreen: None,
             immersive: None,
             below_title_bar: None,
+            title_bar_contract: None,
             keep_focus: None,
             top_edge_reveal: None,
         })
@@ -3943,6 +3944,7 @@ fn fr30_dsa_app_window_is_parsed() {
             fullscreen: None,
             immersive: None,
             below_title_bar: None,
+            title_bar_contract: None,
             keep_focus: None,
             top_edge_reveal: None,
         })
@@ -4026,6 +4028,7 @@ fn fr4_dsa_app_window_dpi_scaling_is_parsed() {
                 fullscreen: None,
                 immersive: None,
                 below_title_bar: None,
+                title_bar_contract: None,
                 keep_focus: None,
                 top_edge_reveal: None,
             })
@@ -4046,6 +4049,7 @@ fn fr4_dsa_app_window_dpi_scaling_is_parsed() {
             fullscreen: None,
             immersive: None,
             below_title_bar: None,
+            title_bar_contract: None,
             keep_focus: None,
             top_edge_reveal: None,
         })
@@ -4114,6 +4118,7 @@ fn fr30_app_window_sets_and_shows_the_below_title_bar_switch() {
             fullscreen: None,
             immersive: None,
             below_title_bar: Some(true),
+            title_bar_contract: None,
             keep_focus: None,
             top_edge_reveal: None,
         })
@@ -4159,6 +4164,88 @@ fn fr30_app_window_sets_and_shows_the_below_title_bar_switch() {
 }
 
 #[test]
+fn fr30_app_window_sets_and_shows_the_title_bar_contract_switch() {
+    use dsa_cli::AppWindowAction;
+    assert_eq!(
+        parse(&args(
+            "app-window org.mozilla.firefox --title-bar-contract off"
+        ))
+        .unwrap()
+        .app_window,
+        Some(AppWindowAction::Set {
+            package: "org.mozilla.firefox".into(),
+            fixed_size: None,
+            start_size: None,
+            dpi_scaling: None,
+            fullscreen: None,
+            immersive: None,
+            below_title_bar: None,
+            title_bar_contract: Some(false),
+            keep_focus: None,
+            top_edge_reveal: None,
+        })
+    );
+    assert!(parse(&args(
+        "app-window org.mozilla.firefox --title-bar-contract maybe"
+    ))
+    .is_err());
+    assert!(parse(&args("app-window --title-bar-contract on")).is_err());
+
+    let ((listener, _, _), endpoint) = local_pair();
+    let _service = settings_service(listener);
+    // On for Firefox and Chrome by the built-in list, off for any other app, and the list is
+    // shown.
+    let firefox = json_of(&dsa(&endpoint, "app-window org.mozilla.firefox --json"));
+    assert_eq!(firefox["apps"][0]["title_bar_contract"], true);
+    assert_eq!(
+        firefox["title_bar_contract_by_default"],
+        serde_json::json!(dsa_host_core::app_windows::TITLE_BAR_CONTRACT_BY_DEFAULT)
+    );
+    let listed = firefox["title_bar_contract_by_default"].as_array().unwrap();
+    assert!(listed.contains(&serde_json::json!("org.mozilla.firefox")));
+    assert!(listed.contains(&serde_json::json!("com.android.chrome")));
+    let chrome = json_of(&dsa(&endpoint, "app-window com.android.chrome --json"));
+    assert_eq!(chrome["apps"][0]["title_bar_contract"], true);
+    let notes = json_of(&dsa(&endpoint, "app-window com.example.notes --json"));
+    assert_eq!(notes["apps"][0]["title_bar_contract"], false);
+    // Turned off for Firefox, the choice is stored and read back, and the app's other settings
+    // stay.
+    let off = json_of(&dsa(
+        &endpoint,
+        "app-window org.mozilla.firefox --title-bar-contract off --fixed-size on --json",
+    ));
+    assert_eq!(off["apps"][0]["title_bar_contract"], false);
+    assert_eq!(off["apps"][0]["fixed_size"], true);
+    let kept = json_of(&dsa(
+        &endpoint,
+        "app-window org.mozilla.firefox --fixed-size off --json",
+    ));
+    assert_eq!(kept["apps"][0]["title_bar_contract"], false);
+    let output = dsa(&endpoint, "app-window org.mozilla.firefox");
+    assert_eq!(
+        stdout(&output).trim(),
+        "org.mozilla.firefox: resizable, opens at the size Android gives it, scales its own way \
+         on another monitor, keeps its top bar below the title bar"
+    );
+    // Turned on again, Firefox is back at the list's choice and has no entry.
+    let on = json_of(&dsa(
+        &endpoint,
+        "app-window org.mozilla.firefox --title-bar-contract on --json",
+    ));
+    assert_eq!(on["apps"][0]["title_bar_contract"], true);
+    let listed = json_of(&dsa(&endpoint, "app-window --json"));
+    assert_eq!(listed["apps"], serde_json::json!([]));
+    // Another app turned on is an entry of its own.
+    let browser = json_of(&dsa(
+        &endpoint,
+        "app-window org.example.browser --title-bar-contract on --json",
+    ));
+    assert_eq!(browser["apps"][0]["title_bar_contract"], true);
+    let output = dsa(&endpoint, "app-window org.example.browser");
+    assert!(stdout(&output).contains("draws its top bar in the title bar"));
+}
+
+#[test]
 fn fr44_app_window_and_games_parse_the_keep_focus_switch() {
     use dsa_cli::{AppWindowAction, GamesAction};
     assert_eq!(
@@ -4173,6 +4260,7 @@ fn fr44_app_window_and_games_parse_the_keep_focus_switch() {
             fullscreen: None,
             immersive: None,
             below_title_bar: None,
+            title_bar_contract: None,
             keep_focus: Some(true),
             top_edge_reveal: None,
         })
@@ -4407,6 +4495,7 @@ fn fr30_an_apps_full_screen_choice_wins_over_the_default() {
             fullscreen: Some(FullScreenPlace::Window),
             immersive: Some(FullScreenPlace::Screen),
             below_title_bar: None,
+            title_bar_contract: None,
             keep_focus: None,
             top_edge_reveal: None,
         })
@@ -4465,6 +4554,7 @@ fn fr30_the_top_edge_reveal_is_off_by_default_and_each_app_can_override_it() {
             fullscreen: None,
             immersive: None,
             below_title_bar: None,
+            title_bar_contract: None,
             keep_focus: None,
             top_edge_reveal: Some(Some(true)),
         })

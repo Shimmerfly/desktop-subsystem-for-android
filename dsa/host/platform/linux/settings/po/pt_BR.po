@@ -462,6 +462,12 @@ msgstr "Iniciar abaixo da barra de título"
 msgid "For apps whose top bar is squeezed or hidden under the title bar.\nThe app starts below the title bar instead of drawing behind it.\nApplies the next time the app's window opens."
 msgstr "Para apps cuja barra superior fica espremida ou escondida sob a barra de título.\nO app inicia abaixo da barra de título em vez de desenhar atrás dela.\nVale a partir da próxima vez que a janela do app for aberta."
 
+msgid "Draw in the title bar"
+msgstr "Desenhar na barra de título"
+
+msgid "For apps with tabs or a toolbar at the top, such as a browser.\nThe app's top bar moves up into the title bar, and dragging its empty space moves the window.\nApplies the next time the app's window opens."
+msgstr "Para apps com abas ou uma barra de ferramentas no topo, como um navegador.\nA barra superior do app sobe para a barra de título, e arrastar seu espaço vazio move a janela.\nVale a partir da próxima vez que a janela do app for aberta."
+
 msgid "Window size when it opens"
 msgstr "Tamanho da janela ao abrir"
 

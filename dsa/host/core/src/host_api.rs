@@ -6933,6 +6933,23 @@ impl HostApiService {
                 TaskRequest::CaptionCompat {
                     below_title_bar: compat.below_title_bar,
                     keep_focus: compat.keep_focus,
+                    title_bar_contract: compat.title_bar_contract,
+                    desktop_caption: compat.desktop_caption,
+                },
+            ),
+            Some(request::Body::SetCaptionGeometry(geometry)) => self.request(
+                peer,
+                TaskRequest::CaptionGeometry {
+                    bands: geometry
+                        .caption
+                        .into_iter()
+                        .map(|band| crate::tasks::DensityCaption {
+                            density_dpi: band.density_dpi,
+                            height: band.height,
+                            start_width: band.start_width,
+                            end_width: band.end_width,
+                        })
+                        .collect(),
                 },
             ),
             Some(request::Body::SetTaskCaption(caption)) => self.request(
@@ -7108,6 +7125,7 @@ impl HostApiService {
                         | request::Body::SetOverlayDensity(_)
                         | request::Body::LaunchPlacement(_)
                         | request::Body::SetCaptionCompat(_)
+                        | request::Body::SetCaptionGeometry(_)
                         | request::Body::SetTaskCaption(_)
                         | request::Body::SetTaskFullScreen(_)
                         | request::Body::SetTaskReturnSize(_)
@@ -10499,17 +10517,43 @@ impl HostApiClient {
         }))
     }
 
-    /// Tells the caller's Android which apps start below the title bar, and which keep their
-    /// focus while another app's window has it.
+    /// Tells the caller's Android which apps start below the title bar, which keep their focus
+    /// while another app's window has it, which draw in the title bar with the contract forced,
+    /// and which draw there themselves once given the desktop caption insets.
     pub fn set_caption_compat(
         &mut self,
         below_title_bar: &[String],
         keep_focus: &[String],
+        title_bar_contract: &[String],
+        desktop_caption: &[String],
     ) -> Result<(), ClientError> {
         self.done(request::Body::SetCaptionCompat(types::SetCaptionCompat {
             below_title_bar: below_title_bar.to_vec(),
             keep_focus: keep_focus.to_vec(),
+            title_bar_contract: title_bar_contract.to_vec(),
+            desktop_caption: desktop_caption.to_vec(),
         }))
+    }
+
+    /// Tells the caller's Android the title bar band the task windows draw at each density a
+    /// task can draw at on the host's monitors.
+    pub fn set_caption_geometry(
+        &mut self,
+        bands: &[crate::tasks::DensityCaption],
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::SetCaptionGeometry(
+            types::SetCaptionGeometry {
+                caption: bands
+                    .iter()
+                    .map(|band| types::DensityCaption {
+                        density_dpi: band.density_dpi,
+                        height: band.height,
+                        start_width: band.start_width,
+                        end_width: band.end_width,
+                    })
+                    .collect(),
+            },
+        ))
     }
 
     /// Asks the caller's Android to give a task a top inset of `height` pixels, which its
@@ -10628,7 +10672,15 @@ impl HostApiClient {
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,
-            } => self.set_caption_compat(below_title_bar, keep_focus),
+                title_bar_contract,
+                desktop_caption,
+            } => self.set_caption_compat(
+                below_title_bar,
+                keep_focus,
+                title_bar_contract,
+                desktop_caption,
+            ),
+            TaskRequest::CaptionGeometry { bands } => self.set_caption_geometry(bands),
             TaskRequest::WindowsShown { shown } => self.set_windows_shown(*shown),
             TaskRequest::TasksShown { task_ids } => self.set_tasks_shown(task_ids),
             TaskRequest::StopApp { package_name } => self.stop_app(package_name),

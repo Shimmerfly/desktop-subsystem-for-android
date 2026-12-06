@@ -403,6 +403,8 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
     }
 
     let (events, received) = channel();
+    // The title bar band on each screen, which the main thread measures.
+    super::screens::listen(events.clone());
     hosts::listen(
         &places.window_manager,
         Arc::clone(&links),

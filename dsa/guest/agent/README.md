@@ -51,9 +51,29 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   for a task the host was not told about. `SetTaskCaption` gives a task a top status bar and
   caption bar inset as high as the title bar its host window draws over it, through a window
   container transaction's inset sources, given again whenever the task's top edge moves.
+  `CaptionGeometry` says the band the host's windows draw at each density its monitors have
+  (sent when the agent connects and when the monitors change); a task given the desktop
+  caption insets that its window has not spoken for yet expects the icon cell and caption
+  buttons of its density from it.
   `CaptionCompat` names the apps the user set to start below the title bar: a task of one of
   them gets no status bar inset and a caption bar inset the framework consumes for the app,
-  settled when the task starts, and is reported with `below_title_bar`. Its `keep_focus` names
+  settled when the task starts, and is reported with `below_title_bar`. Its
+  `title_bar_contract` names the apps that draw in the title bar (Firefox by default): a task
+  of one of them, settled when it starts, gets no top inset, so its top bar starts under the
+  band, and is reported as drawing its own title bar. The agent tells the framework the band's
+  height over the task (the window manager's `dsa-caption-band` command), when the task starts
+  and when the height changes; each activity window of the task then finds what can be pressed
+  in the band from its own views and their virtual views, in the app's process, after a frame
+  that changed a view in the band, and reports it as its system gesture exclusion there, which
+  gives the task its controls as for an app that asked itself. No accessibility service is
+  turned on for it. An image whose framework lacks the command forces no app. Its
+  `desktop_caption` names the apps that draw in the title bar by Android's desktop caption
+  contract themselves (Chrome by default): a task of one of them, settled when it starts, gets
+  the insets Android's own desktop windows give, a caption bar inset whose bounding rectangles
+  are the host's icon cell and caption buttons and no status bar inset, so the app finds room
+  in the title bar, asks for the transparent caption itself and marks its own controls; no
+  nodes are read for it.
+  Its `keep_focus` names
   the apps the user set to keep game focus: the agent gives them to the framework (the window
   manager's `dsa-keep-focus` command), which then does not tell such an app that it lost the
   focus to another app's window while its task stays visible. Keys and text still go only to

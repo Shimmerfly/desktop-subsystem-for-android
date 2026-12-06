@@ -266,6 +266,54 @@ fn fr30_the_below_title_bar_switch_crosses_the_local_api() {
 }
 
 #[test]
+fn fr30_the_title_bar_contract_switch_crosses_the_local_api() {
+    use dsa_host_core::app_windows::title_bar_contract_packages;
+    let android = Arc::new(Following::default());
+    let (mut connector, _service) = service(Arc::clone(&android));
+    let mut client = HostApiClient::connect(&mut connector, "test", WAIT).unwrap();
+    // Off for Firefox, which the built-in list has on, is the user's choice: an entry, stored
+    // and read back, and Firefox leaves the list the guest hears.
+    let firefox = AppWindowSettings {
+        package_name: "org.mozilla.firefox".into(),
+        title_bar_contract: Some(false),
+        ..AppWindowSettings::default()
+    };
+    assert_eq!(
+        client.set_app_window_settings(&firefox).unwrap(),
+        vec![firefox.clone()]
+    );
+    assert_eq!(client.app_window_settings().unwrap(), vec![firefox.clone()]);
+    assert!(title_bar_contract_packages(&client.app_window_settings().unwrap()).is_empty());
+    // On for another browser is an entry of its own too.
+    let browser = AppWindowSettings {
+        package_name: "org.example.browser".into(),
+        title_bar_contract: Some(true),
+        ..AppWindowSettings::default()
+    };
+    client.set_app_window_settings(&browser).unwrap();
+    assert_eq!(
+        title_bar_contract_packages(&client.app_window_settings().unwrap()),
+        vec!["org.example.browser".to_string()]
+    );
+    // Back to the list's choice, Firefox has no entry and is on again.
+    let back = AppWindowSettings {
+        title_bar_contract: None,
+        ..firefox
+    };
+    assert_eq!(
+        client.set_app_window_settings(&back).unwrap(),
+        vec![browser]
+    );
+    assert_eq!(
+        title_bar_contract_packages(&client.app_window_settings().unwrap()),
+        vec![
+            "org.example.browser".to_string(),
+            "org.mozilla.firefox".to_string()
+        ]
+    );
+}
+
+#[test]
 fn fr30_an_apps_full_screen_choice_and_the_default_cross_the_local_api() {
     use dsa_host_core::app_windows::{FullScreenDefaults, FullScreenPlace};
     let android = Arc::new(Following::default());

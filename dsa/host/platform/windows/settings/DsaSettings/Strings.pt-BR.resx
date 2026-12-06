@@ -1805,6 +1805,14 @@ Cada um tem um ícone na área de notificação da barra de tarefas. Parar um ap
 O app inicia abaixo da barra de título em vez de desenhar atrás dela.
 Vale a partir da próxima vez que a janela do app for aberta.</value>
   </data>
+  <data name="AppsTitleBarContract.Content" xml:space="preserve">
+    <value>Desenhar na barra de título</value>
+  </data>
+  <data name="AppsTitleBarContract.ToolTip" xml:space="preserve">
+    <value>Para apps com abas ou uma barra de ferramentas no topo, como um navegador.
+A barra superior do app sobe para a barra de título, e arrastar seu espaço vazio move a janela.
+Vale a partir da próxima vez que a janela do app for aberta.</value>
+  </data>
   <data name="AppsStartSize.ToolTip" xml:space="preserve">
     <value>O tamanho em que as janelas deste app abrem</value>
   </data>

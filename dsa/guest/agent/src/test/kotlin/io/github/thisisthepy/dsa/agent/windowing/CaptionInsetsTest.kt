@@ -43,6 +43,128 @@ class CaptionInsetsTest {
     }
 
     @Test
+    fun fr22_a_task_with_the_contract_forced_is_given_no_band_but_its_band_is_known() {
+        actions.statusBarHeights = mapOf(262 to 58)
+        val at = TaskBounds(100, 40, 900, 1040)
+
+        // Expected before its app was known, the band is given; once the task is known to have
+        // the contract forced, it is taken away, so the app's top bar moves to the window's top.
+        insets.update(mapOf(7 to at), awaiting = mapOf(7 to 262))
+        assertEquals(listOf(7 to TaskBounds(-reach, 40, reach, 98)), actions.captionInsets)
+        insets.update(mapOf(7 to at), awaiting = mapOf(7 to 262), forced = setOf(7))
+        assertEquals(7 to null, actions.captionInsets.last())
+        // The window's own height gives it nothing either, but the band's place is known.
+        insets.setHeight(7, 60, at, startWidth = 48, endWidth = 138)
+        insets.update(mapOf(7 to at), awaiting = mapOf(7 to 262), forced = setOf(7))
+        assertEquals(2, actions.captionInsets.size)
+        assertEquals(TaskBounds(100, 40, 900, 100), insets.bandOf(7, at))
+        // Its controls are what it is given, clipped to the band between the icon and the
+        // buttons, relative to the task.
+        assertEquals(
+            listOf(TaskBounds(48, 0, 300, 60), TaskBounds(600, 0, 662, 60)),
+            insets.controls(7, at, true, listOf(TaskBounds(120, 40, 400, 100), TaskBounds(700, 40, 850, 100), TaskBounds(100, 200, 900, 300))),
+        )
+        // A window that fills the screen has no band.
+        insets.setHeight(7, 0, at)
+        assertEquals(null, insets.bandOf(7, at))
+    }
+
+    @Test
+    fun fr22_a_desktop_caption_task_gets_the_caption_bar_inset_of_androids_own_desktop_windows() {
+        actions.statusBarHeights = mapOf(262 to 58)
+        val at = TaskBounds(100, 40, 900, 1040)
+
+        // The expected band: a caption bar inset as wide as the task, no status bar inset, and
+        // no bounding rectangles yet, since the host has not said where its icon and buttons go.
+        insets.update(mapOf(7 to at), awaiting = mapOf(7 to 262), desktop = setOf(7))
+        assertEquals(listOf(7 to TaskBounds(100, 40, 900, 98)), actions.captionInsets)
+        assertEquals(listOf(false), actions.captionStatusBar)
+        assertEquals(listOf(emptyList<TaskBounds>()), actions.captionBoundingRects)
+
+        // The host's band carries the icon's cell and the caption buttons as bounding
+        // rectangles, whether or not the app has asked for the transparent caption.
+        insets.setHeight(7, 60, at, startWidth = 48, endWidth = 138)
+        assertEquals(7 to TaskBounds(100, 40, 900, 100), actions.captionInsets.last())
+        assertEquals(listOf(TaskBounds(0, 0, 48, 60), TaskBounds(662, 0, 800, 60)), actions.captionBoundingRects.last())
+        assertEquals(false, actions.captionStatusBar.last())
+        assertEquals(false, actions.captionOpaque.last())
+
+        // Once the app asks, nothing changes: it keeps finding the same room.
+        actions.captionInsets.clear()
+        insets.update(mapOf(7 to at), appDrawn = setOf(7), awaiting = mapOf(7 to 262), desktop = setOf(7))
+        assertTrue(actions.captionInsets.isEmpty())
+
+        // Its controls are what it marks, clipped to the band between the icon and the buttons.
+        assertEquals(
+            listOf(TaskBounds(48, 0, 300, 60)),
+            insets.controls(7, at, true, listOf(TaskBounds(120, 40, 400, 100))),
+        )
+
+        // The frame follows the task's left and right edges, since the rectangles are relative
+        // to it.
+        val wider = TaskBounds(100, 40, 1100, 1040)
+        insets.update(mapOf(7 to wider), appDrawn = setOf(7), awaiting = mapOf(7 to 262), desktop = setOf(7))
+        assertEquals(7 to TaskBounds(100, 40, 1100, 100), actions.captionInsets.last())
+        assertEquals(listOf(TaskBounds(0, 0, 48, 60), TaskBounds(862, 0, 1000, 60)), actions.captionBoundingRects.last())
+
+        // An app that starts below the title bar gets the consumed band instead.
+        insets.update(mapOf(7 to wider), awaiting = mapOf(7 to 262), opaque = setOf(7), desktop = setOf(7))
+        assertEquals(true, actions.captionOpaque.last())
+    }
+
+    @Test
+    fun fr22_the_first_desktop_caption_task_at_a_density_expects_the_icon_and_buttons_the_host_draws_there() {
+        actions.statusBarHeights = mapOf(262 to 58, 196 to 44)
+        val next = TaskBounds(200, 80, 1000, 1080)
+
+        // The host says where its windows draw the icon and the buttons at each density its
+        // monitors have, before any window has opened.
+        insets.hostGeometry(mapOf(262 to (48 to 138), 320 to (56 to 160)))
+
+        // The first task at 262 dpi expects them there before its own window says anything,
+        // so its first screen finds its room in the title bar row.
+        insets.update(mapOf(8 to next), awaiting = mapOf(8 to 262), desktop = setOf(8))
+        assertEquals(listOf(8 to TaskBounds(200, 80, 1000, 138)), actions.captionInsets)
+        assertEquals(listOf(listOf(TaskBounds(0, 0, 48, 58), TaskBounds(662, 0, 800, 58))), actions.captionBoundingRects)
+
+        // A task of an app that is not given the desktop caption insets expects nothing of
+        // them, as before.
+        actions.captionBoundingRects.clear()
+        insets.update(mapOf(8 to next, 9 to next), awaiting = mapOf(8 to 262, 9 to 262), desktop = setOf(8))
+        assertEquals(listOf(emptyList<TaskBounds>()), actions.captionBoundingRects)
+
+        // A density no monitor has: the expected band carries no rectangles there.
+        actions.captionBoundingRects.clear()
+        insets.update(mapOf(10 to next), awaiting = mapOf(10 to 196), desktop = setOf(10))
+        assertEquals(listOf(emptyList<TaskBounds>()), actions.captionBoundingRects)
+
+        // The monitors change: what the host says now replaces what it said.
+        actions.captionBoundingRects.clear()
+        insets.hostGeometry(mapOf(262 to (60 to 150)))
+        insets.update(mapOf(8 to next), awaiting = mapOf(8 to 262), desktop = setOf(8))
+        assertEquals(listOf(listOf(TaskBounds(0, 0, 60, 58), TaskBounds(650, 0, 800, 58))), actions.captionBoundingRects)
+
+        // The host's own word for the task replaces what it expected.
+        actions.captionBoundingRects.clear()
+        insets.setHeight(8, 60, next, startWidth = 48, endWidth = 138)
+        assertEquals(listOf(listOf(TaskBounds(0, 0, 48, 60), TaskBounds(662, 0, 800, 60))), actions.captionBoundingRects)
+    }
+
+    @Test
+    fun fr22_a_task_that_gets_the_desktop_caption_insets_loses_the_status_bar_inset_it_had() {
+        actions.statusBarHeights = mapOf(262 to 58)
+        val at = TaskBounds(100, 40, 900, 1040)
+
+        // Expected before its app was known: the band of every task, status bar included.
+        insets.update(mapOf(7 to at), awaiting = mapOf(7 to 262))
+        assertEquals(listOf(true), actions.captionStatusBar)
+        // Known to get the desktop caption insets: given again without the status bar.
+        insets.update(mapOf(7 to at), awaiting = mapOf(7 to 262), desktop = setOf(7))
+        assertEquals(listOf(true, false), actions.captionStatusBar)
+        assertEquals(7 to TaskBounds(100, 40, 900, 98), actions.captionInsets.last())
+    }
+
+    @Test
     fun fr22_an_ended_task_is_forgotten_and_a_task_without_a_height_gets_nothing() {
         insets.update(mapOf(3 to TaskBounds(0, 0, 400, 300)))
         assertTrue(actions.captionInsets.isEmpty())

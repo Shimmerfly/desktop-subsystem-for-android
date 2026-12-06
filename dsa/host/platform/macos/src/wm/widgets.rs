@@ -940,6 +940,8 @@ pub fn run_main(
     if !crate::objc::is_main_thread() {
         return Err("the widget panels must run on the main thread".into());
     }
+    // The title bar band on each screen, measured here, on the thread that runs AppKit.
+    super::screens::watch();
     let (reports, received) = dsa_host_core::queue::channel();
     let (dark, accent) = unsafe { appearance() };
     let decode: dsa_host_core::widget_windows::desk::Decode = Box::new(|png: &[u8]| {

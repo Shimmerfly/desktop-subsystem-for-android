@@ -1,8 +1,9 @@
 //! A user's window settings for each app: whether the app's windows may be resized, the size
 //! they open at, how the app follows its window to a monitor of another scale, where its full
 //! screen shows and whether the pointer at the top edge brings out its full screen title bar,
-//! and whether it keeps the input focus inside Android while its window is not the active one
-//! (the Games page's "keep game focus").
+//! where its top bar goes (below the title bar, or up into it), and whether it keeps the input
+//! focus inside Android while its window is not the active one (the Games page's "keep game
+//! focus").
 //!
 //! The settings app's Apps page and `dsa app-window` change them through the local API; the
 //! service keeps them beside the user's other settings, and the user's window manager reads
@@ -454,6 +455,100 @@ pub struct AppWindowSettings {
     /// until the user removes the app from the list. Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_games_list: bool,
+    /// Whether the app draws in the title bar: its tasks are treated as if the app had asked
+    /// for a transparent caption bar background, as an app does on Android's own desktop
+    /// windows to put its tabs in the title bar, so its top bar moves up under the band and
+    /// the empty space there drags the window. `None` leaves it to DSA's choice for the app
+    /// ([`draws_in_title_bar`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_bar_contract: Option<bool>,
+}
+
+/// The apps whose tasks draw in the title bar unless the user chose otherwise: apps with a top
+/// bar that belongs in a desktop window's title bar row, such as a browser's tab strip. This is
+/// the only copy of the list: the window manager, `dsa app-window` and, through it, the settings
+/// apps all read it from here. How a listed app gets there depends on the app:
+/// [`DESKTOP_CAPTION_APPS`] say which put their top bar there themselves once their windows get
+/// the caption bar insets of Android's own desktop windows; every other app has the contract
+/// forced on it.
+pub const TITLE_BAR_CONTRACT_BY_DEFAULT: &[&str] = &[
+    // Chrome, its other channels and Chromium (asked for by the owner on 2026-12-06), which
+    // get there themselves: see DESKTOP_CAPTION_APPS.
+    "com.android.chrome",
+    "com.chrome.beta",
+    "com.chrome.canary",
+    "com.chrome.dev",
+    "org.chromium.chrome",
+    // Firefox shows its tab strip on a large window, as a desktop browser does, but pads it by
+    // its system bar insets (systemBars(), the caption bar's among them) and never asks for a
+    // transparent caption, so under the unified title bar its tabs sit in a row of their own
+    // below the band. With the contract forced its tabs share the band's row with the caption
+    // buttons (asked for by the owner on 2026-11-30).
+    "org.mozilla.firefox",
+];
+
+/// The apps that draw in the title bar by Android's desktop caption contract themselves, once
+/// their windows get the insets Android's own desktop windows give: a caption bar inset whose
+/// bounding rectangles are the host's icon cell and caption buttons, and no status bar inset.
+/// When such an app draws in the title bar ([`draws_in_title_bar`]) its tasks get those insets
+/// instead of having the contract forced, so the app asks for the transparent caption bar
+/// background itself and marks its own controls.
+///
+/// Chrome (and Chromium, from the same source) decides at run time whether its window is a
+/// desktop window, from its caption bar insets alone: it draws its tab strip in the caption bar
+/// when the widest part of that bar its bounding rectangles leave free reaches the bar's bottom
+/// edge in one piece. It counts a status bar inset as one more rectangle over the caption bar,
+/// and a caption bar with no bounding rectangles as one with no free part, so with the status
+/// bar inset DSA gives every other task (most apps lay their top bar out below it) its tab strip
+/// stays in a row below the title bar. No feature flag or server setting gates it.
+pub const DESKTOP_CAPTION_APPS: &[&str] = &[
+    "com.android.chrome",
+    "com.chrome.beta",
+    "com.chrome.canary",
+    "com.chrome.dev",
+    "org.chromium.chrome",
+];
+
+/// Whether the tasks of `package` draw in the title bar: the user's choice for the app
+/// (`app`), else whether [`TITLE_BAR_CONTRACT_BY_DEFAULT`] lists it.
+pub fn draws_in_title_bar(package: &str, app: Option<&AppWindowSettings>) -> bool {
+    app.and_then(|app| app.title_bar_contract)
+        .unwrap_or_else(|| TITLE_BAR_CONTRACT_BY_DEFAULT.contains(&package))
+}
+
+/// The packages whose tasks draw in the title bar, sorted, each once, from the user's settings
+/// for every app (`apps`) and [`TITLE_BAR_CONTRACT_BY_DEFAULT`].
+fn drawing_in_title_bar(apps: &[AppWindowSettings]) -> Vec<String> {
+    let chosen = |package: &str| apps.iter().find(|app| app.package_name == package);
+    let mut packages: Vec<String> = TITLE_BAR_CONTRACT_BY_DEFAULT
+        .iter()
+        .map(|package| package.to_string())
+        .chain(apps.iter().map(|app| app.package_name.clone()))
+        .filter(|package| draws_in_title_bar(package, chosen(package)))
+        .collect();
+    packages.sort();
+    packages.dedup();
+    packages
+}
+
+/// The packages whose tasks draw in the title bar with the contract forced, sorted, each once:
+/// what the guest is told as such. An app of [`DESKTOP_CAPTION_APPS`] is never among them
+/// ([`desktop_caption_packages`]).
+pub fn title_bar_contract_packages(apps: &[AppWindowSettings]) -> Vec<String> {
+    drawing_in_title_bar(apps)
+        .into_iter()
+        .filter(|package| !DESKTOP_CAPTION_APPS.contains(&package.as_str()))
+        .collect()
+}
+
+/// The packages whose tasks draw in the title bar by the desktop caption contract themselves,
+/// sorted, each once: the apps of [`DESKTOP_CAPTION_APPS`] that draw in the title bar. Their
+/// tasks get the caption bar insets of Android's own desktop windows.
+pub fn desktop_caption_packages(apps: &[AppWindowSettings]) -> Vec<String> {
+    drawing_in_title_bar(apps)
+        .into_iter()
+        .filter(|package| DESKTOP_CAPTION_APPS.contains(&package.as_str()))
+        .collect()
 }
 
 /// The apps that start below the title bar unless the user chose otherwise. None for now:
@@ -494,6 +589,7 @@ impl AppWindowSettings {
             && self.immersive == FullScreenPlace::Default
             && self.below_title_bar.is_none()
             && !self.keep_focus
+            && self.title_bar_contract.is_none()
             && self.top_edge_reveal.is_none()
             && !self.in_games_list
     }
@@ -535,6 +631,10 @@ impl AppWindowSettings {
                 != BELOW_TITLE_BAR_BY_DEFAULT.contains(&app.package_name.as_str()))
             .then_some(app.below_title_bar),
             keep_focus: app.keep_focus,
+            // As for the switch above: a choice only where it differs from DSA's own.
+            title_bar_contract: (app.title_bar_contract
+                != TITLE_BAR_CONTRACT_BY_DEFAULT.contains(&app.package_name.as_str()))
+            .then_some(app.title_bar_contract),
             top_edge_reveal: top_edge_reveal_from_wire(app.top_edge_reveal),
             in_games_list: app.in_games_list,
         }
@@ -553,6 +653,7 @@ impl AppWindowSettings {
             immersive: self.immersive.to_wire(),
             below_title_bar: starts_below_title_bar(&self.package_name, Some(self)),
             keep_focus: self.keep_focus,
+            title_bar_contract: draws_in_title_bar(&self.package_name, Some(self)),
             top_edge_reveal: top_edge_reveal_to_wire(self.top_edge_reveal),
             in_games_list: self.in_games_list,
         }
@@ -993,6 +1094,165 @@ mod tests {
             assert!(crate::compositor::window_hosts::is_valid_package(package));
             assert!(!BELOW_TITLE_BAR_BY_DEFAULT[..i].contains(package));
         }
+    }
+
+    #[test]
+    fn fr22_firefox_has_the_title_bar_contract_forced_by_default() {
+        let firefox = "org.mozilla.firefox";
+        assert!(TITLE_BAR_CONTRACT_BY_DEFAULT.contains(&firefox));
+        assert!(draws_in_title_bar(firefox, None));
+        // YouTube's app bar is the "below the title bar" switch's job: it is not on the list.
+        assert!(!draws_in_title_bar("com.google.android.youtube", None));
+        assert!(!draws_in_title_bar("com.example.notes", None));
+        // With no settings at all the guest is told to force it on Firefox alone.
+        assert_eq!(title_bar_contract_packages(&[]), vec![firefox.to_string()]);
+        // Every entry is a package name, and none is there twice.
+        for (i, package) in TITLE_BAR_CONTRACT_BY_DEFAULT.iter().enumerate() {
+            assert!(crate::compositor::window_hosts::is_valid_package(package));
+            assert!(!TITLE_BAR_CONTRACT_BY_DEFAULT[..i].contains(package));
+        }
+    }
+
+    #[test]
+    fn fr22_chrome_draws_in_the_title_bar_by_its_own_contract_by_default() {
+        let chrome = "com.android.chrome";
+        // Chrome is on the list and draws in the title bar unless the user says otherwise.
+        assert!(TITLE_BAR_CONTRACT_BY_DEFAULT.contains(&chrome));
+        assert!(draws_in_title_bar(chrome, None));
+        // It gets there by the contract itself: the guest gives its tasks the desktop caption
+        // insets, and never forces the contract on it.
+        let desktop: Vec<String> = DESKTOP_CAPTION_APPS.iter().map(|p| p.to_string()).collect();
+        let mut sorted = desktop.clone();
+        sorted.sort();
+        assert_eq!(desktop_caption_packages(&[]), sorted);
+        assert!(desktop_caption_packages(&[]).contains(&chrome.to_string()));
+        assert!(!title_bar_contract_packages(&[]).contains(&chrome.to_string()));
+        // Every app that gets there itself is on the list, so it draws there by default, and
+        // is a package name.
+        for package in DESKTOP_CAPTION_APPS {
+            assert!(TITLE_BAR_CONTRACT_BY_DEFAULT.contains(package));
+            assert!(crate::compositor::window_hosts::is_valid_package(package));
+        }
+        // The user's choice wins: off for Chrome takes it out of both lists the guest hears,
+        // so its window is the unified title bar with its tabs in a row below, as before.
+        let off = AppWindowSettings {
+            package_name: chrome.into(),
+            title_bar_contract: Some(false),
+            ..AppWindowSettings::default()
+        };
+        assert!(!draws_in_title_bar(chrome, Some(&off)));
+        assert!(!desktop_caption_packages(std::slice::from_ref(&off)).contains(&chrome.to_string()));
+        assert!(
+            !title_bar_contract_packages(std::slice::from_ref(&off)).contains(&chrome.to_string())
+        );
+        assert!(!off.is_default());
+        assert_eq!(AppWindowSettings::from_wire(&off.to_wire()), off);
+        // An app the user turns on that is not known to get there itself is forced.
+        let browser = AppWindowSettings {
+            package_name: "org.example.browser".into(),
+            title_bar_contract: Some(true),
+            ..AppWindowSettings::default()
+        };
+        assert!(title_bar_contract_packages(std::slice::from_ref(&browser))
+            .contains(&"org.example.browser".to_string()));
+        assert!(!desktop_caption_packages(std::slice::from_ref(&browser))
+            .contains(&"org.example.browser".to_string()));
+        // On for Chrome is the list's own choice: no entry is kept.
+        let on = AppWindowSettings {
+            package_name: chrome.into(),
+            ..AppWindowSettings::default()
+        };
+        assert!(on.to_wire().title_bar_contract);
+        assert!(on.is_default());
+    }
+
+    #[test]
+    fn fr22_the_users_choice_wins_over_the_built_in_title_bar_contract_list() {
+        let app = |package: &str, contract: Option<bool>| AppWindowSettings {
+            package_name: package.into(),
+            fixed_size: true,
+            title_bar_contract: contract,
+            ..AppWindowSettings::default()
+        };
+        let firefox_off = app("org.mozilla.firefox", Some(false));
+        assert!(!draws_in_title_bar(
+            "org.mozilla.firefox",
+            Some(&firefox_off)
+        ));
+        // Settings of another kind leave the list's choice as it is.
+        let firefox_resized = app("org.mozilla.firefox", None);
+        assert!(draws_in_title_bar(
+            "org.mozilla.firefox",
+            Some(&firefox_resized)
+        ));
+        assert_eq!(
+            title_bar_contract_packages(&[
+                firefox_off.clone(),
+                app("org.example.browser", Some(true)),
+                app("com.example.notes", None),
+            ]),
+            vec!["org.example.browser".to_string()]
+        );
+        assert_eq!(
+            title_bar_contract_packages(&[firefox_resized, app("com.example.mail", Some(false)),]),
+            vec!["org.mozilla.firefox".to_string()]
+        );
+        // Off for Firefox is a choice of its own, and survives the wire and the stored file.
+        assert!(!firefox_off.is_default());
+        assert!(!firefox_off.to_wire().title_bar_contract);
+        assert_eq!(
+            AppWindowSettings::from_wire(&firefox_off.to_wire()),
+            firefox_off
+        );
+        // On for Firefox is the list's own choice: the wire says on, and no entry is kept.
+        let firefox = AppWindowSettings {
+            package_name: "org.mozilla.firefox".into(),
+            ..AppWindowSettings::default()
+        };
+        assert!(firefox.to_wire().title_bar_contract);
+        assert_eq!(AppWindowSettings::from_wire(&firefox.to_wire()), firefox);
+        assert!(firefox.is_default());
+    }
+
+    #[test]
+    fn fr30_the_title_bar_contract_switch_is_stored_with_the_other_window_settings() {
+        let on = AppWindowSettings {
+            title_bar_contract: Some(true),
+            ..notes(false, None)
+        };
+        // On is an entry of its own, and survives the wire and the stored file.
+        assert!(!on.is_default());
+        assert!(on.to_wire().title_bar_contract);
+        assert_eq!(AppWindowSettings::from_wire(&on.to_wire()), on);
+        let stored = serde_json::to_string(&on).unwrap();
+        assert_eq!(
+            serde_json::from_str::<AppWindowSettings>(&stored).unwrap(),
+            on
+        );
+        assert!(draws_in_title_bar("com.example.notes", Some(&on)));
+        // Off is the default for an app off the list: no entry, nothing on the wire, nothing in
+        // the file.
+        let off = notes(false, None);
+        assert!(off.is_default());
+        assert!(!off.to_wire().title_bar_contract);
+        assert_eq!(AppWindowSettings::from_wire(&off.to_wire()), off);
+        assert!(!serde_json::to_string(&off)
+            .unwrap()
+            .contains("title_bar_contract"));
+        // Turned off again, the app's entry goes with it.
+        let list = replace(&[], on.clone()).unwrap();
+        assert_eq!(list, vec![on]);
+        assert!(replace(&list, off).unwrap().is_empty());
+        // Settings stored before the switch existed follow the list.
+        let old: AppWindowSettings =
+            serde_json::from_str(r#"{"package_name":"org.mozilla.firefox","fixed_size":true}"#)
+                .unwrap();
+        assert_eq!(old.title_bar_contract, None);
+        assert!(draws_in_title_bar("org.mozilla.firefox", Some(&old)));
+        let old_notes: AppWindowSettings =
+            serde_json::from_str(r#"{"package_name":"com.example.notes","fixed_size":true}"#)
+                .unwrap();
+        assert!(!draws_in_title_bar("com.example.notes", Some(&old_notes)));
     }
 
     #[test]

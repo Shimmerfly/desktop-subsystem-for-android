@@ -13,6 +13,34 @@ package io.github.thisisthepy.dsa.control.v1;
  * before. It counts when a task starts: a task that runs already keeps what it started
  * with, because an app may read its insets once per screen. The host sends it when it
  * connects and whenever the list changes.
+ * title_bar_contract: the apps whose tasks are treated as if they had asked for a transparent
+ * caption bar background (WindowInsetsController's
+ * APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND), as the user chose for each or the host's
+ * built-in list says: the app's top bar, such as a browser's tab strip, is drawn under the
+ * host's title bar. A task of one of these packages gets no top inset at all (no status bar
+ * and no caption bar source), because an app that does not draw its own title bar pads its top
+ * bar by its system bar insets, the caption bar's among them, and Android gives a caption bar
+ * source's whole height as a top inset. The agent reports the task with `transparent_caption`
+ * set, and its `caption_interactive` are the parts of the band its views can be pressed in,
+ * which its windows find themselves once the framework tells them the band's height, since
+ * such an app marks no controls of its own there. No accessibility service is turned on for
+ * it. A task in
+ * `below_title_bar` too starts below the title bar, and an app that asks for a transparent
+ * caption itself keeps what it asked for. Like `below_title_bar`, it counts when a task starts.
+ * desktop_caption: the apps whose tasks get the caption bar insets Android's own desktop
+ * windows give, as the host's built-in list says for apps that put their controls in the title
+ * bar themselves once they have them (Chrome), with the user's choice over it: a caption bar
+ * source over the band carrying the host's icon cell and caption buttons as its bounding rects
+ * (WindowInsets.getBoundingRects), and no status bar source, which a freeform window on
+ * Android's desktop never has. Such an app decides from those insets whether it is in a
+ * desktop window: Chrome counts a status bar inset as occupying the caption bar, and a caption
+ * bar without bounding rects as having no room, so with the inset every task otherwise gets it
+ * keeps its tab strip in a row below the title bar. When it then asks for a transparent caption
+ * bar background itself, the task is reported with `transparent_caption` set and the controls
+ * it marks (View.setSystemGestureExclusionRects) as its `caption_interactive`, as for any app
+ * that asks; nothing is forced and no nodes are read. A package in `title_bar_contract` too is
+ * forced instead, and one in `below_title_bar` starts below the title bar. It counts when a
+ * task starts.
  * keep_focus: the apps the user set to keep game focus. While a task of one of these
  * packages stays resumed (its window is visible), its app is not told that it lost the focus
  * to another app's window: no onTopResumedActivityChanged(false) and no
@@ -33,6 +61,8 @@ public  final class CaptionCompat extends
   private CaptionCompat() {
     belowTitleBar_ = com.google.protobuf.GeneratedMessageLite.emptyProtobufList();
     keepFocus_ = com.google.protobuf.GeneratedMessageLite.emptyProtobufList();
+    titleBarContract_ = com.google.protobuf.GeneratedMessageLite.emptyProtobufList();
+    desktopCaption_ = com.google.protobuf.GeneratedMessageLite.emptyProtobufList();
   }
   public static final int BELOW_TITLE_BAR_FIELD_NUMBER = 1;
   private com.google.protobuf.Internal.ProtobufList<java.lang.String> belowTitleBar_;
@@ -220,6 +250,192 @@ public  final class CaptionCompat extends
     keepFocus_.add(value.toStringUtf8());
   }
 
+  public static final int TITLE_BAR_CONTRACT_FIELD_NUMBER = 3;
+  private com.google.protobuf.Internal.ProtobufList<java.lang.String> titleBarContract_;
+  /**
+   * <code>repeated string title_bar_contract = 3;</code>
+   * @return A list containing the titleBarContract.
+   */
+  @java.lang.Override
+  public java.util.List<java.lang.String> getTitleBarContractList() {
+    return titleBarContract_;
+  }
+  /**
+   * <code>repeated string title_bar_contract = 3;</code>
+   * @return The count of titleBarContract.
+   */
+  @java.lang.Override
+  public int getTitleBarContractCount() {
+    return titleBarContract_.size();
+  }
+  /**
+   * <code>repeated string title_bar_contract = 3;</code>
+   * @param index The index of the element to return.
+   * @return The titleBarContract at the given index.
+   */
+  @java.lang.Override
+  public java.lang.String getTitleBarContract(int index) {
+    return titleBarContract_.get(index);
+  }
+  /**
+   * <code>repeated string title_bar_contract = 3;</code>
+   * @param index The index of the value to return.
+   * @return The bytes of the titleBarContract at the given index.
+   */
+  @java.lang.Override
+  public com.google.protobuf.ByteString
+      getTitleBarContractBytes(int index) {
+    return com.google.protobuf.ByteString.copyFromUtf8(
+        titleBarContract_.get(index));
+  }
+  private void ensureTitleBarContractIsMutable() {
+    com.google.protobuf.Internal.ProtobufList<java.lang.String> tmp =
+        titleBarContract_;  if (!tmp.isModifiable()) {
+      titleBarContract_ =
+          com.google.protobuf.GeneratedMessageLite.mutableCopy(tmp);
+     }
+  }
+  /**
+   * <code>repeated string title_bar_contract = 3;</code>
+   * @param index The index to set the value at.
+   * @param value The titleBarContract to set.
+   */
+  private void setTitleBarContract(
+      int index, java.lang.String value) {
+    java.lang.Class<?> valueClass = value.getClass();
+  ensureTitleBarContractIsMutable();
+    titleBarContract_.set(index, value);
+  }
+  /**
+   * <code>repeated string title_bar_contract = 3;</code>
+   * @param value The titleBarContract to add.
+   */
+  private void addTitleBarContract(
+      java.lang.String value) {
+    java.lang.Class<?> valueClass = value.getClass();
+  ensureTitleBarContractIsMutable();
+    titleBarContract_.add(value);
+  }
+  /**
+   * <code>repeated string title_bar_contract = 3;</code>
+   * @param values The titleBarContract to add.
+   */
+  private void addAllTitleBarContract(
+      java.lang.Iterable<java.lang.String> values) {
+    ensureTitleBarContractIsMutable();
+    com.google.protobuf.AbstractMessageLite.addAll(
+        values, titleBarContract_);
+  }
+  /**
+   * <code>repeated string title_bar_contract = 3;</code>
+   */
+  private void clearTitleBarContract() {
+    titleBarContract_ = com.google.protobuf.GeneratedMessageLite.emptyProtobufList();
+  }
+  /**
+   * <code>repeated string title_bar_contract = 3;</code>
+   * @param value The bytes of the titleBarContract to add.
+   */
+  private void addTitleBarContractBytes(
+      com.google.protobuf.ByteString value) {
+    checkByteStringIsUtf8(value);
+    ensureTitleBarContractIsMutable();
+    titleBarContract_.add(value.toStringUtf8());
+  }
+
+  public static final int DESKTOP_CAPTION_FIELD_NUMBER = 4;
+  private com.google.protobuf.Internal.ProtobufList<java.lang.String> desktopCaption_;
+  /**
+   * <code>repeated string desktop_caption = 4;</code>
+   * @return A list containing the desktopCaption.
+   */
+  @java.lang.Override
+  public java.util.List<java.lang.String> getDesktopCaptionList() {
+    return desktopCaption_;
+  }
+  /**
+   * <code>repeated string desktop_caption = 4;</code>
+   * @return The count of desktopCaption.
+   */
+  @java.lang.Override
+  public int getDesktopCaptionCount() {
+    return desktopCaption_.size();
+  }
+  /**
+   * <code>repeated string desktop_caption = 4;</code>
+   * @param index The index of the element to return.
+   * @return The desktopCaption at the given index.
+   */
+  @java.lang.Override
+  public java.lang.String getDesktopCaption(int index) {
+    return desktopCaption_.get(index);
+  }
+  /**
+   * <code>repeated string desktop_caption = 4;</code>
+   * @param index The index of the value to return.
+   * @return The bytes of the desktopCaption at the given index.
+   */
+  @java.lang.Override
+  public com.google.protobuf.ByteString
+      getDesktopCaptionBytes(int index) {
+    return com.google.protobuf.ByteString.copyFromUtf8(
+        desktopCaption_.get(index));
+  }
+  private void ensureDesktopCaptionIsMutable() {
+    com.google.protobuf.Internal.ProtobufList<java.lang.String> tmp =
+        desktopCaption_;  if (!tmp.isModifiable()) {
+      desktopCaption_ =
+          com.google.protobuf.GeneratedMessageLite.mutableCopy(tmp);
+     }
+  }
+  /**
+   * <code>repeated string desktop_caption = 4;</code>
+   * @param index The index to set the value at.
+   * @param value The desktopCaption to set.
+   */
+  private void setDesktopCaption(
+      int index, java.lang.String value) {
+    java.lang.Class<?> valueClass = value.getClass();
+  ensureDesktopCaptionIsMutable();
+    desktopCaption_.set(index, value);
+  }
+  /**
+   * <code>repeated string desktop_caption = 4;</code>
+   * @param value The desktopCaption to add.
+   */
+  private void addDesktopCaption(
+      java.lang.String value) {
+    java.lang.Class<?> valueClass = value.getClass();
+  ensureDesktopCaptionIsMutable();
+    desktopCaption_.add(value);
+  }
+  /**
+   * <code>repeated string desktop_caption = 4;</code>
+   * @param values The desktopCaption to add.
+   */
+  private void addAllDesktopCaption(
+      java.lang.Iterable<java.lang.String> values) {
+    ensureDesktopCaptionIsMutable();
+    com.google.protobuf.AbstractMessageLite.addAll(
+        values, desktopCaption_);
+  }
+  /**
+   * <code>repeated string desktop_caption = 4;</code>
+   */
+  private void clearDesktopCaption() {
+    desktopCaption_ = com.google.protobuf.GeneratedMessageLite.emptyProtobufList();
+  }
+  /**
+   * <code>repeated string desktop_caption = 4;</code>
+   * @param value The bytes of the desktopCaption to add.
+   */
+  private void addDesktopCaptionBytes(
+      com.google.protobuf.ByteString value) {
+    checkByteStringIsUtf8(value);
+    ensureDesktopCaptionIsMutable();
+    desktopCaption_.add(value.toStringUtf8());
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.CaptionCompat parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -311,6 +527,34 @@ public  final class CaptionCompat extends
    * before. It counts when a task starts: a task that runs already keeps what it started
    * with, because an app may read its insets once per screen. The host sends it when it
    * connects and whenever the list changes.
+   * title_bar_contract: the apps whose tasks are treated as if they had asked for a transparent
+   * caption bar background (WindowInsetsController's
+   * APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND), as the user chose for each or the host's
+   * built-in list says: the app's top bar, such as a browser's tab strip, is drawn under the
+   * host's title bar. A task of one of these packages gets no top inset at all (no status bar
+   * and no caption bar source), because an app that does not draw its own title bar pads its top
+   * bar by its system bar insets, the caption bar's among them, and Android gives a caption bar
+   * source's whole height as a top inset. The agent reports the task with `transparent_caption`
+   * set, and its `caption_interactive` are the parts of the band its views can be pressed in,
+   * which its windows find themselves once the framework tells them the band's height, since
+   * such an app marks no controls of its own there. No accessibility service is turned on for
+   * it. A task in
+   * `below_title_bar` too starts below the title bar, and an app that asks for a transparent
+   * caption itself keeps what it asked for. Like `below_title_bar`, it counts when a task starts.
+   * desktop_caption: the apps whose tasks get the caption bar insets Android's own desktop
+   * windows give, as the host's built-in list says for apps that put their controls in the title
+   * bar themselves once they have them (Chrome), with the user's choice over it: a caption bar
+   * source over the band carrying the host's icon cell and caption buttons as its bounding rects
+   * (WindowInsets.getBoundingRects), and no status bar source, which a freeform window on
+   * Android's desktop never has. Such an app decides from those insets whether it is in a
+   * desktop window: Chrome counts a status bar inset as occupying the caption bar, and a caption
+   * bar without bounding rects as having no room, so with the inset every task otherwise gets it
+   * keeps its tab strip in a row below the title bar. When it then asks for a transparent caption
+   * bar background itself, the task is reported with `transparent_caption` set and the controls
+   * it marks (View.setSystemGestureExclusionRects) as its `caption_interactive`, as for any app
+   * that asks; nothing is forced and no nodes are read. A package in `title_bar_contract` too is
+   * forced instead, and one in `below_title_bar` starts below the title bar. It counts when a
+   * task starts.
    * keep_focus: the apps the user set to keep game focus. While a task of one of these
    * packages stays resumed (its window is visible), its app is not told that it lost the focus
    * to another app's window: no onTopResumedActivityChanged(false) and no
@@ -518,6 +762,190 @@ public  final class CaptionCompat extends
       return this;
     }
 
+    /**
+     * <code>repeated string title_bar_contract = 3;</code>
+     * @return A list containing the titleBarContract.
+     */
+    @java.lang.Override
+    public java.util.List<java.lang.String>
+        getTitleBarContractList() {
+      return java.util.Collections.unmodifiableList(
+          instance.getTitleBarContractList());
+    }
+    /**
+     * <code>repeated string title_bar_contract = 3;</code>
+     * @return The count of titleBarContract.
+     */
+    @java.lang.Override
+    public int getTitleBarContractCount() {
+      return instance.getTitleBarContractCount();
+    }
+    /**
+     * <code>repeated string title_bar_contract = 3;</code>
+     * @param index The index of the element to return.
+     * @return The titleBarContract at the given index.
+     */
+    @java.lang.Override
+    public java.lang.String getTitleBarContract(int index) {
+      return instance.getTitleBarContract(index);
+    }
+    /**
+     * <code>repeated string title_bar_contract = 3;</code>
+     * @param index The index of the value to return.
+     * @return The bytes of the titleBarContract at the given index.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getTitleBarContractBytes(int index) {
+      return instance.getTitleBarContractBytes(index);
+    }
+    /**
+     * <code>repeated string title_bar_contract = 3;</code>
+     * @param index The index to set the value at.
+     * @param value The titleBarContract to set.
+     * @return This builder for chaining.
+     */
+    public Builder setTitleBarContract(
+        int index, java.lang.String value) {
+      copyOnWrite();
+      instance.setTitleBarContract(index, value);
+      return this;
+    }
+    /**
+     * <code>repeated string title_bar_contract = 3;</code>
+     * @param value The titleBarContract to add.
+     * @return This builder for chaining.
+     */
+    public Builder addTitleBarContract(
+        java.lang.String value) {
+      copyOnWrite();
+      instance.addTitleBarContract(value);
+      return this;
+    }
+    /**
+     * <code>repeated string title_bar_contract = 3;</code>
+     * @param values The titleBarContract to add.
+     * @return This builder for chaining.
+     */
+    public Builder addAllTitleBarContract(
+        java.lang.Iterable<java.lang.String> values) {
+      copyOnWrite();
+      instance.addAllTitleBarContract(values);
+      return this;
+    }
+    /**
+     * <code>repeated string title_bar_contract = 3;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearTitleBarContract() {
+      copyOnWrite();
+      instance.clearTitleBarContract();
+      return this;
+    }
+    /**
+     * <code>repeated string title_bar_contract = 3;</code>
+     * @param value The bytes of the titleBarContract to add.
+     * @return This builder for chaining.
+     */
+    public Builder addTitleBarContractBytes(
+        com.google.protobuf.ByteString value) {
+      copyOnWrite();
+      instance.addTitleBarContractBytes(value);
+      return this;
+    }
+
+    /**
+     * <code>repeated string desktop_caption = 4;</code>
+     * @return A list containing the desktopCaption.
+     */
+    @java.lang.Override
+    public java.util.List<java.lang.String>
+        getDesktopCaptionList() {
+      return java.util.Collections.unmodifiableList(
+          instance.getDesktopCaptionList());
+    }
+    /**
+     * <code>repeated string desktop_caption = 4;</code>
+     * @return The count of desktopCaption.
+     */
+    @java.lang.Override
+    public int getDesktopCaptionCount() {
+      return instance.getDesktopCaptionCount();
+    }
+    /**
+     * <code>repeated string desktop_caption = 4;</code>
+     * @param index The index of the element to return.
+     * @return The desktopCaption at the given index.
+     */
+    @java.lang.Override
+    public java.lang.String getDesktopCaption(int index) {
+      return instance.getDesktopCaption(index);
+    }
+    /**
+     * <code>repeated string desktop_caption = 4;</code>
+     * @param index The index of the value to return.
+     * @return The bytes of the desktopCaption at the given index.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getDesktopCaptionBytes(int index) {
+      return instance.getDesktopCaptionBytes(index);
+    }
+    /**
+     * <code>repeated string desktop_caption = 4;</code>
+     * @param index The index to set the value at.
+     * @param value The desktopCaption to set.
+     * @return This builder for chaining.
+     */
+    public Builder setDesktopCaption(
+        int index, java.lang.String value) {
+      copyOnWrite();
+      instance.setDesktopCaption(index, value);
+      return this;
+    }
+    /**
+     * <code>repeated string desktop_caption = 4;</code>
+     * @param value The desktopCaption to add.
+     * @return This builder for chaining.
+     */
+    public Builder addDesktopCaption(
+        java.lang.String value) {
+      copyOnWrite();
+      instance.addDesktopCaption(value);
+      return this;
+    }
+    /**
+     * <code>repeated string desktop_caption = 4;</code>
+     * @param values The desktopCaption to add.
+     * @return This builder for chaining.
+     */
+    public Builder addAllDesktopCaption(
+        java.lang.Iterable<java.lang.String> values) {
+      copyOnWrite();
+      instance.addAllDesktopCaption(values);
+      return this;
+    }
+    /**
+     * <code>repeated string desktop_caption = 4;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearDesktopCaption() {
+      copyOnWrite();
+      instance.clearDesktopCaption();
+      return this;
+    }
+    /**
+     * <code>repeated string desktop_caption = 4;</code>
+     * @param value The bytes of the desktopCaption to add.
+     * @return This builder for chaining.
+     */
+    public Builder addDesktopCaptionBytes(
+        com.google.protobuf.ByteString value) {
+      copyOnWrite();
+      instance.addDesktopCaptionBytes(value);
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.CaptionCompat)
   }
   @java.lang.Override
@@ -536,10 +964,12 @@ public  final class CaptionCompat extends
           java.lang.Object[] objects = new java.lang.Object[] {
             "belowTitleBar_",
             "keepFocus_",
+            "titleBarContract_",
+            "desktopCaption_",
           };
           java.lang.String info =
-              "\u0000\u0002\u0000\u0000\u0001\u0002\u0002\u0000\u0002\u0000\u0001\u021a\u0002\u021a" +
-              "";
+              "\u0000\u0004\u0000\u0000\u0001\u0004\u0004\u0000\u0004\u0000\u0001\u021a\u0002\u021a" +
+              "\u0003\u021a\u0004\u021a";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

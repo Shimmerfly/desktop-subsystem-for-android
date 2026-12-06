@@ -812,6 +812,8 @@ enum Command {
     TasksShown(Vec<i32>),
     /// Which apps start below the title bar, or keep their focus, changed.
     CaptionCompat(control::CaptionCompat),
+    /// The title bar band at each density the host's monitors have changed.
+    CaptionGeometry(control::CaptionGeometry),
     /// The host's system settings or one of its game controllers changed.
     System(SystemInput),
     /// Freeze the guest after this long in Doze, or never.
@@ -2012,6 +2014,8 @@ impl Session {
             tasks_shown_pending: false,
             caption_compat: None,
             caption_compat_pending: false,
+            caption_geometry: None,
+            caption_geometry_pending: false,
             system_settings: None,
             gamepads: GamepadTable::new(),
             system_pending: false,
@@ -3115,19 +3119,48 @@ impl Session {
             .map_err(|_| SessionError::Gone)
     }
 
-    /// Says which apps start below the title bar, and which keep their focus while another
-    /// app's window has it (`keep_focus`), as the user chose for each. The session keeps the
-    /// latest word in every state; the guest is told now if it is up, and each time it
-    /// connects, so a task that starts has its insets settled before its first screen.
+    /// Says which apps start below the title bar, which keep their focus while another app's
+    /// window has it (`keep_focus`), which draw in the title bar with the contract forced
+    /// (`title_bar_contract`), and which draw there themselves once their tasks get the desktop
+    /// caption insets (`desktop_caption`), as the user chose for each over DSA's built-in
+    /// list. The session keeps the latest word in
+    /// every state; the guest is told now if it is up, and each time it connects, so a task
+    /// that starts has its insets settled before its first screen.
     pub fn caption_compat(
         &self,
         below_title_bar: Vec<String>,
         keep_focus: Vec<String>,
+        title_bar_contract: Vec<String>,
+        desktop_caption: Vec<String>,
     ) -> Result<(), SessionError> {
         self.commands
             .send(Command::CaptionCompat(control::CaptionCompat {
                 below_title_bar,
                 keep_focus,
+                title_bar_contract,
+                desktop_caption,
+            }))
+            .map_err(|_| SessionError::Gone)
+    }
+
+    /// The title bar band the host's task windows draw at each density its monitors have. The
+    /// session keeps the latest word in every state; the guest is told now if it is up, and
+    /// each time it connects, so a task that starts is given its band before its window opens.
+    pub fn caption_geometry(
+        &self,
+        bands: Vec<crate::tasks::DensityCaption>,
+    ) -> Result<(), SessionError> {
+        self.commands
+            .send(Command::CaptionGeometry(control::CaptionGeometry {
+                caption: bands
+                    .into_iter()
+                    .map(|band| control::DensityCaption {
+                        density_dpi: band.density_dpi,
+                        height: band.height,
+                        start_width: band.start_width,
+                        end_width: band.end_width,
+                    })
+                    .collect(),
             }))
             .map_err(|_| SessionError::Gone)
     }
@@ -4016,7 +4049,17 @@ impl Session {
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,
-            } => return self.caption_compat(below_title_bar, keep_focus),
+                title_bar_contract,
+                desktop_caption,
+            } => {
+                return self.caption_compat(
+                    below_title_bar,
+                    keep_focus,
+                    title_bar_contract,
+                    desktop_caption,
+                )
+            }
+            TaskRequest::CaptionGeometry { bands } => return self.caption_geometry(bands),
             TaskRequest::Launch { package_name } => Body::LaunchApp(control::LaunchApp {
                 package_name,
                 new_window: false,
@@ -5432,6 +5475,11 @@ struct Worker {
     caption_compat: Option<control::CaptionCompat>,
     /// Set when they changed while the guest was frozen, so it is told after the thaw.
     caption_compat_pending: bool,
+    /// The title bar band at each density the host's monitors have, as last recorded, once
+    /// the window manager has said.
+    caption_geometry: Option<control::CaptionGeometry>,
+    /// Set when it changed while the guest was frozen, so it is told after the thaw.
+    caption_geometry_pending: bool,
     /// The host's system settings, as last recorded.
     system_settings: Option<SystemSettings>,
     /// The host's game controllers that are connected, and the latest state of each.
@@ -5542,6 +5590,9 @@ impl Worker {
                         Ok(Command::DevicePortListening(port)) => self.device_port_listening(port),
                         Ok(Command::TasksShown(task_ids)) => self.set_tasks_shown(task_ids),
                         Ok(Command::CaptionCompat(packages)) => self.set_caption_compat(packages),
+                        Ok(Command::CaptionGeometry(geometry)) => {
+                            self.set_caption_geometry(geometry)
+                        }
                         Ok(Command::System(input)) => self.system_input(input),
                         Ok(Command::FreezeAfter(after)) => self.config.freeze_after = after,
                         Ok(Command::LinksInAndroid(on)) => self.set_links_in_android(on),
@@ -5581,6 +5632,9 @@ impl Worker {
                         Ok(Command::DevicePortListening(port)) => self.device_port_listening(port),
                         Ok(Command::TasksShown(task_ids)) => self.set_tasks_shown(task_ids),
                         Ok(Command::CaptionCompat(packages)) => self.set_caption_compat(packages),
+                        Ok(Command::CaptionGeometry(geometry)) => {
+                            self.set_caption_geometry(geometry)
+                        }
                         Ok(Command::System(input)) => self.system_input(input),
                         Ok(Command::FreezeAfter(after)) => self.config.freeze_after = after,
                         Ok(Command::LinksInAndroid(on)) => self.set_links_in_android(on),
@@ -5735,6 +5789,10 @@ impl Worker {
             }
             Command::CaptionCompat(packages) => {
                 self.set_caption_compat(packages);
+                true
+            }
+            Command::CaptionGeometry(geometry) => {
+                self.set_caption_geometry(geometry);
                 true
             }
             Command::System(input) => {
@@ -6969,6 +7027,9 @@ impl Worker {
         if std::mem::take(&mut self.caption_compat_pending) {
             self.send_caption_compat();
         }
+        if std::mem::take(&mut self.caption_geometry_pending) {
+            self.send_caption_geometry();
+        }
         if std::mem::take(&mut self.system_pending) {
             self.replay_system_settings();
             self.replay_gamepads();
@@ -7215,6 +7276,29 @@ impl Worker {
     fn send_caption_compat(&mut self) {
         if let Some(compat) = self.caption_compat.clone() {
             self.send_body(Body::CaptionCompat(compat));
+        }
+    }
+
+    /// Records the title bar band at each density, and tells a guest that is up.
+    fn set_caption_geometry(&mut self, geometry: control::CaptionGeometry) {
+        if self.caption_geometry.as_ref() == Some(&geometry) {
+            return;
+        }
+        self.caption_geometry = Some(geometry);
+        match self.state() {
+            SessionState::Starting
+            | SessionState::Stalled
+            | SessionState::Active
+            | SessionState::Dozing => self.send_caption_geometry(),
+            SessionState::Frozen => self.caption_geometry_pending = true,
+            _ => {}
+        }
+    }
+
+    /// Tells the guest the title bar band at each density, once the window manager has said.
+    fn send_caption_geometry(&mut self) {
+        if let Some(geometry) = self.caption_geometry.clone() {
+            self.send_body(Body::CaptionGeometry(geometry));
         }
     }
 
@@ -8007,6 +8091,9 @@ impl Worker {
         // start below it.
         self.caption_compat_pending = false;
         self.send_caption_compat();
+        // Nor does it know the title bar's band at any density until it is told.
+        self.caption_geometry_pending = false;
+        self.send_caption_geometry();
         // A new boot's control daemon has no controller yet.
         self.system_pending = false;
         self.replay_gamepads();
@@ -8079,6 +8166,10 @@ impl Worker {
             }
             Command::CaptionCompat(packages) => {
                 self.set_caption_compat(packages);
+                true
+            }
+            Command::CaptionGeometry(geometry) => {
+                self.set_caption_geometry(geometry);
                 true
             }
             Command::System(input) => {
@@ -8865,6 +8956,7 @@ impl Worker {
             | Some(Body::SetOverlayDensity(_))
             | Some(Body::LaunchPlacement(_))
             | Some(Body::CaptionCompat(_))
+            | Some(Body::CaptionGeometry(_))
             | Some(Body::SetTaskCaption(_))
             | Some(Body::SetTaskFullScreen(_))
             | Some(Body::SetTaskReturnSize(_))

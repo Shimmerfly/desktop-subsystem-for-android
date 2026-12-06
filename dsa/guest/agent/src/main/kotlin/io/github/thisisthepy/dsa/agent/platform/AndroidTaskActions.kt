@@ -358,12 +358,18 @@ class AndroidTaskActions(
      * inset of 0, and the decor paints the app's status bar colour, or its window background,
      * in the band. DecorView does not do so for a window that asks for a transparent caption
      * bar background, which keeps its caption inset.
+     *
+     * Without [statusBar] the task gets only the caption bar source, as the framework's own
+     * desktop windowing gives every freeform task (WindowDecoration.relayout adds a caption bar
+     * source and no status bar one), with [boundingRects] on it; a status bar source given
+     * before is taken away.
      */
     override fun setCaptionInset(
         taskId: Int,
         frame: TaskBounds?,
         boundingRects: List<TaskBounds>,
         opaque: Boolean,
+        statusBar: Boolean,
     ): Boolean = try {
         val token = taskToken(taskId)
         if (token == null) {
@@ -374,9 +380,10 @@ class AndroidTaskActions(
             val transaction = transactionClass.getConstructor().newInstance()
             val types = listOf(WindowInsets.Type.statusBars(), WindowInsets.Type.captionBar())
             for ((index, type) in types.withIndex()) {
-                // A task below the title bar has no status bar inset; one it was given while
-                // it was still expected under the unified title bar is taken away.
-                if (frame == null || (opaque && type == WindowInsets.Type.statusBars())) {
+                // A task below the title bar, or given the desktop caption insets, has no status
+                // bar inset; one it was given while it was still expected under the unified
+                // title bar is taken away.
+                if (frame == null || ((opaque || !statusBar) && type == WindowInsets.Type.statusBars())) {
                     transactionClass.getMethod(
                         "removeInsetsSource",
                         tokenClass,
@@ -470,6 +477,33 @@ class AndroidTaskActions(
         true
     } catch (e: Exception) {
         log.warn("the window manager did not mark task $taskId for forced system scaling", e)
+        false
+    }
+
+    /**
+     * Asks the window manager's dsa-caption-band shell command, which DSA's framework adds, to
+     * answer. An image without that change answers "Unknown command", which [serviceShell]
+     * turns into a failure.
+     */
+    override fun captionBandSupported(): Boolean = try {
+        serviceShell(WINDOW_SERVICE, CAPTION_BAND_COMMAND) == "supported"
+    } catch (e: Exception) {
+        log.info("the window manager has no $CAPTION_BAND_COMMAND command (${e.message})")
+        false
+    }
+
+    /**
+     * Gives the task the height of the host's title bar band, or takes it away with 0, through
+     * the window manager's dsa-caption-band shell command (`cmd window dsa-caption-band <task>
+     * <pixels>`), which needs the MANAGE_ACTIVITY_TASKS permission the agent holds. The window
+     * manager tells the task's activity windows, which then find their app's controls in the
+     * band themselves. The framework keeps the band with the task, so it ends with the task.
+     */
+    override fun setCaptionBand(taskId: Int, height: Int): Boolean = try {
+        serviceShell(WINDOW_SERVICE, CAPTION_BAND_COMMAND, taskId.toString(), height.toString())
+        true
+    } catch (e: Exception) {
+        log.warn("the window manager did not take the title bar band of task $taskId", e)
         false
     }
 
@@ -699,6 +733,7 @@ class AndroidTaskActions(
         // framework adds to it.
         const val WINDOW_SERVICE = "window"
         const val FORCED_DENSITY_COMMAND = "dsa-forced-density"
+        const val CAPTION_BAND_COMMAND = "dsa-caption-band"
         const val KEEP_FOCUS_COMMAND = "dsa-keep-focus"
         const val OVERLAY_DENSITY_COMMAND = "dsa-overlay-density"
         const val RETURN_SIZE_COMMAND = "dsa-return-size"

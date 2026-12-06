@@ -337,15 +337,20 @@ class FakeActions : TaskActions {
     /** Whether each of [captionInsets] was for an app that starts below the title bar. */
     val captionOpaque = mutableListOf<Boolean>()
 
+    /** Whether each of [captionInsets] was a status bar inset too. */
+    val captionStatusBar = mutableListOf<Boolean>()
+
     override fun setCaptionInset(
         taskId: Int,
         frame: TaskBounds?,
         boundingRects: List<TaskBounds>,
         opaque: Boolean,
+        statusBar: Boolean,
     ): Boolean {
         captionInsets += taskId to frame
         captionBoundingRects += boundingRects
         captionOpaque += opaque
+        captionStatusBar += statusBar
         return insetsTaken
     }
 
@@ -370,6 +375,23 @@ class FakeActions : TaskActions {
     override fun markForcedDensity(taskId: Int, forced: Boolean): Boolean {
         forcedMarks += taskId to forced
         return marksTaken
+    }
+
+    /** Whether the framework tells a task's windows their title bar band. */
+    var captionBand = true
+    var captionBandAsked = 0
+
+    /** Each band given, as the task and its height. */
+    val captionBands = mutableListOf<Pair<Int, Int>>()
+
+    override fun captionBandSupported(): Boolean {
+        captionBandAsked++
+        return captionBand
+    }
+
+    override fun setCaptionBand(taskId: Int, height: Int): Boolean {
+        captionBands += taskId to height
+        return captionBand
     }
 
     /** Whether the framework can keep an app's focus, and how often that was asked. */

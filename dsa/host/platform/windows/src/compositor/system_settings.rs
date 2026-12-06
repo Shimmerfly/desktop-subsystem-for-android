@@ -365,6 +365,8 @@ fn heard(message: u32, wparam: WPARAM) {
         WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMECHANGE,
     };
     if monitors_may_have_changed(message, wparam) {
+        // The window manager tells the guest the title bar band at each monitor's density.
+        super::hosts::monitors_changed();
         MONITORS.with(|monitors| {
             if let Ok(mut monitors) = monitors.try_borrow_mut() {
                 if let Some(record) = monitors.as_mut() {

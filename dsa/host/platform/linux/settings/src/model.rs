@@ -871,11 +871,15 @@ pub struct AppWindow {
     /// Whether the app starts below the title bar instead of drawing behind it. Off from a
     /// `dsa` that does not name it.
     pub below_title_bar: bool,
+    /// Whether the app draws its top bar, such as a browser's tab strip, in the title bar. Off
+    /// from a `dsa` that does not name it.
+    pub title_bar_contract: bool,
 }
 
 /// Every app's window settings, whether this build of Android scales an app the System
-/// (forced) way yet, the apps whose automatic choice is System, and the apps that start below
-/// the title bar unless the user chose otherwise.
+/// (forced) way yet, the apps whose automatic choice is System, the apps that start below the
+/// title bar unless the user chose otherwise, and those that draw in it unless the user chose
+/// otherwise.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppWindows {
     pub apps: Vec<AppWindow>,
@@ -886,6 +890,9 @@ pub struct AppWindows {
     /// DSA's built-in list of apps that start below the title bar unless the user chose
     /// otherwise. Empty from a `dsa` that does not name it.
     pub below_title_bar_by_default: Vec<String>,
+    /// DSA's built-in list of apps that draw in the title bar unless the user chose otherwise
+    /// (Firefox and Chrome). Empty from a `dsa` that does not name it.
+    pub title_bar_contract_by_default: Vec<String>,
     /// Where every app without its own choice shows a clear full screen request, and its bars
     /// hidden alone: DSA's own defaults (the whole screen, inside the window) from a `dsa` that
     /// does not name them.
@@ -915,6 +922,7 @@ impl AppWindow {
                 FullScreenPlace::Default,
             ),
             below_title_bar: flag(json, "below_title_bar", false),
+            title_bar_contract: flag(json, "title_bar_contract", false),
         }
     }
 }
@@ -2733,6 +2741,7 @@ impl Client {
             system_forced_available: flag(&json, "system_forced_available", false),
             system_scaled_by_default: packages("system_scaled_by_default"),
             below_title_bar_by_default: packages("below_title_bar_by_default"),
+            title_bar_contract_by_default: packages("title_bar_contract_by_default"),
             default_fullscreen: default_place(
                 &json["defaults"]["fullscreen"],
                 FullScreenPlace::Screen,
@@ -2748,6 +2757,13 @@ impl Client {
     /// settings stay as they are.
     pub fn set_app_below_title_bar(&self, package: &str, on: bool) -> Result<(), Failure> {
         self.json(&["app-window", package, "--below-title-bar", on_off(on)])
+            .map(|_| ())
+    }
+
+    /// Lets an app draw its top bar in the title bar (`on`) or keeps it below; its other window
+    /// settings stay as they are.
+    pub fn set_app_title_bar_contract(&self, package: &str, on: bool) -> Result<(), Failure> {
+        self.json(&["app-window", package, "--title-bar-contract", on_off(on)])
             .map(|_| ())
     }
 

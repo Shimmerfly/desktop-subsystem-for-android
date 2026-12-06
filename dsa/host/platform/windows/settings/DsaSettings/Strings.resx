@@ -1805,6 +1805,14 @@ Each has an icon in the taskbar's notification area. Stopping an app ends its wo
 The app starts below the title bar instead of drawing behind it.
 Applies the next time the app's window opens.</value>
   </data>
+  <data name="AppsTitleBarContract.Content" xml:space="preserve">
+    <value>Draw in the title bar</value>
+  </data>
+  <data name="AppsTitleBarContract.ToolTip" xml:space="preserve">
+    <value>For apps with tabs or a toolbar at the top, such as a browser.
+The app's top bar moves up into the title bar, and dragging its empty space moves the window.
+Applies the next time the app's window opens.</value>
+  </data>
   <data name="AppsStartSize.ToolTip" xml:space="preserve">
     <value>The size this app's windows open at</value>
   </data>
