@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsa_guest_channeld::data_disk::{
-    apply, build_name, report, trim_once, unwritten_from_meminfo, used_bytes, DataDisk,
-    DataVolume, FileSystem, FsStat, METADATA_PARTITION_BYTES,
+    apply, build_name, report, trim_once, unwritten_from_meminfo, used_bytes, DataDisk, DataVolume,
+    FileSystem, FsStat, METADATA_PARTITION_BYTES,
 };
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{GuestDiskReserve, GuestDiskSpace, GuestDiskSpaceQuery};

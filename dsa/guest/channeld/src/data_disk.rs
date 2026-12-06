@@ -211,7 +211,9 @@ pub fn trim_once(volume: &mut dyn DataVolume, build: &str, log: &dyn Fn(&str)) -
                 held >> 20
             )),
             Err(e) => {
-                log(&format!("disk: the reserve file could not be laid anew: {e}"));
+                log(&format!(
+                    "disk: the reserve file could not be laid anew: {e}"
+                ));
                 done = false;
             }
         }
