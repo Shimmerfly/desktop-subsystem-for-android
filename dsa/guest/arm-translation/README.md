@@ -88,6 +88,7 @@ before the patches changed. Each patch begins with what it changes and why.
 | `0005-lite-translator-store-exclusive-pair-within-the-temp-reserve.patch` | STXP/STLXP took more temps than the lite translator reserves for one instruction, so in a busy LL/SC loop they failed the region and ran in the interpreter on every pass. They now fit the reserve |
 | `0006-interpreter-key-the-exclusive-monitor-on-the-untagged-address.patch` | The interpreter keyed the exclusive monitor on the tagged pointer, the JIT tiers on the untagged one, so a load-exclusive run translated and its store-exclusive run interpreted never matched for a heap pointer, and the loop spun. Every tier now uses the untagged address |
 | `0007-interpreter-hand-untranslated-code-back-to-dispatch.patch` | After an instruction left to the interpreter, the code after it also ran in the interpreter, on every pass, and never reached the translator. The interpreter now returns at untranslated code so dispatch translates it |
+| `0008-dispatch-watchdog-into-the-trace-only.patch` | The dispatch watchdog wrote a `dispatch#` line to the system log every 10000 dispatches of every thread, a cost that grows with the work; it now writes to the trace only |
 
 `native_bridge_support` (the generated proxy tables) carries one patch:
 

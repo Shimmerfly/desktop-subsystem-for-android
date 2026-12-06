@@ -31,6 +31,7 @@ MTE_PATCH = "0004-lite-translator-compile-the-mte-tag-loads-and-stores.patch"
 STXP_PATCH = "0005-lite-translator-store-exclusive-pair-within-the-temp-reserve.patch"
 MONITOR_PATCH = "0006-interpreter-key-the-exclusive-monitor-on-the-untagged-address.patch"
 BATCH_PATCH = "0007-interpreter-hand-untranslated-code-back-to-dispatch.patch"
+DISPATCH_LOG_PATCH = "0008-dispatch-watchdog-into-the-trace-only.patch"
 TRANSLATOR_PATCHES = [
     SHA512_PATCH,
     PROXY_LOG_PATCH,
@@ -39,6 +40,7 @@ TRANSLATOR_PATCHES = [
     STXP_PATCH,
     MONITOR_PATCH,
     BATCH_PATCH,
+    DISPATCH_LOG_PATCH,
 ]
 NATIVE_BRIDGE_SUPPORT = "frameworks/libs/native_bridge_support"
 GL_SYNC_PATCH = "0001-gles-proxies-pass-sync-object-handles-as-integers.patch"
@@ -511,6 +513,16 @@ class TranslatorPatchTests(unittest.TestCase):
             tests = "\n".join(file_lines(patch, "exec_tests.cc", "+"))
             self.assertIn("Fr25InterpretBatchStopsAtUntranslatedCode", tests)
             self.assertIn("Fr25InterpretBatchRunsOnThroughInterpretedEntries", tests)
+
+    def test_fr25_the_dispatch_watchdog_writes_to_the_trace_only(self):
+        for version in self.lock["versions"]:
+            patch = project_patches(version["android"])[
+                (digitalis_lock.TRANSLATOR_PATH, DISPATCH_LOG_PATCH)]
+            removed = "\n".join(file_lines(patch, "translator_x86_64.cc", "-"))
+            added = "\n".join(file_lines(patch, "translator_x86_64.cc", "+"))
+            self.assertIn('TRACE_AND_ALOGD("berberis: dispatch#', removed)
+            self.assertIn('TRACE("berberis: dispatch#', added)
+            self.assertNotIn("ALOG", added)
 
     def test_fr25_patch_texts_cite_no_planning_ids(self):
         # The patches end up in a tree outside this repository, where those IDs mean nothing.
