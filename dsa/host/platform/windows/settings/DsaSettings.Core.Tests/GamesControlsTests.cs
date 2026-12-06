@@ -204,6 +204,21 @@ public class GamesControlsTests
     }
 
     [Fact]
+    public async Task Fr44_a_mouse_view_is_listed_with_its_shortcut_and_sensitivity()
+    {
+        var map = "{\"package\":\"com.example.shooter\",\"label\":\"Shooter\",\"icon_png\":\"\",\"on\":true," +
+            "\"controls\":[{\"kind\":\"tap\",\"label\":\"Space\"}," +
+            "{\"kind\":\"mouse-view\",\"label\":\"Ctrl+Shift+M\",\"sensitivity\":1.5}]}";
+        var cli = new FakeCli()
+            .Answer("gamepads list --json", Pads(true))
+            .Answer("keymap list --json", Maps(map));
+        var vm = new GamesViewModel(new DsaService(cli), new KeyText());
+        await vm.RefreshControlsAsync();
+        var row = Assert.Single(vm.KeyMaps);
+        Assert.Equal("2 controls: Space, mouse view Ctrl+Shift+M x1.5", row.Detail);
+    }
+
+    [Fact]
     public async Task Fr44_a_refused_import_shows_why()
     {
         var cli = Cli().Fail("keymap import C:\\bad.json --json", "dsa: this is not a DSA key map file");

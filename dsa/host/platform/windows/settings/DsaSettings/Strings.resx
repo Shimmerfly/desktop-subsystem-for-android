@@ -2939,6 +2939,9 @@ While you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or h
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} controls: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>Mouse view ({0}, sensitivity ×{1})</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Export the key map</value>
   </data>

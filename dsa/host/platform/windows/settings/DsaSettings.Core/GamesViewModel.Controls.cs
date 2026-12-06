@@ -104,10 +104,17 @@ public sealed partial class GamesViewModel
             m.Package,
             m.Label.Length > 0 ? m.Label : m.Package,
             string.Format(CultureInfo.CurrentCulture, _text.Get("GamesKeyMap_Detail"), m.Controls.Count,
-                string.Join(", ", m.Controls.Select(c => c.Label))),
+                string.Join(", ", m.Controls.Select(ControlLabel))),
             m.On,
             m.IconPng.Length > 0 ? m.IconPng : null))
         .ToList();
+
+    /// <summary>How a control is named in its map's line: its key, or for a mouse view, which
+    /// takes no key, what it is with the shortcut that turns it on and its sensitivity.</summary>
+    private string ControlLabel(KeyMapControl control) => control.Kind == "mouse-view"
+        ? string.Format(CultureInfo.CurrentCulture, _text.Get("GamesKeyMap_MouseView"), control.Label,
+            control.Sensitivity.ToString("0.##", CultureInfo.CurrentCulture))
+        : control.Label;
 
     public bool HasNoKeyMaps => _keyMaps is { Count: 0 };
 

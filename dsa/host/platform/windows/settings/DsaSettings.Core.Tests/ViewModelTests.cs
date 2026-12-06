@@ -63,6 +63,8 @@ internal sealed class KeyText : ITextSource
         "Backup_Last" => "last {0}",
         "Backup_Apps" => "{0} apps, {1}",
         "GamesKeyMap_LeftOut" => "left out {0}",
+        "GamesKeyMap_Detail" => "{0} controls: {1}",
+        "GamesKeyMap_MouseView" => "mouse view {0} x{1}",
         "Backup_LastError" => "problem {0}",
         "Certificate_IssuedBy" => "issued by {0}",
         "Graphics_WithDetail" => "{0} ({1})",

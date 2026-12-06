@@ -2938,6 +2938,9 @@ Android はこれを拒否します。</value>
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>コントロール {0} 個: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>マウス視点（{0}、感度 ×{1}）</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>キー割り当てのエクスポート</value>
   </data>

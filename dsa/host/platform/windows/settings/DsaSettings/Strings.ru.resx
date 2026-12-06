@@ -2938,6 +2938,9 @@ Android его отклонит.</value>
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>Элементов: {0}: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>Обзор мышью ({0}, чувствительность ×{1})</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Экспорт назначения клавиш</value>
   </data>

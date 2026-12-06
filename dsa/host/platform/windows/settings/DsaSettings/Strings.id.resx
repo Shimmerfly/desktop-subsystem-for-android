@@ -2938,6 +2938,9 @@ Pemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau m
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} kontrol: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>Pandangan mouse ({0}, sensitivitas ×{1})</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Ekspor pemetaan tombol</value>
   </data>

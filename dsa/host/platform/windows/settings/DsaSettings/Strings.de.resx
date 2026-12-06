@@ -2938,6 +2938,9 @@ Tastenbelegung im Fenstermenü. Im Spiel schaltet Strg+Umschalt+K die Belegung u
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} Steuerelemente: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>Mausblick ({0}, Empfindlichkeit ×{1})</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Tastenbelegung exportieren</value>
   </data>

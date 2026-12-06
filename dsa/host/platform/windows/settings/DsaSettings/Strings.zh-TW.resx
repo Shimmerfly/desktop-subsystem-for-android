@@ -2938,6 +2938,9 @@ Android 會拒絕安裝。</value>
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} 個控制項: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>滑鼠視角（{0}，靈敏度 ×{1}）</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>匯出按鍵對應</value>
   </data>
