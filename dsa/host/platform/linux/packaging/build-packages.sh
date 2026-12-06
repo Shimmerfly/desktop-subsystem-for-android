@@ -4,6 +4,7 @@
 #   build-packages.sh --bin-dir <cargo release folder> --version <x.y.z[-dev.n]> --out <folder>
 #                     --vm-programs <folder> [--licenses <folder>]
 #                     (--kernel <file> | --placeholder-kernel) [--image-dir <folder>]
+#                     --image-list-url <url> --trusted-key <hex public key>
 #                     (--repo-key <armored public key> | --no-repo) [--repo-url <url>]
 #                     [--channel stable|prerelease]
 #                     [--arch amd64|arm64] [--no-deb] [--no-rpm]
@@ -15,7 +16,9 @@
 #                            and crosvm and passt, which run the Android VM and its network
 #   /usr/bin/dsa             the command line client
 #   /usr/lib/dsa/vm/         the guest kernel (bzImage, or Image on arm64)
-#   /usr/lib/dsa/vm/image/   the Android image the first start uses, when one is given
+#   /var/lib/dsa/images/<version>/
+#                            the Android image the first start uses, when one is given, in
+#                            the service's update store (see below)
 #   /usr/lib/dsa/geodata/    the administrative boundaries the host turns Android's positions
 #                            into addresses with, and their attribution (NOTICE.txt)
 #   /etc/dsa/dsa-hostd.json  the service's configuration
@@ -70,8 +73,20 @@
 #
 # --placeholder-kernel puts an empty kernel in the package, for testing the package before a
 # kernel is built. An image folder is one made by dsa/guest/image/make-image.py, with its
-# image.json. Without one the package carries no Android image; the service then downloads
-# the newest supported image.
+# image.json.
+#
+# The service updates the Android image itself, as on every host: the package itself is
+# updated by the package manager, the image by the service. The configuration
+# (dsa-hostd.json.in, which the Linux host's tests read too) names the service's update store,
+# /var/lib/dsa, which the service (root, with /var/lib/dsa as its state directory) writes; the
+# packaged image as the store's first image, which the package puts in the store itself
+# (images/<version>), so the service boots it and writes the raw copy of its disk beside it;
+# and --image-list-url and --trusted-key, the signed image list of the package's architecture
+# (images.json, images-arm64.json) and the key that signs it, with the package's channel. A
+# newer image from the list goes into the same store, and a later package's image is taken up
+# when it is newer than the one the store boots. Without --image-dir the package carries no
+# image and names none: the service downloads the newest supported image from the list.
+# Removing the package (not upgrading it) removes the store's images and its state.
 
 set -euo pipefail
 
@@ -82,6 +97,8 @@ out=""
 kernel=""
 placeholder_kernel=0
 image_dir=""
+image_list_url=""
+trusted_key=""
 vm_programs=""
 licenses=""
 arch=""
@@ -106,6 +123,8 @@ while [[ $# -gt 0 ]]; do
         --kernel) kernel="$2"; shift 2 ;;
         --placeholder-kernel) placeholder_kernel=1; shift ;;
         --image-dir) image_dir="$2"; shift 2 ;;
+        --image-list-url) image_list_url="$2"; shift 2 ;;
+        --trusted-key) trusted_key="$2"; shift 2 ;;
         --vm-programs) vm_programs="$2"; shift 2 ;;
         --licenses) licenses="$2"; shift 2 ;;
         --arch) arch="$2"; shift 2 ;;
@@ -152,6 +171,11 @@ else
         || die "name the repository's public key (ASCII armored) with --repo-key, or pass --no-repo"
 fi
 [[ "$repo_url" =~ ^https?://[^[:space:]]+$ ]] || die "the repository URL $repo_url is not a URL"
+[[ "$image_list_url" =~ ^https?://[^[:space:]\"|]+$ ]] \
+    || die "name the signed image list the service updates the image from with --image-list-url"
+[[ "$trusted_key" =~ ^[0-9a-fA-F]{64}$ ]] \
+    || die "name the image list's public key (64 hexadecimal digits) with --trusted-key"
+command -v jq >/dev/null || die "jq is needed to read the image's image.json"
 if [[ -z "$channel" ]]; then
     if [[ "${version%%.*}" == 0 ]]; then channel=prerelease; else channel=stable; fi
 fi
@@ -204,48 +228,39 @@ else
     : > "$stage/usr/lib/dsa/vm/$kernel_name"
     chmod 0644 "$stage/usr/lib/dsa/vm/$kernel_name"
 fi
-system_image=""
+# The Android image, in the service's update store: /var/lib/dsa/images/<version>/.
+image_version=none
+image_major=0
+image_build=0
 if [[ -n "$image_dir" ]]; then
     [[ -f "$image_dir/image.json" ]] || die "$image_dir has no image.json"
-    install -d "$stage/usr/lib/dsa/vm/image"
+    image_version="$(jq -r .version "$image_dir/image.json")"
+    image_major="$(jq -r .android_major "$image_dir/image.json")"
+    image_build="$(jq -r .build "$image_dir/image.json")"
+    [[ "$image_version" =~ ^[A-Za-z0-9._-]+$ && "$image_version" != none ]] \
+        || die "$image_dir/image.json names the version \"$image_version\", which is no image version"
+    [[ "$image_major" =~ ^[1-9][0-9]*$ && "$image_build" =~ ^[0-9]+$ ]] \
+        || die "$image_dir/image.json names no Android major and build"
+    store_image="$stage/var/lib/dsa/images/$image_version"
+    install -d "$store_image"
     # A hard link where the image is on the same disk, as it is gigabytes.
     for file in "$image_dir"/*; do
-        ln -f "$file" "$stage/usr/lib/dsa/vm/image/" 2>/dev/null \
-            || cp "$file" "$stage/usr/lib/dsa/vm/image/"
-        chmod 0644 "$stage/usr/lib/dsa/vm/image/$(basename "$file")"
-    done
-    for name in system.img system.vhdx disk.img disk.vhdx; do
-        if [[ -f "$stage/usr/lib/dsa/vm/image/$name" ]]; then
-            system_image="/usr/lib/dsa/vm/image/$name"
-            break
-        fi
+        ln -f "$file" "$store_image/" 2>/dev/null || cp "$file" "$store_image/"
+        chmod 0644 "$store_image/$(basename "$file")"
     done
 fi
 
-# The service's configuration.
-image_folder=""
-if [[ -n "$image_dir" ]]; then
-    image_folder=/usr/lib/dsa/vm/image
-fi
+# The service's configuration (dsa-hostd.json.in).
 install -d "$stage/etc/dsa"
-cat > "$stage/etc/dsa/dsa-hostd.json" <<EOF
-{
-  "vm_name": "dsa-android",
-  "kernel": "/usr/lib/dsa/vm/$kernel_name",
-  "system_image": "$system_image",
-  "image_dir": "$image_folder",
-  "images_dir": "/var/lib/dsa/images",
-  "socket": "/run/dsa/host.sock",
-  "data_disk_size_gb": 64,
-  "kernel_cmdline": "",
-  "processors": 4,
-  "control_port": 5000,
-  "log_port": 5001,
-  "connect_timeout_secs": 120,
-  "stop_timeout_secs": 30,
-  "doze_delay_secs": 30
-}
-EOF
+sed -e "s|@KERNEL_NAME@|$kernel_name|g" -e "s|@IMAGE_VERSION@|$image_version|g" \
+    -e "s|@ANDROID_MAJOR@|$image_major|g" -e "s|@BUILD@|$image_build|g" \
+    -e "s|@IMAGE_LIST_URL@|$image_list_url|g" -e "s|@TRUSTED_KEY@|$trusted_key|g" \
+    -e "s|@CHANNEL@|$channel|g" "$here/dsa-hostd.json.in" > "$stage/etc/dsa/dsa-hostd.json"
+if grep -q '@' "$stage/etc/dsa/dsa-hostd.json"; then
+    die "dsa-hostd.json.in has a placeholder this script does not fill"
+fi
+jq -e '.first_image and .update.list_url' "$stage/etc/dsa/dsa-hostd.json" >/dev/null \
+    || die "the service's configuration does not parse"
 chmod 0644 "$stage/etc/dsa/dsa-hostd.json"
 
 # systemd, udev and the kernel modules.
@@ -462,6 +477,11 @@ fi"
 # time they read the repository; a scriptlet cannot take it out again, because rpm holds its
 # database while the scriptlet runs.
 rpm_remove_repo="rm -f /etc/yum.repos.d/dsa.repo /etc/zypp/repos.d/dsa.repo"
+# The service's update store, removed with the package and kept through an upgrade: the image
+# the package brought, the images the service downloaded, the raw and direct-mapped copies made
+# from them and the store's state. The users' Android disks are in their own folders and stay.
+remove_store="rm -rf /var/lib/dsa/images /var/lib/dsa/direct-mapped
+rm -f /var/lib/dsa/state.json /var/lib/dsa/state.json.new /var/lib/dsa/schemas.json /var/lib/dsa/schemas.json.new"
 # Without a repository there is no entry to write. A removal still takes away an entry an
 # earlier package wrote, since its key went with that package's files.
 if [[ "$no_repo" -eq 1 ]]; then
@@ -519,7 +539,8 @@ read -r -d '' after_remove <<EOF || true
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
 fi
-# The raw copy the service read from the image's VHDX system disk, which no package owns.
+# The raw copy an earlier package's service read from its image's VHDX system disk beside it,
+# which no package owns.
 if [ ! -e /usr/lib/dsa/vm/image/image.json ]; then
     rm -f /usr/lib/dsa/vm/image/system.img /usr/lib/dsa/vm/image/disk.img
     rmdir /usr/lib/dsa/vm/image /usr/lib/dsa/vm /usr/lib/dsa 2>/dev/null || true
@@ -568,7 +589,8 @@ if [[ "$make_deb" -eq 1 ]]; then
         "$deb_add_repo" "$after_install" > "$deb_root/DEBIAN/postinst"
     printf '#!/bin/sh\nset -e\nif [ "$1" = remove ] || [ "$1" = deconfigure ]; then\n%s\nfi\n' "$before_remove" > "$deb_root/DEBIAN/prerm"
     printf '#!/bin/sh\nset -e\nif [ "$1" = remove ] || [ "$1" = purge ]; then\n%s\nfi\n%s\n' \
-        "$deb_remove_repo" "$after_remove" > "$deb_root/DEBIAN/postrm"
+        "$deb_remove_repo
+$remove_store" "$after_remove" > "$deb_root/DEBIAN/postrm"
     chmod 0755 "$deb_root/DEBIAN/postinst" "$deb_root/DEBIAN/prerm" "$deb_root/DEBIAN/postrm"
     deb="$out/${package}_${package_version}_${arch}.deb"
     dpkg-deb --root-owner-group --build "$deb_root" "$deb"
@@ -599,7 +621,11 @@ if [[ "$make_rpm" -eq 1 ]]; then
         echo "%dir /usr/lib/dsa/bin"
         echo "%dir /usr/lib/dsa/vm"
         echo "%dir /usr/lib/dsa/geodata"
-        [[ -d usr/lib/dsa/vm/image ]] && echo "%dir /usr/lib/dsa/vm/image"
+        if [[ -d var/lib/dsa/images ]]; then
+            for image in var/lib/dsa/images/*/; do
+                echo "%dir /${image%/}"
+            done
+        fi
         echo "%dir /etc/dsa"
     ) > "$files_list"
     sed -e "s|@NAME@|$package|g" -e "s|@VERSION@|$package_version|g" \
@@ -621,6 +647,7 @@ if [[ "$make_rpm" -eq 1 ]]; then
         echo "%postun"
         echo 'if [ "$1" -eq 0 ]; then'
         echo "$rpm_remove_repo"
+        echo "$remove_store"
         echo "fi"
         echo "$after_remove"
     } >> "$top/SPECS/dsa.spec"

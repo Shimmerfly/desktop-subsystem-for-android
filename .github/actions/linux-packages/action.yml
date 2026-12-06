@@ -26,6 +26,12 @@ inputs:
     description: The Android image folder the packages carry, with its image.json; empty for none
     required: false
     default: ""
+  image-list-url:
+    description: The signed image list of the packages' architecture (images.json, images-arm64.json), which the installed service updates the image from
+    required: true
+  trusted-key:
+    description: The public key (64 hexadecimal digits) that signs the image lists
+    required: true
   repo-key:
     description: The public half (ASCII armored) of the key that signs DSA's package repository, which the packages register; empty for packages that register none
     required: false
@@ -97,6 +103,8 @@ runs:
         OUT: ${{ inputs.out }}
         KERNEL: ${{ inputs.kernel }}
         IMAGE_DIR: ${{ inputs.image-dir }}
+        IMAGE_LIST_URL: ${{ inputs.image-list-url }}
+        TRUSTED_KEY: ${{ inputs.trusted-key }}
         REPO_KEY: ${{ inputs.repo-key }}
         REPO_URL: ${{ inputs.repo-url }}
         CHANNEL: ${{ inputs.channel }}
@@ -108,6 +116,7 @@ runs:
         if [[ -n "$REPO_URL" ]]; then args+=(--repo-url "$REPO_URL"); fi
         dsa/host/platform/linux/packaging/build-packages.sh \
           --bin-dir dsa/target/release --version "$VERSION" --arch "$ARCH" --out "$OUT" \
+          --image-list-url "$IMAGE_LIST_URL" --trusted-key "$TRUSTED_KEY" \
           --channel "$CHANNEL" --vm-programs .scratch/vm-programs --licenses .scratch/licenses \
           "${args[@]}"
         ls -l "$OUT"

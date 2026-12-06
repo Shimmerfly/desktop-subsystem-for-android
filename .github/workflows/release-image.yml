@@ -2315,6 +2315,9 @@ jobs:
           out: .scratch/linux-packages
           kernel: ${{ env.KERNEL }}
           image-dir: .scratch/linux-image
+          # The installed service updates the image from its architecture's signed list.
+          image-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/images${{ matrix.image_arch == 'arm64' && '-arm64' || '' }}.json
+          trusted-key: ${{ needs.list.outputs.public_key || needs.published.outputs.public_key }}
           repo-key: ${{ env.REPO_KEY }}
           channel: ${{ needs.channel.outputs.channel }}
           avb-key: ${{ needs.channel.outputs.avb_key }}
