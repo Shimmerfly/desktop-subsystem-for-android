@@ -58,6 +58,12 @@ class AndroidPointerCapture(private val context: Context, private val log: Log) 
         return true
     }
 
+    override fun uidOf(packageName: String): Int? = try {
+        context.packageManager.getPackageUid(packageName, 0)
+    } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
+        null
+    }
+
     override fun release(token: Any): Boolean {
         val window = token as? IBinder ?: return false
         val method = requestPointerCapture ?: run {

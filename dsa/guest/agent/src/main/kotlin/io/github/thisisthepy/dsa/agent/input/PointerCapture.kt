@@ -28,12 +28,17 @@ interface PointerCaptureWindows {
      */
     fun release(token: Any): Boolean
 
+    /** The uid an installed package's app runs as; null when it is not installed. */
+    fun uidOf(packageName: String): Int?
+
     companion object {
         /** Hears of no capture, so no task ever holds one. */
         val NONE = object : PointerCaptureWindows {
             override fun watch(listener: CaptureListener) = false
 
             override fun release(token: Any) = false
+
+            override fun uidOf(packageName: String): Int? = null
         }
     }
 }
@@ -47,8 +52,11 @@ fun interface CaptureListener {
  * Pointer capture of the guest's tasks, between the framework and the host.
  *
  * - The framework says a window gained capture ([changed]). Android grants it only to the focused
- *   window, so it is in the focused task: the agent notes the window and the task, and tells the
- *   host PointerCapture with `captured` set. The host then hides its pointer over the task's
+ *   window, so it is in the focused task, whose app runs as the uid that asked. The agent's word
+ *   of the focus can trail the framework's by a moment, so when the task it takes as focused is
+ *   another app's, the task of the asking app is the one, when the host was told of exactly one.
+ *   The agent notes the window and the task, and tells the host PointerCapture with `captured`
+ *   set. The host then hides its pointer over the task's
  *   window, keeps it there, and sends the mouse's own motion as CapturedPointer.
  * - The framework says the window lost capture: the app let go, or the guest's focus moved, which
  *   ends it in Android. The agent tells the host PointerCapture with `captured` clear and forgets
@@ -75,6 +83,10 @@ class PointerCapture(
     private val windows: PointerCaptureWindows,
     /** The task that has the guest's input focus; null when none. Read on the agent's thread. */
     private val focusedTask: () -> Int?,
+    /** The tasks the host was told about. Read on the agent's thread. */
+    private val tasks: () -> Collection<Int> = { emptyList() },
+    /** The package of a task the host was told about. Read on the agent's thread. */
+    private val packageOf: (Int) -> String? = { null },
     private val send: (ByteArray) -> Unit,
     private val log: Log,
     /**
@@ -120,14 +132,14 @@ class PointerCapture(
     /** The framework says the window [token] gained or lost capture. Called on the agent's thread. */
     fun changed(token: Any, captured: Boolean, uid: Int) {
         if (captured) {
-            val taskId = focusedTask()
+            val taskId = taskOf(uid)
             if (taskId == null) {
                 log.info("a window of uid $uid took pointer capture in no task the host shows")
                 return
             }
             val before = synchronized(lock) {
                 val before = held
-                if (before?.token == token && before.taskId == taskId) return
+                if (before != null && before.token == token && before.taskId == taskId) return
                 held = Held(token, taskId, uid)
                 generation++
                 before
@@ -145,6 +157,19 @@ class PointerCapture(
             log.info("task ${lost.taskId} let pointer capture go")
             tell(lost.taskId, false)
         }
+    }
+
+    /**
+     * The task of the window that took capture, whose app runs as [uid]: the focused task, or,
+     * when that is another app's or there is none, the one task of the app the host was told
+     * about; null when there is no such one task.
+     */
+    private fun taskOf(uid: Int): Int? {
+        val focused = focusedTask()
+        val uidOf = { taskId: Int -> packageOf(taskId)?.let(windows::uidOf) }
+        if (focused != null && uidOf(focused).let { it == null || it == uid }) return focused
+        // Never another app's task: a capture no one task can be named for locks no window.
+        return tasks().filter { uidOf(it) == uid }.singleOrNull()
     }
 
     /**

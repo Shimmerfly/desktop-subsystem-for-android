@@ -388,6 +388,8 @@ class Agent(
         injector,
         pointerCaptureWindows,
         focusedTask = reporter::focusedTask,
+        tasks = { reporter.reported },
+        packageOf = reporter::reportedPackage,
         send = { frame -> channel.send(frame) },
         log = log,
     ) { taskId, keyCode, down ->

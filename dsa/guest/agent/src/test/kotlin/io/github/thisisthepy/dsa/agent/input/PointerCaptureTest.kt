@@ -18,6 +18,9 @@ class PointerCaptureTest {
         var listener: CaptureListener? = null
         val released = mutableListOf<Any>()
         var refuse = false
+        val uids = mutableMapOf("com.example.game" to 10123, "com.example.notes" to 10200)
+
+        override fun uidOf(packageName: String): Int? = uids[packageName]
 
         override fun watch(listener: CaptureListener): Boolean {
             this.listener = listener
@@ -35,12 +38,15 @@ class PointerCaptureTest {
     private val windows = FakeWindows()
     private val log = RecordingLog()
     private var focused: Int? = 7
+    private val packages = mutableMapOf(7 to "com.example.game", 8 to "com.example.notes")
     private val sent = mutableListOf<Pair<Int, Boolean>>()
     private val navigation = mutableListOf<Triple<Int, Int, Boolean>>()
     private val capture = PointerCapture(
         injector,
         windows,
         focusedTask = { focused },
+        tasks = { packages.keys },
+        packageOf = { packages[it] },
         send = { frame ->
             val envelope = Envelope.parseFrom(frame)
             assertEquals(Envelope.BodyCase.POINTER_CAPTURE, envelope.bodyCase)
@@ -217,9 +223,18 @@ class PointerCaptureTest {
     }
 
     @Test
-    fun fr5_a_capture_in_no_task_is_not_told_to_the_host() {
-        focused = null
+    fun fr5_a_capture_is_the_asking_apps_task_while_the_focus_has_not_caught_up() {
+        // The agent still takes Notes (task 8) as focused, but the game (uid 10123) asked.
+        focused = 8
         capture.changed(game, true, 10123)
+        assertEquals(listOf(7 to true), sent)
+    }
+
+    @Test
+    fun fr5_a_capture_in_no_task_is_not_told_to_the_host() {
+        // No task has the focus, and the app that asked (uid 10999) has none the host shows.
+        focused = null
+        capture.changed(game, true, 10999)
         assertTrue(sent.isEmpty())
         assertNull(capture.captureTask())
     }

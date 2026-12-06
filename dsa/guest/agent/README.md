@@ -531,7 +531,8 @@ game does to turn its view with the mouse (`input/PointerCapture.kt`).
 - The guest's input manager tells the agent each time a window gains or loses capture
   (framework patch 0024), with a broadcast only the agent receives. Android grants capture
   only to the focused window, so the agent tells the host that the focused task holds it
-  (`PointerCapture`). It tells the host again when the app lets go, or when the guest's focus
+  (`PointerCapture`), or, while its word of the focus trails the framework's, the one task of
+  the app that asked. It tells the host again when the app lets go, or when the guest's focus
   moves, which ends a capture in Android.
 - While the task holds capture and its window is the active one, the host hides its pointer
   over the window, keeps it there, and sends the mouse's own motion, buttons and wheel
