@@ -44,6 +44,7 @@ DSA의 로드맵이다. 앞으로 할 일과 아직 정하지 않은 것만 적�
 | HWUI Skia 명령 원격 | 선택적 개선 | INTENT D4 |
 | `dxil.dll` 배포 | 소유자가 오픈 소스 구성의 예외를 허락할 때 | INTENT D4, NFR-7 |
 | winget과 Microsoft Store 배포, 릴리스 코드 서명 | 소유자가 다시 시작할 때. 서명 공급자(Q7)부터 정한다 | SPEC FR-39, RESEARCH R74 |
+| Linux 패키지 저장소(apt, dnf) 공개 | 소유자가 다시 시작할 때. 서명 키 시크릿 `DSA_REPO_GPG_KEY`를 넣는 것부터 한다. GitHub Pages는 이미 https다. 그때까지 Linux 패키지는 저장소를 등록하지 않고, 새 버전은 릴리스에서 받는다 | INTENT D18, SPEC FR-15 |
 
 ## 정해 주셔야 할 것
 
