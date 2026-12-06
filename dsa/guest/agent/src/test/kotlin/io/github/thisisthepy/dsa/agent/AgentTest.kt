@@ -169,6 +169,48 @@ class AgentTest {
     }
 
     @Test
+    fun fr4_listing_the_launchers_apps_does_not_hold_the_agents_thread() {
+        // Drawing every app's icon and reading its sizes and shortcuts took most of a second
+        // when the host connected, and a window's new size waited behind it. The apps are read
+        // elsewhere; the agent's thread only sends what was read.
+        val apps = FakeLauncherApps().apply { installed = listOf(launcherApp("org.example.clock")) }
+        val newChat = io.github.thisisthepy.dsa.agent.tasks.LauncherShortcut("new-chat", "New chat", dynamic = true)
+        val shortcuts = FakeShortcuts().apply { byPackage = mapOf("org.example.clock" to listOf(newChat)) }
+        val reads = mutableListOf<() -> Unit>()
+        locator.up = daemon
+        Agent(
+            AGENT, tasks, actions, locator, windowing, injector, scheduler, log,
+            launcherApps = apps,
+            shortcuts = shortcuts,
+            reads = { work -> reads += work },
+        ).start()
+        scheduler.runDue()
+
+        // Connected, with the apps still being read: the agent's thread is free.
+        assertEquals(1, reads.size)
+        assertTrue(listed(daemon).isEmpty())
+
+        // The host asks for the list meanwhile: it is read again once the first read is sent.
+        daemon.deliver(
+            Envelope.newBuilder()
+                .setRefreshApps(io.github.thisisthepy.dsa.control.v1.RefreshApps.getDefaultInstance())
+                .build().toByteArray(),
+        )
+        scheduler.runDue()
+        assertEquals(1, reads.size)
+
+        reads.removeAt(0)()
+        scheduler.runDue()
+        assertEquals(listOf(listOf("org.example.clock")), listed(daemon))
+        assertEquals("org.example.clock", daemon.sentMessages().single { it.hasAppShortcuts() }.appShortcuts.packageName)
+        assertEquals(1, reads.size)
+        reads.removeAt(0)()
+        scheduler.runDue()
+        assertEquals(listOf(listOf("org.example.clock"), listOf("org.example.clock")), listed(daemon))
+        assertTrue(reads.isEmpty())
+    }
+
+    @Test
     fun fr7_installing_and_removing_an_app_reaches_the_host() {
         val apps = FakeLauncherApps().apply { installed = listOf(launcherApp("org.example.clock")) }
         startedWithApps(apps)
@@ -1064,6 +1106,47 @@ class AgentTest {
         assertEquals(MotionEvent.BUTTON_SECONDARY, injector.injected[1].actionButton)
         // Input is not a request: it reports nothing.
         assertEquals(sentBefore, daemon.sent.size)
+    }
+
+    @Test
+    fun fr44_a_key_map_touch_goes_to_the_daemons_key_map_touchscreen_not_the_injected_stream() {
+        tasks.running = listOf(appTask(4))
+        started()
+        val keyMapTouch = { action: PointerAction ->
+            Envelope.newBuilder().setPointerEvent(
+                PointerEvent.newBuilder()
+                    .setTaskId(4)
+                    .setAction(action)
+                    .setTool(PointerTool.POINTER_TOOL_TOUCH)
+                    .setPointerId(io.github.thisisthepy.dsa.agent.input.PointerInput.KEY_MAP_POINTERS)
+                    .setX(10f)
+                    .setY(30f)
+                    .setPressure(1f),
+            ).build().toByteArray()
+        }
+
+        daemon.deliver(keyMapTouch(PointerAction.POINTER_ACTION_DOWN))
+        daemon.deliver(keyMapTouch(PointerAction.POINTER_ACTION_UP))
+        // The mouse still moves over the game while a key holds a touch.
+        daemon.deliver(keyMapTouch(PointerAction.POINTER_ACTION_DOWN))
+        daemon.deliver(pointerFrame(4, PointerAction.POINTER_ACTION_HOVER_MOVE, 12f, 30f))
+        scheduler.runDue()
+
+        // appTask(4) sits at (40, 20) on the display, which is 1920 by 1080: the touch is at
+        // (50, 50), as fractions of the display.
+        val first = io.github.thisisthepy.dsa.agent.input.PointerInput.KEY_MAP_POINTERS
+        assertEquals(
+            listOf(
+                listOf(first, 0, 50f / 1920, 50f / 1080),
+                listOf(first, 2, 50f / 1920, 50f / 1080),
+                listOf(first, 0, 50f / 1920, 50f / 1080),
+            ),
+            daemon.touches,
+        )
+        assertEquals(
+            listOf(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE),
+            injector.injected.map { it.action },
+        )
     }
 
     @Test

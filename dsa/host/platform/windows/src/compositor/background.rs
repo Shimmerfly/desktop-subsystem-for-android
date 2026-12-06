@@ -34,9 +34,8 @@
 //! asked.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Receiver;
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -44,9 +43,11 @@ use dsa_host_core::background::{
     BackgroundApp, BackgroundCommand, BackgroundEvent, MediaCommand, MediaSession,
 };
 use dsa_host_core::compositor::window_hosts::MediaButtons;
-use dsa_host_core::host_api::HostApiClient;
+use dsa_host_core::follower::{Reconnect, ServiceStarts};
+use dsa_host_core::host_api::{HostApiClient, UNTIL_CLOSED};
+use dsa_host_core::queue::{self, Bell, Receiver};
 use dsa_host_core::ui_language::UiLanguage;
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 use sha2::{Digest, Sha256};
 
 use crate::compositor::fluent::glyph;
@@ -59,12 +60,6 @@ const BUILD: &str = "dsa-wm background apps";
 
 /// How long a request to the service is waited for.
 const ANSWER: Duration = Duration::from_secs(5);
-
-/// How long to wait before connecting again after the service could not be reached.
-const RETRY: Duration = Duration::from_secs(1);
-
-/// How long the watch waits for the service before it looks at what the user did again.
-const POLL: Duration = Duration::from_millis(100);
 
 /// The longest tooltip the notification area shows, in UTF-16 units, without its NUL.
 pub const MAX_TOOLTIP: usize = 127;
@@ -549,6 +544,9 @@ pub trait Tray {
     fn command(&mut self, command: TrayCommand);
     /// What the user did since the last call.
     fn reports(&mut self) -> Vec<TrayReport>;
+    /// Rings `bell` whenever the user does something, so the thread that passes it on sleeps
+    /// until then.
+    fn ring_on_reports(&mut self, bell: &Bell);
 }
 
 /// What hears of a package's media buttons: `Some` when its session changes, `None` when it
@@ -587,108 +585,125 @@ impl Tray for WithWindowMedia<'_> {
         );
         reports
     }
+
+    fn ring_on_reports(&mut self, bell: &Bell) {
+        self.tray.ring_on_reports(bell);
+        self.pressed.ring(bell);
+    }
+}
+
+/// What the watch of the apps that run in the background tells the tray's thread.
+enum Feed {
+    /// A new watch began: the apps and media sessions there are now, and whether to ask
+    /// before an app is stopped, when the settings could be read.
+    Began {
+        apps: Vec<BackgroundApp>,
+        media: Vec<MediaSession>,
+        ask_before_stop: Option<bool>,
+    },
+    Event(BackgroundEvent),
 }
 
 /// Shows the apps that run in the background in the user's Android until `stop`,
 /// reconnecting to the service whenever the connection ends, and passes what the user does
 /// with them back to it.
+///
+/// A thread of its own waits on the watch with no time limit, and between watches as
+/// [`Reconnect`] says, so a service that is away wakes nothing until `starts` says it
+/// listens. This thread, which drives the tray, sleeps until a change or something the user
+/// did rings it. Nothing wakes on a timer.
 pub fn sync(
-    mut connector: Box<dyn Connector>,
+    connector: Box<dyn Connector>,
+    starts: &mut dyn ServiceStarts,
     tray: &mut dyn Tray,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
-    let mut last_error = String::new();
     // What the tray shows, so a new connection removes what is gone and shows what is new.
     let mut apps: BTreeMap<String, BackgroundApp> = BTreeMap::new();
     let mut media: BTreeMap<String, MediaSession> = BTreeMap::new();
-    while !stop.load(Ordering::Relaxed) {
-        let watched = HostApiClient::connect(&mut *connector, BUILD, ANSWER)
-            .and_then(|client| client.watch_background());
-        let mut stream = match watched {
-            Ok(stream) => stream,
-            Err(error) => {
-                let error = error.to_string();
-                if error != last_error {
-                    note(
-                        logger.as_deref(),
-                        &format!(
-                            "the apps that run in the background cannot reach the service: {error}"
-                        ),
-                    );
-                    last_error = error;
-                }
-                handle_reports(&mut *connector, tray, logger.as_deref());
-                thread::sleep(RETRY);
-                continue;
-            }
-        };
-        last_error.clear();
-        if let Ok(settings) = HostApiClient::connect(&mut *connector, BUILD, ANSWER)
-            .and_then(|mut client| client.settings())
-        {
-            tray.command(TrayCommand::AskBeforeStop(
-                !settings.settings.stop_without_asking,
-            ));
+    let (feed, fed) = queue::channel::<Feed>();
+    let bell = Bell::new();
+    fed.ring(&bell);
+    tray.ring_on_reports(&bell);
+    let _ringing = stop.close_on_stop(bell.closer());
+    let connector = Mutex::new(connector);
+    thread::scope(|scope| {
+        let watching = thread::Builder::new()
+            .name("dsa-wm-background-in".into())
+            .spawn_scoped(scope, || {
+                watch(&connector, starts, &feed, &stop, logger.as_deref());
+                drop(feed);
+            });
+        if let Err(why) = watching {
+            note(
+                logger.as_deref(),
+                &format!("the apps that run in the background are not watched: {why}"),
+            );
         }
-        let current: BTreeMap<String, BackgroundApp> = std::mem::take(&mut stream.apps)
-            .into_iter()
-            .map(|app| (app.package_name.clone(), app))
-            .collect();
-        let current_media: BTreeMap<String, MediaSession> = std::mem::take(&mut stream.media)
-            .into_iter()
-            .map(|session| (session.package_name.clone(), session))
-            .collect();
-        for package in apps.keys().filter(|p| !current.contains_key(*p)) {
-            tray.command(TrayCommand::Remove(package.clone()));
-        }
-        for package in media.keys().filter(|p| !current_media.contains_key(*p)) {
-            tray.command(TrayCommand::MediaGone(package.clone()));
-        }
-        for app in current.values() {
-            if apps.get(&app.package_name) != Some(app) {
-                tray.command(TrayCommand::Show(app.clone()));
-            }
-        }
-        for session in current_media.values() {
-            if media.get(&session.package_name) != Some(session) {
-                tray.command(TrayCommand::Media(session.clone()));
-            }
-        }
-        apps = current;
-        media = current_media;
-        while !stop.load(Ordering::Relaxed) {
-            handle_reports(&mut *connector, tray, logger.as_deref());
-            match stream.next(POLL) {
-                Ok(Some(event)) => match event {
-                    BackgroundEvent::App(app) => {
+        let mut seen = 0;
+        loop {
+            handle_reports(&connector, tray, logger.as_deref());
+            for fed in fed.try_iter() {
+                match fed {
+                    Feed::Began {
+                        apps: now,
+                        media: now_media,
+                        ask_before_stop,
+                    } => {
+                        if let Some(ask) = ask_before_stop {
+                            tray.command(TrayCommand::AskBeforeStop(ask));
+                        }
+                        let current: BTreeMap<String, BackgroundApp> = now
+                            .into_iter()
+                            .map(|app| (app.package_name.clone(), app))
+                            .collect();
+                        let current_media: BTreeMap<String, MediaSession> = now_media
+                            .into_iter()
+                            .map(|session| (session.package_name.clone(), session))
+                            .collect();
+                        for package in apps.keys().filter(|p| !current.contains_key(*p)) {
+                            tray.command(TrayCommand::Remove(package.clone()));
+                        }
+                        for package in media.keys().filter(|p| !current_media.contains_key(*p)) {
+                            tray.command(TrayCommand::MediaGone(package.clone()));
+                        }
+                        for app in current.values() {
+                            if apps.get(&app.package_name) != Some(app) {
+                                tray.command(TrayCommand::Show(app.clone()));
+                            }
+                        }
+                        for session in current_media.values() {
+                            if media.get(&session.package_name) != Some(session) {
+                                tray.command(TrayCommand::Media(session.clone()));
+                            }
+                        }
+                        apps = current;
+                        media = current_media;
+                    }
+                    Feed::Event(BackgroundEvent::App(app)) => {
                         apps.insert(app.package_name.clone(), app.clone());
                         tray.command(TrayCommand::Show(app));
                     }
-                    BackgroundEvent::AppRemoved { package_name } => {
+                    Feed::Event(BackgroundEvent::AppRemoved { package_name }) => {
                         apps.remove(&package_name);
                         tray.command(TrayCommand::Remove(package_name));
                     }
-                    BackgroundEvent::Media(session) => {
+                    Feed::Event(BackgroundEvent::Media(session)) => {
                         media.insert(session.package_name.clone(), session.clone());
                         tray.command(TrayCommand::Media(session));
                     }
-                    BackgroundEvent::MediaRemoved { package_name } => {
+                    Feed::Event(BackgroundEvent::MediaRemoved { package_name }) => {
                         media.remove(&package_name);
                         tray.command(TrayCommand::MediaGone(package_name));
                     }
-                },
-                Ok(None) => {}
-                Err(error) => {
-                    note(
-                        logger.as_deref(),
-                        &format!("the background apps' connection to the service ended: {error}"),
-                    );
-                    break;
                 }
             }
+            if !bell.wait(&mut seen) {
+                break;
+            }
         }
-    }
+    });
     for package in apps.into_keys() {
         tray.command(TrayCommand::Remove(package));
     }
@@ -697,25 +712,100 @@ pub fn sync(
     }
 }
 
+/// Watches the apps that run in the background until `stop`, handing what the watch says to
+/// `feed`.
+fn watch(
+    connector: &Mutex<Box<dyn Connector>>,
+    starts: &mut dyn ServiceStarts,
+    feed: &queue::Sender<Feed>,
+    stop: &Stop,
+    logger: Option<&CompositorLogger>,
+) {
+    let connect = || {
+        let mut connector = connector.lock().unwrap_or_else(|e| e.into_inner());
+        HostApiClient::connect(&mut **connector, BUILD, ANSWER)
+    };
+    let mut last_error = String::new();
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
+        let watched = connect()
+            .and_then(|client| client.watch_background())
+            .and_then(|stream| stream.closer().map(|closer| (stream, closer)));
+        let (mut stream, closer) = match watched {
+            Ok(watched) => watched,
+            Err(error) => {
+                let error = error.to_string();
+                if error != last_error {
+                    note(
+                        logger,
+                        &format!(
+                            "the apps that run in the background cannot reach the service: {error}"
+                        ),
+                    );
+                    last_error = error;
+                }
+                continue;
+            }
+        };
+        last_error.clear();
+        let ask_before_stop = connect()
+            .and_then(|mut client| client.settings())
+            .ok()
+            .map(|settings| !settings.settings.stop_without_asking);
+        let began = Feed::Began {
+            apps: std::mem::take(&mut stream.apps),
+            media: std::mem::take(&mut stream.media),
+            ask_before_stop,
+        };
+        if feed.send(began).is_err() {
+            return;
+        }
+        let _closing = stop.close_on_stop(closer);
+        loop {
+            match stream.next(UNTIL_CLOSED) {
+                Ok(Some(event)) => {
+                    if feed.send(Feed::Event(event)).is_err() {
+                        return;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    if !stop.is_stopped() {
+                        note(
+                            logger,
+                            &format!(
+                                "the background apps' connection to the service ended: {error}"
+                            ),
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+        reach.ended();
+    }
+}
+
 /// Passes what the user did with the tray to the service.
 fn handle_reports(
-    connector: &mut dyn Connector,
+    connector: &Mutex<Box<dyn Connector>>,
     tray: &mut dyn Tray,
     logger: Option<&CompositorLogger>,
 ) {
     for report in tray.reports() {
-        let result =
-            HostApiClient::connect(connector, BUILD, ANSWER).and_then(|mut client| match &report {
-                TrayReport::Command(package, command) => {
-                    client.act_on_background(package, *command)
-                }
-                TrayReport::Media(package, command) => client.control_media(package, *command),
-                TrayReport::NeverAskBeforeStop => {
-                    let mut settings = client.settings()?.settings;
-                    settings.stop_without_asking = true;
-                    client.set_settings(&settings).map(|_| ())
-                }
-            });
+        let client = {
+            let mut connector = connector.lock().unwrap_or_else(|e| e.into_inner());
+            HostApiClient::connect(&mut **connector, BUILD, ANSWER)
+        };
+        let result = client.and_then(|mut client| match &report {
+            TrayReport::Command(package, command) => client.act_on_background(package, *command),
+            TrayReport::Media(package, command) => client.control_media(package, *command),
+            TrayReport::NeverAskBeforeStop => {
+                let mut settings = client.settings()?.settings;
+                settings.stop_without_asking = true;
+                client.set_settings(&settings).map(|_| ())
+            }
+        });
         if let Err(error) = result {
             note(
                 logger,
@@ -730,7 +820,7 @@ fn handle_reports(
 #[cfg(windows)]
 pub struct WindowsTray {
     commands: std::sync::mpsc::Sender<TrayCommand>,
-    reports: std::sync::mpsc::Receiver<TrayReport>,
+    reports: Receiver<TrayReport>,
     controller: Arc<std::sync::atomic::AtomicIsize>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -740,7 +830,7 @@ impl WindowsTray {
     /// Starts the tray's thread.
     pub fn open(logger: Option<Arc<CompositorLogger>>) -> Result<WindowsTray, String> {
         let (commands, command_rx) = std::sync::mpsc::channel();
-        let (report_tx, reports) = std::sync::mpsc::channel();
+        let (report_tx, reports) = queue::channel();
         let (ready_tx, ready) = std::sync::mpsc::channel();
         let controller = Arc::new(std::sync::atomic::AtomicIsize::new(0));
         let slot = Arc::clone(&controller);
@@ -777,6 +867,10 @@ impl Tray for WindowsTray {
 
     fn reports(&mut self) -> Vec<TrayReport> {
         self.reports.try_iter().collect()
+    }
+
+    fn ring_on_reports(&mut self, bell: &Bell) {
+        self.reports.ring(bell);
     }
 }
 
@@ -855,7 +949,7 @@ mod win {
 
     struct State {
         commands: Receiver<TrayCommand>,
-        reports: Sender<TrayReport>,
+        reports: dsa_host_core::queue::Sender<TrayReport>,
         controller: HWND,
         icons: HashMap<String, Icon>,
         by_id: HashMap<u32, String>,
@@ -900,7 +994,7 @@ mod win {
     pub(super) fn run(
         slot: Arc<AtomicIsize>,
         commands: Receiver<TrayCommand>,
-        reports: Sender<TrayReport>,
+        reports: dsa_host_core::queue::Sender<TrayReport>,
         ready: Sender<Result<(), String>>,
         logger: Option<Arc<CompositorLogger>>,
     ) {
@@ -1507,8 +1601,8 @@ mod win {
 /// AppUserModelID, and its SystemMediaTransportControls.
 #[cfg(windows)]
 mod media {
+    use dsa_host_core::queue::Sender;
     use std::ptr::{null, null_mut};
-    use std::sync::mpsc::Sender;
 
     use dsa_host_core::background::{MediaCommand, MediaSession, Playback};
     use windows::core::{HSTRING, PWSTR};
@@ -1869,9 +1963,11 @@ mod tests {
             assert_eq!(items.len(), 5);
             assert!(items.iter().all(|row| row.glyph.is_some()));
             assert!(items.iter().all(|row| row.text.x == items[0].text.x));
-            assert!(items
-                .iter()
-                .all(|row| row.highlight.h == px(metrics::ITEM_HEIGHT)));
+            // WinUI's narrow padding around the label's line, each rounded to pixels.
+            let height = px(metrics::ITEM_PADDING_TOP)
+                + px(metrics::LINE_HEIGHT)
+                + px(metrics::ITEM_PADDING_BOTTOM);
+            assert!(items.iter().all(|row| row.highlight.h == height));
             assert!(items[0].text.x >= px(metrics::GLYPH_COLUMN));
         }
 
@@ -2023,6 +2119,7 @@ mod tests {
     struct Recorded {
         commands: Vec<TrayCommand>,
         reports: Vec<TrayReport>,
+        bells: dsa_host_core::queue::Bells,
     }
 
     impl Tray for Arc<std::sync::Mutex<Recorded>> {
@@ -2031,6 +2128,9 @@ mod tests {
         }
         fn reports(&mut self) -> Vec<TrayReport> {
             std::mem::take(&mut self.lock().unwrap().reports)
+        }
+        fn ring_on_reports(&mut self, bell: &Bell) {
+            self.lock().unwrap().bells.add(bell.clone());
         }
     }
 
@@ -2045,11 +2145,19 @@ mod tests {
         let androids = Arc::new(FakeAndroids::default());
         let _service = RunningService::start(Box::new(listener), androids.clone());
         let recorded = Arc::new(std::sync::Mutex::new(Recorded::default()));
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = dsa_transport::Stop::new();
         let syncing = {
             let mut tray = Arc::clone(&recorded);
-            let stop = Arc::clone(&stop);
-            thread::spawn(move || sync(Box::new(connector), &mut tray, stop, None))
+            let stop = stop.clone();
+            thread::spawn(move || {
+                sync(
+                    Box::new(connector),
+                    &mut dsa_host_core::follower::NoStarts,
+                    &mut tray,
+                    stop,
+                    None,
+                )
+            })
         };
         // The watch is up once the service has made the caller's Android for it.
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -2077,6 +2185,7 @@ mod tests {
             "com.example.music".into(),
             BackgroundCommand::Stop,
         ));
+        recorded.lock().unwrap().bells.ring();
         let deadline = Instant::now() + Duration::from_secs(10);
         while android.background_requests.lock().unwrap().is_empty() {
             assert!(Instant::now() < deadline, "the stop never reached Android");
@@ -2096,7 +2205,7 @@ mod tests {
             r.commands
                 .contains(&TrayCommand::Remove("com.example.music".into()))
         });
-        stop.store(true, Ordering::Relaxed);
+        stop.stop();
         syncing.join().unwrap();
     }
 
@@ -2106,7 +2215,6 @@ mod tests {
         use dsa_host_core::host_api::UserAndroid;
         use dsa_host_core::host_api_conformance::{FakeAndroids, RunningService};
         use dsa_host_core::session::BackgroundRequest;
-        use std::sync::mpsc;
         use std::time::Instant;
 
         let (listener, connector) = dsa_transport::local::pair();
@@ -2114,12 +2222,12 @@ mod tests {
         let _service = RunningService::start(Box::new(listener), androids.clone());
         let recorded = Arc::new(std::sync::Mutex::new(Recorded::default()));
         let told = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (press, pressed) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
+        let (press, pressed) = dsa_host_core::queue::channel();
+        let stop = dsa_transport::Stop::new();
         let syncing = {
             let mut tray = Arc::clone(&recorded);
             let told = Arc::clone(&told);
-            let stop = Arc::clone(&stop);
+            let stop = stop.clone();
             thread::spawn(move || {
                 let mut linked = WithWindowMedia {
                     tray: &mut tray,
@@ -2128,7 +2236,13 @@ mod tests {
                     }),
                     pressed,
                 };
-                sync(Box::new(connector), &mut linked, stop, None)
+                sync(
+                    Box::new(connector),
+                    &mut dsa_host_core::follower::NoStarts,
+                    &mut linked,
+                    stop,
+                    None,
+                )
             })
         };
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -2192,7 +2306,7 @@ mod tests {
                 .unwrap()
                 .contains(&("com.example.music".to_string(), None))
         });
-        stop.store(true, Ordering::Relaxed);
+        stop.stop();
         syncing.join().unwrap();
     }
 }

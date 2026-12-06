@@ -80,7 +80,8 @@ Android가 더 새 버전이 쓴 데이터를 읽지 못하기 때문입니다.
   **링크 열기 설정**, **앱 정보**가 더해집니다.
 - 앱을 다시 만들지 않는 실시간 크기 조정, 그리고 모니터의 작업 영역을 채우는 최대화.
 - 동영상 플레이어의 전체 화면 단추처럼 앱이 전체 화면을 요청하면 화면 전체를 채웁니다.
-  포인터가 위쪽 끝에 닿으면 제목 표시줄이 나타납니다. 짧은 동영상 피드처럼 막대만 숨기는 앱은
+  Alt를 누르면 제목 표시줄이 나타나고, 설정을 켜면 포인터가 위쪽 끝에 닿을 때도 나타납니다(게임을
+  가리지 않도록 기본값은 꺼짐). 짧은 동영상 피드처럼 막대만 숨기는 앱은
   창 안에 머뭅니다. 둘 다 DSA 설정에서 모든 앱에 대해, 또는 앱마다 고를 수 있고, F11은 언제나
   전체 화면을 켜고 끕니다.
 - 모든 모니터에서 선명한 출력. 앱을 배율이 다른 모니터로 옮기면 창이 그 모니터에 닿는 대로
@@ -487,6 +488,11 @@ DSA는 아직 초기이고 안정화 중이라, 고칠 방법을 몰라도 알�
 
 Android는 Google LLC의 상표입니다. Windows는 Microsoft 그룹의 상표입니다. DSA는 Microsoft나
 Google과 제휴하거나 그들의 보증, 후원을 받지 않습니다.
+
+Android 로봇은 Google이 만들어 공유한 저작물을 복제하거나 수정한 것이며, 크리에이티브 커먼즈
+3.0 저작자표시 라이선스에 설명된 조건에 따라 사용합니다. 원문: The Android robot is reproduced
+or modified from work created and shared by Google and used according to terms described in the
+Creative Commons 3.0 Attribution License.
 
 ## 스타 추이
 

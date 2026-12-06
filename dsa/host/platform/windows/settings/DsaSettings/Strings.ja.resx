@@ -114,6 +114,9 @@
   <data name="LastReason_Host" xml:space="preserve">
     <value>このコンピューターで Android を実行できませんでした。Android ではなくコンピューター側の問題で、使用中の Android のバージョンはそのまま保たれます。理由は詳細を確認してください。</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>Android のイメージが確認付きブートに合格しなかったため、DSA は起動しませんでした。理由は詳細を確認してください。</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>詳細</value>
   </data>
@@ -236,7 +239,7 @@ Android {2} はまだ起動を完了していません ({3})。Android を再び
     <value>この PC での使用量</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>仮想マシン、ウィンドウ マネージャー、アプリ ウィンドウが現在使用している RAM です。</value>
+    <value>仮想マシン、ウィンドウ マネージャー、グラフィックス レンダラー、アプリ ウィンドウ、サービスが現在使用している RAM です。</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android は実行されていないため、この PC のメモリを使用していません。</value>
@@ -271,8 +274,17 @@ Android {2} はまだ起動を完了していません ({3})。Android を再び
   <data name="Role_AppWindow" xml:space="preserve">
     <value>アプリ ウィンドウ</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>サービス</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>その他のプロセス</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>プロセス {0}、専用 {1}</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>プロセス {0}、専用 {1}。この PC のすべてのユーザーが共有します。</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>{0} 秒前に報告</value>
@@ -779,11 +791,21 @@ DSA はこれらを配布しません。要求されたときにだけ、公開�
     <value>削除済み: Android の次回起動時に Google のアプリが削除されます。</value>
   </data>
   <data name="Gapps_ReinstallNeeded" xml:space="preserve">
-    <value>以前の DSA の Android {1} ({2}) 用 LiteGapps Core {0} はもう使われないため、Android は Google のアプリなしで開始します。
-Google Play をもう一度インストールしてください。</value>
+    <value>LiteGapps Core {0}（Android {1}、{2}）のイメージを作り直す必要があるため、Android は Google アプリなしで起動します。
+DSA はイメージを作るパッケージを再ダウンロードできませんでした。後でもう一度試します。
+今すぐ行うには Google Play を再インストールしてください。</value>
   </data>
   <data name="Gapps_Source" xml:space="preserve">
     <value>LiteGapps からダウンロード: {0}</value>
+  </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Android {1} 用 LiteGapps パッケージの Google Play 開発者サービス {0}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>このパッケージの Google Play 開発者サービスはこの Android では動作しないため、Google へのログインに失敗します。
+次に Android が起動するとき、DSA はこの Android 用と次の Android バージョン用のパッケージを再ダウンロードし、後者からサービスを取り込みます。今すぐ行うには Google Play を再インストールしてください。
+それまでは今のイメージを使い続け、ダウンロードできない場合は DSA が後でもう一度試します。
+DSA はダウンロードしたパッケージを保持しません。イメージを作るとすぐに削除します。</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>
@@ -998,6 +1020,12 @@ adb disconnect の後は、adb サーバーが再起動するまで接続しま�
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA は Apache License 2.0 でライセンスされています。同梱するすべてのコンポーネントのライセンスを開きます。</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>起動アニメーションを表示</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Android の起動中に表示されるアニメーションを、閉じるまで再生します。Android は起動しません。</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>ソース コード</value>
   </data>
@@ -1007,6 +1035,10 @@ Microsoft および Google とは提携しておらず、両社による承認�
   </data>
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android は Google LLC の商標です。</value>
+  </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
   </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>フォルダーを開けませんでした</value>
@@ -1868,7 +1900,7 @@ Windows の [設定] &gt; [アプリ] &gt; [インストールされているア
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>動画の全画面ボタンのような、アプリからの全画面表示の要求の表示先です。
-画面全体の場合、上端にタイトル バーが現れます。
+画面全体の場合、Alt キーでタイトル バーが現れます。
 [アプリ] ページでアプリごとに選んだ値が優先されます。</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1876,6 +1908,32 @@ Windows の [設定] &gt; [アプリ] &gt; [インストールされているア
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>ショート動画のフィードのように、アプリがバーを隠すだけのときの表示先です。</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>上端のタイトル バー</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>全画面表示で、ポインターが画面の上端に触れたらタイトル バーを表示します。
+ゲームを覆わないよう、既定ではオフです。Alt キーでいつでもタイトル バーが現れ、Esc キーで消えます。
+[アプリ] ページでアプリごとに選んだ値が優先されます。</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>上端のタイトル バー</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>このアプリの全画面表示で、ポインターが画面の上端に触れたときにタイトル バーを表示するかどうかを決めます。Alt キーでいつでも現れ、Esc キーで消えます。</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>既定に従う (オン)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>既定に従う (オフ)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>オン</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>オフ</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>画面全体</value>
@@ -2511,6 +2569,33 @@ Android イメージ、そのビルド プロパティ、SELinux はそのまま
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>各要求は、アプリ、時刻、承認されたかどうか、コマンドとともにサービスのログに記録されます。</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>root 要求を承認する人</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>このアカウントだけの設定です。本人のみに切り替えるには管理者の承認が 1 回必要で、元に戻すときは不要です。</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>管理者 (既定)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>本人のみ</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>root 要求をオンにする</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Android アプリの root 要求を誰が承認するかを選んでください。後でこのページで変更できます。</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>要求のたびにユーザー アカウント制御が管理者に確認します。別のアカウントが承認した場合は、続けて Windows Hello で本人であることを確認します。</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>要求のたびに Windows Hello (または Windows のパスワード) で本人であることだけを確認します。この選択は管理者が 1 回承認します。</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>オンにする</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>アプリごとのレベルは [アプリ] ページで選びます。各ユーザーは、自分の Android のアプリについて選びます。</value>
   </data>
@@ -2721,6 +2806,12 @@ Android はこれを拒否します。</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>開く</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Google Play がインストールされている間は使用できません。microG は同じパッケージ名を使います。先に Google Play を削除してください。</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>microG がインストールされている間は使用できません。Google Play は同じパッケージ名を使います。先に microG をアンインストールしてください。</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>ゲーム</value>
   </data>
@@ -2743,16 +2834,212 @@ Android はこれを拒否します。</value>
     <value>ゲームのフォーカスを維持</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>下でオンにしたアプリは、別のウィンドウをクリックしても動き続けます。フォーカスを失うと止まるゲームも止まりません。
+    <value>リストにはゲームと「アプリを追加」で入れたアプリが表示されます。
+下でオンにしたアプリは、別のウィンドウをクリックしても動き続けます。フォーカスを失うと止まるゲームも止まりません。
 キー入力と文字入力は、今までどおり使っているウィンドウにだけ送られます。</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>すべて選択</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>Android にはまだアプリがインストールされていません。</value>
+    <value>Android にゲームがインストールされていません。ほかのアプリは「アプリを追加」でリストに入れられます。</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>ゲーム · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>アプリを追加</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>追加するアプリを選択</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>アプリを検索</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>追加</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>キャンセル</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>インストール済みのアプリはすべてリストにあります。</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>検索に一致するアプリはありません。</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>削除</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>追加済み · {0}</value>
+  </data>
+  <data name="GamesControllersHeader.Text" xml:space="preserve">
+    <value>ゲーム コントローラー</value>
+  </data>
+  <data name="GamesControllersIntro.Text" xml:space="preserve">
+    <value>Windows が認識しているコントローラーです。Android に接続したものは、使用中のウィンドウのアプリに届きます。</value>
+  </data>
+  <data name="GamesControllersNone.Text" xml:space="preserve">
+    <value>接続されているゲーム コントローラーはありません。</value>
+  </data>
+  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
+    <value>デスクトップにサインインするとコントローラーを読み取ります。</value>
+  </data>
+  <data name="GamesController_Detail" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="GamesController_Battery" xml:space="preserve">
+    <value>バッテリー 約 {0}%</value>
+  </data>
+  <data name="GamesControllerLink_Wired" xml:space="preserve">
+    <value>有線</value>
+  </data>
+  <data name="GamesControllerLink_Wireless" xml:space="preserve">
+    <value>ワイヤレス</value>
+  </data>
+  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
+    <value>Bluetooth</value>
+  </data>
+  <data name="GamesControllerLink_Unknown" xml:space="preserve">
+    <value>接続方法不明</value>
+  </data>
+  <data name="GamesControllerAndroid.Text" xml:space="preserve">
+    <value>Android に接続</value>
+  </data>
+  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
+    <value>入力テスト</value>
+  </data>
+  <data name="GamesControllerTest_Values" xml:space="preserve">
+    <value>ボタン: {0}
+左スティック {1}, {2} · 右スティック {3}, {4}
+トリガー {5}, {6}</value>
+  </data>
+  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
+    <value>なし</value>
+  </data>
+  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
+    <value>振動</value>
+  </data>
+  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
+    <value>キーボードのタッチ割り当て</value>
+  </data>
+  <data name="GamesKeyMapCard.Header" xml:space="preserve">
+    <value>キー割り当て</value>
+  </data>
+  <data name="GamesKeyMapCard.Description" xml:space="preserve">
+    <value>タッチだけのゲームをキーボードとマウスで遊べます。ゲームを開いて Ctrl+Shift+E を押すか、ウィンドウ メニューの
+キー割り当てを選びます。プレイ中は Ctrl+Shift+K でオン/オフ、Ctrl+Shift+H でキー表示の表示/非表示を切り替えます。</value>
+  </data>
+  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
+    <value>インポート</value>
+  </data>
+  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
+    <value>エクスポート</value>
+  </data>
+  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
+    <value>削除</value>
+  </data>
+  <data name="GamesKeyMapNone.Text" xml:space="preserve">
+    <value>キー割り当てのあるゲームはまだありません。</value>
+  </data>
+  <data name="GamesKeyMap_Detail" xml:space="preserve">
+    <value>コントロール {0} 個: {1}</value>
+  </data>
+  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
+    <value>キー割り当てのエクスポート</value>
+  </data>
+  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
+    <value>キー割り当てのインポート</value>
+  </data>
+  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
+    <value>DSA キー割り当て (*.json)</value>
+  </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>組織のポリシーによりインストールがブロックされました</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>この PC には {0} をインストールできません: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>組織によって管理されています</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>管理</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>変更できませんでした</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>管理者の承認を待っています</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>この変更はより多くのアプリを許可するため、Windows がこの PC の管理者に承認を求めます。承認されると適用されます。</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>アプリのインストール</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>この PC のすべてのユーザーについて、Android にインストールできるアプリを決めます。制限を緩めるには管理者の承認が必要です。</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>すべて許可</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>入手元にかかわらず、すべてのインストールを許可します。</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>外部 APK をブロック</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>インストール済みのストアのアプリと、署名が許可リストにある APK だけをインストールします。</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>許可リストのみ</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>ストアのアプリも含め、署名が許可リストにあるアプリだけをインストールします。</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>許可された署名者</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>これらの証明書で署名されたアプリは制限モードでもインストールできます。証明書ごと、またはパッケージ 1 つを許可します。</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>許可リストにはまだ署名者がありません。</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>この証明書で署名されたすべてのアプリ</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>証明書の SHA-256: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>削除</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>署名者を追加</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>証明書の SHA-256 を貼り付け、そのアプリだけを許可するならパッケージ名も入力します。追加には管理者の承認が必要です。</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256 (16 進数 64 桁、コロン可)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>証明書の SHA-256</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>パッケージ名 (省略可)、例: com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>パッケージ名</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>追加</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>証明書の SHA-256 は 16 進数 (0 から 9、A から F) 64 桁です。コロンはあってもなくてもかまいません。</value>
   </data>
 </root>

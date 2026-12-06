@@ -140,6 +140,40 @@ class HostRequestsTest {
     }
 
     @Test
+    fun fr30_the_size_a_task_returns_to_is_handed_back_for_a_reported_task() {
+        val frame = { taskId: Int, width: Int, height: Int ->
+            Envelope.newBuilder()
+                .setSetTaskReturnSize(
+                    io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize.newBuilder()
+                        .setTaskId(taskId).setWidth(width).setHeight(height),
+                )
+                .build().toByteArray()
+        }
+        assertTrue(requests.handle(frame(5, 1197, 671)) is RequestResult.SizeRefused)
+        reported += 5
+        assertEquals(RequestResult.ReturnSize(5, 1197, 671), requests.handle(frame(5, 1197, 671)))
+        assertEquals(RequestResult.ReturnSize(5, 0, 0), requests.handle(frame(5, 0, 0)))
+        assertTrue(requests.handle(frame(5, 1197, 0)) is RequestResult.Malformed)
+    }
+
+    @Test
+    fun fr30_the_size_a_task_turns_to_is_handed_back_for_a_reported_task() {
+        val frame = { taskId: Int, width: Int, height: Int ->
+            Envelope.newBuilder()
+                .setSetTaskTurnSize(
+                    io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize.newBuilder()
+                        .setTaskId(taskId).setWidth(width).setHeight(height),
+                )
+                .build().toByteArray()
+        }
+        assertTrue(requests.handle(frame(5, 1197, 671)) is RequestResult.SizeRefused)
+        reported += 5
+        assertEquals(RequestResult.TurnSize(5, 1197, 671), requests.handle(frame(5, 1197, 671)))
+        assertEquals(RequestResult.TurnSize(5, 0, 0), requests.handle(frame(5, 0, 0)))
+        assertTrue(requests.handle(frame(5, 0, 671)) is RequestResult.Malformed)
+    }
+
+    @Test
     fun fr22_the_apps_that_start_below_the_title_bar_are_handed_back() {
         val frame = { packages: List<String> ->
             Envelope.newBuilder()

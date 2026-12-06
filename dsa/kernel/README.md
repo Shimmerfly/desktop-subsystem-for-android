@@ -115,6 +115,13 @@ Vulkan drivers map their host-visible memory from): once init writes where both 
 `/sys/module/dsa_graphics_memory/parameters/graphics_memory`, each process may map, through
 `/dev/dsa_graphics_memory`, only the grants whose keys the host's renderer gave it, and the driver
 takes every mapping of a grant away before it tells the renderer the grant is free.
+The patch also adds `drivers/misc/dsa_print_documents.c` for the memory the host shares for the
+PDFs apps print: once init writes where it is to
+`/sys/module/dsa_print_documents/parameters/print_documents`, the agent alone (SELinux) maps it,
+for reading and writing and without struct pages, through `/dev/dsa_print_documents`, and reads
+each app's PDF into the slot the host named. `drivers/misc/dsa_shared_regions.c`
+(`CONFIG_DSA_SHARED_REGIONS`) binds the virtio device a macOS 27 host gives the guest instead,
+reads where its shared memory region is, and hands it to the same driver.
 
 gralloc's buffers are dumb buffers of the vkms card: shmem objects that a CPU writes through a
 mapping which inserts the pages by PFN, so the writes never mark a page dirty. minigbm unmaps a
@@ -130,6 +137,22 @@ Upstream ext4 gives every mount a workqueue for converting unwritten extents, an
 rescuer thread (`ext4-rsv-conversion`) that stays for the life of the mount, though a read-only
 mount of a read-only device never writes. `patches/ext4-rsv-conversion-read-only.patch` makes
 the workqueue only for a mount that can write, or when a mount is remounted read-write.
+
+`/data` is as large as the host volume, and its inode tables take about 1.5% of it. Android
+mounts it with `noinit_itable`, so the kernel never zeroes the part of a table that holds no
+used inode, and the host's sparse disk file holds only what ext4 wrote. Upstream, an online
+resize under that option zeroes every new group's whole table at once instead.
+`patches/ext4-resize-itable-uninit.patch` leaves the new tables uninitialized, as mke2fs's lazy
+init does; ext4 and e2fsck never read past a group's count of inodes ever used.
+
+Android's free space on `/data` follows the host volume's: a reserve file holds what the volume
+does not have, sized as the host says when its volume changes. A host program that keeps a file
+open while it grows is reported late by Windows, so the guest also asks the host each time its
+own writes have taken a step of the free space it was last given.
+`patches/ext4-free-watch.patch` gives each ext4 mount a `free_watch` file in
+`/sys/fs/ext4/<device>/`: a byte count written there is notified once (poll `POLLPRI`) by the
+first allocation that leaves fewer free bytes, and then cleared. Until then nothing wakes, and
+each allocation costs one atomic read.
 
 ## Why the WSL kernel
 

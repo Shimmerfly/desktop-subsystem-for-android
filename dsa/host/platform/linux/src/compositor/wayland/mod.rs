@@ -14,6 +14,7 @@
 
 mod data;
 mod gpu;
+mod key_map;
 mod menu;
 pub mod pip;
 mod seat;
@@ -191,6 +192,8 @@ pub struct State {
     /// Where each app's overlay windows lie on the desktop, by package.
     pub(crate) overlay_planes:
         HashMap<String, dsa_host_core::compositor::overlay_windows::OverlayPlane>,
+    /// The keyboard to touch maps of the task windows.
+    pub(crate) key_maps: key_map::KeyMaps,
 }
 
 /// The connection to the desktop and everything shown on it.
@@ -300,6 +303,7 @@ impl Desktop {
             widgets,
             language,
             overlay_planes: HashMap::new(),
+            key_maps: key_map::KeyMaps::new(language),
         };
         if let Some(seat) = seat {
             state.seat_ready(seat);
@@ -313,9 +317,13 @@ impl Desktop {
     }
 
     /// Reads and handles whatever the desktop sent, waiting at most `timeout` alongside
-    /// `other` (a file descriptor another thread wakes the loop with). Returns whether
-    /// `other` became readable.
-    pub fn wait(&mut self, other: std::os::fd::RawFd, timeout: Duration) -> Result<bool, String> {
+    /// `others` (a file descriptor another thread wakes the loop with, and the loop's own
+    /// watches). Returns whether each of `others` became readable.
+    pub fn wait(
+        &mut self,
+        others: &[std::os::fd::RawFd],
+        timeout: Duration,
+    ) -> Result<Vec<bool>, String> {
         self.queue
             .dispatch_pending(&mut self.state)
             .map_err(|error| format!("a Wayland event could not be handled: {error}"))?;
@@ -324,23 +332,21 @@ impl Desktop {
             .flush()
             .map_err(|error| format!("the Wayland display went away: {error}"))?;
         let Some(guard) = self.queue.prepare_read() else {
-            return Ok(false);
+            return Ok(vec![false; others.len()]);
         };
-        let mut fds = [
-            libc::pollfd {
-                fd: guard.connection_fd().as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: other,
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
+        let mut fds = vec![libc::pollfd {
+            fd: guard.connection_fd().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        fds.extend(others.iter().map(|fd| libc::pollfd {
+            fd: *fd,
+            events: libc::POLLIN,
+            revents: 0,
+        }));
         let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
-        // SAFETY: two valid pollfd entries.
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) };
+        // SAFETY: `fds.len()` valid pollfd entries.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) };
         if ready > 0 && fds[0].revents & libc::POLLIN != 0 {
             let _ = guard.read();
         } else {
@@ -349,7 +355,10 @@ impl Desktop {
         self.queue
             .dispatch_pending(&mut self.state)
             .map_err(|error| format!("a Wayland event could not be handled: {error}"))?;
-        Ok(ready > 0 && fds[1].revents & libc::POLLIN != 0)
+        Ok(fds[1..]
+            .iter()
+            .map(|fd| ready > 0 && fd.revents & libc::POLLIN != 0)
+            .collect())
     }
 
     /// Runs what is due: key repeat, a widget's long press, and the size of a widget being
@@ -357,6 +366,13 @@ impl Desktop {
     pub fn tick(&mut self, now: Instant) {
         self.state.repeat_due(now);
         self.state.widget_tick(now);
+        self.state.key_map_tick(now);
+    }
+
+    /// When the loop must run next for the key maps (a tap's lift, a swipe's step, a
+    /// repeat's tap, a note's end), if before its own tick.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.state.key_map_due()
     }
 
     /// Sends the requests made since the last flush.

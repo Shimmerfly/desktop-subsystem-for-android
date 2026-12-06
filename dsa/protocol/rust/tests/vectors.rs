@@ -30,6 +30,14 @@ use dsa_protocol::control::{
     WidgetUpdated,
 };
 use dsa_protocol::control::{
+    BluetoothAddressType, BluetoothAdvertise, BluetoothCentralAnswer, BluetoothCentralGone,
+    BluetoothCentralRequest, BluetoothCentralRequestKind, BluetoothConnect, BluetoothConnectCancel,
+    BluetoothGattAttribute, BluetoothGattKind, BluetoothLinkParameters, BluetoothLinkSecurity,
+    BluetoothOutcome, BluetoothRadio, BluetoothServe, BluetoothServerNotified,
+    BluetoothServerNotify, BluetoothTransport, HostBluetoothAdapter,
+};
+use dsa_protocol::control::{BluetoothGattValue, BluetoothRfcommData, BluetoothUse};
+use dsa_protocol::control::{
     CameraDevice, CameraFacing, CameraFrame, CameraList, CameraMode, CameraOpen, CameraStill,
 };
 use dsa_protocol::control::{
@@ -38,10 +46,14 @@ use dsa_protocol::control::{
     VideoCapabilities, VideoCodec, VideoCodecSupport, VideoDecoderOpen, VideoFlush, VideoFrame,
     VideoPacket,
 };
+use dsa_protocol::control::{
+    DevicePortListening, GuestDiskReserve, GuestDiskSpace, GuestDiskSpaceQuery,
+};
 use dsa_protocol::control::{GuestSharedMemory, VideoSlotReturned};
 use dsa_protocol::control::{NotificationButton, NotificationButtonClicked};
 use dsa_protocol::control::{
-    PrintJob, PrintJobCancel, PrintJobChunk, PrintJobResult, PrintOutcome,
+    PrintDocument, PrintDuplex, PrintJob, PrintJobCancel, PrintJobChunk, PrintJobResult,
+    PrintLayout, PrintLayoutFailed, PrintOutcome, PrintPageRange,
 };
 use dsa_protocol::control::{
     RecognitionEvent, RecognitionEventKind, SpeakText, SpeechAudio, SpellingMistake,
@@ -655,6 +667,195 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             })),
         ),
         (
+            "bluetooth_use_hal",
+            wrap(Body::BluetoothUse(BluetoothUse {
+                radio: false,
+                hal: true,
+                busy: false,
+            })),
+        ),
+        (
+            "bluetooth_gatt_value",
+            wrap(Body::BluetoothGattValue(BluetoothGattValue {
+                link: 1,
+                handle: 3,
+                value: vec![0x57],
+                indication: false,
+            })),
+        ),
+        (
+            "bluetooth_use_busy",
+            wrap(Body::BluetoothUse(BluetoothUse {
+                radio: true,
+                hal: true,
+                busy: true,
+            })),
+        ),
+        (
+            "host_bluetooth_adapter_peripheral",
+            wrap(Body::HostBluetoothAdapter(HostBluetoothAdapter {
+                radio: BluetoothRadio::On as i32,
+                address: 0x0011_2233_4455,
+                peripheral: true,
+                ..Default::default()
+            })),
+        ),
+        (
+            "bluetooth_connect_wait",
+            wrap(Body::BluetoothConnect(BluetoothConnect {
+                request_id: 4,
+                address: 0xC47C_8D6A_3301,
+                address_type: BluetoothAddressType::Random as i32,
+                transport: BluetoothTransport::Le as i32,
+                wait: true,
+            })),
+        ),
+        (
+            "bluetooth_connect_cancel",
+            wrap(Body::BluetoothConnectCancel(BluetoothConnectCancel {
+                request_id: 4,
+            })),
+        ),
+        (
+            "bluetooth_advertise",
+            wrap(Body::BluetoothAdvertise(BluetoothAdvertise {
+                on: true,
+                connectable: true,
+                scannable: true,
+                data: vec![2, 0x01, 0x06, 3, 0x03, 0x0D, 0x18],
+                scan_response: b"\x05\x09Belt".to_vec(),
+                set: 1,
+            })),
+        ),
+        (
+            "bluetooth_serve",
+            wrap(Body::BluetoothServe(BluetoothServe {
+                attributes: vec![
+                    BluetoothGattAttribute {
+                        handle: 40,
+                        kind: BluetoothGattKind::PrimaryService as i32,
+                        uuid: bluetooth_uuid(0x180D),
+                        end_handle: 45,
+                        ..Default::default()
+                    },
+                    BluetoothGattAttribute {
+                        handle: 41,
+                        kind: BluetoothGattKind::Characteristic as i32,
+                        uuid: bluetooth_uuid(0x2A37),
+                        properties: 0x10,
+                        value_handle: 42,
+                        ..Default::default()
+                    },
+                    BluetoothGattAttribute {
+                        handle: 43,
+                        kind: BluetoothGattKind::Descriptor as i32,
+                        uuid: bluetooth_uuid(0x2902),
+                        ..Default::default()
+                    },
+                ],
+            })),
+        ),
+        (
+            "bluetooth_central_request",
+            wrap(Body::BluetoothCentralRequest(BluetoothCentralRequest {
+                request_id: 5,
+                central: 0x5A10_2233_4455,
+                central_type: BluetoothAddressType::Public as i32,
+                kind: BluetoothCentralRequestKind::Write as i32,
+                handle: 42,
+                value: vec![0x01, 0x02],
+                mtu: 185,
+                ..Default::default()
+            })),
+        ),
+        (
+            "bluetooth_central_request_subscribe",
+            wrap(Body::BluetoothCentralRequest(BluetoothCentralRequest {
+                request_id: 6,
+                central: 0x5A10_2233_4455,
+                central_type: BluetoothAddressType::Public as i32,
+                kind: BluetoothCentralRequestKind::Subscribe as i32,
+                handle: 42,
+                subscription: 2,
+                mtu: 185,
+                ..Default::default()
+            })),
+        ),
+        (
+            "bluetooth_central_request_secured",
+            wrap(Body::BluetoothCentralRequest(BluetoothCentralRequest {
+                request_id: 7,
+                central: 0x5A10_2233_4455,
+                central_type: BluetoothAddressType::Public as i32,
+                kind: BluetoothCentralRequestKind::Read as i32,
+                handle: 47,
+                mtu: 185,
+                security: BluetoothLinkSecurity::Authenticated as i32,
+                ..Default::default()
+            })),
+        ),
+        (
+            "bluetooth_serve_permissions",
+            wrap(Body::BluetoothServe(BluetoothServe {
+                attributes: vec![BluetoothGattAttribute {
+                    handle: 46,
+                    kind: BluetoothGattKind::Characteristic as i32,
+                    uuid: bluetooth_uuid(0x2A29),
+                    properties: 0x02,
+                    value_handle: 47,
+                    permissions: 0x02,
+                    ..Default::default()
+                }],
+            })),
+        ),
+        (
+            "bluetooth_central_answer",
+            wrap(Body::BluetoothCentralAnswer(BluetoothCentralAnswer {
+                request_id: 5,
+                att_error: 0x0E,
+                value: vec![0x00, 0x48],
+            })),
+        ),
+        (
+            "bluetooth_central_gone",
+            wrap(Body::BluetoothCentralGone(BluetoothCentralGone {
+                central: 0x5A10_2233_4455,
+            })),
+        ),
+        (
+            "bluetooth_server_notify",
+            wrap(Body::BluetoothServerNotify(BluetoothServerNotify {
+                request_id: 7,
+                central: 0x5A10_2233_4455,
+                handle: 42,
+                value: vec![0x00, 0x4B],
+                indication: true,
+            })),
+        ),
+        (
+            "bluetooth_server_notified",
+            wrap(Body::BluetoothServerNotified(BluetoothServerNotified {
+                request_id: 7,
+                outcome: BluetoothOutcome::Ok as i32,
+            })),
+        ),
+        (
+            "bluetooth_link_parameters",
+            wrap(Body::BluetoothLinkParameters(BluetoothLinkParameters {
+                link: 9,
+                interval_max: 12,
+                latency: 0,
+                timeout: 500,
+            })),
+        ),
+        (
+            "bluetooth_rfcomm_data",
+            wrap(Body::BluetoothRfcommData(BluetoothRfcommData {
+                stream: 2,
+                data: b"AT".to_vec(),
+            })),
+        ),
+        (
             "location_request_active",
             wrap(Body::LocationRequest(LocationRequest {
                 active: true,
@@ -687,6 +888,12 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "device_idle",
             wrap(Body::DeviceIdle(DeviceIdle { idle: true })),
+        ),
+        (
+            "device_port_listening",
+            wrap(Body::DevicePortListening(DevicePortListening {
+                port: 5572,
+            })),
         ),
         (
             "clipboard_text",
@@ -883,6 +1090,35 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             wrap(Body::GuestBoot(GuestBoot {
                 boot_completed: true,
                 agent_connected: true,
+            })),
+        ),
+        (
+            "guest_disk_space_query",
+            wrap(Body::GuestDiskSpaceQuery(GuestDiskSpaceQuery {})),
+        ),
+        (
+            "guest_disk_space",
+            wrap(Body::GuestDiskSpace(GuestDiskSpace {
+                total_bytes: 1 << 40,
+                free_bytes: 500 << 30,
+                reserve_bytes: 200 << 30,
+                unwritten_bytes: 64 << 20,
+                error: String::new(),
+                used_bytes: 12 << 30,
+            })),
+        ),
+        (
+            "guest_disk_space_error",
+            wrap(Body::GuestDiskSpace(GuestDiskSpace {
+                error: "/data could not be read: Permission denied".into(),
+                ..GuestDiskSpace::default()
+            })),
+        ),
+        (
+            "guest_disk_reserve",
+            wrap(Body::GuestDiskReserve(GuestDiskReserve {
+                reserve_bytes: 200 << 30,
+                data_partition_bytes: (1 << 40) + (4 << 20),
             })),
         ),
         (
@@ -1385,20 +1621,34 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             })),
         ),
         (
+            "print_document",
+            wrap(Body::PrintDocument(PrintDocument {
+                job_id: 5,
+                layout_id: 2,
+                size: 1000,
+                page_count: 3,
+                written: vec![PrintPageRange { first: 3, last: 3 }],
+                in_slot: false,
+            })),
+        ),
+        (
+            "print_document_in_slot",
+            wrap(Body::PrintDocument(PrintDocument {
+                job_id: 5,
+                layout_id: 2,
+                size: 1000,
+                page_count: 3,
+                written: Vec::new(),
+                in_slot: true,
+            })),
+        ),
+        (
             "print_job",
             wrap(Body::PrintJob(PrintJob {
                 job_id: 5,
                 package_name: "com.example.docs".into(),
                 app_label: "Docs".into(),
                 document_name: "Report".into(),
-                size: 1000,
-                page_count: 3,
-                copies: 2,
-                color: true,
-                duplex: true,
-                landscape: false,
-                media_width_mils: 8268,
-                media_height_mils: 11693,
             })),
         ),
         (
@@ -1407,6 +1657,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 job_id: 5,
                 offset: 262_144,
                 data: vec![1, 2, 3],
+                layout_id: 2,
             })),
         ),
         (
@@ -1419,6 +1670,53 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 job_id: 5,
                 outcome: PrintOutcome::Failed as i32,
                 message: "out of paper".into(),
+            })),
+        ),
+        (
+            "print_layout",
+            wrap(Body::PrintLayout(PrintLayout {
+                job_id: 5,
+                layout_id: 2,
+                media_width_mils: 8268,
+                media_height_mils: 11693,
+                landscape: true,
+                color: true,
+                duplex: PrintDuplex::LongEdge as i32,
+                dpi: 300,
+                preview: true,
+                pages: vec![
+                    PrintPageRange { first: 0, last: 1 },
+                    PrintPageRange { first: 3, last: 3 },
+                ],
+                region_id: 0,
+                slot_offset: 0,
+                slot_length: 0,
+            })),
+        ),
+        (
+            "print_layout_failed",
+            wrap(Body::PrintLayoutFailed(PrintLayoutFailed {
+                job_id: 5,
+                layout_id: 2,
+                message: "the app failed".into(),
+            })),
+        ),
+        (
+            "print_layout_slot",
+            wrap(Body::PrintLayout(PrintLayout {
+                job_id: 5,
+                layout_id: 2,
+                media_width_mils: 8268,
+                media_height_mils: 11693,
+                landscape: false,
+                color: true,
+                duplex: PrintDuplex::None as i32,
+                dpi: 300,
+                preview: false,
+                pages: Vec::new(),
+                region_id: 0x1122_3344_5566_7788,
+                slot_offset: 65_536,
+                slot_length: 4_194_304,
             })),
         ),
         (
@@ -1450,6 +1748,80 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                     timestamp_us: 1000,
                     values: vec![2.5],
                 }],
+            })),
+        ),
+        (
+            "sensor_list_more_kinds",
+            wrap(Body::SensorList(SensorList {
+                sensors: vec![
+                    SensorDescription {
+                        kind: SensorKind::MagneticField as i32,
+                        name: "Magnetometer".into(),
+                        vendor: String::new(),
+                        max_range: 4912.0,
+                        resolution: 0.15,
+                        min_interval_us: 20000,
+                    },
+                    SensorDescription {
+                        kind: SensorKind::Pressure as i32,
+                        name: "Barometer".into(),
+                        vendor: String::new(),
+                        max_range: 1100.0,
+                        resolution: 0.0,
+                        min_interval_us: 100000,
+                    },
+                    SensorDescription {
+                        kind: SensorKind::Proximity as i32,
+                        name: "Proximity".into(),
+                        vendor: String::new(),
+                        max_range: 5.0,
+                        resolution: 0.0,
+                        min_interval_us: 0,
+                    },
+                    SensorDescription {
+                        kind: SensorKind::HingeAngle as i32,
+                        name: "Hinge".into(),
+                        vendor: String::new(),
+                        max_range: 360.0,
+                        resolution: 1.0,
+                        min_interval_us: 0,
+                    },
+                ],
+            })),
+        ),
+        (
+            "sensor_activate_hinge_angle",
+            wrap(Body::SensorActivate(SensorActivate {
+                kind: SensorKind::HingeAngle as i32,
+                enabled: true,
+                interval_us: 100000,
+            })),
+        ),
+        (
+            "sensor_readings_more_kinds",
+            wrap(Body::SensorReadings(SensorReadings {
+                readings: vec![
+                    SensorReading {
+                        kind: SensorKind::MagneticField as i32,
+                        timestamp_us: 1000,
+                        values: vec![12.5, -20.0, -40.25, 2.0],
+                    },
+                    SensorReading {
+                        kind: SensorKind::Pressure as i32,
+                        timestamp_us: 1000,
+                        values: vec![1013.25],
+                    },
+                    SensorReading {
+                        kind: SensorKind::Proximity as i32,
+                        timestamp_us: 2000,
+                        values: vec![0.0],
+                    },
+                    SensorReading {
+                        kind: SensorKind::HingeAngle as i32,
+                        timestamp_us: 3000,
+                        values: vec![135.0],
+                    },
+                ],
             })),
         ),
         (
@@ -1503,6 +1875,14 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
 
 fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A UUID on the Bluetooth base, as the messages carry one: 16 octets in printed order.
+fn bluetooth_uuid(short: u16) -> Vec<u8> {
+    let [high, low] = short.to_be_bytes();
+    vec![
+        0, 0, high, low, 0, 0, 0x10, 0, 0x80, 0, 0, 0x80, 0x5F, 0x9B, 0x34, 0xFB,
+    ]
 }
 
 fn from_hex(text: &str) -> Vec<u8> {

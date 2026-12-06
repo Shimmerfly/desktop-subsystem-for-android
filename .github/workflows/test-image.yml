@@ -35,6 +35,7 @@ on:
   #     - "dsa/guest/camera/**"
   #     - "dsa/guest/power/**"
   #     - "dsa/guest/gnss/**"
+  #     - "dsa/guest/bluetooth/**"
   #     - "dsa/guest/aidl/**"
   #     - "dsa/guest/transport/**"
   #     - "dsa/guest/agent/**"
@@ -43,6 +44,8 @@ on:
   #     - "dsa/guest/media-probe/**"
   #     - "dsa/guest/widget-probe/**"
   #     - "dsa/guest/arm-probe/**"
+  #     - "dsa/guest/arm-translation/digitalis-lock.json"
+  #     - "dsa/guest/arm-translation/patches/**"
   #     - "dsa/guest/gms-probe/**"
   #     - "dsa/host/platform/linux/tests/widgets.rs"
   #     - "dsa/host/platform/linux/tests/media.rs"
@@ -404,6 +407,32 @@ jobs:
           if-no-files-found: error
 
       # aidl comes from the runner's Android SDK build-tools.
+      - name: Build dsa-bluetooth for the guest
+        id: bluetooth
+        if: ${{ !cancelled() }}
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
+        run: bash dsa/guest/bluetooth/build.sh .scratch .scratch/build-bluetooth
+
+      - name: Verify the Bluetooth HAL links only the platform's C libraries and libcrypto
+        id: bluetooth-verify
+        if: ${{ !cancelled() && steps.bluetooth.outcome == 'success' }}
+        run: |
+          target=.scratch/build-bluetooth/dsa-bluetooth
+          readelf -h "$target" | grep -Fq "$GUEST_MACHINE"
+          needed=$(readelf -d "$target" | sed -nE 's/.*NEEDED.*\[(.*)\]/\1/p' | sort | xargs)
+          echo "$target needs: $needed"
+          test "$needed" = "libbinder_ndk.so libc.so libcrypto.so libdl.so liblog.so"
+
+      - name: Keep the Bluetooth HAL
+        if: ${{ !cancelled() && steps.bluetooth-verify.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: guest-bluetooth-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
+          path: .scratch/build-bluetooth/dsa-bluetooth
+          if-no-files-found: error
+
+      # aidl comes from the runner's Android SDK build-tools.
       - name: Build dsa-sensors for the guest
         id: sensors
         if: ${{ !cancelled() }}
@@ -524,10 +553,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Resolve Maven Central through a mirror
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
+
       - name: Build the agent
         id: agent
         working-directory: dsa/guest/agent
-        run: ./kotlin do assembleRelease
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/kotlin-cli.sh" do assembleRelease
 
       # Unsigned: make-image.py signs it with the platform key.
       - name: Keep the agent
@@ -623,6 +655,9 @@ jobs:
 
       - name: Fetch and patch the app
         run: uv run dsa/apps/apps.py fetch ${{ matrix.app }}
+
+      - name: Resolve Maven Central through a mirror
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
 
       - name: Build the app
         run: uv run dsa/apps/apps.py build ${{ matrix.app }} --out .scratch/default-apps
@@ -738,6 +773,9 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: "cmake;4.1.0"
+
+      - name: Resolve Maven Central through a mirror
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
 
       - name: Build the OpenGL ES and Vulkan test apps
         run: bash dsa/graphics/verify/build-test-apps.sh .scratch/graphics-test-apps
@@ -920,6 +958,16 @@ jobs:
         run: |
           uv run dsa/graphics/check-guest-driver.py --executable .scratch/gnss-hal/dsa-gnss .scratch/aosp-inputs/*/*target_files*.zip
 
+      - name: Download the guest Bluetooth HAL
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-bluetooth-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
+          path: .scratch/bluetooth-hal
+
+      - name: Check the Bluetooth HAL starts on the image
+        run: |
+          uv run dsa/graphics/check-guest-driver.py --executable .scratch/bluetooth-hal/dsa-bluetooth .scratch/aosp-inputs/*/*target_files*.zip
+
       - name: Download the guest agent
         uses: actions/download-artifact@v4
         with:
@@ -942,29 +990,34 @@ jobs:
           .github/scripts/apps/download-documentsui.sh ${{ matrix.android }} .scratch/default-apps
           .github/scripts/apps/download-documentsui.sh ${{ matrix.android }} .scratch/default-apps system-screens
 
-      # The default ARM translator a released x86_64 Android 17 image carries, from the newest
-      # release that has one, so the image booted below lays it over its system as a release
-      # does and the overlay check has it to look at. Releases are published by the official
-      # repository only, so a fork takes it from there too.
+      # The default ARM translator an x86_64 Android 17 image carries, taken as a release takes
+      # it: the package the Translator build made from this commit's lock and patches, from the
+      # newest passing Translator build run on develop that has it. The image booted below lays
+      # it over its system and the overlay check runs ARM code through it, so the check tests
+      # the translator this commit ships. A package from a published release was built from
+      # that release's commit: a fix to the translator's patches could never pass the check
+      # before it was released, and the check reported the released translator's faults as
+      # this commit's. make-image.py refuses a package of another version.
       - name: Download the default ARM translator
         id: translator
         if: matrix.android == '17' && matrix.arch == 'x86_64'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          repo=thisisthepy/desktop-subsystem-for-android
-          for tag in $(gh release list -R "$repo" -L 50 --json tagName -q '.[] | select(.tagName | startswith("android-17") and (endswith("-arm64") | not)) | .tagName'); do
-            if gh release view "$tag" -R "$repo" --json assets -q '.assets[].name' | grep -qx 'arm-translation.zip'; then
-              echo "default ARM translator from: $tag"
-              gh release download "$tag" -R "$repo" -p arm-translation.zip -D "$RUNNER_TEMP/arm-translation-zip"
-              unzip -o "$RUNNER_TEMP/arm-translation-zip/arm-translation.zip" -d .scratch/arm-translation
-              rm -rf "$RUNNER_TEMP/arm-translation-zip"
-              ls -l .scratch/arm-translation
-              echo "args=--arm-translation .scratch/arm-translation" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+          android="android${{ matrix.android }}"
+          name="arm-translation-$android-$(python3 dsa/guest/arm-translation/digitalis_lock.py version "$android")"
+          echo "looking for $name"
+          for run in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow translator.yml --branch develop \
+                         --status success --limit 30 --json databaseId --jq '.[].databaseId'); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$name" \
+              --jq '.artifacts[] | select(.expired | not) | .id' | grep -q . || continue
+            echo "default ARM translator from: Translator build run $run"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir .scratch/arm-translation
+            ls -l .scratch/arm-translation
+            echo "args=--arm-translation .scratch/arm-translation" >> "$GITHUB_OUTPUT"
+            exit 0
           done
-          echo "::error::no published x86_64 Android 17 image release carries arm-translation.zip"
+          echo "::error::No passing Translator build run on develop has $name, the translator this commit's lock and patches make. Run the Translator build workflow (translator.yml) on develop, then this test."
           exit 1
 
       # Everything that decides the image names its cache entry: the pinned AOSP build
@@ -988,13 +1041,15 @@ jobs:
           args+=(--camera .scratch/camera/dsa-camera)
           args+=(--power-hal .scratch/power-hal)
           args+=(--gnss-hal .scratch/gnss-hal/dsa-gnss)
+          args+=(--bluetooth-hal .scratch/bluetooth-hal/dsa-bluetooth)
           args+=(--agent .scratch/agent/DsaAgent.apk)
           args+=(--default-apps .scratch/default-apps)
           args+=(--aapt2 .scratch/build-tools/aapt2)
           args+=(${{ steps.translator.outputs.args }})
           printf '%s\n' "${args[@]}" > .scratch/image-args
           programs=(.scratch/guest-graphics .scratch/channeld .scratch/hwcomposer .scratch/codec2 .scratch/audio
-                    .scratch/sensors .scratch/camera .scratch/power-hal .scratch/gnss-hal .scratch/agent
+                    .scratch/sensors .scratch/camera .scratch/power-hal .scratch/gnss-hal .scratch/bluetooth-hal
+                    .scratch/agent
                     .scratch/default-apps .scratch/build-tools/aapt2)
           [[ -d .scratch/arm-translation ]] && programs+=(.scratch/arm-translation)
           {
@@ -1063,6 +1118,13 @@ jobs:
             echo "::error::image.json lacks direct_mapped.system_disk or system_disk_raw after dsa-release direct-mapped"
             exit 1
           fi
+
+      # The step above changed image.json, so it is signed again with the verified boot key: the
+      # host checks the signature before every boot, and a boot whose image.json does not verify
+      # is refused.
+      - name: Sign image.json with the verified boot key
+        if: env.BOOT_IMAGE == 'true'
+        run: dsa/guest/image/sign-image.sh "$(echo dsa/target/image/*/)" .scratch/image-keys
 
       # The copies the host makes of the image's erofs partitions, beside the originals: each
       # copy passes erofs-utils' own check, and the two extract to the same files, modes and
@@ -1599,6 +1661,9 @@ jobs:
           done
           export WAYLAND_DISPLAY=wayland-dsa
           export DSA_ADB="$GITHUB_WORKSPACE/.scratch/platform-tools/adb"
+          # adb makes its key the first time it runs. The service gives Android the key it finds
+          # when Android starts, and adbd accepts no other, so the key is made before that.
+          "$DSA_ADB" start-server
           if [[ "${{ matrix.test }}" == media ]]; then
             export DSA_MEDIA_PROBE="$GITHUB_WORKSPACE/.scratch/media-probe/dsa-media-probe.apk"
           fi

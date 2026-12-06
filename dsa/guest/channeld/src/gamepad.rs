@@ -12,8 +12,8 @@
 //! makes the devices ([`PadMaker`]), so the rules run and are tested on any platform.
 //! [`uinput`] is the Linux one.
 
+use crate::to_host::ToHost;
 use std::collections::BTreeMap;
-use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 
 use dsa_protocol::control::envelope::Body;
@@ -152,11 +152,7 @@ pub trait VirtualPad: Send {
 /// Makes the guest's devices. `rumble` is where a device sends the rumble effects apps play
 /// on it, as frames for the host.
 pub trait PadMaker: Send + Sync {
-    fn make(
-        &self,
-        pad: &GamepadConnected,
-        rumble: Sender<Vec<u8>>,
-    ) -> Result<Box<dyn VirtualPad>, String>;
+    fn make(&self, pad: &GamepadConnected, rumble: ToHost) -> Result<Box<dyn VirtualPad>, String>;
 }
 
 /// The frame that tells the host to run a controller's motors.
@@ -182,12 +178,12 @@ struct Pad {
 /// A device for each of the host's controllers.
 pub struct GamepadDevices {
     maker: Box<dyn PadMaker>,
-    to_host: Sender<Vec<u8>>,
+    to_host: ToHost,
     pads: Mutex<BTreeMap<u32, Pad>>,
 }
 
 impl GamepadDevices {
-    pub fn new(maker: Box<dyn PadMaker>, to_host: Sender<Vec<u8>>) -> GamepadDevices {
+    pub fn new(maker: Box<dyn PadMaker>, to_host: ToHost) -> GamepadDevices {
         GamepadDevices {
             maker,
             to_host,
@@ -265,13 +261,13 @@ impl GamepadDevices {
 /// Gamepad devices through Linux's uinput.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod uinput {
+    use crate::to_host::ToHost;
     use std::collections::HashMap;
     use std::ffi::c_ulong;
     use std::fs::{File, OpenOptions};
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::mpsc::Sender;
     use std::sync::Arc;
 
     use dsa_protocol::control::GamepadConnected;
@@ -284,13 +280,15 @@ pub mod uinput {
     /// Where uinput is.
     pub const DEVICE: &str = "/dev/uinput";
 
-    const UI_DEV_CREATE: c_ulong = 0x5501;
+    pub(crate) const UI_DEV_CREATE: c_ulong = 0x5501;
     const UI_DEV_DESTROY: c_ulong = 0x5502;
-    const UI_DEV_SETUP: c_ulong = 0x405c_5503;
-    const UI_ABS_SETUP: c_ulong = 0x401c_5504;
-    const UI_SET_EVBIT: c_ulong = 0x4004_5564;
-    const UI_SET_KEYBIT: c_ulong = 0x4004_5565;
-    const UI_SET_ABSBIT: c_ulong = 0x4004_5567;
+    pub(crate) const UI_DEV_SETUP: c_ulong = 0x405c_5503;
+    pub(crate) const UI_ABS_SETUP: c_ulong = 0x401c_5504;
+    pub(crate) const UI_SET_EVBIT: c_ulong = 0x4004_5564;
+    pub(crate) const UI_SET_KEYBIT: c_ulong = 0x4004_5565;
+    pub(crate) const UI_SET_ABSBIT: c_ulong = 0x4004_5567;
+    /// `UI_SET_PROPBIT`: `_IOW('U', 110, int)`.
+    pub(crate) const UI_SET_PROPBIT: c_ulong = 0x4004_556e;
     const UI_SET_FFBIT: c_ulong = 0x4004_556b;
     const UI_BEGIN_FF_UPLOAD: c_ulong = 0xc068_55c8;
     const UI_END_FF_UPLOAD: c_ulong = 0x4068_55c9;
@@ -309,37 +307,37 @@ pub mod uinput {
     const FF_EFFECTS_MAX: u32 = 16;
 
     /// `struct input_event` on a 64-bit kernel.
-    const EVENT_SIZE: usize = 24;
+    pub(crate) const EVENT_SIZE: usize = 24;
 
     #[repr(C)]
-    struct InputId {
-        bustype: u16,
-        vendor: u16,
-        product: u16,
-        version: u16,
+    pub(crate) struct InputId {
+        pub(crate) bustype: u16,
+        pub(crate) vendor: u16,
+        pub(crate) product: u16,
+        pub(crate) version: u16,
     }
 
     #[repr(C)]
-    struct UinputSetup {
-        id: InputId,
-        name: [u8; 80],
-        ff_effects_max: u32,
+    pub(crate) struct UinputSetup {
+        pub(crate) id: InputId,
+        pub(crate) name: [u8; 80],
+        pub(crate) ff_effects_max: u32,
     }
 
     #[repr(C)]
-    struct InputAbsinfo {
-        value: i32,
-        minimum: i32,
-        maximum: i32,
-        fuzz: i32,
-        flat: i32,
-        resolution: i32,
+    pub(crate) struct InputAbsinfo {
+        pub(crate) value: i32,
+        pub(crate) minimum: i32,
+        pub(crate) maximum: i32,
+        pub(crate) fuzz: i32,
+        pub(crate) flat: i32,
+        pub(crate) resolution: i32,
     }
 
     #[repr(C)]
-    struct UinputAbsSetup {
-        code: u16,
-        absinfo: InputAbsinfo,
+    pub(crate) struct UinputAbsSetup {
+        pub(crate) code: u16,
+        pub(crate) absinfo: InputAbsinfo,
     }
 
     /// `struct ff_effect` (48 bytes on a 64-bit kernel). Only the parts a rumble uses are
@@ -379,7 +377,7 @@ pub mod uinput {
     const _: () = assert!(std::mem::size_of::<UinputFfUpload>() == 104);
     const _: () = assert!(std::mem::size_of::<UinputFfErase>() == 12);
 
-    fn ioctl<T>(file: &File, request: c_ulong, argument: *mut T) -> Result<(), String> {
+    pub(crate) fn ioctl<T>(file: &File, request: c_ulong, argument: *mut T) -> Result<(), String> {
         // SAFETY: a uinput request with the structure its number names, which outlives the
         // call.
         let result = unsafe { libc::ioctl(file.as_raw_fd(), request as _, argument) };
@@ -392,7 +390,7 @@ pub mod uinput {
         Ok(())
     }
 
-    fn set_bit(file: &File, request: c_ulong, bit: u16) -> Result<(), String> {
+    pub(crate) fn set_bit(file: &File, request: c_ulong, bit: u16) -> Result<(), String> {
         // SAFETY: these requests take the bit as the argument itself.
         let result = unsafe { libc::ioctl(file.as_raw_fd(), request as _, libc::c_int::from(bit)) };
         if result < 0 {
@@ -405,7 +403,7 @@ pub mod uinput {
     }
 
     /// The bytes of one `struct input_event`, its time left to the kernel.
-    fn event_bytes(event: &InputEvent) -> [u8; EVENT_SIZE] {
+    pub(crate) fn event_bytes(event: &InputEvent) -> [u8; EVENT_SIZE] {
         let mut bytes = [0u8; EVENT_SIZE];
         bytes[16..18].copy_from_slice(&event.kind.to_ne_bytes());
         bytes[18..20].copy_from_slice(&event.code.to_ne_bytes());
@@ -420,7 +418,7 @@ pub mod uinput {
         fn make(
             &self,
             pad: &GamepadConnected,
-            rumble: Sender<Vec<u8>>,
+            rumble: ToHost,
         ) -> Result<Box<dyn VirtualPad>, String> {
             let file = OpenOptions::new()
                 .read(true)
@@ -487,7 +485,7 @@ pub mod uinput {
 
     /// Takes the effects apps upload to the device, and passes each one they play to the host,
     /// until the device is destroyed.
-    fn serve_effects(file: &Arc<File>, pad_id: u32, rumble: &Sender<Vec<u8>>) {
+    fn serve_effects(file: &Arc<File>, pad_id: u32, rumble: &ToHost) {
         let mut effects: HashMap<i16, (u16, u16, u16)> = HashMap::new();
         let mut buffer = [0u8; EVENT_SIZE];
         let mut reader: &File = file;
@@ -570,7 +568,6 @@ pub mod uinput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
     use std::sync::{Arc, Mutex as StdMutex};
 
     /// What each fake device was given, by controller.
@@ -598,11 +595,7 @@ mod tests {
     struct FakeMaker(Written);
 
     impl PadMaker for FakeMaker {
-        fn make(
-            &self,
-            pad: &GamepadConnected,
-            _: Sender<Vec<u8>>,
-        ) -> Result<Box<dyn VirtualPad>, String> {
+        fn make(&self, pad: &GamepadConnected, _: ToHost) -> Result<Box<dyn VirtualPad>, String> {
             Ok(Box::new(FakePad {
                 pad_id: pad.pad_id,
                 written: self.0.clone(),
@@ -680,7 +673,7 @@ mod tests {
     #[test]
     fn fr30_each_controller_gets_a_device_until_it_is_disconnected() {
         let written = Written::default();
-        let (to_host, _) = mpsc::channel();
+        let (to_host, _from_guest) = crate::to_host::channel();
         let devices = GamepadDevices::new(Box::new(FakeMaker(written.clone())), to_host);
         assert!(devices.handle(&connected(1)));
         assert!(devices.handle(&connected(1)));

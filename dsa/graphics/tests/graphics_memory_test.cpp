@@ -559,7 +559,97 @@ static void nfr1_a_staging_grant_larger_than_16_mib_is_not_kept() {
     EXPECT(!dsa::keepStagingGrant(17 * kMiB));
 }
 
+static int s_revoke_wakes = 0;
+static void countRevokeWake() { ++s_revoke_wakes; }
+
+// nfr3: a revoke wakes the trim once, and nothing else does; a grant the guest let go of first
+// comes back at that look, and no note is sent for it.
+static void nfr3_a_revoke_wakes_the_trim_and_a_grant_let_go_first_needs_no_note() {
+    FakeRegion region(16 * kMiB);
+    dsa::GraphicsMemory memory;
+    ScrubLog log;
+    EXPECT(attach(memory, region, &log));
+    s_revoke_wakes = 0;
+    memory.setRevokeWake(countRevokeWake);
+    auto grant = memory.allocate(2 * kGranule, 4);
+    EXPECT(grant);
+    EXPECT(s_revoke_wakes == 0);
+    dsa::GuestGrantTable guest(region.data.data(), region.grants.data());
+    EXPECT(guest.bind(3, grant->offset, grant->length, grant->key) == 0);
+    // The app frees its memory: the driver lets go before the renderer hears of the free.
+    EXPECT(guest.release(3, grant->offset) == 0);
+    EXPECT(guest.notes() == 0);
+    memory.release(grant->offset);
+    EXPECT(s_revoke_wakes == 1);
+    // The look the wake starts takes it back, and nothing is left to wait for.
+    EXPECT(memory.reclaim() == grant->length);
+    EXPECT(memory.stats().heldBytes == 0);
+    // A release of a grant that is gone revokes nothing and wakes nothing.
+    memory.release(grant->offset);
+    memory.releaseOwner(4);
+    EXPECT(s_revoke_wakes == 1);
+    memory.setRevokeWake(nullptr);
+}
+
+// nfr3: a grant the guest still holds when the renderer revokes it comes back on the guest
+// kernel's note, the event the trim waits for, not on a timer: the driver sends one exactly
+// when it lets go of a grant whose key is already gone.
+static void nfr3_the_guest_kernel_tells_the_renderer_when_it_lets_go_of_a_revoked_grant() {
+    FakeRegion region(16 * kMiB);
+    dsa::GraphicsMemory memory;
+    ScrubLog log;
+    EXPECT(attach(memory, region, &log));
+    s_revoke_wakes = 0;
+    memory.setRevokeWake(countRevokeWake);
+    auto a = memory.allocate(kGranule, 8);
+    auto b = memory.allocate(3 * kGranule, 8);
+    EXPECT(a && b);
+    dsa::GuestGrantTable guest(region.data.data(), region.grants.data());
+    EXPECT(guest.bind(5, a->offset, a->length, a->key) == 0);
+    EXPECT(guest.bind(5, b->offset, b->length, b->key) == 0);
+    // The process ends on the renderer's side first (its stream closed before its file).
+    memory.releaseOwner(8);
+    EXPECT(s_revoke_wakes == 1);
+    // The look after the wake finds both still held: nothing comes back, and the trim sleeps.
+    EXPECT(memory.reclaim() == 0);
+    EXPECT(memory.stats().heldBytes == a->length + b->length);
+    EXPECT(guest.notes() == 0);
+    // The file closes: the driver lets go of both, and tells the renderer each time.
+    guest.close(5);
+    EXPECT(guest.notes() == 2);
+    // The note wakes the trim, whose look takes both back.
+    EXPECT(memory.reclaim() == a->length + b->length);
+    EXPECT(memory.stats().heldBytes == 0);
+    memory.setRevokeWake(nullptr);
+}
+
+// nfr3: after a renderer starts again, every grant the guest still holds was revoked by the
+// take-over, and the guest's let-go of each sends a note to the new renderer.
+static void nfr3_a_grant_held_across_a_renderer_restart_comes_back_on_the_note() {
+    FakeRegion region(16 * kMiB);
+    ScrubLog log;
+    std::optional<dsa::GraphicsGrant> grant;
+    {
+        dsa::GraphicsMemory first;
+        EXPECT(attach(first, region, &log));
+        grant = first.allocate(2 * kGranule, 12);
+        EXPECT(grant);
+    }
+    dsa::GuestGrantTable guest(region.data.data(), region.grants.data());
+    EXPECT(guest.bind(6, grant->offset, grant->length, grant->key) == 0);
+    dsa::GraphicsMemory second;
+    EXPECT(attach(second, region, &log));
+    EXPECT(second.stats().heldBytes == grant->length);
+    EXPECT(second.reclaim() == 0);
+    EXPECT(guest.release(6, grant->offset) == 0);
+    EXPECT(guest.notes() == 1);
+    EXPECT(second.reclaim() == grant->length);
+}
+
 int main() {
+    nfr3_a_revoke_wakes_the_trim_and_a_grant_let_go_first_needs_no_note();
+    nfr3_the_guest_kernel_tells_the_renderer_when_it_lets_go_of_a_revoked_grant();
+    nfr3_a_grant_held_across_a_renderer_restart_comes_back_on_the_note();
     nfr1_a_staging_grant_larger_than_16_mib_is_not_kept();
     pr7_grants_are_whole_granules_after_the_release_slots();
     pr7_an_allocation_the_region_cannot_hold_takes_the_copy_path();

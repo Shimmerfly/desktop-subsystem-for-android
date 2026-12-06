@@ -94,6 +94,12 @@ pub struct HostConfig {
     /// starting size.
     #[serde(default = "default_true")]
     pub grow_memory: bool,
+    /// The size in MiB of the memory the VM shares for the PDFs apps print (64 when absent, 0 for
+    /// none): a file in `/dev/shm` the agent writes each document into and the print dialog
+    /// reads it from, instead of the document crossing the control channel in pieces. Its pages
+    /// take memory only while a document is printed.
+    #[serde(default)]
+    pub print_shared_memory_mb: Option<u64>,
     #[serde(default = "default_processors")]
     pub processors: u32,
     #[serde(default = "default_page_reporting_order")]

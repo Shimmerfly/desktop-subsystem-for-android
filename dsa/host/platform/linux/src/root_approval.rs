@@ -16,6 +16,20 @@
 //! A prompt that times out is cancelled (`CancelCheckAuthorization`), which takes the agent's
 //! dialog down. A dismissed dialog is a refusal.
 //!
+//! Who approved: polkit does not tell the program which account authenticated, so when the
+//! session's user is one of polkit's administrator identities, the service asks DSA's second
+//! action ([`OWNER_ACTION_ID`], `auth_self`) instead: the user's own authentication confirms
+//! both the authority and the owner, and the session's user is the approver. Otherwise it asks
+//! `auth_admin`, and the core follows it with the owner check (the same `auth_self` action);
+//! the log then keeps the action and the time, which polkitd's own record in the system log
+//! (ident `polkitd`, facility `authpriv`) names the authenticated account under.
+//!
+//! polkit has no call that lists its administrator identities (the rules' `addAdminRule`), so
+//! the service reads the rules as polkit does, in its order, and takes an answer only from a
+//! rule that returns a plain list ([`admin_identities`]). A rule it cannot read for sure makes
+//! the user not an administrator here, which asks `auth_admin` and then the owner: one more
+//! dialog, never one less.
+//!
 //! The rules (the details, which session is asked, what each answer means) are plain
 //! functions, tested on every host through a fake [`Authority`]; the system bus behind
 //! [`SystemBusAuthority`] is Linux only.
@@ -24,13 +38,177 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dsa_host_core::root_approval::{ApprovalPrompt, ApprovalRequest, PromptAnswer, Purpose};
+use dsa_host_core::root_approval::{
+    Account, AdminApproval, ApprovalPrompt, ApprovalRequest, Approver, PromptAnswer, Purpose,
+};
 use dsa_host_core::root_requester::Requester;
 
 use crate::shell::desktop_entry;
 
 /// DSA's polkit action, as the policy file defines it.
 pub const ACTION_ID: &str = "io.github.thisisthepy.DSA.root-elevation";
+
+/// DSA's polkit action for the owner check: the account's own authentication (`auth_self`).
+pub const OWNER_ACTION_ID: &str = "io.github.thisisthepy.DSA.root-owner";
+
+/// Where polkit (0.106 and later) reads its JavaScript rules. For one file name, the one in
+/// `/etc` comes first.
+pub const RULES_DIRS: [&str; 2] = ["/etc/polkit-1/rules.d", "/usr/share/polkit-1/rules.d"];
+
+/// Where polkit 0.105 reads `AdminIdentities`, which it takes from the last file that sets it.
+pub const LOCAL_AUTHORITY_DIR: &str = "/etc/polkit-1/localauthority.conf.d";
+
+/// Files polkit reads, each its name and its text.
+pub type RuleFiles = Vec<(String, String)>;
+
+/// A host account as the OS has it: its uid, name and groups.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UnixAccount {
+    pub uid: u32,
+    pub name: String,
+    pub groups: Vec<String>,
+}
+
+/// polkit's administrator identities (`unix-user:<name or uid>`, `unix-group:<name>`), from
+/// its JavaScript rules in the order it runs them (`rules`, each a file name and its text), or
+/// from polkit 0.105's `AdminIdentities` (`local_authority`) when there are no rules. The first
+/// `addAdminRule` decides, as in polkit. `None` when that rule does anything but return a plain
+/// list, as DSA cannot tell then what polkit would answer. Without any, polkit's own default:
+/// the root user.
+pub fn admin_identities(
+    rules: &[(String, String)],
+    local_authority: &[(String, String)],
+) -> Option<Vec<String>> {
+    for (_, text) in rules {
+        let text = without_comments(text);
+        if let Some(at) = text.find("addAdminRule") {
+            let rest = &text[at + "addAdminRule".len()..];
+            let open = rest.find('{')?;
+            return plain_list(matching_body(&rest[open..])?);
+        }
+    }
+    if rules.is_empty() {
+        let mut found = None;
+        for (_, text) in local_authority {
+            for line in text.lines() {
+                if let Some(value) = line.trim().strip_prefix("AdminIdentities=") {
+                    found = Some(
+                        value
+                            .split(';')
+                            .map(str::trim)
+                            .filter(|id| !id.is_empty())
+                            .map(str::to_string)
+                            .collect(),
+                    );
+                }
+            }
+        }
+        if found.is_some() {
+            return found;
+        }
+    }
+    Some(vec!["unix-user:0".to_string()])
+}
+
+/// `text` with its `//` and `/* */` comments taken out (outside strings).
+fn without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut quote: Option<char> = None;
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                out.push(c);
+                if c == '\\' {
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                out.push(c);
+            }
+            None if c == '/' && chars.peek() == Some(&'/') => {
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            None if c == '/' && chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut last = ' ';
+                for next in chars.by_ref() {
+                    if last == '*' && next == '/' {
+                        break;
+                    }
+                    last = next;
+                }
+                out.push(' ');
+            }
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// What is between the brace `text` starts with and the one that closes it.
+fn matching_body(text: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&text[1..at]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The identities of a function body that is only `return ["...", ...];`.
+fn plain_list(body: &str) -> Option<Vec<String>> {
+    let list = body.trim().strip_prefix("return")?.trim();
+    let list = list.strip_suffix(';').unwrap_or(list).trim();
+    let inner = list.strip_prefix('[')?.strip_suffix(']')?;
+    let mut identities = Vec::new();
+    for item in inner.split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let unquoted = item
+            .strip_prefix('"')
+            .and_then(|i| i.strip_suffix('"'))
+            .or_else(|| item.strip_prefix('\'').and_then(|i| i.strip_suffix('\'')))?;
+        if unquoted.contains(['"', '\'', '\\']) {
+            return None;
+        }
+        identities.push(unquoted.to_string());
+    }
+    Some(identities)
+}
+
+/// Whether `account` is one of `identities`.
+pub fn is_admin_identity(identities: &[String], account: &UnixAccount) -> bool {
+    identities.iter().any(|identity| {
+        if let Some(user) = identity.strip_prefix("unix-user:") {
+            user == account.name || user == account.uid.to_string()
+        } else if let Some(group) = identity.strip_prefix("unix-group:") {
+            account.groups.iter().any(|mine| mine == group)
+        } else {
+            false
+        }
+    })
+}
 
 /// The policy file's name, in the packaging folder and once installed.
 pub const POLICY_FILE: &str = "io.github.thisisthepy.DSA.policy";
@@ -193,6 +371,30 @@ pub fn answer_of(result: Result<CheckResult, CheckError>) -> PromptAnswer {
 pub trait Authority: Send + Sync {
     /// Every login session.
     fn sessions(&self) -> Result<Vec<LoginSession>, String>;
+    /// Checks the polkit action `action` for the session, letting polkit ask the person, and
+    /// waits for the answer.
+    fn check_as(
+        &self,
+        action: &str,
+        session_id: &str,
+        details: &[(String, String)],
+        cancellation_id: &str,
+    ) -> Result<CheckResult, CheckError> {
+        let _ = action;
+        self.check(session_id, details, cancellation_id)
+    }
+    /// The account with `uid`, as the OS has it now. `None` when it cannot say; the prompt then
+    /// asks the administrator alone and counts the approval as the session user's, as before
+    /// accounts were compared, which only a stand-in that shows no dialog does.
+    fn account(&self, uid: u32) -> Option<UnixAccount> {
+        let _ = uid;
+        None
+    }
+    /// polkit's rules files in the order it runs them, and polkit 0.105's local authority
+    /// files, each a file name and its text, as they are on disk now.
+    fn admin_rules(&self) -> (RuleFiles, RuleFiles) {
+        (Vec::new(), Vec::new())
+    }
     /// Checks DSA's action for the session, letting polkit ask the person, and waits for the
     /// answer.
     fn check(
@@ -231,29 +433,122 @@ impl<A: Authority> PolkitPrompt<A> {
     }
 }
 
+impl<A: Authority> PolkitPrompt<A> {
+    /// The user's desktop session to ask in.
+    fn session(&self) -> Result<String, PromptAnswer> {
+        let sessions = self
+            .authority
+            .sessions()
+            .map_err(|why| PromptAnswer::Unavailable(format!("logind: {why}")))?;
+        pick_session(&sessions, self.uid).ok_or_else(|| {
+            PromptAnswer::Unavailable(format!(
+                "user {} has no login session on this computer to ask in",
+                self.uid
+            ))
+        })
+    }
+
+    fn account_of(account: &UnixAccount) -> Account {
+        Account::new(&account.uid.to_string(), &account.name)
+    }
+}
+
+/// The ID the owner check is cancelled by, unique to the request.
+pub fn owner_cancellation_id(uid: u32, request: &ApprovalRequest) -> String {
+    format!("{}-owner", cancellation_id(uid, request))
+}
+
 impl<A: Authority> ApprovalPrompt for PolkitPrompt<A> {
     /// polkit's dialog has no time limit of its own; the host withdraws it after `_timeout`.
     fn ask(&self, request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
-        let sessions = match self.authority.sessions() {
-            Ok(sessions) => sessions,
-            Err(why) => return PromptAnswer::Unavailable(format!("logind: {why}")),
-        };
-        let Some(session) = pick_session(&sessions, self.uid) else {
-            return PromptAnswer::Unavailable(format!(
-                "user {} has no login session on this computer to ask in",
-                self.uid
-            ));
+        let session = match self.session() {
+            Ok(session) => session,
+            Err(answer) => return answer,
         };
         let icon = prompt_icon_name(request, self.theme.as_deref());
-        answer_of(self.authority.check(
-            &session,
-            &details(request, &icon),
-            &cancellation_id(self.uid, request),
-        ))
+        let details = details(request, &icon);
+        let cancel = cancellation_id(self.uid, request);
+        // Read now, as an account's groups and polkit's rules can change at any time.
+        let Some(account) = self.authority.account(self.uid) else {
+            return answer_of(self.authority.check(&session, &details, &cancel));
+        };
+        let (rules, local_authority) = self.authority.admin_rules();
+        let administrator = admin_identities(&rules, &local_authority)
+            .is_some_and(|identities| is_admin_identity(&identities, &account));
+        let owner = Self::account_of(&account);
+        if administrator {
+            // The user's own authentication confirms both their authority and that it is them.
+            return match answer_of(self.authority.check_as(
+                OWNER_ACTION_ID,
+                &session,
+                &details,
+                &cancel,
+            )) {
+                PromptAnswer::Approved => PromptAnswer::ApprovedBy(AdminApproval {
+                    approver: Approver::Account(owner.clone()),
+                    owner,
+                }),
+                other => other,
+            };
+        }
+        match answer_of(
+            self.authority
+                .check_as(ACTION_ID, &session, &details, &cancel),
+        ) {
+            PromptAnswer::Approved => PromptAnswer::ApprovedBy(AdminApproval {
+                approver: Approver::Unnamed {
+                    trace: format!(
+                        "polkit action {ACTION_ID}; polkitd writes the account that \
+                         authenticated to the system log (ident polkitd, facility authpriv) \
+                         at this time"
+                    ),
+                },
+                owner,
+            }),
+            other => other,
+        }
     }
 
     fn withdraw(&self, request: &ApprovalRequest) {
         self.authority.cancel(&cancellation_id(self.uid, request));
+    }
+
+    /// The owner check is polkit's `auth_self`, which the service asks of polkitd itself over
+    /// the system bus. polkitd has its agent authenticate the session's user and answers the
+    /// service directly, so its answer is already verified: no program in the user's session
+    /// can stand in for it. That is why the Linux host needs no key and no challenge of its own
+    /// (the core's owner proofs stay off here), unlike Windows and macOS, whose owner checks
+    /// run outside the deciding process or through a key store.
+    fn check_owner(&self, request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
+        let session = match self.session() {
+            Ok(session) => session,
+            Err(answer) => return answer,
+        };
+        let icon = prompt_icon_name(request, self.theme.as_deref());
+        let mut details = details(request, &icon);
+        let language = request.language();
+        for (key, value) in &mut details {
+            if key == "polkit.message" {
+                *value = request.owner_check_text_in(language);
+            }
+        }
+        answer_of(self.authority.check_as(
+            OWNER_ACTION_ID,
+            &session,
+            &details,
+            &owner_cancellation_id(self.uid, request),
+        ))
+    }
+
+    fn withdraw_owner_check(&self, request: &ApprovalRequest) {
+        self.authority
+            .cancel(&owner_cancellation_id(self.uid, request));
+    }
+
+    fn owner(&self) -> Option<Account> {
+        self.authority
+            .account(self.uid)
+            .map(|account| Self::account_of(&account))
     }
 }
 
@@ -268,8 +563,8 @@ mod system_bus {
     use zbus::zvariant::{OwnedObjectPath, Value};
 
     use super::{
-        Authority, CheckError, CheckResult, LoginSession, ACTION_ID, ALLOW_USER_INTERACTION,
-        CANCELLED_ERROR,
+        Authority, CheckError, CheckResult, LoginSession, RuleFiles, UnixAccount, ACTION_ID,
+        ALLOW_USER_INTERACTION, CANCELLED_ERROR, LOCAL_AUTHORITY_DIR, RULES_DIRS,
     };
 
     const POLKIT: &str = "org.freedesktop.PolicyKit1";
@@ -333,6 +628,16 @@ mod system_bus {
             details: &[(String, String)],
             cancellation_id: &str,
         ) -> Result<CheckResult, CheckError> {
+            self.check_as(ACTION_ID, session_id, details, cancellation_id)
+        }
+
+        fn check_as(
+            &self,
+            action: &str,
+            session_id: &str,
+            details: &[(String, String)],
+            cancellation_id: &str,
+        ) -> Result<CheckResult, CheckError> {
             let mut subject: HashMap<&str, Value<'_>> = HashMap::new();
             subject.insert("session-id", Value::from(session_id));
             let details: HashMap<&str, &str> = details
@@ -346,7 +651,7 @@ mod system_bus {
                 "CheckAuthorization",
                 &(
                     ("unix-session", subject),
-                    ACTION_ID,
+                    action,
                     details,
                     ALLOW_USER_INTERACTION,
                     cancellation_id,
@@ -371,6 +676,22 @@ mod system_bus {
             })
         }
 
+        fn account(&self, uid: u32) -> Option<UnixAccount> {
+            account(uid)
+        }
+
+        fn admin_rules(&self) -> (RuleFiles, RuleFiles) {
+            let mut rules: Vec<(String, String)> = Vec::new();
+            for dir in RULES_DIRS {
+                let mut found = files(dir, ".rules");
+                // For one file name, the one in /etc comes first, as polkit runs it.
+                found.retain(|(name, _)| !rules.iter().any(|(seen, _)| seen == name));
+                rules.extend(found);
+            }
+            rules.sort_by(|a, b| a.0.cmp(&b.0));
+            (rules, files(LOCAL_AUTHORITY_DIR, ".conf"))
+        }
+
         fn cancel(&self, cancellation_id: &str) {
             if let Err(e) = self.connection.call_method(
                 Some(POLKIT),
@@ -382,6 +703,76 @@ mod system_bus {
                 eprintln!("root: the timed out administrator prompt was not taken down: {e}");
             }
         }
+    }
+
+    /// The files in `dir` whose names end with `suffix`, by name, with their text.
+    fn files(dir: &str, suffix: &str) -> Vec<(String, String)> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut found: Vec<(String, String)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.ends_with(suffix) {
+                    return None;
+                }
+                let text = std::fs::read_to_string(entry.path()).ok()?;
+                Some((name, text))
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found
+    }
+
+    /// The account with `uid` and the names of its groups, as the OS has them now.
+    fn account(uid: u32) -> Option<UnixAccount> {
+        use std::ffi::{CStr, CString};
+        // SAFETY: the record is copied out at once, before another lookup can replace it.
+        let (name, gid) = unsafe {
+            let record = libc::getpwuid(uid);
+            if record.is_null() || (*record).pw_name.is_null() {
+                return None;
+            }
+            (
+                CStr::from_ptr((*record).pw_name)
+                    .to_string_lossy()
+                    .into_owned(),
+                (*record).pw_gid,
+            )
+        };
+        let c_name = CString::new(name.clone()).ok()?;
+        let mut count: libc::c_int = 64;
+        let mut gids: Vec<libc::gid_t> = vec![0; count as usize];
+        loop {
+            // SAFETY: a NUL-terminated name and a buffer of `count` group IDs.
+            let read =
+                unsafe { libc::getgrouplist(c_name.as_ptr(), gid, gids.as_mut_ptr(), &mut count) };
+            if read >= 0 {
+                gids.truncate(count as usize);
+                break;
+            }
+            gids.resize(count.max(1) as usize * 2, 0);
+            count = gids.len() as libc::c_int;
+        }
+        let groups = gids
+            .into_iter()
+            .filter_map(|gid| {
+                // SAFETY: the record is copied out at once.
+                unsafe {
+                    let group = libc::getgrgid(gid);
+                    if group.is_null() || (*group).gr_name.is_null() {
+                        return None;
+                    }
+                    Some(
+                        CStr::from_ptr((*group).gr_name)
+                            .to_string_lossy()
+                            .into_owned(),
+                    )
+                }
+            })
+            .collect();
+        Some(UnixAccount { uid, name, groups })
     }
 }
 
@@ -730,5 +1121,201 @@ mod tests {
             workflow.contains(&installed),
             "the package test does not look for {installed}"
         );
+    }
+    fn rules(files: &[(&str, &str)]) -> Vec<(String, String)> {
+        files
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn fr35_polkits_administrator_identities_are_read_as_polkit_runs_its_rules() {
+        // Fedora and Arch: the wheel group.
+        let fedora = rules(&[(
+            "50-default.rules",
+            "/* the default */\npolkit.addAdminRule(function(action, subject) {\n    return [\"unix-group:wheel\"];\n});\n",
+        )]);
+        assert_eq!(
+            admin_identities(&fedora, &[]),
+            Some(vec!["unix-group:wheel".to_string()])
+        );
+        // Debian and Ubuntu: a rule of their own runs before polkit's default.
+        let debian = rules(&[
+            (
+                "40-debian-sudo.rules",
+                "// sudo\npolkit.addAdminRule(function(action, subject) { return ['unix-group:sudo', \"unix-user:0\"]; });",
+            ),
+            (
+                "50-default.rules",
+                "polkit.addAdminRule(function(action, subject) { return [\"unix-user:0\"]; });",
+            ),
+        ]);
+        assert_eq!(
+            admin_identities(&debian, &[]),
+            Some(vec![
+                "unix-group:sudo".to_string(),
+                "unix-user:0".to_string()
+            ])
+        );
+        // A rule that decides by condition cannot be read for sure: nobody is taken for an
+        // administrator, so the administrator and the owner are both asked.
+        let conditional = rules(&[(
+            "10-site.rules",
+            "polkit.addAdminRule(function(action, subject) { if (subject.local) { return [\"unix-group:wheel\"]; } return null; });",
+        )]);
+        assert_eq!(admin_identities(&conditional, &[]), None);
+        // polkit 0.105: no rules, AdminIdentities from the last file that sets it.
+        let local = rules(&[
+            (
+                "50-localauthority.conf",
+                "[Configuration]\nAdminIdentities=unix-user:0\n",
+            ),
+            (
+                "51-debian-sudo.conf",
+                "[Configuration]\nAdminIdentities=unix-group:sudo;unix-user:0\n",
+            ),
+        ]);
+        assert_eq!(
+            admin_identities(&[], &local),
+            Some(vec![
+                "unix-group:sudo".to_string(),
+                "unix-user:0".to_string()
+            ])
+        );
+        // Nothing at all: polkit's own default, the root user.
+        assert_eq!(
+            admin_identities(&[], &[]),
+            Some(vec!["unix-user:0".to_string()])
+        );
+        let ann = UnixAccount {
+            uid: 1000,
+            name: "ann".into(),
+            groups: vec!["ann".into(), "wheel".into()],
+        };
+        assert!(is_admin_identity(&["unix-group:wheel".into()], &ann));
+        assert!(is_admin_identity(&["unix-user:ann".into()], &ann));
+        assert!(is_admin_identity(&["unix-user:1000".into()], &ann));
+        assert!(!is_admin_identity(&["unix-group:sudo".into()], &ann));
+    }
+
+    /// polkit and logind for a user whose account and groups the test gives, recording which
+    /// action each check was for.
+    struct AccountAuthority {
+        groups: Vec<String>,
+        rules: RuleFiles,
+        answer: Result<CheckResult, CheckError>,
+        checks: Mutex<Vec<Check>>,
+    }
+
+    impl Authority for AccountAuthority {
+        fn sessions(&self) -> Result<Vec<LoginSession>, String> {
+            Ok(vec![session("2", 1000, true, "wayland")])
+        }
+        fn check(
+            &self,
+            session_id: &str,
+            details: &[(String, String)],
+            cancellation_id: &str,
+        ) -> Result<CheckResult, CheckError> {
+            self.check_as(ACTION_ID, session_id, details, cancellation_id)
+        }
+        fn check_as(
+            &self,
+            action: &str,
+            _session_id: &str,
+            details: &[(String, String)],
+            cancellation_id: &str,
+        ) -> Result<CheckResult, CheckError> {
+            self.checks.lock().unwrap().push((
+                action.to_string(),
+                details.to_vec(),
+                cancellation_id.to_string(),
+            ));
+            self.answer.clone()
+        }
+        fn cancel(&self, _cancellation_id: &str) {}
+        fn account(&self, uid: u32) -> Option<UnixAccount> {
+            Some(UnixAccount {
+                uid,
+                name: "ann".into(),
+                groups: self.groups.clone(),
+            })
+        }
+        fn admin_rules(&self) -> (RuleFiles, RuleFiles) {
+            (self.rules.clone(), Vec::new())
+        }
+    }
+
+    fn account_authority(groups: &[&str]) -> AccountAuthority {
+        AccountAuthority {
+            groups: groups.iter().map(|g| g.to_string()).collect(),
+            rules: rules(&[(
+                "50-default.rules",
+                "polkit.addAdminRule(function(action, subject) { return [\"unix-group:wheel\"]; });",
+            )]),
+            answer: authorized(true, false),
+            checks: Mutex::new(Vec::new()),
+        }
+    }
+
+    #[test]
+    fn fr35_a_polkit_administrator_is_asked_once_with_their_own_authentication() {
+        let prompt = PolkitPrompt::new(account_authority(&["ann", "wheel"]), 1000);
+        let PromptAnswer::ApprovedBy(approval) = prompt.ask(&request(), WAIT) else {
+            panic!("not approved");
+        };
+        // auth_self confirmed both: the owner check does not follow.
+        assert!(!approval.needs_owner_check());
+        assert_eq!(approval.approver_shown(), "ann (1000)");
+        let checks = prompt.authority.checks.lock().unwrap();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].0, OWNER_ACTION_ID);
+    }
+
+    #[test]
+    fn fr35_a_standard_polkit_user_is_asked_for_an_administrator_and_then_the_owner() {
+        let prompt = PolkitPrompt::new(account_authority(&["ann"]), 1000);
+        let PromptAnswer::ApprovedBy(approval) = prompt.ask(&request(), WAIT) else {
+            panic!("not approved");
+        };
+        // polkit does not name the administrator: the owner check follows, and the log keeps
+        // what finds polkitd's own record.
+        assert!(approval.needs_owner_check());
+        assert!(approval.approver_shown().contains(ACTION_ID));
+        assert!(approval.approver_shown().contains("polkitd"));
+        assert_eq!(prompt.check_owner(&request(), WAIT), PromptAnswer::Approved);
+        let checks = prompt.authority.checks.lock().unwrap();
+        assert_eq!(checks[0].0, ACTION_ID);
+        assert_eq!(checks[1].0, OWNER_ACTION_ID);
+        assert_eq!(checks[1].2, "dsa-root-1000-42-owner");
+        assert!(detail(&checks[1].1, "polkit.message").contains("Backup"));
+        drop(checks);
+        assert_eq!(prompt.owner(), Some(Account::new("1000", "ann")));
+    }
+
+    /// The owner check's action asks the account's own authentication.
+    #[test]
+    fn fr35_the_polkit_policy_defines_the_owner_check_as_the_users_own_authentication() {
+        let policy = include_str!("../packaging/polkit/io.github.thisisthepy.DSA.policy");
+        let at = policy
+            .find(&format!("<action id=\"{OWNER_ACTION_ID}\">"))
+            .expect("the policy has no owner check action");
+        let action = &policy[at..];
+        let action = &action[..action.find("</action>").unwrap()];
+        for default in ["allow_any", "allow_inactive", "allow_active"] {
+            assert!(
+                action.contains(&format!("<{default}>auth_self</{default}>")),
+                "{default} is not auth_self"
+            );
+        }
+        for language in UiLanguage::ALL {
+            for key in crate::interface_language::locale_keys(language) {
+                assert!(
+                    action.contains(&format!("<message xml:lang=\"{key}\">")),
+                    "no message in {key}"
+                );
+            }
+        }
     }
 }

@@ -1,6 +1,9 @@
 //! A desktop widget placed on the real Android image, end to end: the service boots the image
 //! under crosvm, a client places the digital clock widget through the local API, and the
-//! widget's pictures reach the client. Then it installs the widget probe
+//! widget's pictures reach the client. The clock app asks how its digital clock should look
+//! before the widget is placed, so the client answers that setup as a user would: it reads the
+//! setup window's accessibility tree and presses the see-through choice. Then it installs the
+//! widget probe
 //! (`dsa/guest/widget-probe/`), whose widgets need a setup, and places each: the setup must
 //! open as the probe's own focused task window on the desktop, not in a task the host has no
 //! window for, and its answer must decide whether the widget is placed.
@@ -27,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use boot_check::{lock, Process as Service, Watchdog};
 
+use dsa_host_core::accessibility::{ActionRequest, GuestAccessibility, NodeAction, Tree};
 use dsa_host_core::apk_info::inflate::inflate;
 use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::HostApiClient;
@@ -34,9 +38,17 @@ use dsa_host_core::tasks::{Task, TaskEvent};
 use dsa_host_core::widgets::{Widget, WidgetEvent, WidgetFrame};
 use dsa_host_unix::socket::UnixLocalConnector;
 
-/// The widget placed: the digital clock of AOSP's clock app, which needs no setup and redraws
-/// every minute.
+/// The widget placed: the digital clock of the clock app the image ships (LineageOS DeskClock),
+/// which redraws every minute. Its app declares a setup that asks whether the clock sits on a
+/// solid card or straight on the wallpaper, so Android places it only once that is answered.
 const CLOCK: &str = "com.android.deskclock/com.android.alarmclock.DigitalAppWidgetProvider";
+/// The clock app's package, whose task window shows the clock's setup.
+const CLOCK_APP: &str = "com.android.deskclock";
+/// The view of the clock's setup that chooses a clock drawn straight on the wallpaper. The
+/// picture check below wants see-through pixels, which the solid card would cover.
+const CLOCK_SEE_THROUGH: &str = "com.android.deskclock:id/preview_transparent";
+/// What the clock's setup takes, from asking for the widget to its placement.
+const CLOCK_SETUP: Duration = Duration::from_secs(120);
 /// The whole test, boot included, stays under thirteen minutes.
 const BUDGET: Duration = Duration::from_secs(750);
 /// The widget probe's package.
@@ -536,6 +548,192 @@ fn check_setups(socket: &Path, probe: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The node a user presses in the clock's setup for a clock drawn straight on the wallpaper,
+/// or None while the tree shows no such choice that can be pressed.
+fn see_through_choice(tree: &Tree) -> Option<u32> {
+    let mut stack: Vec<u32> = tree.roots().to_vec();
+    while let Some(id) = stack.pop() {
+        let Some(node) = tree.node(id) else { continue };
+        if node.view_id == CLOCK_SEE_THROUGH && node.supports(NodeAction::Click) {
+            return Some(id);
+        }
+        stack.extend(node.children.iter().copied());
+    }
+    None
+}
+
+/// Places the clock as a user does in the widget gallery: when the gallery says it needs a
+/// setup, its setup's window is answered with the see-through choice, pressed through the
+/// window's accessibility tree, and the widget is placed once the setup finishes.
+fn place_clock(socket: &Path) -> Result<Widget, String> {
+    let offered = client(socket, Duration::from_secs(10))
+        .widget_providers()
+        .map_err(|e| format!("listing the widgets: {e}"))?
+        .into_iter()
+        .find(|p| p.provider == CLOCK)
+        .ok_or_else(|| format!("the gallery does not list {CLOCK}"))?;
+    if !offered.needs_configuration {
+        return client(socket, Duration::from_secs(10))
+            .add_widget(CLOCK, CLOCK_SETUP)
+            .map_err(|e| e.to_string());
+    }
+    let mut tasks = client(socket, Duration::from_secs(10))
+        .watch_tasks()
+        .map_err(|e| format!("watching the tasks: {e}"))?;
+    let before: Vec<i32> = tasks.current().tasks.iter().map(|t| t.task_id).collect();
+    let placing = {
+        let socket = socket.to_path_buf();
+        std::thread::spawn(move || {
+            client(&socket, Duration::from_secs(10))
+                .add_widget(CLOCK, CLOCK_SETUP)
+                .map_err(|why| why.to_string())
+        })
+    };
+    let finish = |placing: std::thread::JoinHandle<Result<Widget, String>>| {
+        placing
+            .join()
+            .unwrap_or_else(|_| Err("placing the widget panicked".into()))
+    };
+    // The setup's window: a new task of the clock app with a size.
+    let until = Instant::now() + SETUP_WINDOW;
+    let setup = loop {
+        if placing.is_finished() {
+            return Err(match finish(placing) {
+                Ok(widget) => format!(
+                    "widget {} was placed although its app asks for a setup and none was answered",
+                    widget.widget_id
+                ),
+                Err(why) => format!("placing {CLOCK} ended before its setup showed: {why}"),
+            });
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(format!(
+                "the setup of {CLOCK} opened no task window within {} s",
+                SETUP_WINDOW.as_secs()
+            ));
+        }
+        match tasks.next(left.min(Duration::from_secs(1))) {
+            Ok(Some(TaskEvent::Updated(task)))
+                if task.package_name == CLOCK_APP
+                    && !before.contains(&task.task_id)
+                    && task.bounds.width() > 0
+                    && task.bounds.height() > 0 =>
+            {
+                break task
+            }
+            Ok(_) => {}
+            Err(why) => return Err(format!("the watch on the tasks ended: {why}")),
+        }
+    };
+    eprintln!(
+        "the setup of {CLOCK} showed in task {} at {:?}",
+        setup.task_id, setup.bounds
+    );
+    // The see-through choice, pressed as a screen reader user presses it.
+    let mut access = client(socket, Duration::from_secs(10))
+        .watch_accessibility(setup.task_id)
+        .map_err(|e| format!("watching task {}'s accessibility tree: {e}", setup.task_id))?;
+    let mut tree = Tree::new();
+    let until = Instant::now() + SETUP_WINDOW;
+    const PRESS: u32 = 1;
+    let mut pressed = false;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(if pressed {
+                format!(
+                    "the setup window of {CLOCK} did not answer the press within {} s",
+                    SETUP_WINDOW.as_secs()
+                )
+            } else {
+                format!(
+                    "the setup window of {CLOCK} showed no {CLOCK_SEE_THROUGH} to press within {} s",
+                    SETUP_WINDOW.as_secs()
+                )
+            });
+        }
+        match access.next(left) {
+            Ok(Some(GuestAccessibility::Tree(update))) if !pressed => {
+                // An update of an older tree is left out; the next whole tree replaces it.
+                if tree.apply(update).is_err() {
+                    continue;
+                }
+                if let (Some(node_id), Some(epoch)) = (see_through_choice(&tree), tree.epoch()) {
+                    access
+                        .perform(&ActionRequest {
+                            epoch,
+                            node_id,
+                            action: NodeAction::Click,
+                            request_id: PRESS,
+                            ..ActionRequest::default()
+                        })
+                        .map_err(|e| format!("pressing the see-through choice: {e}"))?;
+                    pressed = true;
+                }
+            }
+            Ok(Some(GuestAccessibility::ActionResult(result))) if result.request_id == PRESS => {
+                result.outcome.map_err(|why| {
+                    format!("the see-through choice did not take the press: {why}")
+                })?;
+                break;
+            }
+            Ok(_) => {}
+            // The setup finishes and its window goes, which may end the watch first.
+            Err(_) if pressed => break,
+            Err(why) => return Err(format!("the watch on the setup's tree ended: {why}")),
+        }
+    }
+    drop(access);
+    finish(placing)
+}
+
+#[test]
+fn fr12_the_clock_setup_is_answered_with_its_see_through_choice() {
+    use dsa_host_core::accessibility::{Node, TreeUpdate};
+    let node = |id: u32, children: &[u32], view_id: &str, click: bool| Node {
+        id,
+        children: children.to_vec(),
+        class_name: "android.widget.FrameLayout".into(),
+        view_id: view_id.into(),
+        actions: if click {
+            vec![NodeAction::Click]
+        } else {
+            Vec::new()
+        },
+        ..Node::default()
+    };
+    let tree = |nodes: Vec<Node>| {
+        let mut tree = Tree::new();
+        tree.apply(TreeUpdate {
+            task_id: 4,
+            epoch: 1,
+            full: true,
+            roots: vec![1],
+            nodes,
+            ..TreeUpdate::default()
+        })
+        .unwrap();
+        tree
+    };
+    // The clock app's setup: a solid and a see-through preview, each pressed to choose it.
+    let setup = tree(vec![
+        node(1, &[2, 3], "", false),
+        node(2, &[], "com.android.deskclock:id/preview_solid", true),
+        node(3, &[], CLOCK_SEE_THROUGH, true),
+    ]);
+    assert_eq!(see_through_choice(&setup), Some(3));
+    // Still loading: nothing to press yet.
+    let loading = tree(vec![node(1, &[], "", false)]);
+    assert_eq!(see_through_choice(&loading), None);
+    // A choice that cannot be pressed is not pressed.
+    let disabled = tree(vec![
+        node(1, &[3], "", false),
+        node(3, &[], CLOCK_SEE_THROUGH, false),
+    ]);
+    assert_eq!(see_through_choice(&disabled), None);
+}
+
 #[test]
 fn fr12_a_placed_clock_widget_draws_on_the_real_image_and_ticks() {
     let (Some(crosvm), Some(image)) = (
@@ -618,10 +816,14 @@ fn fr12_a_placed_clock_widget_draws_on_the_real_image_and_ticks() {
     }
     let boot = deadline
         .saturating_duration_since(Instant::now())
-        .saturating_sub(FIRST_FRAME + NEXT_FRAME + SETUPS);
-    let ready = first.ensure_running(boot, Duration::from_secs(2), |state| {
-        eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-    });
+        .saturating_sub(CLOCK_SETUP + FIRST_FRAME + NEXT_FRAME + SETUPS);
+    let ready = first.ensure_running(
+        boot,
+        || client(&socket, Duration::from_secs(10)).watch_status(),
+        |state| {
+            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
+        },
+    );
     if let Err(why) = ready {
         fail(
             format!("Android did not become ready: {why}"),
@@ -637,8 +839,7 @@ fn fr12_a_placed_clock_widget_draws_on_the_real_image_and_ticks() {
         .watch_widgets()
         .expect("watching the widgets");
     let placed = started.elapsed();
-    let mut placer = client(&socket, Duration::from_secs(10));
-    let widget = match placer.add_widget(CLOCK, Duration::from_secs(120)) {
+    let widget = match place_clock(&socket) {
         Ok(widget) => widget,
         Err(why) => fail(format!("placing {CLOCK} failed: {why}"), &service, &log),
     };

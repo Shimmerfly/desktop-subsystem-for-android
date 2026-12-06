@@ -2,7 +2,6 @@
 //! with in-memory listeners standing in for the clients' callbacks.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use dsa_guest_channeld::router::{
@@ -10,9 +9,9 @@ use dsa_guest_channeld::router::{
 };
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
-    AgentConnected, AppInfo, AuthProof, CaptionCompat, CloseTask, DisplaySize, Envelope, GuestBoot,
-    Hello, LaunchApp, LocationRequest, PowerHint, PowerHintKind, PowerState, Rect, TaskFrames,
-    TaskRemoved, TaskUpdated, TasksShown,
+    AgentConnected, AppInfo, AuthProof, BluetoothGattValue, BluetoothUse, CaptionCompat, CloseTask,
+    DisplaySize, Envelope, GuestBoot, Hello, LaunchApp, LocationRequest, PowerHint, PowerHintKind,
+    PowerState, Rect, TaskFrames, TaskRemoved, TaskUpdated, TasksShown,
 };
 
 /// A client's callback that keeps what it is given, and can be made to die.
@@ -64,8 +63,8 @@ fn task_updated(task_id: i32) -> Vec<u8> {
 const AGENT: Peer = Peer(1200);
 const COMPOSER: Peer = Peer(800);
 
-fn router() -> (Router, mpsc::Receiver<Vec<u8>>) {
-    let (to_host, host) = mpsc::channel();
+fn router() -> (Router, dsa_guest_channeld::to_host::FromGuest) {
+    let (to_host, host) = dsa_guest_channeld::to_host::channel();
     let is_agent = |peer| {
         if peer == AGENT {
             Ok(())
@@ -452,7 +451,7 @@ fn fr3_a_host_that_connects_again_learns_the_apps_before_their_tasks() {
 }
 
 /// What the host was sent, without the reports of how far the guest has got.
-fn apart_from_boot(host: &mpsc::Receiver<Vec<u8>>) -> Vec<Vec<u8>> {
+fn apart_from_boot(host: &dsa_guest_channeld::to_host::FromGuest) -> Vec<Vec<u8>> {
     host.try_iter()
         .filter(|frame| boot_report(frame).is_none())
         .collect()
@@ -466,7 +465,7 @@ fn boot_report(frame: &[u8]) -> Option<(bool, bool)> {
     }
 }
 
-fn reports(host: &mpsc::Receiver<Vec<u8>>) -> Vec<(bool, bool)> {
+fn reports(host: &dsa_guest_channeld::to_host::FromGuest) -> Vec<(bool, bool)> {
     host.try_iter()
         .filter_map(|frame| boot_report(&frame))
         .collect()
@@ -619,6 +618,28 @@ fn fr20_developer_mode_reaches_the_switch_and_no_client() {
     router.from_host(&mode(true));
 
     assert_eq!(*switched.lock().unwrap(), vec![true, false, true]);
+    assert!(agent.frames().is_empty(), "the agent is not told");
+}
+
+#[test]
+fn fr26_each_device_port_the_host_listens_on_reaches_the_count_and_no_client() {
+    let (router, _host) = router();
+    let counted = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&counted);
+    let router = router.on_device_port(move |port| seen.lock().unwrap().push(port));
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+
+    router.host_connected();
+    let listening = |port| {
+        frame(Body::DevicePortListening(
+            dsa_protocol::control::DevicePortListening { port },
+        ))
+    };
+    router.from_host(&listening(5572));
+    router.from_host(&listening(5568));
+
+    assert_eq!(*counted.lock().unwrap(), vec![5572, 5568]);
     assert!(agent.frames().is_empty(), "the agent is not told");
 }
 
@@ -860,14 +881,14 @@ fn fr30_the_hosts_controllers_stop_at_the_daemon_and_the_system_settings_reach_t
         fn make(
             &self,
             _: &GamepadConnected,
-            _: mpsc::Sender<Vec<u8>>,
+            _: dsa_guest_channeld::to_host::ToHost,
         ) -> Result<Box<dyn VirtualPad>, String> {
             Ok(Box::new(Pad(self.clone())))
         }
     }
 
     let (router, _host) = router();
-    let (to_host, _) = mpsc::channel();
+    let (to_host, _) = dsa_guest_channeld::to_host::channel();
     let pads = Pads::default();
     let router = router.on_gamepads(Arc::new(GamepadDevices::new(
         Box::new(pads.clone()),
@@ -933,7 +954,7 @@ fn fr36_only_the_agent_sends_backups_and_passkey_requests() {
 #[test]
 fn nfr1_the_daemon_fills_in_each_listed_process_share_of_the_system_disk() {
     use dsa_protocol::control::{GuestMemory, ProcessMemory};
-    let (to_host, host) = mpsc::channel();
+    let (to_host, host) = dsa_guest_channeld::to_host::channel();
     let router = Router::new(to_host, |_| Ok(())).on_dax_share(|pid| match pid {
         655 => Some(80 * 1024),
         3433 => Some(12 * 1024),
@@ -966,7 +987,7 @@ fn nfr1_the_daemon_fills_in_each_listed_process_share_of_the_system_disk() {
         .collect();
     assert_eq!(shares, [(655, 80 * 1024), (3433, 12 * 1024), (9999, 0)]);
     // Never more than the process's PSS, which it is part of.
-    let (to_host, host) = mpsc::channel();
+    let (to_host, host) = dsa_guest_channeld::to_host::channel();
     let router = Router::new(to_host, |_| Ok(())).on_dax_share(|_| Some(500 * 1024));
     router
         .from_guest(
@@ -998,4 +1019,110 @@ fn nfr1_without_a_dax_source_the_memory_report_passes_unchanged() {
     }));
     router.from_guest(AGENT, report.clone()).unwrap();
     assert_eq!(host.try_recv().unwrap(), report);
+}
+
+const BLUETOOTH_HAL: Peer = Peer(900);
+
+fn bluetooth_use(radio: bool, hal: bool) -> Vec<u8> {
+    frame(Body::BluetoothUse(BluetoothUse {
+        radio,
+        hal,
+        busy: false,
+    }))
+}
+
+#[test]
+fn fr26_the_host_hears_what_the_agent_and_the_bluetooth_hal_use_together() {
+    let (router, host) = router();
+    router.subscribe(AGENT, Arc::new(Recorder::default()));
+    let hal = router.subscribe(BLUETOOTH_HAL, Arc::new(Recorder::default()));
+
+    // An app that uses Bluetooth opens; then Android's stack starts.
+    router
+        .from_guest(AGENT, bluetooth_use(true, false))
+        .unwrap();
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_use(false, true))
+        .unwrap();
+    assert_eq!(
+        apart_from_boot(&host),
+        vec![bluetooth_use(true, false), bluetooth_use(true, true)]
+    );
+
+    // A host that connects again learns it.
+    router.host_connected();
+    assert_eq!(apart_from_boot(&host), vec![bluetooth_use(true, true)]);
+
+    // The HAL exits once the stack lets it go: the host lets go of what it ran for it.
+    assert!(router.remove(hal));
+    assert_eq!(apart_from_boot(&host), vec![bluetooth_use(true, false)]);
+
+    // The last app closes: nothing uses Bluetooth, and a host that connects hears nothing.
+    router
+        .from_guest(AGENT, bluetooth_use(false, false))
+        .unwrap();
+    assert_eq!(apart_from_boot(&host), vec![bluetooth_use(false, false)]);
+    router.host_connected();
+    assert!(apart_from_boot(&host).is_empty());
+}
+
+#[test]
+fn fr26_bluetooth_data_from_the_host_reaches_only_the_processes_that_use_bluetooth() {
+    let (router, _host) = router();
+    let composer = Arc::new(Recorder::default());
+    let hal = Arc::new(Recorder::default());
+    router.subscribe(COMPOSER, composer.clone());
+    router.subscribe(BLUETOOTH_HAL, hal.clone());
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_use(false, true))
+        .unwrap();
+    let value = frame(Body::BluetoothGattValue(BluetoothGattValue {
+        link: 1,
+        handle: 3,
+        value: vec![87],
+        indication: false,
+    }));
+    router.from_host(&value);
+    assert_eq!(hal.frames(), vec![value]);
+    assert!(composer.frames().is_empty());
+}
+
+fn bluetooth_busy(hal: bool, busy: bool) -> Vec<u8> {
+    frame(Body::BluetoothUse(BluetoothUse {
+        radio: false,
+        hal,
+        busy,
+    }))
+}
+
+#[test]
+fn fr26_a_background_app_keeps_using_bluetooth_the_agent_hears_the_stack_is_busy() {
+    let (router, host) = router();
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    router.subscribe(BLUETOOTH_HAL, Arc::new(Recorder::default()));
+    router
+        .from_guest(AGENT, bluetooth_use(true, false))
+        .unwrap();
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(true, false))
+        .unwrap();
+    // The stack holds a scan an app asked for, with no window open: the host and the agent
+    // both hear it, together with what the agent itself said.
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(true, true))
+        .unwrap();
+    let together = frame(Body::BluetoothUse(BluetoothUse {
+        radio: true,
+        hal: true,
+        busy: true,
+    }));
+    assert_eq!(apart_from_boot(&host).last(), Some(&together));
+    assert_eq!(agent.frames().last(), Some(&together));
+    // Told once: the same again is not repeated to the agent.
+    let before = agent.frames().len();
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(true, true))
+        .unwrap();
+    assert_eq!(agent.frames().len(), before);
 }

@@ -105,7 +105,7 @@ impl UserAndroid for FilesAndroid {
     }
     fn share_clipboard(&self, _: bool) {}
     fn host_clipboard(&self, _: String) {}
-    fn watch_clipboard(&self) -> Option<std::sync::mpsc::Receiver<String>> {
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
     fn android_files_with_token(&self, token: &str) -> Result<String, String> {

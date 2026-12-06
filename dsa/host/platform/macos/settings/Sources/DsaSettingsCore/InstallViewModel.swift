@@ -58,9 +58,21 @@ public final class InstallViewModel: ObservableObject {
         isBusy = true
         var lines: [String] = []
         var failed = false
+        // Whether every failure was the organization's policy, so the bar's title says that.
+        var onlyPolicy = true
         for path in apks {
             let name = InstallViewModel.name(path)
             show(.informational, text.get("Install_BusyTitle"), text.format("Install_Busy", name))
+            // An app the computer's install policy refuses is not sent, and Android is not
+            // started for it: dsa apk-info says why without starting Android. A dsa that cannot
+            // say leaves the decision to the install, which checks the same policy.
+            if let check = try? await service.apkPolicyCheck(path), let reason = check.refusedByPolicy {
+                failed = true
+                let app = check.label ?? (check.package.isEmpty ? name : check.package)
+                lines.append(text.format("Install_PolicyBlocked", app, reason))
+                continue
+            }
+            onlyPolicy = false
             do {
                 let report = try await service.install(path)
                 if report.installed {
@@ -75,10 +87,12 @@ public final class InstallViewModel: ObservableObject {
             }
         }
         if !others.isEmpty {
+            onlyPolicy = false
             lines.append(text.format("Install_NotApk", others.joined(separator: ", ")))
         }
         isBusy = false
-        show(failed ? .error : .success, text.get(failed ? "Install_FailedTitle" : "Install_DoneTitle"),
-             lines.joined(separator: "\n"))
+        let title = !failed ? text.get("Install_DoneTitle")
+            : onlyPolicy ? text.get("Install_PolicyBlockedTitle") : text.get("Install_FailedTitle")
+        show(failed ? .error : .success, title,lines.joined(separator: "\n"))
     }
 }

@@ -1260,10 +1260,23 @@ pub fn paint_title_bar(
     state: &CaptionState,
     content: &TitleBarContent,
 ) -> Vec<u8> {
-    let width = layout.width as usize;
-    let height = layout.height as usize;
-    // A high contrast theme gives the band its own background, as it does the buttons. An
-    // app that draws its own title bar keeps the band as it drew it.
+    let mut pixels = paint_band(layout, dpi, palette, state, content);
+    let buttons = paint_buttons(layout, dpi, palette, state);
+    blend_strip(
+        &mut pixels,
+        layout.width as usize,
+        layout.height as usize,
+        &buttons,
+        layout.buttons_width() as usize,
+        layout.buttons_left(),
+    );
+    pixels
+}
+
+/// The pixel the band is filled with, premultiplied BGRA: the fill, if any, else transparent.
+/// A high contrast theme gives the band its own background, as it does the buttons. An app
+/// that draws its own title bar keeps the band as it drew it.
+pub fn band_base(palette: &CaptionPalette, content: &TitleBarContent) -> [u8; 4] {
     let fill = if content.app_drawn {
         None
     } else if palette.rest >> 24 != 0 {
@@ -1272,7 +1285,81 @@ pub fn paint_title_bar(
         content.fill
     };
     let base = fill.map_or([0.0; 4], |color| premultiply(color, 1.0));
-    let base = over([0.0; 4], base);
+    over([0.0; 4], base)
+}
+
+/// Blends `strip` (rows of premultiplied BGRA pixels, `strip_width` wide) over `pixels`
+/// (`width` by `height`), its left edge at column `left`; the columns outside `pixels` are cut.
+fn blend_strip(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    strip: &[u8],
+    strip_width: usize,
+    left: i32,
+) {
+    for y in 0..height {
+        for column in 0..strip_width {
+            let x = left + column as i32;
+            if x < 0 || x as usize >= width {
+                continue;
+            }
+            let at = (y * strip_width + column) * 4;
+            let source = [
+                f64::from(strip[at]) / 255.0,
+                f64::from(strip[at + 1]) / 255.0,
+                f64::from(strip[at + 2]) / 255.0,
+                f64::from(strip[at + 3]) / 255.0,
+            ];
+            let to = (y * width + x as usize) * 4;
+            let bottom = [
+                f64::from(pixels[to]) / 255.0,
+                f64::from(pixels[to + 1]) / 255.0,
+                f64::from(pixels[to + 2]) / 255.0,
+                f64::from(pixels[to + 3]) / 255.0,
+            ];
+            pixels[to..to + 4].copy_from_slice(&over(bottom, source));
+        }
+    }
+}
+
+/// The caption buttons over the band's fill, as rows of premultiplied BGRA pixels,
+/// `layout.buttons_width()` wide and `layout.height` high: the right end of
+/// [`paint_title_bar`]'s image, the same pixels, drawn on their own so a window can place them
+/// apart from the rest of the band ([`paint_band`]).
+pub fn paint_buttons_on_band(
+    layout: &CaptionLayout,
+    dpi: u32,
+    palette: &CaptionPalette,
+    state: &CaptionState,
+    content: &TitleBarContent,
+) -> Vec<u8> {
+    let width = layout.buttons_width() as usize;
+    let height = layout.height as usize;
+    let base = band_base(palette, content);
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for _ in 0..width * height {
+        pixels.extend_from_slice(&base);
+    }
+    let buttons = paint_buttons(layout, dpi, palette, state);
+    blend_strip(&mut pixels, width, height, &buttons, width, 0);
+    pixels
+}
+
+/// The title bar without its buttons, as rows of premultiplied BGRA pixels, `layout.width`
+/// wide and `layout.height` high: the fill, if any, and the app's icon (or the back arrow) and
+/// name at the left, which end before the buttons. Where the buttons stand it has only the
+/// fill. [`paint_title_bar`] is this with [`paint_buttons`] over its right end.
+pub fn paint_band(
+    layout: &CaptionLayout,
+    dpi: u32,
+    palette: &CaptionPalette,
+    state: &CaptionState,
+    content: &TitleBarContent,
+) -> Vec<u8> {
+    let width = layout.width as usize;
+    let height = layout.height as usize;
+    let base = band_base(palette, content);
     let mut pixels = Vec::with_capacity(width * height * 4);
     for _ in 0..width * height {
         pixels.extend_from_slice(&base);
@@ -1336,25 +1423,6 @@ pub fn paint_title_bar(
                     blend(&mut pixels, x, row, source);
                 }
             }
-        }
-    }
-    let buttons = paint_buttons(layout, dpi, palette, state);
-    let strip = layout.buttons_width() as usize;
-    let buttons_left = layout.buttons_left();
-    for y in 0..height {
-        for column in 0..strip {
-            let x = buttons_left + column as i32;
-            if x < 0 || x as usize >= width {
-                continue;
-            }
-            let at = (y * strip + column) * 4;
-            let source = [
-                f64::from(buttons[at]) / 255.0,
-                f64::from(buttons[at + 1]) / 255.0,
-                f64::from(buttons[at + 2]) / 255.0,
-                f64::from(buttons[at + 3]) / 255.0,
-            ];
-            blend(&mut pixels, x as usize, y, source);
         }
     }
     pixels

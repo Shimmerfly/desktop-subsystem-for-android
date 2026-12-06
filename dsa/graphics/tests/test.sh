@@ -118,6 +118,17 @@ mkdir -p "$out"
     "$here/device_gone_trim_test.cpp" -o "$out/device_gone_trim_test"
 "$out/device_gone_trim_test"
 
+# When the renderer's trim thread looks: with no new work it sleeps with no time limit
+# (dsa_trim_wake.h, dsa_gfx_memory.cpp).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$here/../include" \
+    "$here/trim_wake_test.cpp" -o "$out/trim_wake_test"
+"$out/trim_wake_test"
+
+# The memory heaps and types the host renderer reports to the guest (patch 0051).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$here/../include" \
+    "$here/host_memory_view_test.cpp" -o "$out/host_memory_view_test"
+"$out/host_memory_view_test"
+
 # What an app's window surface costs in stencil on the GPU, for the renderer's log.
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$here/../include" \
     "$here/stencil_format_test.cpp" -o "$out/stencil_format_test"

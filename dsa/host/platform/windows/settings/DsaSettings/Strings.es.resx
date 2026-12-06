@@ -114,6 +114,9 @@ Sus ventanas de aplicaciones se cierran. Vuelve a abrir las aplicaciones cuando 
   <data name="LastReason_Host" xml:space="preserve">
     <value>Este equipo no pudo ejecutar Android. Es un problema del equipo, no de Android; se conserva la versión de Android en uso. Consulta los detalles para ver el motivo.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>La imagen de Android no superó el arranque verificado y DSA no la inició. Vea el motivo en los detalles.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>Detalles</value>
   </data>
@@ -236,7 +239,7 @@ Para volver a intentarlo, elija una versión o seleccione Buscar ahora (o ejecut
     <value>En uso en este equipo</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>La RAM que ocupan ahora la máquina virtual, el administrador de ventanas y las ventanas de las aplicaciones.</value>
+    <value>La RAM que ocupan ahora la máquina virtual, el administrador de ventanas, el representador de gráficos, las ventanas de apps y el servicio.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android no se está ejecutando, así que no ocupa memoria en este equipo.</value>
@@ -271,8 +274,17 @@ Para volver a intentarlo, elija una versión o seleccione Buscar ahora (o ejecut
   <data name="Role_AppWindow" xml:space="preserve">
     <value>Ventana de aplicación</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Servicio</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Otro proceso</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>Proceso {0}, {1} privados</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>Proceso {0}, {1} privados. Lo comparten todos los usuarios de este equipo.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>Informado hace {0} segundos</value>
@@ -779,11 +791,21 @@ DSA no los distribuye. Solo descarga el paquete público de LiteGapps cuando ust
     <value>Quitado: las aplicaciones de Google salen de Android en su próximo inicio.</value>
   </data>
   <data name="Gapps_ReinstallNeeded" xml:space="preserve">
-    <value>LiteGapps Core {0} para Android {1} ({2}), de un DSA anterior, ya no se usa, así que Android se inicia sin las aplicaciones de Google.
-Vuelva a instalar Google Play.</value>
+    <value>La imagen de LiteGapps Core {0} para Android {1} ({2}) debe volver a crearse, así que Android se inicia sin las apps de Google.
+DSA no pudo volver a descargar los paquetes para crearla y lo intentará de nuevo más tarde.
+Vuelve a instalar Google Play para hacerlo ahora.</value>
   </data>
   <data name="Gapps_Source" xml:space="preserve">
     <value>Descargado de LiteGapps: {0}</value>
+  </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Servicios de Google Play {0} del paquete de LiteGapps para Android {1}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>Los servicios de Google Play de este paquete no funcionan en este Android, por lo que el inicio de sesión de Google falla.
+La próxima vez que se inicie Android, DSA volverá a descargar los paquetes para este Android y para la siguiente versión de Android, y tomará los servicios del segundo. Vuelve a instalar Google Play para hacerlo ahora.
+Hasta entonces se sigue usando la imagen, y si DSA no puede descargarlos, lo intentará de nuevo más tarde.
+DSA no guarda ningún paquete descargado: los elimina en cuanto crea la imagen.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>ID de Android: {0}</value>
@@ -998,6 +1020,12 @@ Se aplican a todos los usuarios de este equipo, así que solo un administrador p
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA tiene licencia Apache License 2.0. Abra las licencias de todos los componentes que incluye.</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Ver la animación de arranque</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Reproduce la animación que aparece mientras Android se inicia, hasta que la cierre. Android no se inicia.</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Código fuente</value>
   </data>
@@ -1007,6 +1035,10 @@ No está afiliado a Microsoft ni a Google, ni cuenta con su respaldo o patrocini
   </data>
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android es una marca comercial de Google LLC.</value>
+  </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
   </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>No se pudo abrir la carpeta</value>
@@ -1868,7 +1900,7 @@ Aún no disponible: requiere un cambio en el framework de Android que esta compi
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Dónde va la pantalla completa que pide una aplicación, como el botón de un vídeo.
-En toda la pantalla, la barra de título aparece en el borde superior.
+En toda la pantalla, Alt muestra la barra de título.
 Prevalece la opción de la página Aplicaciones.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1876,6 +1908,32 @@ Prevalece la opción de la página Aplicaciones.</value>
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Dónde se muestra una aplicación cuando solo oculta sus barras, como hace un feed de vídeos cortos.</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>Barra de título en el borde superior</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>En pantalla completa, mostrar la barra de título cuando el puntero llega al borde superior de la pantalla.
+Desactivado de forma predeterminada para no tapar los juegos. Alt siempre muestra la barra de título y Esc la oculta.
+Prevalece la opción de la página Aplicaciones.</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>Barra de título en el borde superior</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>Si la pantalla completa de esta aplicación muestra la barra de título cuando el puntero llega al borde superior de la pantalla. Alt siempre la muestra y Esc la oculta.</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>Seguir la opción predeterminada (Activado)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>Seguir la opción predeterminada (Desactivado)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>Activado</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>Desactivado</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>En toda la pantalla</value>
@@ -2511,6 +2569,33 @@ Use Cambiar como administrador y Windows le pedirá permiso.</value>
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Cada solicitud queda en el registro del servicio con la aplicación, la hora, si se aprobó y el comando.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Quién aprueba las solicitudes de root</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Es una opción de su cuenta. Cambiar a Solo usted requiere la aprobación de un administrador una vez; volver atrás no la requiere.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>Un administrador (predeterminado)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Solo usted</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Activar las solicitudes de root</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Elija quién aprueba las solicitudes de root de sus aplicaciones de Android. Puede cambiarlo más tarde en esta página.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>El Control de cuentas de usuario pregunta a un administrador cada vez. Si aprueba otra cuenta, Windows Hello comprueba después que es usted.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>Cada vez, Windows Hello (o su contraseña de Windows) solo comprueba que es usted. Un administrador aprueba esta opción una vez.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Activar</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Elija el nivel de cada aplicación en la página Aplicaciones. Cada usuario elige para las aplicaciones de su propio Android.</value>
   </data>
@@ -2721,6 +2806,12 @@ Obtenga la compilación x86_64 o arm64-v8a de la aplicación.</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Abrir</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>No disponible mientras Google Play esté instalado: microG usa los mismos nombres de paquete. Quita primero Google Play.</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>No disponible mientras microG esté instalado: Google Play usa los mismos nombres de paquete. Desinstala primero microG.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Juegos</value>
   </data>
@@ -2743,16 +2834,212 @@ Obtenga la compilación x86_64 o arm64-v8a de la aplicación.</value>
     <value>Mantener el foco del juego</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>Las apps activadas abajo siguen funcionando al hacer clic en otra ventana, también los juegos que se pausan sin foco.
+    <value>La lista muestra tus juegos y las apps que añades con Añadir app.
+Las apps activadas abajo siguen funcionando al hacer clic en otra ventana, también los juegos que se pausan sin foco.
 Las teclas y el texto siguen yendo solo a la ventana que está usando.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>Seleccionar todo</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>Aún no hay ninguna app instalada en Android.</value>
+    <value>No hay juegos instalados en Android. Usa Añadir app para poner otras apps en la lista.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Juego · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>Añadir app</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>Elige las apps que quieres añadir</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>Buscar apps</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>Añadir</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>Cancelar</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>Todas las apps instaladas ya están en la lista.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>Ninguna app coincide con la búsqueda.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>Quitar</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>Añadida · {0}</value>
+  </data>
+  <data name="GamesControllersHeader.Text" xml:space="preserve">
+    <value>Mandos de juego</value>
+  </data>
+  <data name="GamesControllersIntro.Text" xml:space="preserve">
+    <value>Mandos que Windows reconoce. Los conectados a Android llegan a la app de la ventana que estás usando.</value>
+  </data>
+  <data name="GamesControllersNone.Text" xml:space="preserve">
+    <value>No hay ningún mando conectado.</value>
+  </data>
+  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
+    <value>Los mandos se leen cuando inicias sesión en el escritorio.</value>
+  </data>
+  <data name="GamesController_Detail" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="GamesController_Battery" xml:space="preserve">
+    <value>Batería: aprox. {0} %</value>
+  </data>
+  <data name="GamesControllerLink_Wired" xml:space="preserve">
+    <value>Con cable</value>
+  </data>
+  <data name="GamesControllerLink_Wireless" xml:space="preserve">
+    <value>Inalámbrico</value>
+  </data>
+  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
+    <value>Bluetooth</value>
+  </data>
+  <data name="GamesControllerLink_Unknown" xml:space="preserve">
+    <value>Conexión desconocida</value>
+  </data>
+  <data name="GamesControllerAndroid.Text" xml:space="preserve">
+    <value>Conectar a Android</value>
+  </data>
+  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
+    <value>Prueba de entrada</value>
+  </data>
+  <data name="GamesControllerTest_Values" xml:space="preserve">
+    <value>Botones: {0}
+Stick izquierdo {1}, {2} · Stick derecho {3}, {4}
+Gatillos {5}, {6}</value>
+  </data>
+  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
+    <value>ninguno</value>
+  </data>
+  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
+    <value>Vibrar</value>
+  </data>
+  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
+    <value>Asignación de teclado a toques</value>
+  </data>
+  <data name="GamesKeyMapCard.Header" xml:space="preserve">
+    <value>Asignaciones de teclas</value>
+  </data>
+  <data name="GamesKeyMapCard.Description" xml:space="preserve">
+    <value>Juega con teclado y ratón a juegos que solo aceptan toques. Abre un juego y pulsa Ctrl+Shift+E, o elige Asignación de teclas
+en su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ctrl+Shift+H muestra u oculta las teclas.</value>
+  </data>
+  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
+    <value>Importar</value>
+  </data>
+  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
+    <value>Exportar</value>
+  </data>
+  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
+    <value>Eliminar</value>
+  </data>
+  <data name="GamesKeyMapNone.Text" xml:space="preserve">
+    <value>Ningún juego tiene aún una asignación de teclas.</value>
+  </data>
+  <data name="GamesKeyMap_Detail" xml:space="preserve">
+    <value>{0} controles: {1}</value>
+  </data>
+  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
+    <value>Exportar la asignación de teclas</value>
+  </data>
+  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
+    <value>Importar una asignación de teclas</value>
+  </data>
+  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
+    <value>Asignaciones de teclas de DSA (*.json)</value>
+  </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>La directiva de la organización bloqueó esta instalación</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>No se puede instalar {0} en este equipo: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>Administrado por tu organización</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>Administración</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>No se hizo el cambio</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>Esperando la aprobación de un administrador</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>Este cambio permite más aplicaciones, así que Windows pide la aprobación de un administrador del equipo. Se aplica al aprobarse.</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>Instalación de aplicaciones</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>Qué aplicaciones puede instalar Android en este equipo, para todos los usuarios. Un modo más abierto requiere aprobación.</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>Abierto</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>Se permite toda instalación, venga de donde venga la aplicación.</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>Bloquear APK externos</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>Solo aplicaciones de tiendas instaladas y APK cuyo firmante esté en la lista de permitidos.</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>Solo la lista de permitidos</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>Solo aplicaciones cuyo firmante esté en la lista de permitidos, también las de tiendas.</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>Firmantes permitidos</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>Las aplicaciones firmadas con estos certificados se instalan en los modos restringidos: todas o solo un paquete.</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>Aún no hay firmantes en la lista de permitidos.</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>Todas las aplicaciones que firma este certificado</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>SHA-256 del certificado: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>Quitar</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>Agregar un firmante</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>Pega el SHA-256 del certificado y, para permitir solo una aplicación, su paquete. Agregar requiere aprobación.</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256, 64 dígitos hexadecimales (se admiten dos puntos)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>SHA-256 del certificado</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>Nombre del paquete (opcional), como com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>Nombre del paquete</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>Agregar</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>El SHA-256 de un certificado tiene 64 dígitos hexadecimales (0 a 9 y A a F), con o sin dos puntos.</value>
   </data>
 </root>

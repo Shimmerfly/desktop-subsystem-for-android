@@ -329,6 +329,21 @@ Jede Anfrage wird im Dienstprotokoll festgehalten, mit der App, der Uhrzeit, dem
 sie genehmigt wurde. Wer die Funktion ausschaltet, verbirgt `su` sofort vor jeder App, ohne
 Neustart.
 
+### Unter Linux (noch nicht veröffentlicht)
+
+Unter Linux fragt polkit nach dem Passwort eines Administrators. polkit sagt DSA nicht, welcher
+Administrator genehmigt hat; nur die eigene Zeile von polkit im Systemprotokoll nennt ihn. polkit
+nach Version 126 schreibt diese Zeile auf der Stufe INFO, die polkit standardmäßig weglässt, sodass
+keine Aufzeichnung des genehmigenden Administrators bleibt. Findet DSA ein solches polkit, sagen es
+das Element **Root access** in den DSA-Einstellungen und `dsa settings`. Um die Aufzeichnung zu
+behalten, senken Sie die Protokollstufe von polkit auf INFO:
+
+```sh
+sudo busctl set-property org.freedesktop.PolicyKit1 /org/freedesktop/LogControl1 org.freedesktop.LogControl1 LogLevel s info
+```
+
+Das gilt bis zum Neustart von polkit. Die Zeilen stehen dann in `journalctl -t polkitd`.
+
 ---
 
 Android ist eine Marke von Google LLC. Windows ist eine Marke der Microsoft-Unternehmensgruppe.

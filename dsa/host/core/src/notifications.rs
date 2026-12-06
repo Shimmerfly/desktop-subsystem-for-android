@@ -296,6 +296,17 @@ impl RateLimit {
         due
     }
 
+    /// When [`RateLimit::due`] next has a notification to hand on: `None` while none waits.
+    pub fn next_due(&self) -> Option<Instant> {
+        if self.waiting.is_empty() {
+            None
+        } else if self.tokens > 0 {
+            Some(self.refilled)
+        } else {
+            self.refilled.checked_add(REFILL)
+        }
+    }
+
     /// Forgets every waiting notification, as when the guest stops.
     pub fn clear(&mut self) {
         self.waiting.clear();

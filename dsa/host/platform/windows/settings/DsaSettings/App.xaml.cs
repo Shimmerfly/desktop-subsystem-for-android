@@ -7,7 +7,7 @@ namespace Dsa.Settings;
 public partial class App : Application
 {
     internal static ITextSource Text { get; } = new ResourceText();
-    private static readonly ProcessDsaCli Cli = new(ProcessDsaCli.Locate(AppContext.BaseDirectory));
+    internal static readonly ProcessDsaCli Cli = new(ProcessDsaCli.Locate(AppContext.BaseDirectory));
     internal static DsaService Service { get; } = new(Cli);
     // Each page's view model is made when it is first used, not all of them at start: a
     // window that shows one page holds that page's state alone. The UI thread is the only
@@ -34,7 +34,7 @@ public partial class App : Application
     internal static WidgetsViewModel Widgets => _widgets ??= new(Service, Text, Cli);
     internal static DeviceIdentityViewModel DeviceIdentity => _deviceIdentity ??= new(Cli, Service, Text);
     internal static BackgroundViewModel Background => _background ??= new(Service, Text);
-    internal static GamesViewModel Games => _games ??= new(Service, Text);
+    internal static GamesViewModel Games => _games ??= new(Service, Text, Cli);
     internal static AndroidVersionViewModel AndroidVersion => _androidVersion ??= new(Cli, Text);
 
     /// <summary>The argument that names an APK to install. Earlier releases associated APK files

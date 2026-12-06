@@ -4,18 +4,23 @@
 //! one that shows the location switch and the per-app prompt), so the user's own location
 //! settings apply to DSA as to any app. DSA names itself `dsa`, the desktop file the package
 //! installs. The client runs only while Android wants a location
-//! ([`dsa_host_core::location::follow`]) and is stopped as soon as it does not.
+//! ([`dsa_host_core::location::follow`]) and is stopped as soon as it does not. Each new
+//! position comes from the client's `LocationUpdated` signal. While the location is refused,
+//! the desktop's change of it is heard from GeoClue's manager (`AvailableAccuracyLevel`, which
+//! the agent sets from the location switch) and from the permission store's `Changed` for
+//! the location table, which keeps the per-app answer. Nothing is read on a timer.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use dsa_host_core::queue::Sender;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use dsa_host_core::location::{self, Access, Fix, LocationEvent, LocationProvider};
+use dsa_host_core::follower::ServiceStarts;
+use dsa_host_core::location::{self, Access, AccessWatch, Fix, LocationEvent, LocationProvider};
 use dsa_transport::Connector;
 use zbus::blocking::Connection;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 use super::dbus::{failure_of, proxy, Failure};
 use super::Log;
@@ -36,16 +41,119 @@ const ACCURACY_EXACT: u32 = 8;
 const BUILD: &str = "dsa-devices location";
 
 /// Gives the user's Android the computer's location until `stop` is set.
-pub fn follow(mut connector: Box<dyn Connector>, stop: Arc<AtomicBool>, log: Log) {
+pub fn follow(
+    mut connector: Box<dyn Connector>,
+    mut starts: Box<dyn ServiceStarts>,
+    stop: dsa_transport::Stop,
+    log: Log,
+) {
     let mut provider = GeoClue::default();
     let log = move |line: &str| log(line);
-    location::follow(&mut *connector, BUILD, &mut provider, &stop, &log);
+    location::follow(
+        &mut *connector,
+        &mut *starts,
+        BUILD,
+        &mut provider,
+        &stop,
+        &log,
+    );
+}
+
+/// The desktop's permission store, where the location portal and GNOME's agent keep each
+/// app's answer.
+const PERMISSION_STORE: &str = "org.freedesktop.impl.portal.PermissionStore";
+const PERMISSION_STORE_PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+
+/// GeoClue2's client while it runs: its connection, its path, and the thread that reads its
+/// signals.
+struct Running {
+    connection: Connection,
+    client_path: String,
+    thread: JoinHandle<()>,
 }
 
 /// GeoClue2's client, running while Android wants a location.
 #[derive(Default)]
 pub struct GeoClue {
-    running: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+    running: Option<Running>,
+}
+
+/// A thread that waits on a bus for a signal and calls `changed` for each that `matters`.
+/// Dropping it closes its connection, which ends the thread.
+struct SignalWatch {
+    connection: Connection,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl SignalWatch {
+    fn start(
+        connection: Connection,
+        destination: &'static str,
+        path: &str,
+        interface: &'static str,
+        signal: &'static str,
+        matters: fn(&zbus::Message) -> bool,
+        changed: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<SignalWatch, String> {
+        let source = proxy(&connection, destination, path.to_string(), interface)?;
+        let signals = source
+            .receive_signal(signal)
+            .map_err(|e| format!("{destination} gives no {signal}: {e}"))?;
+        let thread = thread::Builder::new()
+            .name("dsa-location-access".into())
+            .spawn(move || {
+                for message in signals {
+                    if matters(&message) {
+                        changed();
+                    }
+                }
+            })
+            .map_err(|e| format!("cannot start the location permission's watch: {e}"))?;
+        Ok(SignalWatch {
+            connection,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for SignalWatch {
+    fn drop(&mut self) {
+        // Closing the connection ends its signal stream, and with it the thread.
+        let _ = self.connection.clone().close();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Whether a `PropertiesChanged` of GeoClue's manager names the accuracy the agent allows.
+fn accuracy_changed(message: &zbus::Message) -> bool {
+    type Change = (String, HashMap<String, OwnedValue>, Vec<String>);
+    message
+        .body()
+        .deserialize::<Change>()
+        .is_ok_and(|(interface, changed, invalidated)| {
+            interface == MANAGER
+                && (changed.contains_key("AvailableAccuracyLevel")
+                    || invalidated
+                        .iter()
+                        .any(|name| name == "AvailableAccuracyLevel"))
+        })
+}
+
+/// Whether a permission store's `Changed` is of the location table.
+fn location_table(message: &zbus::Message) -> bool {
+    message
+        .body()
+        .deserialize::<(
+            String,
+            String,
+            bool,
+            OwnedValue,
+            HashMap<String, Vec<String>>,
+        )>()
+        .is_ok_and(|(table, ..)| table == "location")
 }
 
 /// GeoClue says "unknown" with these.
@@ -137,54 +245,96 @@ impl LocationProvider for GeoClue {
             let why = format!("GeoClue's client cannot be set up: {e}");
             return Err((access_of(&why), why));
         }
+
+        // Subscribed before the start, so the first position is not missed.
+        let updates = client
+            .receive_signal("LocationUpdated")
+            .map_err(|e| unavailable(format!("GeoClue gives no location updates: {e}")))?;
         client.call::<_, _, ()>("Start", &()).map_err(|e| {
             let why = format!("GeoClue does not give DSA the location: {e}");
             (access_of(&why), why)
         })?;
 
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread_stop = Arc::clone(&stop);
-        let poll = interval.clamp(Duration::from_millis(200), Duration::from_secs(1));
+        let reader = connection.clone();
         let thread = thread::Builder::new()
             .name("dsa-geoclue".into())
             .spawn(move || {
-                let mut last = String::new();
-                while !thread_stop.load(Ordering::Relaxed) {
-                    match client.get_property::<OwnedObjectPath>("Location") {
-                        Ok(path) if path.as_str() != "/" && path.as_str() != last => {
-                            last = path.as_str().to_string();
-                            match read_fix(&connection, &last) {
-                                Ok(fix) => {
-                                    if events.send(LocationEvent::Fix(fix)).is_err() {
-                                        break;
-                                    }
-                                }
-                                Err(why) => eprintln!("location: {why}"),
+                for message in updates {
+                    let Ok((_, new)) = message
+                        .body()
+                        .deserialize::<(OwnedObjectPath, OwnedObjectPath)>()
+                    else {
+                        continue;
+                    };
+                    if new.as_str() == "/" {
+                        continue;
+                    }
+                    match read_fix(&reader, new.as_str()) {
+                        Ok(fix) => {
+                            if events.send(LocationEvent::Fix(fix)).is_err() {
+                                break;
                             }
                         }
-                        Ok(_) => {}
-                        Err(e) => {
-                            let why = format!("GeoClue's client ended: {e}");
-                            let _ = events.send(LocationEvent::Status {
-                                access: access_of(&why),
-                                detail: why,
-                            });
-                            break;
-                        }
+                        Err(why) => eprintln!("location: {why}"),
                     }
-                    thread::sleep(poll);
                 }
-                let _ = client.call::<_, _, ()>("Stop", &());
             })
             .map_err(|e| unavailable(format!("cannot start the location's thread: {e}")))?;
-        self.running = Some((stop, thread));
+        self.running = Some(Running {
+            connection,
+            client_path,
+            thread,
+        });
         Ok(())
     }
 
     fn stop(&mut self) {
-        if let Some((stop, thread)) = self.running.take() {
-            stop.store(true, Ordering::Relaxed);
-            let _ = thread.join();
+        if let Some(running) = self.running.take() {
+            if let Ok(client) = proxy(&running.connection, SERVICE, running.client_path, CLIENT) {
+                let _ = client.call::<_, _, ()>("Stop", &());
+            }
+            // Closing the connection ends the signal stream the thread reads.
+            let _ = running.connection.clone().close();
+            let _ = running.thread.join();
+        }
+    }
+
+    fn watch_access(
+        &mut self,
+        changed: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<AccessWatch, String> {
+        let changed: Arc<dyn Fn() + Send + Sync> = Arc::from(changed);
+        let manager = Connection::system()
+            .map_err(|e| e.to_string())
+            .and_then(|system| {
+                SignalWatch::start(
+                    system,
+                    SERVICE,
+                    MANAGER_PATH,
+                    PROPERTIES,
+                    "PropertiesChanged",
+                    accuracy_changed,
+                    Arc::clone(&changed),
+                )
+            });
+        let store = Connection::session()
+            .map_err(|e| e.to_string())
+            .and_then(|session| {
+                SignalWatch::start(
+                    session,
+                    PERMISSION_STORE,
+                    PERMISSION_STORE_PATH,
+                    PERMISSION_STORE,
+                    "Changed",
+                    location_table,
+                    changed,
+                )
+            });
+        match (manager, store) {
+            (Err(manager), Err(store)) => Err(format!(
+                "neither GeoClue ({manager}) nor the permission store ({store}) can be followed"
+            )),
+            (manager, store) => Ok(Box::new((manager.ok(), store.ok()))),
         }
     }
 }

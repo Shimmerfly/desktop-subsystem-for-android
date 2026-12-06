@@ -14,7 +14,7 @@ diff --git a/drivers/nvdimm/pmem.c b/drivers/nvdimm/pmem.c
 +++ b/drivers/nvdimm/pmem.c
 @@ -8,6 +8,7 @@
   */
-
+ 
  #include <linux/blkdev.h>
 +#include <linux/crc32.h>
  #include <linux/pagemap.h>
@@ -23,7 +23,7 @@ diff --git a/drivers/nvdimm/pmem.c b/drivers/nvdimm/pmem.c
 @@ -454,6 +455,66 @@ static const struct dev_pagemap_ops fsdax_pagemap_ops = {
  	.memory_failure		= pmem_pagemap_memory_failure,
  };
-
+ 
 +/* The start of a GPT header, which sits in the disk's second sector. */
 +struct pmem_gpt_header {
 +	__le64 signature;
@@ -95,11 +95,11 @@ diff --git a/drivers/nvdimm/pmem.c b/drivers/nvdimm/pmem.c
 +	bool image_only;
  	void *addr;
  	int rc;
-
+ 
 @@ -493,12 +556,32 @@ static int pmem_attach_disk(struct device *dev,
  			return rc;
  	}
-
+ 
 +	/*
 +	 * A read-only region's raw namespace with page structs holds one disk image the host
 +	 * maps read only: map that image, not the whole region (pmem_disk_image_bytes()).
@@ -111,7 +111,7 @@ diff --git a/drivers/nvdimm/pmem.c b/drivers/nvdimm/pmem.c
 +
  	/* we're attaching a block device, disable raw namespace access */
  	devm_namespace_disable(dev, ndns);
-
+ 
  	dev_set_drvdata(dev, pmem);
  	pmem->phys_addr = res->start;
  	pmem->size = resource_size(res);

@@ -11,9 +11,15 @@
 typedef struct AIBinder AIBinder;
 typedef int32_t binder_status_t;
 typedef int32_t binder_exception_t;
+typedef struct AServiceManager_NotificationRegistration AServiceManager_NotificationRegistration;
+typedef void (*AServiceManager_onRegister)(const char* instance, AIBinder* registered, void* cookie);
 
 binder_status_t AServiceManager_addService(AIBinder* binder, const char* instance) { return -1; }
+binder_status_t AServiceManager_registerLazyService(AIBinder* binder, const char* instance) { return -1; }
 AIBinder* AServiceManager_checkService(const char* instance) { return 0; }
+AServiceManager_NotificationRegistration* AServiceManager_registerForServiceNotifications(
+    const char* instance, AServiceManager_onRegister onRegister, void* cookie) { return 0; }
+void AServiceManager_NotificationRegistration_delete(AServiceManager_NotificationRegistration* notification) {}
 bool ABinderProcess_setThreadPoolMaxThreadCount(uint32_t numThreads) { return false; }
 void ABinderProcess_startThreadPool(void) {}
 void ABinderProcess_joinThreadPool(void) {}

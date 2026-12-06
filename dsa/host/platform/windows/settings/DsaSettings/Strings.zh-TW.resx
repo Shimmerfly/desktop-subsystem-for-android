@@ -114,6 +114,9 @@
   <data name="LastReason_Host" xml:space="preserve">
     <value>這台電腦無法執行 Android。這是電腦的問題，不是 Android 的問題，正在使用的 Android 版本會保留。原因請查看詳細資料。</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>Android 映像檔未通過驗證開機，因此 DSA 沒有啟動它。請查看詳細資料了解原因。</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>詳細資料</value>
   </data>
@@ -236,7 +239,7 @@ Android {2} 尚未完成啟動 ({3})。請再次啟動 Android 以將其開機�
     <value>這部電腦上使用中</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>虛擬機器、視窗管理員與應用程式視窗目前佔用的 RAM。</value>
+    <value>虛擬機器、視窗管理員、圖形轉譯器、應用程式視窗與服務目前佔用的 RAM。</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android 未在執行，因此不會佔用這部電腦的記憶體。</value>
@@ -271,8 +274,17 @@ Android {2} 尚未完成啟動 ({3})。請再次啟動 Android 以將其開機�
   <data name="Role_AppWindow" xml:space="preserve">
     <value>應用程式視窗</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>服務</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>其他處理程序</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>處理程序 {0}，私人 {1}</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>處理程序 {0}，私人 {1}。這部電腦的所有使用者共用。</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>{0} 秒前回報</value>
@@ -779,11 +791,21 @@ DSA 不會散布它們。只有在您要求時，才會下載公開的 LiteGapps
     <value>已移除：Google 的應用程式會在下次啟動 Android 時移除。</value>
   </data>
   <data name="Gapps_ReinstallNeeded" xml:space="preserve">
-    <value>來自舊版 DSA、適用於 Android {1} ({2}) 的 LiteGapps Core {0} 已不再使用，因此 Android 啟動時不含 Google 應用程式。
-請重新安裝 Google Play。</value>
+    <value>需要重新製作 LiteGapps Core {0}（Android {1}，{2}）的映像，因此 Android 啟動時沒有 Google 應用程式。
+DSA 無法重新下載製作映像所需的套件，稍後會再試。
+若要立即完成，請重新安裝 Google Play。</value>
   </data>
   <data name="Gapps_Source" xml:space="preserve">
     <value>從 LiteGapps 下載：{0}</value>
+  </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>來自 Android {1} 版 LiteGapps 套件的 Google Play 服務 {0}：{2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>此套件中的 Google Play 服務無法在這個 Android 上運作，因此 Google 登入會失敗。
+下次 Android 啟動時，DSA 會重新下載適用於此 Android 與下一個 Android 版本的套件，並從後者取得服務。若要立即完成，請重新安裝 Google Play。
+在此之前仍使用現有映像；如果 DSA 無法下載，會稍後再試。
+DSA 不保留任何已下載的套件：映像製作完成後立即刪除。</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID：{0}</value>
@@ -998,6 +1020,12 @@ DSA 不會散布它們。只有在您要求時，才會下載公開的 LiteGapps
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA 依 Apache License 2.0 授權。開啟其隨附的每個元件的授權。</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>檢視開機動畫</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>播放 Android 啟動時顯示的動畫，直到你關閉為止。不會啟動 Android。</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>原始程式碼</value>
   </data>
@@ -1007,6 +1035,10 @@ DSA 不會散布它們。只有在您要求時，才會下載公開的 LiteGapps
   </data>
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android 是 Google LLC 的商標。</value>
+  </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
   </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>無法開啟資料夾</value>
@@ -1868,7 +1900,7 @@ Android 的設定會顯示裝置名稱與晶片。型號名稱只顯示在這裡
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>應用程式的全螢幕要求 (例如影片的全螢幕按鈕) 顯示的位置。
-在整個螢幕上時，標題列會在頂端邊緣出現。
+在整個螢幕上時，按 Alt 鍵會顯示標題列。
 「應用程式」頁面上的個別設定優先。</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1876,6 +1908,32 @@ Android 的設定會顯示裝置名稱與晶片。型號名稱只顯示在這裡
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>應用程式只隱藏其列時 (例如短影片動態) 要顯示在何處。</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>頂端邊緣的標題列</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>全螢幕時，指標移到螢幕頂端邊緣就顯示標題列。
+預設為關閉，以免遮住遊戲。按 Alt 鍵一律會顯示標題列，按 Esc 鍵則隱藏。
+「應用程式」頁面上的個別設定優先。</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>頂端邊緣的標題列</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>此應用程式全螢幕時，指標移到螢幕頂端邊緣是否顯示標題列。按 Alt 鍵一律會顯示，按 Esc 鍵則隱藏。</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>依照預設值（開啟）</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>依照預設值（關閉）</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>開啟</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>關閉</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>在整個螢幕上</value>
@@ -2511,6 +2569,33 @@ Android 映像、其組建屬性與 SELinux 都會保持原狀。</value>
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>每次要求都會連同應用程式、時間、是否核准與指令一起保存在服務記錄中。</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>由誰核准 root 要求</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>這是您自己的設定。切換為僅限本人需要系統管理員核准一次，切換回來則不需要。</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>系統管理員 (預設)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>僅限本人</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>開啟 root 要求</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>選擇由誰核准您的 Android 應用程式的 root 要求。之後可以在此頁面變更。</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>每次要求都由使用者帳戶控制詢問系統管理員。如果是其他帳戶核准，接著會用 Windows Hello 驗證是您本人。</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>每次要求只用 Windows Hello (或您的 Windows 密碼) 驗證是您本人。此選擇需系統管理員核准一次。</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>開啟</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>請在「應用程式」頁面上為每個應用程式選擇等級。每位使用者為自己 Android 中的應用程式選擇。</value>
   </data>
@@ -2721,6 +2806,12 @@ Android 會拒絕安裝。</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>開啟</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>已安裝 Google Play 時無法使用：microG 使用相同的套件名稱。請先移除 Google Play。</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>已安裝 microG 時無法使用：Google Play 使用相同的套件名稱。請先解除安裝 microG。</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>遊戲</value>
   </data>
@@ -2743,16 +2834,212 @@ Android 會拒絕安裝。</value>
     <value>保持遊戲焦點</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>下方開啟的應用程式在你點選其他視窗時仍會繼續執行，失去焦點就會暫停的遊戲也會繼續。
+    <value>清單會顯示遊戲和你用「新增應用程式」加入的應用程式。
+下方開啟的應用程式在你點選其他視窗時仍會繼續執行，失去焦點就會暫停的遊戲也會繼續。
 按鍵和文字輸入仍只會傳送到你正在使用的視窗。</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>全選</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>Android 中還沒有安裝任何應用程式。</value>
+    <value>Android 中沒有安裝遊戲。可以用「新增應用程式」把其他應用程式加入清單。</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>遊戲 · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>新增應用程式</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>選擇要新增的應用程式</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>搜尋應用程式</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>新增</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>取消</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>所有已安裝的應用程式都已在清單中。</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>沒有符合搜尋的應用程式。</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>移除</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>已新增 · {0}</value>
+  </data>
+  <data name="GamesControllersHeader.Text" xml:space="preserve">
+    <value>遊戲控制器</value>
+  </data>
+  <data name="GamesControllersIntro.Text" xml:space="preserve">
+    <value>Windows 偵測到的控制器。連線到 Android 的控制器會輸入到您正在使用的視窗的應用程式。</value>
+  </data>
+  <data name="GamesControllersNone.Text" xml:space="preserve">
+    <value>未連線遊戲控制器。</value>
+  </data>
+  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
+    <value>登入桌面後即可讀取控制器。</value>
+  </data>
+  <data name="GamesController_Detail" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="GamesController_Battery" xml:space="preserve">
+    <value>電量約 {0}%</value>
+  </data>
+  <data name="GamesControllerLink_Wired" xml:space="preserve">
+    <value>有線</value>
+  </data>
+  <data name="GamesControllerLink_Wireless" xml:space="preserve">
+    <value>無線</value>
+  </data>
+  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
+    <value>藍牙</value>
+  </data>
+  <data name="GamesControllerLink_Unknown" xml:space="preserve">
+    <value>連線方式不明</value>
+  </data>
+  <data name="GamesControllerAndroid.Text" xml:space="preserve">
+    <value>連線到 Android</value>
+  </data>
+  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
+    <value>輸入測試</value>
+  </data>
+  <data name="GamesControllerTest_Values" xml:space="preserve">
+    <value>按鈕: {0}
+左搖桿 {1}, {2} · 右搖桿 {3}, {4}
+扳機 {5}, {6}</value>
+  </data>
+  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
+    <value>無</value>
+  </data>
+  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
+    <value>震動</value>
+  </data>
+  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
+    <value>鍵盤觸控對應</value>
+  </data>
+  <data name="GamesKeyMapCard.Header" xml:space="preserve">
+    <value>按鍵對應</value>
+  </data>
+  <data name="GamesKeyMapCard.Description" xml:space="preserve">
+    <value>用鍵盤和滑鼠玩只支援觸控的遊戲。開啟遊戲後按 Ctrl+Shift+E，或在視窗功能表中選擇按鍵對應。
+遊戲時按 Ctrl+Shift+K 開啟或關閉對應，按 Ctrl+Shift+H 顯示或隱藏按鍵提示。</value>
+  </data>
+  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
+    <value>匯入</value>
+  </data>
+  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
+    <value>匯出</value>
+  </data>
+  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
+    <value>刪除</value>
+  </data>
+  <data name="GamesKeyMapNone.Text" xml:space="preserve">
+    <value>還沒有遊戲設定按鍵對應。</value>
+  </data>
+  <data name="GamesKeyMap_Detail" xml:space="preserve">
+    <value>{0} 個控制項: {1}</value>
+  </data>
+  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
+    <value>匯出按鍵對應</value>
+  </data>
+  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
+    <value>匯入按鍵對應</value>
+  </data>
+  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
+    <value>DSA 按鍵對應 (*.json)</value>
+  </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>組織原則已封鎖此安裝</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>無法在這部電腦上安裝 {0}：{1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>由您的組織管理</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>管理</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>無法變更</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>正在等候系統管理員核准</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>此變更會允許更多應用程式，因此 Windows 會請這部電腦的系統管理員核准。核准後即生效。</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>應用程式安裝</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>決定這部電腦所有使用者的 Android 可以安裝哪些應用程式。放寬限制需要系統管理員核准。</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>全部允許</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>無論應用程式來自何處，都允許安裝。</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>封鎖外部 APK</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>只安裝來自已安裝商店的應用程式，以及簽署在允許清單中的 APK。</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>僅限允許清單</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>只安裝簽署在允許清單中的應用程式，來自商店的也一樣。</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>允許的簽署者</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>以這些憑證簽署的應用程式在限制模式下也能安裝。可允許憑證的所有應用程式，或只允許一個套件。</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>允許清單中還沒有簽署者。</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>此憑證簽署的所有應用程式</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>憑證 SHA-256：{0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>移除</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>新增簽署者</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>貼上憑證的 SHA-256；只允許某個應用程式時，再填寫套件名稱。新增需要系統管理員核准。</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256，64 位十六進位數（可含冒號）</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>憑證 SHA-256</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>套件名稱（選填），例如 com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>套件名稱</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>新增</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>憑證的 SHA-256 是 64 位十六進位數（0 到 9、A 到 F），可以帶冒號，也可以不帶。</value>
   </data>
 </root>

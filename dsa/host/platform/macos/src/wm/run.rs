@@ -40,18 +40,14 @@ use dsa_host_core::android_presence::{follow_in_background as follow_presence, S
 use dsa_host_core::compositor::window_sizing::{MANAGER_TICK, PRESENT_WAIT};
 use dsa_host_core::renderer::{spawn_supervisor_for, RendererHandler};
 use dsa_host_unix::renderer_launch::{CurrentFds, UnixLauncher};
+use dsa_transport::Stop;
 
-/// How long to wait for the service before trying again.
-const RETRY: Duration = Duration::from_secs(2);
 /// How often the manager looks at its timers: the same on every host.
 const TICK: Duration = MANAGER_TICK;
 /// How often the presenter looks for window hosts that are late: a fifth of the time one may
 /// take, so a late window host is let go within a fifth of [`PRESENT_WAIT`] of its deadline.
 /// (The Windows host waits for each answer on the frame's own thread instead.)
 const PRESENT_TICK: Duration = Duration::from_millis(PRESENT_WAIT.as_millis() as u64 / 5);
-/// How often the user's window settings for each app are read again.
-const APP_WINDOWS_EVERY: Duration = Duration::from_secs(30);
-
 /// Where the window manager finds what it serves.
 pub struct Places {
     /// The window hosts' socket.
@@ -135,11 +131,11 @@ struct MacPlatform {
     /// Held while the app bundles are being brought up to date.
     syncing: Arc<Mutex<()>>,
     /// Where the apps' requests to pin a shortcut go to be asked about.
-    pins: Sender<PinShortcutRequest>,
+    pins: super::notifications::Pins,
     /// The service's local API, which restarts Android when its graphics did not recover.
     host_api: PathBuf,
     /// DSA's own news for the Notification Center.
-    news: Sender<Notification>,
+    news: super::notifications::News,
 }
 
 impl MacPlatform {
@@ -252,8 +248,9 @@ impl Platform for MacPlatform {
     }
 }
 
-/// Follows the guest's tasks, reconnecting whenever the watch ends.
-fn watch_tasks(host_api: PathBuf, events: Sender<ManagerEvent>) {
+/// Follows the guest's tasks, reconnecting whenever the watch ends or the service starts
+/// listening again (its socket appearing), until `stop` comes.
+fn watch_tasks(host_api: PathBuf, events: Sender<ManagerEvent>, stop: Stop) {
     let _ = thread::Builder::new()
         .name("dsa-wm-tasks".into())
         .spawn(move || {
@@ -271,9 +268,8 @@ fn watch_tasks(host_api: PathBuf, events: Sender<ManagerEvent>) {
                         })
                         .is_ok()
                 },
-                &AtomicBool::new(false),
-                RETRY,
-                Duration::from_secs(1),
+                &stop,
+                &mut dsa_host_unix::socket_starts::SocketStarts::new(host_api.clone()),
                 &log,
             );
         });
@@ -284,22 +280,6 @@ fn watch_tasks(host_api: PathBuf, events: Sender<ManagerEvent>) {
 fn app_windows(host_api: &Path) -> Result<AppWindows, String> {
     let mut client = connect(host_api)?;
     client.app_windows().map_err(|e| e.to_string())
-}
-
-/// Reads the user's window settings for each app now and then.
-fn watch_app_windows(host_api: PathBuf, events: Sender<ManagerEvent>, stop: Arc<AtomicBool>) {
-    let _ = thread::Builder::new()
-        .name("dsa-wm-app-windows".into())
-        .spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                if let Ok(apps) = app_windows(&host_api) {
-                    if events.send(ManagerEvent::AppWindows(apps)).is_err() {
-                        return;
-                    }
-                }
-                thread::sleep(APP_WINDOWS_EVERY);
-            }
-        });
 }
 
 /// Sends the manager's requests to the guest. A request to end a task that does not get
@@ -337,7 +317,7 @@ fn serve_requests(
 /// Runs the window manager until `stop` is set, on the main thread: the widgets placed on the
 /// desktop are AppKit panels, which the main thread runs ([`super::widgets`]), and the rest
 /// runs on a thread of its own.
-pub fn run(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
+pub fn run(places: Places, stop: Stop) -> Result<(), String> {
     // One window manager per user: a second one leaves the first in charge.
     if std::os::unix::net::UnixStream::connect(&places.window_manager).is_ok() {
         log("another window manager is running for this user; this one ends");
@@ -354,7 +334,7 @@ pub fn run(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
     let host_api = places.host_api.clone();
     let done = Arc::new(AtomicBool::new(false));
     let manager = {
-        let (stop, done) = (Arc::clone(&stop), Arc::clone(&done));
+        let (stop, done) = (stop.clone(), Arc::clone(&done));
         thread::Builder::new()
             .name("dsa-wm-manager".into())
             .spawn(move || {
@@ -365,7 +345,7 @@ pub fn run(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
             .map_err(|e| format!("the window manager could not start: {e}"))?
     };
     // The widget panels run until the window manager stops or its manager ends.
-    if let Err(why) = super::widgets::run_main(host_api, Arc::clone(&stop), Arc::clone(&done)) {
+    if let Err(why) = super::widgets::run_main(host_api, stop.clone(), Arc::clone(&done)) {
         log(&format!("the widgets are not shown on the desktop: {why}"));
     }
     manager
@@ -374,7 +354,10 @@ pub fn run(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
 }
 
 /// The window manager but its widget panels, until `stop` is set.
-fn serve(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
+fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
+    // The threads below read the flag between pieces of work; the app windows' listener is
+    // ended by `stop_signal` itself, at once.
+    let stop = stop_signal.shared_flag();
     let ports = match SurfacePorts::check_in(WM_LABEL) {
         Ok(ports) => Some(ports),
         Err(why) => {
@@ -404,26 +387,14 @@ fn serve(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
             .env
             .push(("DSA_RENDERER".into(), places.renderer.display().to_string()));
     }
+    // Fed below, once the manager's events can carry the app window settings that come with it.
     let presence = SharedPresence::new();
-    {
-        let host_api = places.host_api.clone();
-        if let Err(why) = follow_presence(
-            move || connect(&host_api),
-            Arc::clone(&presence),
-            Arc::clone(&stop),
-        ) {
-            log(&format!(
-                "graphics: Android's state cannot be followed ({why}); the renderer starts \
-                 only once"
-            ));
-        }
-    }
     if let Err(why) = spawn_supervisor_for(
         Box::new(launcher),
         Arc::clone(&client) as Arc<dyn RendererHandler>,
         BUILD.to_string(),
         Arc::clone(&stop),
-        presence,
+        Arc::clone(&presence),
     ) {
         log(&format!(
             "graphics: the renderer cannot be started ({why}); task windows open but show no \
@@ -437,7 +408,7 @@ fn serve(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
         Arc::clone(&links),
         events.clone(),
         Arc::clone(&presenter),
-        Arc::clone(&stop),
+        stop_signal.clone(),
     )?;
     let (requests, to_send) = channel();
     serve_requests(
@@ -446,8 +417,34 @@ fn serve(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
         events.clone(),
         drawn.clone(),
     );
-    watch_tasks(places.host_api.clone(), events.clone());
-    watch_app_windows(places.host_api.clone(), events.clone(), Arc::clone(&stop));
+    watch_tasks(places.host_api.clone(), events.clone(), stop_signal.clone());
+    // Whether Android runs, from the service's watch of the status, which also says when the
+    // settings were saved: the app window settings are read when the watch begins and then.
+    {
+        let host_api = places.host_api.clone();
+        let starts = dsa_host_unix::socket_starts::SocketStarts::new(places.host_api.clone());
+        let settings_api = places.host_api.clone();
+        let settings_events = events.clone();
+        if let Err(why) = follow_presence(
+            move || connect(&host_api),
+            Box::new(starts),
+            presence,
+            stop_signal.clone(),
+            move || match app_windows(&settings_api) {
+                Ok(apps) => {
+                    let _ = settings_events.send(ManagerEvent::AppWindows(apps));
+                }
+                Err(why) => log(&format!(
+                    "the window settings of apps cannot be read: {why}"
+                )),
+            },
+        ) {
+            log(&format!(
+                "graphics: Android's state cannot be followed ({why}); the renderer starts \
+                 only once"
+            ));
+        }
+    }
     drop(events);
     let launcher = Arc::new(AppLauncher {
         folder: places.apps.clone(),
@@ -457,17 +454,16 @@ fn serve(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
         desktop: std::env::var_os("HOME")
             .map(|home| crate::shell::app_stubs::default_desktop(Path::new(&home))),
     });
-    let (pins, pin_requests) = channel();
-    let (news, news_posted) = channel();
+    let (pins, news, notification_work) = super::notifications::channels();
     super::notifications::show(
         places.host_api.clone(),
         places.user.root.join("notifications"),
-        Arc::clone(&stop),
-        pin_requests,
-        news_posted,
+        stop_signal.clone(),
+        &pins,
+        notification_work,
         Arc::clone(&launcher),
     );
-    super::clipboard::share(places.host_api.clone(), Arc::clone(&stop));
+    super::clipboard::share(places.host_api.clone(), stop_signal.clone());
     // Android that crashes is said in the Notification Center, as DSA's own news.
     {
         let news = Mutex::new(news.clone());
@@ -481,6 +477,9 @@ fn serve(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
             Box::new(UnixLocalConnector {
                 path: places.host_api.clone(),
             }),
+            Box::new(dsa_host_unix::socket_starts::SocketStarts::new(
+                places.host_api.clone(),
+            )),
             format!("{BUILD} crash watch"),
             Arc::new(crate::ui_language::current),
             tell,

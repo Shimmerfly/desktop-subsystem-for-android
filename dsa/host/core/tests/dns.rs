@@ -424,7 +424,7 @@ fn fr28_the_dns_port_answers_each_query_with_its_id() {
     let host = {
         let stop = Arc::clone(&stop);
         std::thread::spawn(move || {
-            let mut connection = listener.accept(Duration::from_secs(5)).unwrap();
+            let mut connection = listener.accept(Some(Duration::from_secs(5))).unwrap();
             serve_connection(connection.as_mut(), &service, &stop)
         })
     };

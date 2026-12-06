@@ -17,6 +17,15 @@ public class GappsViewModelTests
         "\"source\":\"https://sourceforge.net/projects/litegapps/files/litegapps/x86_64/36/core/2026-10-01/" +
         "LiteGapps-core-x86_64-16.0-20261001-official.zip/download\",\"md5\":\"ea9945a6d63849fa9e51782edfe613a4\"}";
 
+    /// <summary>An Android 16 package whose Google Play services came from the Android 17 one.</summary>
+    private const string PackageWithServices =
+        "{\"variant\":\"core\",\"version\":\"20261001\",\"android_version\":\"16.0\",\"sdk\":36," +
+        "\"arch\":\"x86_64\",\"file\":\"LiteGapps-core-x86_64-16.0-20261001-official.zip\"," +
+        "\"source\":\"https://example.com/16.zip\",\"md5\":\"ea9945a6d63849fa9e51782edfe613a4\"," +
+        "\"services\":{\"version\":\"20261001\",\"android_version\":\"17.0\",\"sdk\":37," +
+        "\"file\":\"LiteGapps-core-x86_64-17.0-20261001-official.zip\",\"source\":\"https://example.com/17.zip\"," +
+        "\"md5\":\"0ba555455f04e4a667ebac137fbe4c02\",\"services_version\":\"26.26.34\"}}";
+
     private static string Json(bool value) => value ? "true" : "false";
 
     private static string Android(bool installed, bool active, string deviceId = "") =>
@@ -109,6 +118,47 @@ public class GappsViewModelTests
         Assert.Equal("installed 20261001 16.0 x86_64", vm.GappsStatus);
         Assert.Equal("from LiteGapps-core-x86_64-16.0-20261001-official.zip", vm.GappsSource);
         Assert.Equal("id 3987654321012345678", vm.GappsDeviceIdText);
+    }
+
+    [Fact]
+    public async Task Fr32_android16_shows_both_packages_google_play_came_from()
+    {
+        var status = Status(PackageWithServices, Android(true, true), false);
+        var vm = new SettingsViewModel(new DsaService(Cli(status)), new FormatText());
+        await vm.LoadAsync();
+        Assert.Equal("from LiteGapps-core-x86_64-16.0-20261001-official.zip", vm.GappsSource);
+        Assert.True(vm.HasGappsServicesSource);
+        Assert.Equal("services 26.26.34 17.0 LiteGapps-core-x86_64-17.0-20261001-official.zip",
+            vm.GappsServicesSource);
+        var services = vm.Gapps!.Package!.Services!;
+        Assert.Equal(37, services.Sdk);
+        Assert.False(vm.GappsServicesUpdateNeeded);
+        Assert.False(vm.CanInstallGapps);
+    }
+
+    [Fact]
+    public async Task Fr32_an_android16_install_from_before_offers_install_to_replace_play_services()
+    {
+        // The status a service reports for an Android 16 install that still has the package's
+        // own Google Play services, which do not work there.
+        var status = Status(Package, Android(true, true), false)
+            .Replace("\"restart_needed\":false", "\"restart_needed\":false,\"services_update_needed\":true");
+        var cli = Cli(status).Answer("gapps install --json", Status(PackageWithServices, Android(true, true), true));
+        var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
+        await vm.LoadAsync();
+        Assert.True(vm.GappsServicesUpdateNeeded);
+        Assert.Equal("Gapps_ServicesUpdateNeeded", vm.GappsServicesUpdateText);
+        Assert.False(vm.HasGappsServicesSource);
+        Assert.True(vm.CanInstallGapps, "installing again replaces them");
+        Assert.True(vm.CanRemoveGapps);
+
+        await vm.InstallGappsAsync();
+        Assert.Contains("gapps install --json", cli.Calls);
+        Assert.False(vm.GappsServicesUpdateNeeded);
+        Assert.Equal("", vm.GappsServicesUpdateText);
+        Assert.True(vm.HasGappsServicesSource);
+        Assert.Equal(GappsState.RestartPending, vm.GappsState);
+        Assert.False(vm.CanInstallGapps);
     }
 
     [Fact]
@@ -251,6 +301,7 @@ public class GappsViewModelTests
         {
             "Gapps_Installed" => "installed {0} {1} {2}",
             "Gapps_Source" => "from {0}",
+            "Gapps_ServicesSource" => "services {0} {1} {2}",
             "Gapps_DeviceId" => "id {0}",
             _ => key,
         };

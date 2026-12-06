@@ -147,6 +147,32 @@ extern "C" {
         ciphertext: CFTypeRef,
         error: *mut CFTypeRef,
     ) -> CFTypeRef;
+    // The owner check's key: a Secure Enclave key that signs only after the person at the Mac
+    // confirms it is them, and the agent's check of its signatures.
+    pub static kSecAttrAccessibleWhenUnlockedThisDeviceOnly: CFTypeRef;
+    pub static kSecAttrKeyClass: CFTypeRef;
+    pub static kSecAttrKeyClassPublic: CFTypeRef;
+    pub static kSecUseAuthenticationContext: CFTypeRef;
+    pub static kSecKeyAlgorithmECDSASignatureMessageX962SHA256: CFTypeRef;
+    pub fn SecKeyCreateSignature(
+        key: CFTypeRef,
+        algorithm: CFTypeRef,
+        data: CFTypeRef,
+        error: *mut CFTypeRef,
+    ) -> CFTypeRef;
+    pub fn SecKeyVerifySignature(
+        key: CFTypeRef,
+        algorithm: CFTypeRef,
+        signed_data: CFTypeRef,
+        signature: CFTypeRef,
+        error: *mut CFTypeRef,
+    ) -> u8;
+    pub fn SecKeyCopyExternalRepresentation(key: CFTypeRef, error: *mut CFTypeRef) -> CFTypeRef;
+    pub fn SecKeyCreateWithData(
+        key_data: CFTypeRef,
+        attributes: CFTypeRef,
+        error: *mut CFTypeRef,
+    ) -> CFTypeRef;
     fn SecCopyErrorMessageString(status: i32, reserved: *mut c_void) -> CFTypeRef;
     fn SecTaskCreateFromSelf(alloc: CFTypeRef) -> CFTypeRef;
     fn SecTaskCopyValueForEntitlement(

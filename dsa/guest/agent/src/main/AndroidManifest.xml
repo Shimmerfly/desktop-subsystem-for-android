@@ -11,9 +11,9 @@
   notifications to the host. An accessibility service (platform/HostAccessibilityService.kt)
   is enabled only while a host accessibility client watches a task. It is also the guest's
   widget host (platform/AndroidWidgets.kt), which draws the widgets the user placed on the
-  host's desktop. Its print service (platform/HostPrintService.kt) sends what apps print to the
-  host's printers. Its text-to-speech engine (platform/HostTextToSpeechService.kt), speech
-  recognition service (platform/HostRecognitionService.kt) and spell checker
+  host's desktop. Its print screen (platform/HostPrintActivity.kt) takes Android's print dialog,
+  so an app that prints opens the host's print dialog only. Its text-to-speech engine
+  (platform/HostTextToSpeechService.kt), speech recognition service (platform/HostRecognitionService.kt) and spell checker
   (platform/HostSpellCheckerService.kt) are the guest's defaults and answer with the host's
   voices, speech recognition and spell checker. It is the guest's network location provider, and without Google Play its
   geocode provider, both answered by the host (platform/HostNetworkLocationService.kt,
@@ -66,6 +66,8 @@
     <uses-permission android:name="android.permission.ACT_AS_PACKAGE_FOR_ACCESSIBILITY" />
     <!-- Reading the label and launcher activity of any app. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- Recording the print jobs the agent's print screen takes in the print spooler. -->
+    <uses-permission android:name="android.permission.BIND_PRINT_SPOOLER_SERVICE" />
     <!--
       Reading the Google Services Framework Android ID, which Google's page for uncertified
       devices asks for, once the user has installed Google Play. Google's services framework
@@ -103,6 +105,19 @@
     <uses-permission android:name="android.permission.READ_DROPBOX_DATA" />
     <!-- Installing the APKs the host sends, without asking the user to confirm each one. -->
     <uses-permission android:name="android.permission.INSTALL_PACKAGES" />
+    <!--
+      Being Android's required package verifier, which every install waits for: the package
+      manager sends PACKAGE_NEEDS_VERIFICATION only to a system app that holds this, and takes
+      the answer (verifyPendingInstall) only from one. The host decides each install by the
+      computer's install policy (platform/AndroidInstallVerifier.kt).
+    -->
+    <uses-permission android:name="android.permission.PACKAGE_VERIFICATION_AGENT" />
+    <!--
+      Setting the ensure_verify_apps user restriction while installs are restricted, so adb
+      cannot skip the verifier. An install the agent leaves unanswered is refused by the
+      patched package manager, not by this restriction.
+    -->
+    <uses-permission android:name="android.permission.MANAGE_USERS" />
     <!--
       Putting an installed app's expansion (OBB) files in its folder under Android/obb/: Android
       opens those folders to an installer only while it holds the storage permissions too.
@@ -188,6 +203,22 @@
     -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_ROUTING" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!--
+      Turning Android's Bluetooth adapter on while an app uses Bluetooth and off after,
+      bonding with the devices the host has paired, and confirming Android's side of a pairing
+      the host has already agreed to. The agent follows the apps' permissions to know which
+      use Bluetooth, their companion device associations (MANAGE_COMPANION_DEVICES), and
+      their foreground services of the connected device type (the activity manager's process
+      observer, SET_ACTIVITY_WATCHER, a signature permission the platform-signed agent holds).
+    -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_PRIVILEGED" />
+    <uses-permission android:name="android.permission.OBSERVE_GRANT_REVOKE_PERMISSIONS" />
+    <uses-permission android:name="android.permission.MANAGE_COMPANION_DEVICES" />
+    <uses-permission android:name="android.permission.SET_ACTIVITY_WATCHER" />
 
     <!--
       The agent's own windows draw in software (hardwareAccelerated false), so it holds no GPU
@@ -367,20 +398,26 @@
         </service>
 
         <!--
-          The guest's print service: it offers the host's printers in Android's print dialog
-          and hands each job's PDF to the agent, which sends it to the host, where the host's
-          print dialog picks the printer (platform/HostPrintService.kt). Only the print spooler
-          may bind it, and it runs in the agent's process.
+          The print dialog an app opens when it prints: the agent's screen takes it in place of
+          the print spooler's (platform/HostPrintActivity.kt), so the host's print dialog is the
+          only one the user sees. The filter is the spooler's, at a higher priority, which
+          Android grants a privileged app; like the spooler's, only the system may open it, and
+          it opens over the app's own window. It shows nothing and keeps its screen through
+          every configuration change, as the spooler's does.
         -->
-        <service
-            android:name=".platform.HostPrintService"
+        <activity
+            android:name=".platform.HostPrintActivity"
             android:exported="true"
-            android:label="@string/print_service_name"
-            android:permission="android.permission.BIND_PRINT_SERVICE">
-            <intent-filter>
-                <action android:name="android.printservice.PrintService" />
+            android:permission="android.permission.BIND_PRINT_SPOOLER_SERVICE"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:enableOnBackInvokedCallback="true"
+            android:configChanges="mcc|mnc|touchscreen|navigation|screenLayout|screenSize|smallestScreenSize|orientation|locale|keyboard|keyboardHidden|fontScale|uiMode|layoutDirection|density">
+            <intent-filter android:priority="1">
+                <action android:name="android.print.PRINT_DIALOG" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="printjob" android:pathPattern="*" />
             </intent-filter>
-        </service>
+        </activity>
 
         <!--
           The guest's text-to-speech engine: it lists the host's voices and speaks with them,
@@ -554,5 +591,21 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!--
+          Android's required package verifier (platform/AndroidInstallVerifier.kt): every
+          install, by any path, waits for its answer, which the host gives by the computer's
+          install policy. Only the platform holds BIND_PACKAGE_VERIFIER, so only the package
+          manager can send it the broadcast.
+        -->
+        <receiver
+            android:name=".platform.InstallVerificationReceiver"
+            android:directBootAware="true"
+            android:exported="true"
+            android:permission="android.permission.BIND_PACKAGE_VERIFIER">
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_NEEDS_VERIFICATION" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

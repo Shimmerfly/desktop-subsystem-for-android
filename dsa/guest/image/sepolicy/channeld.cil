@@ -136,6 +136,11 @@
 (allow dsa_channeld dsa_video_pictures_prop (property_service (set)))
 (allow dsa_channeld dsa_video_pictures_prop (file (read open getattr map)))
 
+; The same for the memory the host shares for print documents: vendor.dsa.print_documents (its
+; type, dsa_print_documents_prop, is in memory.cil), which only the daemon may set.
+(allow dsa_channeld dsa_print_documents_prop (property_service (set)))
+(allow dsa_channeld dsa_print_documents_prop (file (read open getattr map)))
+
 ; The same for the graphics memory the host shares: vendor.dsa.graphics_memory (its type,
 ; dsa_graphics_memory_prop, is in memory.cil), which only the daemon may set.
 (allow dsa_channeld dsa_graphics_memory_prop (property_service (set)))
@@ -144,6 +149,35 @@
 ; The gradual trim skips a guest under memory pressure, which the daemon reads from the
 ; kernel's pressure stall information.
 (allow dsa_channeld proc_pressure_mem (file (read open getattr)))
+;
+; The pressure reports to the host wait on the kernel instead of sampling: the daemon writes a
+; stall trigger ("some 50000 1000000") to /proc/pressure/memory and polls it for POLLPRI, as
+; lmkd does. init makes the file system's and writable by its group (init.rc), and the daemon
+; runs as system.
+(allow dsa_channeld proc_pressure_mem (file (write)))
+;
+; The pageout after a wake and the pressure reports learn that an app's process started,
+; exited, froze or thawed from the cgroup v2 groups Android makes for each
+; (/sys/fs/cgroup[/apps|/system]/uid_<uid>/pid_<pid>): the daemon lists the uid folders and
+; watches them, and each process group's cgroup.events, with inotify. Reads and watches only;
+; it writes nothing there.
+(allow dsa_channeld cgroup_v2 (dir (search read open getattr watch)))
+(allow dsa_channeld cgroup_v2 (file (getattr watch)))
+;
+; A process that stays unfrozen and runs where it is (a binder call or an alarm wakes it) does
+; none of the above, so the pageout also arms a CPU stall trigger ("some 1 2000000") on each app
+; process group's cpu.pressure and polls it for POLLPRI. That is a write of a file of the group,
+; which is cgroup_v2 like every file of the hierarchy: no narrower type exists, since the groups'
+; paths carry each process's uid and pid. zygote makes the group as root, so the file is root's
+; and mode 0644, and the daemon (the system user) writes it with dac_override, which init gives
+; it (dsa-channeld.rc). The daemon holds dac_override in effect only on its pageout thread and
+; only around those opens. Android's source policy lets only dac_override_allowed domains use
+; dac_override, but that attribute appears only in neverallow rules, which the built
+; plat_sepolicy.cil leaves out, so the shipped policy does not declare it and naming it here
+; would stop the policy from compiling. The image compiles and loads the policy without
+; neverallow checks, so the grant below is all the daemon needs.
+(allow dsa_channeld cgroup_v2 (file (write open)))
+(allow dsa_channeld self (capability (dac_override)))
 ;
 ; Evicted page cache read back (workingset_refault_file in /proc/vmstat) tells the trim the
 ; working set is larger than it assumed. Without this the read was refused every check and the
@@ -165,8 +199,9 @@
 ; with a window. The kernel checks the advice against the target as a read of its address
 ; space, which SELinux checks as the file read above; the capabilities are the ones the kernel
 ; asks for: sys_nice for advising another process, sys_ptrace for reading the address space of
-; a process of another user. init gives the daemon both (dsa-channeld.rc).
-(allow dsa_channeld self (capability (sys_nice sys_ptrace)))
+; a process of another user. init gives the daemon both (dsa-channeld.rc), and sys_resource,
+; which growing /data online asks for (below).
+(allow dsa_channeld self (capability (sys_nice sys_ptrace sys_resource)))
 ;
 ; The agent's memory report lists the processes with the largest PSS, and the daemon fills in
 ; how much of each is the system disk mapped in place (DAX), from /proc/<pid>/smaps and its own
@@ -204,6 +239,73 @@
 (allow dsa_channeld system_data_root_file (dir (search)))
 (allow dsa_channeld vendor_data_file (dir (search read open getattr write add_name remove_name)))
 (allow dsa_channeld vendor_data_file (file (create read write open getattr setattr unlink rename)))
+
+; /data's space (data_disk.rs): the daemon keeps a reserve file in /data/vendor/dsa/disk (made by
+; dsa-channeld.rc), a vendor data file the rules above let it make and write. It reads how full
+; /data is (statfs, which asks getattr of /data's file system), and grows /data online to its
+; partition with the one ioctl, EXT4_IOC_RESIZE_FS, on that file (sys_resource, above).
+(allow dsa_channeld labeledfs (filesystem (getattr)))
+(allow dsa_channeld vendor_data_file (file (ioctl)))
+(allowx dsa_channeld vendor_data_file (ioctl file (0x6610)))
+;
+; Once for each build the daemon trims both file systems of the guest's disk (FITRIM, which
+; asks sys_admin), so the host's disk file gives back blocks freed before they were discarded:
+; /data through the same reserve file, and /metadata through its own folder, which it opens
+; for that call alone, and whose blocks in use it reads (statfs, the filesystem getattr above).
+; It records the build in /data/vendor/dsa/disk, which the vendor data rules above cover.
+; sys_admin is in effect only around that call (dsa-channeld.rc).
+(allow dsa_channeld self (capability (sys_admin)))
+(allowx dsa_channeld vendor_data_file (ioctl file (0x5879)))
+(allow dsa_channeld metadata_file (dir (search open read getattr ioctl)))
+(allowx dsa_channeld metadata_file (ioctl dir (0x5879)))
+;
+; The daemon leaves the inode tables ext4 never wrote out of the disk use it reports: it reads
+; /data's group descriptors from /data's partition (userdata_block_device), through the
+; descriptor init opens for it read only (dsa-channeld.rc, "file"). It never opens a block
+; device itself, so it gets read and getattr on that one type, and no open, write or ioctl.
+(allow dsa_channeld userdata_block_device (blk_file (read getattr)))
+;
+; /data's free space watch: after each of the host's messages the daemon writes a level to
+; /sys/fs/ext4/<device>/free_watch (DSA's kernel adds the file) and polls it, and the kernel
+; notifies it once Android's writes leave less free. The folder is named after /data's block
+; device, which the daemon finds by reading the link /sys/dev/block/<major>:<minor> (plain sysfs).
+; The ext4 folders get a type of their own, so the daemon writes to no other sysfs file; the
+; platform's longer path for /sys/fs/ext4/features keeps its own type.
+(type dsa_sysfs_ext4)
+(roletype object_r dsa_sysfs_ext4)
+(typeattributeset fs_type (dsa_sysfs_ext4))
+(typeattributeset sysfs_type (dsa_sysfs_ext4))
+(genfscon sysfs "/fs/ext4" (u object_r dsa_sysfs_ext4 ((s0) (s0))))
+(allow dsa_channeld sysfs (lnk_file (read getattr)))
+(allow dsa_channeld dsa_sysfs_ext4 (dir (search)))
+(allow dsa_channeld dsa_sysfs_ext4 (file (read write open getattr)))
+
+; /data's inode tables (dsa-channeld --data-itable, dsa-channeld.rc): before /data is mounted,
+; init runs the daemon's binary as root in this domain, which opens /data's partition
+; exclusively, reads its superblock and group descriptors, discards the zeroed blocks past each
+; group's used inodes (BLKDISCARD, 0x1277) and writes the descriptors back. It opens nothing
+; else: /dev/block/by-name is a link in block_device's folder, and the partition is
+; userdata_block_device. Android's policy keeps raw block_device to the kernel, init and
+; recovery, so the generic type is never opened here.
+(type dsa_data_itable)
+(roletype object_r dsa_data_itable)
+(typeattributeset domain (dsa_data_itable))
+(allow init dsa_data_itable (process (transition siginh rlimitinh)))
+(dontaudit init dsa_data_itable (process (noatsecure)))
+(allow dsa_data_itable dsa_channeld_exec (file (entrypoint read getattr map execute open)))
+(allow dsa_data_itable init (fd (use)))
+(allow dsa_data_itable kmsg_device (chr_file (write append getattr)))
+(allow dsa_data_itable kmsg_debug_device (chr_file (write append getattr)))
+(allow dsa_data_itable block_device (dir (search)))
+(allow dsa_data_itable block_device (lnk_file (read getattr)))
+(allow dsa_data_itable userdata_block_device (blk_file (open read write getattr ioctl)))
+(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277)))
+;
+; Before the helper, init replays /data's journal with /system/bin/e2fsck (dsa-channeld.rc), in
+; the platform's fsck domain, which may already read and write userdata_block_device and search
+; /dev/block. It reaches the partition through its by-name link, which is in block_device's
+; folder; reading the link is the one thing added.
+(allow fsck block_device (lnk_file (read getattr)))
 
 ; The host's game controllers: the daemon makes each one a gamepad on /dev/uinput, reports its
 ; buttons, sticks and triggers there, and reads the rumble effects apps play on it.
@@ -262,6 +364,22 @@
 ; adb's shell reads it too, so `getprop vendor.dsa.dns` says whether the host answers rather
 ; than an empty value for a refused read.
 (allow shell dsa_dns_prop (file (read open getattr map)))
+
+; vendor.dsa.device_ports (vendor_property_contexts): the daemon counts in it each device port
+; the host starts listening on. The HALs that reach the host's device ports (sound, cameras,
+; sensors, video decoding) read it and wait for it to change after a failed connection, so
+; they never try their port on a timer. Only the daemon may set it.
+(type dsa_device_ports_prop)
+(roletype object_r dsa_device_ports_prop)
+(typeattributeset property_type (dsa_device_ports_prop))
+(typeattributeset vendor_property_type (dsa_device_ports_prop))
+(allow dsa_channeld dsa_device_ports_prop (property_service (set)))
+(allow dsa_channeld dsa_device_ports_prop (file (read open getattr map)))
+(allow hal_audio_server dsa_device_ports_prop (file (read open getattr map)))
+(allow hal_camera_server dsa_device_ports_prop (file (read open getattr map)))
+(allow hal_sensors_server dsa_device_ports_prop (file (read open getattr map)))
+(allow mediacodec dsa_device_ports_prop (file (read open getattr map)))
+(allow shell dsa_device_ports_prop (file (read open getattr map)))
 
 ; The DNS redirect: init runs dsa-channeld --dns-redirect as root in this domain when
 ; vendor.dsa.dns changes (dsa-channeld.rc). It reads the property and runs iptables and
@@ -323,6 +441,11 @@
 ; Each slab cache's reclaim_account under /sys/kernel/slab, so the report can say which caches
 ; make up SUnreclaim. A merged cache's name there is a link to the directory its group shares.
 (allow dsa_memory_report sysfs (lnk_file (read getattr)))
+; Each persistent memory disk's read-only flag (/sys/block/pmem<n>/ro). On a Hyper-V host the
+; disks are on the NFIT bus, plain sysfs; on a Linux or macOS host they are virtio-pmem, whose
+; folders the vendor's file_contexts may label sysfs_devices_block ("virtio[0-9]+/ndbus[0-9]+").
+(allow dsa_memory_report sysfs_devices_block (dir (search)))
+(allow dsa_memory_report sysfs_devices_block (file (read open getattr)))
 ; /proc/<pid>/io of every process, for what the processes that read and wrote the most did. The
 ; file is its owner's alone (0400), so root reads another user's with dac_read_search, and the
 ; kernel checks the read as a ptrace read of the process (sys_ptrace, then the file read on the

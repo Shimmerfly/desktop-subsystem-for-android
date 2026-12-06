@@ -68,7 +68,7 @@ class LazyStagingPatchTests(unittest.TestCase):
         self.assertIn("std::chrono::steady_clock::now() - mStaging.lastUse < idle", idle)
         self.assertIn("releaseStagingLocked();", idle)
         source = MEMORY.read_text(encoding="utf-8")
-        run = source[source.index("void trim_run() {"):]
+        run = source[source.index("bool trim_look() {"):]
         self.assertIn("emu->releaseIdleStaging(kStagingIdle);", run[:run.index("\n}\n")])
         self.assertIn("constexpr std::chrono::seconds kStagingIdle{5};", source)
 

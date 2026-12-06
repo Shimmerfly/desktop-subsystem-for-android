@@ -4,10 +4,8 @@
 //!
 //! None of these parts names a window, so all run against the in-memory transport in tests.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::resize_queue::{DrawnFrames, ResizeQueue};
@@ -17,11 +15,11 @@ use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::input::InputEvent;
 use dsa_host_core::input_relay::InputRelay;
 use dsa_host_core::tasks::TaskRequest;
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use super::hosts::ManagerEvent;
 use super::log::{note, trace_stage, CompositorLogger};
-use dsa_host_core::resize_trace::millis;
+use dsa_host_core::resize_trace::{millis, REQUEST_END_STAGE, REQUEST_STAGE};
 
 /// The build the compositor names itself by on the local API.
 const BUILD: &str = "dsa-wm";
@@ -29,25 +27,20 @@ const BUILD: &str = "dsa-wm";
 /// How long the compositor waits for the service to answer.
 const ANSWER: Duration = Duration::from_secs(2);
 
-/// How long the watch waits before trying the service again.
-const RETRY: Duration = Duration::from_millis(500);
-
-/// How often the watch looks at `stop` while no task changes.
-const POLL: Duration = Duration::from_millis(200);
-
 /// How long the input waits before trying the service again. Input that arrives meanwhile
 /// is dropped rather than held, so a press is never delivered long after it happened.
 const INPUT_RETRY: Duration = Duration::from_millis(500);
 
-/// Watches the guest's tasks until `stop` is set, handing every change to `deliver`.
+/// Watches the guest's tasks until `stop` comes, handing every change to `deliver`.
 ///
 /// Each new watch begins with [`ManagerEvent::Sync`], so the windows match the tasks there are
 /// then. When the service cannot be reached, [`ManagerEvent::Lost`] is delivered once, and the
-/// watch tries again. It ends early when `deliver` returns false.
+/// watch tries again when the service starts (the Service Control Manager says so). It ends
+/// early when `deliver` returns false.
 pub fn watch(
     mut connector: Box<dyn Connector>,
     mut deliver: impl FnMut(ManagerEvent) -> bool,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     follow_tasks(
@@ -64,8 +57,7 @@ pub fn watch(
             })
         },
         &stop,
-        RETRY,
-        POLL,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
         &|line| note(logger.as_deref(), line),
     );
 }
@@ -130,9 +122,9 @@ pub fn serve_requests(
                 // reconfigures a task (not live) has a stage of its own: it is most often the
                 // size the last live request already asked for, and was left out of the log.
                 let stage = if *live {
-                    "wm.request"
+                    REQUEST_STAGE
                 } else {
-                    "wm.request_end"
+                    REQUEST_END_STAGE
                 };
                 trace_stage(
                     logger.as_deref(),
@@ -198,56 +190,6 @@ pub fn serve_window_input(
                 logger.as_deref(),
                 &format!("input cannot reach Android: {error}"),
             );
-        }
-    }
-}
-
-/// How often the window manager reads the user's window settings for apps, so a change made
-/// in the settings app applies to the next window that opens.
-const APP_WINDOWS_POLL: Duration = Duration::from_secs(2);
-
-/// Reads the user's window settings for apps until `stop` is set, handing them to `deliver`
-/// when they start and whenever they change. It ends early when `deliver` returns false.
-pub fn follow_app_windows(
-    mut connector: Box<dyn Connector>,
-    mut deliver: impl FnMut(dsa_host_core::app_windows::AppWindows) -> bool,
-    stop: Arc<AtomicBool>,
-    logger: Option<Arc<CompositorLogger>>,
-) {
-    let mut client: Option<HostApiClient> = None;
-    let mut last = None;
-    let mut last_error = String::new();
-    while !stop.load(Ordering::Relaxed) {
-        if client.is_none() {
-            client = HostApiClient::connect(&mut *connector, BUILD, ANSWER).ok();
-        }
-        if let Some(connected) = client.as_mut() {
-            match connected.app_windows() {
-                Ok(apps) => {
-                    last_error.clear();
-                    if last.as_ref() != Some(&apps) {
-                        last = Some(apps.clone());
-                        if !deliver(apps) {
-                            return;
-                        }
-                    }
-                }
-                Err(error) => {
-                    let error = error.to_string();
-                    if error != last_error {
-                        note(
-                            logger.as_deref(),
-                            &format!("cannot read the window settings of apps: {error}"),
-                        );
-                        last_error = error;
-                    }
-                    client = None;
-                }
-            }
-        }
-        let deadline = Instant::now() + APP_WINDOWS_POLL;
-        while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
-            thread::sleep(POLL);
         }
     }
 }

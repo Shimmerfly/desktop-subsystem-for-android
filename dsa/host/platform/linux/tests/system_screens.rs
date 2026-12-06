@@ -925,9 +925,13 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
         });
     }
     let boot = deadline.saturating_duration_since(Instant::now()) - Duration::from_secs(240);
-    if let Err(why) = api.ensure_running(boot, Duration::from_secs(2), |state| {
-        eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-    }) {
+    if let Err(why) = api.ensure_running(
+        boot,
+        || client(&socket, Duration::from_secs(10)).watch_status(),
+        |state| {
+            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
+        },
+    ) {
         fail(
             format!("Android did not become ready: {why}"),
             &service,
@@ -966,6 +970,43 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
     // Each check that fails is noted and the others still run, so one failure does not hide
     // the next; the test fails at the end with all of them.
     let mut failures: Vec<String> = Vec::new();
+
+    // Verified boot: adbd authenticates every client and the guest has no prompt to approve one,
+    // so adb got in above with the key the service gave the boot. The boot's state and its vbmeta
+    // digest are the service's: green and locked from a service built with DSA's key, orange and
+    // unlocked from one built without it, as here unless the build was given the key.
+    let state = if dsa_host_core::verified_boot::BUILT_IN_KEY.is_some() {
+        "green locked"
+    } else {
+        "orange unlocked"
+    };
+    match adb.shell(
+        "echo $(getprop ro.boot.verifiedbootstate) $(getprop ro.boot.vbmeta.device_state); \
+         getprop ro.boot.vbmeta.digest; getprop ro.adb.secure; getprop ro.boot.dsa.adb_key",
+    ) {
+        Ok(out) => {
+            let lines: Vec<&str> = out.lines().map(str::trim).collect();
+            if lines.first() != Some(&state) {
+                failures.push(format!(
+                    "the boot reports {:?}, not {state:?}",
+                    lines.first()
+                ));
+            }
+            let digest = lines.get(1).copied().unwrap_or_default();
+            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                failures.push(format!(
+                    "the boot's vbmeta digest is {digest:?}, not the SHA-256 the service gives"
+                ));
+            }
+            if lines.get(2) != Some(&"1") {
+                failures.push(format!("ro.adb.secure is {:?}, not 1", lines.get(2)));
+            }
+            if lines.get(3).is_none_or(|key| key.is_empty()) {
+                failures.push("the boot carries no adb key from the service".into());
+            }
+        }
+        Err(why) => failures.push(format!("reading the boot's verified boot state: {why}")),
+    }
 
     // A tall window: the home page opens with its large title, which folds as the list scrolls.
     let wait = Duration::from_secs(60);

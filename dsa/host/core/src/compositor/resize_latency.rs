@@ -108,6 +108,16 @@ impl ResizeLatency {
         Some((view, waited))
     }
 
+    /// When [`stuck`](Self::stuck) will next report a size, for a window that looks then and
+    /// not on a timer: `None` while nothing is waited for, or once the wait was reported.
+    pub fn stuck_due(&self) -> Option<Instant> {
+        if self.stuck_reported {
+            return None;
+        }
+        let (_, since) = self.waiting?;
+        since.checked_add(STUCK)
+    }
+
     /// How many waits have been measured.
     pub fn count(&self) -> usize {
         self.total
@@ -199,6 +209,24 @@ mod tests {
             latency.stuck(start + STUCK * 4),
             Some(((700, 480), STUCK * 2))
         );
+    }
+
+    #[test]
+    fn nfr3_a_window_left_waiting_is_looked_at_once_when_it_is_due() {
+        let mut latency = ResizeLatency::new();
+        let start = Instant::now();
+        // Nothing waited for: nothing is due.
+        assert_eq!(latency.stuck_due(), None);
+        latency.frame_shown((400, 300), start);
+        latency.view_changed((640, 480), start);
+        assert_eq!(latency.stuck_due(), Some(start + STUCK));
+        // Looked at when due, it reports, and nothing is due after it.
+        assert!(latency.stuck(start + STUCK).is_some());
+        assert_eq!(latency.stuck_due(), None);
+        // A frame of the size ends the wait before it is due.
+        latency.view_changed((700, 480), start + STUCK);
+        latency.frame_shown((700, 480), start + STUCK + STUCK / 4);
+        assert_eq!(latency.stuck_due(), None);
     }
 
     #[test]

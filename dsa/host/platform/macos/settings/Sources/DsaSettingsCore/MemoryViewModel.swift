@@ -13,17 +13,23 @@ public struct MemoryRow: Equatable, Hashable, Sendable {
 public final class MemoryViewModel: ObservableObject {
     private let service: DsaService
     private let text: TextSource
+    private let stream: LogStream?
 
     @Published public private(set) var report: MemoryReport?
     @Published public private(set) var error: String?
 
-    public init(service: DsaService, text: TextSource) {
+    public init(service: DsaService, text: TextSource, stream: LogStream? = nil) {
         self.service = service
         self.text = text
+        self.stream = stream
     }
 
-    public var hostTotal: String { Format.size(report?.hostTotalKb ?? 0) }
-    public var hostRunning: Bool { !(report?.host.isEmpty ?? true) }
+    /// The page's total: the processes it shows as rows, each as its row shows it. dsa adds it
+    /// up from the same processes.
+    public var hostTotal: String { Format.size(report?.pageTotalKb ?? 0) }
+    /// Whether a process of the user's Android runs: the service, which runs for the whole
+    /// Mac, does not count.
+    public var hostRunning: Bool { (report?.host ?? []).contains { $0.role != .service } }
     /// Whether the report says no host process of the user's Android runs.
     public var hostNotRunning: Bool { report != nil && !hostRunning }
     public var guestReported: Bool { report?.guest != nil }
@@ -49,7 +55,7 @@ public final class MemoryViewModel: ObservableObject {
     /// What the VM holds on the host now, or empty without a VM.
     public var vmSize: String {
         let vm = (report?.host ?? []).filter { $0.role == .vm }
-        return vm.isEmpty ? "" : Format.size(vm.reduce(0) { $0 + $1.workingSetKb })
+        return vm.isEmpty ? "" : Format.size(vm.reduce(0) { $0 + $1.ownKb })
     }
 
     public var hasVmSize: Bool { !vmSize.isEmpty }
@@ -62,11 +68,14 @@ public final class MemoryViewModel: ObservableObject {
     public var hasVmBeyondGuest: Bool { report?.vmBeyondGuestKb != nil }
     public var kernelReported: Bool { report?.guest?.kernel != nil }
 
+    /// A row for every process the report puts on the page, so the rows add up to `hostTotal`.
+    /// A role this app does not know still gets its row, under a general label.
     public var hostRows: [MemoryRow] {
-        (report?.host ?? []).map {
-            MemoryRow(label: text.get("Role_\($0.role.rawValue)"),
-                      detail: text.format("Memory_ProcessDetail", $0.pid, Format.size($0.privateKb)),
-                      size: Format.size($0.workingSetKb))
+        (report?.host ?? []).map { p in
+            MemoryRow(label: text.get(p.role.map { role in "Role_\(role.rawValue)" } ?? "Role_Other"),
+                      detail: text.format(p.role == .service ? "Memory_ServiceDetail" : "Memory_ProcessDetail",
+                                          p.pid, Format.size(p.privateKb)),
+                      size: Format.size(p.ownKb))
         }
     }
 
@@ -136,12 +145,44 @@ public final class MemoryViewModel: ObservableObject {
         }
     }
 
+    /// Asks for a new report, for the page's Refresh button.
     public func refresh() async {
         do {
             report = try await service.memory()
             error = nil
         } catch {
             self.error = Format.problem(text, error)
+        }
+    }
+
+    /// Shows each report `dsa memory --watch` says until the task is cancelled, which ends the
+    /// process. The page runs it while it is seen (`LiveFollow`); it starts no process for a
+    /// refresh and runs no timer of its own.
+    public func follow() async {
+        guard let stream else {
+            return
+        }
+        do {
+            for try await line in stream.lines(DsaService.memoryWatchArgs) {
+                switch DsaService.parseMemoryLine(line) {
+                case .memory(let now):
+                    report = now
+                    error = nil
+                case .error(let why):
+                    error = Format.problem(text, DsaError(.refused, why))
+                case .unreachable(let why):
+                    error = Format.problem(text, DsaError(.serviceUnreachable, why))
+                case nil:
+                    break
+                }
+            }
+            if !Task.isCancelled {
+                error = Format.problem(text, DsaError(.serviceUnreachable, "dsa memory --watch ended"))
+            }
+        } catch {
+            if !Task.isCancelled {
+                self.error = Format.problem(text, error)
+            }
         }
     }
 }

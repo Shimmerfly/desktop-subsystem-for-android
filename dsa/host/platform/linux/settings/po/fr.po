@@ -63,8 +63,17 @@ msgstr "Moteur de rendu graphique"
 msgid "App window"
 msgstr "Fenêtre d'application"
 
+msgid "Service"
+msgstr "Service"
+
+msgid "Other process"
+msgstr "Autre processus"
+
 msgid "Process {0}, {1} private"
 msgstr "Processus {0}, {1} en mémoire privée"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "Processus {0}, {1} en mémoire privée. Partagé par tous les utilisateurs de cet ordinateur."
 
 msgid "Apps and system"
 msgstr "Applications et système"
@@ -672,8 +681,8 @@ msgstr "Sur cet ordinateur"
 msgid "In use on this computer"
 msgstr "Utilisé sur cet ordinateur"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "La RAM qu'occupent actuellement la machine virtuelle, le gestionnaire de fenêtres et les fenêtres d'application."
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "La RAM qu'occupent maintenant la VM, le gestionnaire de fenêtres, le moteur de rendu graphique, les fenêtres d'application et le service."
 
 msgid "Android's VM now"
 msgstr "VM d'Android actuellement"
@@ -908,6 +917,12 @@ msgstr "DSA est distribué sous la licence Apache License 2.0. Ouvrez les licenc
 
 msgid "Source code"
 msgstr "Code source"
+
+msgid "Show boot animation"
+msgstr "Voir l'animation de démarrage"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "Lit l'animation affichée pendant le démarrage d'Android, jusqu'à ce que vous la fermiez. Android ne démarre pas."
 
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "Desktop Subsystem for Android est un projet open source indépendant.\nIl n'est ni affilié à Microsoft ou à Google, ni approuvé ou parrainé par eux."
@@ -1254,14 +1269,20 @@ msgstr "Supprimé. Les applications Google restent dans Android jusqu'à son red
 msgid "Installed: {0}."
 msgstr "Installé : {0}."
 
-msgid "{0} was installed by an older DSA and is no longer used, so Android starts without Google's apps. Install Google Play again."
-msgstr "{0} a été installé par un ancien DSA et n'est plus utilisé : Android démarre sans les applications Google. Réinstallez Google Play."
+msgid "{0} needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now."
+msgstr "L'image de {0} doit être recréée, Android démarre donc sans les applications Google.\nDSA n'a pas pu retélécharger les paquets nécessaires et réessaiera plus tard.\nRéinstallez Google Play pour le faire maintenant."
 
 msgid "Not installed."
 msgstr "Non installé."
 
 msgid "Downloaded from the LiteGapps project: {0}"
 msgstr "Téléchargé depuis le projet LiteGapps : {0}"
+
+msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
+msgstr "Services Google Play {0} issus du paquet LiteGapps pour Android {1} : {2}"
+
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts,\nDSA downloads the packages for this Android and the next Android version again and takes the services from the latter.\nInstall Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "Les services Google Play de ce paquet ne fonctionnent pas sur cet Android, donc la connexion à Google échoue.\nAu prochain démarrage d'Android,\nDSA retélécharge les paquets pour cet Android et pour la version suivante d'Android, et prend les services dans le second.\nRéinstallez Google Play pour le faire maintenant.\nJusque-là, l'image reste utilisée ; si DSA ne peut pas télécharger, il réessaie plus tard.\nDSA ne conserve aucun paquet téléchargé : il les supprime dès que l'image est créée."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Téléchargement et installation de Google Play. Cela peut prendre plusieurs minutes."
@@ -1863,8 +1884,14 @@ msgstr "Android s'arrête puis redémarre.\n\nSes fenêtres d'applications se fe
 msgid "Alternative stores"
 msgstr "Magasins alternatifs"
 
-msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
-msgstr "DSA télécharge un magasin depuis son site officiel, vérifie qui l'a signé et l'installe comme toute autre app. DSA ne fournit pas ces magasins, et chaque nom est une marque de son propriétaire. Les magasins installés apparaissent dans la liste des apps comme toute autre app, et vous les désinstallez depuis cette liste."
+msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
+msgstr "DSA télécharge un magasin depuis son site officiel, vérifie qui l'a signé et l'installe comme toute autre app.\nDSA ne fournit pas ces magasins, et chaque nom est une marque de son propriétaire.\nLes magasins installés apparaissent dans la liste des apps comme toute autre app, et vous les désinstallez depuis cette liste."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "Indisponible tant que Google Play est installé : microG utilise les mêmes noms de paquets. Supprimez d'abord Google Play."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "Indisponible tant que microG est installé : Google Play utilise les mêmes noms de paquets. Désinstallez d'abord microG."
 
 msgid "Installed, version {0}"
 msgstr "Installé, version {0}"
@@ -1875,8 +1902,8 @@ msgstr "Téléchargement et installation…"
 msgid "Not installed: {0}"
 msgstr "Non installé : {0}"
 
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "Mémoire partagée par plusieurs processus, comme les images des fenêtres et les tampons graphiques. Elle est libérée quand les applis qui l'utilisent se ferment."
+msgid "Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."
+msgstr "Mémoire partagée par plusieurs processus, comme les images des fenêtres et les tampons graphiques.\nElle est libérée quand les applis qui l'utilisent se ferment."
 
 msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
 msgstr "Mémoire que rien n'utilise pour l'instant. Android la rend au PC, elle n'occupe donc pas sa RAM."
@@ -1892,3 +1919,191 @@ msgstr "Grands tampons que le noyau et ses pilotes mettent de côté, entre autr
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "Données que le noyau garde une fois par cœur de processeur. Leur taille est fixée au démarrage d'Android."
+
+msgid "Games"
+msgstr "Jeux"
+
+msgid "Game convenience"
+msgstr "Confort de jeu"
+
+msgid "Keep game focus"
+msgstr "Garder le focus du jeu"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "La liste affiche vos jeux et les apps que vous ajoutez avec Ajouter une app.\nLes apps activées ci-dessous continuent quand vous cliquez ailleurs, même un jeu qui se met en pause sans focus.\nLes touches et la saisie vont toujours seulement à la fenêtre que vous utilisez."
+
+msgid "Add app"
+msgstr "Ajouter une app"
+
+msgid "Select all"
+msgstr "Tout sélectionner"
+
+msgid "Add"
+msgstr "Ajouter"
+
+msgid "Choose the apps to add"
+msgstr "Choisissez les apps à ajouter"
+
+msgid "Every installed app is on the list already."
+msgstr "Toutes les apps installées sont déjà dans la liste."
+
+msgid "No app matches the search."
+msgstr "Aucune app ne correspond à la recherche."
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Aucun jeu n'est installé dans Android. Utilisez Ajouter une app pour mettre d'autres apps dans la liste."
+
+msgid "Game · {0}"
+msgstr "Jeu · {0}"
+
+msgid "Added · {0}"
+msgstr "Ajoutée · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "Impossible de lire ou de modifier les réglages des jeux"
+
+msgid "Game controllers"
+msgstr "Manettes de jeu"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Manettes reconnues par Linux. Celles connectées à Android vont à l'app de la fenêtre que vous utilisez."
+
+msgid "No game controller is connected."
+msgstr "Aucune manette n'est connectée."
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "Les manettes sont lues une fois connecté à votre bureau."
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "Batterie : env. {0} %"
+
+msgid "Wired"
+msgstr "Filaire"
+
+msgid "Wireless"
+msgstr "Sans fil"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+msgid "Connection unknown"
+msgstr "Connexion inconnue"
+
+msgid "Connect to Android"
+msgstr "Connecter à Android"
+
+msgid "Input test"
+msgstr "Test des entrées"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "Boutons : {0}\nStick gauche {1}, {2} · Stick droit {3}, {4}\nGâchettes {5}, {6}"
+
+msgid "none"
+msgstr "aucun"
+
+msgid "Vibrate"
+msgstr "Vibrer"
+
+msgid "Keyboard to touch mapping"
+msgstr "Mappage du clavier vers le tactile"
+
+msgid "Key maps"
+msgstr "Mappages des touches"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "Jouez au clavier et à la souris aux jeux uniquement tactiles. Ouvrez un jeu et appuyez sur Ctrl+Maj+E, ou choisissez\nMappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le mappage et Ctrl+Maj+H affiche ou masque les touches."
+
+msgid "Import"
+msgstr "Importer"
+
+msgid "Export"
+msgstr "Exporter"
+
+msgid "Delete"
+msgstr "Supprimer"
+
+msgid "No game has a key map yet."
+msgstr "Aucun jeu n'a encore de mappage des touches."
+
+msgid "{0} controls: {1}"
+msgstr "{0} commandes : {1}"
+
+msgid "Export the key map"
+msgstr "Exporter le mappage des touches"
+
+msgid "Import a key map"
+msgstr "Importer un mappage des touches"
+
+msgid "DSA key maps (*.json)"
+msgstr "Mappages des touches DSA (*.json)"
+
+msgid "Who approves root requests"
+msgstr "Qui approuve les demandes root"
+
+msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
+Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "Un réglage propre à votre compte. Un administrateur approuve chaque demande, puis votre propre mot de passe si un autre compte a approuvé. Avec Vous seul, seul votre mot de passe vérifie qu'il s'agit bien de vous.
+Passer à Vous seul demande une fois l'approbation d'un administrateur ; revenir en arrière n'en demande aucune."
+
+msgid "An administrator (default)"
+msgstr "Un administrateur (par défaut)"
+
+msgid "Only you"
+msgstr "Vous seul"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit n'enregistre pas l'administrateur qui approuve"
+
+msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "Le polkit de ce PC n'enregistre pas l'administrateur qui a approuvé une demande root. Pour l'enregistrer, abaissez le niveau de journalisation de polkit à INFO, ce qui dure jusqu'au redémarrage de polkit : {0}"
+
+msgid "Managed by your organization"
+msgstr "Géré par votre organisation"
+
+msgid "Open (default)"
+msgstr "Ouverte (par défaut)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "Toute installation est acceptée, comme sur n'importe quel Android."
+
+msgid "Block external APKs"
+msgstr "Bloquer les APK externes"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "Les applications de magasin peuvent installer, ainsi que tout APK signé par un certificat de la liste d'autorisation."
+
+msgid "Allowlist only"
+msgstr "Liste d'autorisation uniquement"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "Seuls les APK signés par un certificat de la liste d'autorisation s'installent, même depuis une application de magasin."
+
+msgid "Any app this certificate signs"
+msgstr "Toute application signée par ce certificat"
+
+msgid "Management"
+msgstr "Gestion"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Les applications qu'Android peut installer. Cela s'applique à tous les utilisateurs de cet ordinateur.\nL'assouplir demande l'autorisation d'un administrateur ; la durcir, non."
+
+msgid "The install policy was not changed"
+msgstr "La stratégie d'installation n'a pas été modifiée"
+
+msgid "Install allowlist"
+msgstr "Liste d'autorisation des installations"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "Les applications signées par un certificat de la liste s'installent dans tous les modes.\nSaisissez le SHA-256 du certificat, puis un nom de paquet après une espace pour n'autoriser que cette application."
+
+msgid "Add a certificate"
+msgstr "Ajouter un certificat"
+
+msgid "The allowlist was not changed"
+msgstr "La liste d'autorisation n'a pas été modifiée"
+
+msgid "The allowlist is empty."
+msgstr "La liste d'autorisation est vide."

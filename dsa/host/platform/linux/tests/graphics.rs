@@ -7,8 +7,10 @@
 //! Each app must get a task whose frames the host places in a window of its own, and what the
 //! task's window shows, read through adb (`screencap`, or a `screenrecord` frame when the
 //! capture comes back empty), must be what the app draws: a triangle of the app's colour, point
-//! up, in the middle of a grey background, and the background must change from one capture to
-//! the next, since both apps fade it on every frame. A blank, black or garbled window fails.
+//! up, in the middle of a grey background, and the background must change across three
+//! captures taken two different waits apart, since both apps fade it on every frame. One wait
+//! alone can be a whole fade cycle, which shows the same grey again. A blank, black or garbled
+//! window fails.
 //! Neither app may be relaunched after it opens (the events log's `wm_relaunch_activity` and
 //! `wm_relaunch_resume_activity`): Android starts at the density its window asks for, and
 //! hello-vulkan, which does not handle a change of density, was relaunched before it had a
@@ -16,6 +18,11 @@
 //! starts it at the whole display: started at the framework's phone-sized default, the
 //! window filling the monitor resized it across Android's size classes (smallest width and
 //! screen layout) right after it opened, and Android relaunched it for that.
+//!
+//! Before the apps it reads `cmd gpu vkjson`, which lists the memory types and heaps an app's
+//! Vulkan sees: there must be a device, a device-local type an app need not map, and a
+//! host-visible coherent type, each in a heap with a size. The answer stays in the folder as
+//! `vkjson.json`.
 //!
 //! The CTS subset runs through `dsa/graphics/verify/verify.py cts --software-vulkan`, the same
 //! command a PC runs, which keeps each case's result and the dEQP log in the test's folder.
@@ -271,6 +278,9 @@ struct App {
     api: &'static str,
     ink: fn([u8; 3]) -> bool,
     colour: &'static str,
+    /// The frames its background takes to fade from black to white and start again: each
+    /// frame adds a fixed step to its grey and wraps past 1.
+    cycle_frames: u32,
 }
 
 /// Android's NDK samples hello-gl2 and hello-vulkan, which the workflow builds.
@@ -282,6 +292,8 @@ const APPS: [App; 2] = [
         api: "OpenGL ES through ANGLE",
         ink: green,
         colour: "green",
+        // gl_code.cpp: grey += 0.01f.
+        cycle_frames: 100,
     },
     App {
         key: "vulkan",
@@ -290,6 +302,8 @@ const APPS: [App; 2] = [
         api: "Vulkan through the remoting driver",
         ink: dark_red,
         colour: "dark red",
+        // hellovk.h: grey += 0.005f.
+        cycle_frames: 200,
     },
 ];
 
@@ -384,9 +398,36 @@ fn read_window(
     })
 }
 
-/// Reads `app`'s window in task `task_id` until it shows the app's triangle, then again 3 s
-/// later, when the background must have faded on: the app keeps presenting frames.
-fn read_twice(
+/// The guest display's refresh in the job (a headless Weston output at 60 Hz): both apps
+/// present at most once a refresh (hello-gl2's eglSwapBuffers and hello-vulkan's FIFO
+/// swapchain wait for it), so a background cycle takes at least `cycle_frames` refreshes.
+const DISPLAY_HZ: f64 = 60.0;
+/// The waits between the reads of a window once it shows its triangle. Two reads one wait
+/// apart can show the same background while the app presents: the app went round its whole
+/// cycle in between (hello-vulkan's 200 frames are 3.3 s at 60 Hz, and a 3 s wait plus the
+/// time a read takes is about that). Two waits of different lengths cannot both be a whole
+/// number of cycles: see [READ_TIME_SPREAD].
+const READ_WAITS: [Duration; 2] = [Duration::from_millis(3000), Duration::from_millis(2200)];
+/// How much longer one read of a window (screencap's PNG of the whole screen) may take than
+/// another. The time from one read to the next is a wait plus a read, so two intervals differ
+/// by the waits' difference, give or take this. For both to be whole numbers of an app's
+/// background cycle they must differ by nothing or by a whole cycle at least: the waits'
+/// difference is kept above this and, with it, below the shortest cycle.
+const READ_TIME_SPREAD: Duration = Duration::from_millis(500);
+
+/// Whether the backgrounds read from a window one after another show the app presenting
+/// frames: any two of them differ by a grey level or more.
+fn presenting(backgrounds: &[f64]) -> bool {
+    backgrounds
+        .iter()
+        .any(|a| backgrounds.iter().any(|b| (a - b).abs() >= 1.0))
+}
+
+/// Reads `app`'s window in task `task_id` until it shows the app's triangle, then again after
+/// each of [READ_WAITS], when the background must have faded on: the app keeps presenting
+/// frames. When every read shows the same background, says so with the app's own log and
+/// SurfaceFlinger's layers of the app, read before the app is stopped.
+fn read_frames(
     api: &mut HostApiClient,
     adb: &Adb,
     dir: &Path,
@@ -411,29 +452,108 @@ fn read_twice(
         std::thread::sleep(Duration::from_secs(3));
     }
     let first = first?;
-    std::thread::sleep(Duration::from_secs(3));
-    let second = read_window(api, adb, dir, &format!("{}-again", app.key), app, task_id)?;
-    if (second.background - first.background).abs() < 1.0 {
+    let started = Instant::now();
+    let mut reads = vec![(Duration::ZERO, first.background)];
+    for (index, wait) in READ_WAITS.iter().enumerate() {
+        std::thread::sleep(*wait);
+        let at = started.elapsed();
+        let again = read_window(
+            api,
+            adb,
+            dir,
+            &format!("{}-again-{}", app.key, index + 1),
+            app,
+            task_id,
+        )?;
+        reads.push((at, again.background));
+    }
+    let backgrounds: Vec<f64> = reads.iter().map(|(_, background)| *background).collect();
+    let seen = reads
+        .iter()
+        .map(|(at, background)| format!("{background:.0} at {:.1} s", at.as_secs_f64()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if !presenting(&backgrounds) {
         return Err(format!(
-            "{}'s window showed the same background ({:.0}) 3 s apart: the app stopped presenting frames",
-            app.package, first.background
+            "{}'s window showed the same background in every read ({seen}): the app stopped \
+             presenting frames, or SurfaceFlinger stopped taking them\n{}",
+            app.package,
+            app_state(adb, app.package)
         ));
     }
     Ok(format!(
-        "{} ({}) drew its {} triangle in task {}'s window (display {display}): {} pixels at {:?}, background {:.0} then {:.0}",
+        "{} ({}) drew its {} triangle in task {}'s window (display {display}): {} pixels at {:?}, background {seen}",
         app.package,
         app.api,
         app.colour,
         task_id,
         first.pixels,
         first.span,
-        first.background,
-        second.background
     ))
 }
 
+/// What the guest says of `package` while it runs: its own log lines (a Vulkan error, a
+/// swapchain out of date, a lost device) and the layers SurfaceFlinger keeps for it, for a
+/// window that stopped changing.
+fn app_state(adb: &Adb, package: &str) -> String {
+    let log = match adb.shell(&format!("pidof {package}")) {
+        Ok(pid) if !pid.trim().is_empty() => {
+            let pid = pid
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_string();
+            adb.shell(&format!("logcat -d -t 300 --pid={pid}"))
+                .unwrap_or_else(|why| format!("reading its log: {why}"))
+        }
+        Ok(_) => "it is not running".to_string(),
+        Err(why) => format!("finding its process: {why}"),
+    };
+    let layers = adb
+        .shell("dumpsys SurfaceFlinger --list")
+        .map(|list| {
+            list.lines()
+                .filter(|line| line.contains(package))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_else(|why| format!("listing SurfaceFlinger's layers: {why}"));
+    format!(
+        "--- {package}'s log ---\n{log}\n--- SurfaceFlinger's layers of {package} ---\n{layers}"
+    )
+}
+
+#[test]
+fn pr3_a_window_whose_background_changes_in_any_read_is_presenting() {
+    // One read a whole background cycle after the first shows its grey again: the next read,
+    // a different wait later, does not.
+    assert!(presenting(&[111.0, 111.3, 136.0]));
+    assert!(presenting(&[111.0, 140.0, 111.0]));
+    assert!(!presenting(&[111.0, 111.4, 110.6]));
+}
+
+#[test]
+fn pr3_the_reads_of_a_window_cannot_all_be_a_whole_background_cycle_apart() {
+    let [first, second] = READ_WAITS;
+    let difference = first.checked_sub(second).unwrap_or_else(|| second - first);
+    // Equal intervals would land on the same point of the cycle whatever its length.
+    assert!(
+        difference > READ_TIME_SPREAD,
+        "the waits differ by {difference:?}, not more than a read's time may vary ({READ_TIME_SPREAD:?})"
+    );
+    for app in &APPS {
+        let cycle = Duration::from_secs_f64(f64::from(app.cycle_frames) / DISPLAY_HZ);
+        assert!(
+            difference + READ_TIME_SPREAD < cycle,
+            "{}'s background comes round every {cycle:?} at the least, so reads {difference:?} \
+             (give or take {READ_TIME_SPREAD:?}) apart can both be whole cycles",
+            app.package
+        );
+    }
+}
+
 /// Installs `app` through the local API, opens it in a task window, and checks the window
-/// shows what it draws, twice, 3 s apart, with the background faded on between the two.
+/// shows what it draws in three reads, with the background faded on between them.
 fn check_app(
     socket: &Path,
     api: &mut HostApiClient,
@@ -466,7 +586,7 @@ fn check_app(
     let display = placed_frames(api, task.task_id, deadline)?;
     // The app sets up its surface and draws its first frames.
     std::thread::sleep(Duration::from_secs(5));
-    let result = read_twice(api, adb, dir, app, task.task_id, display);
+    let result = read_frames(api, adb, dir, app, task.task_id, display);
     // Android started at the density of the main monitor, which the task window asks for, so
     // the app was never given another one right after it opened, and was never relaunched.
     let relaunched = adb
@@ -519,6 +639,186 @@ fn fr4_the_boot_check_finds_an_apps_relaunch_in_the_events_log() {
 
 /// Runs the Vulkan CTS subset through verify.py for `limit` at most, with each case's result
 /// kept in `results`. Returns what it printed, and fails when it did not pass.
+/// Vulkan's memory property bits the memory check reads.
+const DEVICE_LOCAL: u64 = 0x1;
+const HOST_VISIBLE: u64 = 0x2;
+const HOST_COHERENT: u64 = 0x4;
+const HOST_CACHED: u64 = 0x8;
+
+/// A memory type's flags as the check names them.
+fn memory_flags_text(flags: u64) -> String {
+    let words: Vec<&str> = [
+        (DEVICE_LOCAL, "device-local"),
+        (HOST_VISIBLE, "host-visible"),
+        (HOST_COHERENT, "coherent"),
+        (HOST_CACHED, "cached"),
+    ]
+    .iter()
+    .filter(|(bit, _)| flags & bit != 0)
+    .map(|(_, word)| *word)
+    .collect();
+    if words.is_empty() {
+        "none".to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+/// Reads the memory types and heaps of the first device in `cmd gpu vkjson`'s answer, which
+/// is what an app's Vulkan sees, and says what is wrong with them: no device (the driver did
+/// not reach the host renderer), no device-local type an app need not map (its images would
+/// take the graphics memory the host shares), no host-visible coherent type (Vulkan requires
+/// one), or a type in a heap that is not there or has no size. On success, one line that
+/// lists them.
+fn memory_types_report(vkjson: &str) -> Result<String, String> {
+    let json: serde_json::Value = serde_json::from_str(vkjson.trim())
+        .map_err(|why| format!("cmd gpu vkjson printed no JSON ({why}): {}", vkjson.trim()))?;
+    let device = json
+        .get("devices")
+        .and_then(|devices| devices.as_array())
+        .and_then(|devices| devices.first())
+        .ok_or_else(|| {
+            format!(
+                "cmd gpu vkjson lists no Vulkan device, so the driver did not reach the host renderer: {}",
+                vkjson.trim()
+            )
+        })?;
+    let memory = device
+        .get("memory")
+        .ok_or("cmd gpu vkjson lists the device without its memory")?;
+    let types = memory
+        .get("memoryTypes")
+        .and_then(|types| types.as_array())
+        .filter(|types| !types.is_empty())
+        .ok_or("cmd gpu vkjson lists no memory types")?;
+    let heaps: Vec<u64> = memory
+        .get("memoryHeaps")
+        .and_then(|heaps| heaps.as_array())
+        .map(|heaps| {
+            heaps
+                .iter()
+                .map(|heap| heap.get("size").and_then(|size| size.as_u64()).unwrap_or(0))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(count) = memory
+        .get("memoryTypeCount")
+        .and_then(|count| count.as_u64())
+    {
+        if count != types.len() as u64 {
+            return Err(format!(
+                "cmd gpu vkjson says {count} memory types and lists {}",
+                types.len()
+            ));
+        }
+    }
+    let mut listed = Vec::new();
+    let mut device_only = false;
+    let mut coherent = false;
+    for (index, kind) in types.iter().enumerate() {
+        let flags = kind
+            .get("propertyFlags")
+            .and_then(|flags| flags.as_u64())
+            .unwrap_or(0);
+        let heap = kind
+            .get("heapIndex")
+            .and_then(|heap| heap.as_u64())
+            .unwrap_or(u64::MAX);
+        let size = usize::try_from(heap)
+            .ok()
+            .and_then(|heap| heaps.get(heap))
+            .copied()
+            .unwrap_or(0);
+        if size == 0 {
+            return Err(format!(
+                "memory type {index} ({}) is in heap {heap}, which vkjson lists with no size",
+                memory_flags_text(flags)
+            ));
+        }
+        device_only |= flags & DEVICE_LOCAL != 0 && flags & HOST_VISIBLE == 0;
+        coherent |= flags & (HOST_VISIBLE | HOST_COHERENT) == HOST_VISIBLE | HOST_COHERENT;
+        listed.push(format!(
+            "{index}: {} (heap {heap}, {} MiB)",
+            memory_flags_text(flags),
+            size >> 20
+        ));
+    }
+    if !device_only {
+        return Err(format!(
+            "no memory type is device-local without being host-visible, so an app's images take \
+             host-visible memory: {}",
+            listed.join("; ")
+        ));
+    }
+    if !coherent {
+        return Err(format!(
+            "no memory type is host-visible and coherent, which Vulkan requires: {}",
+            listed.join("; ")
+        ));
+    }
+    Ok(format!(
+        "the guest's Vulkan lists {} memory types: {}",
+        listed.len(),
+        listed.join("; ")
+    ))
+}
+
+/// What `cmd gpu vkjson` says of the memory an app's Vulkan sees on the booted image.
+fn check_vulkan_memory(adb: &Adb, dir: &Path) -> Result<String, String> {
+    let vkjson = adb.shell("cmd gpu vkjson")?;
+    let _ = std::fs::write(dir.join("vkjson.json"), &vkjson);
+    memory_types_report(&vkjson)
+}
+
+#[test]
+fn pr3_vkjson_lists_the_memory_types_an_app_sees() {
+    // Lavapipe's one type, as the renderer reports it: a device-only type before it, the type
+    // itself without coherence, and the guest driver's coherent twin after it.
+    let vkjson = r#"{"apiVersion": 4206592, "devices": [{"properties": {"deviceName": "x"},
+        "memory": {"memoryTypeCount": 3, "memoryTypes": [
+            {"propertyFlags": 1, "heapIndex": 0},
+            {"propertyFlags": 11, "heapIndex": 0},
+            {"propertyFlags": 15, "heapIndex": 0}],
+          "memoryHeapCount": 1, "memoryHeaps": [{"size": 8589934592, "flags": 1}]}}]}"#;
+    let report = memory_types_report(vkjson).expect("a good list fails");
+    assert!(report.contains("3 memory types"), "{report}");
+    assert!(
+        report.contains("0: device-local (heap 0, 8192 MiB)"),
+        "{report}"
+    );
+    assert!(
+        report.contains("2: device-local host-visible coherent cached"),
+        "{report}"
+    );
+}
+
+#[test]
+fn pr3_vkjson_without_a_device_fails_the_memory_check() {
+    // What the owner's PC printed while gpuservice could not reach the host renderer.
+    let why = memory_types_report("{}").expect_err("an empty answer passes");
+    assert!(why.contains("no Vulkan device"), "{why}");
+    let why = memory_types_report("Error: no such service").expect_err("an error passes");
+    assert!(why.contains("no JSON"), "{why}");
+}
+
+#[test]
+fn pr7_vkjson_without_a_device_only_type_fails_the_memory_check() {
+    let vkjson = r#"{"devices": [{"memory": {"memoryTypeCount": 2, "memoryTypes": [
+            {"propertyFlags": 3, "heapIndex": 0}, {"propertyFlags": 15, "heapIndex": 0}],
+          "memoryHeapCount": 1, "memoryHeaps": [{"size": 2147483648, "flags": 1}]}}]}"#;
+    let why = memory_types_report(vkjson).expect_err("only host-visible types pass");
+    assert!(
+        why.contains("device-local without being host-visible"),
+        "{why}"
+    );
+    // A type in a heap vkjson does not list fails too.
+    let vkjson = r#"{"devices": [{"memory": {"memoryTypes": [
+            {"propertyFlags": 1, "heapIndex": 1}, {"propertyFlags": 7, "heapIndex": 0}],
+          "memoryHeaps": [{"size": 2147483648, "flags": 1}]}}]}"#;
+    let why = memory_types_report(vkjson).expect_err("a missing heap passes");
+    assert!(why.contains("heap 1"), "{why}");
+}
+
 fn run_cts(adb: &Adb, results: &Path, limit: Duration) -> Result<String, String> {
     let verify = std::env::var_os("DSA_GRAPHICS_VERIFY")
         .map(PathBuf::from)
@@ -744,9 +1044,13 @@ fn pr3_the_cts_subset_and_a_gles_and_a_vulkan_app_render_in_task_windows_on_the_
     }
     // The boot may take up to ten minutes; the rest is for the apps and the CTS.
     let boot = Duration::from_secs(600);
-    if let Err(why) = api.ensure_running(boot, Duration::from_secs(2), |state| {
-        eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-    }) {
+    if let Err(why) = api.ensure_running(
+        boot,
+        || client(&socket, Duration::from_secs(10)).watch_status(),
+        |state| {
+            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
+        },
+    ) {
         fail(
             format!("Android did not become ready: {why}"),
             &service,
@@ -785,6 +1089,14 @@ fn pr3_the_cts_subset_and_a_gles_and_a_vulkan_app_render_in_task_windows_on_the_
     // Each check that fails is noted and the others still run, so one failure does not hide
     // the next; the test fails at the end with all of them.
     let mut failures: Vec<String> = Vec::new();
+    // The memory types and heaps an app's Vulkan sees, as `cmd gpu vkjson` lists them.
+    match check_vulkan_memory(&adb, &dir) {
+        Ok(said) => eprintln!("{said}"),
+        Err(why) => {
+            eprintln!("vulkan memory: {why}");
+            failures.push(why);
+        }
+    }
     for app in &APPS {
         match check_app(&socket, &mut api, &adb, &dir, &apps, app) {
             Ok(done) => eprintln!("{done}"),

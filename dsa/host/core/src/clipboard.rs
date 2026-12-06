@@ -496,14 +496,8 @@ pub trait HostClipboard {
 /// How long [`sync`] waits for the service to answer.
 const SYNC_ANSWER: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// How long [`sync`] waits before trying the service again.
-const SYNC_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
-
-/// How long [`sync`] waits for a clip from Android before it looks for one copied on the host.
-const SYNC_POLL: std::time::Duration = std::time::Duration::from_millis(50);
-
-/// Keeps the user's clipboard on a host and their Android's in step until `stop` is set, over
-/// the service's local API, named `build` there. Every host runs it in the user's session.
+/// Keeps the user's clipboard on a host and their Android's in step until `stop`, over the
+/// service's local API, named `build` there. Every host runs it in the user's session.
 ///
 /// `changes` carries each clip the user copies on the host. Each new connection to the service
 /// first passes what the clipboard holds then, so the service has it for an Android that
@@ -512,15 +506,20 @@ const SYNC_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 /// put on its clipboard is not sent back when the clipboard says it changed. A clip that may
 /// not cross ([`Clip::check`]) is logged through `note` and left out. The service decides
 /// whether anything crosses, from the user's clipboard setting.
+///
+/// A thread of the connection's own waits for Android's clips with no time limit; this
+/// thread, which holds the clipboard, sleeps until a clip from either side rings it. A
+/// connection that could not be made is tried again when `starts` says the service has begun
+/// listening, so a service that is away wakes nothing.
 pub fn sync(
     mut connector: Box<dyn dsa_transport::Connector>,
     build: &str,
     clipboard: &mut dyn HostClipboard,
-    changes: std::sync::mpsc::Receiver<Clip>,
-    stop: Arc<std::sync::atomic::AtomicBool>,
+    changes: crate::queue::Receiver<Clip>,
+    stop: &dsa_transport::Stop,
+    starts: &mut dyn crate::follower::ServiceStarts,
     note: &dyn Fn(&str),
 ) {
-    use std::sync::atomic::Ordering;
     let mut last_error = String::new();
     // What Android copied that the host put on the clipboard last.
     let mut from_android: Option<Clip> = None;
@@ -531,9 +530,8 @@ pub fn sync(
             false
         }
     };
-    let send = |stream: &mut crate::host_api::ClipboardStream, clip: &Clip| match clip {
-        Clip::Text(text) => stream.send(text).is_ok(),
-        Clip::Image(png) => match stream.send_image(png) {
+    let send =
+        |sender: &mut crate::host_api::StreamSender, clip: &Clip| match sender.send_clip(clip) {
             Ok(()) => true,
             Err(crate::host_api::ClientError::Malformed(why)) => {
                 note(&format!(
@@ -542,12 +540,25 @@ pub fn sync(
                 true
             }
             Err(_) => false,
-        },
-    };
-    while !stop.load(Ordering::Relaxed) {
+        };
+    // A connection that just ended is tried again at once: the service may still be there.
+    let mut try_now = true;
+    while !stop.is_stopped() {
+        if !try_now {
+            starts.wait(stop);
+            if stop.is_stopped() {
+                return;
+            }
+        }
+        starts.arm();
         let stream = crate::host_api::HostApiClient::connect(&mut *connector, build, SYNC_ANSWER)
-            .and_then(|client| client.watch_clipboard());
-        let mut stream = match stream {
+            .and_then(|client| client.watch_clipboard())
+            .and_then(|stream| {
+                let closer = stream.closer()?;
+                let sender = stream.sender()?;
+                Ok((stream, closer, sender))
+            });
+        let (mut stream, closer, mut sender) = match stream {
             Ok(stream) => stream,
             Err(error) => {
                 let error = error.to_string();
@@ -557,46 +568,84 @@ pub fn sync(
                 }
                 // What was copied meanwhile is on the clipboard for the next connection.
                 while changes.try_recv().is_ok() {}
-                std::thread::sleep(SYNC_RETRY);
+                try_now = false;
                 continue;
             }
         };
         last_error.clear();
+        try_now = true;
         if let Some(clip) = clipboard
             .read()
             .filter(|clip| from_android.as_ref() != Some(clip))
         {
-            if offer(&clip) && !send(&mut stream, &clip) {
+            if offer(&clip) && !send(&mut sender, &clip) {
                 continue;
             }
         }
-        'connected: while !stop.load(Ordering::Relaxed) {
-            while let Ok(clip) = changes.try_recv() {
-                if from_android.as_ref() == Some(&clip) || !offer(&clip) {
-                    continue;
-                }
-                if !send(&mut stream, &clip) {
-                    break 'connected;
-                }
-            }
-            match stream.next_clip(SYNC_POLL) {
-                Ok(Some(clip)) => {
-                    if let Err(why) = clipboard.write(&clip) {
-                        note(&format!(
-                            "could not put what Android copied on the clipboard: {why}"
-                        ));
+        let bell = crate::queue::Bell::new();
+        changes.ring(&bell);
+        let (copied, from_service) = crate::queue::channel::<Result<Clip, String>>();
+        from_service.ring(&bell);
+        let _closing = stop.close_on_stop(closer.clone());
+        let _ringing = stop.close_on_stop(bell.closer());
+        std::thread::scope(|scope| {
+            let reading = std::thread::Builder::new()
+                .name("dsa-clipboard-in".into())
+                .spawn_scoped(scope, move || loop {
+                    match stream.next_clip(crate::host_api::UNTIL_CLOSED) {
+                        Ok(None) => {}
+                        Ok(Some(clip)) => {
+                            if copied.send(Ok(clip)).is_err() {
+                                return;
+                            }
+                        }
+                        Err(error) => {
+                            let _ = copied.send(Err(error.to_string()));
+                            return;
+                        }
                     }
-                    from_android = Some(clip);
+                });
+            if let Err(why) = reading {
+                note(&format!("could not start the clipboard's reader: {why}"));
+                return;
+            }
+            let mut seen = 0;
+            'connected: loop {
+                for clip in from_service.try_iter() {
+                    match clip {
+                        Ok(clip) => {
+                            if let Err(why) = clipboard.write(&clip) {
+                                note(&format!(
+                                    "could not put what Android copied on the clipboard: {why}"
+                                ));
+                            }
+                            from_android = Some(clip);
+                        }
+                        Err(error) => {
+                            if !stop.is_stopped() {
+                                note(&format!(
+                                    "the clipboard's connection to the service ended: {error}"
+                                ));
+                            }
+                            break 'connected;
+                        }
+                    }
                 }
-                Ok(None) => {}
-                Err(error) => {
-                    note(&format!(
-                        "the clipboard's connection to the service ended: {error}"
-                    ));
+                while let Ok(clip) = changes.try_recv() {
+                    if from_android.as_ref() == Some(&clip) || !offer(&clip) {
+                        continue;
+                    }
+                    if !send(&mut sender, &clip) {
+                        break 'connected;
+                    }
+                }
+                if !bell.wait(&mut seen) {
                     break;
                 }
             }
-        }
+            // The reader ends with the connection.
+            closer.close();
+        });
     }
 }
 

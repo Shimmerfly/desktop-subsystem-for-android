@@ -97,6 +97,7 @@ jobs:
       codec2: ${{ steps.find.outputs.codec2 }}
       power: ${{ steps.find.outputs.power }}
       gnss: ${{ steps.find.outputs.gnss }}
+      bluetooth: ${{ steps.find.outputs.bluetooth }}
       sensors: ${{ steps.find.outputs.sensors }}
       camera: ${{ steps.find.outputs.camera }}
     permissions:
@@ -140,7 +141,7 @@ jobs:
           part 'dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/unix|platform/linux|cli)/)' unix
           part 'dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/(unix|macos)|cli)/|kernel/)' macos
           part 'dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/unix|platform/linux)/)' linux
-          part 'dsa/(guest/agent|protocol)/' agent
+          part 'dsa/(guest/agent|protocol)/|\.github/scripts/gradle/' agent
           part 'dsa/(Cargo\.(toml|lock)|host/(core|cli)/)|\.github/scripts/apk/' apk
           part 'dsa/protocol/' protocol
           # The generated protocol code is checked on every push to develop whatever the
@@ -150,11 +151,12 @@ jobs:
           fi
           part 'dsa/host/platform/windows/settings/' settings
           part 'dsa/(guest/hwcomposer|protocol)/' hwcomposer
-          part 'dsa/(guest/codec2|protocol)/' codec2
+          part 'dsa/(guest/(codec2|device_ports)|protocol)/' codec2
           part 'dsa/(guest/power|protocol)/' power
           part 'dsa/(guest/gnss|protocol)/' gnss
-          part 'dsa/(guest/sensors|protocol)/' sensors
-          part 'dsa/(guest/camera|protocol)/' camera
+          part 'dsa/(guest/bluetooth|protocol)/' bluetooth
+          part 'dsa/(guest/(sensors|device_ports)|protocol)/' sensors
+          part 'dsa/(guest/(camera|device_ports)|protocol)/' camera
 
   # The repository rules, and the icons, from the master SVGs in dsa/brand/: they render,
   # every shipped icon file is there, and each holds every size it must, both as committed
@@ -730,12 +732,15 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Resolve Maven Central through a mirror
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
+
       # The unit tests, and the release build, which compiles the agent against the
       # generated protocol and channel code and packages the APK with the SDK tools.
       - name: Run the tests and build the agent
         run: |
-          ./kotlin test
-          ./kotlin do assembleRelease
+          bash "$GITHUB_WORKSPACE/.github/scripts/gradle/kotlin-cli.sh" test
+          bash "$GITHUB_WORKSPACE/.github/scripts/gradle/kotlin-cli.sh" do assembleRelease
 
   protocol:
     name: Check the generated protocol code (ubuntu-latest)
@@ -842,10 +847,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install the protobuf runtime
+      # OpenSSL's libcrypto stands in for the guest's BoringSSL in the Bluetooth HAL's tests.
+      - name: Install the protobuf runtime and libcrypto
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libprotobuf-dev g++
+          sudo apt-get install -y --no-install-recommends libprotobuf-dev libssl-dev g++
 
       - name: Test the guest hwcomposer's task rules
         if: ${{ !cancelled() && needs.changes.outputs.hwcomposer == 'true' }}
@@ -867,6 +873,10 @@ jobs:
       - name: Test the guest GNSS HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.gnss == 'true' }}
         run: dsa/guest/gnss/test.sh
+
+      - name: Test the guest Bluetooth HAL's rules
+        if: ${{ !cancelled() && needs.changes.outputs.bluetooth == 'true' }}
+        run: dsa/guest/bluetooth/test.sh
 
       - name: Test the guest sensors HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.sensors == 'true' }}

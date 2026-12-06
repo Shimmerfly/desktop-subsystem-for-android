@@ -97,8 +97,8 @@ fn entry(args: &[String]) -> Result<String, String> {
 }
 
 /// An entry for an image folder: the version and build come from its `image.json`, and
-/// the files are `image.json` and every file it names. Anything else in the folder, such
-/// as the signed build inputs, is not part of the image.
+/// the files are `image.json`, its signature when it has one, and every file it names.
+/// Anything else in the folder, such as the signed build inputs, is not part of the image.
 fn image_entry(base: &str, dir: &str) -> Result<String, String> {
     let dir = Path::new(dir);
     let manifest_path = dir.join("image.json");
@@ -129,6 +129,11 @@ fn image_entry(base: &str, dir: &str) -> Result<String, String> {
         .cloned()
         .collect();
     names.push("image.json".into());
+    // image.json's signature, which the host checks before every boot, goes with it.
+    let signature = dsa_host_core::verified_boot::SIGNATURE_FILE;
+    if dir.join(signature).exists() {
+        names.push(signature.into());
+    }
     names.sort();
     let paths: Vec<_> = names.iter().map(|n| dir.join(n)).collect();
     let image = ImageEntry {

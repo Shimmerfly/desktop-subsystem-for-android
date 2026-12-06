@@ -2,12 +2,13 @@
 //! menu draw, for the window manager's own windows, which have no XAML to show one.
 //!
 //! The menu is drawn by the window manager: rounded corners, the transient acrylic backdrop
-//! (a solid fill on Windows 10, with transparency effects off and under high contrast), the
-//! user's light or dark theme with the accent for the chosen item's check mark, Segoe UI
-//! Variable text at WinUI's `MenuFlyoutItem` metrics ([`metrics`]), a rounded highlight
-//! under the item the pointer or the keyboard is on, a Segoe Fluent Icons glyph for each item
-//! that has one, and WinUI's full-width separators. An item may open a submenu, which
-//! cascades beside it.
+//! under the tint and lightness of WinUI's flyout acrylic (the acrylic's fallback color on
+//! Windows 10, with transparency effects off and under high contrast), WinUI's 1 px border,
+//! the user's light or dark theme, Segoe UI Variable text drawn by DirectWrite at WinUI's
+//! `MenuFlyoutItem` metrics ([`metrics`]), a rounded highlight under the item the pointer or
+//! the keyboard is on with the system focus rectangle when the keyboard moved it, a Segoe
+//! Fluent Icons glyph for each item that has one, and WinUI's separators. An item may open a
+//! submenu, which cascades beside it.
 //!
 //! What is platform neutral is here and tested on its own: the items ([`MenuEntry`]), their
 //! layout at a DPI ([`layout`]) and what a point hits ([`MenuLayout::hit`]), where the menu
@@ -17,6 +18,8 @@
 
 #[cfg(windows)]
 pub(crate) mod automation;
+#[cfg(windows)]
+mod shadow;
 #[cfg(windows)]
 mod window;
 
@@ -124,45 +127,72 @@ impl MenuEntry {
     }
 }
 
-/// WinUI 3's `MenuFlyout` metrics, in device-independent pixels (pixels at a scale of 100%).
+/// WinUI 3's `MenuFlyout` metrics (`MenuFlyout_themeresources.xaml` and the templates in it),
+/// in device-independent pixels (pixels at a scale of 100%).
 pub mod metrics {
-    /// `MenuFlyoutPresenterThemePadding`: above the first item and below the last.
+    /// `MenuFlyoutPresenterBorderThemeThickness`: the line around the menu, which the
+    /// presenter's content sits inside.
+    pub const BORDER: u32 = 1;
+    /// `MenuFlyoutPresenterThemePadding` (0,2,0,2): above the first item and below the last.
     pub const PRESENTER_PADDING_Y: u32 = 2;
-    /// `MenuFlyoutItemMargin`: around each item's highlight, left and right.
+    /// `MenuFlyoutItemMargin` (4,2,4,2): around each item's highlight, left and right.
     pub const ITEM_MARGIN_X: u32 = 4;
     /// `MenuFlyoutItemMargin`: around each item's highlight, above and below.
     pub const ITEM_MARGIN_Y: u32 = 2;
-    /// `MenuFlyoutItemThemePaddingNarrow`, left and right, inside the highlight.
+    /// `MenuFlyoutItemThemePaddingNarrow` (11,4,11,5), which a menu opened with the mouse,
+    /// a pen or the keyboard uses: left and right, inside the highlight.
     pub const ITEM_PADDING_X: u32 = 11;
-    /// An item's highlight: the narrow padding (4 above, 7 below) around a 19 px line.
-    pub const ITEM_HEIGHT: u32 = 30;
+    /// The narrow padding above the label's line.
+    pub const ITEM_PADDING_TOP: u32 = 4;
+    /// The narrow padding below it.
+    pub const ITEM_PADDING_BOTTOM: u32 = 5;
+    /// The height of the label's line where it cannot be measured: Segoe UI's at 14 px.
+    /// The window measures the face it draws with ([`super::layout_lines`]).
+    pub const LINE_HEIGHT: u32 = 19;
+    /// An item's highlight with that line: the narrow padding around it.
+    pub const ITEM_HEIGHT: u32 = ITEM_PADDING_TOP + LINE_HEIGHT + ITEM_PADDING_BOTTOM;
     /// `ControlContentThemeFontSize`: the label's size.
     pub const TEXT_SIZE: u32 = 14;
-    /// An item's icon and check mark.
+    /// An item's icon: `IconRoot`, a 16 by 16 `Viewbox`.
     pub const GLYPH_SIZE: u32 = 16;
-    /// The room an icon or a check mark takes before the label: the glyph and 12 px.
+    /// ToggleMenuFlyoutItem's `CheckGlyph`: `FontSize` 12.
+    pub const CHECK_SIZE: u32 = 12;
+    /// The room an icon or a check mark takes before the label
+    /// (`MenuFlyoutItemPlaceholderThemeThickness`, 28): the check glyph and its 16 px margin,
+    /// or the icon and 12 px.
     pub const GLYPH_COLUMN: u32 = 28;
-    /// The chevron of an item that opens a submenu.
+    /// The chevron of an item that opens a submenu: `SubItemChevron`, `FontSize` 12.
     pub const CHEVRON_SIZE: u32 = 12;
-    /// The least room between a label and its chevron.
+    /// `MenuFlyoutItemChevronMargin` (24,0,0,-1): the least room between a label and its
+    /// chevron, which sits half a pixel low.
     pub const CHEVRON_GAP: u32 = 24;
-    /// `MenuFlyoutSeparatorThemePadding`, above and below the line.
+    /// `MenuFlyoutSeparatorThemePadding` (-4,1,-4,1), above and below the line.
     pub const SEPARATOR_PADDING_Y: u32 = 1;
-    /// The separator's line, which spans the whole menu.
+    /// `MenuFlyoutSeparatorHeight`: the line, which spans the menu inside its border.
     pub const SEPARATOR_HEIGHT: u32 = 1;
     /// `ControlCornerRadius`: the item highlight's corners.
     pub const HIGHLIGHT_RADIUS: u32 = 4;
     /// `OverlayCornerRadius`: the menu's own corners, which DWM rounds.
     pub const CORNER_RADIUS: u32 = 8;
-    /// `FlyoutThemeMinWidth` and `FlyoutThemeMaxWidth`.
+    /// `FlyoutThemeMinWidth` and `FlyoutThemeMaxWidth`, which WinUI's generic resources
+    /// give.
     pub const MIN_WIDTH: u32 = 96;
     pub const MAX_WIDTH: u32 = 456;
+    /// `MenuFlyoutThemeMinHeight`: the least a menu is high.
+    pub const MIN_HEIGHT: u32 = 32;
     /// How far below a button a menu it opens sits.
     pub const ANCHOR_GAP: u32 = 4;
     /// The keyboard accelerator's text size (`CaptionTextBlockStyle`).
     pub const SHORTCUT_TEXT_SIZE: u32 = 12;
-    /// The least room between a label and its keyboard accelerator.
+    /// `KeyboardAcceleratorTextBlock`'s margin (24,4,0,0): the least room between a label
+    /// and its keyboard accelerator,
     pub const SHORTCUT_GAP: u32 = 24;
+    /// and how far below the top of the label's line the accelerator's text starts.
+    pub const SHORTCUT_TOP: u32 = 4;
+    /// The system focus visual: an outer line of 2 px with a 1 px one inside it
+    /// (`FocusVisualPrimaryThickness`, `FocusVisualSecondaryThickness`).
+    pub const FOCUS_OUTER: u32 = 2;
+    pub const FOCUS_INNER: u32 = 1;
 }
 
 /// A rectangle in a menu's pixels, or on the screen.
@@ -248,13 +278,28 @@ pub fn layout_with_shortcuts(
     shortcut_widths: &[i32],
     dpi: u32,
 ) -> MenuLayout {
+    let line = px_of_dip(metrics::LINE_HEIGHT, dpi);
+    layout_lines(entries, text_widths, shortcut_widths, line, dpi)
+}
+
+/// [`layout_with_shortcuts`], with the label's line `line` pixels high, as the face it is
+/// drawn in measures it: an item is as high as its line and WinUI's padding around it, as a
+/// `TextBlock` in a `MenuFlyoutItem` is.
+pub fn layout_lines(
+    entries: &[MenuEntry],
+    text_widths: &[i32],
+    shortcut_widths: &[i32],
+    line: i32,
+    dpi: u32,
+) -> MenuLayout {
     use metrics::*;
     let px = |dip: u32| px_of_dip(dip, dpi);
     let items = || entries.iter().filter_map(MenuEntry::item);
     let checks = items().any(|item| item.checked.is_some());
     let glyphs = items().any(|item| item.glyph.is_some());
     let submenus = items().any(MenuItem::opens_submenu);
-    let check_x = px(ITEM_MARGIN_X) + px(ITEM_PADDING_X);
+    let border = px(BORDER);
+    let check_x = border + px(ITEM_MARGIN_X) + px(ITEM_PADDING_X);
     let glyph_x = check_x + if checks { px(GLYPH_COLUMN) } else { 0 };
     let text_x = glyph_x + if glyphs { px(GLYPH_COLUMN) } else { 0 };
     let chevron = if submenus {
@@ -262,7 +307,7 @@ pub fn layout_with_shortcuts(
     } else {
         0
     };
-    let trailing = chevron + px(ITEM_PADDING_X) + px(ITEM_MARGIN_X);
+    let trailing = chevron + px(ITEM_PADDING_X) + px(ITEM_MARGIN_X) + border;
     let widest = entries
         .iter()
         .enumerate()
@@ -280,13 +325,15 @@ pub fn layout_with_shortcuts(
     let widest_shortcut = (0..entries.len()).filter_map(shortcut_of).max();
     let shortcut_room = widest_shortcut.map_or(0, |width| px(SHORTCUT_GAP) + width);
     let width = (text_x + widest + shortcut_room + trailing).clamp(px(MIN_WIDTH), px(MAX_WIDTH));
-    let line = px(SEPARATOR_HEIGHT).max(1);
-    let item_height = px(ITEM_HEIGHT);
+    let rule = px(SEPARATOR_HEIGHT).max(1);
+    let line = line.max(1);
+    let (pad_top, pad_bottom) = (px(ITEM_PADDING_TOP), px(ITEM_PADDING_BOTTOM));
+    let item_height = pad_top + line + pad_bottom;
     let mut rows = Vec::with_capacity(entries.len());
-    let mut top = px(PRESENTER_PADDING_Y);
+    let mut top = border + px(PRESENTER_PADDING_Y);
     for (entry, each) in entries.iter().enumerate() {
         let Some(item) = each.item() else {
-            let height = 2 * px(SEPARATOR_PADDING_Y) + line;
+            let height = 2 * px(SEPARATOR_PADDING_Y) + rule;
             rows.push(Row {
                 entry,
                 slot: Rect {
@@ -296,10 +343,10 @@ pub fn layout_with_shortcuts(
                     h: height,
                 },
                 highlight: Rect {
-                    x: 0,
+                    x: border,
                     y: top + px(SEPARATOR_PADDING_Y),
-                    w: width,
-                    h: line,
+                    w: width - 2 * border,
+                    h: rule,
                 },
                 check: None,
                 glyph: None,
@@ -313,24 +360,34 @@ pub fn layout_with_shortcuts(
         };
         let height = item_height + 2 * px(ITEM_MARGIN_Y);
         let highlight = Rect {
-            x: px(ITEM_MARGIN_X),
+            x: border + px(ITEM_MARGIN_X),
             y: top + px(ITEM_MARGIN_Y),
-            w: width - 2 * px(ITEM_MARGIN_X),
+            w: width - 2 * (border + px(ITEM_MARGIN_X)),
             h: item_height,
         };
-        let middle = highlight.y + item_height / 2;
+        // The content row inside the padding: the label's line, which the icon, the check
+        // mark and the chevron are centred on.
+        let content = highlight.y + pad_top;
+        let middle = content + line / 2;
         let square = |x: i32, size: u32| Rect {
             x,
             y: middle - px(size) / 2,
             w: px(size),
             h: px(size),
         };
-        let arrow = square(width - trailing + px(CHEVRON_GAP), CHEVRON_SIZE);
-        let shortcut = shortcut_of(entry).map(|shortcut_width| Rect {
-            x: (width - trailing - shortcut_width).max(text_x),
-            y: highlight.y,
-            w: shortcut_width,
-            h: item_height,
+        let mut arrow = square(width - trailing + px(CHEVRON_GAP), CHEVRON_SIZE);
+        // The chevron's margin of -1 below moves its centre down by half a pixel, which in
+        // whole pixels shows from a scale of 200%.
+        arrow.y += px(1) / 2;
+        let below = highlight.y + item_height;
+        let shortcut = shortcut_of(entry).map(|shortcut_width| {
+            let y = content + px(SHORTCUT_TOP);
+            Rect {
+                x: (width - trailing - shortcut_width).max(text_x),
+                y,
+                w: shortcut_width,
+                h: (below - y).max(0),
+            }
         });
         let text_end = match shortcut {
             Some(at) => at.x - px(SHORTCUT_GAP),
@@ -345,13 +402,15 @@ pub fn layout_with_shortcuts(
                 h: height,
             },
             highlight,
-            check: checks.then(|| square(check_x, GLYPH_SIZE)),
+            check: checks.then(|| square(check_x, CHECK_SIZE)),
             glyph: glyphs.then(|| square(glyph_x, GLYPH_SIZE)),
+            // From the top of the line to the bottom of the highlight, so descenders that
+            // reach past the line are not cut.
             text: Rect {
                 x: text_x,
-                y: highlight.y,
+                y: content,
                 w: (text_end - text_x).max(0),
-                h: item_height,
+                h: below - content,
             },
             chevron: item.opens_submenu().then_some(arrow),
             shortcut,
@@ -361,7 +420,7 @@ pub fn layout_with_shortcuts(
     }
     MenuLayout {
         width,
-        height: top + px(PRESENTER_PADDING_Y),
+        height: (top + px(PRESENTER_PADDING_Y) + border).max(px(MIN_HEIGHT)),
         dpi,
         rows,
     }
@@ -425,6 +484,22 @@ pub fn place(anchor: Anchor, size: (i32, i32), area: ScreenRect, gap: i32) -> (i
         x.clamp(left, (right - w).max(left)),
         y.clamp(top, (bottom - h).max(top)),
     )
+}
+
+/// The way a menu placed with its top left corner at `at` for `anchor` slides in as it opens,
+/// as a step of -1, 0 or 1 on each axis from where it ends to where it starts: out of its
+/// anchor, so a menu below the pointer comes down, one above it comes up, and a submenu comes
+/// out sideways from its item.
+pub fn slide_from(anchor: Anchor, at: (i32, i32)) -> (i32, i32) {
+    let (left, top) = at;
+    match anchor {
+        Anchor::Point { y, .. } if top >= y => (0, -1),
+        Anchor::Point { .. } => (0, 1),
+        Anchor::Below((_, _, _, bottom)) if top >= bottom => (0, -1),
+        Anchor::Below(_) => (0, 1),
+        Anchor::Beside((item_left, _, _, _)) if left >= item_left => (-1, 0),
+        Anchor::Beside(_) => (1, 0),
+    }
 }
 
 /// One open level of a menu: the menu itself, or a submenu.
@@ -827,6 +902,12 @@ pub struct Look<'a> {
     /// Whether access keys are underlined: once the keyboard is used in the menu, as Windows
     /// shows them.
     pub cues: bool,
+    /// Whether the focused item shows the keyboard focus rectangle: once the keyboard moved
+    /// the focus, until the pointer does, as WinUI shows system focus visuals.
+    pub focus_visual: bool,
+    /// How far the content (highlights, text and glyphs) has faded in as the menu opens,
+    /// 0 to 1. The fill and the border are there at once, as DWM's backdrop under them is.
+    pub fade: f32,
     pub palette: &'a MenuPalette,
 }
 
@@ -841,66 +922,165 @@ pub fn render(look: &Look<'_>) -> Vec<u8> {
         pixels: &mut pixels,
     };
     let palette = look.palette;
+    let px = |dip: u32| px_of_dip(dip, look.layout.dpi);
     canvas.clear(palette.background);
-    let radius = px_of_dip(metrics::HIGHLIGHT_RADIUS, look.layout.dpi) as f32;
+    // The border, inside the edge DWM rounds.
+    let corner = if palette.rounded {
+        px(metrics::CORNER_RADIUS) as f32
+    } else {
+        0.0
+    };
+    let stroke = px(palette.stroke_width).max(1) as f32;
+    let (w, h) = (width as f32, height as f32);
+    canvas.stroke_rounded(0.0, 0.0, w, h, corner, stroke, palette.stroke);
+    let fade = look.fade.clamp(0.0, 1.0);
+    let radius = px(metrics::HIGHLIGHT_RADIUS) as f32;
     // Under high contrast the highlight is opaque, and what is on it takes its text color.
     let solid_highlight = palette.hover >> 24 == 0xff;
     for (row, art) in look.layout.rows.iter().zip(look.art) {
         let at = row.highlight;
         if row.separator {
-            canvas.fill_rect(at.x, at.y, at.w, at.h, palette.separator);
+            let line = faded(palette.separator, fade);
+            canvas.fill_rect(at.x, at.y, at.w, at.h, line);
             continue;
         }
         let Some(item) = look.entries.get(row.entry).and_then(MenuEntry::item) else {
             continue;
         };
         let pressed = look.pressed == Some(row.entry) && item.enabled;
-        let highlighted = pressed || look.focus == Some(row.entry);
+        let focused = look.focus == Some(row.entry);
+        let highlighted = pressed || focused;
+        let (x, y, w, h) = (at.x as f32, at.y as f32, at.w as f32, at.h as f32);
         if highlighted {
             let fill = if pressed {
                 palette.pressed
             } else {
                 palette.hover
             };
-            let (x, y, w, h) = (at.x as f32, at.y as f32, at.w as f32, at.h as f32);
-            canvas.fill_rounded(x, y, w, h, radius, fill);
+            canvas.fill_rounded(x, y, w, h, radius, faded(fill, fade));
         }
-        let text = if !item.enabled {
-            palette.text_disabled
-        } else if pressed {
+        let colors = row_colors(palette, item.enabled, highlighted, pressed, solid_highlight);
+        let ink = |color: Argb| faded(color, fade);
+        if item.checked == Some(true) {
+            draw(
+                &mut canvas,
+                row.check,
+                art.check.as_ref(),
+                ink(colors.check),
+            );
+        }
+        draw(&mut canvas, row.glyph, art.glyph.as_ref(), ink(colors.text));
+        draw(
+            &mut canvas,
+            Some(row.text),
+            art.label.as_ref(),
+            ink(colors.text),
+        );
+        if let (true, Some(line)) = (look.cues, art.underline) {
+            canvas.fill_rect(line.x, line.y, line.w, line.h, ink(colors.text));
+        }
+        draw(
+            &mut canvas,
+            row.chevron,
+            art.chevron.as_ref(),
+            ink(colors.chevron),
+        );
+        draw(
+            &mut canvas,
+            row.shortcut,
+            art.shortcut.as_ref(),
+            ink(colors.shortcut),
+        );
+        if focused && look.focus_visual {
+            // The system focus visual on the item's highlight: the outer line, and the inner
+            // one inside it.
+            let outer = px(metrics::FOCUS_OUTER).max(1) as f32;
+            let inner = px(metrics::FOCUS_INNER).max(1) as f32;
+            canvas.stroke_rounded(x, y, w, h, radius, outer, ink(palette.focus_outer));
+            let (ix, iy, iw, ih) = (x + outer, y + outer, w - 2.0 * outer, h - 2.0 * outer);
+            let inner_radius = (radius - outer).max(0.0);
+            canvas.stroke_rounded(
+                ix,
+                iy,
+                iw,
+                ih,
+                inner_radius,
+                inner,
+                ink(palette.focus_inner),
+            );
+        }
+    }
+    pixels
+}
+
+/// The colors of one item's parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowColors {
+    pub text: Argb,
+    pub check: Argb,
+    pub chevron: Argb,
+    pub shortcut: Argb,
+}
+
+/// The colors of an item's label and icon, check mark, chevron and keyboard accelerator in
+/// its state, as WinUI's `MenuFlyoutItem`, `ToggleMenuFlyoutItem` and `MenuFlyoutSubItem`
+/// visual states give them. `solid_highlight` is a high contrast theme's opaque highlight,
+/// on which everything takes the highlight's text color.
+pub fn row_colors(
+    palette: &MenuPalette,
+    enabled: bool,
+    highlighted: bool,
+    pressed: bool,
+    solid_highlight: bool,
+) -> RowColors {
+    if !enabled {
+        let disabled = palette.text_disabled;
+        return RowColors {
+            text: disabled,
+            check: disabled,
+            chevron: disabled,
+            shortcut: disabled,
+        };
+    }
+    if highlighted && solid_highlight {
+        let on = palette.text_highlighted;
+        return RowColors {
+            text: on,
+            check: palette.check_highlighted,
+            chevron: palette.chevron_pressed,
+            shortcut: palette.shortcut_highlighted,
+        };
+    }
+    RowColors {
+        text: if pressed {
             palette.text_pressed
         } else if highlighted {
             palette.text_highlighted
         } else {
             palette.text
-        };
-        let on_highlight = |color: Argb| {
-            if highlighted && solid_highlight {
-                palette.text_highlighted
-            } else {
-                color
-            }
-        };
-        if item.checked == Some(true) {
-            let check = on_highlight(palette.check);
-            draw(&mut canvas, row.check, art.check.as_ref(), check);
-        }
-        draw(&mut canvas, row.glyph, art.glyph.as_ref(), text);
-        draw(&mut canvas, Some(row.text), art.label.as_ref(), text);
-        if let (true, Some(line)) = (look.cues, art.underline) {
-            canvas.fill_rect(line.x, line.y, line.w, line.h, text);
-        }
-        let chevron = on_highlight(palette.chevron);
-        draw(&mut canvas, row.chevron, art.chevron.as_ref(), chevron);
-        // The shortcut in the secondary text color, as WinUI draws a keyboard accelerator.
-        let shortcut = if item.enabled {
-            on_highlight(palette.chevron)
+        },
+        check: if highlighted {
+            palette.check_highlighted
         } else {
-            palette.text_disabled
-        };
-        draw(&mut canvas, row.shortcut, art.shortcut.as_ref(), shortcut);
+            palette.check
+        },
+        chevron: if pressed {
+            palette.chevron_pressed
+        } else {
+            palette.chevron
+        },
+        shortcut: if highlighted {
+            palette.shortcut_highlighted
+        } else {
+            palette.shortcut
+        },
     }
-    pixels
+}
+
+/// `color` with its alpha multiplied by `amount` (0 to 1).
+pub fn faded(color: Argb, amount: f32) -> Argb {
+    let alpha = ((color >> 24) as f32 * amount.clamp(0.0, 1.0)).round() as u32;
+    (alpha.min(255) << 24) | (color & 0x00FF_FFFF)
 }
 
 fn draw(canvas: &mut Canvas<'_>, at: Option<Rect>, mask: Option<&Mask>, color: Argb) {
@@ -950,40 +1130,51 @@ mod tests {
         let entries = menu();
         let at_100 = layout(&entries, &[44, 0, 52], 96);
         let resize = at_100.rows[0];
-        // The highlight is inset 4 px from the sides and 2 px from its row, 30 px high.
+        // Inside the 1 px border and the presenter's 2 px padding, the highlight is inset
+        // 4 px from the sides and 2 px from its row: the narrow padding (4 above, 5 below)
+        // around a 19 px line.
         let highlight = Rect {
-            x: 4,
-            y: 4,
-            w: at_100.width - 8,
-            h: 30,
+            x: 5,
+            y: 5,
+            w: at_100.width - 10,
+            h: 28,
         };
         assert_eq!(resize.highlight, highlight);
-        assert_eq!(resize.slot.h, 34);
-        // The icon sits 11 px into the highlight and the label 28 px after it.
+        assert_eq!(resize.slot.h, 32);
+        // The label's line starts 4 px into the highlight; the icon is centred on it.
+        assert_eq!(resize.text.y, 9);
         let glyph = resize.glyph.unwrap();
-        assert_eq!((glyph.x, glyph.w, glyph.h), (15, 16, 16));
-        assert_eq!(resize.text.x, 43);
+        assert_eq!((glyph.x, glyph.y, glyph.w, glyph.h), (16, 10, 16, 16));
+        // The label 28 px after the icon's column starts.
+        assert_eq!(resize.text.x, 44);
         assert_eq!(resize.check, None, "no item of the menu can be checked");
-        assert!(resize.chevron.is_some());
+        let chevron = resize.chevron.unwrap();
+        assert_eq!((chevron.w, chevron.h), (12, 12));
+        assert_eq!(chevron.x + chevron.w, at_100.width - 1 - 4 - 11);
         assert_eq!(at_100.rows[2].chevron, None);
-        // The separator is a 1 px line across the whole menu, 1 px from its row's ends.
+        // The separator is a 1 px line across the menu inside its border, 1 px from its
+        // row's ends.
         let separator = at_100.rows[1];
         assert!(separator.separator);
-        assert_eq!(separator.highlight.x, 0);
-        assert_eq!(separator.highlight.w, at_100.width);
+        assert_eq!(separator.highlight.x, 1);
+        assert_eq!(separator.highlight.w, at_100.width - 2);
         assert_eq!(separator.highlight.h, 1);
         assert_eq!(separator.slot.h, 3);
-        assert_eq!(at_100.height, 2 + 34 + 3 + 34 + 2);
+        assert_eq!(at_100.height, 1 + 2 + 32 + 3 + 32 + 2 + 1);
         assert!(at_100.width >= 96);
         // Everything grows with the scale.
         let at_150 = layout(&entries, &[66, 0, 78], 144);
-        assert_eq!(at_150.rows[0].highlight.h, 45);
-        assert_eq!(at_150.rows[0].highlight.x, 6);
-        // The submenu has a check mark column before its labels.
+        assert_eq!(at_150.rows[0].highlight.h, 6 + 29 + 8);
+        assert_eq!(at_150.rows[0].highlight.x, 2 + 6);
+        // A line measured from the face makes the item as much higher.
+        let tall = layout_lines(&entries, &[44, 0, 52], &[], 20, 96);
+        assert_eq!(tall.rows[0].highlight.h, 29);
+        // The submenu has a check mark column before its labels, with the 12 px check.
         let sizes = &entries[0].item().unwrap().submenu;
         let submenu = layout(sizes, &[40; 3], 96);
-        assert_eq!(submenu.rows[0].check.map(|check| check.x), Some(15));
-        assert_eq!(submenu.rows[0].text.x, 43);
+        let check = submenu.rows[0].check.unwrap();
+        assert_eq!((check.x, check.w), (16, 12));
+        assert_eq!(submenu.rows[0].text.x, 44);
         // A long label is cut at the widest a flyout gets.
         let long = layout(&entries, &[2000, 0, 52], 96);
         assert_eq!(long.width, 456);
@@ -1194,6 +1385,8 @@ mod tests {
             focus,
             pressed,
             cues: false,
+            focus_visual: false,
+            fade: 1.0,
             palette: &palette,
         };
         let pixel = |pixels: &[u8], x: i32, y: i32| {
@@ -1224,6 +1417,78 @@ mod tests {
     }
 
     #[test]
+    fn fr24_a_menu_slides_in_out_of_its_anchor() {
+        let area = (0, 0, 1920, 1040);
+        let at = |anchor: Anchor| place(anchor, (180, 120), area, 4);
+        // Below the pointer it comes down; above it (at the bottom of the screen) it goes up.
+        let low = point(100, 200);
+        assert_eq!(slide_from(low, at(low)), (0, -1));
+        let high = point(100, 1000);
+        assert_eq!(slide_from(high, at(high)), (0, 1));
+        // Under a button and above one.
+        let button = Anchor::Below((1000, 100, 1028, 128));
+        assert_eq!(slide_from(button, at(button)), (0, -1));
+        let bottom = Anchor::Below((1000, 1000, 1028, 1028));
+        assert_eq!(slide_from(bottom, at(bottom)), (0, 1));
+        // A submenu to the right of its item comes out rightwards, one to the left leftwards.
+        let item = Anchor::Beside((500, 300, 680, 334));
+        assert_eq!(slide_from(item, at(item)), (-1, 0));
+        let edge = Anchor::Beside((1700, 300, 1880, 334));
+        assert_eq!(slide_from(edge, at(edge)), (1, 0));
+    }
+
+    #[test]
+    fn fr24_the_menu_has_winuis_border_focus_rectangle_and_item_colors() {
+        let entries = menu();
+        let laid = layout(&entries, &[44, 0, 52], 96);
+        let art = vec![RowArt::default(); laid.rows.len()];
+        let palette = menu_palette(&Theme {
+            transparency: false,
+            ..Theme::light()
+        });
+        let look = |focus, focus_visual, fade| Look {
+            layout: &laid,
+            art: &art,
+            entries: &entries,
+            focus,
+            pressed: None,
+            cues: false,
+            focus_visual,
+            fade,
+            palette: &palette,
+        };
+        let pixel = |pixels: &[u8], (x, y): (i32, i32)| {
+            let index = ((y * laid.width + x) * 4) as usize;
+            pixels[index..index + 4].to_vec()
+        };
+        let plain = render(&look(None, false, 1.0));
+        // The 1 px border runs along the edge, inside the fill.
+        let y = laid.rows[0].highlight.y + 14;
+        assert_ne!(pixel(&plain, (0, y)), pixel(&plain, (3, y)));
+        // The keyboard's focus shows a rectangle on the item's edge; the pointer's does not.
+        let row = laid.rows[2].highlight;
+        let edge = (row.x + row.w / 2, row.y);
+        let middle = (row.x + row.w / 2, row.y + row.h / 2);
+        let pointer = render(&look(Some(2), false, 1.0));
+        let keyboard = render(&look(Some(2), true, 1.0));
+        assert_ne!(pixel(&keyboard, edge), pixel(&pointer, edge));
+        assert_eq!(pixel(&keyboard, middle), pixel(&pointer, middle));
+        // As the menu opens, its content fades in over the fill.
+        let hidden = render(&look(Some(2), false, 0.0));
+        assert_eq!(pixel(&hidden, middle), pixel(&plain, middle));
+        assert_eq!(faded(0x8000_0000, 0.5), 0x4000_0000);
+        // Each part's color in each state.
+        let rest = row_colors(&palette, true, false, false, false);
+        assert_eq!((rest.text, rest.check), (0xE400_0000, 0x9E00_0000));
+        let hovered = row_colors(&palette, true, true, false, false);
+        assert_eq!(hovered.check, 0xE400_0000);
+        let pressed = row_colors(&palette, true, true, true, false);
+        assert_eq!((pressed.text, pressed.chevron), (0xE400_0000, 0x7200_0000));
+        let disabled = row_colors(&palette, false, true, true, false);
+        assert_eq!(disabled.shortcut, palette.text_disabled);
+    }
+
+    #[test]
     fn fr22_a_keyboard_shortcut_stands_at_the_right_end_of_its_item() {
         let entries = vec![
             MenuEntry::Item(MenuItem::new(1, "Minimize")),
@@ -1234,7 +1499,7 @@ mod tests {
         let close = laid.rows[2];
         let shortcut = close.shortcut.expect("Close has its shortcut");
         // Right-aligned before the item's padding, a gap after the widest label.
-        assert_eq!(shortcut.x + shortcut.w, laid.width - 4 - 11);
+        assert_eq!(shortcut.x + shortcut.w, laid.width - 1 - 4 - 11);
         assert_eq!(shortcut.w, 40);
         assert!(close.text.x + close.text.w <= shortcut.x - 24);
         assert!(laid.width >= close.text.x + 60 + 24 + 40 + 15);
@@ -1246,6 +1511,6 @@ mod tests {
         ];
         let laid = layout(&plain, &[60, 36], 96);
         assert!(laid.rows.iter().all(|row| row.shortcut.is_none()));
-        assert_eq!(laid.rows[0].text.w, laid.width - 15 - 15);
+        assert_eq!(laid.rows[0].text.w, laid.width - 16 - 16);
     }
 }

@@ -12,6 +12,22 @@ public struct GappsPackageInfo: Equatable, Sendable {
     /// The file that was downloaded, and where from.
     public var file: String
     public var source: String
+    /// The package of another Android version Google Play services were taken from, when they
+    /// are not this package's own: on Android 16, the one for Android 17.
+    public var services: GappsServicesInfo? = nil
+}
+
+/// The LiteGapps package of another Android version that Google Play services were taken from.
+public struct GappsServicesInfo: Equatable, Sendable {
+    /// The package's build date, such as 20261001.
+    public var version: String
+    /// The Android version that package is for, such as 17.0.
+    public var androidVersion: String
+    public var sdk: Int
+    public var file: String
+    public var source: String
+    /// Google Play services' own version, such as 26.26.34; empty when they name none.
+    public var servicesVersion: String
 }
 
 /// What the running Android says of the Google apps.
@@ -35,9 +51,17 @@ public struct GappsInfo: Equatable, Sendable {
     public var restartNeeded: Bool
     public var termsUrl: String
     public var registrationUrl: String
-    /// The package's image was made by an older DSA and cannot be made again, so Android starts
-    /// without Google's apps until the user installs Google Play again.
+    /// The package's image was made by an older DSA or is lost, so Android starts without
+    /// Google's apps, and the service could not download the packages again to make it again (it
+    /// tries again later). Installing Google Play does it at once.
     public var reinstallNeeded: Bool = false
+    /// The package's own Google Play services are in use on an Android where they do not work,
+    /// so Google sign-in fails until the image is made again: by an install, or by the service
+    /// at Android's next start, which downloads the packages again since none is kept.
+    public var servicesUpdateNeeded: Bool = false
+    /// What stands in the way of installing Google Play: `microg` while microG is installed,
+    /// since both take the same package names; empty when nothing does.
+    public var blockedBy: String = ""
 
     public static let defaultTermsUrl = "https://policies.google.com/terms"
     public static let defaultRegistrationUrl = "https://www.google.com/android/uncertified/"
@@ -47,6 +71,7 @@ public extension DsaService {
     /// Reads what `dsa gapps` printed. A field a service does not report reads as empty.
     static func readGapps(_ json: Json) -> GappsInfo {
         let p = json["package"]
+        let s = p["services"]
         let a = json["android"]
         let terms = json.string("terms_url")
         let registration = json.string("registration_url")
@@ -55,7 +80,13 @@ public extension DsaService {
                 ? GappsPackageInfo(
                     variant: p.string("variant"), version: p.string("version"),
                     androidVersion: p.string("android_version"), sdk: p.int("sdk"), arch: p.string("arch"),
-                    file: p.string("file"), source: p.string("source"))
+                    file: p.string("file"), source: p.string("source"),
+                    services: s.isObject
+                        ? GappsServicesInfo(
+                            version: s.string("version"), androidVersion: s.string("android_version"),
+                            sdk: s.int("sdk"), file: s.string("file"), source: s.string("source"),
+                            servicesVersion: s.string("services_version"))
+                        : nil)
                 : nil,
             android: a.isObject
                 ? GappsGuestInfo(
@@ -65,7 +96,9 @@ public extension DsaService {
             restartNeeded: json.bool("restart_needed"),
             termsUrl: terms.isEmpty ? GappsInfo.defaultTermsUrl : terms,
             registrationUrl: registration.isEmpty ? GappsInfo.defaultRegistrationUrl : registration,
-            reinstallNeeded: json.bool("reinstall_needed"))
+            reinstallNeeded: json.bool("reinstall_needed"),
+            servicesUpdateNeeded: json.bool("services_update_needed"),
+            blockedBy: json.string("blocked_by"))
     }
 
     func gapps() async throws -> GappsInfo {
@@ -109,6 +142,9 @@ public final class GappsViewModel: ObservableObject {
     @Published public private(set) var error: String?
     @Published public private(set) var isBusy = false
     @Published public private(set) var isInstalling = false
+    /// Run after Google Play is installed or removed: microG and Google Play take the same
+    /// package names, so the alternative stores item reads where microG stands again.
+    public var googlePlayChanged: (() async -> Void)?
 
     public init(service: DsaService, text: TextSource) {
         self.service = service
@@ -118,9 +154,53 @@ public final class GappsViewModel: ObservableObject {
     public var loaded: Bool { info != nil }
     public var canChange: Bool { loaded && !isBusy }
     public var hasPackage: Bool { info?.package != nil }
-    /// Install is offered while no package is installed, and while the installed one must be
-    /// installed again.
-    public var canInstall: Bool { canChange && (!hasPackage || reinstallNeeded) }
+    /// Install is offered while no package is installed, while the installed one must be
+    /// installed again, and while its Google Play services do not work on this Android.
+    public var canInstall: Bool { canInstall(allowed: true) }
+    /// Install as the organization's policy leaves it (`allowed`): never while it forbids
+    /// Google Play.
+    public func canInstall(allowed: Bool) -> Bool {
+        canChange && block(allowed: allowed).isEmpty
+            && (!hasPackage || reinstallNeeded || servicesUpdateNeeded)
+    }
+    /// What stands in the way of installing Google Play, in the order every host checks: the
+    /// organization's policy (`organization`, shown as managed by the organization), then
+    /// microG (`microg`); empty when nothing does. The policy (`allowed`) comes from the
+    /// settings, which follow its changes as they come; a status read while it held may still
+    /// name the organization.
+    public func block(allowed: Bool) -> String {
+        if !allowed {
+            return "organization"
+        }
+        let by = info?.blockedBy ?? ""
+        return by == "organization" ? "" : by
+    }
+    /// microG is installed, which takes the same package names as Google Play, so Google Play
+    /// cannot be installed until microG is removed.
+    public var blocked: Bool { info?.blockedBy == "microg" }
+    /// Whether the microG note shows under the organization's policy (`allowed`): the lock
+    /// comes first and is shown instead.
+    public func microgBlocks(allowed: Bool) -> Bool { block(allowed: allowed) == "microg" }
+    /// Why Install is off while microG is installed; empty otherwise.
+    public var blockedText: String { blocked ? text.get("Gapps_BlockedByMicrog") : "" }
+    /// The installed package's own Google Play services do not work on this Android.
+    public var servicesUpdateNeeded: Bool { hasPackage && (info?.servicesUpdateNeeded ?? false) }
+    /// What to do about Google Play services that do not work here; empty otherwise.
+    public var servicesUpdateText: String {
+        servicesUpdateNeeded ? text.get("Gapps_ServicesUpdateNeeded") : ""
+    }
+    /// Where Google Play services came from when they are not the package's own; empty
+    /// otherwise.
+    public var servicesText: String {
+        guard let services = info?.package?.services else {
+            return ""
+        }
+        return text.format(
+            "Gapps_ServicesSource",
+            services.servicesVersion.isEmpty ? "?" : services.servicesVersion,
+            services.androidVersion.isEmpty ? "?" : services.androidVersion,
+            services.file.isEmpty ? services.source : services.file)
+    }
     public var canRemove: Bool { canChange && hasPackage }
     public var restartNeeded: Bool { info?.restartNeeded ?? false }
     public var reinstallNeeded: Bool { hasPackage && (info?.reinstallNeeded ?? false) }
@@ -194,6 +274,7 @@ public final class GappsViewModel: ObservableObject {
         }
         isBusy = false
         isInstalling = false
+        await googlePlayChanged?()
     }
 
     /// Reads where Google Play stands. A service that cannot say leaves the item unknown, with
@@ -202,8 +283,8 @@ public final class GappsViewModel: ObservableObject {
         info = try? await service.gapps()
     }
 
-    public func install() async {
-        if !canInstall { return }
+    public func install(allowed: Bool = true) async {
+        if !canInstall(allowed: allowed) { return }
         await act(installing: true) { try await service.installGapps() }
     }
 

@@ -24,6 +24,7 @@ type FontDescription = c_void;
 const CAIRO_FORMAT_A8: c_int = 2;
 const PANGO_SCALE: f64 = 1024.0;
 const PANGO_ELLIPSIZE_END: c_int = 3;
+const PANGO_ALIGN_CENTER: c_int = 1;
 
 /// The longest side drawn, in pixels; text never needs more.
 const MAX_SIDE: c_int = 4096;
@@ -52,6 +53,7 @@ struct Api {
     layout_set_text: unsafe extern "C" fn(*mut Layout, *const c_char, c_int),
     layout_set_width: unsafe extern "C" fn(*mut Layout, c_int),
     layout_set_ellipsize: unsafe extern "C" fn(*mut Layout, c_int),
+    layout_set_alignment: unsafe extern "C" fn(*mut Layout, c_int),
     layout_get_pixel_size: unsafe extern "C" fn(*mut Layout, *mut c_int, *mut c_int),
     object_unref: unsafe extern "C" fn(*mut c_void),
 }
@@ -99,6 +101,7 @@ impl Api {
                 layout_set_text: symbol!(pango, "pango_layout_set_text"),
                 layout_set_width: symbol!(pango, "pango_layout_set_width"),
                 layout_set_ellipsize: symbol!(pango, "pango_layout_set_ellipsize"),
+                layout_set_alignment: symbol!(pango, "pango_layout_set_alignment"),
                 layout_get_pixel_size: symbol!(pango, "pango_layout_get_pixel_size"),
                 object_unref: symbol!(gobject, "g_object_unref"),
                 _cairo: cairo,
@@ -147,7 +150,8 @@ impl Text {
         Ok(Text { api, family })
     }
 
-    /// A layout of `text` at `px` pixels, cut with an ellipsis at `max_width` pixels, on `cr`.
+    /// A layout of `text` at `px` pixels on `cr`, at most `max_width` pixels wide: cut with an
+    /// ellipsis there, or wrapped onto more lines when `wrap`; bold when `bold`.
     ///
     /// # Safety
     ///
@@ -158,13 +162,23 @@ impl Text {
         text: &str,
         px: f64,
         max_width: Option<u32>,
+        wrap: bool,
+        bold: bool,
     ) -> *mut Layout {
         let api = &self.api;
         let layout = (api.create_layout)(cr);
         if layout.is_null() {
             return layout;
         }
-        let font = (api.font_description_from_string)(self.family.as_ptr());
+        let bold_family = bold
+            .then(|| {
+                let mut family = self.family.as_bytes().to_vec();
+                family.extend_from_slice(b" Bold");
+                CString::new(family).ok()
+            })
+            .flatten();
+        let family = bold_family.as_deref().unwrap_or(&self.family);
+        let font = (api.font_description_from_string)(family.as_ptr());
         if !font.is_null() {
             (api.font_description_set_absolute_size)(font, px * PANGO_SCALE);
             (api.layout_set_font_description)(layout, font);
@@ -173,7 +187,12 @@ impl Text {
         (api.layout_set_text)(layout, text.as_ptr().cast(), text.len() as c_int);
         if let Some(width) = max_width {
             (api.layout_set_width)(layout, (f64::from(width) * PANGO_SCALE) as c_int);
-            (api.layout_set_ellipsize)(layout, PANGO_ELLIPSIZE_END);
+            // Without an ellipsis, Pango wraps at the width by words.
+            if wrap {
+                (api.layout_set_alignment)(layout, PANGO_ALIGN_CENTER);
+            } else {
+                (api.layout_set_ellipsize)(layout, PANGO_ELLIPSIZE_END);
+            }
         }
         layout
     }
@@ -183,6 +202,23 @@ impl Text {
     /// cannot draw.
     pub fn line(&self, text: &str, px: f64, max_width: Option<u32>) -> Option<Coverage> {
         let text: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+        self.render(&text, px, max_width, false, false)
+    }
+
+    /// `text` at `px` pixels, bold or not, wrapped onto as many lines as it takes to be at
+    /// most `width` pixels wide, as coverage: the key map's labels and banners over a game.
+    pub fn paragraph(&self, text: &str, px: f64, width: u32, bold: bool) -> Option<Coverage> {
+        self.render(text, px, Some(width), true, bold)
+    }
+
+    fn render(
+        &self,
+        text: &str,
+        px: f64,
+        max_width: Option<u32>,
+        wrap: bool,
+        bold: bool,
+    ) -> Option<Coverage> {
         if text.is_empty() || max_width == Some(0) {
             return None;
         }
@@ -197,7 +233,7 @@ impl Text {
                 return None;
             }
             let cr = (api.create)(scratch);
-            let layout = self.layout(cr, &text, px, max_width);
+            let layout = self.layout(cr, text, px, max_width, wrap, bold);
             if !layout.is_null() {
                 (api.layout_get_pixel_size)(layout, &mut width, &mut height);
                 (api.object_unref)(layout);
@@ -205,7 +241,12 @@ impl Text {
             (api.destroy)(cr);
             (api.surface_destroy)(scratch);
             if let Some(max) = max_width {
-                width = width.min(max as c_int);
+                // Wrapped lines are centred across the whole width, so the picture is as wide.
+                width = if wrap {
+                    max as c_int
+                } else {
+                    width.min(max as c_int)
+                };
             }
             if width <= 0 || height <= 0 || width > MAX_SIDE || height > MAX_SIDE {
                 return None;
@@ -217,7 +258,7 @@ impl Text {
                 return None;
             }
             let cr = (api.create)(surface);
-            let layout = self.layout(cr, &text, px, max_width);
+            let layout = self.layout(cr, text, px, max_width, wrap, bold);
             if !layout.is_null() {
                 (api.set_source_rgba)(cr, 0.0, 0.0, 0.0, 1.0);
                 (api.move_to)(cr, 0.0, 0.0);

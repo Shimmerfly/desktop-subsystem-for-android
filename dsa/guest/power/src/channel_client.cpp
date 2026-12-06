@@ -5,7 +5,6 @@
 
 #include <android/binder_manager.h>
 
-#include <chrono>
 #include <string>
 
 #include <aidl/io/github/thisisthepy/dsa/channel/BnChannelListener.h>
@@ -53,6 +52,15 @@ ChannelClient::~ChannelClient() {
 
 void ChannelClient::start() { mThread = std::thread([this] { run(); }); }
 
+void ChannelClient::onRegistered(const char*, AIBinder*, void* cookie) {
+    auto* self = static_cast<ChannelClient*>(cookie);
+    {
+        std::lock_guard<std::mutex> lock(self->mMutex);
+        self->mRegistered = true;
+    }
+    self->mWake.notify_all();
+}
+
 void ChannelClient::onBinderDied(void* cookie) {
     auto* self = static_cast<ChannelClient*>(cookie);
     POWER_LOGW("the control channel daemon died; waiting for it to come back");
@@ -86,6 +94,14 @@ bool ChannelClient::send(const std::vector<uint8_t>& frame) {
 void ChannelClient::run() {
     const std::string name = serviceName();
     bool warned = false;
+    // The service manager calls back each time the daemon's service is registered, now if it
+    // already is, so a daemon that is not there yet, or that died and was started again, is
+    // waited for without asking on a timer. Kept until the thread ends.
+    AServiceManager_NotificationRegistration* registration =
+        AServiceManager_registerForServiceNotifications(name.c_str(), &ChannelClient::onRegistered, this);
+    if (registration == nullptr) {
+        POWER_LOGE("the service manager does not report %s; the daemon is looked for once", name.c_str());
+    }
     std::unique_lock<std::mutex> lock(mMutex);
     while (!mStopping) {
         if (!mLost) {
@@ -119,14 +135,21 @@ void ChannelClient::run() {
         if (subscribed) {
             mChannel = found;
             mLost = false;
+            mRegistered = false;
             warned = false;
             lock.unlock();
             POWER_LOGI("subscribed to the control channel");
             mOnConnected();
             lock.lock();
         } else {
-            mWake.wait_for(lock, std::chrono::seconds(1), [this] { return mStopping; });
+            // Until the service manager says the daemon is registered again.
+            mWake.wait(lock, [this] { return mStopping || mRegistered; });
+            mRegistered = false;
         }
+    }
+    lock.unlock();
+    if (registration != nullptr) {
+        AServiceManager_NotificationRegistration_delete(registration);
     }
 }
 

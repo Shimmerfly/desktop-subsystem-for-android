@@ -75,8 +75,10 @@ Android™(DSA)를 설명합니다.
 
 앱이 전체 화면을 요청하면, 창은 두 방식 중 하나로 보여 줍니다.
 
-- **화면 전체로**: 창이 모니터를 채우고 제목 표시줄이 숨습니다. 포인터를 화면 위쪽 끝에 대면
-  최소화, 닫기와 함께 제목 표시줄이 나타납니다. 가운데 단추를 누르면 전체 화면을 끝냅니다.
+- **화면 전체로**: 창이 모니터를 채우고 제목 표시줄이 숨습니다. Alt를 눌렀다 떼면 최소화,
+  닫기와 함께 제목 표시줄이 나타나고, Esc를 누르면 다시 숨습니다. 가운데 단추를 누르면 전체
+  화면을 끝냅니다. **위쪽 끝의 제목 표시줄**을 켜면 포인터를 화면 위쪽 끝에 대도 나타납니다.
+  게임에서는 포인터가 늘 위쪽 끝에 닿으므로 기본값은 꺼짐입니다.
 - **창 안에서**: 창은 크기와 제목 표시줄을 그대로 두고, 앱이 창을 채웁니다.
 
 앱이 요청하는 방식은 두 가지이고, 방식마다 기본값이 따로 있습니다.
@@ -91,13 +93,18 @@ Android™(DSA)를 설명합니다.
 값이 먼저입니다. F11과 창 메뉴의 **전체 화면**은 설정과 관계없이 언제든 화면 전체로 보는 전체
 화면을 켜고 끕니다.
 
+**위쪽 끝의 제목 표시줄**도 같은 **디스플레이 및 GPU** 페이지에 있습니다. 앱 하나만 바꾸려면
+**앱** 페이지에서 기본값 따르기, 켜짐, 꺼짐 가운데 하나를 고릅니다.
+
 명령줄에서는 다음과 같이 합니다.
 
 ```
 dsa settings set app-fullscreen screen|window           # 분명한 요청의 기본값
 dsa settings set app-immersive screen|window            # 막대를 숨길 때의 기본값
+dsa settings set app-top-edge-reveal on|off             # 위쪽 끝의 제목 표시줄
 dsa app-window <package> --fullscreen screen|window|default
 dsa app-window <package> --immersive screen|window|default
+dsa app-window <package> --top-edge-reveal on|off|default
 ```
 
 ## 앱 창 크기 정하기
@@ -281,6 +288,20 @@ Android 자체의 구성 요소가 요청하면 확인 창에 그 이름이 나�
 
 모든 요청은 앱, 시각, 명령, 승인 여부와 함께 서비스 로그에 남습니다. 기능을 끄면 다시 시작하지
 않아도 모든 앱에서 `su`가 바로 사라집니다.
+
+### Linux에서 (아직 출시 전)
+
+Linux에서는 polkit이 관리자 암호를 묻습니다. polkit은 어느 관리자가 승인했는지 DSA에 알려 주지
+않으므로, 승인한 관리자는 시스템 로그에 남는 polkit의 줄에만 나옵니다. polkit 126 다음 판은 그 줄을
+INFO 수준으로 남기는데, polkit은 기본으로 이 수준을 남기지 않아 승인한 관리자의 기록이 남지 않습니다.
+DSA가 이런 polkit을 찾으면 DSA 설정의 **루트 권한** 항목과 `dsa settings`가 이를 알립니다. 기록을
+남기려면 polkit의 로그 수준을 INFO로 낮추세요.
+
+```sh
+sudo busctl set-property org.freedesktop.PolicyKit1 /org/freedesktop/LogControl1 org.freedesktop.LogControl1 LogLevel s info
+```
+
+polkit이 다시 시작할 때까지 유지됩니다. 그 뒤로는 `journalctl -t polkitd`에서 그 줄을 볼 수 있습니다.
 
 ---
 

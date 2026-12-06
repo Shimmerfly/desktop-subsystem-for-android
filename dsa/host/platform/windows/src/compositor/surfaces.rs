@@ -80,16 +80,22 @@ pub const STALE_FRAME: &str = "the frame is in a texture that has been replaced"
 struct BlankFrames {
     watched: std::collections::BTreeSet<i32>,
     blank: std::collections::BTreeMap<i32, bool>,
+    /// Told when a watched task's frames turn one colour or stop being so, so the window
+    /// manager looks then rather than on a timer.
+    changed: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 static BLANK_FRAMES: std::sync::Mutex<BlankFrames> = std::sync::Mutex::new(BlankFrames {
     watched: std::collections::BTreeSet::new(),
     blank: std::collections::BTreeMap::new(),
+    changed: None,
 });
 
-/// Sets the tasks whose frames are looked at as they are shown (the others cost nothing).
-pub fn watch_blank_frames(tasks: &[i32]) {
+/// Sets the tasks whose frames are looked at as they are shown (the others cost nothing), and
+/// what is told when one of them turns one colour or stops being so.
+pub fn watch_blank_frames(tasks: &[i32], changed: Arc<dyn Fn() + Send + Sync>) {
     let mut frames = BLANK_FRAMES.lock().unwrap_or_else(|e| e.into_inner());
+    frames.changed = (!tasks.is_empty()).then_some(changed);
     frames.watched = tasks.iter().copied().collect();
     let watched = frames.watched.clone();
     frames.blank.retain(|task_id, _| watched.contains(task_id));
@@ -115,11 +121,17 @@ fn blank_frame_watched(task_id: i32) -> bool {
 }
 
 fn note_blank_frame(task_id: i32, blank: bool) {
-    BLANK_FRAMES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .blank
-        .insert(task_id, blank);
+    let changed = {
+        let mut frames = BLANK_FRAMES.lock().unwrap_or_else(|e| e.into_inner());
+        let before = frames.blank.insert(task_id, blank);
+        (before != Some(blank))
+            .then(|| frames.changed.clone())
+            .flatten()
+    };
+    // Outside the lock: the window manager reads the frames when it looks.
+    if let Some(changed) = changed {
+        changed();
+    }
 }
 
 /// How long a present waits for the GPU to finish reading the shared texture.
@@ -265,7 +277,7 @@ unsafe fn upload(
 pub struct WindowSurfaces {
     task_id: i32,
     gpu: Arc<Gpu>,
-    devices: Arc<Devices>,
+    devices: Arc<super::device_recovery::Held<Devices>>,
     generation: u64,
     frame: Option<Chain>,
     /// The source size the frame swapchain was last presented with.

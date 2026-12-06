@@ -5,8 +5,8 @@ package io.github.thisisthepy.dsa.control.v1;
 
 /**
  * <pre>
- * Guest to host: one piece of a print job's document. Pieces come in order, each at most
- * 256 KiB, and the one that reaches the job's size ends it.
+ * Guest to host: one piece of a document. Pieces come in order, each at most 256 KiB, and the
+ * one that reaches the document's size ends it.
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.PrintJobChunk}
@@ -98,6 +98,32 @@ public  final class PrintJobChunk extends
     data_ = getDefaultInstance().getData();
   }
 
+  public static final int LAYOUT_ID_FIELD_NUMBER = 4;
+  private int layoutId_;
+  /**
+   * <code>uint32 layout_id = 4;</code>
+   * @return The layoutId.
+   */
+  @java.lang.Override
+  public int getLayoutId() {
+    return layoutId_;
+  }
+  /**
+   * <code>uint32 layout_id = 4;</code>
+   * @param value The layoutId to set.
+   */
+  private void setLayoutId(int value) {
+    
+    layoutId_ = value;
+  }
+  /**
+   * <code>uint32 layout_id = 4;</code>
+   */
+  private void clearLayoutId() {
+    
+    layoutId_ = 0;
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.PrintJobChunk parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -181,8 +207,8 @@ public  final class PrintJobChunk extends
 
   /**
    * <pre>
-   * Guest to host: one piece of a print job's document. Pieces come in order, each at most
-   * 256 KiB, and the one that reaches the job's size ends it.
+   * Guest to host: one piece of a document. Pieces come in order, each at most 256 KiB, and the
+   * one that reaches the document's size ends it.
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.PrintJobChunk}
@@ -282,6 +308,34 @@ public  final class PrintJobChunk extends
       return this;
     }
 
+    /**
+     * <code>uint32 layout_id = 4;</code>
+     * @return The layoutId.
+     */
+    @java.lang.Override
+    public int getLayoutId() {
+      return instance.getLayoutId();
+    }
+    /**
+     * <code>uint32 layout_id = 4;</code>
+     * @param value The layoutId to set.
+     * @return This builder for chaining.
+     */
+    public Builder setLayoutId(int value) {
+      copyOnWrite();
+      instance.setLayoutId(value);
+      return this;
+    }
+    /**
+     * <code>uint32 layout_id = 4;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearLayoutId() {
+      copyOnWrite();
+      instance.clearLayoutId();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.PrintJobChunk)
   }
   @java.lang.Override
@@ -301,10 +355,11 @@ public  final class PrintJobChunk extends
             "jobId_",
             "offset_",
             "data_",
+            "layoutId_",
           };
           java.lang.String info =
-              "\u0000\u0003\u0000\u0000\u0001\u0003\u0003\u0000\u0000\u0000\u0001\u000b\u0002\u0003" +
-              "\u0003\n";
+              "\u0000\u0004\u0000\u0000\u0001\u0004\u0004\u0000\u0000\u0000\u0001\u000b\u0002\u0003" +
+              "\u0003\n\u0004\u000b";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

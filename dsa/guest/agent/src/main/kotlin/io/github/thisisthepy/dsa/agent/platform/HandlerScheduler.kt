@@ -6,36 +6,19 @@ import android.os.Looper
 import android.os.SystemClock
 import io.github.thisisthepy.dsa.agent.Scheduler
 import io.github.thisisthepy.dsa.agent.SlowWork
+import io.github.thisisthepy.dsa.agent.WatchTimer
+import io.github.thisisthepy.dsa.agent.WorkWatch
 
 /** Runs the agent's work on one looper thread, and says when one piece of it runs long. */
 class HandlerScheduler(looper: Looper) : Scheduler {
     private val handler = Handler(looper)
-    private val slow = SlowWork(looper.thread.name, AndroidLog)
 
-    // The piece of work the thread is in now: when it began (0 for none) and its class.
-    @Volatile private var runningSince = 0L
-    @Volatile private var running: Any? = null
-
-    // A thread of its own looks at the work every second: a piece that never ends is never
-    // reported by the thread itself, and then nothing shows why the host's requests go unanswered.
-    private val watchThread = HandlerThread("dsa-watch-" + looper.thread.name).apply { start() }
-    private val watch = Handler(watchThread.looper)
-    private val watcher = object : Runnable {
-        override fun run() {
-            val since = runningSince
-            val work = running
-            if (since != 0L && work != null) {
-                slow.stuck(work, since, SystemClock.uptimeMillis()) {
-                    looper.thread.stackTrace.map { "${it.className}.${it.methodName}" }
-                }
-            }
-            watch.postDelayed(this, WATCH_MILLIS)
-        }
-    }
-
-    init {
-        watch.postDelayed(watcher, WATCH_MILLIS)
-    }
+    private val watch = WorkWatch(
+        slow = SlowWork(looper.thread.name, AndroidLog),
+        timer = Watch,
+        clock = SystemClock::uptimeMillis,
+        stackOf = { looper.thread.stackTrace.map { "${it.className}.${it.methodName}" } },
+    )
 
     override fun post(work: () -> Unit) {
         handler.post(guarded(work))
@@ -51,21 +34,29 @@ class HandlerScheduler(looper: Looper) : Scheduler {
 
     // An exception that escaped would end the agent's process; it is logged instead.
     private fun guarded(work: () -> Unit) = Runnable {
-        val started = SystemClock.uptimeMillis()
-        running = work
-        runningSince = started
+        val started = watch.started(work)
         try {
             work()
         } catch (e: Exception) {
             AndroidLog.warn("the agent's work failed", e)
         } finally {
-            runningSince = 0L
-            running = null
+            watch.ended(work, started)
         }
-        slow.ran(work, started, SystemClock.uptimeMillis())
     }
 
-    private companion object {
-        const val WATCH_MILLIS = 1_000L
+    /**
+     * The one thread that watches every scheduler's work. It wakes only for a piece of work
+     * that has run long, so one thread serves them all and sleeps while they are idle.
+     */
+    private object Watch : WatchTimer {
+        private val handler by lazy { Handler(HandlerThread("dsa-watch").apply { start() }.looper) }
+
+        override fun schedule(delayMillis: Long, task: Runnable) {
+            handler.postDelayed(task, delayMillis)
+        }
+
+        override fun cancel(task: Runnable) {
+            handler.removeCallbacks(task)
+        }
     }
 }

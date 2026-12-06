@@ -191,6 +191,13 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   8 dp on each side of the circle. aapt2 builds it the same way as the framework overlay.
   The overlay names what it replaces in a resource map (`android:resourcesMap`), which makes
   the framework rewrite its layouts' ids and attributes to Settings' own.
+- A static overlay of SettingsProvider (`/vendor/overlay/DsaSettingsProviderOverlay.apk`)
+  sets `def_bluetooth_on` to false, so a fresh data partition starts with Bluetooth off. AOSP
+  starts it on, and the Bluetooth service turns the adapter on at every boot while that
+  setting is on, so the Bluetooth app and the guest's Bluetooth HAL ran while no app used
+  Bluetooth. The agent turns the adapter on while an app that uses Bluetooth is open, and off
+  after it closes. SettingsProvider declares no overlayable sets; the overlay sits above
+  Cuttlefish's own SettingsProvider overlay, which leaves `def_bluetooth_on` as it is.
 - The screens Android draws itself have one design: Settings, Files (DocumentsUI), the
   permission screens and dialogs (PermissionController), the install dialogs
   (PackageInstaller), the share sheet (IntentResolver), and the framework's dialogs and
@@ -400,8 +407,11 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The build becomes a user build (`ro.debuggable=0`). adbd is in it but stopped, and starts
   only while the user's developer mode is on (`dsa settings set developer-mode on`, or the
   settings app). dsa-channeld then sets `vendor.dsa.adb`, and `dsa-channeld.rc` starts or stops
-  adbd to match. adbd listens on vsock port 5555 alone, never on TCP, and asks for no
-  authorisation (`ro.adb.secure=0`), because the guest has no SystemUI to show the prompt.
+  adbd to match. adbd listens on vsock port 5555 alone, never on TCP, and authenticates every
+  client (`ro.adb.secure=1`): a user build's adbd ignores 0 on a verified, locked boot. The
+  guest has no SystemUI to show the approval prompt, so the host passes the user's adb public key
+  (`adbkey.pub` in their `.android` folder) in each boot's bootconfig, and `dsa-adb.rc` has init
+  write it into `/data/misc/adb/adb_keys` whenever developer mode turns adbd on.
   The host bridges that port to `127.0.0.1:58526` (the `adb-port` setting), so
   `adb connect 127.0.0.1:58526` reaches it. `sepolicy/adb.cil` lets adbd listen on vsock.
 - The control channel daemon (`/vendor/bin/dsa-channeld`) is added and runs in its own
@@ -589,7 +599,16 @@ In `dsa/target/image/<version>/`:
   image. `make-image.py` refuses a kernel built for the other architecture.
 - `image.json`: the version, the architecture (`arch`), the source build, the kernel command
   line, and the files' SHA-256. An arm64 image's version ends in `-arm64`, so both images of
-  one build are published side by side.
+  one build are published side by side. The host is the guest's bootloader: it verifies the
+  image with DSA's AVB public key before every boot, removes the command line's verified boot
+  words, and passes `androidboot.verifiedbootstate`, `androidboot.vbmeta.device_state` and the
+  vbmeta digest in the boot's bootconfig. The command line still says `orange` and `unlocked`
+  for a host from before it verified the boot, which passes the line as it is; without them
+  that host could not start the image.
+- `image.json.sig`: image.json's signature by the verified boot key (PKCS #1 v1.5, SHA-256),
+  made by `sign-image.sh`. The host checks it before every boot, so the kernel, initrd and
+  system disk hashes image.json records are as trusted as the vbmeta images. Whatever changes
+  image.json afterwards (`dsa-release direct-mapped`) runs `sign-image.sh` again.
 - `signed-target_files.zip`: the signed build inputs, kept to make later images and update
   packages from. It is not part of the image and is never published.
 

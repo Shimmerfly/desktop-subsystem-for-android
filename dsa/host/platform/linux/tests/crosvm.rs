@@ -58,6 +58,7 @@ fn launcher(
             run_dir: dir.join("run"),
             console_log: dir.join("console.log"),
             grow_memory: true,
+            print_shared_memory_mb: Some(0),
         },
         Box::new(move || {
             Ok(BootPlan {
@@ -182,7 +183,7 @@ fn fr2_the_published_image_boots_under_crosvm_until_its_daemon_connects() {
     // instead of after the whole 600 s.
     let deadline = Instant::now() + Duration::from_secs(600);
     let connected = loop {
-        match daemon.accept_stream(Duration::from_secs(2)) {
+        match daemon.accept_stream(Some(Duration::from_secs(2))) {
             Ok(stream) => break Ok(stream),
             Err(why) => {
                 if let Some(exit) = launcher.exited() {

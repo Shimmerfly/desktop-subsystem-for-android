@@ -106,8 +106,10 @@ pub struct TaskUpdated {
     /// transparent. Used only while the appearance is unspecified.
     #[prost(fixed32, tag = "12")]
     pub status_bar_color: u32,
-    /// The orientation the task's top activity is locked to, if any. A task locked to portrait
-    /// opens as a window taller than it is wide.
+    /// The orientation the task's top activity is locked to, if any: the last one it asked for
+    /// while it runs, else its manifest's, also when Android ignores the manifest's on a large
+    /// screen because of the app's target SDK. A task locked to portrait opens as a window taller
+    /// than it is wide, and an open task's window turns when its top activity locks another.
     #[prost(enumeration = "TaskOrientation", tag = "20")]
     pub orientation: i32,
     /// Whether the task's app asked to fill the screen, in either of the ways
@@ -430,6 +432,48 @@ pub struct SetTaskFullScreen {
     pub task_id: i32,
     #[prost(bool, tag = "2")]
     pub in_window: bool,
+}
+/// Host to guest: the size the task returns to when the activity on top of it now finishes, in
+/// guest display pixels, so that the activity below comes back at the size it had and is not
+/// relaunched. The host gives it when the window took another size for that activity: the
+/// window's size before the activity's clear request to fill the screen, or before the window
+/// turned to the fixed orientation the activity declares. A size of 0 by 0 takes it away.
+///
+/// The agent ties the size to the task's top activity when the message arrives, and gives it to
+/// the framework (the window manager's shell command dsa-return-size), which gives the task that
+/// size while the activity finishes, in whatever way it finishes, before the activity below
+/// resumes. Only on an image whose framework lacks that change does the agent give the task the
+/// size itself, as soon as it reads that the activity has gone.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTaskReturnSize {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
+}
+/// Host to guest: the size the task takes when an activity that declares a fixed orientation the
+/// task's size does not have starts on top of it, in guest display pixels: the window's client
+/// area turned on its side, within what the guest can draw and within its monitor's work area.
+/// The host gives it while the window may turn (it is not maximised, snapped, full screen,
+/// dragged or in picture-in-picture, and its app does not ask to fill the screen) and takes it
+/// away (0 by 0) otherwise.
+///
+/// The agent gives it to the framework (the window manager's shell command dsa-turn-size), which
+/// gives the task that size when such an activity starts in it, before the activity is first
+/// laid out, so the activity starts at that size and is not relaunched when the window turns.
+/// The host then turns the window to the size the guest reports. On an image whose framework
+/// lacks that change the host turns the window when the guest reports the activity, and the
+/// task takes the turned size after the activity has started.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTaskTurnSize {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
 }
 /// Guest to host, from the agent: the name and launcher icon of an app the host shows a task
 /// of. The host's window for the app carries them, in the taskbar and the task list. The
@@ -994,6 +1038,52 @@ pub struct HostSleep {
 /// once the guest's pending file data is on its disk.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestSleepReady {}
+/// Host to guest, to the control daemon: asks how full /data is now, answered with
+/// GuestDiskSpace. /data is as large as the host volume that holds the guest's disk file, and the
+/// guest may write only what that volume still has free; the host asks when its volume's free
+/// space has moved since the last answer, and once after the daemon connects.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GuestDiskSpaceQuery {}
+/// Guest to host, from the control daemon: how /data stands, the answer to GuestDiskSpaceQuery.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GuestDiskSpace {
+    /// The file system's size (statfs f_blocks times f_bsize).
+    #[prost(uint64, tag = "1")]
+    pub total_bytes: u64,
+    /// Its free space no write has claimed yet (statfs f_bfree times f_bsize). What the reserve
+    /// file holds is not free.
+    #[prost(uint64, tag = "2")]
+    pub free_bytes: u64,
+    /// What the reserve file holds now: free space on /data the guest may not use, because the
+    /// host volume does not have it.
+    #[prost(uint64, tag = "3")]
+    pub reserve_bytes: u64,
+    /// Data the guest has written that is not on its disk yet (Dirty and Writeback in
+    /// /proc/meminfo). Once it lands it takes room on the host volume.
+    #[prost(uint64, tag = "4")]
+    pub unwritten_bytes: u64,
+    /// Why /data could not be read, when it could not; the other fields are zero then.
+    #[prost(string, tag = "5")]
+    pub error: ::prost::alloc::string::String,
+    /// The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
+    /// guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
+    /// file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+    #[prost(uint64, tag = "6")]
+    pub used_bytes: u64,
+}
+/// Host to guest, to the control daemon: how large /data may be and how much of its free space
+/// the guest must hold back. The daemon grows the file system to `data_partition_bytes` when it is
+/// smaller (online, and never shrinks it), and sizes the reserve file on /data to `reserve_bytes`,
+/// so the space apps see free is what the host volume still has.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GuestDiskReserve {
+    /// Bytes the reserve file must hold.
+    #[prost(uint64, tag = "1")]
+    pub reserve_bytes: u64,
+    /// The size of the partition /data is on. Zero leaves the file system's size alone.
+    #[prost(uint64, tag = "2")]
+    pub data_partition_bytes: u64,
+}
 /// Guest to host, from the guest's power HAL: the framework turned a power mode on or off, or
 /// asked for a boost. The host runs the guest's processors faster or more frugally to match.
 /// The HAL sends every mode that is on each time it subscribes to the channel, and the
@@ -1201,6 +1291,17 @@ pub struct ShareResult {
 pub struct DeviceIdle {
     #[prost(bool, tag = "1")]
     pub idle: bool,
+}
+/// Host to guest, for the control daemon alone: the host has just started listening on one of
+/// the guest's device ports (sound, video decoding, sensors, cameras). The host sends it each
+/// time it starts listening on one, as when its window manager or device lender starts or binds
+/// the ports of a new VM, and, when the daemon connects, once for each port it started
+/// listening on during this boot. The daemon counts these in a system property; a HAL that
+/// could not reach its port waits for the count to change instead of trying again on a timer.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DevicePortListening {
+    #[prost(uint32, tag = "1")]
+    pub port: u32,
 }
 /// Text on a clipboard, in either direction. Host to guest: the user's host clipboard got new
 /// text, which becomes the guest's primary clip. Guest to host: the guest's primary clip changed
@@ -1422,6 +1523,59 @@ pub struct SuDecision {
     /// empty when approved.
     #[prost(string, tag = "3")]
     pub reason: ::prost::alloc::string::String,
+}
+/// Guest to host, from the agent, which is Android's required package verifier: an install
+/// (by any path: a store, a browser or file app, the host, adb) waits for the host's answer,
+/// an InstallVerdict with the same request_id. The host decides it by the computer's install
+/// policy. Android refuses the install when the answer does not come in time.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InstallCheck {
+    /// Pairs the check with its InstallVerdict; unique while the agent runs.
+    #[prost(uint64, tag = "1")]
+    pub request_id: u64,
+    /// The package being installed or updated, and its version code.
+    #[prost(string, tag = "2")]
+    pub package_name: ::prost::alloc::string::String,
+    #[prost(int64, tag = "3")]
+    pub version_code: i64,
+    /// The app's name as the APK gives it; empty when it gives none.
+    #[prost(string, tag = "4")]
+    pub label: ::prost::alloc::string::String,
+    /// The SHA-256 of the APK's signing certificates, as lower-case hex.
+    #[prost(string, repeated, tag = "5")]
+    pub signers: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The package that made the install (Android's initiating installer); empty when Android
+    /// names none, as for adb run as root.
+    #[prost(string, tag = "6")]
+    pub installer_package: ::prost::alloc::string::String,
+    /// Whether that package is a system app.
+    #[prost(bool, tag = "7")]
+    pub installer_system: bool,
+    /// The SHA-256 of that package's signing certificates, as lower-case hex.
+    #[prost(string, repeated, tag = "8")]
+    pub installer_signers: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// Host to guest, to the agent: whether the install of an InstallCheck may go on.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InstallVerdict {
+    #[prost(uint64, tag = "1")]
+    pub request_id: u64,
+    #[prost(bool, tag = "2")]
+    pub allowed: bool,
+    /// Why it was refused, in words a person can act on, for the guest's log; empty when
+    /// allowed.
+    #[prost(string, tag = "3")]
+    pub reason: ::prost::alloc::string::String,
+}
+/// Host to guest, to the agent: whether any install is restricted now. The host sends it once
+/// the agent has connected and whenever the policy changes. The agent keeps it, so an install
+/// asked about while the host cannot be reached is refused while installs are restricted, and
+/// it has Android verify every install, adb's included, and refuse one the verifier does not
+/// answer in time.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InstallPolicyState {
+    #[prost(bool, tag = "1")]
+    pub restricted: bool,
 }
 /// Guest to host, from the agent: a notification an app posted, or a new version of one it
 /// posted before under the same key, which replaces it. Only notifications a person would see
@@ -2218,7 +2372,9 @@ pub struct VideoSlotReturned {
 /// names). Its slots start 64 KiB in. The graphics memory comes as two regions, "graphics_grants"
 /// (which the guest only reads: the renderer's table of which part of the other each guest process
 /// may map) and "graphics_memory" (which the guest writes: apps' host-visible memory and staging
-/// copies); the guest hands the kernel both at once.
+/// copies); the guest hands the kernel both at once. "print_documents" is memory the guest's
+/// agent writes and the host reads: the PDFs apps print (PrintLayout.slot_offset). It starts with
+/// the same kind of header, its first eight bytes "DSAPDOC1", and its slots start 64 KiB in.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestSharedMemory {
     #[prost(string, tag = "1")]
@@ -2294,6 +2450,448 @@ pub struct SensorReading {
 pub struct SensorReadings {
     #[prost(message, repeated, tag = "1")]
     pub readings: ::prost::alloc::vec::Vec<SensorReading>,
+}
+/// A device the host knows.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct HostBluetoothDevice {
+    #[prost(uint64, tag = "1")]
+    pub address: u64,
+    #[prost(enumeration = "BluetoothAddressType", tag = "2")]
+    pub address_type: i32,
+    #[prost(string, tag = "3")]
+    pub name: ::prost::alloc::string::String,
+    /// The Class of Device, 24 bits; 0 for a low energy device.
+    #[prost(uint32, tag = "4")]
+    pub class_of_device: u32,
+    /// Paired with the host.
+    #[prost(bool, tag = "5")]
+    pub paired: bool,
+    /// Connected to the host now.
+    #[prost(bool, tag = "6")]
+    pub connected: bool,
+    /// Reachable over BR/EDR.
+    #[prost(bool, tag = "7")]
+    pub classic: bool,
+    /// Reachable over low energy.
+    #[prost(bool, tag = "8")]
+    pub le: bool,
+}
+/// Guest to host, from dsa-channeld: what the guest's processes want of Bluetooth together. It
+/// is sent when that changes, when the host connects, and when a process that wanted it dies.
+///
+/// dsa-channeld also hands the joint message to the guest's processes that use Bluetooth, so the
+/// agent hears `busy` from the HAL without asking.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothUse {
+    /// An app uses Bluetooth: the host watches its adapter and its paired devices.
+    #[prost(bool, tag = "1")]
+    pub radio: bool,
+    /// Android's Bluetooth stack runs: the host serves the HAL's requests.
+    #[prost(bool, tag = "2")]
+    pub hal: bool,
+    /// Android's stack holds something an app asked for: a scan, a connection or one it waits for,
+    /// an advertisement, or a GATT server it serves. The agent keeps the adapter on while it does.
+    #[prost(bool, tag = "3")]
+    pub busy: bool,
+}
+/// Host to guest: the host's adapter and the devices paired with it. Sent when the guest starts
+/// to use Bluetooth and on every change, while it uses it.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct HostBluetoothAdapter {
+    #[prost(enumeration = "BluetoothRadio", tag = "1")]
+    pub radio: i32,
+    #[prost(uint64, tag = "2")]
+    pub address: u64,
+    #[prost(string, tag = "3")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(message, repeated, tag = "4")]
+    pub paired: ::prost::alloc::vec::Vec<HostBluetoothDevice>,
+    /// Why the radio is not on, in words for the logs.
+    #[prost(string, tag = "5")]
+    pub detail: ::prost::alloc::string::String,
+    /// The host can play the low energy peripheral role: advertise and serve GATT. Without it the
+    /// guest's controller offers neither, and Android's apps see no advertiser.
+    #[prost(bool, tag = "6")]
+    pub peripheral: bool,
+}
+/// Guest to host, from the HAL: the discovery the stack runs now. Both false stops it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothScan {
+    #[prost(bool, tag = "1")]
+    pub le: bool,
+    #[prost(bool, tag = "2")]
+    pub classic: bool,
+}
+/// Host to guest: a low energy advertisement the host heard while the guest scans for them.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothAdvertisement {
+    #[prost(uint64, tag = "1")]
+    pub address: u64,
+    #[prost(enumeration = "BluetoothAddressType", tag = "2")]
+    pub address_type: i32,
+    #[prost(int32, tag = "3")]
+    pub rssi: i32,
+    /// The advertising data as sent: length, type, data, and so on (31 octets at most).
+    #[prost(bytes = "vec", tag = "4")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bool, tag = "5")]
+    pub scan_response: bool,
+    #[prost(bool, tag = "6")]
+    pub connectable: bool,
+}
+/// Host to guest: a BR/EDR device the host found while the guest discovers devices.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothFound {
+    #[prost(message, optional, tag = "1")]
+    pub device: ::core::option::Option<HostBluetoothDevice>,
+    #[prost(int32, tag = "2")]
+    pub rssi: i32,
+}
+/// Guest to host, from the HAL: reach the device for the stack. Over low energy the host
+/// connects and reads the device's GATT database; over BR/EDR it looks up its RFCOMM services.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothConnect {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(uint64, tag = "2")]
+    pub address: u64,
+    #[prost(enumeration = "BluetoothAddressType", tag = "3")]
+    pub address_type: i32,
+    #[prost(enumeration = "BluetoothTransport", tag = "4")]
+    pub transport: i32,
+    /// Over low energy: the host waits for the device to come in reach, from its own reconnection
+    /// event, instead of failing at once, until it connects or the guest cancels the request
+    /// (BluetoothConnectCancel). Android's stack waits so for a device it connects to on its own.
+    #[prost(bool, tag = "5")]
+    pub wait: bool,
+}
+/// Guest to host, from the HAL: the stack no longer waits for the connection a BluetoothConnect
+/// asked for. The host stops waiting and answers that request with BLUETOOTH_OUTCOME_FAILED, or
+/// lets go of the connection if it was made meanwhile.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothConnectCancel {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+}
+/// An RFCOMM service of a BR/EDR device. `channel` is its server channel (1 to 30).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothRfcommService {
+    #[prost(bytes = "vec", tag = "1")]
+    pub uuid: ::prost::alloc::vec::Vec<u8>,
+    #[prost(string, tag = "2")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "3")]
+    pub channel: u32,
+}
+/// One attribute of a device's GATT database, as the host numbers them: services, each followed
+/// by its characteristics (declaration, then value), each followed by its descriptors.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothGattAttribute {
+    #[prost(uint32, tag = "1")]
+    pub handle: u32,
+    #[prost(enumeration = "BluetoothGattKind", tag = "2")]
+    pub kind: i32,
+    #[prost(bytes = "vec", tag = "3")]
+    pub uuid: ::prost::alloc::vec::Vec<u8>,
+    /// A characteristic's properties (broadcast 0x01 to extended properties 0x80).
+    #[prost(uint32, tag = "4")]
+    pub properties: u32,
+    /// A service's last handle.
+    #[prost(uint32, tag = "5")]
+    pub end_handle: u32,
+    /// A characteristic's value handle.
+    #[prost(uint32, tag = "6")]
+    pub value_handle: u32,
+    /// In a database the guest serves: the permissions the stack gave a characteristic's value or
+    /// a descriptor, as Android's BluetoothGattCharacteristic and BluetoothGattDescriptor number
+    /// them (read 0x01, read encrypted 0x02, read encrypted with protection from a man in the
+    /// middle 0x04, write 0x10, write encrypted 0x20, write encrypted with that protection 0x40,
+    /// signed write 0x80, signed write with that protection 0x100). The host's GATT server asks a
+    /// central for the same protection before it passes a request on.
+    #[prost(uint32, tag = "7")]
+    pub permissions: u32,
+}
+/// Host to guest: the answer to a BluetoothConnect. `link` names the connection from now on.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct BluetoothConnected {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(enumeration = "BluetoothOutcome", tag = "2")]
+    pub outcome: i32,
+    #[prost(uint32, tag = "3")]
+    pub link: u32,
+    #[prost(string, tag = "4")]
+    pub name: ::prost::alloc::string::String,
+    /// Over BR/EDR, the device's RFCOMM services.
+    #[prost(message, repeated, tag = "5")]
+    pub services: ::prost::alloc::vec::Vec<BluetoothRfcommService>,
+    /// Over low energy, the device's GATT database in handle order.
+    #[prost(message, repeated, tag = "6")]
+    pub attributes: ::prost::alloc::vec::Vec<BluetoothGattAttribute>,
+    #[prost(string, tag = "7")]
+    pub detail: ::prost::alloc::string::String,
+}
+/// Guest to host, from the HAL: the stack let the connection go.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothDisconnect {
+    #[prost(uint32, tag = "1")]
+    pub link: u32,
+}
+/// Host to guest: the connection ended on the host's side.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothLinkLost {
+    #[prost(uint32, tag = "1")]
+    pub link: u32,
+    #[prost(string, tag = "2")]
+    pub detail: ::prost::alloc::string::String,
+}
+/// Guest to host, from the HAL: read an attribute's value (a characteristic's value or a
+/// descriptor).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothGattRead {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub link: u32,
+    #[prost(uint32, tag = "3")]
+    pub handle: u32,
+}
+/// Guest to host, from the HAL: write an attribute's value. A write to a characteristic's client
+/// configuration descriptor turns its notifications or indications on or off.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothGattWrite {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub link: u32,
+    #[prost(uint32, tag = "3")]
+    pub handle: u32,
+    #[prost(bytes = "vec", tag = "4")]
+    pub value: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bool, tag = "5")]
+    pub with_response: bool,
+}
+/// Host to guest: the answer to a BluetoothGattRead or BluetoothGattWrite. `att_error` is the
+/// ATT error code the device gave when the outcome is REFUSED or FAILED, or 0.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothGattResult {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(enumeration = "BluetoothOutcome", tag = "2")]
+    pub outcome: i32,
+    #[prost(uint32, tag = "3")]
+    pub att_error: u32,
+    #[prost(bytes = "vec", tag = "4")]
+    pub value: ::prost::alloc::vec::Vec<u8>,
+}
+/// Host to guest: a characteristic's new value, notified or indicated by the device.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothGattValue {
+    #[prost(uint32, tag = "1")]
+    pub link: u32,
+    #[prost(uint32, tag = "2")]
+    pub handle: u32,
+    #[prost(bytes = "vec", tag = "3")]
+    pub value: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bool, tag = "4")]
+    pub indication: bool,
+}
+/// Guest to host, from the HAL: open an RFCOMM connection to a service of a BR/EDR link.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothRfcommOpen {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub link: u32,
+    #[prost(uint32, tag = "3")]
+    pub channel: u32,
+}
+/// Host to guest: the answer to a BluetoothRfcommOpen. `stream` names the connection from now on.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothRfcommOpened {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(enumeration = "BluetoothOutcome", tag = "2")]
+    pub outcome: i32,
+    #[prost(uint32, tag = "3")]
+    pub stream: u32,
+    #[prost(string, tag = "4")]
+    pub detail: ::prost::alloc::string::String,
+}
+/// Either way: bytes on an RFCOMM connection, in order.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothRfcommData {
+    #[prost(uint32, tag = "1")]
+    pub stream: u32,
+    #[prost(bytes = "vec", tag = "2")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+}
+/// Either way: the RFCOMM connection ended.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothRfcommClose {
+    #[prost(uint32, tag = "1")]
+    pub stream: u32,
+}
+/// Guest to host, from the HAL: an app asked to pair with the device. The host pairs it with its
+/// own prompt, unless it is paired with the host already.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothPair {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(uint64, tag = "2")]
+    pub address: u64,
+    #[prost(enumeration = "BluetoothAddressType", tag = "3")]
+    pub address_type: i32,
+    #[prost(enumeration = "BluetoothTransport", tag = "4")]
+    pub transport: i32,
+}
+/// Host to guest: the answer to a BluetoothPair.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothPaired {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(enumeration = "BluetoothOutcome", tag = "2")]
+    pub outcome: i32,
+    #[prost(string, tag = "3")]
+    pub detail: ::prost::alloc::string::String,
+}
+/// Guest to host, from the HAL: the name of a BR/EDR device.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothNameRequest {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(uint64, tag = "2")]
+    pub address: u64,
+}
+/// Host to guest: the answer to a BluetoothNameRequest.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothName {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(enumeration = "BluetoothOutcome", tag = "2")]
+    pub outcome: i32,
+    #[prost(string, tag = "3")]
+    pub name: ::prost::alloc::string::String,
+}
+/// Guest to host, from the HAL: what one of the stack's advertising sets advertises now. `on`
+/// false stops that set. Each set advertises on its own, as on a phone's controller.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothAdvertise {
+    #[prost(bool, tag = "1")]
+    pub on: bool,
+    /// Centrals may connect: the GATT database is served.
+    #[prost(bool, tag = "2")]
+    pub connectable: bool,
+    /// Centrals may ask for the scan response.
+    #[prost(bool, tag = "3")]
+    pub scannable: bool,
+    /// The advertising data and the scan response as the stack set them: length, type, data, and
+    /// so on (31 octets at most each).
+    #[prost(bytes = "vec", tag = "4")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "vec", tag = "5")]
+    pub scan_response: ::prost::alloc::vec::Vec<u8>,
+    /// The set, as the stack numbers its advertising instances (0 to 15).
+    #[prost(uint32, tag = "6")]
+    pub set: u32,
+}
+/// Guest to host, from the HAL: the database of the stack's GATT server, the services apps
+/// added, in handle order, with the stack's own handles (a characteristic's `value_handle`, a
+/// descriptor's handle). Sent whenever an app adds or removes a service, whether or not it
+/// advertises: the host publishes it at once. The stack's own GAP and GATT services are not in
+/// it; the host has its own. Empty: no app serves GATT.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct BluetoothServe {
+    #[prost(message, repeated, tag = "1")]
+    pub attributes: ::prost::alloc::vec::Vec<BluetoothGattAttribute>,
+}
+/// Host to guest: a remote central's request of the database the guest serves. The HAL makes it
+/// of the stack over that central's connection, which it opens first if there is none.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothCentralRequest {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(uint64, tag = "2")]
+    pub central: u64,
+    #[prost(enumeration = "BluetoothAddressType", tag = "3")]
+    pub central_type: i32,
+    #[prost(enumeration = "BluetoothCentralRequestKind", tag = "4")]
+    pub kind: i32,
+    /// The stack's handle of the attribute.
+    #[prost(uint32, tag = "5")]
+    pub handle: u32,
+    #[prost(uint32, tag = "6")]
+    pub offset: u32,
+    #[prost(bytes = "vec", tag = "7")]
+    pub value: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "8")]
+    pub subscription: u32,
+    /// The central's ATT MTU, as the host agreed it.
+    #[prost(uint32, tag = "9")]
+    pub mtu: u32,
+    /// How the central's connection to the host is protected, as far as the host knows. The HAL
+    /// gives the central's connection to the stack the same protection before it makes the
+    /// request, as a phone's controller reports a link's encryption, so the stack grants or
+    /// refuses an attribute that asks for encryption as a phone would.
+    #[prost(enumeration = "BluetoothLinkSecurity", tag = "10")]
+    pub security: i32,
+}
+/// Guest to host, from the HAL: the stack's answer to a BluetoothCentralRequest. `att_error` is
+/// the ATT error the stack answered with, or 0.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothCentralAnswer {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub att_error: u32,
+    #[prost(bytes = "vec", tag = "3")]
+    pub value: ::prost::alloc::vec::Vec<u8>,
+}
+/// Host to guest: a remote central disconnected from the host.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothCentralGone {
+    #[prost(uint64, tag = "1")]
+    pub central: u64,
+}
+/// Guest to host, from the HAL: the stack notifies or indicates a characteristic's value to a
+/// central (BluetoothGattServer.notifyCharacteristicChanged). The host answers with
+/// BluetoothServerNotified once the central has it (for an indication, once it confirmed).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothServerNotify {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(uint64, tag = "2")]
+    pub central: u64,
+    /// The stack's handle of the characteristic's value.
+    #[prost(uint32, tag = "3")]
+    pub handle: u32,
+    #[prost(bytes = "vec", tag = "4")]
+    pub value: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bool, tag = "5")]
+    pub indication: bool,
+}
+/// Host to guest: the answer to a BluetoothServerNotify.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothServerNotified {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(enumeration = "BluetoothOutcome", tag = "2")]
+    pub outcome: i32,
+}
+/// Guest to host, from the HAL: the connection parameters the stack asked for on a low energy
+/// connection (an app's requestConnectionPriority), in HCI units: the longest interval (1.25 ms
+/// steps), the latency, and the supervision timeout (10 ms steps). The host asks its own
+/// Bluetooth for the nearest it offers.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothLinkParameters {
+    #[prost(uint32, tag = "1")]
+    pub link: u32,
+    #[prost(uint32, tag = "2")]
+    pub interval_max: u32,
+    #[prost(uint32, tag = "3")]
+    pub latency: u32,
+    #[prost(uint32, tag = "4")]
+    pub timeout: u32,
 }
 /// Guest to host, from the control daemon: the answer to a ClockProbe, sent as soon as the
 /// probe is read.
@@ -3044,10 +3642,20 @@ pub struct DiagnosticsDone {
     #[prost(string, tag = "2")]
     pub error: ::prost::alloc::string::String,
 }
-/// Guest to host, from the agent's print service: a print job an app queued, whose document
-/// follows as PrintJobChunk pieces in order. The document is a PDF of `size` bytes, at most
-/// 128 MiB. The host shows its print dialog once the whole document has arrived, and answers
-/// with PrintJobResult. The settings are what the user chose in Android's print dialog.
+/// A run of pages, numbered from 0, both ends included.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PrintPageRange {
+    #[prost(uint32, tag = "1")]
+    pub first: u32,
+    #[prost(uint32, tag = "2")]
+    pub last: u32,
+}
+/// Guest to host, from the agent: an app started printing. Android's own print screen is not
+/// shown: the host opens its print dialog at once, where the user picks the printer, copies,
+/// pages and paper and sees the preview. The host asks for the document with PrintLayout, as
+/// often as the user's choices change what the app lays out, and ends the job with
+/// PrintJobResult. The guest ends it with PrintJobCancel when the app or the user cancels it
+/// there.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PrintJob {
     /// The agent's number for the job, unique while the agent's connection lasts.
@@ -3061,27 +3669,79 @@ pub struct PrintJob {
     /// The document's name, as the app gave it.
     #[prost(string, tag = "4")]
     pub document_name: ::prost::alloc::string::String,
-    #[prost(uint64, tag = "5")]
-    pub size: u64,
-    /// The document's pages; 0 when the app did not say.
-    #[prost(uint32, tag = "6")]
-    pub page_count: u32,
-    #[prost(uint32, tag = "7")]
-    pub copies: u32,
-    #[prost(bool, tag = "8")]
-    pub color: bool,
-    #[prost(bool, tag = "9")]
-    pub duplex: bool,
-    #[prost(bool, tag = "10")]
-    pub landscape: bool,
-    /// The paper's size, in thousandths of an inch; 0 when unknown.
-    #[prost(uint32, tag = "11")]
-    pub media_width_mils: u32,
-    #[prost(uint32, tag = "12")]
-    pub media_height_mils: u32,
 }
-/// Guest to host: one piece of a print job's document. Pieces come in order, each at most
-/// 256 KiB, and the one that reaches the job's size ends it.
+/// Host to guest: lay the job's document out for these settings and write these pages. The
+/// agent passes them to the app's layout and write calls and answers with PrintDocument, or
+/// with PrintLayoutFailed. A newer PrintLayout for the same job replaces one still under way,
+/// which the agent cancels in the app.
+///
+/// When the host shares memory with the guest for print documents (GuestSharedMemory named
+/// "print_documents"), the layout names a slot of it: the agent writes the app's PDF there, once,
+/// and the host reads it where it lies, so the document crosses the channel without a copy. The
+/// slot is the guest's to write until the agent answers this layout, once, with PrintDocument or
+/// PrintLayoutFailed (a layout a newer one replaced is answered too), or cancels its job with
+/// PrintJobCancel, or its connection ends; only then does the host hand the slot out again.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PrintLayout {
+    #[prost(uint32, tag = "1")]
+    pub job_id: u32,
+    /// The host's number for this layout, rising within the job; the answer carries it.
+    #[prost(uint32, tag = "2")]
+    pub layout_id: u32,
+    /// The paper's size as it stands upright, in thousandths of an inch.
+    #[prost(uint32, tag = "3")]
+    pub media_width_mils: u32,
+    #[prost(uint32, tag = "4")]
+    pub media_height_mils: u32,
+    /// The paper is turned on its side.
+    #[prost(bool, tag = "5")]
+    pub landscape: bool,
+    #[prost(bool, tag = "6")]
+    pub color: bool,
+    #[prost(enumeration = "PrintDuplex", tag = "7")]
+    pub duplex: i32,
+    /// The printer's resolution, in dots per inch; 0 when the host does not know it.
+    #[prost(uint32, tag = "8")]
+    pub dpi: u32,
+    /// True while the user looks at the preview; false for the document that is printed.
+    #[prost(bool, tag = "9")]
+    pub preview: bool,
+    /// The pages to write; empty for every page.
+    #[prost(message, repeated, tag = "10")]
+    pub pages: ::prost::alloc::vec::Vec<PrintPageRange>,
+    /// The slot for the document: `slot_length` bytes from `slot_offset` of the shared region whose
+    /// header carries `region_id`. A `slot_length` of 0 names no slot, and the document comes in
+    /// PrintJobChunk pieces.
+    #[prost(uint64, tag = "11")]
+    pub region_id: u64,
+    #[prost(uint64, tag = "12")]
+    pub slot_offset: u64,
+    #[prost(uint64, tag = "13")]
+    pub slot_length: u64,
+}
+/// Guest to host: the document the app wrote for a PrintLayout. It is a PDF of `size` bytes, at
+/// most 128 MiB. When `in_slot` is true it lies at the start of the slot the layout named and no
+/// pieces follow; otherwise its PrintJobChunk pieces follow in order.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PrintDocument {
+    #[prost(uint32, tag = "1")]
+    pub job_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub layout_id: u32,
+    #[prost(uint64, tag = "3")]
+    pub size: u64,
+    /// How many pages the whole document has, as the app's layout said; 0 when it did not say.
+    #[prost(uint32, tag = "4")]
+    pub page_count: u32,
+    /// The pages of the whole document the PDF holds, in order; empty when it holds every page.
+    #[prost(message, repeated, tag = "5")]
+    pub written: ::prost::alloc::vec::Vec<PrintPageRange>,
+    /// The PDF lies in the layout's slot.
+    #[prost(bool, tag = "6")]
+    pub in_slot: bool,
+}
+/// Guest to host: one piece of a document. Pieces come in order, each at most 256 KiB, and the
+/// one that reaches the document's size ends it.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PrintJobChunk {
     #[prost(uint32, tag = "1")]
@@ -3090,17 +3750,32 @@ pub struct PrintJobChunk {
     pub offset: u64,
     #[prost(bytes = "vec", tag = "3")]
     pub data: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "4")]
+    pub layout_id: u32,
 }
-/// Guest to host: the job was canceled in Android, by the app or the user, before the host
-/// answered it. The host drops it, or leaves it unprinted if its dialog is already open, and
-/// sends no result for it.
+/// Guest to host: the app could not lay out or write the document for a PrintLayout; the
+/// message is the app's reason. The job stays open: the user may change the settings, or
+/// cancel.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PrintLayoutFailed {
+    #[prost(uint32, tag = "1")]
+    pub job_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub layout_id: u32,
+    #[prost(string, tag = "3")]
+    pub message: ::prost::alloc::string::String,
+}
+/// Guest to host: the job was canceled in Android, by the app or the user, or the app went
+/// away. The host closes its print dialog, or stops printing, and sends no result for it. The
+/// agent also sends it once a job the host answered has ended with the app. Either way it says
+/// the agent writes no slot of the job any more.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PrintJobCancel {
     #[prost(uint32, tag = "1")]
     pub job_id: u32,
 }
-/// Host to guest: what became of a print job. The agent ends the job in Android's print
-/// spooler the same way: completed, canceled, or failed with the message.
+/// Host to guest: what became of a print job. The agent ends it with the app: the app hears
+/// that printing is over, and the job ends printed, canceled, or failed with the message.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PrintJobResult {
     #[prost(uint32, tag = "1")]
@@ -3142,7 +3817,9 @@ pub struct CameraDevice {
 }
 /// Host to guest, first on each connection: the cameras an app in the guest may use now. A
 /// camera the user has blocked in the computer's privacy settings is not listed, nor is one
-/// that cannot be opened.
+/// that cannot be opened. On a connection that has opened no camera, the host sends it again
+/// each time its operating system reports that the cameras, or the user's permission to use
+/// them, changed, so the guest never asks.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct CameraList {
     #[prost(message, repeated, tag = "1")]
@@ -3852,7 +4529,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -3964,6 +4641,12 @@ pub mod envelope {
         SuRequest(super::SuRequest),
         #[prost(message, tag = "413")]
         SuDecision(super::SuDecision),
+        #[prost(message, tag = "450")]
+        InstallCheck(super::InstallCheck),
+        #[prost(message, tag = "451")]
+        InstallVerdict(super::InstallVerdict),
+        #[prost(message, tag = "452")]
+        InstallPolicyState(super::InstallPolicyState),
         #[prost(message, tag = "414")]
         AddonImageRead(super::AddonImageRead),
         #[prost(message, tag = "415")]
@@ -4122,6 +4805,12 @@ pub mod envelope {
         PrintJobCancel(super::PrintJobCancel),
         #[prost(message, tag = "223")]
         PrintJobResult(super::PrintJobResult),
+        #[prost(message, tag = "224")]
+        PrintLayout(super::PrintLayout),
+        #[prost(message, tag = "225")]
+        PrintDocument(super::PrintDocument),
+        #[prost(message, tag = "226")]
+        PrintLayoutFailed(super::PrintLayoutFailed),
         #[prost(message, tag = "141")]
         GuestMemoryPressure(super::GuestMemoryPressure),
         #[prost(message, tag = "200")]
@@ -4156,6 +4845,10 @@ pub mod envelope {
         SetTaskCaption(super::SetTaskCaption),
         #[prost(message, tag = "156")]
         SetTaskFullScreen(super::SetTaskFullScreen),
+        #[prost(message, tag = "834")]
+        SetTaskReturnSize(super::SetTaskReturnSize),
+        #[prost(message, tag = "835")]
+        SetTaskTurnSize(super::SetTaskTurnSize),
         #[prost(message, tag = "340")]
         SystemSettings(super::SystemSettings),
         #[prost(message, tag = "383")]
@@ -4280,6 +4973,74 @@ pub mod envelope {
         GetWidgetPreviews(super::GetWidgetPreviews),
         #[prost(message, tag = "741")]
         WidgetPreviews(super::WidgetPreviews),
+        #[prost(message, tag = "800")]
+        BluetoothUse(super::BluetoothUse),
+        #[prost(message, tag = "801")]
+        HostBluetoothAdapter(super::HostBluetoothAdapter),
+        #[prost(message, tag = "802")]
+        BluetoothScan(super::BluetoothScan),
+        #[prost(message, tag = "803")]
+        BluetoothAdvertisement(super::BluetoothAdvertisement),
+        #[prost(message, tag = "804")]
+        BluetoothFound(super::BluetoothFound),
+        #[prost(message, tag = "805")]
+        BluetoothConnect(super::BluetoothConnect),
+        #[prost(message, tag = "806")]
+        BluetoothConnected(super::BluetoothConnected),
+        #[prost(message, tag = "807")]
+        BluetoothDisconnect(super::BluetoothDisconnect),
+        #[prost(message, tag = "808")]
+        BluetoothLinkLost(super::BluetoothLinkLost),
+        #[prost(message, tag = "809")]
+        BluetoothGattRead(super::BluetoothGattRead),
+        #[prost(message, tag = "810")]
+        BluetoothGattWrite(super::BluetoothGattWrite),
+        #[prost(message, tag = "811")]
+        BluetoothGattResult(super::BluetoothGattResult),
+        #[prost(message, tag = "812")]
+        BluetoothGattValue(super::BluetoothGattValue),
+        #[prost(message, tag = "813")]
+        BluetoothRfcommOpen(super::BluetoothRfcommOpen),
+        #[prost(message, tag = "814")]
+        BluetoothRfcommOpened(super::BluetoothRfcommOpened),
+        #[prost(message, tag = "815")]
+        BluetoothRfcommData(super::BluetoothRfcommData),
+        #[prost(message, tag = "816")]
+        BluetoothRfcommClose(super::BluetoothRfcommClose),
+        #[prost(message, tag = "817")]
+        BluetoothPair(super::BluetoothPair),
+        #[prost(message, tag = "818")]
+        BluetoothPaired(super::BluetoothPaired),
+        #[prost(message, tag = "819")]
+        BluetoothNameRequest(super::BluetoothNameRequest),
+        #[prost(message, tag = "820")]
+        BluetoothName(super::BluetoothName),
+        #[prost(message, tag = "821")]
+        BluetoothConnectCancel(super::BluetoothConnectCancel),
+        #[prost(message, tag = "822")]
+        BluetoothAdvertise(super::BluetoothAdvertise),
+        #[prost(message, tag = "823")]
+        BluetoothServe(super::BluetoothServe),
+        #[prost(message, tag = "824")]
+        BluetoothCentralRequest(super::BluetoothCentralRequest),
+        #[prost(message, tag = "825")]
+        BluetoothCentralAnswer(super::BluetoothCentralAnswer),
+        #[prost(message, tag = "826")]
+        BluetoothCentralGone(super::BluetoothCentralGone),
+        #[prost(message, tag = "827")]
+        BluetoothServerNotify(super::BluetoothServerNotify),
+        #[prost(message, tag = "828")]
+        BluetoothServerNotified(super::BluetoothServerNotified),
+        #[prost(message, tag = "829")]
+        BluetoothLinkParameters(super::BluetoothLinkParameters),
+        #[prost(message, tag = "830")]
+        GuestDiskSpaceQuery(super::GuestDiskSpaceQuery),
+        #[prost(message, tag = "831")]
+        GuestDiskSpace(super::GuestDiskSpace),
+        #[prost(message, tag = "832")]
+        GuestDiskReserve(super::GuestDiskReserve),
+        #[prost(message, tag = "833")]
+        DevicePortListening(super::DevicePortListening),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -5296,6 +6057,17 @@ pub enum SensorKind {
     RotationVector = 3,
     /// Illuminance, in lux.
     Light = 4,
+    /// The magnetic field, in microtesla: x, y, z, then how well the host's sensor is
+    /// calibrated, as Android's sensor status (0 unreliable, 1 low, 2 medium, 3 high).
+    MagneticField = 5,
+    /// Air pressure, in hectopascals.
+    Pressure = 6,
+    /// The distance to the nearest object, in centimetres. A sensor that only knows near or far
+    /// gives 0 for near and its max_range for far.
+    Proximity = 7,
+    /// The angle between the two halves of a foldable or convertible, in degrees: 0 closed, 180
+    /// flat open, 360 folded all the way back.
+    HingeAngle = 8,
 }
 impl SensorKind {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -5309,6 +6081,10 @@ impl SensorKind {
             Self::Gyroscope => "SENSOR_KIND_GYROSCOPE",
             Self::RotationVector => "SENSOR_KIND_ROTATION_VECTOR",
             Self::Light => "SENSOR_KIND_LIGHT",
+            Self::MagneticField => "SENSOR_KIND_MAGNETIC_FIELD",
+            Self::Pressure => "SENSOR_KIND_PRESSURE",
+            Self::Proximity => "SENSOR_KIND_PROXIMITY",
+            Self::HingeAngle => "SENSOR_KIND_HINGE_ANGLE",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -5319,6 +6095,267 @@ impl SensorKind {
             "SENSOR_KIND_GYROSCOPE" => Some(Self::Gyroscope),
             "SENSOR_KIND_ROTATION_VECTOR" => Some(Self::RotationVector),
             "SENSOR_KIND_LIGHT" => Some(Self::Light),
+            "SENSOR_KIND_MAGNETIC_FIELD" => Some(Self::MagneticField),
+            "SENSOR_KIND_PRESSURE" => Some(Self::Pressure),
+            "SENSOR_KIND_PROXIMITY" => Some(Self::Proximity),
+            "SENSOR_KIND_HINGE_ANGLE" => Some(Self::HingeAngle),
+            _ => None,
+        }
+    }
+}
+/// The host's Bluetooth adapter as the guest's apps are to see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum BluetoothRadio {
+    Unspecified = 0,
+    /// On: the guest's adapter is on while an app uses it.
+    On = 1,
+    /// The user turned Bluetooth off on the host.
+    Off = 2,
+    /// The host has no Bluetooth adapter.
+    Absent = 3,
+    /// The host's privacy settings keep DSA from Bluetooth.
+    Denied = 4,
+}
+impl BluetoothRadio {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "BLUETOOTH_RADIO_UNSPECIFIED",
+            Self::On => "BLUETOOTH_RADIO_ON",
+            Self::Off => "BLUETOOTH_RADIO_OFF",
+            Self::Absent => "BLUETOOTH_RADIO_ABSENT",
+            Self::Denied => "BLUETOOTH_RADIO_DENIED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "BLUETOOTH_RADIO_UNSPECIFIED" => Some(Self::Unspecified),
+            "BLUETOOTH_RADIO_ON" => Some(Self::On),
+            "BLUETOOTH_RADIO_OFF" => Some(Self::Off),
+            "BLUETOOTH_RADIO_ABSENT" => Some(Self::Absent),
+            "BLUETOOTH_RADIO_DENIED" => Some(Self::Denied),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum BluetoothAddressType {
+    Unspecified = 0,
+    Public = 1,
+    Random = 2,
+}
+impl BluetoothAddressType {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "BLUETOOTH_ADDRESS_TYPE_UNSPECIFIED",
+            Self::Public => "BLUETOOTH_ADDRESS_TYPE_PUBLIC",
+            Self::Random => "BLUETOOTH_ADDRESS_TYPE_RANDOM",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "BLUETOOTH_ADDRESS_TYPE_UNSPECIFIED" => Some(Self::Unspecified),
+            "BLUETOOTH_ADDRESS_TYPE_PUBLIC" => Some(Self::Public),
+            "BLUETOOTH_ADDRESS_TYPE_RANDOM" => Some(Self::Random),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum BluetoothTransport {
+    Unspecified = 0,
+    /// BR/EDR.
+    Classic = 1,
+    /// Low energy.
+    Le = 2,
+}
+impl BluetoothTransport {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "BLUETOOTH_TRANSPORT_UNSPECIFIED",
+            Self::Classic => "BLUETOOTH_TRANSPORT_CLASSIC",
+            Self::Le => "BLUETOOTH_TRANSPORT_LE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "BLUETOOTH_TRANSPORT_UNSPECIFIED" => Some(Self::Unspecified),
+            "BLUETOOTH_TRANSPORT_CLASSIC" => Some(Self::Classic),
+            "BLUETOOTH_TRANSPORT_LE" => Some(Self::Le),
+            _ => None,
+        }
+    }
+}
+/// How a request of the guest's ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum BluetoothOutcome {
+    Unspecified = 0,
+    Ok = 1,
+    /// The host does not know the device, or the device has no such service.
+    NotFound = 2,
+    /// The device did not answer.
+    Unreachable = 3,
+    /// The user, the device or the host's privacy settings refused it.
+    Refused = 4,
+    Failed = 5,
+    /// The host's Bluetooth is off, absent or denied.
+    RadioOff = 6,
+}
+impl BluetoothOutcome {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "BLUETOOTH_OUTCOME_UNSPECIFIED",
+            Self::Ok => "BLUETOOTH_OUTCOME_OK",
+            Self::NotFound => "BLUETOOTH_OUTCOME_NOT_FOUND",
+            Self::Unreachable => "BLUETOOTH_OUTCOME_UNREACHABLE",
+            Self::Refused => "BLUETOOTH_OUTCOME_REFUSED",
+            Self::Failed => "BLUETOOTH_OUTCOME_FAILED",
+            Self::RadioOff => "BLUETOOTH_OUTCOME_RADIO_OFF",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "BLUETOOTH_OUTCOME_UNSPECIFIED" => Some(Self::Unspecified),
+            "BLUETOOTH_OUTCOME_OK" => Some(Self::Ok),
+            "BLUETOOTH_OUTCOME_NOT_FOUND" => Some(Self::NotFound),
+            "BLUETOOTH_OUTCOME_UNREACHABLE" => Some(Self::Unreachable),
+            "BLUETOOTH_OUTCOME_REFUSED" => Some(Self::Refused),
+            "BLUETOOTH_OUTCOME_FAILED" => Some(Self::Failed),
+            "BLUETOOTH_OUTCOME_RADIO_OFF" => Some(Self::RadioOff),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum BluetoothGattKind {
+    Unspecified = 0,
+    PrimaryService = 1,
+    SecondaryService = 2,
+    /// A characteristic's declaration; its value is at `value_handle`.
+    Characteristic = 3,
+    Descriptor = 4,
+}
+impl BluetoothGattKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "BLUETOOTH_GATT_KIND_UNSPECIFIED",
+            Self::PrimaryService => "BLUETOOTH_GATT_KIND_PRIMARY_SERVICE",
+            Self::SecondaryService => "BLUETOOTH_GATT_KIND_SECONDARY_SERVICE",
+            Self::Characteristic => "BLUETOOTH_GATT_KIND_CHARACTERISTIC",
+            Self::Descriptor => "BLUETOOTH_GATT_KIND_DESCRIPTOR",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "BLUETOOTH_GATT_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "BLUETOOTH_GATT_KIND_PRIMARY_SERVICE" => Some(Self::PrimaryService),
+            "BLUETOOTH_GATT_KIND_SECONDARY_SERVICE" => Some(Self::SecondaryService),
+            "BLUETOOTH_GATT_KIND_CHARACTERISTIC" => Some(Self::Characteristic),
+            "BLUETOOTH_GATT_KIND_DESCRIPTOR" => Some(Self::Descriptor),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum BluetoothCentralRequestKind {
+    Unspecified = 0,
+    Read = 1,
+    Write = 2,
+    /// A write the central wants no answer to; the guest answers none.
+    WriteWithoutResponse = 3,
+    /// The central turned the characteristic's notifications or indications on or off, at
+    /// `handle` (its value); `subscription` is the configuration's bits (1 notify, 2 indicate).
+    Subscribe = 4,
+}
+impl BluetoothCentralRequestKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "BLUETOOTH_CENTRAL_REQUEST_KIND_UNSPECIFIED",
+            Self::Read => "BLUETOOTH_CENTRAL_REQUEST_KIND_READ",
+            Self::Write => "BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE",
+            Self::WriteWithoutResponse => {
+                "BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE_WITHOUT_RESPONSE"
+            }
+            Self::Subscribe => "BLUETOOTH_CENTRAL_REQUEST_KIND_SUBSCRIBE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "BLUETOOTH_CENTRAL_REQUEST_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "BLUETOOTH_CENTRAL_REQUEST_KIND_READ" => Some(Self::Read),
+            "BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE" => Some(Self::Write),
+            "BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE_WITHOUT_RESPONSE" => {
+                Some(Self::WriteWithoutResponse)
+            }
+            "BLUETOOTH_CENTRAL_REQUEST_KIND_SUBSCRIBE" => Some(Self::Subscribe),
+            _ => None,
+        }
+    }
+}
+/// The protection of a remote central's connection to the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum BluetoothLinkSecurity {
+    /// Not known to be encrypted.
+    None = 0,
+    /// Encrypted with a key from a pairing without protection from a man in the middle.
+    Encrypted = 1,
+    /// Encrypted with a key from a pairing with protection from a man in the middle.
+    Authenticated = 2,
+}
+impl BluetoothLinkSecurity {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::None => "BLUETOOTH_LINK_SECURITY_NONE",
+            Self::Encrypted => "BLUETOOTH_LINK_SECURITY_ENCRYPTED",
+            Self::Authenticated => "BLUETOOTH_LINK_SECURITY_AUTHENTICATED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "BLUETOOTH_LINK_SECURITY_NONE" => Some(Self::None),
+            "BLUETOOTH_LINK_SECURITY_ENCRYPTED" => Some(Self::Encrypted),
+            "BLUETOOTH_LINK_SECURITY_AUTHENTICATED" => Some(Self::Authenticated),
             _ => None,
         }
     }
@@ -5586,6 +6623,39 @@ impl PrintOutcome {
             "PRINT_OUTCOME_PRINTED" => Some(Self::Printed),
             "PRINT_OUTCOME_CANCELED" => Some(Self::Canceled),
             "PRINT_OUTCOME_FAILED" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+/// How the printer prints on both sides of the paper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum PrintDuplex {
+    /// One side only.
+    None = 0,
+    /// Both sides, turned on the long edge.
+    LongEdge = 1,
+    /// Both sides, turned on the short edge.
+    ShortEdge = 2,
+}
+impl PrintDuplex {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::None => "PRINT_DUPLEX_NONE",
+            Self::LongEdge => "PRINT_DUPLEX_LONG_EDGE",
+            Self::ShortEdge => "PRINT_DUPLEX_SHORT_EDGE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "PRINT_DUPLEX_NONE" => Some(Self::None),
+            "PRINT_DUPLEX_LONG_EDGE" => Some(Self::LongEdge),
+            "PRINT_DUPLEX_SHORT_EDGE" => Some(Self::ShortEdge),
             _ => None,
         }
     }

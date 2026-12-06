@@ -14,9 +14,10 @@ use std::fs::{self, File};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
+use dsa_host_core::follower::ServiceStarts;
 use dsa_host_core::share::{self, ShareContent, ShareOutcome, ShareUi};
 use dsa_transport::Connector;
 use zbus::blocking::Connection;
@@ -46,7 +47,12 @@ pub fn default_spool_dir() -> Option<PathBuf> {
 }
 
 /// Shows what the user's Android shares until `stop`.
-pub fn serve(mut connector: Box<dyn Connector>, stop: Arc<AtomicBool>, log: Log) {
+pub fn serve(
+    mut connector: Box<dyn Connector>,
+    mut starts: Box<dyn ServiceStarts>,
+    stop: dsa_transport::Stop,
+    log: Log,
+) {
     let Some(spool) = default_spool_dir() else {
         log("share: no cache folder is known, so nothing can be shared with the PC");
         return;
@@ -56,7 +62,15 @@ pub fn serve(mut connector: Box<dyn Connector>, stop: Arc<AtomicBool>, log: Log)
         log: Arc::clone(&log),
     };
     let line = move |line: &str| log(line);
-    share::serve(&mut *connector, BUILD, &mut ui, &spool, &stop, &line);
+    share::serve(
+        &mut *connector,
+        &mut *starts,
+        BUILD,
+        &mut ui,
+        &spool,
+        &stop,
+        &line,
+    );
 }
 
 /// What the desktop is handed for one share.

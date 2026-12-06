@@ -1,80 +1,356 @@
-//! The window manager's side of printing: each job the service hands it is written to the
-//! spool folder, printed, removed, and what became of it goes back to the service. The service
-//! runs over the in-memory local transport, with a fake Android; the printer is a fake too.
+//! The window manager's side of printing: each job an app starts opens one print dialog, the
+//! dialog asks the app for its document laid out for the dialog's settings, the document goes
+//! to the printer as vector, and what became of the job goes back to the service. The service
+//! runs over the in-memory local transport, with a fake Android; the dialog and the printer are
+//! fakes too, but the document is recorded for the printer by the window manager's own PDF
+//! renderer and Direct2D, exactly as a print job is.
 #![cfg(windows)]
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::host_api_conformance::{
-    sample_print_job, FakeAndroid, FakeAndroids, RunningService,
+    sample_print_request, FakeAndroid, FakeAndroids, RunningService,
 };
-use dsa_host_core::print::{PrintEvent, PrintJob, PrintOutcome};
-use dsa_host_windows::compositor::print::{print_one, serve, Printer};
-use dsa_transport::local;
+use dsa_host_core::print::{Duplex, PageRange, PrintDocument, PrintEvent, PrintOutcome};
+use dsa_host_core::print_follower::{LinkError, PrintJobLink};
+use dsa_host_windows::compositor::print::vector::{load_pdf, Renderer};
+use dsa_host_windows::compositor::print::{layout_for_page, serve, Printer};
+use dsa_transport::{local, Stop};
+use windows::core::{implement, Ref, Result};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D1_COMPOSITE_MODE, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::{
+    ID2D1Bitmap, ID2D1Brush, ID2D1CommandSink, ID2D1CommandSink_Impl, ID2D1GdiMetafile,
+    ID2D1Geometry, ID2D1Image, ID2D1Layer, ID2D1Mesh, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE,
+    D2D1_INTERPOLATION_MODE, D2D1_LAYER_PARAMETERS1, D2D1_PRIMITIVE_BLEND,
+    D2D1_TEXT_ANTIALIAS_MODE, D2D1_UNIT_MODE,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    IDWriteRenderingParams, DWRITE_GLYPH_RUN, DWRITE_GLYPH_RUN_DESCRIPTION, DWRITE_MEASURING_MODE,
+};
 
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(20);
 
-/// Records each document it is given, and answers with `outcome`. With `hold`, it waits until
-/// the job is withdrawn, as a dialog left open would.
-struct Recorded {
-    documents: Mutex<Vec<(u32, Vec<u8>, PathBuf)>>,
+/// A one-page PDF whose text is a font's glyphs, as an app's print layout writes it.
+fn text_pdf() -> Vec<u8> {
+    let content = "BT /F1 24 Tf 72 720 Td (Printed from Android) Tj ET";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] \
+         /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+            .to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+/// What a page turned into for the printer.
+#[derive(Default, Debug)]
+struct Drawn {
+    glyph_runs: AtomicUsize,
+    geometry: AtomicUsize,
+    bitmaps: AtomicUsize,
+}
+
+/// A fake printer's input: it takes the drawing commands of a page, as Direct2D's print
+/// control does, and counts what kind they are.
+#[implement(ID2D1CommandSink)]
+struct FakePrinterInput(Arc<Drawn>);
+
+impl ID2D1CommandSink_Impl for FakePrinterInput_Impl {
+    fn BeginDraw(&self) -> Result<()> {
+        Ok(())
+    }
+    fn EndDraw(&self) -> Result<()> {
+        Ok(())
+    }
+    fn SetAntialiasMode(&self, _: D2D1_ANTIALIAS_MODE) -> Result<()> {
+        Ok(())
+    }
+    fn SetTags(&self, _: u64, _: u64) -> Result<()> {
+        Ok(())
+    }
+    fn SetTextAntialiasMode(&self, _: D2D1_TEXT_ANTIALIAS_MODE) -> Result<()> {
+        Ok(())
+    }
+    fn SetTextRenderingParams(&self, _: Ref<IDWriteRenderingParams>) -> Result<()> {
+        Ok(())
+    }
+    fn SetTransform(&self, _: *const windows_numerics::Matrix3x2) -> Result<()> {
+        Ok(())
+    }
+    fn SetPrimitiveBlend(&self, _: D2D1_PRIMITIVE_BLEND) -> Result<()> {
+        Ok(())
+    }
+    fn SetUnitMode(&self, _: D2D1_UNIT_MODE) -> Result<()> {
+        Ok(())
+    }
+    fn Clear(&self, _: *const D2D1_COLOR_F) -> Result<()> {
+        Ok(())
+    }
+    fn DrawGlyphRun(
+        &self,
+        _: &windows_numerics::Vector2,
+        _: *const DWRITE_GLYPH_RUN,
+        _: *const DWRITE_GLYPH_RUN_DESCRIPTION,
+        _: Ref<ID2D1Brush>,
+        _: DWRITE_MEASURING_MODE,
+    ) -> Result<()> {
+        self.0.glyph_runs.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn DrawLine(
+        &self,
+        _: &windows_numerics::Vector2,
+        _: &windows_numerics::Vector2,
+        _: Ref<ID2D1Brush>,
+        _: f32,
+        _: Ref<ID2D1StrokeStyle>,
+    ) -> Result<()> {
+        self.0.geometry.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn DrawGeometry(
+        &self,
+        _: Ref<ID2D1Geometry>,
+        _: Ref<ID2D1Brush>,
+        _: f32,
+        _: Ref<ID2D1StrokeStyle>,
+    ) -> Result<()> {
+        self.0.geometry.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn DrawRectangle(
+        &self,
+        _: *const D2D_RECT_F,
+        _: Ref<ID2D1Brush>,
+        _: f32,
+        _: Ref<ID2D1StrokeStyle>,
+    ) -> Result<()> {
+        self.0.geometry.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn DrawBitmap(
+        &self,
+        _: Ref<ID2D1Bitmap>,
+        _: *const D2D_RECT_F,
+        _: f32,
+        _: D2D1_INTERPOLATION_MODE,
+        _: *const D2D_RECT_F,
+        _: *const windows_numerics::Matrix4x4,
+    ) -> Result<()> {
+        self.0.bitmaps.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn DrawImage(
+        &self,
+        _: Ref<ID2D1Image>,
+        _: *const windows_numerics::Vector2,
+        _: *const D2D_RECT_F,
+        _: D2D1_INTERPOLATION_MODE,
+        _: D2D1_COMPOSITE_MODE,
+    ) -> Result<()> {
+        self.0.bitmaps.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn DrawGdiMetafile(
+        &self,
+        _: Ref<ID2D1GdiMetafile>,
+        _: *const windows_numerics::Vector2,
+    ) -> Result<()> {
+        self.0.bitmaps.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn FillMesh(&self, _: Ref<ID2D1Mesh>, _: Ref<ID2D1Brush>) -> Result<()> {
+        self.0.geometry.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn FillOpacityMask(
+        &self,
+        _: Ref<ID2D1Bitmap>,
+        _: Ref<ID2D1Brush>,
+        _: *const D2D_RECT_F,
+        _: *const D2D_RECT_F,
+    ) -> Result<()> {
+        self.0.bitmaps.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn FillGeometry(
+        &self,
+        _: Ref<ID2D1Geometry>,
+        _: Ref<ID2D1Brush>,
+        _: Ref<ID2D1Brush>,
+    ) -> Result<()> {
+        self.0.geometry.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn FillRectangle(&self, _: *const D2D_RECT_F, _: Ref<ID2D1Brush>) -> Result<()> {
+        // The page's white background.
+        Ok(())
+    }
+    fn PushAxisAlignedClip(&self, _: *const D2D_RECT_F, _: D2D1_ANTIALIAS_MODE) -> Result<()> {
+        Ok(())
+    }
+    fn PushLayer(&self, _: *const D2D1_LAYER_PARAMETERS1, _: Ref<ID2D1Layer>) -> Result<()> {
+        Ok(())
+    }
+    fn PopAxisAlignedClip(&self) -> Result<()> {
+        Ok(())
+    }
+    fn PopLayer(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Records each page of `pdf` for the printer, as the print job does, into a fake printer.
+fn print_to_fake_printer(pdf: &[u8]) -> Arc<Drawn> {
+    let drawn = Arc::new(Drawn::default());
+    let renderer = Renderer::new().expect("Direct2D and the PDF renderer");
+    let document = load_pdf(dsa_host_core::print::PrintPdf::Bytes(Arc::new(
+        pdf.to_vec(),
+    )))
+    .expect("the PDF opens");
+    let input: ID2D1CommandSink = FakePrinterInput(Arc::clone(&drawn)).into();
+    for page in 0..document.PageCount().unwrap() {
+        let (commands, size) = renderer
+            .record(&document, page)
+            .expect("the page is recorded");
+        assert!(
+            size.width > 500.0 && size.height > 700.0,
+            "A4 in DIPs: {size:?}"
+        );
+        // SAFETY: streams a command list made here into the fake printer's input.
+        unsafe { commands.Stream(&input) }.expect("the page reaches the printer");
+    }
+    drawn
+}
+
+/// A fake print dialog: it asks the app for the preview, then for the printed copy of the
+/// pages the user picked, prints that to a fake printer, and answers with `outcome`. With
+/// `hold`, it stays open until the job is withdrawn, as a dialog the user leaves open does.
+struct FakeDialog {
+    opened: AtomicUsize,
+    asked: Mutex<Sender<u32>>,
+    closed: Mutex<Sender<PrintOutcome>>,
+    printed: Mutex<Vec<Arc<Drawn>>>,
     outcome: PrintOutcome,
     hold: bool,
 }
 
-impl Recorded {
-    fn new(outcome: PrintOutcome, hold: bool) -> Arc<Recorded> {
-        Arc::new(Recorded {
-            documents: Mutex::new(Vec::new()),
+impl FakeDialog {
+    fn new(outcome: PrintOutcome, hold: bool) -> (Arc<FakeDialog>, Receiver<u32>) {
+        let (dialog, layouts, _) = FakeDialog::watched(outcome, hold);
+        (dialog, layouts)
+    }
+
+    /// The dialog, the layouts it asks for, and what it ends with as it closes.
+    fn watched(
+        outcome: PrintOutcome,
+        hold: bool,
+    ) -> (Arc<FakeDialog>, Receiver<u32>, Receiver<PrintOutcome>) {
+        let (asked, layouts) = channel();
+        let (closed, ended) = channel();
+        let dialog = Arc::new(FakeDialog {
+            opened: AtomicUsize::new(0),
+            asked: Mutex::new(asked),
+            closed: Mutex::new(closed),
+            printed: Mutex::new(Vec::new()),
             outcome,
             hold,
-        })
+        });
+        (dialog, layouts, ended)
+    }
+
+    fn document(
+        &self,
+        link: &PrintJobLink,
+        preview: bool,
+        pages: Vec<PageRange>,
+    ) -> std::result::Result<Arc<PrintDocument>, LinkError> {
+        // A4 upright on a 600 dpi printer, as Windows describes the dialog's page.
+        let layout = layout_for_page(793.7, 1122.52, 600, true, Duplex::None, preview, pages);
+        let id = link.lay_out(&layout)?;
+        let _ = self.asked.lock().unwrap().send(id);
+        link.document(id)
     }
 }
 
-impl Printer for Recorded {
-    fn print(&self, job: &PrintJob, document: &Path, withdrawn: &AtomicBool) -> PrintOutcome {
-        let content = std::fs::read(document).unwrap_or_default();
-        let entry = (job.job_id, content, document.to_path_buf());
-        self.documents.lock().unwrap().push(entry);
+impl Printer for FakeDialog {
+    fn print(&self, link: Arc<PrintJobLink>) -> PrintOutcome {
+        let outcome = self.show(link);
+        let _ = self.closed.lock().unwrap().send(outcome.clone());
+        outcome
+    }
+}
+
+impl FakeDialog {
+    fn show(&self, link: Arc<PrintJobLink>) -> PrintOutcome {
+        self.opened.fetch_add(1, Ordering::SeqCst);
         if self.hold {
-            let deadline = Instant::now() + WAIT;
-            while !withdrawn.load(Ordering::Relaxed) && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(10));
-            }
-            return PrintOutcome::Canceled;
+            return match self.document(&link, true, Vec::new()) {
+                Err(LinkError::Withdrawn) => PrintOutcome::Canceled,
+                other => panic!("the dialog was not closed: {other:?}"),
+            };
         }
+        if let Err(error) = self.document(&link, true, Vec::new()) {
+            return error.outcome();
+        }
+        let copy = match self.document(&link, false, vec![PageRange::new(0, 0)]) {
+            Ok(copy) => copy,
+            Err(error) => return error.outcome(),
+        };
+        self.printed
+            .lock()
+            .unwrap()
+            .push(print_to_fake_printer(&copy.pdf));
         self.outcome.clone()
     }
 }
 
-fn spool(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("dsa-print-test-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
 /// Runs the window manager's printing against a fake Android, and returns it.
 fn printing(
-    printer: Arc<Recorded>,
-    dir: PathBuf,
+    dialog: Arc<FakeDialog>,
 ) -> (
     Arc<FakeAndroid>,
-    Arc<AtomicBool>,
+    Stop,
     thread::JoinHandle<()>,
     RunningService,
 ) {
     let (listener, connector) = local::pair();
     let androids = Arc::new(FakeAndroids::default());
     let service = RunningService::start(Box::new(listener), androids.clone());
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let serving = {
-        let stop = Arc::clone(&stop);
-        thread::spawn(move || serve(Box::new(connector), printer, Some(dir), stop, None))
+        let stop = stop.clone();
+        thread::spawn(move || serve(Box::new(connector), dialog, stop, None))
     };
     let deadline = Instant::now() + WAIT;
     let android = loop {
@@ -90,13 +366,27 @@ fn printing(
     (android, stop, serving, service)
 }
 
-/// Hands `job` to the window manager once its watch is up.
-fn hand(android: &FakeAndroid, job: PrintJob) {
+/// Starts the job `job_id` in the fake Android once the window manager watches print jobs.
+fn start(android: &FakeAndroid, job_id: u32) {
     let deadline = Instant::now() + WAIT;
-    while !android.print(PrintEvent::Job(job.clone())) {
+    while !android.print(PrintEvent::Job(sample_print_request(job_id))) {
         assert!(Instant::now() < deadline, "nobody took the print job");
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// The app answers the next layout the dialog asks for with `pdf`.
+fn answer(android: &FakeAndroid, layouts: &Receiver<u32>, job_id: u32, pdf: &[u8]) {
+    let layout_id = layouts
+        .recv_timeout(WAIT)
+        .expect("the dialog asked for a layout");
+    android.print(PrintEvent::Document(PrintDocument {
+        job_id,
+        layout_id,
+        page_count: 1,
+        written: Vec::new(),
+        pdf: Arc::new(pdf.to_vec()).into(),
+    }));
 }
 
 fn wait_for_result(android: &FakeAndroid) -> (u32, PrintOutcome) {
@@ -111,91 +401,134 @@ fn wait_for_result(android: &FakeAndroid) -> (u32, PrintOutcome) {
 }
 
 #[test]
-fn fr26_a_job_is_printed_from_a_spool_file_that_is_removed_after() {
-    let printer = Recorded::new(PrintOutcome::Printed, false);
-    let dir = spool("printed");
-    let (android, stop, serving, _service) = printing(printer.clone(), dir.clone());
-    let job = sample_print_job(4, 3000);
-    hand(&android, job.clone());
+fn fr26_printing_opens_one_host_dialog_and_stays_vector() {
+    let (dialog, layouts) = FakeDialog::new(PrintOutcome::Printed, false);
+    let (android, stop, serving, _service) = printing(Arc::clone(&dialog));
+    start(&android, 4);
+    let pdf = text_pdf();
+    answer(&android, &layouts, 4, &pdf);
+    answer(&android, &layouts, 4, &pdf);
     assert_eq!(wait_for_result(&android), (4, PrintOutcome::Printed));
-    let documents = printer.documents.lock().unwrap().clone();
-    assert_eq!(documents.len(), 1);
-    assert_eq!(documents[0].1, *job.pdf, "the whole document");
-    assert!(documents[0].2.starts_with(&dir), "in the spool folder");
-    assert!(!documents[0].2.exists(), "removed once printed");
-    stop.store(true, Ordering::Relaxed);
+    assert_eq!(
+        dialog.opened.load(Ordering::SeqCst),
+        1,
+        "one dialog for the job"
+    );
+    // The app laid out for the dialog's paper: the preview first, then the printed pages.
+    let asked = android.print_layouts.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2);
+    assert!(asked.iter().all(|(job, _, layout)| *job == 4
+        && (layout.media_width_mils, layout.media_height_mils) == (8268, 11693)));
+    assert!(asked[0].2.preview && !asked[1].2.preview);
+    assert_eq!(asked[1].2.pages, vec![PageRange::new(0, 0)]);
+    // The text reached the printer as glyphs or outlines, and no page became a bitmap.
+    let printed = dialog.printed.lock().unwrap();
+    let drawn = &printed[0];
+    assert!(
+        drawn.glyph_runs.load(Ordering::Relaxed) + drawn.geometry.load(Ordering::Relaxed) > 0,
+        "the page's text reached the printer: {drawn:?}"
+    );
+    assert_eq!(
+        drawn.bitmaps.load(Ordering::Relaxed),
+        0,
+        "no bitmap: {drawn:?}"
+    );
+    drop(printed);
+    stop.stop();
     serving.join().unwrap();
 }
 
 #[test]
 fn fr26_canceling_the_dialog_cancels_the_job_in_android() {
-    let printer = Recorded::new(PrintOutcome::Canceled, false);
-    let (android, stop, serving, _service) = printing(printer, spool("canceled"));
-    hand(&android, sample_print_job(2, 100));
+    let (dialog, layouts) = FakeDialog::new(PrintOutcome::Canceled, false);
+    let (android, stop, serving, _service) = printing(dialog);
+    start(&android, 2);
+    let pdf = text_pdf();
+    answer(&android, &layouts, 2, &pdf);
+    answer(&android, &layouts, 2, &pdf);
     assert_eq!(wait_for_result(&android), (2, PrintOutcome::Canceled));
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     serving.join().unwrap();
 }
 
 #[test]
-fn fr26_a_printer_failure_reaches_android_with_its_reason() {
-    let why = PrintOutcome::Failed("the printer is offline".into());
-    let printer = Recorded::new(why.clone(), false);
-    let (android, stop, serving, _service) = printing(printer, spool("failed"));
-    hand(&android, sample_print_job(3, 100));
-    assert_eq!(wait_for_result(&android), (3, why));
-    stop.store(true, Ordering::Relaxed);
+fn fr26_a_layout_the_app_cannot_make_fails_the_job_with_its_reason() {
+    let (dialog, layouts) = FakeDialog::new(PrintOutcome::Printed, false);
+    let (android, stop, serving, _service) = printing(dialog);
+    start(&android, 3);
+    let layout_id = layouts.recv_timeout(WAIT).unwrap();
+    android.print(PrintEvent::LayoutFailed {
+        job_id: 3,
+        layout_id,
+        why: "the app has nothing to print".into(),
+    });
+    assert_eq!(
+        wait_for_result(&android),
+        (
+            3,
+            PrintOutcome::Failed("the app has nothing to print".into())
+        )
+    );
+    stop.stop();
     serving.join().unwrap();
 }
 
 #[test]
-fn fr26_a_job_withdrawn_while_its_dialog_is_open_is_not_printed() {
-    let printer = Recorded::new(PrintOutcome::Printed, true);
-    let (android, stop, serving, _service) = printing(printer.clone(), spool("withdrawn"));
-    hand(&android, sample_print_job(6, 100));
-    let deadline = Instant::now() + WAIT;
-    while printer.documents.lock().unwrap().is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "the job never reached the printer"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+fn fr26_a_job_withdrawn_in_android_closes_its_dialog_without_an_answer() {
+    let (dialog, layouts, ended) = FakeDialog::watched(PrintOutcome::Printed, true);
+    let (android, stop, serving, _service) = printing(dialog);
+    start(&android, 6);
+    layouts.recv_timeout(WAIT).expect("the dialog is open");
     android.print(PrintEvent::Withdrawn { job_id: 6 });
-    assert_eq!(wait_for_result(&android), (6, PrintOutcome::Canceled));
-    stop.store(true, Ordering::Relaxed);
+    // The dialog closes; a withdrawn job's outcome is not wanted.
+    assert_eq!(ended.recv_timeout(WAIT), Ok(PrintOutcome::Canceled));
+    stop.stop();
     serving.join().unwrap();
+    assert!(android.print_results.lock().unwrap().is_empty());
 }
 
 /// Panics, as a broken printer driver might take the printing code down.
 struct Panicking;
 
 impl Printer for Panicking {
-    fn print(&self, _: &PrintJob, _: &Path, _: &AtomicBool) -> PrintOutcome {
+    fn print(&self, _: Arc<PrintJobLink>) -> PrintOutcome {
         panic!("a broken driver");
     }
 }
 
 #[test]
 fn nfr5_a_printer_that_fails_badly_fails_the_job_and_nothing_else() {
-    let dir = spool("panic");
-    let withdrawn = AtomicBool::new(false);
-    let outcome = print_one(
-        &sample_print_job(1, 100),
-        &Panicking,
-        Some(&dir),
-        &withdrawn,
-    );
-    assert!(matches!(outcome, PrintOutcome::Failed(_)));
-    let left = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
-    assert_eq!(left, 0, "the document is removed");
-}
-
-#[test]
-fn nfr5_a_job_without_a_spool_folder_fails_in_android() {
-    let withdrawn = AtomicBool::new(false);
-    let printer = Recorded::new(PrintOutcome::Printed, false);
-    let outcome = print_one(&sample_print_job(1, 100), &*printer, None, &withdrawn);
-    assert!(matches!(outcome, PrintOutcome::Failed(_)));
-    assert!(printer.documents.lock().unwrap().is_empty());
+    let (listener, connector) = local::pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(Box::new(listener), androids.clone());
+    let stop = Stop::new();
+    let serving = {
+        let stop = stop.clone();
+        thread::spawn(move || serve(Box::new(connector), Arc::new(Panicking), stop, None))
+    };
+    let deadline = Instant::now() + WAIT;
+    let android = loop {
+        if let Some(android) = androids.androids.lock().unwrap().values().next().cloned() {
+            break android;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the print jobs were never watched"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    start(&android, 1);
+    assert!(matches!(
+        wait_for_result(&android),
+        (1, PrintOutcome::Failed(_))
+    ));
+    // The watch goes on: the next job reaches the printer too.
+    android.print_results.lock().unwrap().clear();
+    start(&android, 2);
+    assert!(matches!(
+        wait_for_result(&android),
+        (2, PrintOutcome::Failed(_))
+    ));
+    stop.stop();
+    serving.join().unwrap();
 }

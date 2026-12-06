@@ -114,6 +114,9 @@ Jendela aplikasinya ditutup. Buka aplikasi lagi setelah Android selesai dimulai.
   <data name="LastReason_Host" xml:space="preserve">
     <value>Komputer ini tidak dapat menjalankan Android. Ini masalah komputer, bukan Android; versi Android yang digunakan tetap dipertahankan. Lihat alasannya di detail.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>Image Android tidak lolos verified boot, jadi DSA tidak memulainya. Lihat detail untuk alasannya.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>Detail</value>
   </data>
@@ -236,7 +239,7 @@ Untuk mencoba lagi, pilih versi atau pilih Periksa sekarang (atau jalankan dsa a
     <value>Digunakan di PC ini</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>RAM yang saat ini dipakai mesin virtual, pengelola jendela, dan jendela aplikasi.</value>
+    <value>RAM yang saat ini dipakai mesin virtual, pengelola jendela, perender grafis, jendela aplikasi, dan layanan.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android tidak berjalan, jadi tidak memakai memori di PC ini.</value>
@@ -271,8 +274,17 @@ Untuk mencoba lagi, pilih versi atau pilih Periksa sekarang (atau jalankan dsa a
   <data name="Role_AppWindow" xml:space="preserve">
     <value>Jendela aplikasi</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Layanan</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Proses lain</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>Proses {0}, {1} privat</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>Proses {0}, {1} privat. Dipakai bersama oleh semua pengguna PC ini.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>Dilaporkan {0} detik yang lalu</value>
@@ -779,11 +791,21 @@ DSA tidak mendistribusikannya. DSA hanya mengunduh paket publik LiteGapps saat A
     <value>Dihapus: aplikasi Google hilang dari Android saat dimulai berikutnya.</value>
   </data>
   <data name="Gapps_ReinstallNeeded" xml:space="preserve">
-    <value>LiteGapps Core {0} untuk Android {1} ({2}), dari DSA versi lama, tidak lagi digunakan, jadi Android dimulai tanpa aplikasi Google.
-Instal Google Play lagi.</value>
+    <value>Image LiteGapps Core {0} untuk Android {1} ({2}) perlu dibuat ulang, jadi Android dimulai tanpa aplikasi Google.
+DSA tidak dapat mengunduh ulang paket untuk membuatnya dan akan mencoba lagi nanti.
+Instal ulang Google Play untuk melakukannya sekarang.</value>
   </data>
   <data name="Gapps_Source" xml:space="preserve">
     <value>Diunduh dari LiteGapps: {0}</value>
+  </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Layanan Google Play {0} dari paket LiteGapps untuk Android {1}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>Layanan Google Play dalam paket ini tidak berfungsi di Android ini, sehingga masuk ke Google gagal.
+Saat Android dimulai berikutnya, DSA mengunduh ulang paket untuk Android ini dan versi Android berikutnya, lalu mengambil layanan dari yang kedua. Instal ulang Google Play untuk melakukannya sekarang.
+Sampai saat itu image tetap digunakan, dan jika DSA tidak dapat mengunduh, DSA mencoba lagi nanti.
+DSA tidak menyimpan paket yang diunduh: paket dihapus begitu image dibuat.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>
@@ -998,6 +1020,12 @@ Pelacakan berlaku untuk setiap pengguna PC ini, jadi hanya administrator yang da
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA dilisensikan di bawah Apache License 2.0. Buka lisensi setiap komponen yang disertakannya.</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Lihat animasi booting</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Memutar animasi yang tampil saat Android dimulai, sampai Anda menutupnya. Android tidak dimulai.</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Kode sumber</value>
   </data>
@@ -1007,6 +1035,10 @@ DSA tidak berafiliasi dengan, tidak didukung oleh, dan tidak disponsori oleh Mic
   </data>
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android is a trademark of Google LLC.</value>
+  </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
   </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>Folder tidak dapat dibuka</value>
@@ -1868,7 +1900,7 @@ Belum tersedia: fitur ini memerlukan perubahan framework Android yang tidak ada 
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Tempat permintaan layar penuh aplikasi tampil, seperti tombol layar penuh video.
-Di seluruh layar, bilah judul muncul di tepi atas.
+Di seluruh layar, Alt menampilkan bilah judul.
 Pilihan per aplikasi di halaman Aplikasi diutamakan.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1876,6 +1908,32 @@ Pilihan per aplikasi di halaman Aplikasi diutamakan.</value>
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Tempat aplikasi tampil saat hanya menyembunyikan bilahnya, seperti feed video pendek.</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>Bilah judul di tepi atas</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>Dalam layar penuh, tampilkan bilah judul saat penunjuk mencapai tepi atas layar.
+Nonaktif secara bawaan agar tidak menutupi game. Alt selalu menampilkan bilah judul, dan Esc menyembunyikannya.
+Pilihan per aplikasi di halaman Aplikasi diutamakan.</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>Bilah judul di tepi atas</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>Apakah layar penuh aplikasi ini menampilkan bilah judul saat penunjuk mencapai tepi atas layar. Alt selalu menampilkannya, dan Esc menyembunyikannya.</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>Ikuti bawaan (Aktif)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>Ikuti bawaan (Nonaktif)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>Aktif</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>Nonaktif</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>Di seluruh layar</value>
@@ -2511,6 +2569,33 @@ Gunakan Ubah sebagai administrator, dan Windows akan meminta izin.</value>
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Setiap permintaan disimpan di log layanan beserta aplikasi, waktu, status persetujuan, dan perintahnya.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Siapa yang menyetujui permintaan root</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Pengaturan akun Anda sendiri. Beralih ke Hanya Anda memerlukan persetujuan administrator sekali; beralih kembali tidak memerlukannya.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>Administrator (default)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Hanya Anda</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Aktifkan permintaan root</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Pilih siapa yang menyetujui permintaan root aplikasi Android Anda. Anda dapat mengubahnya nanti di halaman ini.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>Kontrol Akun Pengguna menanyai administrator setiap kali. Jika akun lain yang menyetujui, Windows Hello lalu memeriksa bahwa ini Anda.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>Setiap kali, Windows Hello (atau kata sandi Windows Anda) hanya memeriksa bahwa ini Anda. Administrator menyetujui pilihan ini sekali.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Aktifkan</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Pilih tingkat tiap aplikasi di halaman Aplikasi. Setiap pengguna memilih untuk aplikasi di Android miliknya sendiri.</value>
   </data>
@@ -2721,6 +2806,12 @@ Dapatkan build x86_64 atau arm64-v8a dari aplikasi tersebut.</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Buka</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Tidak tersedia selama Google Play terpasang: microG memakai nama paket yang sama. Hapus Google Play terlebih dahulu.</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Copot microG terlebih dahulu.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Game</value>
   </data>
@@ -2743,16 +2834,212 @@ Dapatkan build x86_64 atau arm64-v8a dari aplikasi tersebut.</value>
     <value>Pertahankan fokus game</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>Aplikasi yang diaktifkan di bawah tetap berjalan saat Anda mengeklik jendela lain, termasuk game yang berhenti tanpa fokus.
+    <value>Daftar ini menampilkan game Anda dan aplikasi yang Anda tambahkan dengan Tambah aplikasi.
+Aplikasi yang diaktifkan di bawah tetap berjalan saat Anda mengeklik jendela lain, termasuk game yang berhenti tanpa fokus.
 Tombol dan ketikan tetap hanya dikirim ke jendela yang sedang Anda gunakan.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>Pilih semua</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>Belum ada aplikasi yang terpasang di Android.</value>
+    <value>Belum ada game yang terpasang di Android. Gunakan Tambah aplikasi untuk memasukkan aplikasi lain ke daftar.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Game · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>Tambah aplikasi</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>Pilih aplikasi yang akan ditambahkan</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>Cari aplikasi</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>Tambah</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>Batal</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>Semua aplikasi yang terpasang sudah ada di daftar.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>Tidak ada aplikasi yang cocok dengan pencarian.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>Keluarkan</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>Ditambahkan · {0}</value>
+  </data>
+  <data name="GamesControllersHeader.Text" xml:space="preserve">
+    <value>Pengontrol game</value>
+  </data>
+  <data name="GamesControllersIntro.Text" xml:space="preserve">
+    <value>Pengontrol yang dikenali Windows. Yang terhubung ke Android masuk ke aplikasi di jendela yang sedang Anda gunakan.</value>
+  </data>
+  <data name="GamesControllersNone.Text" xml:space="preserve">
+    <value>Tidak ada pengontrol game yang terhubung.</value>
+  </data>
+  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
+    <value>Pengontrol dibaca setelah Anda masuk ke desktop.</value>
+  </data>
+  <data name="GamesController_Detail" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="GamesController_Battery" xml:space="preserve">
+    <value>Baterai sekitar {0}%</value>
+  </data>
+  <data name="GamesControllerLink_Wired" xml:space="preserve">
+    <value>Kabel</value>
+  </data>
+  <data name="GamesControllerLink_Wireless" xml:space="preserve">
+    <value>Nirkabel</value>
+  </data>
+  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
+    <value>Bluetooth</value>
+  </data>
+  <data name="GamesControllerLink_Unknown" xml:space="preserve">
+    <value>Koneksi tidak diketahui</value>
+  </data>
+  <data name="GamesControllerAndroid.Text" xml:space="preserve">
+    <value>Hubungkan ke Android</value>
+  </data>
+  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
+    <value>Uji input</value>
+  </data>
+  <data name="GamesControllerTest_Values" xml:space="preserve">
+    <value>Tombol: {0}
+Stik kiri {1}, {2} · Stik kanan {3}, {4}
+Pemicu {5}, {6}</value>
+  </data>
+  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
+    <value>tidak ada</value>
+  </data>
+  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
+    <value>Getar</value>
+  </data>
+  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
+    <value>Pemetaan keyboard ke sentuhan</value>
+  </data>
+  <data name="GamesKeyMapCard.Header" xml:space="preserve">
+    <value>Pemetaan tombol</value>
+  </data>
+  <data name="GamesKeyMapCard.Description" xml:space="preserve">
+    <value>Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Ctrl+Shift+E, atau pilih
+Pemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau mematikan dan Ctrl+Shift+H menampilkan petunjuk tombol.</value>
+  </data>
+  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
+    <value>Impor</value>
+  </data>
+  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
+    <value>Ekspor</value>
+  </data>
+  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
+    <value>Hapus</value>
+  </data>
+  <data name="GamesKeyMapNone.Text" xml:space="preserve">
+    <value>Belum ada game yang memiliki pemetaan tombol.</value>
+  </data>
+  <data name="GamesKeyMap_Detail" xml:space="preserve">
+    <value>{0} kontrol: {1}</value>
+  </data>
+  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
+    <value>Ekspor pemetaan tombol</value>
+  </data>
+  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
+    <value>Impor pemetaan tombol</value>
+  </data>
+  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
+    <value>Pemetaan tombol DSA (*.json)</value>
+  </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>Kebijakan organisasi memblokir pemasangan ini</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>{0} tidak dapat dipasang di PC ini: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>Dikelola oleh organisasi Anda</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>Pengelolaan</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>Perubahan tidak dibuat</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>Menunggu persetujuan administrator</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>Perubahan ini mengizinkan lebih banyak aplikasi, jadi Windows meminta persetujuan administrator PC ini. Berlaku setelah disetujui.</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>Pemasangan aplikasi</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>Aplikasi yang boleh dipasang Android di PC ini, untuk semua pengguna. Mode yang lebih longgar perlu persetujuan.</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>Terbuka</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>Semua pemasangan diizinkan, dari mana pun aplikasinya berasal.</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>Blokir APK eksternal</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>Hanya aplikasi dari toko yang terpasang dan APK yang penandatangannya ada di daftar izin.</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>Hanya daftar izin</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>Hanya aplikasi yang penandatangannya ada di daftar izin, termasuk dari toko.</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>Penanda tangan yang diizinkan</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>Aplikasi bertanda tangan sertifikat ini bisa dipasang di mode terbatas: semua aplikasinya atau satu paket.</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>Belum ada penanda tangan di daftar izin.</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>Semua aplikasi yang ditandatangani sertifikat ini</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>SHA-256 sertifikat: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>Hapus</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>Tambahkan penanda tangan</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>Tempel SHA-256 sertifikat, dan nama paket untuk mengizinkan satu aplikasi saja. Menambah perlu persetujuan.</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256, 64 digit heksadesimal (boleh dengan titik dua)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>SHA-256 sertifikat</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>Nama paket (opsional), misalnya com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>Nama paket</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>Tambah</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>SHA-256 sertifikat terdiri dari 64 digit heksadesimal (0 sampai 9 dan A sampai F), dengan atau tanpa titik dua.</value>
   </data>
 </root>

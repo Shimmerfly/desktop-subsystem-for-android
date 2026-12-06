@@ -13,15 +13,18 @@
 //!
 //! Nothing here names a host operating system API.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
 
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
-use dsa_transport::Connector;
+use dsa_transport::{Closer, Connector, Stop};
 
+use crate::follower::ServiceStarts;
 use crate::guest_display;
-use crate::host_api::HostApiClient;
+use crate::host_api::{HostApiClient, StatusNews};
 
 /// How long [`follow`] waits for the service to answer.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -194,107 +197,151 @@ impl SystemSettings {
 pub trait SystemSettingsSource {
     /// The settings now.
     fn read(&mut self) -> SystemSettings;
-    /// Waits at most `timeout` for word that the settings may have changed (on Windows,
-    /// `WM_SETTINGCHANGE` or `WM_TIMECHANGE`). Returns whether such word came.
-    fn wait_for_change(&mut self, timeout: Duration) -> bool;
+    /// Waits, with no time limit, for word that the settings may have changed (on Windows,
+    /// `WM_SETTINGCHANGE` or `WM_TIMECHANGE`), or until the [`waker`](Self::waker) is used.
+    /// Returns whether word of a change came. A source that hears of changes on a window
+    /// answers that window's messages while it waits.
+    fn wait_for_change(&mut self) -> bool;
+    /// A closer that ends the wait in progress, or the next one, at once, from any thread:
+    /// [`follow`] uses it when the service begins listening again and when it stops.
+    fn waker(&self) -> Closer;
 }
 
-/// How long [`follow`] waits before trying the service again.
-const RETRY: Duration = Duration::from_secs(2);
+/// Where the watch of the service stands, for the thread that sends the settings: a number
+/// that grows each time a watch begins (a service that started again has none of the
+/// settings), zero until the first.
+#[derive(Default)]
+struct Reach(AtomicU64);
 
-/// How often [`follow`] reads the settings even without word of a change, in case a change
-/// came without it.
-pub const REREAD: Duration = Duration::from_secs(30);
-
-/// How long [`follow`] waits for a change at a time, so it sees `stop`.
-const POLL: Duration = Duration::from_millis(250);
-
-/// Gives the user's Android the host's system settings until `stop` is set: when it starts,
-/// each time `source` says they may have changed and they did, every [`REREAD`] when they
-/// changed without word, and again on each new connection to the service.
+/// Gives the user's Android the host's system settings until `stop` comes: once each time the
+/// service is reached (when it starts again it has none of them), and each time `source`
+/// says they may have changed and they did.
+///
+/// It waits on nothing but those: the calling thread waits on the source's own word of a
+/// change ([`SystemSettingsSource::wait_for_change`]), and a thread of its own follows the
+/// service through a watch of the status ([`crate::follower::follow_status`]), which wakes
+/// the source through its waker when a watch begins; between watches it waits for `starts`
+/// to say the service listens again. The settings go to `log` only when they differ from those
+/// last sent.
 pub fn follow(
-    connector: &mut dyn Connector,
+    connector: Box<dyn Connector>,
     build: &str,
     source: &mut dyn SystemSettingsSource,
-    stop: &AtomicBool,
-    log: &dyn Fn(&str),
+    mut starts: Box<dyn ServiceStarts>,
+    stop: &Stop,
+    log: &(dyn Fn(&str) + Sync),
 ) {
-    follow_rereading_every(connector, build, source, stop, log, REREAD);
+    let connector = Mutex::new(connector);
+    let connect = || {
+        let mut connector = connector.lock().unwrap_or_else(|e| e.into_inner());
+        HostApiClient::connect(&mut **connector, build, CONNECT_TIMEOUT)
+            .map_err(|why| why.to_string())
+    };
+    let reach = Reach::default();
+    let waker = source.waker();
+    let _waking = stop.close_on_stop(waker.clone());
+    thread::scope(|scope| {
+        let watching = thread::Builder::new()
+            .name("dsa-settings-service".into())
+            .spawn_scoped(scope, || {
+                let said = std::cell::Cell::new(false);
+                let fresh = std::cell::Cell::new(true);
+                crate::follower::follow_status(
+                    stop,
+                    &mut *starts,
+                    &connect,
+                    |news| {
+                        if matches!(news, StatusNews::Status(_)) && fresh.replace(false) {
+                            said.set(false);
+                            reach.0.fetch_add(1, Ordering::SeqCst);
+                            waker.close();
+                        }
+                    },
+                    |why| {
+                        fresh.set(true);
+                        if !said.replace(true) {
+                            log(&format!(
+                                "system settings: cannot give Android the settings yet: {why}"
+                            ));
+                        }
+                    },
+                );
+            });
+        if let Err(why) = watching {
+            log(&format!(
+                "system settings: the service cannot be followed, so Android does not get the \
+                 settings: {why}"
+            ));
+            return;
+        }
+        send_on_change(&connect, source, &reach, stop, log);
+    });
 }
 
-/// [`follow`], reading and sending the settings again every `reread`. The settings go to
-/// `log` only when they differ from those last sent on this connection: the resend of the
-/// same settings wrote the same line every 30 s, a fifth of the window manager's log.
-pub fn follow_rereading_every(
-    connector: &mut dyn Connector,
-    build: &str,
+/// The calling thread's part of [`follow`]: reads the settings when the source says they may
+/// have changed, and sends them when they did or when a new watch of the service began.
+fn send_on_change(
+    connect: &dyn Fn() -> Result<HostApiClient, String>,
     source: &mut dyn SystemSettingsSource,
-    stop: &AtomicBool,
+    reach: &Reach,
+    stop: &Stop,
     log: &dyn Fn(&str),
-    reread_every: Duration,
 ) {
-    let mut warned = false;
-    while !stop.load(Ordering::Relaxed) {
-        let mut client = match HostApiClient::connect(connector, build, CONNECT_TIMEOUT) {
-            Ok(client) => client,
-            Err(why) => {
-                if !warned {
-                    log(&format!(
-                        "system settings: cannot give Android the settings yet: {why}"
-                    ));
-                    warned = true;
+    let mut client: Option<HostApiClient> = None;
+    let mut told: Option<SystemSettings> = None;
+    let mut sent_to = 0;
+    let mut settings: Option<SystemSettings> = None;
+    let mut changed = true;
+    while !stop.is_stopped() {
+        if changed || settings.is_none() {
+            settings = Some(source.read().checked());
+        }
+        let reached = reach.0.load(Ordering::SeqCst);
+        if let Some(now) = settings.as_ref().filter(|_| reached != 0) {
+            let new = told.as_ref() != Some(now);
+            if new || reached != sent_to {
+                if client.is_none() {
+                    client = connect().ok();
                 }
-                sleep_unless(stop, RETRY);
-                continue;
-            }
-        };
-        warned = false;
-        let mut told: Option<SystemSettings> = None;
-        let mut last_read = Instant::now();
-        let mut changed = true;
-        while !stop.load(Ordering::Relaxed) {
-            let reread = last_read.elapsed() >= reread_every;
-            if changed || reread {
-                last_read = Instant::now();
-                let settings = source.read().checked();
-                let new = told.as_ref() != Some(&settings);
-                // Sent again now and then even when nothing changed: a service that restarted
-                // has none of them.
-                if new || reread {
-                    if let Err(why) = client.set_system_settings(&settings) {
+                let sent = client
+                    .as_mut()
+                    .map(|client| client.set_system_settings(now).map_err(|e| e.to_string()));
+                match sent {
+                    Some(Ok(())) => {
+                        sent_to = reached;
+                        if new {
+                            log(&follows_line(now));
+                            told = Some(now.clone());
+                        }
+                    }
+                    // The watch says when the service is back, and they go again then.
+                    Some(Err(why)) => {
+                        client = None;
                         log(&format!(
                             "system settings: the service connection ended: {why}"
                         ));
-                        break;
                     }
-                }
-                if new {
-                    log(&format!(
-                        "system settings: Android follows time zone {:?}, languages {:?}, \
-                         {} theme, text size {}%",
-                        settings.time_zone,
-                        settings.locales,
-                        if settings.dark_mode { "dark" } else { "light" },
-                        if settings.text_scale_percent == 0 {
-                            100
-                        } else {
-                            settings.text_scale_percent
-                        }
-                    ));
-                    told = Some(settings);
+                    None => {}
                 }
             }
-            changed = source.wait_for_change(POLL);
         }
-        sleep_unless(stop, RETRY);
+        changed = source.wait_for_change();
     }
 }
 
-fn sleep_unless(stop: &AtomicBool, wait: Duration) {
-    let deadline = Instant::now() + wait;
-    while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+fn follows_line(settings: &SystemSettings) -> String {
+    format!(
+        "system settings: Android follows time zone {:?}, languages {:?}, {} theme, text size \
+         {}%",
+        settings.time_zone,
+        settings.locales,
+        if settings.dark_mode { "dark" } else { "light" },
+        if settings.text_scale_percent == 0 {
+            100
+        } else {
+            settings.text_scale_percent
+        }
+    )
 }
 
 #[cfg(test)]

@@ -480,7 +480,13 @@ struct Switches {
     input_trace: Switch,
     resize_trace: Switch,
     root_elevation: Switch,
+    root_elevation_lock: Lock,
+    root_approval: Combo,
+    root_approval_lock: Lock,
     root_restart: adw::ActionRow,
+    /// Says this computer's polkit keeps no record of the approving administrator, and how
+    /// to turn the record on; shown only when the service says so.
+    root_record: adw::ActionRow,
     root_log: adw::ActionRow,
     /// Root elevation as the page first read it, to tell when a change waits for the next
     /// start of Android.
@@ -493,25 +499,46 @@ pub fn advanced(ctx: &Shared) -> gtk::Widget {
     let page = Rc::new(Page::new());
     let settings: Rc<RefCell<Option<Settings>>> = Rc::default();
     let switches: Rc<RefCell<Option<Switches>>> = Rc::default();
+    // What the items below the switches (Google Play, the alternative stores, the install
+    // policy) do with the settings: the organization's locks and the install policy.
+    let followers: Followers = Rc::default();
 
-    // Shows what the service now keeps; every switch follows it.
-    let show: Rc<dyn Fn(Result<Settings, crate::api::Failure>)> = {
-        let (page, settings, switches) = (page.clone(), settings.clone(), switches.clone());
-        Rc::new(move |r: Result<Settings, crate::api::Failure>| {
-            page.show_failure(&tr("The setting was not changed"), r.as_ref().err());
-            let Ok(now) = r else {
-                // Put every switch back where the service has it.
-                if let (Some(s), Some(now)) =
-                    (switches.borrow().as_ref(), settings.borrow().as_ref())
-                {
-                    apply(s, now);
-                }
-                return;
-            };
+    // Puts every switch, lock and item where the service has them.
+    let follow: Rc<dyn Fn(&Settings)> = {
+        let (switches, followers) = (switches.clone(), followers.clone());
+        Rc::new(move |now: &Settings| {
             if let Some(s) = switches.borrow().as_ref() {
-                apply(s, &now);
+                apply(s, now);
             }
-            *settings.borrow_mut() = Some(now);
+            let followers: Vec<Rc<dyn Fn(&Settings)>> = followers.borrow().clone();
+            for follower in followers {
+                follower(now);
+            }
+        })
+    };
+    // Shows what the service now keeps after a change, or says why the change was refused and
+    // puts everything back where the service has it.
+    let show_with: Rc<dyn Fn(&str, Result<Settings, crate::api::Failure>)> = {
+        let (page, settings, follow) = (page.clone(), settings.clone(), follow.clone());
+        Rc::new(
+            move |failed: &str, r: Result<Settings, crate::api::Failure>| {
+                page.show_failure(failed, r.as_ref().err());
+                let Ok(now) = r else {
+                    let kept = settings.borrow().clone();
+                    if let Some(now) = kept {
+                        follow(&now);
+                    }
+                    return;
+                };
+                follow(&now);
+                *settings.borrow_mut() = Some(now);
+            },
+        )
+    };
+    let show: Rc<dyn Fn(Result<Settings, crate::api::Failure>)> = {
+        let show_with = show_with.clone();
+        Rc::new(move |r: Result<Settings, crate::api::Failure>| {
+            show_with(&tr("The setting was not changed"), r)
         })
     };
     let user_switch = |name: &'static str, title: String, subtitle: String| {
@@ -680,11 +707,12 @@ pub fn advanced(ctx: &Shared) -> gtk::Widget {
         request(ctx, |c| c.arm_translation(), move |r| show_arm(r));
     }
 
-    // Google Play.
-    google_play(ctx, &page);
-
-    // Alternative stores.
-    alt_stores(ctx, &page);
+    // Google Play and the alternative stores. microG and Google Play take the same package
+    // names, so each item reads where it stands again after the other changes. Both follow
+    // the organization's policy, which is checked before the other's rivalry.
+    let reload_stores: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
+    let reload_gapps = google_play(ctx, &page, reload_stores.clone(), &followers);
+    *reload_stores.borrow_mut() = Some(alt_stores(ctx, &page, reload_gapps, &followers));
 
     // Protected content.
     widevine(ctx, &page);
@@ -716,12 +744,40 @@ pub fn advanced(ctx: &Shared) -> gtk::Widget {
         tr("Off by default. An app you allow under Apps can run commands as root once an administrator approves, as with sudo.\nThe Android image, its build properties and SELinux stay as they are."),
     );
     root_group.add(&root_elevation.row);
+    let root_elevation_lock = Lock::new(&root_elevation.row);
+    // Who approves this account's root requests: the account's own choice. Switching to only
+    // you asks the service, which asks an administrator once through polkit.
+    let root_approval = {
+        let (ctx, show) = (ctx.clone(), show.clone());
+        Combo::new(
+            &tr("Who approves root requests"),
+            &tr("Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
+Switching to Only you needs an administrator's approval once; switching back needs none."),
+            move |index| {
+                let Some(mode) = view::ROOT_APPROVALS.get(index as usize).copied() else {
+                    return;
+                };
+                let show = show.clone();
+                request(&ctx, move |c| c.set("root-approval", mode), move |r| show(r));
+            },
+        )
+    };
+    root_approval.set(&view::root_approval_choices(), 0);
+    root_approval.row.set_sensitive(false);
+    root_group.add(&root_approval.row);
+    let root_approval_lock = Lock::new(&root_approval.row);
     let root_restart = action_row(
         &tr("Restart Android to apply"),
         &tr("Root access changes from the next start of Android. Stop Android on the General page, then open an app."),
     );
     root_restart.set_visible(false);
     root_group.add(&root_restart);
+    // Shown when the service read from polkit that it keeps no record of the approving
+    // administrator; the subtitle has the command that turns the record on, to copy.
+    let root_record = action_row("", "");
+    root_record.set_subtitle_selectable(true);
+    root_record.set_visible(false);
+    root_group.add(&root_record);
     let root_log = link_row(
         &tr("Where requests are recorded"),
         &view::root_log_text(None),
@@ -735,6 +791,9 @@ pub fn advanced(ctx: &Shared) -> gtk::Widget {
         });
     }
     page.add(&root_group);
+
+    // Management: which installs Android lets through, and the allowlist.
+    management(ctx, &page, &show_with, &followers);
 
     // Diagnostics: they apply to every user of the computer.
     let diagnostics = group(
@@ -845,12 +904,168 @@ pub fn advanced(ctx: &Shared) -> gtk::Widget {
         input_trace,
         resize_trace,
         root_elevation,
+        root_elevation_lock,
+        root_approval,
+        root_approval_lock,
         root_restart,
+        root_record,
         root_log,
         root_at_start: Cell::new(None),
     });
     request(ctx, |c| c.settings(), move |r| show(r));
+    // A save from elsewhere (dsa settings, another settings window) and a change of the
+    // organization's policy come on the service's watch; the page follows them.
+    follow_settings(&page.root, ctx, move |now| {
+        follow(&now);
+        *settings.borrow_mut() = Some(now);
+    });
     page.root.clone().upcast()
+}
+
+/// What an item of the Advanced page does with the settings each time they are read.
+type Followers = Rc<RefCell<Vec<Rc<dyn Fn(&Settings)>>>>;
+
+/// The Management item: which installs Android lets through (each mode with what it lets
+/// through) and the install allowlist, with adding and removing entries. Both apply to every
+/// user of the computer. What the organization's policy decides is locked and says so.
+fn management(
+    ctx: &Shared,
+    page: &Rc<Page>,
+    show_with: &Rc<dyn Fn(&str, Result<Settings, crate::api::Failure>)>,
+    followers: &Followers,
+) {
+    use crate::model::managed_names;
+
+    let modes_group = group(
+        &tr("Management"),
+        Some(&tr("Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not.")),
+    );
+    let modes_lock = managed_row();
+    modes_group.add(&modes_lock);
+    // Set while the page moves the choice itself, so only the user's choice is sent.
+    let quiet = Rc::new(Cell::new(false));
+    let mut first: Option<gtk::CheckButton> = None;
+    let mut modes: Vec<(adw::ActionRow, gtk::CheckButton)> = Vec::new();
+    for (code, title, explanation) in view::install_modes() {
+        let row = action_row(&title, &explanation);
+        let check = gtk::CheckButton::new();
+        accessible_name(&check, &title);
+        check.set_valign(gtk::Align::Center);
+        // The three are one choice: checking one clears the others.
+        if let Some(group_head) = first.as_ref() {
+            check.set_group(Some(group_head));
+        } else {
+            first = Some(check.clone());
+        }
+        row.add_prefix(&check);
+        row.set_activatable_widget(Some(&check));
+        {
+            let (ctx, show_with, quiet) = (ctx.clone(), show_with.clone(), quiet.clone());
+            check.connect_toggled(move |check| {
+                if quiet.get() || !check.is_active() {
+                    return;
+                }
+                let show_with = show_with.clone();
+                request(
+                    &ctx,
+                    move |c| c.set_install_policy(code),
+                    move |r| show_with(&tr("The install policy was not changed"), r),
+                );
+            });
+        }
+        modes_group.add(&row);
+        modes.push((row, check));
+    }
+    page.add(&modes_group);
+
+    let list_group = group(
+        &tr("Install allowlist"),
+        Some(&tr("Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app.")),
+    );
+    let list_lock = managed_row();
+    list_group.add(&list_lock);
+    let add = entry_row(&tr("Add a certificate"));
+    add.set_show_apply_button(true);
+    list_group.add(&add);
+    let entries = Rows::new(list_group.clone());
+    page.add(&list_group);
+    {
+        let (ctx, page, show_with) = (ctx.clone(), page.clone(), show_with.clone());
+        add.connect_changed(|entry| entry.remove_css_class("error"));
+        add.connect_apply(move |entry| {
+            let text = entry.text().trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            // An entry that is not a certificate (or names no valid package) is refused here,
+            // with why, before anything is sent.
+            if let Err(why) = dsa_host_core::install_policy::AllowEntry::parse(&text) {
+                entry.add_css_class("error");
+                reveal_banner(
+                    &page.banner,
+                    &format!("{}: {why}", tr("The allowlist was not changed")),
+                );
+                return;
+            }
+            let (show_with, entry) = (show_with.clone(), entry.clone());
+            request(
+                &ctx,
+                move |c| c.add_install_allowlist_entry(&text),
+                move |r| {
+                    if r.is_ok() {
+                        entry.set_text("");
+                    }
+                    show_with(&tr("The allowlist was not changed"), r);
+                },
+            );
+        });
+    }
+
+    let follower: Rc<dyn Fn(&Settings)> = {
+        let (ctx, show_with) = (ctx.clone(), show_with.clone());
+        Rc::new(move |now: &Settings| {
+            let modes_managed = now.is_managed(managed_names::INSTALL_POLICY);
+            modes_lock.set_visible(modes_managed);
+            quiet.set(true);
+            let chosen = view::install_mode_index(&now.install_policy);
+            for (index, (row, check)) in modes.iter().enumerate() {
+                if index == chosen {
+                    check.set_active(true);
+                }
+                row.set_sensitive(!modes_managed);
+            }
+            quiet.set(false);
+
+            let list_managed = now.is_managed(managed_names::INSTALL_ALLOWLIST);
+            list_lock.set_visible(list_managed);
+            add.set_sensitive(!list_managed);
+            entries.clear();
+            if now.install_allowlist.is_empty() {
+                entries.note(&tr("The allowlist is empty."));
+            }
+            for item in &now.install_allowlist {
+                let (title, subtitle) = view::allowlist_entry(item);
+                let row = action_row(&title, &subtitle);
+                row.set_subtitle_selectable(true);
+                let remove = item_button(&tr("Remove"), &title);
+                remove.add_css_class("destructive-action");
+                remove.set_sensitive(!list_managed);
+                row.add_suffix(&remove);
+                let (ctx, show_with, item) = (ctx.clone(), show_with.clone(), item.clone());
+                remove.connect_clicked(move |button| {
+                    button.set_sensitive(false);
+                    let (show_with, item) = (show_with.clone(), item.clone());
+                    request(
+                        &ctx,
+                        move |c| c.remove_install_allowlist_entry(&item),
+                        move |r| show_with(&tr("The allowlist was not changed"), r),
+                    );
+                });
+                entries.add(&row);
+            }
+        })
+    };
+    followers.borrow_mut().push(follower);
 }
 
 /// Developer mode: whether adb reaches Android through this computer's loopback port, the
@@ -871,14 +1086,31 @@ fn developer(ctx: &Shared, page: &Rc<Page>) -> adw::PreferencesGroup {
     let port = entry_row(&tr("Port"));
     port.set_show_apply_button(true);
     port.set_input_purpose(gtk::InputPurpose::Digits);
+    let developer_lock: Rc<RefCell<Option<Lock>>> = Rc::default();
+    // The switches, the state row and the organization's lock follow `now`. While the policy
+    // decides developer mode, its adb items cannot be changed either.
+    let follow: Rc<dyn Fn(&Settings)> = {
+        let (switches, developer_lock) = (switches.clone(), developer_lock.clone());
+        let (state, port) = (auto_connect_state.clone(), port.clone());
+        Rc::new(move |now: &Settings| {
+            let managed = now.is_managed(crate::model::managed_names::DEVELOPER_MODE);
+            if let Some((developer, auto_connect)) = switches.borrow().as_ref() {
+                developer.set(now.developer_mode);
+                auto_connect.set(now.adb_auto_connect);
+                developer.row.set_sensitive(!managed);
+                auto_connect.row.set_sensitive(!managed);
+            }
+            if let Some(lock) = developer_lock.borrow().as_ref() {
+                lock.set(managed);
+            }
+            port.set_sensitive(!managed);
+            state.set_subtitle(&view::adb_auto_connect_text(now.adb_auto_connect_state));
+        })
+    };
     // Shows what the service now keeps; every row follows it.
     let show: Rc<dyn Fn(Result<Settings, crate::api::Failure>)> = {
-        let (page, settings, switches) = (page.clone(), settings.clone(), switches.clone());
-        let (state, command, port) = (
-            auto_connect_state.clone(),
-            adb_command.clone(),
-            port.clone(),
-        );
+        let (page, settings, follow) = (page.clone(), settings.clone(), follow.clone());
+        let (command, port) = (adb_command.clone(), port.clone());
         Rc::new(move |r: Result<Settings, crate::api::Failure>| {
             page.show_failure(&tr("The setting was not changed"), r.as_ref().err());
             let now = match r {
@@ -888,11 +1120,7 @@ fn developer(ctx: &Shared, page: &Rc<Page>) -> adw::PreferencesGroup {
                     None => return,
                 },
             };
-            if let Some((developer, auto_connect)) = switches.borrow().as_ref() {
-                developer.set(now.developer_mode);
-                auto_connect.set(now.adb_auto_connect);
-            }
-            state.set_subtitle(&view::adb_auto_connect_text(now.adb_auto_connect_state));
+            follow(&now);
             command.set_label(&now.adb_connect());
             port.set_text(&now.adb_port.to_string());
             *settings.borrow_mut() = Some(now);
@@ -911,6 +1139,7 @@ fn developer(ctx: &Shared, page: &Rc<Page>) -> adw::PreferencesGroup {
         tr("Off by default. When on, adb on this computer connects to Android without asking in Android.\nThe port is reachable only from this computer. Turn it off when you are done."),
     );
     developer_group.add(&developer.row);
+    *developer_lock.borrow_mut() = Some(Lock::new(&developer.row));
     let auto_connect = user_switch(
         "adb-auto-connect",
         tr("Connect adb automatically"),
@@ -938,39 +1167,22 @@ fn developer(ctx: &Shared, page: &Rc<Page>) -> adw::PreferencesGroup {
         let show = show.clone();
         request(ctx, |c| c.settings(), move |r| show(r));
     }
-    // Where auto-connect stands changes by itself, so it is read again every few seconds
-    // while the page is shown and developer mode is on. Only the state row follows it, so a
-    // port being typed is kept.
-    {
-        let (ctx, settings) = (ctx.clone(), settings.clone());
-        let row = auto_connect_state.downgrade();
-        let asking = Rc::new(Cell::new(false));
-        gtk::glib::timeout_add_seconds_local(3, move || {
-            let Some(row) = row.upgrade() else {
-                return gtk::glib::ControlFlow::Break;
-            };
-            let developer_mode = settings.borrow().as_ref().is_some_and(|s| s.developer_mode);
-            if !row.is_mapped() || !developer_mode || asking.get() {
-                return gtk::glib::ControlFlow::Continue;
-            }
-            asking.set(true);
-            let (settings, asking) = (settings.clone(), asking.clone());
-            request(
-                &ctx,
-                |c| c.settings(),
-                move |r| {
-                    asking.set(false);
-                    if let Ok(now) = r {
-                        row.set_subtitle(&view::adb_auto_connect_text(now.adb_auto_connect_state));
-                        if let Some(kept) = settings.borrow_mut().as_mut() {
-                            kept.adb_auto_connect_state = now.adb_auto_connect_state;
-                        }
-                    }
-                },
-            );
-            gtk::glib::ControlFlow::Continue
-        });
-    }
+    // The settings are read again when the service's watch says they changed: a move of
+    // auto-connect, a save from elsewhere, or a change of the organization's policy. The
+    // switches, the state row and the lock follow it; the port is left alone, so a port being
+    // typed is kept.
+    follow_settings(&auto_connect_state, ctx, move |now| {
+        follow(&now);
+        let mut kept = settings.borrow_mut();
+        if let Some(known) = kept.as_mut() {
+            known.adb_auto_connect_state = now.adb_auto_connect_state;
+            known.developer_mode = now.developer_mode;
+            known.adb_auto_connect = now.adb_auto_connect;
+            known.managed = now.managed;
+        } else {
+            *kept = Some(now);
+        }
+    });
     developer_group
 }
 
@@ -1056,8 +1268,16 @@ impl GoogleArm {
 }
 
 /// The Google Play item: whether Google's apps are installed, installing and removing them,
-/// Google's terms and how to register this device with Google.
-fn google_play(ctx: &Shared, page: &Rc<Page>) {
+/// Google's terms and how to register this device with Google. Install is off while the
+/// organization's policy forbids Google Play (the row shows the lock), and otherwise, with the
+/// reason, while microG is installed. Returns what reads where Google Play stands again; after
+/// an install or removal it runs `reload_stores`, so the microG row follows.
+fn google_play(
+    ctx: &Shared,
+    page: &Rc<Page>,
+    reload_stores: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+    followers: &Followers,
+) -> Rc<dyn Fn()> {
     let gapps_group = group(
         &tr("Google Play"),
         Some(&tr("Google Play services and the Play Store are not part of DSA.\nWhen you ask, DSA downloads LiteGapps Core, a public package of Google's apps, and installs it in your Android.\nWithout it, the rest of DSA works as before.")),
@@ -1073,6 +1293,9 @@ fn google_play(ctx: &Shared, page: &Rc<Page>) {
     );
     restart.set_visible(false);
     gapps_group.add(&restart);
+    let blocked = action_row("", "");
+    blocked.set_visible(false);
+    gapps_group.add(&blocked);
     let (install_row, install) = button_row(
         &tr("Install Google Play"),
         &tr("Downloads LiteGapps Core for your Android version (about 120 to 260 MB) from the LiteGapps project, checks it and installs it.\nAndroid starts if it is not running. Google Play is there from the next start of Android."),
@@ -1080,6 +1303,7 @@ fn google_play(ctx: &Shared, page: &Rc<Page>) {
     );
     install.add_css_class("suggested-action");
     gapps_group.add(&install_row);
+    let install_lock = Lock::new(&install_row);
     let (remove_row, remove) = button_row(
         &tr("Remove Google Play"),
         &tr("Deletes Google's apps from your add-on disk. They are gone from the next start of Android."),
@@ -1103,15 +1327,34 @@ fn google_play(ctx: &Shared, page: &Rc<Page>) {
 
     let now: Rc<RefCell<Option<crate::model::Gapps>>> = Rc::default();
     let busy: Rc<Cell<bool>> = Rc::default();
-    // The buttons follow what is installed, and neither works while a request is under way.
+    // Whether the organization's policy lets Google Play be installed; removing it stays open.
+    let allowed = Rc::new(Cell::new(true));
+    // The buttons and the reason Install is off follow what is installed and the policy, and
+    // neither button works while a request is under way.
     let buttons: Rc<dyn Fn()> = {
-        let (now, busy) = (now.clone(), busy.clone());
+        let (now, busy, allowed, blocked) =
+            (now.clone(), busy.clone(), allowed.clone(), blocked.clone());
         Rc::new(move || {
-            let (now, busy) = (now.borrow(), busy.get());
+            let now = now.borrow().as_ref().map(|g| g.under_policy(allowed.get()));
+            let busy = busy.get();
             install_row.set_sensitive(now.as_ref().is_some_and(|g| g.can_install(busy)));
             remove_row.set_sensitive(now.as_ref().is_some_and(|g| g.can_remove(busy)));
+            if let Some(gapps) = &now {
+                blocked.set_title(&view::gapps_blocked_text(gapps));
+                blocked.set_visible(gapps.blocked());
+            }
         })
     };
+    {
+        let buttons = buttons.clone();
+        followers
+            .borrow_mut()
+            .push(Rc::new(move |settings: &Settings| {
+                allowed.set(settings.google_play_allowed);
+                install_lock.set(!settings.google_play_allowed);
+                buttons();
+            }));
+    }
     let show: Rc<dyn Fn(String, Result<crate::model::Gapps, crate::api::Failure>)> = {
         let (page, now, buttons) = (page.clone(), now.clone(), buttons.clone());
         Rc::new(
@@ -1130,12 +1373,23 @@ fn google_play(ctx: &Shared, page: &Rc<Page>) {
         )
     };
     {
-        let (ctx, show, busy, buttons) = (ctx.clone(), show.clone(), busy.clone(), buttons.clone());
+        let (ctx, show, busy, buttons, reload_stores) = (
+            ctx.clone(),
+            show.clone(),
+            busy.clone(),
+            buttons.clone(),
+            reload_stores.clone(),
+        );
         install.connect_clicked(move |_| {
             busy.set(true);
             busy_row.set_visible(true);
             buttons();
-            let (show, busy, busy_row) = (show.clone(), busy.clone(), busy_row.clone());
+            let (show, busy, busy_row, reload_stores) = (
+                show.clone(),
+                busy.clone(),
+                busy_row.clone(),
+                reload_stores.clone(),
+            );
             request(
                 &ctx,
                 |c| c.install_gapps(),
@@ -1143,22 +1397,34 @@ fn google_play(ctx: &Shared, page: &Rc<Page>) {
                     busy.set(false);
                     busy_row.set_visible(false);
                     show(tr("Google Play was not installed"), r);
+                    if let Some(reload) = reload_stores.borrow().as_ref() {
+                        reload();
+                    }
                 },
             );
         });
     }
     {
-        let (ctx, show, busy, buttons) = (ctx.clone(), show.clone(), busy.clone(), buttons.clone());
+        let (ctx, show, busy, buttons, reload_stores) = (
+            ctx.clone(),
+            show.clone(),
+            busy.clone(),
+            buttons.clone(),
+            reload_stores.clone(),
+        );
         remove.connect_clicked(move |_| {
             busy.set(true);
             buttons();
-            let (show, busy) = (show.clone(), busy.clone());
+            let (show, busy, reload_stores) = (show.clone(), busy.clone(), reload_stores.clone());
             request(
                 &ctx,
                 |c| c.remove_gapps(),
                 move |r| {
                     busy.set(false);
                     show(tr("Google Play was not removed"), r);
+                    if let Some(reload) = reload_stores.borrow().as_ref() {
+                        reload();
+                    }
                 },
             );
         });
@@ -1183,23 +1449,40 @@ fn google_play(ctx: &Shared, page: &Rc<Page>) {
             );
         });
     }
-    request(
-        ctx,
-        |c| c.gapps(),
-        move |r| show(tr("Where Google Play stands could not be read"), r),
-    );
+    let reload: Rc<dyn Fn()> = {
+        let ctx = ctx.clone();
+        Rc::new(move || {
+            let show = show.clone();
+            request(
+                &ctx,
+                |c| c.gapps(),
+                move |r| show(tr("Where Google Play stands could not be read"), r),
+            );
+        })
+    };
+    reload();
+    reload
 }
 
 /// The alternative stores item, under Google Play: a row for each store with its plain name
 /// (no logo, as each name is its owner's trademark), where it stands, and Install or Open.
-/// A store is removed from the app list like any other app.
-fn alt_stores(ctx: &Shared, page: &Rc<Page>) {
+/// A store is removed from the app list like any other app. Install is off while the
+/// organization's policy forbids the stores and microG (each row shows the lock), and
+/// otherwise, with the reason, for microG while Google Play is installed. Returns what reads
+/// where the stores stand again; after microG is installed it runs `reload_gapps`, so the
+/// Google Play item follows.
+fn alt_stores(
+    ctx: &Shared,
+    page: &Rc<Page>,
+    reload_gapps: Rc<dyn Fn()>,
+    followers: &Followers,
+) -> Rc<dyn Fn()> {
     let stores_group = group(
         &tr("Alternative stores"),
-        Some(&tr("DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there.")),
+        Some(&tr("DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there.")),
     );
     page.add(&stores_group);
-    type Row = (adw::ActionRow, gtk::Button, gtk::Button);
+    type Row = (adw::ActionRow, gtk::Button, gtk::Button, Lock);
     let rows: Rc<Vec<Row>> = Rc::new(
         crate::model::AltStore::defaults()
             .iter()
@@ -1210,7 +1493,8 @@ fn alt_stores(ctx: &Shared, page: &Rc<Page>) {
                 open.set_visible(false);
                 row.add_suffix(&open);
                 stores_group.add(&row);
-                (row, install, open)
+                let lock = Lock::new(&row);
+                (row, install, open, lock)
             })
             .collect(),
     );
@@ -1218,17 +1502,22 @@ fn alt_stores(ctx: &Shared, page: &Rc<Page>) {
         Rc::new(RefCell::new(crate::model::AltStore::defaults()));
     let installing: Rc<RefCell<Option<String>>> = Rc::default();
     let failures: Rc<RefCell<Vec<(String, crate::api::Failure)>>> = Rc::default();
+    // Whether the organization's policy lets the stores be installed. An installed store
+    // still opens; it is removed from the app list like any other app.
+    let allowed = Rc::new(Cell::new(true));
     // Every row follows what is installed; no button works while a store is being installed.
     let show: Rc<dyn Fn()> = {
-        let (rows, now, installing, failures) = (
+        let (rows, now, installing, failures, allowed) = (
             rows.clone(),
             now.clone(),
             installing.clone(),
             failures.clone(),
+            allowed.clone(),
         );
         Rc::new(move || {
             let busy = installing.borrow().is_some();
-            for (store, (row, install, open)) in now.borrow().iter().zip(rows.iter()) {
+            for (store, (row, install, open, lock)) in now.borrow().iter().zip(rows.iter()) {
+                let store = &store.under_policy(allowed.get());
                 let failures = failures.borrow();
                 let failure = failures
                     .iter()
@@ -1236,7 +1525,8 @@ fn alt_stores(ctx: &Shared, page: &Rc<Page>) {
                     .map(|(_, f)| f);
                 let this = installing.borrow().as_deref() == Some(store.id.as_str());
                 row.set_title(&store.name);
-                row.set_subtitle(&view::alt_store_status(store, this, failure));
+                lock.set_subtitle(&view::alt_store_status(store, this, failure));
+                lock.set(!allowed.get());
                 install.set_visible(!store.installed);
                 install.set_sensitive(store.can_install(busy));
                 open.set_visible(store.installed);
@@ -1244,14 +1534,24 @@ fn alt_stores(ctx: &Shared, page: &Rc<Page>) {
             }
         })
     };
-    for (index, (_, install, open)) in rows.iter().enumerate() {
+    {
+        let show = show.clone();
+        followers
+            .borrow_mut()
+            .push(Rc::new(move |settings: &Settings| {
+                allowed.set(settings.alternative_stores_allowed);
+                show();
+            }));
+    }
+    for (index, (_, install, open, _)) in rows.iter().enumerate() {
         {
-            let (ctx, now, installing, failures, show) = (
+            let (ctx, now, installing, failures, show, reload_gapps) = (
                 ctx.clone(),
                 now.clone(),
                 installing.clone(),
                 failures.clone(),
                 show.clone(),
+                reload_gapps.clone(),
             );
             install.connect_clicked(move |_| {
                 let Some(id) = now.borrow().get(index).map(|s| s.id.clone()) else {
@@ -1260,11 +1560,12 @@ fn alt_stores(ctx: &Shared, page: &Rc<Page>) {
                 *installing.borrow_mut() = Some(id.clone());
                 failures.borrow_mut().retain(|(f, _)| f != &id);
                 show();
-                let (now, installing, failures, show) = (
+                let (now, installing, failures, show, reload_gapps) = (
                     now.clone(),
                     installing.clone(),
                     failures.clone(),
                     show.clone(),
+                    reload_gapps.clone(),
                 );
                 let asked = id.clone();
                 request(
@@ -1272,12 +1573,16 @@ fn alt_stores(ctx: &Shared, page: &Rc<Page>) {
                     move |c| c.install_store(&asked),
                     move |r| {
                         *installing.borrow_mut() = None;
+                        let microg = id == "microg";
                         match r {
                             Ok(stores) if !stores.is_empty() => *now.borrow_mut() = stores,
                             Ok(_) => {}
                             Err(failure) => failures.borrow_mut().push((id, failure)),
                         }
                         show();
+                        if microg {
+                            reload_gapps();
+                        }
                     },
                 );
             });
@@ -1306,18 +1611,26 @@ fn alt_stores(ctx: &Shared, page: &Rc<Page>) {
         }
     }
     show();
-    request(
-        ctx,
-        |c| c.stores(),
-        move |r| {
-            if let Ok(stores) = r {
-                if stores.len() == now.borrow().len() {
-                    *now.borrow_mut() = stores;
-                }
-            }
-            show();
-        },
-    );
+    let reload: Rc<dyn Fn()> = {
+        let ctx = ctx.clone();
+        Rc::new(move || {
+            let (now, show) = (now.clone(), show.clone());
+            request(
+                &ctx,
+                |c| c.stores(),
+                move |r| {
+                    if let Ok(stores) = r {
+                        if stores.len() == now.borrow().len() {
+                            *now.borrow_mut() = stores;
+                        }
+                    }
+                    show();
+                },
+            );
+        })
+    };
+    reload();
+    reload
 }
 
 /// The protected content item: whether Widevine is installed, taking it from Google's image
@@ -1472,6 +1785,20 @@ fn apply(s: &Switches, now: &Settings) {
     s.input_trace.set(now.input_trace);
     s.resize_trace.set(now.resize_trace);
     s.root_elevation.set(now.root_elevation);
+    let elevation_managed = now.is_managed(crate::model::managed_names::ROOT_ELEVATION);
+    s.root_elevation_lock.set(elevation_managed);
+    s.root_elevation.row.set_sensitive(!elevation_managed);
+    s.root_approval.set(
+        &view::root_approval_choices(),
+        view::root_approval_index(&now.root_approval),
+    );
+    // The mode does nothing while root elevation is off for the computer, and cannot be
+    // changed while the organization's policy decides it.
+    let approval_managed = now.is_managed(crate::model::managed_names::ROOT_APPROVAL);
+    s.root_approval_lock.set(approval_managed);
+    s.root_approval
+        .row
+        .set_sensitive(now.root_elevation && !approval_managed);
     if s.root_at_start.get().is_none() {
         s.root_at_start.set(Some(now.root_elevation));
     }
@@ -1479,6 +1806,14 @@ fn apply(s: &Switches, now: &Settings) {
         s.root_at_start.get(),
         now.root_elevation,
     ));
+    match view::root_record_notice(now.root_approver_unrecorded) {
+        Some((title, subtitle)) => {
+            s.root_record.set_title(&title);
+            s.root_record.set_subtitle(&subtitle);
+            s.root_record.set_visible(true);
+        }
+        None => s.root_record.set_visible(false),
+    }
     s.root_log
         .set_subtitle(&view::root_log_text(now.log_dir.as_deref()));
 }

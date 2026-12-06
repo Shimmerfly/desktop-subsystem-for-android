@@ -10,8 +10,9 @@ when Settings' pages would open with their large title folded, when the trace sc
 a default app (dsa/apps) is missing, has another package name than the AOSP one it takes, was
 built from another pin or other patches than dsa/apps has, or sits beside the AOSP app it
 replaces, when
-Settings still has the preferences or code that crash it without Bluetooth, or still shows the
-emergency gesture or calls into an app the image leaves out, when the window
+Settings still shows the emergency gesture or calls into an app the image leaves out, when
+DSA's Bluetooth HAL is missing, would start before Android's stack asks for it, or the image
+still withdraws the Bluetooth features, when the window
 manager would not give a freeform window its status bar inset, when the
 package manager would refuse a multiArch app with arm64-v8a code only while ARM translation is
 on, or services.jar stores its dex unaligned, when the framework overlay's status bar heights
@@ -125,13 +126,17 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     props = z.read("SYSTEM/build.prop").decode()
     if "ro.debuggable=1" in props or "ro.build.type=userdebug" in props:
         problems.append("the system is still a debuggable build")
-    # adb: present but stopped until the user turns developer mode on, never authorised on
-    # the device (there is no SystemUI to ask), and listening on vsock only, never on TCP.
+    # adb: present but stopped until the user turns developer mode on, authenticating each client
+    # against the key the host gives the boot (there is no SystemUI to ask), and listening on
+    # vsock only, never on TCP.
     lines = props.splitlines()
     if "ro.debuggable=0" not in lines:
         problems.append("SYSTEM/build.prop does not say ro.debuggable=0")
-    if "ro.adb.secure=0" not in lines:
-        problems.append("adbd would ask for an authorisation no screen can give (ro.adb.secure is not 0)")
+    if "ro.adb.secure=1" not in lines:
+        problems.append("adbd would let any adb client in (ro.adb.secure is not 1)")
+    if make_image.ADB_RC not in names:
+        problems.append(f"the image has no {make_image.ADB_RC}, so adbd never learns the user's adb key "
+                        "and asks for an authorisation no screen can give")
     if f"service.adb.listen_addrs=vsock:{make_image.ADB_VSOCK_PORT}" not in lines:
         problems.append(f"adbd does not listen on vsock port {make_image.ADB_VSOCK_PORT} alone")
     if "persist.sys.usb.config=none" not in lines:
@@ -193,27 +198,17 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
             z.read("SYSTEM/etc/init/wifi.rc").decode(), re.MULTILINE):
         problems.append("wifi.rc still sets up a kernel trace instance when boot completes, which "
                         "holds lmkd past its watchdog and gets a just-opened app killed")
-    # Without the Bluetooth service, these controllers take Settings down when their screen opens.
+    # The image carries DSA's Bluetooth HAL, so Settings keeps its Bluetooth screens; the calls
+    # into apps the image leaves out still go.
     for name in names:
         if not name.endswith(make_image.SETTINGS_APK):
             continue
         with zipfile.ZipFile(io.BytesIO(z.read(name))) as apk:
             files = set(apk.namelist())
-            for xml, controllers in make_image.SETTINGS_CONTROLLERS_WITHOUT_BLUETOOTH.items():
-                if xml not in files:
-                    continue
-                _, left = make_image.remove_xml_elements(apk.read(xml), "controller", set(controllers))
-                if left:
-                    problems.append(f"{name}:{xml} still has {', '.join(left)}, which crash Settings "
-                                    "without the Bluetooth service")
             for dex in sorted(f for f in files if re.fullmatch(r"classes\d*\.dex", f)):
                 content = apk.read(dex)
                 if content[:4] != b"dex\n":
                     continue
-                _, left = make_image.edit_dex(content, make_image.SETTINGS_CODE_WITHOUT_BLUETOOTH)
-                if left:
-                    problems.append(f"{name}:{dex} still has the code in {', '.join(sorted(set(left)))} "
-                                    "that crashes Settings without the Bluetooth adapter")
                 # Settings asks the emergency information app for the emergency gesture and
                 # SystemUI for the brightness slider; the image has neither app.
                 _, left = make_image.edit_dex(content, make_image.SETTINGS_CODE_WITHOUT_REMOVED_APPS)
@@ -327,7 +322,14 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         if "VENDOR/etc/selinux/vendor_sepolicy.cil" in names:
             loaded += "\n" + z.read("VENDOR/etc/selinux/vendor_sepolicy.cil").decode()
         problems += make_image.zram_backing_policy_problems(loaded)
-        problems += make_image.zram_backing_label_problems(loaded)
+        # The disks' folders on a virtio host take the vendor's file_contexts label, which
+        # ueventd applies over the genfscon one (the Image test on Linux: zram had no backing
+        # device at any boot while the helper read them as plain sysfs).
+        contexts = "\n".join(z.read(name).decode(errors="replace")
+                             for name in ("SYSTEM/etc/selinux/plat_file_contexts",
+                                          "VENDOR/etc/selinux/vendor_file_contexts")
+                             if name in names)
+        problems += make_image.zram_backing_label_problems(loaded, contexts)
     problems += make_image.direct_mapped_problems(names, z.read, manifest.get("direct_mapped"))
     if "SYSTEM/etc/selinux/plat_sepolicy.cil" not in names:
         problems.append("plat_sepolicy.cil is missing from the image")
@@ -340,6 +342,11 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         if not re.search(r"\(allow\s+system_server\s+self\s+\(\s*vsock_socket\s*\(.*connect", plat_sepolicy):
             problems.append("the SELinux policy does not allow system_server to connect vsock_socket, "
                             "so any window system_server draws aborts it")
+        # gpuservice loads the same driver for `cmd gpu vkjson`; without the socket the driver
+        # finds no device and the memory types an app sees cannot be read.
+        if not re.search(r"\(allow\s+gpuservice\s+self\s+\(\s*vsock_socket\s*\(.*connect", plat_sepolicy):
+            problems.append("the SELinux policy does not allow gpuservice to connect vsock_socket, "
+                            "so `cmd gpu vkjson` finds no Vulkan device")
         # The guest kernel puts every wakeup source under /sys/devices/virtual/wakeup. The
         # suspend service may read them only there and through /sys/class/wakeup, as
         # sysfs_wakeup; anywhere else they are plain sysfs and each read is refused.
@@ -475,10 +482,16 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # The network: eth0 shown as Wi-Fi, with its address and DNS servers from DHCP.
     problems.extend(make_image.network_problems(names, z.read, manifest["kernel_cmdline"]))
 
+    # Key attestation: keys an app asks to have attested are signed with KeyMint's batch key,
+    # not left to a provisioning server that never gives DSA keys.
+    problems.extend(make_image.key_attestation_problems(names, z.read))
+
     # The system screen overlays: the framework's (the tap timeout, the dialogs, toasts and
     # colours), Settings', Files', PermissionController's, PackageInstaller's and the share
     # sheet's, each built against this image's framework-res and the app it overlays.
     problems += make_image.system_overlay_problems(names, z.read)
+    # The guest's display never turns by itself: the host turns each task's window.
+    problems += make_image.display_rotation_problems(names, z.read)
     if "SYSTEM/etc/init/dsa-trace.rc" not in names:
         problems.append("SYSTEM/etc/init/dsa-trace.rc is missing, so the input trace has no main thread timing")
 
@@ -627,6 +640,47 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     for apex in ["com.google.cf.gnss", "com.android.hardware.gnss"]:
         if f"VENDOR/apex/{apex}.apex" in names:
             problems.append(f"{apex} is still in the image and would serve the GNSS HAL too")
+
+    # DSA's Bluetooth HAL: without it apps see no Bluetooth adapter. It is a lazy service, which
+    # runs only while Android's stack has the adapter on; started at boot, it would hold memory
+    # while no app uses Bluetooth.
+    if "VENDOR/bin/hw/dsa-bluetooth" not in names:
+        problems.append("VENDOR/bin/hw/dsa-bluetooth is missing from the image")
+    bluetooth_rc = "VENDOR/etc/init/dsa-bluetooth.rc"
+    if bluetooth_rc not in names:
+        problems.append(f"{bluetooth_rc} is missing, so servicemanager cannot start the Bluetooth HAL")
+    else:
+        rc = z.read(bluetooth_rc).decode()
+        if "interface aidl android.hardware.bluetooth.IBluetoothHci/default" not in rc or not re.search(
+                r"^\s+disabled\s*$", rc, re.MULTILINE):
+            problems.append("dsa-bluetooth.rc does not leave the Bluetooth HAL to start only when the "
+                            "stack asks for it, so it would run while no app uses Bluetooth")
+        if make_image.BLUETOOTH_DATA_MKDIR not in rc.splitlines():
+            problems.append(f"dsa-bluetooth.rc does not make {make_image.BLUETOOTH_DATA_DIR}, so the HAL forgets "
+                            "the keys it paired the stack with whenever it stops")
+    bluetooth_contexts = (z.read("VENDOR/etc/selinux/vendor_file_contexts").decode().splitlines()
+                          if "VENDOR/etc/selinux/vendor_file_contexts" in names else [])
+    if make_image.BLUETOOTH_DATA_CONTEXT not in bluetooth_contexts:
+        problems.append(f"vendor_file_contexts lacks \"{make_image.BLUETOOTH_DATA_CONTEXT}\", so the Bluetooth "
+                        "HAL's folder has a label it may not write, or one other domains may read")
+    if "SYSTEM/etc/selinux/plat_sepolicy.cil" in names:
+        bluetooth_policy = z.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
+        if ("(allow hal_bluetooth_server dsa_bluetooth_data_file (file (create read write open getattr setattr "
+                "unlink rename)))") not in bluetooth_policy:
+            problems.append("the policy does not let the Bluetooth HAL keep its file in "
+                            f"{make_image.BLUETOOTH_DATA_DIR}")
+    bluetooth_manifest = "VENDOR/etc/vintf/manifest/dsa-bluetooth.xml"
+    if bluetooth_manifest not in names:
+        problems.append(f"{bluetooth_manifest} is missing, so the Bluetooth HAL is not declared")
+    elif "<fqname>IBluetoothHci/default</fqname>" not in z.read(bluetooth_manifest).decode():
+        problems.append("dsa-bluetooth.xml does not declare IBluetoothHci/default")
+    if "META/file_contexts.bin" in names and b"/vendor/bin/hw/dsa-bluetooth" not in z.read("META/file_contexts.bin"):
+        problems.append("META/file_contexts.bin does not label dsa-bluetooth, so init refuses to start it")
+    for feature in make_image.BLUETOOTH_FEATURES:
+        if f'<unavailable-feature name="{feature}" />' in features:
+            problems.append(f"{feature} is still withdrawn, so apps see no Bluetooth adapter")
+    if "VENDOR/apex/com.google.cf.bt.apex" in names:
+        problems.append("com.google.cf.bt is still in the image and would serve the Bluetooth HAL too")
 
     # DSA's codec HAL: without it every video decodes on the guest's processors.
     if "VENDOR/bin/hw/dsa-codec2" not in names:
@@ -834,6 +888,16 @@ for reference in make_image.kernel_disk_names(manifest["kernel_cmdline"]):
                     "which changes when the host attaches another disk")
 if "androidboot.selinux=permissive" in manifest["kernel_cmdline"]:
     problems.append("the kernel command line sets SELinux to permissive")
+# The host is the guest's bootloader: it verifies the image at each boot and says how it was
+# booted, so the image says only the unlocked state a host from before that needs, which a
+# verifying host removes, and signs image.json so the host can trust what it records.
+boot_words = [word for word in manifest["kernel_cmdline"].split()
+              if word.startswith(("androidboot.verifiedbootstate=", "androidboot.vbmeta.", "androidboot.veritymode="))]
+if sorted(boot_words) != sorted(make_image.OLD_HOST_BOOT_STATE):
+    problems.append(f"the kernel command line's verified boot words are {boot_words}, not "
+                    f"{list(make_image.OLD_HOST_BOOT_STATE)}: a host from before it verified the boot "
+                    "needs those to start the image, and anything more is the verifying host's to give")
+problems += make_image.manifest_signature_problems(image, keys)
 for boot_arg in [
     "androidboot.hardware.gltransport=hvsocket",
     "androidboot.hardware.egl=angle",

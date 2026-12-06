@@ -33,6 +33,34 @@ class SlowWorkTest {
     }
 
     @Test
+    fun fr4_slow_work_says_where_the_thread_spent_the_time() {
+        val stack = listOf("android.app.IActivityManager.getProcessMemoryInfo", "a.b.MemoryReporter.report")
+        slow.ran(work, 0, 900, stack)
+        val line = log.lines.single()
+        assertTrue(line, line.contains("(${work.javaClass.name}), at: android.app.IActivityManager.getProcessMemoryInfo <- a.b.MemoryReporter.report;"))
+        // The resize check's report picks these lines out by this phrase.
+        assertTrue(line, line.contains("on one piece of work"))
+    }
+
+    @Test
+    fun fr4_one_kind_of_slow_work_does_not_hide_another() {
+        // Image test run 47263986256: one slow piece was said 8 s before the first size of the
+        // resize check waited 652 ms, and the piece that held that size was never named, as
+        // every slow piece was quiet for 10 s after any line.
+        val other = Runnable {}
+        slow.ran(work, 0, 900)
+        slow.ran(other, 8_000, 8_700)
+        assertEquals(2, log.lines.size)
+        assertTrue(log.lines[1], log.lines[1].contains(other.javaClass.name))
+
+        // The same kind stays quiet for a while, and the count says how many were left out.
+        slow.ran(other, 9_000, 9_400)
+        assertEquals(2, log.lines.size)
+        slow.ran(other, 20_000, 20_400)
+        assertTrue(log.lines[2], log.lines[2].endsWith("; 1 more since the last line"))
+    }
+
+    @Test
     fun fr4_work_that_has_not_ended_is_named_with_where_the_thread_is_and_only_once() {
         val stack = listOf("android.os.BinderProxy.transact", "a.b.Agent.refresh")
         // Not long enough yet.

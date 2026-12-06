@@ -63,8 +63,17 @@ msgstr "Perender grafis"
 msgid "App window"
 msgstr "Jendela aplikasi"
 
+msgid "Service"
+msgstr "Layanan"
+
+msgid "Other process"
+msgstr "Proses lain"
+
 msgid "Process {0}, {1} private"
 msgstr "Proses {0}, {1} privat"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "Proses {0}, {1} privat. Dipakai bersama oleh semua pengguna komputer ini."
 
 msgid "Apps and system"
 msgstr "Aplikasi dan sistem"
@@ -672,8 +681,8 @@ msgstr "Di komputer ini"
 msgid "In use on this computer"
 msgstr "Digunakan di komputer ini"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "RAM yang saat ini dipakai mesin virtual, pengelola jendela, dan jendela aplikasi."
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "RAM yang saat ini dipakai mesin virtual, pengelola jendela, perender grafis, jendela aplikasi, dan layanan."
 
 msgid "Android's VM now"
 msgstr "VM Android saat ini"
@@ -908,6 +917,12 @@ msgstr "DSA dilisensikan di bawah Apache License 2.0. Buka lisensi setiap kompon
 
 msgid "Source code"
 msgstr "Kode sumber"
+
+msgid "Show boot animation"
+msgstr "Lihat animasi booting"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "Memutar animasi yang tampil saat Android dimulai, sampai Anda menutupnya. Android tidak dimulai."
 
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "Desktop Subsystem for Android adalah proyek sumber terbuka yang independen.\nDSA tidak berafiliasi dengan, tidak didukung oleh, dan tidak disponsori oleh Microsoft maupun Google."
@@ -1254,14 +1269,20 @@ msgstr "Dihapus. Aplikasi Google tetap ada di Android sampai Android dimulai ula
 msgid "Installed: {0}."
 msgstr "Terinstal: {0}."
 
-msgid "{0} was installed by an older DSA and is no longer used, so Android starts without Google's apps. Install Google Play again."
-msgstr "{0} diinstal oleh DSA versi lama dan tidak digunakan lagi, sehingga Android dimulai tanpa aplikasi Google. Instal lagi Google Play."
+msgid "{0} needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now."
+msgstr "Image {0} perlu dibuat ulang, jadi Android dimulai tanpa aplikasi Google.\nDSA tidak dapat mengunduh ulang paket untuk membuatnya dan akan mencoba lagi nanti.\nInstal ulang Google Play untuk melakukannya sekarang."
 
 msgid "Not installed."
 msgstr "Tidak terinstal."
 
 msgid "Downloaded from the LiteGapps project: {0}"
 msgstr "Diunduh dari proyek LiteGapps: {0}"
+
+msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
+msgstr "Layanan Google Play {0} dari paket LiteGapps untuk Android {1}: {2}"
+
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts,\nDSA downloads the packages for this Android and the next Android version again and takes the services from the latter.\nInstall Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "Layanan Google Play dalam paket ini tidak berfungsi di Android ini, sehingga masuk ke Google gagal.\nSaat Android dimulai berikutnya,\nDSA mengunduh ulang paket untuk Android ini dan versi Android berikutnya, lalu mengambil layanan dari yang kedua.\nInstal ulang Google Play untuk melakukannya sekarang.\nSampai saat itu image tetap digunakan, dan jika DSA tidak dapat mengunduh, DSA mencoba lagi nanti.\nDSA tidak menyimpan paket yang diunduh: paket dihapus begitu image dibuat."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Mengunduh dan menginstal Google Play. Ini dapat memakan waktu beberapa menit."
@@ -1863,8 +1884,14 @@ msgstr "Android berhenti lalu dimulai lagi.\n\nJendela aplikasinya ditutup. Buka
 msgid "Alternative stores"
 msgstr "Toko alternatif"
 
-msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
-msgstr "DSA mengunduh toko dari situs resminya, memeriksa siapa yang menandatanganinya, lalu memasangnya seperti aplikasi lain. DSA tidak menyertakan toko-toko ini, dan setiap nama adalah merek dagang pemiliknya. Toko yang terpasang muncul di daftar aplikasi seperti aplikasi lain, dan Anda mencopotnya dari sana."
+msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
+msgstr "DSA mengunduh toko dari situs resminya, memeriksa siapa yang menandatanganinya, lalu memasangnya seperti aplikasi lain.\nDSA tidak menyertakan toko-toko ini, dan setiap nama adalah merek dagang pemiliknya.\nToko yang terpasang muncul di daftar aplikasi seperti aplikasi lain, dan Anda mencopotnya dari sana."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "Tidak tersedia selama Google Play terpasang: microG memakai nama paket yang sama. Hapus Google Play terlebih dahulu."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Copot microG terlebih dahulu."
 
 msgid "Installed, version {0}"
 msgstr "Terpasang, versi {0}"
@@ -1875,8 +1902,8 @@ msgstr "Mengunduh dan memasang…"
 msgid "Not installed: {0}"
 msgstr "Tidak terpasang: {0}"
 
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "Memori yang dipakai bersama oleh beberapa proses, seperti gambar jendela dan buffer grafis. Dilepas saat aplikasi yang memakainya ditutup."
+msgid "Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."
+msgstr "Memori yang dipakai bersama oleh beberapa proses, seperti gambar jendela dan buffer grafis.\nDilepas saat aplikasi yang memakainya ditutup."
 
 msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
 msgstr "Memori yang saat ini tidak dipakai apa pun. Android mengembalikannya ke PC, jadi tidak memakan RAM PC."
@@ -1892,3 +1919,191 @@ msgstr "Buffer besar yang disisihkan kernel dan drivernya, antara lain untuk gra
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "Data yang disimpan kernel satu untuk setiap inti prosesor. Ukurannya ditetapkan saat Android mulai."
+
+msgid "Games"
+msgstr "Game"
+
+msgid "Game convenience"
+msgstr "Kenyamanan game"
+
+msgid "Keep game focus"
+msgstr "Pertahankan fokus game"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "Daftar ini menampilkan game Anda dan aplikasi yang Anda tambahkan dengan Tambah aplikasi.\nAplikasi yang diaktifkan di bawah tetap berjalan saat Anda mengeklik jendela lain, termasuk game yang berhenti tanpa fokus.\nTombol dan ketikan tetap hanya dikirim ke jendela yang sedang Anda gunakan."
+
+msgid "Add app"
+msgstr "Tambah aplikasi"
+
+msgid "Select all"
+msgstr "Pilih semua"
+
+msgid "Add"
+msgstr "Tambah"
+
+msgid "Choose the apps to add"
+msgstr "Pilih aplikasi yang akan ditambahkan"
+
+msgid "Every installed app is on the list already."
+msgstr "Semua aplikasi yang terpasang sudah ada di daftar."
+
+msgid "No app matches the search."
+msgstr "Tidak ada aplikasi yang cocok dengan pencarian."
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Belum ada game yang terpasang di Android. Gunakan Tambah aplikasi untuk memasukkan aplikasi lain ke daftar."
+
+msgid "Game · {0}"
+msgstr "Game · {0}"
+
+msgid "Added · {0}"
+msgstr "Ditambahkan · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "Pengaturan game tidak dapat dibaca atau diubah"
+
+msgid "Game controllers"
+msgstr "Pengontrol game"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Pengontrol yang dikenali Linux. Yang terhubung ke Android masuk ke aplikasi di jendela yang sedang Anda gunakan."
+
+msgid "No game controller is connected."
+msgstr "Tidak ada pengontrol game yang terhubung."
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "Pengontrol dibaca setelah Anda masuk ke desktop."
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "Baterai sekitar {0}%"
+
+msgid "Wired"
+msgstr "Kabel"
+
+msgid "Wireless"
+msgstr "Nirkabel"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+msgid "Connection unknown"
+msgstr "Koneksi tidak diketahui"
+
+msgid "Connect to Android"
+msgstr "Hubungkan ke Android"
+
+msgid "Input test"
+msgstr "Uji input"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "Tombol: {0}\nStik kiri {1}, {2} · Stik kanan {3}, {4}\nPemicu {5}, {6}"
+
+msgid "none"
+msgstr "tidak ada"
+
+msgid "Vibrate"
+msgstr "Getar"
+
+msgid "Keyboard to touch mapping"
+msgstr "Pemetaan keyboard ke sentuhan"
+
+msgid "Key maps"
+msgstr "Pemetaan tombol"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Ctrl+Shift+E, atau pilih\nPemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau mematikan dan Ctrl+Shift+H menampilkan petunjuk tombol."
+
+msgid "Import"
+msgstr "Impor"
+
+msgid "Export"
+msgstr "Ekspor"
+
+msgid "Delete"
+msgstr "Hapus"
+
+msgid "No game has a key map yet."
+msgstr "Belum ada game yang memiliki pemetaan tombol."
+
+msgid "{0} controls: {1}"
+msgstr "{0} kontrol: {1}"
+
+msgid "Export the key map"
+msgstr "Ekspor pemetaan tombol"
+
+msgid "Import a key map"
+msgstr "Impor pemetaan tombol"
+
+msgid "DSA key maps (*.json)"
+msgstr "Pemetaan tombol DSA (*.json)"
+
+msgid "Who approves root requests"
+msgstr "Siapa yang menyetujui permintaan root"
+
+msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
+Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "Pengaturan akun Anda sendiri. Administrator menyetujui setiap permintaan, lalu kata sandi Anda sendiri jika akun lain yang menyetujui. Dengan Hanya Anda, hanya kata sandi Anda yang memeriksa bahwa ini Anda.
+Beralih ke Hanya Anda memerlukan persetujuan administrator sekali; beralih kembali tidak memerlukannya."
+
+msgid "An administrator (default)"
+msgstr "Administrator (default)"
+
+msgid "Only you"
+msgstr "Hanya Anda"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit tidak mencatat administrator yang menyetujui"
+
+msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "polkit di PC ini tidak mencatat administrator mana yang menyetujui permintaan root. Untuk mencatatnya, turunkan tingkat log polkit ke INFO, yang berlaku hingga polkit dimulai ulang: {0}"
+
+msgid "Managed by your organization"
+msgstr "Dikelola oleh organisasi Anda"
+
+msgid "Open (default)"
+msgstr "Terbuka (default)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "Setiap penginstalan diizinkan, seperti di Android mana pun."
+
+msgid "Block external APKs"
+msgstr "Blokir APK eksternal"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "Penginstalan dari aplikasi toko diizinkan, begitu pula APK yang ditandatangani sertifikat di daftar izin."
+
+msgid "Allowlist only"
+msgstr "Hanya daftar izin"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "Hanya APK yang ditandatangani sertifikat di daftar izin yang terinstal, bahkan dari aplikasi toko."
+
+msgid "Any app this certificate signs"
+msgstr "Aplikasi apa pun yang ditandatangani sertifikat ini"
+
+msgid "Management"
+msgstr "Pengelolaan"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Aplikasi mana yang boleh diinstal Android. Ini berlaku untuk setiap pengguna komputer ini.\nMelonggarkannya meminta izin administrator; mengetatkannya tidak."
+
+msgid "The install policy was not changed"
+msgstr "Kebijakan penginstalan tidak diubah"
+
+msgid "Install allowlist"
+msgstr "Daftar izin penginstalan"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "Aplikasi yang ditandatangani sertifikat di daftar dapat diinstal dalam mode apa pun.\nMasukkan SHA-256 sertifikat, lalu nama paket setelah spasi untuk mengizinkan aplikasi itu saja."
+
+msgid "Add a certificate"
+msgstr "Tambahkan sertifikat"
+
+msgid "The allowlist was not changed"
+msgstr "Daftar izin tidak diubah"
+
+msgid "The allowlist is empty."
+msgstr "Daftar izin kosong."

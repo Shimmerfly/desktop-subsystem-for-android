@@ -13,9 +13,9 @@ public partial class WidgetsPage : Page
 {
     private static WidgetsViewModel ViewModel => App.Widgets;
 
-    /// <summary>How long the page waits to watch again after a watch ended, as when Android
-    /// stopped.</summary>
-    private static readonly TimeSpan WatchRetry = TimeSpan.FromSeconds(5);
+    /// <summary>The statuses the app's status watch says: a watch of the placed widgets that
+    /// ended, as when Android stopped, starts again on the next one.</summary>
+    private readonly StatusTurns _turns = new();
 
     private CancellationTokenSource? _watch;
 
@@ -23,13 +23,14 @@ public partial class WidgetsPage : Page
     {
         InitializeComponent();
         DataContext = ViewModel;
+        StatusFollow.Attach(this, _turns.Tell);
         Loaded += async (_, _) =>
         {
             await ViewModel.RefreshAsync();
             if (_watch is null && IsLoaded)
             {
                 _watch = new CancellationTokenSource();
-                await ViewModel.WatchAsync(WatchRetry, _watch.Token);
+                await ViewModel.WatchAsync(_turns, _watch.Token);
             }
         };
         Unloaded += (_, _) =>

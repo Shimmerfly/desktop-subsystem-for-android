@@ -226,19 +226,17 @@ impl Icons {
     const GLYPHS: [char; 4] = [glyph::PREVIOUS, glyph::PLAY, glyph::PAUSE, glyph::NEXT];
 
     fn draw(side: u32, color: Argb) -> Icons {
-        use crate::compositor::fluent::text::{mask, Align, ICON_FACES};
+        use crate::compositor::fluent::text::{self, mask, Align, Font, ICON_FACES};
+        // `side` is already in the taskbar's pixels: drawn at 96 DPI, one unit is one pixel.
+        let font = Font::new(&ICON_FACES, side, 96).ink(color);
         let handles = Icons::GLYPHS.map(|symbol| {
             let size = side as usize;
-            mask(
-                &symbol.to_string(),
-                &ICON_FACES,
-                side as i32,
-                (size, size),
-                Align::Center,
-            )
-            .map(|cover| super::live_icon::icon(&glyph_pixels(&cover, color), side))
-            .unwrap_or(std::ptr::null_mut())
+            mask(&symbol.to_string(), &font, (size, size), Align::Center)
+                .map(|cover| super::live_icon::icon(&glyph_pixels(&cover, color), side))
+                .unwrap_or(std::ptr::null_mut())
         });
+        // The icons are made once per size and color; nothing of DirectWrite stays held.
+        text::release();
         Icons {
             side,
             color,

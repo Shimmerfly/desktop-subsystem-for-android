@@ -17,7 +17,6 @@
 //!   UTF-16 code units, as Android counts.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +24,7 @@ use dsa_host_core::language::server::{self, Backends, Log};
 use dsa_host_core::language::text::{normalize_tag, pick_voice, primary_language, wav_pcm};
 use dsa_host_core::language::{
     Heard, HeardSink, Listen, Listening, Mistake, Pcm, RecognitionFailure, SpeakError, Speech,
-    SpeechRecognizer, SpeechSynthesizer, SpellChecker, Voice, Voices,
+    SpeechRecognizer, SpeechStop, SpeechSynthesizer, SpellChecker, Voice, Voices,
 };
 use dsa_transport::Connector;
 use windows::core::{Interface, HSTRING, PWSTR};
@@ -67,7 +66,7 @@ const NO_CAPTURE_DEVICES: u32 = 0xC00D_ABE0;
 /// Serves the user's Android with Windows' speech and spelling until `stop` is set.
 pub fn serve(
     mut connector: Box<dyn Connector>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let log: Log = Arc::new(move |line: &str| note(logger.as_deref(), line));
@@ -80,7 +79,14 @@ pub fn serve(
         }),
         spelling: Box::new(|| Box::new(WindowsSpelling::new()) as Box<dyn SpellChecker>),
     };
-    server::serve(&mut *connector, BUILD, backends, &stop, log);
+    server::serve(
+        &mut *connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        BUILD,
+        backends,
+        &stop,
+        log,
+    );
 }
 
 /// COM for one of the services' threads, in the multithreaded apartment, for as long as the
@@ -191,7 +197,7 @@ impl SpeechSynthesizer for WindowsSpeech {
     fn speak(
         &mut self,
         speech: &Speech,
-        stop: &AtomicBool,
+        stop: &SpeechStop,
         sound: &mut dyn FnMut(Pcm),
     ) -> Result<(), SpeakError> {
         if self.voices.is_empty() {
@@ -226,7 +232,7 @@ impl SpeechSynthesizer for WindowsSpeech {
             .SynthesizeTextToStreamAsync(&HSTRING::from(speech.text.as_str()))
             .and_then(|op| op.join())
             .map_err(|e| failed("speaking", e))?;
-        if stop.load(Ordering::Relaxed) {
+        if stop.is_set() {
             return Ok(());
         }
         let size = u32::try_from(stream.Size().map_err(|e| failed("reading the sound", e))?)

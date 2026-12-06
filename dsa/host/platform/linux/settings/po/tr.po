@@ -63,8 +63,17 @@ msgstr "Grafik işleyici"
 msgid "App window"
 msgstr "Uygulama penceresi"
 
+msgid "Service"
+msgstr "Hizmet"
+
+msgid "Other process"
+msgstr "Diğer işlem"
+
 msgid "Process {0}, {1} private"
 msgstr "İşlem {0}, {1} özel"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "İşlem {0}, {1} özel. Bu bilgisayarın tüm kullanıcıları tarafından paylaşılır."
 
 msgid "Apps and system"
 msgstr "Uygulamalar ve sistem"
@@ -672,8 +681,8 @@ msgstr "Bu bilgisayarda"
 msgid "In use on this computer"
 msgstr "Bu bilgisayarda kullanımda"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "Sanal makinenin, pencere yöneticisinin ve uygulama pencerelerinin şu anda tuttuğu RAM."
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "Sanal makinenin, pencere yöneticisinin, grafik işleyicinin, uygulama pencerelerinin ve hizmetin şu anda tuttuğu RAM."
 
 msgid "Android's VM now"
 msgstr "Şu anki Android VM'si"
@@ -908,6 +917,12 @@ msgstr "DSA, Apache License 2.0 ile lisanslanmıştır. Birlikte gelen tüm bile
 
 msgid "Source code"
 msgstr "Kaynak kodu"
+
+msgid "Show boot animation"
+msgstr "Açılış animasyonunu göster"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "Android başlarken görünen animasyonu siz kapatana kadar oynatır. Android başlatılmaz."
 
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "Desktop Subsystem for Android bağımsız bir açık kaynak projesidir.\nMicrosoft veya Google ile bağlantılı değildir, onlar tarafından onaylanmamış veya desteklenmemektedir."
@@ -1254,14 +1269,20 @@ msgstr "Kaldırıldı. Google uygulamaları, Android yeniden başlayana kadar An
 msgid "Installed: {0}."
 msgstr "Yüklendi: {0}."
 
-msgid "{0} was installed by an older DSA and is no longer used, so Android starts without Google's apps. Install Google Play again."
-msgstr "{0} eski bir DSA sürümünce yüklendi, artık kullanılmıyor; Android Google uygulamaları olmadan başlar. Google Play'i yeniden yükleyin."
+msgid "{0} needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now."
+msgstr "{0} görüntüsünün yeniden oluşturulması gerekiyor, bu nedenle Android Google uygulamaları olmadan başlıyor.\nDSA bunun için paketleri yeniden indiremedi ve daha sonra tekrar deneyecek.\nBunu şimdi yapmak için Google Play'i yeniden yükleyin."
 
 msgid "Not installed."
 msgstr "Yüklü değil."
 
 msgid "Downloaded from the LiteGapps project: {0}"
 msgstr "LiteGapps projesinden indirildi: {0}"
+
+msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
+msgstr "Android {1} için LiteGapps paketinden Google Play hizmetleri {0}: {2}"
+
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts,\nDSA downloads the packages for this Android and the next Android version again and takes the services from the latter.\nInstall Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "Bu paketteki Google Play hizmetleri bu Android'de çalışmadığı için Google ile oturum açma başarısız oluyor.\nAndroid bir sonraki başlatılışında\nDSA, bu Android ve sonraki Android sürümü için paketleri yeniden indirir ve hizmetleri ikincisinden alır.\nBunu şimdi yapmak için Google Play'i yeniden yükleyin.\nO zamana kadar görüntü kullanılmaya devam eder; DSA indiremezse daha sonra tekrar dener.\nDSA indirilen hiçbir paketi saklamaz: görüntü oluşturulur oluşturulmaz onları siler."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Google Play indiriliyor ve yükleniyor. Bu işlem birkaç dakika sürebilir."
@@ -1863,8 +1884,14 @@ msgstr "Android durur ve yeniden başlar.\n\nUygulama pencereleri kapanır. Baş
 msgid "Alternative stores"
 msgstr "Alternatif mağazalar"
 
-msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
-msgstr "DSA bir mağazayı resmi sitesinden indirir, kimin imzaladığını denetler ve diğer uygulamalar gibi yükler. DSA bu mağazaları içermez ve her ad kendi sahibinin ticari markasıdır. Yüklenen mağazalar diğer uygulamalar gibi uygulama listesinde görünür ve oradan kaldırılır."
+msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
+msgstr "DSA bir mağazayı resmi sitesinden indirir, kimin imzaladığını denetler ve diğer uygulamalar gibi yükler.\nDSA bu mağazaları içermez ve her ad kendi sahibinin ticari markasıdır.\nYüklenen mağazalar diğer uygulamalar gibi uygulama listesinde görünür ve oradan kaldırılır."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırın."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırın."
 
 msgid "Installed, version {0}"
 msgstr "Yüklü, sürüm {0}"
@@ -1875,8 +1902,8 @@ msgstr "İndiriliyor ve yükleniyor…"
 msgid "Not installed: {0}"
 msgstr "Yüklenmedi: {0}"
 
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "Pencere görüntüleri ve grafik arabellekleri gibi birkaç işlemin birlikte kullandığı bellek. Onu kullanan uygulamalar kapanınca serbest kalır."
+msgid "Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."
+msgstr "Pencere görüntüleri ve grafik arabellekleri gibi birkaç işlemin birlikte kullandığı bellek.\nOnu kullanan uygulamalar kapanınca serbest kalır."
 
 msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
 msgstr "Şu anda hiçbir şeyin kullanmadığı bellek. Android onu bilgisayara geri verir, bu yüzden bilgisayarın RAM'ini kaplamaz."
@@ -1892,3 +1919,191 @@ msgstr "Çekirdeğin ve sürücülerinin ayırdığı büyük arabellekler; graf
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "Çekirdeğin her işlemci çekirdeği için birer tane tuttuğu veriler. Boyutu Android başlarken belirlenir."
+
+msgid "Games"
+msgstr "Oyunlar"
+
+msgid "Game convenience"
+msgstr "Oyun kolaylığı"
+
+msgid "Keep game focus"
+msgstr "Oyun odağını koru"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "Liste oyunlarınızı ve Uygulama ekle ile eklediğiniz uygulamaları gösterir.\nAşağıda açılan uygulamalar başka bir pencereye tıkladığınızda da çalışmaya devam eder, odak kaybında duran oyunlar bile.\nTuşlar ve yazılanlar yine yalnızca kullandığınız pencereye gider."
+
+msgid "Add app"
+msgstr "Uygulama ekle"
+
+msgid "Select all"
+msgstr "Tümünü seç"
+
+msgid "Add"
+msgstr "Ekle"
+
+msgid "Choose the apps to add"
+msgstr "Eklenecek uygulamaları seçin"
+
+msgid "Every installed app is on the list already."
+msgstr "Yüklü uygulamaların hepsi zaten listede."
+
+msgid "No app matches the search."
+msgstr "Aramayla eşleşen uygulama yok."
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Android'de yüklü oyun yok. Başka uygulamaları listeye koymak için Uygulama ekle'yi kullanın."
+
+msgid "Game · {0}"
+msgstr "Oyun · {0}"
+
+msgid "Added · {0}"
+msgstr "Eklendi · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "Oyun ayarları okunamadı veya değiştirilemedi"
+
+msgid "Game controllers"
+msgstr "Oyun kumandaları"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Linux'un tanıdığı kumandalar. Android'e bağlananlar, kullandığınız penceredeki uygulamaya gider."
+
+msgid "No game controller is connected."
+msgstr "Bağlı oyun kumandası yok."
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "Kumandalar masaüstünüzde oturum açtığınızda okunur."
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "Pil yaklaşık %{0}"
+
+msgid "Wired"
+msgstr "Kablolu"
+
+msgid "Wireless"
+msgstr "Kablosuz"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+msgid "Connection unknown"
+msgstr "Bağlantı bilinmiyor"
+
+msgid "Connect to Android"
+msgstr "Android'e bağla"
+
+msgid "Input test"
+msgstr "Giriş testi"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "Düğmeler: {0}\nSol çubuk {1}, {2} · Sağ çubuk {3}, {4}\nTetikler {5}, {6}"
+
+msgid "none"
+msgstr "yok"
+
+msgid "Vibrate"
+msgstr "Titreşim"
+
+msgid "Keyboard to touch mapping"
+msgstr "Klavyeden dokunmaya eşleme"
+
+msgid "Key maps"
+msgstr "Tuş eşlemeleri"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "Yalnızca dokunma alan oyunları klavye ve fareyle oynayın. Bir oyun açıp Ctrl+Shift+E'ye basın ya da pencere menüsünden\nTuş eşleme'yi seçin. Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shift+H tuş ipuçlarını gösterir veya gizler."
+
+msgid "Import"
+msgstr "İçe aktar"
+
+msgid "Export"
+msgstr "Dışa aktar"
+
+msgid "Delete"
+msgstr "Sil"
+
+msgid "No game has a key map yet."
+msgstr "Henüz tuş eşlemesi olan oyun yok."
+
+msgid "{0} controls: {1}"
+msgstr "{0} denetim: {1}"
+
+msgid "Export the key map"
+msgstr "Tuş eşlemesini dışa aktar"
+
+msgid "Import a key map"
+msgstr "Tuş eşlemesi içe aktar"
+
+msgid "DSA key maps (*.json)"
+msgstr "DSA tuş eşlemeleri (*.json)"
+
+msgid "Who approves root requests"
+msgstr "Root isteklerini kim onaylar"
+
+msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
+Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "Hesabınıza ait bir ayar. Her isteği bir yönetici onaylar; başka bir hesap onayladıysa ardından kendi parolanız gelir. Yalnızca siz seçeneğinde yalnızca kendi parolanız siz olduğunuzu doğrular.
+Yalnızca siz seçeneğine geçmek için bir kez yönetici onayı gerekir; geri dönmek için gerekmez."
+
+msgid "An administrator (default)"
+msgstr "Bir yönetici (varsayılan)"
+
+msgid "Only you"
+msgstr "Yalnızca siz"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit onaylayan yöneticiyi kaydetmez"
+
+msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "Bu bilgisayarın polkit'i bir root isteğini hangi yöneticinin onayladığını kaydetmez. Kaydetmek için polkit'in günlük düzeyini INFO'ya düşürün; bu, polkit yeniden başlayana kadar geçerlidir: {0}"
+
+msgid "Managed by your organization"
+msgstr "Kuruluşunuz tarafından yönetiliyor"
+
+msgid "Open (default)"
+msgstr "Açık (varsayılan)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "Her Android'de olduğu gibi her yüklemeye izin verilir."
+
+msgid "Block external APKs"
+msgstr "Dış APK'leri engelle"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "Bir mağaza uygulamasından yapılan yüklemelere ve izin listesindeki bir sertifikayla imzalanmış APK'lere izin verilir."
+
+msgid "Allowlist only"
+msgstr "Yalnızca izin listesi"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "Yalnızca izin listesindeki bir sertifikayla imzalanmış APK'ler yüklenir, mağaza uygulamasından olsa bile."
+
+msgid "Any app this certificate signs"
+msgstr "Bu sertifikanın imzaladığı her uygulama"
+
+msgid "Management"
+msgstr "Yönetim"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Android'in hangi uygulamaları yükleyebileceği. Bu, bu bilgisayarın tüm kullanıcıları için geçerlidir.\nGevşetmek bir yöneticinin iznini ister; sıkılaştırmak istemez."
+
+msgid "The install policy was not changed"
+msgstr "Yükleme ilkesi değiştirilmedi"
+
+msgid "Install allowlist"
+msgstr "Yükleme izin listesi"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "Listedeki bir sertifikayla imzalanmış uygulamalar her modda yüklenebilir.\nSertifikanın SHA-256 değerini girin; yalnızca bir uygulamaya izin vermek için bir boşluktan sonra paket adını ekleyin."
+
+msgid "Add a certificate"
+msgstr "Sertifika ekle"
+
+msgid "The allowlist was not changed"
+msgstr "İzin listesi değiştirilmedi"
+
+msgid "The allowlist is empty."
+msgstr "İzin listesi boş."

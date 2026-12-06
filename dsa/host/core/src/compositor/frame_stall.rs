@@ -185,6 +185,21 @@ impl FrameStall {
             restart,
         })
     }
+
+    /// When [`tick`](Self::tick) is due next if no event comes: the GPU event itself, until
+    /// the windows were looked at after it, then the time the longest waiting shown window
+    /// reaches [`STALL_AFTER`]. `None` outside a watch, and while no shown window waits: a
+    /// window shown later is an event, and the look after it starts its wait.
+    pub fn next_due(&self) -> Option<Instant> {
+        let (reset_at, _) = self.reset?;
+        if !self.looked {
+            return Some(reset_at);
+        }
+        self.shown_since
+            .values()
+            .map(|since| (*since).max(reset_at) + STALL_AFTER)
+            .min()
+    }
 }
 
 /// What the user is told of a stalled guest compositor, as one of the host's own
@@ -631,6 +646,28 @@ mod tests {
 
     fn after(start: Instant, seconds: u64) -> Instant {
         start + Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn nfr3_a_stall_watch_is_due_at_the_reset_and_then_only_when_a_window_has_waited_its_time() {
+        let start = Instant::now();
+        let mut watch = FrameStall::new();
+        assert_eq!(watch.next_due(), None, "no reset, nothing waits");
+        watch.gpu_reset(start, 120);
+        assert_eq!(
+            watch.next_due(),
+            Some(start),
+            "the first look after the reset"
+        );
+        // No window is shown: nothing is due until one is, which is an event.
+        assert!(watch.tick(after(start, 1), &[], 120).is_none());
+        assert_eq!(watch.next_due(), None);
+        // A window shown at a later look waits from that look.
+        assert!(watch.tick(after(start, 5), &[4], 120).is_none());
+        assert_eq!(watch.next_due(), Some(after(start, 5) + STALL_AFTER));
+        // A frame ends the watch at that look, and nothing is due after it.
+        assert!(watch.tick(after(start, 35), &[4], 121).is_none());
+        assert_eq!(watch.next_due(), None);
     }
 
     #[test]

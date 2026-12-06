@@ -178,6 +178,7 @@ jobs:
       image_channel: ${{ steps.channel.outputs.image_channel }}
       programs_exclude: ${{ steps.matrix.outputs.programs_exclude }}
       images_exclude: ${{ steps.matrix.outputs.images_exclude }}
+      avb_key: ${{ steps.avb_key.outputs.key }}
     steps:
       - uses: actions/checkout@v4
       # The channel also decides the images' revision: stable -<n>, pre-release -<n>.<m>,
@@ -247,6 +248,40 @@ jobs:
         run: >
           .github/scripts/release/check-signing-secrets.sh
           "${{ inputs.rebuild_images }}" "${{ inputs.installer_version != '' }}"
+
+      # DSA's AVB public key, which the installers build into the host (DSA_AVB_PUBLIC_KEY) so it
+      # verifies every boot as a bootloader does, and refuses an image the key did not sign. Only
+      # the public modulus of the key set's avb.pem leaves this step; the unpacked set is removed.
+      # A release must have it. A Development build without the key set (a fork's) builds a host
+      # that boots every image unverified, and says so.
+      - name: Read the verified boot key
+        id: avb_key
+        if: inputs.installer_version != ''
+        env:
+          DSA_ANDROID_KEYS_1: ${{ secrets.DSA_ANDROID_KEYS_1 }}
+          DSA_ANDROID_KEYS_2: ${{ secrets.DSA_ANDROID_KEYS_2 }}
+          DSA_ANDROID_KEYS_3: ${{ secrets.DSA_ANDROID_KEYS_3 }}
+          DEV_BUILD: ${{ inputs.dev_build }}
+        run: |
+          if [[ -z "$DSA_ANDROID_KEYS_1" ]]; then
+            if [[ "$DEV_BUILD" == true ]]; then
+              echo "::warning::no Android key set, so this Development build's host boots every image unverified"
+              exit 0
+            fi
+            echo "::error::a release builds DSA's AVB public key into the host, and the Android key set is not set" >&2
+            exit 1
+          fi
+          keys="$RUNNER_TEMP/android-keys"
+          trap 'rm -rf "$keys"' EXIT
+          dsa/guest/image/unpack-keys.sh "$keys" > /dev/null
+          modulus="$(openssl rsa -in "$keys/avb.pem" -noout -modulus)"
+          modulus="${modulus#Modulus=}"
+          if [[ ! "$modulus" =~ ^[0-9A-F]{512,}$ ]]; then
+            echo "::error::the key set's avb.pem is not an RSA key of 2048 bits or more" >&2
+            exit 1
+          fi
+          echo "key=$modulus" >> "$GITHUB_OUTPUT"
+          echo "the host verifies boots with the AVB key whose modulus starts ${modulus:0:16}"
 
       # A release builds every architecture and every supported Android. A development build
       # is for one computer: one architecture (x86_64 for the Development build, arm64 for the
@@ -467,6 +502,22 @@ jobs:
           if-no-files-found: error
 
       # aidl comes from the runner's Android SDK build-tools.
+      - name: Build dsa-bluetooth for the guest
+        id: bluetooth
+        if: ${{ !cancelled() }}
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
+        run: bash dsa/guest/bluetooth/build.sh .scratch .scratch/build-bluetooth
+
+      - name: Keep the Bluetooth HAL
+        if: ${{ !cancelled() && steps.bluetooth.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: guest-bluetooth-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
+          path: .scratch/build-bluetooth/dsa-bluetooth
+          if-no-files-found: error
+
+      # aidl comes from the runner's Android SDK build-tools.
       - name: Build dsa-sensors for the guest
         id: sensors
         if: ${{ !cancelled() }}
@@ -633,9 +684,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Resolve Maven Central through a mirror
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
+
       - name: Build the agent
         working-directory: dsa/guest/agent
-        run: ./kotlin do assembleRelease
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/kotlin-cli.sh" do assembleRelease
 
       # Unsigned: make-image.py signs it with the platform key.
       - name: Keep the agent
@@ -677,6 +731,9 @@ jobs:
 
       - name: Fetch and patch the app
         run: uv run dsa/apps/apps.py fetch ${{ matrix.app }}
+
+      - name: Resolve Maven Central through a mirror
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
 
       - name: Build the app
         run: uv run dsa/apps/apps.py build ${{ matrix.app }} --out .scratch/default-apps
@@ -940,6 +997,12 @@ jobs:
           name: guest-gnss-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
           path: .scratch/gnss-hal
 
+      - name: Download the guest Bluetooth HAL
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-bluetooth-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
+          path: .scratch/bluetooth-hal
+
       - name: Download the guest sensors HAL
         uses: actions/download-artifact@v4
         with:
@@ -1061,6 +1124,10 @@ jobs:
         run: |
           uv run dsa/graphics/check-guest-driver.py --executable .scratch/gnss-hal/dsa-gnss .scratch/aosp-inputs/*/*target_files*.zip
 
+      - name: Check the Bluetooth HAL starts on the image
+        run: |
+          uv run dsa/graphics/check-guest-driver.py --executable .scratch/bluetooth-hal/dsa-bluetooth .scratch/aosp-inputs/*/*target_files*.zip
+
       # Every image this workflow makes is new content (this commit's programs, framework and
       # translator), so it gets a revision no release has. Reusing a version replaced a
       # published image's files under the hosts that already had it, and they never saw it as
@@ -1101,6 +1168,7 @@ jobs:
           --camera .scratch/camera/dsa-camera
           --power-hal .scratch/power-hal
           --gnss-hal .scratch/gnss-hal/dsa-gnss
+          --bluetooth-hal .scratch/bluetooth-hal/dsa-bluetooth
           --agent .scratch/agent/DsaAgent.apk
           --default-apps .scratch/default-apps
           --aapt2 .scratch/build-tools/aapt2
@@ -1135,6 +1203,12 @@ jobs:
             exit 1
           fi
 
+      # The step above changed image.json, so it is signed again with the verified boot key: the
+      # host checks the signature with DSA's AVB public key before every boot, and refuses a boot
+      # whose image.json does not verify. The release list then covers the signature too.
+      - name: Sign image.json with the verified boot key
+        run: dsa/guest/image/sign-image.sh "$(echo dsa/target/image/*/)" .scratch/image-keys
+
       - name: Check the image
         run: uv run dsa/guest/image/check-image.py dsa/target/image/*/ .scratch/image-keys
 
@@ -1150,7 +1224,7 @@ jobs:
           version="$(jq -r .version "$dir/image.json")"
           tag="android-$version"
           files=()
-          for name in image.json $(jq -r '.files | keys[]' "$dir/image.json"); do
+          for name in image.json image.json.sig $(jq -r '.files | keys[]' "$dir/image.json"); do
             files+=("$dir/$name")
           done
           for n in NOTICE.xml.gz NOTICE.html.gz NOTICE.txt; do
@@ -1184,7 +1258,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       # A development build keeps the image as an artifact instead: the files its image.json
-      # names, image.json itself and the kernel's source, uncompressed, since the disks
+      # names, image.json and its signature and the kernel's source, uncompressed, since the disks
       # compress little and the upload is what takes the time. Hard links, so the disk the
       # runner has left is not halved.
       - name: Keep the image for the Development build
@@ -1196,7 +1270,7 @@ jobs:
           keep=.scratch/development-image
           rm -rf "$keep"
           mkdir -p "$keep"
-          for name in image.json $(jq -r '.files | keys[]' "$dir/image.json"); do
+          for name in image.json image.json.sig $(jq -r '.files | keys[]' "$dir/image.json"); do
             ln "$dir/$name" "$keep/$name"
           done
           ln .scratch/kernel-out/kernel-source.tar.gz "$keep/kernel-source.tar.gz"
@@ -1591,6 +1665,8 @@ jobs:
           program-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/program-stable.json
           prerelease-program-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/program-prerelease.json
           channel: ${{ needs.channel.outputs.channel }}
+          avb-key: ${{ needs.channel.outputs.avb_key }}
+          require-avb-key: "true"
 
       - name: Publish the installer
         env:
@@ -1734,6 +1810,7 @@ jobs:
           prerelease-program-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/program-prerelease.json
           channel: ${{ needs.channel.outputs.channel }}
           windows-renderer-only: "true"
+          avb-key: ${{ needs.channel.outputs.avb_key }}
 
       # Named as a release names its setup file, with the kernel's source beside it, since
       # setup.exe carries the kernel.
@@ -1898,8 +1975,10 @@ jobs:
       - name: Build the ARM64 package and setup.exe
         env:
           PRESET_MAJORS: ${{ needs.list.outputs.preset_majors || needs.published.outputs.preset_majors }}
+          AVB_KEY: ${{ needs.channel.outputs.avb_key }}
         run: >
           dsa/host/platform/windows/installer/build.ps1 -Version ${{ inputs.installer_version }} -Arch arm64
+          -AvbKey $env:AVB_KEY -RequireAvbKey
           -Kernel $env:KERNEL -GfxstreamBackend $env:GFXSTREAM_DLL
           -ListUrl https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/images-arm64.json
           -TrustedKey $env:PUBLIC_KEY

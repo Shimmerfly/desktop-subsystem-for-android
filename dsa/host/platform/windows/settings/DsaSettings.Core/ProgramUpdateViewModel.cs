@@ -145,8 +145,29 @@ public sealed class ProgramUpdateViewModel : ObservableObject
         }
     }
 
-    /// <summary>Reads where the update stands from the running service, as a timer does while
-    /// the page is shown. Never starts the service: while setup has stopped it, starting it
+    /// <summary>Takes what the watch of the status said (<see cref="StatusWatch"/>): where the
+    /// update stands, from the service's status, or that the service is away, which matters
+    /// only while an update runs. Starts nothing.</summary>
+    public void Follow(StatusNews news)
+    {
+        switch (news.Kind)
+        {
+            case StatusNewsKind.Status when news.Status is { } status:
+                Take(status.ProgramUpdate);
+                break;
+            case StatusNewsKind.Unreachable when InProgress || _awaySince is not null:
+                GoneAway();
+                break;
+        }
+    }
+
+    /// <summary>Whether the service is away during an update: the page asks
+    /// <see cref="Follow"/> again with the same news once <see cref="RestartLimit"/> has passed,
+    /// so an update whose service never came back says so.</summary>
+    public bool Away => _awaySince is not null;
+
+    /// <summary>Reads where the update stands from the running service, once, as the page does
+    /// when it is shown. Never starts the service: while setup has stopped it, starting it
     /// again would run the old version under setup.</summary>
     public async Task PollAsync()
     {

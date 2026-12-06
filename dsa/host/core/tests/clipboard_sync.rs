@@ -1,8 +1,7 @@
 //! The clipboard loop every host runs in the user's session, against the local API's test
 //! service.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use dsa_host_core::queue;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -57,9 +56,9 @@ fn png(red: u8) -> Vec<u8> {
 
 struct Running {
     androids: Arc<FakeAndroids>,
-    changes: mpsc::Sender<Clip>,
+    changes: queue::Sender<Clip>,
     set: Arc<Mutex<Vec<Clip>>>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     syncing: Option<thread::JoinHandle<()>>,
     _service: RunningService,
 }
@@ -69,21 +68,22 @@ impl Running {
         let (listener, connector) = local::pair();
         let androids = Arc::new(FakeAndroids::default());
         let service = RunningService::start(Box::new(listener), androids.clone());
-        let (changes, receiver) = mpsc::channel();
+        let (changes, receiver) = queue::channel();
         let set = Arc::new(Mutex::new(Vec::new()));
         let mut host = FakeClipboard {
             clip: first,
             set: Arc::clone(&set),
         };
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&stop);
+        let stop = dsa_transport::Stop::new();
+        let flag = stop.clone();
         let syncing = thread::spawn(move || {
             clipboard::sync(
                 Box::new(connector),
                 "test clipboard",
                 &mut host,
                 receiver,
-                flag,
+                &flag,
+                &mut dsa_host_core::follower::NoStarts,
                 &|_| {},
             );
         });
@@ -112,7 +112,7 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.stop();
         if let Some(syncing) = self.syncing.take() {
             let _ = syncing.join();
         }
@@ -243,4 +243,63 @@ fn fr13_text_wins_over_an_image_copied_with_it() {
         Some(Clip::Image(image.into()))
     );
     assert_eq!(clipboard::choose(None, || None), None);
+}
+
+/// A service that is never there.
+struct Away {
+    tries: Arc<Mutex<usize>>,
+}
+
+impl dsa_transport::Connector for Away {
+    fn connect(
+        &mut self,
+        _timeout: Duration,
+    ) -> Result<Box<dyn dsa_transport::Connection>, dsa_transport::TransportError> {
+        *self.tries.lock().unwrap() += 1;
+        Err(dsa_transport::TransportError::Closed)
+    }
+}
+
+/// Says the service started twice, then stops the loop.
+struct TwoStarts {
+    waits: usize,
+    stop: dsa_transport::Stop,
+}
+
+impl dsa_host_core::follower::ServiceStarts for TwoStarts {
+    fn arm(&mut self) {}
+    fn wait(&mut self, _stop: &dsa_transport::Stop) {
+        self.waits += 1;
+        if self.waits == 3 {
+            self.stop.stop();
+        }
+    }
+}
+
+#[test]
+fn nfr3_a_clipboard_that_cannot_reach_the_service_tries_again_only_when_it_starts() {
+    let tries = Arc::new(Mutex::new(0));
+    let stop = dsa_transport::Stop::new();
+    let mut starts = TwoStarts {
+        waits: 0,
+        stop: stop.clone(),
+    };
+    let (_changes, receiver) = queue::channel::<Clip>();
+    let mut host = FakeClipboard::default();
+    let logged = Mutex::new(Vec::new());
+    clipboard::sync(
+        Box::new(Away {
+            tries: Arc::clone(&tries),
+        }),
+        "test clipboard",
+        &mut host,
+        receiver,
+        &stop,
+        &mut starts,
+        &|line| logged.lock().unwrap().push(line.to_string()),
+    );
+    // One try at once, then one after each start the service announced, until the stop.
+    assert_eq!(*tries.lock().unwrap(), 3);
+    assert_eq!(starts.waits, 3);
+    assert_eq!(logged.lock().unwrap().len(), 1, "reported once");
 }

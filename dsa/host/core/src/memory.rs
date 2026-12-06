@@ -208,17 +208,36 @@ impl HostRole {
         }
     }
 
-    fn from_name(name: &str) -> Option<HostRole> {
-        [
-            HostRole::Vm,
-            HostRole::WindowManager,
-            HostRole::Renderer,
-            HostRole::AppWindow,
-            HostRole::Settings,
-            HostRole::Service,
-        ]
-        .into_iter()
-        .find(|role| role.name() == name)
+    /// Every role, in the order [`rank`](Self::rank) gives.
+    pub const ALL: [HostRole; 6] = [
+        HostRole::Vm,
+        HostRole::WindowManager,
+        HostRole::Renderer,
+        HostRole::AppWindow,
+        HostRole::Settings,
+        HostRole::Service,
+    ];
+
+    /// The role [`name`](Self::name) gives, or `None` for a name no role has.
+    pub fn from_name(name: &str) -> Option<HostRole> {
+        HostRole::ALL.into_iter().find(|role| role.name() == name)
+    }
+
+    /// Whether the settings apps' Memory page shows the role's processes, each as a row of
+    /// its own, and counts them in the page's total. The page leaves out the settings app that
+    /// shows it: the page reports the memory DSA holds, not what looking at it costs.
+    ///
+    /// The match names every role, so a new role does not build until it is placed here, and
+    /// no process lands in the page's total without a row.
+    pub fn on_memory_page(self) -> bool {
+        match self {
+            HostRole::Vm
+            | HostRole::WindowManager
+            | HostRole::Renderer
+            | HostRole::AppWindow
+            | HostRole::Service => true,
+            HostRole::Settings => false,
+        }
     }
 
     /// Where the role's processes go in a list: the VM, the window manager, the renderer,
@@ -261,6 +280,12 @@ pub struct HostProcessMemory {
 }
 
 impl HostProcessMemory {
+    /// Its working set without `mapped_kb`: what the settings apps' Memory page shows on the
+    /// process's row.
+    pub fn without_mapped_kb(&self) -> u64 {
+        self.working_set_kb.saturating_sub(self.mapped_kb)
+    }
+
     /// What the process holds for itself: its working set without `mapped_kb` and without
     /// `section_kb`, which another process of the same Android counts.
     pub fn own_kb(&self) -> u64 {
@@ -520,6 +545,18 @@ impl MemorySnapshot {
     /// The host's memory for the user's Android: every process's working set together.
     pub fn host_total_kb(&self) -> u64 {
         self.host.iter().map(|p| p.working_set_kb).sum()
+    }
+
+    /// What the settings apps' Memory page shows as its total: the processes it shows as rows
+    /// ([`HostRole::on_memory_page`]), each as its row shows it
+    /// ([`HostProcessMemory::without_mapped_kb`]). Unlike [`host_total_kb`](Self::host_total_kb)
+    /// it leaves out the settings app.
+    pub fn memory_page_total_kb(&self) -> u64 {
+        self.host
+            .iter()
+            .filter(|p| p.role.on_memory_page())
+            .map(HostProcessMemory::without_mapped_kb)
+            .sum()
     }
 
     /// Of [`host_total_kb`](Self::host_total_kb), the VM's pages of the disk files it maps
@@ -1002,8 +1039,10 @@ pub fn snapshot_json(memory: &MemorySnapshot) -> serde_json::Value {
             "mapped_kb": p.mapped_kb,
             "private_working_set_kb": p.private_working_set_kb,
             "section_kb": p.section_kb,
+            "on_memory_page": p.role.on_memory_page(),
         })).collect::<Vec<_>>(),
         "host_total_kb": memory.host_total_kb(),
+        "memory_page_total_kb": memory.memory_page_total_kb(),
         "host_private_working_set_kb": memory.host_private_working_set_kb(),
         "host_section_kb": memory.host_section_kb(),
         "host_mapped_kb": memory.host_mapped_kb(),
@@ -2145,7 +2184,8 @@ pub fn gpu_process_memory_line(processes: &[GpuMemoryOf]) -> String {
 
 /// How long the window manager waits after the last task window closed before it gives back
 /// the memory it is not using: not at all. Memory no window uses goes back on the trim's next
-/// check, within a second; pages touched again come back from the standby list on their own.
+/// look, which the close of the last window wakes; pages touched again come back from the standby
+/// list on their own.
 pub const IDLE_TRIM_DELAY: Duration = Duration::ZERO;
 
 /// How long after a give-back the window manager gives memory back again while still no task
@@ -2382,5 +2422,49 @@ impl IdleTrim {
             self.last_trim = Some(now);
         }
         due
+    }
+
+    /// The earliest moment one of [`due`](Self::due), [`settled_due`](Self::settled_due),
+    /// [`spare_due`](Self::spare_due) or [`quiet_due`](Self::quiet_due) can next say true, when
+    /// the last frame came `quiet_for` before `now` and no frame comes meanwhile. With
+    /// `quiet_for` `None`, the platform rings the trim itself once no frame has come for
+    /// [`QUIET_TRIM_DELAY`] (an alarm armed once when the frames start,
+    /// [`crate::still_frames`]), so the still screen is left out and frames that keep coming
+    /// wake nothing. The trim sleeps
+    /// until then, or until something it follows changes. `None` when none of them can come
+    /// without a change (a task, the windows shown, a let-go, or a frame after a quiet trim,
+    /// [`waits_for_a_frame`](Self::waits_for_a_frame)).
+    pub fn next_due(&self, now: Instant, quiet_for: Option<Duration>) -> Option<Instant> {
+        let shown = !self.open.is_empty() && !self.all_hidden;
+        let mut next: Option<Instant> = None;
+        let mut take = |at: Instant| next = Some(next.map_or(at, |n| n.min(at)));
+        if let Some(at) = self.let_go_at {
+            take(at + LET_GO_TRIM_DELAY);
+        }
+        if shown {
+            if !self.settled_trimmed {
+                if let Some(since) = self.shown_since {
+                    take(since + SETTLED_TRIM_DELAY);
+                }
+            }
+            // The round starts with the first look while windows are shown.
+            take(self.shown_trim_at.map_or(now, |at| at + self.repeat));
+            if let Some(quiet_for) = quiet_for.filter(|_| !self.quiet_trimmed) {
+                take(now + QUIET_TRIM_DELAY.saturating_sub(quiet_for));
+            }
+        } else if let Some(since) = self.idle_since {
+            take(match (self.trimmed, self.last_trim) {
+                (true, Some(at)) => at + self.repeat,
+                _ => since + self.delay,
+            });
+        }
+        next
+    }
+
+    /// Whether the quiet trim of the windows shown has been taken and only a new frame starts
+    /// the next quiet stretch: the trim asks to be woken by that frame, since no moment is
+    /// known for it.
+    pub fn waits_for_a_frame(&self) -> bool {
+        !self.open.is_empty() && !self.all_hidden && self.quiet_trimmed
     }
 }

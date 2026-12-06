@@ -607,7 +607,28 @@ class WidgetManager(
             return
         }
         started = true
-        if (waiting) log.info("the widget host started")
+        if (waiting || held.isNotEmpty()) log.info("the widget host started")
+        try {
+            showPlaced()
+        } catch (e: Exception) {
+            // The widget host runs: what the host asked meanwhile is still answered below.
+            log.warn("showing the placed widgets after the widget host started failed", e)
+        }
+        missedConnection = false
+        waiting = false
+        val asked = held.toList()
+        held.clear()
+        for (work in asked) {
+            try {
+                work()
+            } catch (e: Exception) {
+                log.warn("a widget request the host made before the widget host started failed", e)
+            }
+        }
+    }
+
+    /** Draws the placed widgets once the widget host runs, and tells a host that missed them. */
+    private fun showPlaced() {
         try {
             needs.putAll(store.needs())
         } catch (e: Exception) {
@@ -620,11 +641,6 @@ class WidgetManager(
             show(id, size)
         }
         if ((waiting || missedConnection) && isConnected()) announce()
-        missedConnection = false
-        waiting = false
-        val asked = held.toList()
-        held.clear()
-        for (work in asked) work()
     }
 
     /**
@@ -643,6 +659,12 @@ class WidgetManager(
             log.warn("${held.size} widget requests wait for the user to be unlocked; answering this one now")
             work()
         } else {
+            // Said once for each wait, so a request the host gives up on leaves a reason.
+            if (held.isEmpty()) {
+                val why = refusal?.let { "Android refused to start it ($it); it is tried again until it starts" }
+                    ?: "it starts once Android says the user is unlocked"
+                log.info("a widget request waits for the widget host to start: $why")
+            }
             held += work
         }
     }

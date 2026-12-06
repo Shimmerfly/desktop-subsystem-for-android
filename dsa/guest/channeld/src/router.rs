@@ -22,6 +22,14 @@
 //!   The host is told again each time it connects. When a process that wants a location
 //!   dies, the host is told what the others still want, and that none is wanted once none
 //!   of them is left, so it stops its location service.
+//! - The daemon keeps what each process uses of Bluetooth (`BluetoothUse`: the agent while an
+//!   app uses Bluetooth, the Bluetooth HAL while Android's stack runs and whether it holds
+//!   something for an app) and tells the host what they use together, again each time it
+//!   connects, and again when a process that used it dies, so the host lets go of its
+//!   Bluetooth once nothing uses it. The processes that use Bluetooth hear the same each time
+//!   it changes, so the agent learns from the HAL when the stack holds something. The host's
+//!   Bluetooth messages go only to the processes that use Bluetooth, not to every listener:
+//!   they carry a device's data, which nothing else in the guest reads.
 //! - The agent says it is there (`AgentConnected`); that stops here. The host hears how far the
 //!   guest has got (`GuestBoot`) each time it connects and on each change: whether Android has
 //!   finished booting, and whether the agent is connected, which ends when its process dies.
@@ -31,6 +39,8 @@
 //! - The host's `DeveloperMode` stops here too: it goes to the platform's developer mode
 //!   switch ([`Router::on_developer_mode`]), which has init start or stop adbd. A guest boots
 //!   with it off; the host says when it is on.
+//! - The host's `DevicePortListening` stops here too: it goes to the platform's count of the
+//!   host's device ports ([`Router::on_device_port`]), which the guest's HALs wait on.
 //! - The host's `FileSharing` goes to the platform's file sharing switch
 //!   ([`Router::on_file_sharing`]), which has init mount or take away the host's folders, and
 //!   on to the listeners too: the agent has the media scanner look at the folders. Its
@@ -49,6 +59,9 @@
 //!   those images ([`Router::on_arm_translation`], [`Router::on_gapps`]) and answers each one.
 //! - So do the host's game controllers: each becomes a gamepad device of the daemon's
 //!   ([`Router::on_gamepads`]), whose rumble goes back to the host.
+//! - The host's key map touches come from the agent alone ([`Router::key_map_touch`]) and go
+//!   to the daemon's key map touchscreen ([`Router::on_key_map_touches`]), a device of its own.
+//!   When the host goes away, or the agent does, every key map touch still down is called off.
 //! - The diagnostics the agent gathers go to the log port ([`Router::divert_diagnostics`]),
 //!   never on the control channel, and only the agent may send them. The guest's log is the
 //!   daemon's own to send; no client may.
@@ -57,6 +70,7 @@
 //! rules run and are tested on any platform. The binder service in `binder` is a thin layer
 //! that turns calls into these.
 
+use crate::to_host::ToHost;
 use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -64,14 +78,16 @@ use std::time::Duration;
 
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
-    AddonImage, AddonImagePart, AddonImageRead, AndroidFiles, ArmTranslationState, Envelope,
-    FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestMemory, GuestSharedMemory,
-    HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
+    AddonImage, AddonImagePart, AddonImageRead, AndroidFiles, ArmTranslationState, BluetoothUse,
+    Envelope, FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestDiskSpace, GuestMemory,
+    GuestSharedMemory, HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
 };
 
 use crate::arm_translation::ArmTranslation;
+use crate::data_disk::DataDisk;
 use crate::gamepad::GamepadDevices;
 use crate::gapps::Gapps;
+use crate::key_map_touch::{KeyMapTouchscreen, TouchAction};
 
 /// The agent's package, which is the name of its process.
 pub const AGENT_PROCESS: &str = "io.github.thisisthepy.dsa.agent";
@@ -209,6 +225,10 @@ struct State {
     /// The interval each process that wants a location asked for, in milliseconds (0 lets
     /// the host choose), by its process ID, while it wants one.
     location_requests: BTreeMap<i32, u32>,
+    /// What each process that uses Bluetooth uses of it, by its process ID, while it does.
+    bluetooth_uses: BTreeMap<i32, BluetoothUse>,
+    /// What they use together, as the processes that use Bluetooth were last told.
+    bluetooth_joint: BluetoothUse,
 }
 
 impl State {
@@ -262,6 +282,54 @@ impl State {
         })
     }
 
+    /// Whether a process that used Bluetooth has no listener any longer; then forgets it.
+    fn bluetooth_left(&mut self) -> bool {
+        let before = self.bluetooth_uses.len();
+        let listeners = &self.listeners;
+        self.bluetooth_uses
+            .retain(|pid, _| listeners.iter().any(|s| s.peer.0 == *pid));
+        self.bluetooth_uses.len() != before
+    }
+
+    /// What the processes use of Bluetooth together.
+    fn bluetooth_together(&self) -> BluetoothUse {
+        BluetoothUse {
+            radio: self.bluetooth_uses.values().any(|u| u.radio),
+            hal: self.bluetooth_uses.values().any(|u| u.hal),
+            busy: self.bluetooth_uses.values().any(|u| u.busy),
+        }
+    }
+
+    /// Tells the processes that use Bluetooth what they use together when that changed, so
+    /// the agent hears from the HAL that Android's stack holds something for an app.
+    fn tell_bluetooth_users(&mut self) {
+        let together = self.bluetooth_together();
+        if together != self.bluetooth_joint {
+            self.bluetooth_joint = together;
+            let frame = dsa_protocol::encode(&Envelope {
+                body: Some(Body::BluetoothUse(together)),
+            });
+            self.deliver_bluetooth(&frame);
+        }
+    }
+
+    /// What the processes use of Bluetooth together, as the frame the host is told.
+    fn bluetooth_used(&self) -> Vec<u8> {
+        let using = self.bluetooth_together();
+        dsa_protocol::encode(&Envelope {
+            body: Some(Body::BluetoothUse(using)),
+        })
+    }
+
+    /// Hands `frame` to the listeners of the processes that use Bluetooth, and drops those
+    /// whose process is gone.
+    fn deliver_bluetooth(&mut self, frame: &[u8]) {
+        let users = &self.bluetooth_uses;
+        self.listeners.retain(|s| {
+            !users.contains_key(&s.peer.0) || s.listener.deliver(frame) != Delivery::Gone
+        });
+    }
+
     /// Whether the agent's listener is gone, which ends its connection; then forgets it.
     fn agent_left(&mut self) -> bool {
         let gone = self
@@ -276,10 +344,12 @@ impl State {
 
 /// Routes frames between the host connection and the guest's listeners.
 pub struct Router {
-    to_host: Sender<Vec<u8>>,
+    to_host: ToHost,
     state: Mutex<State>,
     agent_check: AgentCheck,
     developer_mode: Option<DeveloperModeSwitch>,
+    /// Counts the device ports the host starts listening on, for the HALs that wait on it.
+    device_port: Option<DevicePortSwitch>,
     /// Mounts or takes away the host's folders, as the host says.
     file_sharing: Option<FileSharingSwitch>,
     /// Serves the shared storage to the host, as the host asks.
@@ -299,6 +369,10 @@ pub struct Router {
     dax_share: Option<DaxShareSource>,
     /// The gamepad devices of the host's controllers.
     gamepads: Option<Arc<GamepadDevices>>,
+    /// The touchscreen the host's key map touches on.
+    key_map_touches: Option<Arc<KeyMapTouchscreen>>,
+    /// Sizes /data and its reserve as the host says, and says how /data stands.
+    data_disk: Option<Arc<DataDisk>>,
     /// Drives the kernel's su guard for the host's root elevation config.
     root_elevation: Option<RootElevationSwitch>,
     /// The su relay, which the host's su decisions answer.
@@ -313,6 +387,9 @@ pub struct Router {
 
 /// Turns the guest's developer mode (adbd) on or off, as the host says.
 type DeveloperModeSwitch = Box<dyn Fn(bool) + Send + Sync>;
+
+/// Counts a device port the host has just started listening on.
+type DevicePortSwitch = Box<dyn Fn(u32) + Send + Sync>;
 
 /// Mounts the host's folders the host shares, and takes the others away.
 type FileSharingSwitch = Box<dyn Fn(&FileSharing) + Send + Sync>;
@@ -343,7 +420,7 @@ impl Router {
     /// A router that hands the host's share of guest frames to `to_host`, the channel the
     /// connection pump drains. `agent_check` says whether a caller is the agent.
     pub fn new(
-        to_host: Sender<Vec<u8>>,
+        to_host: ToHost,
         agent_check: impl Fn(Peer) -> Result<(), String> + Send + Sync + 'static,
     ) -> Router {
         Router {
@@ -351,6 +428,7 @@ impl Router {
             state: Mutex::new(State::default()),
             agent_check: Box::new(agent_check),
             developer_mode: None,
+            device_port: None,
             file_sharing: None,
             android_files: None,
             host_certificates: None,
@@ -360,6 +438,8 @@ impl Router {
             google_device_id: None,
             dax_share: None,
             gamepads: None,
+            key_map_touches: None,
+            data_disk: None,
             root_elevation: None,
             su_relay: None,
             diagnostics: Mutex::new(None),
@@ -414,6 +494,13 @@ impl Router {
     /// when they turn it off.
     pub fn on_developer_mode(mut self, switch: impl Fn(bool) + Send + Sync + 'static) -> Router {
         self.developer_mode = Some(Box::new(switch));
+        self
+    }
+
+    /// Hands each device port the host starts listening on to `switch`, which counts it where
+    /// the guest's HALs wait for it.
+    pub fn on_device_port(mut self, switch: impl Fn(u32) + Send + Sync + 'static) -> Router {
+        self.device_port = Some(Box::new(switch));
         self
     }
 
@@ -506,6 +593,90 @@ impl Router {
     pub fn on_gamepads(mut self, devices: Arc<GamepadDevices>) -> Router {
         self.gamepads = Some(devices);
         self
+    }
+
+    /// Puts the host's key map touches, which the agent passes on, on `touchscreen`. Without
+    /// one the agent is refused, and sends them as fingers.
+    pub fn on_key_map_touches(mut self, touchscreen: Option<Arc<KeyMapTouchscreen>>) -> Router {
+        self.key_map_touches = touchscreen;
+        self
+    }
+
+    /// The agent passes on a touch of the host's key map: `pointer_id` does `action` (0 down,
+    /// 1 move, 2 up, 3 cancel) at (`x`, `y`), fractions of the display. Only the agent may.
+    pub fn key_map_touch(
+        &self,
+        sender: Peer,
+        pointer_id: i32,
+        action: i32,
+        x: f32,
+        y: f32,
+    ) -> Result<(), SendError> {
+        (self.agent_check)(sender).map_err(|why| {
+            SendError::NotAllowed(format!(
+                "only the agent passes on the key map's touches: {why}"
+            ))
+        })?;
+        let action = TouchAction::from_call(action)
+            .ok_or_else(|| SendError::Malformed(format!("{action} is not a touch's action")))?;
+        let touchscreen = self.key_map_touches.as_ref().ok_or_else(|| {
+            SendError::NotAllowed("this guest has no key map touchscreen".to_string())
+        })?;
+        touchscreen
+            .touch(pointer_id, action, x, y)
+            .map_err(SendError::NotAllowed)
+    }
+
+    /// The host went away: no window it showed lifts the key map's touches any more.
+    pub fn host_lost(&self) {
+        if let Some(touchscreen) = &self.key_map_touches {
+            touchscreen.cancel_all("lost the host");
+        }
+    }
+
+    /// Hands the host's messages about /data's space to `disk`, which answers the host itself.
+    pub fn on_data_disk(mut self, disk: Arc<DataDisk>) -> Router {
+        self.data_disk = Some(disk);
+        self
+    }
+
+    /// The guest wrote to the host's volume outside /data (zram's backing disk): the host is
+    /// told how /data stands, so it sizes the reserve for what its volume has left.
+    pub fn disk_written_elsewhere(&self) {
+        if let Some(disk) = &self.data_disk {
+            disk.tell_host();
+        }
+    }
+
+    /// Android's own writes took a step of the free space the host last gave /data (the
+    /// kernel's free space watch fired): the host is told how /data stands, so its answer
+    /// comes from the volume as it is now.
+    pub fn disk_free_space_taken(&self) {
+        if let Some(disk) = &self.data_disk {
+            disk.tell_host();
+        }
+    }
+
+    /// Takes the host's message about /data's space `body`, and says whether it was one. A
+    /// guest without the handler answers the host's question with why, so the host leaves its
+    /// free space as it is.
+    fn data_disk_message(&self, body: &Body) -> bool {
+        if let Some(disk) = &self.data_disk {
+            return disk.handle(body);
+        }
+        match body {
+            Body::GuestDiskSpaceQuery(_) => {
+                let _ = self.to_host.send(dsa_protocol::encode(&Envelope {
+                    body: Some(Body::GuestDiskSpace(GuestDiskSpace {
+                        error: "this guest does not size /data to the host's volume".into(),
+                        ..GuestDiskSpace::default()
+                    })),
+                }));
+                true
+            }
+            Body::GuestDiskReserve(_) => true,
+            _ => false,
+        }
     }
 
     /// Acts on the host's game controller message `body`, and says whether it was one. A guest
@@ -676,9 +847,17 @@ impl Router {
     fn tell_host_of_departures(&self, state: &mut State) {
         if state.agent_left() {
             let _ = self.to_host.send(state.boot_report());
+            // The agent that passed the key map's touches on is gone, and their lifts with it.
+            if let Some(touchscreen) = &self.key_map_touches {
+                touchscreen.cancel_all("the agent is gone");
+            }
         }
         if state.location_left() {
             let _ = self.to_host.send(state.location_wanted());
+        }
+        if state.bluetooth_left() {
+            let _ = self.to_host.send(state.bluetooth_used());
+            state.tell_bluetooth_users();
         }
     }
 
@@ -750,6 +929,13 @@ impl Router {
             self.set_developer_mode(mode.on);
             return;
         }
+        if let Some(Body::DevicePortListening(listening)) = &body {
+            // For the daemon alone, like developer mode: the HALs hear of it through the count.
+            if let Some(switch) = &self.device_port {
+                switch(listening.port);
+            }
+            return;
+        }
         if let Some(Body::AndroidFiles(files)) = &body {
             // For the daemon alone, like developer mode.
             if let Some(switch) = &self.android_files {
@@ -808,6 +994,10 @@ impl Router {
             if self.gamepad_message(body) {
                 return;
             }
+            // For the daemon alone: it sizes /data and its reserve.
+            if self.data_disk_message(body) {
+                return;
+            }
         }
         if let Some(Body::TasksShown(shown)) = &body {
             // The reclaim keeps less cache for a task the user cannot see, and the agent trims
@@ -826,6 +1016,24 @@ impl Router {
             Some(Body::ScreenState(screen)) => state.screen_off = !screen.on,
             Some(Body::HostMemory(memory)) => state.host_memory_low = memory.low,
             Some(Body::PowerState(_)) => state.power_state = Some(frame.to_vec()),
+            Some(
+                Body::HostBluetoothAdapter(_)
+                | Body::BluetoothAdvertisement(_)
+                | Body::BluetoothFound(_)
+                | Body::BluetoothConnected(_)
+                | Body::BluetoothLinkLost(_)
+                | Body::BluetoothGattResult(_)
+                | Body::BluetoothGattValue(_)
+                | Body::BluetoothRfcommOpened(_)
+                | Body::BluetoothRfcommData(_)
+                | Body::BluetoothRfcommClose(_)
+                | Body::BluetoothPaired(_)
+                | Body::BluetoothName(_),
+            ) => {
+                state.deliver_bluetooth(frame);
+                self.tell_host_of_departures(&mut state);
+                return;
+            }
             _ => {}
         }
         state.deliver(frame, None);
@@ -852,6 +1060,9 @@ impl Router {
         }
         if !state.location_requests.is_empty() {
             let _ = self.to_host.send(state.location_wanted());
+        }
+        if !state.bluetooth_uses.is_empty() {
+            let _ = self.to_host.send(state.bluetooth_used());
         }
         for frame in state.apps.values() {
             let _ = self.to_host.send(frame.clone());
@@ -1048,6 +1259,19 @@ impl Router {
                 }
                 // The host hears what every process wants together, not this one alone.
                 frame = state.location_wanted();
+            }
+            Some(Body::BluetoothUse(using)) => {
+                // Kept only for a process that listens, so its death can be seen.
+                let listens = state.listeners.iter().any(|s| s.peer == sender);
+                if (using.radio || using.hal || using.busy) && listens {
+                    state.bluetooth_uses.insert(sender.0, using);
+                } else {
+                    state.bluetooth_uses.remove(&sender.0);
+                }
+                // The host hears what every process uses together, not this one alone, and so
+                // do the processes that use it.
+                frame = state.bluetooth_used();
+                state.tell_bluetooth_users();
             }
             Some(Body::PowerHint(hint)) if hint.kind == PowerHintKind::Mode as i32 => {
                 if !hint.enabled {

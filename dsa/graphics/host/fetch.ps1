@@ -123,6 +123,12 @@ git -C $GfxstreamDir clean -fdx
 # never logged.
 # Without 0049 the renderer cannot hand back what its command pool grew to, so after an app
 # closes while other windows stay open, that memory stays.
+# Without 0050 the renderer cannot tell whether its trim still has something to wait for, so it
+# would have to look every second for as long as it runs, Android dozing or not.
+# Without 0051 the guest sees every memory heap over 2 GiB as 2 GiB, and a game's allocator runs
+# out of memory the GPU still has.
+# Without 0052 a driver that reports every device-local type host visible leaves the guest no type
+# an app need not map, and every image lands in host-visible memory.
 # A patch that does not apply stops the fetch.
 $PatchDir = Join-Path $RepoRoot "dsa/graphics/patches"
 $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
@@ -170,7 +176,10 @@ $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0046-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0047-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0048-*.patch") +
-    @(Get-ChildItem -Path $PatchDir -Filter "0049-*.patch")
+    @(Get-ChildItem -Path $PatchDir -Filter "0049-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0050-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0051-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0052-*.patch")
 foreach ($Patch in $Patches) {
     Write-Host "Applying patch: $($Patch.Name)"
     git -C $GfxstreamDir apply --recount $Patch.FullName

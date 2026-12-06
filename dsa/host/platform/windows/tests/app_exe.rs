@@ -523,8 +523,9 @@ fn fr7_a_program_that_ran_without_its_icon_takes_it_when_its_window_host_ends() 
     launcher.ended("com.example.clock", Some(&clock()));
     // Still the window host's own icon, with all its sizes.
     assert!(resource(&program, RT_ICON, 2, 0).is_some());
+    // The process ends, letting the file go, and the window manager hears of its end.
     drop(held);
-    launcher.tick();
+    launcher.exited("com.example.clock");
     assert_eq!(resource(&program, RT_ICON, 1, 0), Some(png()));
     assert_eq!(resource(&program, RT_ICON, 2, 0), None);
 }
@@ -827,7 +828,9 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
         .spawn()
         .unwrap();
 
-    let (mut connection, _) = listener.accept(WAIT).expect("the window host connects");
+    let (mut connection, _) = listener
+        .accept(Some(WAIT))
+        .expect("the window host connects");
     let attach = accept_window_host(&mut *connection, "test", WAIT).unwrap();
     assert_eq!(attach.package_name, "com.example.clock");
     assert_eq!(attach.process_id, child.id());

@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dsa_host_core::compositor::idle_device::remade_line;
+use dsa_host_core::queue::{Bell, Bells};
 
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, E_FAIL, HANDLE, HMODULE, LUID};
@@ -26,10 +27,11 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11CreateDevice, ID3D11Device, ID3D11Device4, ID3D11DeviceContext, ID3D11Multithread,
+    ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_RESOURCE_MISC_SHARED,
+    D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
@@ -39,7 +41,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SHARED_RESOURCE_WRITE,
 };
 
-use super::device_recovery::{MakeDevices, Recovering, Removable};
+use super::device_recovery::{Held, MakeDevices, Recovering, Removable};
 
 thread_local! {
     /// Set on a thread that makes the devices ahead of a window's first frame
@@ -50,23 +52,147 @@ thread_local! {
 /// Where a line about the devices goes.
 type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Who is told when the devices are made or a GPU reset removes them, so the window manager
+/// looks at them then rather than asking them on a timer.
+#[derive(Default)]
+pub(super) struct Changes(Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>);
+
+impl Changes {
+    fn add(&self, changed: Arc<dyn Fn() + Send + Sync>) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(changed);
+    }
+
+    fn ring(&self) {
+        let told = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for changed in told {
+            changed();
+        }
+    }
+}
+
 /// `make`, timed: when the devices are made again after [`Gpu::release_idle`] let them go,
-/// `log` is told how long it took.
+/// `log` is told how long it took. Each make rings `made` and tells `changes`.
 fn timed(
     make: impl Fn() -> Result<Devices, String> + Send + Sync + 'static,
     released: Arc<AtomicBool>,
+    made: Arc<Bells>,
+    changes: Arc<Changes>,
     log: Option<Log>,
 ) -> MakeDevices<Devices> {
     Box::new(move || {
         let started = Instant::now();
-        let made = make()?;
+        let devices = make()?;
         if released.swap(false, Ordering::SeqCst) {
             if let Some(log) = &log {
                 log(&remade_line(started.elapsed(), AHEAD.with(Cell::get)));
             }
         }
-        Ok(made)
+        made.ring();
+        changes.ring();
+        Ok(devices)
     })
+}
+
+/// The event Direct3D sets when the driver removes a device (a GPU reset, a driver update, the
+/// GPU taken away), waited for on Windows' thread pool, which then tells the device's
+/// [`Changes`]. Dropping it ends the wait, after a callback under way has returned.
+struct RemovedWatch {
+    device: ID3D11Device4,
+    cookie: u32,
+    event: windows_sys::Win32::Foundation::HANDLE,
+    wait: windows_sys::Win32::Foundation::HANDLE,
+    changes: *const Changes,
+}
+
+// SAFETY: the device is free-threaded, the handles are kernel handles, and `changes` is an
+// `Arc` this owns, only read.
+unsafe impl Send for RemovedWatch {}
+unsafe impl Sync for RemovedWatch {}
+
+/// The thread pool's callback: the device was removed.
+unsafe extern "system" fn device_removed(context: *mut std::ffi::c_void, _timed_out: bool) {
+    // SAFETY: the `Changes` the watch holds, which lives until the wait is unregistered and
+    // every callback has returned.
+    let changes = unsafe { &*(context as *const Changes) };
+    changes.ring();
+}
+
+impl RemovedWatch {
+    /// Follows `device`'s removal, telling `changes`. `None` when the system cannot say (a
+    /// Direct3D 11 runtime older than 11.4): the device is then asked at each look, and a
+    /// failed call on it finds the removal as it always did.
+    fn start(device: &ID3D11Device, changes: &Arc<Changes>) -> Option<RemovedWatch> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            CreateEventW, RegisterWaitForSingleObject, INFINITE, WT_EXECUTEONLYONCE,
+        };
+        let device = device.cast::<ID3D11Device4>().ok()?;
+        // SAFETY: an unnamed auto-reset event, not signalled.
+        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        if event.is_null() {
+            return None;
+        }
+        // SAFETY: an event this owns; Direct3D sets it when the device is removed.
+        let cookie = match unsafe {
+            device.RegisterDeviceRemovedEvent(windows::Win32::Foundation::HANDLE(event))
+        } {
+            Ok(cookie) => cookie,
+            Err(_) => {
+                // SAFETY: the event created above.
+                unsafe { CloseHandle(event) };
+                return None;
+            }
+        };
+        let changes = Arc::into_raw(Arc::clone(changes));
+        let mut wait = std::ptr::null_mut();
+        // SAFETY: a valid event, a callback of the right signature and a context that outlives
+        // the wait (released in Drop, after the wait is unregistered).
+        let registered = unsafe {
+            RegisterWaitForSingleObject(
+                &mut wait,
+                event,
+                Some(device_removed),
+                changes as *const std::ffi::c_void,
+                INFINITE,
+                WT_EXECUTEONLYONCE,
+            )
+        } != 0;
+        if !registered {
+            // SAFETY: what was made above, which nothing else holds.
+            unsafe {
+                device.UnregisterDeviceRemoved(cookie);
+                CloseHandle(event);
+                drop(Arc::from_raw(changes));
+            }
+            return None;
+        }
+        Some(RemovedWatch {
+            device,
+            cookie,
+            event,
+            wait,
+            changes,
+        })
+    }
+}
+
+impl Drop for RemovedWatch {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Threading::UnregisterWaitEx;
+        // SAFETY: the wait, registration and event `start` made, each ended once.
+        // INVALID_HANDLE_VALUE returns only after a callback under way has finished, so the
+        // context is free after it.
+        unsafe {
+            UnregisterWaitEx(self.wait, INVALID_HANDLE_VALUE);
+            self.device.UnregisterDeviceRemoved(self.cookie);
+            CloseHandle(self.event);
+            drop(Arc::from_raw(self.changes));
+        }
+    }
 }
 
 fn failed(what: &str, error: windows::core::Error) -> String {
@@ -81,6 +207,8 @@ pub struct Devices {
     pub(super) factory: IDXGIFactory2,
     /// Whether the device is on the GPU the renderer named; frames cannot cross GPUs.
     on_renderer_gpu: bool,
+    /// Tells the window manager when the driver removes the device.
+    _removed: Option<RemovedWatch>,
 }
 
 // SAFETY: the Direct3D 11 device and the DXGI factory are free-threaded. The immediate
@@ -103,6 +231,11 @@ pub struct Gpu {
     /// Set when the devices were let go of while no window existed; the next make says how
     /// long it took.
     released: Arc<AtomicBool>,
+    /// Rung each time devices are made, for the trim, which lets go of them again while
+    /// Android is stopped or no window exists.
+    made: Arc<Bells>,
+    /// Told when devices are made or removed.
+    changes: Arc<Changes>,
 }
 
 impl Gpu {
@@ -110,12 +243,47 @@ impl Gpu {
     /// GPU, else on the software rasteriser. A GPU reset makes them again the same way.
     pub fn new(luid: Option<[u8; 8]>) -> Result<Arc<Gpu>, String> {
         let released = Arc::new(AtomicBool::new(false));
+        let made = Arc::new(Bells::default());
+        let changes = Arc::new(Changes::default());
+        let removed = Arc::clone(&changes);
         let devices = Recovering::new(timed(
-            move || Devices::new(luid),
+            move || Devices::new(luid, &removed),
             Arc::clone(&released),
+            Arc::clone(&made),
+            Arc::clone(&changes),
             None,
         ))?;
-        Ok(Arc::new(Gpu { devices, released }))
+        Ok(Arc::new(Gpu {
+            devices,
+            released,
+            made,
+            changes,
+        }))
+    }
+
+    /// Rings `bell` each time devices are made from now on.
+    pub fn ring_on_make(&self, bell: &Bell) {
+        self.made.add(bell.clone());
+    }
+
+    /// Calls `changed` each time devices are made, and when the driver removes them (a GPU
+    /// reset), from whichever thread found it: the window manager then asks them what
+    /// happened ([`recover`](Self::recover)).
+    pub fn on_change(&self, changed: Arc<dyn Fn() + Send + Sync>) {
+        self.changes.add(changed);
+    }
+
+    /// Rings `bell` when the last thing made on the devices goes after a
+    /// [`park`](Self::park) or [`release_idle`](Self::release_idle) found them held, so the
+    /// release is tried again then.
+    pub fn ring_on_free(&self, bell: &Bell) {
+        self.devices.ring_on_free(bell);
+    }
+
+    /// Whether the last thing made on the devices went since the last call, after a release
+    /// found them held.
+    pub fn take_freed(&self) -> bool {
+        self.devices.take_freed()
     }
 
     /// Makes no devices until a window or a frame needs them, and then on the GPU `luid` names
@@ -129,19 +297,29 @@ impl Gpu {
         let log: Log = Arc::from(log);
         let said = Arc::clone(&log);
         let released = Arc::new(AtomicBool::new(false));
+        let made = Arc::new(Bells::default());
+        let changes = Arc::new(Changes::default());
+        let removed = Arc::clone(&changes);
         let devices = Recovering::lazy(timed(
             move || {
                 let wanted = luid();
-                let devices = Devices::new(wanted)?;
+                let devices = Devices::new(wanted, &removed)?;
                 if wanted.is_some() && !devices.on_renderer_gpu {
                     said("the renderer's GPU was not found; task windows may stay empty");
                 }
                 Ok(devices)
             },
             Arc::clone(&released),
+            Arc::clone(&made),
+            Arc::clone(&changes),
             Some(log),
         ));
-        Arc::new(Gpu { devices, released })
+        Arc::new(Gpu {
+            devices,
+            released,
+            made,
+            changes,
+        })
     }
 
     /// Whether the device is on the GPU the renderer named; frames cannot cross GPUs. `None`
@@ -156,7 +334,7 @@ impl Gpu {
     }
 
     /// The current devices and their generation, made now when there are none.
-    pub fn devices(&self) -> Result<(Arc<Devices>, u64), String> {
+    pub fn devices(&self) -> Result<(Arc<Held<Devices>>, u64), String> {
         self.devices.current()
     }
 
@@ -252,7 +430,7 @@ impl Gpu {
 }
 
 impl Devices {
-    fn new(luid: Option<[u8; 8]>) -> Result<Devices, String> {
+    fn new(luid: Option<[u8; 8]>, changes: &Arc<Changes>) -> Result<Devices, String> {
         // SAFETY: plain COM calls; every out pointer is a local.
         unsafe {
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))
@@ -302,11 +480,13 @@ impl Devices {
                         if let Ok(multithread) = context.cast::<ID3D11Multithread>() {
                             let _ = multithread.SetMultithreadProtected(true);
                         }
+                        let removed = RemovedWatch::start(&device, changes);
                         return Ok(Devices {
                             device,
                             context: Mutex::new(context),
                             factory,
                             on_renderer_gpu,
+                            _removed: removed,
                         });
                     }
                     Err(error) => last_error = Some(error),
@@ -411,7 +591,7 @@ pub struct SharedTexture {
     generation: u64,
     /// The devices it was made on, held so they are not let go of while no window exists
     /// but this texture does; dropped after the texture.
-    _devices: Option<Arc<Devices>>,
+    _devices: Option<Arc<Held<Devices>>>,
 }
 
 // SAFETY: a Direct3D 11 resource may be used from any thread; the handle is a kernel handle.

@@ -113,10 +113,13 @@ message SetTitle {
 }
 
 // Window manager to window host: Android resized the task; the window's client area follows.
+// With `turn`, the window turns instead to the orientation its task's top activity declares, or
+// back from it: it takes the size with its centre kept, within its monitor's work area.
 message SetSize {
   int32 task_id = 1;
   uint32 width = 2;
   uint32 height = 3;
+  bool turn = 4;
 }
 
 // Window manager to window host: the task ended; close its window.
@@ -267,6 +270,29 @@ message WindowShown {
   bool shown = 2;
 }
 
+// Window host to window manager: the task's window keeps the size the desktop gave it
+// (`held`: it is maximised, snapped or full screen) whatever size Android gives its task, or
+// takes the size of its task's frames again. A window that keeps its size ignores the window
+// manager's resizes, so the window manager asks Android for the window's size once more
+// rather than fall back to the size the task kept. A window that opens does not keep its
+// size until it says so.
+message WindowHeld {
+  int32 task_id = 1;
+  bool held = 2;
+}
+
+// Window host to window manager: the largest client area the task's window can have within its
+// monitor's work area, with its frame around it, in client pixels. Sent when the window opens
+// and whenever that changes: a move to another monitor, a change of scale or of the work area.
+// A window that turns to the orientation its task's top activity declares takes no more than
+// this, so the size Android is told in advance for such a turn is the size the window takes. A
+// window host that cannot know its monitor's work area does not send it.
+message WindowRoom {
+  int32 task_id = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+}
+
 // Window host to window manager: the task's window draws its title bar over the top
 // `height` client pixels, where the app's content continues underneath. Sent when the window
 // opens and whenever the height changes (a move to a monitor of another scale, a change of
@@ -410,7 +436,8 @@ enum WindowMode {
   // An ordinary window with a title bar, which the user moves and resizes.
   WINDOW_MODE_NORMAL = 0;
   // The window covers its whole monitor, as the app asked and the user's setting says, or as
-  // the user's F11 chose. Its title bar shows only while the pointer is at the top edge.
+  // the user's F11 chose. Its title bar is hidden; Alt pressed and released shows it, and so
+  // does the pointer at the top edge while SetWindowMode.top_edge_reveal is on.
   WINDOW_MODE_FULLSCREEN = 1;
   // The app went into picture-in-picture: a small window that stays above the others.
   WINDOW_MODE_PICTURE_IN_PICTURE = 2;
@@ -456,6 +483,10 @@ message SetWindowMode {
   WindowMode mode = 2;
   // Whether the user may resize the window: off when the user's settings for the app say so.
   bool resizable = 3;
+  // Whether the window, while it fills its monitor, shows its title bar when the pointer
+  // reaches the top edge, as the user's settings for the app say. Off, only Alt pressed and
+  // released brings it out there, and Esc takes it away.
+  bool top_edge_reveal = 4;
 }
 
 // Window manager to window host: the window opened for task `task_id` shows task
@@ -619,5 +650,7 @@ message Envelope {
     SetOverlay set_overlay = 66;
     SurfaceCall surface_call = 67;
     SurfaceAnswer surface_answer = 68;
+    WindowHeld window_held = 69;
+    WindowRoom window_room = 70;
   }
 }

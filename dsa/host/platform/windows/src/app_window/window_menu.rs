@@ -452,7 +452,15 @@ pub unsafe fn show(hwnd: HWND, opening: Opening, cell: (i32, i32, u32, u32), res
     };
     let language = crate::ui_language::user_language();
     let text = window_text(language);
-    let menu = entries(&state, &text, &system_menu::menu_text(language));
+    let mut menu = entries(&state, &text, &system_menu::menu_text(language));
+    // The key map's editor, which opens over the game.
+    menu.push(MenuEntry::Item(
+        MenuItem::new(
+            super::key_mapping::MENU_COMMAND,
+            dsa_host_core::ui_text::key_map::key_map_text(language).menu_item,
+        )
+        .with_shortcut(dsa_host_core::key_map::MapShortcut::Edit.keys()),
+    ));
     let (x, y) = anchor_point(hwnd, opening, cell_bottom_left);
     let chosen = crate::compositor::fluent_menu::show(crate::compositor::fluent_menu::Request {
         owner: hwnd as isize,

@@ -273,6 +273,17 @@ public class StopReasonTextTests
         Assert.True(strings.ContainsKey("LastReasonCopy.ToolTip"), $"{file} has no copy label");
     }
 
+    [Theory]
+    [InlineData("the guest did not start: Android's image did not pass verified boot, so it was not started: boot does not have the hash its vbmeta records")]
+    // The reason after it names a disk that could not be read; that is still the verification's.
+    [InlineData("the guest did not start: Android's image did not pass verified boot, so it was not started: cannot read the system disk: not enough space")]
+    public async Task Fr36_a_boot_the_host_refused_to_verify_gets_its_own_sentence(string reason)
+    {
+        var vm = await General(reason);
+        Assert.Equal(StopReasonText.NotVerified, vm.LastReason);
+        Assert.Equal(reason, vm.LastReasonDetail);
+    }
+
     [Fact]
     public void Fr17_korean_sentences_end_formally()
     {

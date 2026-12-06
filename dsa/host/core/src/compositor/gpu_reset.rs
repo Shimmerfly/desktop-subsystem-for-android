@@ -264,6 +264,16 @@ impl GpuResetWindows {
             .collect()
     }
 
+    /// When [`tick`](Self::tick) has a window to close next, if its app does not come back
+    /// first: the earliest a kept window has waited [`RELAUNCH_WAIT`]. `None` while no window
+    /// is kept.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.kept
+            .values()
+            .map(|kept| kept.since + RELAUNCH_WAIT)
+            .min()
+    }
+
     /// Every task is gone (the guest cannot be reached): the kept windows close too.
     pub fn close_all(&mut self) -> Vec<WindowChange> {
         let kept: Vec<i32> = self.kept.keys().copied().collect();
@@ -327,6 +337,15 @@ impl GpuResetWindows {
                 width,
                 height,
             },
+            WindowChange::Turn {
+                task_id,
+                width,
+                height,
+            } => WindowChange::Turn {
+                task_id: window(task_id),
+                width,
+                height,
+            },
             WindowChange::Close { task_id } => WindowChange::Close {
                 task_id: window(task_id),
             },
@@ -361,10 +380,12 @@ impl GpuResetWindows {
                 task_id,
                 mode,
                 resizable,
+                top_edge_reveal,
             } => WindowChange::Mode {
                 task_id: window(task_id),
                 mode,
                 resizable,
+                top_edge_reveal,
             },
             WindowChange::CaptionMode {
                 task_id,
@@ -415,6 +436,12 @@ fn with_task_id(report: FromHost, task_id: i32) -> FromHost {
         FromHost::Focus { focused, .. } => FromHost::Focus { task_id, focused },
         FromHost::Dragging { dragging, .. } => FromHost::Dragging { task_id, dragging },
         FromHost::Shown { shown, .. } => FromHost::Shown { task_id, shown },
+        FromHost::Held { held, .. } => FromHost::Held { task_id, held },
+        FromHost::Room { width, height, .. } => FromHost::Room {
+            task_id,
+            width,
+            height,
+        },
         FromHost::Caption { band, .. } => FromHost::Caption { task_id, band },
         FromHost::MenuChosen { action, .. } => FromHost::MenuChosen { task_id, action },
         FromHost::MediaButton { button, .. } => FromHost::MediaButton { task_id, button },
@@ -585,6 +612,18 @@ mod tests {
             vec![WindowChange::Close { task_id: 9 }]
         );
         assert!(!resets.is_kept(9));
+    }
+
+    #[test]
+    fn nfr3_a_kept_window_is_due_once_when_its_app_had_its_time() {
+        let now = Instant::now();
+        let (_, mut resets) = attached(now);
+        assert_eq!(resets.next_due(), None, "nothing is kept");
+        resets.gpu_reset(now);
+        resets.guest_changes(vec![WindowChange::Close { task_id: 9 }], now);
+        assert_eq!(resets.next_due(), Some(now + RELAUNCH_WAIT));
+        resets.tick(now + RELAUNCH_WAIT);
+        assert_eq!(resets.next_due(), None, "closed, nothing waits");
     }
 
     #[test]

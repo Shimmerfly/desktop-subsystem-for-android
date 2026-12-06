@@ -19,7 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::mpsc::Receiver;
+
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control;
@@ -1589,6 +1589,21 @@ impl ClientPresence {
         self.last_asked = None;
         std::mem::replace(&mut self.active, false).then_some(PresenceChange::Stop)
     }
+
+    /// When [`poll`](Self::poll) may next say stop, for a watch that sleeps until then and
+    /// not on a timer: `None` while nothing is watched, or while a client listens (only its
+    /// going, which wakes the watch, can start the grace). A client's going should be told
+    /// with one `poll` while it still listened, so the grace starts then.
+    pub fn due(&self, listening: bool) -> Option<Instant> {
+        if !self.active || listening {
+            return None;
+        }
+        Some(
+            self.last_asked
+                .and_then(|at| at.checked_add(self.grace))
+                .unwrap_or_else(Instant::now),
+        )
+    }
 }
 
 /// The least time between two one-off reads of a window's tree for a client that is not an
@@ -1735,13 +1750,21 @@ impl ClientDemand {
     pub fn end(&mut self) -> Option<PresenceChange> {
         self.presence.end()
     }
+
+    /// When [`poll`](Self::poll) may next stop the continuous watch for quiet, for a window
+    /// that looks then and not on a timer ([`ClientPresence::due`]): `None` while no watch
+    /// runs, or while a client listens. An assistive technology that goes is an event of its
+    /// own (a setting change, a client that stops listening), not a time.
+    pub fn due(&self, listening: bool) -> Option<Instant> {
+        self.presence.due(listening)
+    }
 }
 
 /// A watch on one task's tree, from the session: what the guest sends about the task, until
 /// the watch is dropped. Dropping the last watch of a task tells the guest to stop reading it.
 pub struct AccessibilityWatch {
     /// The trees and action results the guest sends for the task.
-    pub updates: Receiver<GuestAccessibility>,
+    pub updates: crate::queue::Receiver<GuestAccessibility>,
     on_end: Option<Box<dyn FnOnce() + Send>>,
     on_listening: Option<Box<dyn Fn(bool) + Send>>,
 }
@@ -1749,7 +1772,7 @@ pub struct AccessibilityWatch {
 impl AccessibilityWatch {
     /// A watch that receives on `updates` and runs `on_end` once it is dropped.
     pub fn new(
-        updates: Receiver<GuestAccessibility>,
+        updates: crate::queue::Receiver<GuestAccessibility>,
         on_end: impl FnOnce() + Send + 'static,
     ) -> AccessibilityWatch {
         AccessibilityWatch {

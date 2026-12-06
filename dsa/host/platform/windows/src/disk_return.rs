@@ -1,0 +1,682 @@
+//! The user's Android disk on Windows, kept as large as its volume and as small as what Android
+//! uses: the Windows calls behind the host core's rules (`dsa_host_core::disk::space`).
+//!
+//! What gives the host its disk back, and when:
+//! - **While Android runs.** On Windows builds whose HCS knows `AlwaysAllowSparseFiles` (Windows
+//!   11 and Server 2022 builds from 22000), the disk file is made an NTFS sparse file before each
+//!   boot ([`make_sparse`]), as WSL does for its sparse disks. Every host-side open of the disk
+//!   then passes `OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS` ([`user_disk_open_flags`]),
+//!   without which virtdisk refuses a sparse file. The guest mounts `/data` with
+//!   `discard`, so each block it frees is unmapped on the virtual disk, and the VHDX driver
+//!   punches the same range out of the sparse file: the space returns to the volume at once.
+//! - **After Android stops.** What the discards could not give back (a range smaller than the
+//!   file's blocks, a host without sparse disk files) is given back by compacting the file
+//!   ([`compact`], `CompactVirtualDisk`), which moves the blocks still used to the front and
+//!   cuts the file's end off. It runs on a thread of its own once the VM has let go of the disk,
+//!   when the host core says it is worth it, and the next start waits for it
+//!   ([`Compactions`]).
+//!
+//! Before each boot the disk is grown to its volume's size ([`resize`], `ResizeVirtualDisk`),
+//! which writes nothing, and its partition table is fitted to the new size by the host core.
+
+use std::collections::HashSet;
+use std::io;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+use dsa_host_core::disk::space::{self, GuestSpace, HostVolume};
+use dsa_host_core::disk::{fit_data_disk, fitted_sizes};
+
+use windows_sys::Win32::Foundation::{CloseHandle, SetLastError, ERROR_SUCCESS, HANDLE};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetCompressedFileSizeW, GetDiskFreeSpaceExW, INVALID_FILE_SIZE,
+};
+use windows_sys::Win32::Storage::Vhd::{
+    CompactVirtualDisk, GetVirtualDiskInformation, OpenVirtualDisk, ResizeVirtualDisk,
+    COMPACT_VIRTUAL_DISK_FLAG_NONE, COMPACT_VIRTUAL_DISK_PARAMETERS,
+    COMPACT_VIRTUAL_DISK_VERSION_1, GET_VIRTUAL_DISK_INFO, GET_VIRTUAL_DISK_INFO_SIZE,
+    OPEN_VIRTUAL_DISK_FLAG, OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS,
+    OPEN_VIRTUAL_DISK_PARAMETERS, OPEN_VIRTUAL_DISK_VERSION_1, OPEN_VIRTUAL_DISK_VERSION_2,
+    RESIZE_VIRTUAL_DISK_FLAG_NONE, RESIZE_VIRTUAL_DISK_PARAMETERS, RESIZE_VIRTUAL_DISK_VERSION_1,
+    VIRTUAL_DISK_ACCESS_GET_INFO, VIRTUAL_DISK_ACCESS_MASK, VIRTUAL_DISK_ACCESS_METAOPS,
+    VIRTUAL_DISK_ACCESS_NONE, VIRTUAL_STORAGE_TYPE,
+};
+use windows_sys::Win32::System::IO::DeviceIoControl;
+
+use crate::user_disk::VhdxBackend;
+
+/// `FSCTL_SET_SPARSE`: marks a file sparse (no input buffer means "sparse").
+const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+fn win32(code: u32, what: &str) -> Result<(), String> {
+    if code == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what}: {}",
+            io::Error::from_raw_os_error(code as i32)
+        ))
+    }
+}
+
+/// A handle the watch thread owns and closes.
+struct Owned(HANDLE);
+
+// SAFETY: a kernel handle may be used and closed from any thread; only one thread holds it.
+unsafe impl Send for Owned {}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: a handle this owns, closed once.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Watches the volume that holds the user's disk while Android runs, and calls the session's
+/// `changed` when the OS says a file on it was made, removed or changed size and the volume's
+/// free space has moved by a step since the last call (`space::volume_moved`). Windows has no
+/// notification of a volume's free space itself; a change to its files is what moves it, and
+/// `ReadDirectoryChangesW` over the whole volume reports each one. The thread waits on that
+/// notification and on its stop event, and wakes for nothing else: while nothing on the volume
+/// changes, nothing runs, whatever Android does. Dropping the watch stops the thread.
+///
+/// What it costs: the thread wakes for file changes anywhere on the volume (a build on the same
+/// drive wakes it often). Each wake takes a whole buffer of records, however many changes it
+/// holds, and costs one `GetDiskFreeSpaceExW`; the records are not read. The session wakes only
+/// when the free space moved by a step since it last did. Only the changes that move free
+/// space are asked for: a file made or removed, and a size change; a folder made or removed
+/// moves nothing by itself (removing a full one reports each file in it).
+///
+/// No narrower event gives the fact. Windows has no notification of a volume's free space.
+/// Device and volume notifications (`RegisterDeviceNotification`, `GUID_IO_VOLUME_*`) report
+/// mounts, locks and dismounts. The change journal (`FSCTL_READ_USN_JOURNAL` with
+/// `BytesToWaitFor`) batches by bytes of records, not of data, so one large file can stay unseen,
+/// and it is per volume and wakes for the same changes. WMI's `Win32_LogicalDisk` events are
+/// polled by WMI (`WITHIN`), and the low disk space warnings fire only at fixed thresholds. A
+/// host program that keeps a file open while it grows is reported only when NTFS updates its
+/// entry (when it closes); the guest covers that by asking itself each time Android's own
+/// writes take a step of the free space the host last gave it.
+pub struct VolumeWatch {
+    stop: Owned,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl VolumeWatch {
+    /// Starts watching the volume that holds `file`.
+    pub fn start(file: &Path, changed: space::VolumeChanged) -> Result<VolumeWatch, String> {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, GetVolumePathNameW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED,
+            FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        let path = wide(file);
+        let mut root = vec![0u16; 1024];
+        // SAFETY: a NUL-terminated path and a buffer of the length given.
+        if unsafe { GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), root.len() as u32) } == 0 {
+            return Err(format!(
+                "finding the volume that holds {}: {}",
+                file.display(),
+                io::Error::last_os_error()
+            ));
+        }
+        let end = root.iter().position(|&c| c == 0).unwrap_or(root.len());
+        let root_name = String::from_utf16_lossy(&root[..end]);
+        root.truncate(end);
+        root.push(0);
+        // SAFETY: a NUL-terminated path; the handle is checked below.
+        let directory = unsafe {
+            CreateFileW(
+                root.as_ptr(),
+                FILE_LIST_DIRECTORY,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+                std::ptr::null_mut(),
+            )
+        };
+        if directory == INVALID_HANDLE_VALUE {
+            return Err(format!(
+                "opening {root_name} to watch it: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        let directory = Owned(directory);
+        // Manual reset: the stop stays signalled once set.
+        // SAFETY: no name and no security attributes.
+        let stop = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if stop.is_null() {
+            return Err(format!("a stop event: {}", io::Error::last_os_error()));
+        }
+        let stop = Owned(stop);
+        // SAFETY: auto reset, unnamed.
+        let done = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        if done.is_null() {
+            return Err(format!(
+                "a notification event: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        let done = Owned(done);
+        let stop_raw = Owned(duplicate(stop.0)?);
+        let file = file.to_path_buf();
+        let thread = std::thread::Builder::new()
+            .name("dsa-volume-watch".into())
+            .spawn(move || watch(directory, done, stop_raw, &file, &root_name, changed))
+            .map_err(|e| format!("starting the volume watch: {e}"))?;
+        Ok(VolumeWatch {
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for VolumeWatch {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Threading::SetEvent;
+        // SAFETY: an event this owns.
+        unsafe { SetEvent(self.stop.0) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// A second handle to `handle`, for the watch thread to own.
+fn duplicate(handle: HANDLE) -> Result<HANDLE, String> {
+    use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut copy: HANDLE = std::ptr::null_mut();
+    // SAFETY: this process's own handle, duplicated within it.
+    let ok = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            handle,
+            GetCurrentProcess(),
+            &mut copy,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "duplicating a handle: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(copy)
+}
+
+/// The watch thread: one `ReadDirectoryChangesW` at a time over the whole volume, waited for
+/// together with the stop event.
+fn watch(
+    directory: Owned,
+    done: Owned,
+    stop: Owned,
+    file: &Path,
+    root: &str,
+    changed: space::VolumeChanged,
+) {
+    use windows_sys::Win32::Foundation::{ERROR_NOTIFY_ENUM_DIR, WAIT_OBJECT_0};
+    use windows_sys::Win32::Storage::FileSystem::{
+        ReadDirectoryChangesW, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_SIZE,
+    };
+    use windows_sys::Win32::System::Threading::{WaitForMultipleObjects, INFINITE};
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+    // What the records say is not read, only that there were some: a small buffer, which
+    // overflows into "something changed" (zero bytes) rather than growing.
+    let mut buffer = vec![0u32; 1024];
+    let mut last = volume(file).map(|v| v.free_bytes).unwrap_or(0);
+    loop {
+        // SAFETY: OVERLAPPED is plain data; zero is its initial state.
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        overlapped.hEvent = done.0;
+        // SAFETY: an open directory, a buffer and an OVERLAPPED that outlive the operation,
+        // which is waited for, or cancelled and waited for, before either is touched again.
+        let issued = unsafe {
+            ReadDirectoryChangesW(
+                directory.0,
+                buffer.as_mut_ptr().cast(),
+                (buffer.len() * 4) as u32,
+                1,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE,
+                std::ptr::null_mut(),
+                &mut overlapped,
+                None,
+            )
+        };
+        if issued == 0 {
+            eprintln!(
+                "disk: the volume {root} cannot be watched, so Android's free space follows it \
+                 only when Android starts or reports: {}",
+                io::Error::last_os_error()
+            );
+            return;
+        }
+        let events = [done.0, stop.0];
+        // SAFETY: two valid events.
+        let woke = unsafe { WaitForMultipleObjects(2, events.as_ptr(), 0, INFINITE) };
+        let mut returned = 0u32;
+        if woke != WAIT_OBJECT_0 {
+            // Stopped (or the wait failed): the operation is cancelled and waited for, so the
+            // buffer and the OVERLAPPED are free.
+            // SAFETY: as above.
+            unsafe {
+                CancelIoEx(directory.0, &overlapped);
+                GetOverlappedResult(directory.0, &overlapped, &mut returned, 1);
+            }
+            return;
+        }
+        // SAFETY: the operation has completed.
+        if unsafe { GetOverlappedResult(directory.0, &overlapped, &mut returned, 0) } == 0 {
+            let error = io::Error::last_os_error();
+            // Too many changes for the buffer: still a change.
+            if error.raw_os_error() != Some(ERROR_NOTIFY_ENUM_DIR as i32) {
+                eprintln!("disk: the watch of the volume {root} ended: {error}");
+                return;
+            }
+        }
+        let Ok(now) = volume(file).map(|v| v.free_bytes) else {
+            continue;
+        };
+        if space::volume_moved(last, now) {
+            last = now;
+            changed();
+        }
+    }
+}
+
+/// The size and free space of the volume that holds `file`.
+pub fn volume(file: &Path) -> Result<HostVolume, String> {
+    let folder = file.parent().unwrap_or(file);
+    let path = wide(folder);
+    let (mut available, mut total, mut free) = (0u64, 0u64, 0u64);
+    // SAFETY: a NUL-terminated path and three out pointers to u64.
+    let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, &mut total, &mut free) };
+    if ok == 0 {
+        return Err(format!(
+            "reading the free space of the volume that holds {}: {}",
+            file.display(),
+            io::Error::last_os_error()
+        ));
+    }
+    // What the service may still write there: below a quota, less than the volume's free space.
+    Ok(HostVolume {
+        total_bytes: total,
+        free_bytes: available.min(free),
+    })
+}
+
+/// Makes `file` an NTFS sparse file, so the ranges the VHDX driver unmaps for the guest's
+/// discards leave the volume. Space the file already holds stays until the guest discards it or
+/// the file is compacted. Only where [`sparse_disk_files_supported_here`]: an older build's HCS
+/// and virtdisk refuse a sparse file, and clearing the flag again would allocate every hole.
+pub fn make_sparse(file: &Path) -> Result<(), String> {
+    let handle = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(file)
+        .map_err(|e| format!("opening {} to make it sparse: {e}", file.display()))?;
+    let mut returned = 0u32;
+    // SAFETY: an open file handle; no input buffer (which means sparse) and no output buffer.
+    let ok = unsafe {
+        DeviceIoControl(
+            handle.as_raw_handle() as HANDLE,
+            FSCTL_SET_SPARSE,
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "making {} a sparse file: {}",
+            file.display(),
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+// The flag the build test hands out is the one virtdisk.h defines.
+const _: () = assert!(
+    crate::vm::OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS
+        == OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS
+);
+
+/// This Windows build's number, read once: it does not change while the service runs.
+fn this_build() -> Option<u32> {
+    static BUILD: OnceLock<Option<u32>> = OnceLock::new();
+    *BUILD.get_or_init(|| crate::android_vm::windows_build().map(|(build, _)| build))
+}
+
+/// Whether the user's disk file may be made sparse on this Windows build: only where both HCS
+/// and the host's own virtual disk calls open a sparse file (see
+/// [`crate::vm::sparse_disk_files_supported`]).
+pub fn sparse_disk_files_supported_here() -> bool {
+    crate::vm::sparse_disk_files_supported(this_build())
+}
+
+/// The flags every host-side `OpenVirtualDisk` of a user's disk passes on this Windows build,
+/// so a disk made sparse is still opened: to read its size, grow it, compact it, and attach it
+/// to update its Android, fit its partitions or reset its data.
+pub fn user_disk_open_flags() -> OPEN_VIRTUAL_DISK_FLAG {
+    crate::vm::user_disk_open_flags(this_build())
+}
+
+/// A virtual disk opened through `virtdisk.dll`, closed on drop.
+struct OpenDisk(HANDLE);
+
+impl Drop for OpenDisk {
+    fn drop(&mut self) {
+        // SAFETY: a handle OpenVirtualDisk returned, closed once.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Opens the virtual disk `path` (VHD or VHDX, by its extension) with `access`, with the
+/// version 1 parameters, or with version 2 ones (which take no access mask) when `version_2`.
+fn open_disk(
+    path: &Path,
+    access: VIRTUAL_DISK_ACCESS_MASK,
+    version_2: bool,
+) -> Result<OpenDisk, String> {
+    // Zeroed: the device and vendor are found from the file.
+    let storage = VIRTUAL_STORAGE_TYPE::default();
+    let mut parameters = OPEN_VIRTUAL_DISK_PARAMETERS::default();
+    if version_2 {
+        parameters.Version = OPEN_VIRTUAL_DISK_VERSION_2;
+    } else {
+        parameters.Version = OPEN_VIRTUAL_DISK_VERSION_1;
+        parameters.Anonymous.Version1.RWDepth = 1;
+    }
+    let path_wide = wide(path);
+    let mut handle: HANDLE = std::ptr::null_mut();
+    // SAFETY: valid parameters and out pointer; the handle is closed on drop.
+    let code = unsafe {
+        OpenVirtualDisk(
+            &storage,
+            path_wide.as_ptr(),
+            access,
+            user_disk_open_flags(),
+            &parameters,
+            &mut handle,
+        )
+    };
+    win32(
+        code,
+        &format!("opening the virtual disk {}", path.display()),
+    )?;
+    Ok(OpenDisk(handle))
+}
+
+/// The virtual disk's size: what the guest sees, not what the file takes.
+pub fn virtual_size(path: &Path) -> Result<u64, String> {
+    let disk = open_disk(path, VIRTUAL_DISK_ACCESS_GET_INFO, false)?;
+    let mut info = GET_VIRTUAL_DISK_INFO {
+        Version: GET_VIRTUAL_DISK_INFO_SIZE,
+        ..Default::default()
+    };
+    let mut size = std::mem::size_of::<GET_VIRTUAL_DISK_INFO>() as u32;
+    // SAFETY: an open disk and a buffer of `size` bytes.
+    let code =
+        unsafe { GetVirtualDiskInformation(disk.0, &mut size, &mut info, std::ptr::null_mut()) };
+    win32(code, &format!("reading the size of {}", path.display()))?;
+    // SAFETY: the version asked for is the size, so the union holds it.
+    Ok(unsafe { info.Anonymous.Size.VirtualSize })
+}
+
+/// Grows the virtual disk `path`, which no VM may have attached, to `bytes`. A dynamic disk
+/// writes nothing for it: the new space is unallocated until the guest writes there.
+pub fn resize(path: &Path, bytes: u64) -> Result<(), String> {
+    let disk = open_disk(path, VIRTUAL_DISK_ACCESS_NONE, true)?;
+    let mut parameters = RESIZE_VIRTUAL_DISK_PARAMETERS {
+        Version: RESIZE_VIRTUAL_DISK_VERSION_1,
+        ..Default::default()
+    };
+    parameters.Anonymous.Version1.NewSize = bytes;
+    // SAFETY: an open disk and valid parameters; synchronous (no overlapped).
+    let code = unsafe {
+        ResizeVirtualDisk(
+            disk.0,
+            RESIZE_VIRTUAL_DISK_FLAG_NONE,
+            &parameters,
+            std::ptr::null(),
+        )
+    };
+    win32(
+        code,
+        &format!(
+            "growing the virtual disk {} to {bytes} bytes",
+            path.display()
+        ),
+    )
+}
+
+/// Compacts the virtual disk `path`, which no VM may have attached: the blocks the guest
+/// unmapped or left zero are given back, and the file is cut to what is left.
+pub fn compact(path: &Path) -> Result<(), String> {
+    let disk = open_disk(path, VIRTUAL_DISK_ACCESS_METAOPS, false)?;
+    let parameters = COMPACT_VIRTUAL_DISK_PARAMETERS {
+        Version: COMPACT_VIRTUAL_DISK_VERSION_1,
+        ..Default::default()
+    };
+    // SAFETY: an open disk and valid parameters; synchronous (no overlapped).
+    let code = unsafe {
+        CompactVirtualDisk(
+            disk.0,
+            COMPACT_VIRTUAL_DISK_FLAG_NONE,
+            &parameters,
+            std::ptr::null(),
+        )
+    };
+    win32(code, &format!("compacting {}", path.display()))
+}
+
+/// The length of `file`, which compaction cuts. NTFS never holds more than this for it; a
+/// sparse file holds less, the ranges the guest discarded left out.
+pub fn file_bytes(file: &Path) -> Result<u64, String> {
+    std::fs::metadata(file)
+        .map(|m| m.len())
+        .map_err(|e| format!("reading the size of {}: {e}", file.display()))
+}
+
+/// What `file` takes on its volume (`GetCompressedFileSizeW`): its length for a plain file,
+/// and only its allocated ranges for a sparse one. This is the space a compaction can give
+/// back; a sparse file's length counts ranges that take nothing.
+pub fn held_bytes(file: &Path) -> Result<u64, String> {
+    let path = wide(file);
+    let mut high = 0u32;
+    // SAFETY: SetLastError only sets this thread's error code; then a NUL-terminated path and
+    // an out pointer for the high half. The code is cleared first so a stale one is not taken
+    // for this call's.
+    let low = unsafe {
+        SetLastError(0);
+        GetCompressedFileSizeW(path.as_ptr(), &mut high)
+    };
+    if low == INVALID_FILE_SIZE {
+        let error = io::Error::last_os_error();
+        // The low half may be all ones; only an error code says it failed.
+        if error.raw_os_error().unwrap_or(0) != 0 {
+            return Err(format!(
+                "reading what {} takes on its volume: {error}",
+                file.display()
+            ));
+        }
+    }
+    Ok((u64::from(high) << 32) | u64::from(low))
+}
+
+/// Gets the user's disk `disk` ready for a boot, before the VM opens it: sparse where the host
+/// attaches sparse disk files (`sparse`), grown to its volume, and its partition table fitted
+/// to its size. Returns the size of `/data`'s partition, zero when it is not known. Waits for a
+/// compaction of the disk that is still running.
+pub fn prepare_data_disk(disk: &Path, sparse: bool) -> Result<u64, String> {
+    Compactions::global().wait(disk);
+    if sparse {
+        make_sparse(disk)?;
+    }
+    let volume = volume(disk)?;
+    let size = virtual_size(disk)?;
+    let fitted = fitted_sizes(disk);
+    let plan = space::plan_data_disk(size, fitted.map(|(d, _)| d), volume.total_bytes);
+    let mut size = size;
+    if let Some(to) = plan.grow_to {
+        resize(disk, to)?;
+        eprintln!(
+            "disk: {} grew from {} to {} MiB, the size of its volume, so Android sees the \
+             volume's space; it takes no more of the volume than before",
+            disk.display(),
+            size >> 20,
+            to >> 20
+        );
+        size = to;
+    }
+    if plan.fit_partitions {
+        let partition = fit_data_disk(&VhdxBackend, disk, size)?;
+        eprintln!(
+            "disk: /data's partition on {} is {} MiB",
+            disk.display(),
+            partition >> 20
+        );
+        return Ok(partition);
+    }
+    Ok(fitted.map_or(0, |(_, partition)| partition))
+}
+
+/// The disks being compacted, which a start waits for: the VM cannot open a disk being
+/// compacted.
+pub struct Compactions {
+    busy: Mutex<HashSet<PathBuf>>,
+    done: Condvar,
+}
+
+impl Compactions {
+    /// The service's one list.
+    pub fn global() -> Arc<Compactions> {
+        static ONE: OnceLock<Arc<Compactions>> = OnceLock::new();
+        Arc::clone(ONE.get_or_init(|| {
+            Arc::new(Compactions {
+                busy: Mutex::new(HashSet::new()),
+                done: Condvar::new(),
+            })
+        }))
+    }
+
+    /// Waits until `disk` is not being compacted.
+    pub fn wait(&self, disk: &Path) {
+        let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        while busy.contains(disk) {
+            busy = self.done.wait(busy).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Compacts `disk`, which the VM has let go of, on a thread of its own when the host core
+    /// says it is worth it for a guest that last reported `guest` (see
+    /// `dsa_host_core::disk::space::compact_decision`), by what the file holds on its volume.
+    /// `root` is the user's own folder the disk is in, when it is in one: its folders are held
+    /// while the disk is compacted. The decision, and why a compaction did not run or failed,
+    /// go to the log either way.
+    pub fn after_stop(
+        self: &Arc<Self>,
+        disk: &Path,
+        root: Option<&Path>,
+        guest: Option<GuestSpace>,
+    ) {
+        let (length, held) = match file_bytes(disk).and_then(|l| Ok((l, held_bytes(disk)?))) {
+            Ok(sizes) => sizes,
+            Err(why) => {
+                eprintln!("disk: {why}; {} is not compacted", disk.display());
+                return;
+            }
+        };
+        let decision = space::compact_decision(held, guest.as_ref());
+        if !decision.compact {
+            eprintln!(
+                "disk: {} is not compacted after the stop: {}",
+                disk.display(),
+                decision.why
+            );
+            return;
+        }
+        {
+            let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+            if !busy.insert(disk.to_path_buf()) {
+                eprintln!(
+                    "disk: {} is already being compacted; this stop leaves it to that",
+                    disk.display()
+                );
+                return;
+            }
+        }
+        eprintln!(
+            "disk: compacting {} ({} MiB long) after the stop: {}",
+            disk.display(),
+            length >> 20,
+            decision.why
+        );
+        let this = Arc::clone(self);
+        let disk = disk.to_path_buf();
+        let root = root.map(Path::to_path_buf);
+        let spawned = std::thread::Builder::new()
+            .name("dsa-disk-compact".into())
+            .spawn({
+                let disk = disk.clone();
+                let this = Arc::clone(&this);
+                move || {
+                    let started = std::time::Instant::now();
+                    let compacted = crate::service::guard_android_disk(root.as_deref(), &disk)
+                        .and_then(|_guard| compact(&disk))
+                        .and_then(|()| Ok((file_bytes(&disk)?, held_bytes(&disk)?)));
+                    match compacted {
+                        Ok((length_after, held_after)) => eprintln!(
+                            "disk: compacted {} in {:.1} s: it holds {} MiB of the volume (was \
+                             {} MiB) and is {} MiB long (was {} MiB)",
+                            disk.display(),
+                            started.elapsed().as_secs_f64(),
+                            held_after >> 20,
+                            held >> 20,
+                            length_after >> 20,
+                            length >> 20
+                        ),
+                        Err(why) => eprintln!(
+                            "disk: {} was not compacted: {why}; it keeps its size until the \
+                             next stop",
+                            disk.display()
+                        ),
+                    }
+                    this.finish(&disk);
+                }
+            });
+        if let Err(why) = spawned {
+            eprintln!(
+                "disk: {} is not compacted: no thread could be started ({why})",
+                disk.display()
+            );
+            this.finish(&disk);
+        }
+    }
+
+    fn finish(&self, disk: &Path) {
+        self.busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(disk);
+        self.done.notify_all();
+    }
+}

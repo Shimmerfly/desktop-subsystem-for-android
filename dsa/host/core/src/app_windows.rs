@@ -1,8 +1,9 @@
 //! A user's window settings for each app: whether the app's windows may be resized, the size
 //! they open at, how the app follows its window to a monitor of another scale, where its full
-//! screen shows, where its top bar goes (below the title bar, or up into it), and whether it
-//! keeps the input focus inside Android while its window is not the active one (the Games
-//! page's "keep game focus").
+//! screen shows and whether the pointer at the top edge brings out its full screen title bar,
+//! where its top bar goes (below the title bar, or up into it), and whether it keeps the input
+//! focus inside Android while its window is not the active one (the Games page's "keep game
+//! focus").
 //!
 //! The settings app's Apps page and `dsa app-window` change them through the local API; the
 //! service keeps them beside the user's other settings, and the user's window manager reads
@@ -205,8 +206,9 @@ pub enum FullScreenPlace {
     /// ([`FullScreenDefaults`]); for every app, what DSA does without a choice.
     #[default]
     Default,
-    /// On the whole screen: the window fills its monitor, and its title bar shows while the
-    /// pointer is at the top edge, so minimize and close stay in reach.
+    /// On the whole screen: the window fills its monitor with no title bar. Alt pressed and
+    /// released brings the bar out, so minimize and close stay in reach, and so does the
+    /// pointer at the top edge where the user turned that on ([`top_edge_reveals`]).
     Screen,
     /// Inside the window: it keeps its size and its title bar, and the app fills it with no
     /// title band of its own.
@@ -277,6 +279,13 @@ pub struct FullScreenDefaults {
     pub fullscreen: FullScreenPlace,
     /// Where an app that hides both its bars alone is shown.
     pub immersive: FullScreenPlace,
+    /// Whether a window that fills its monitor shows its title bar when the pointer reaches
+    /// the top edge ([`top_edge_reveals`]). Off by default: in a game the pointer reaches the
+    /// top all the time, and the bar would keep coming out over it. Alt pressed and released
+    /// shows the bar whatever this says, so minimize and close stay in reach. Settings stored
+    /// before the choice existed read as off.
+    #[serde(default)]
+    pub top_edge_reveal: bool,
 }
 
 impl Default for FullScreenDefaults {
@@ -284,6 +293,7 @@ impl Default for FullScreenDefaults {
         FullScreenDefaults {
             fullscreen: FullScreenPlace::Screen,
             immersive: FullScreenPlace::Window,
+            top_edge_reveal: false,
         }
     }
 }
@@ -296,6 +306,7 @@ impl FullScreenDefaults {
         FullScreenDefaults {
             fullscreen: self.fullscreen.or(builtin.fullscreen),
             immersive: self.immersive.or(builtin.immersive),
+            top_edge_reveal: self.top_edge_reveal,
         }
     }
 
@@ -307,6 +318,7 @@ impl FullScreenDefaults {
         FullScreenDefaults {
             fullscreen: FullScreenPlace::from_wire(defaults.fullscreen),
             immersive: FullScreenPlace::from_wire(defaults.immersive),
+            top_edge_reveal: defaults.top_edge_reveal,
         }
         .resolved()
     }
@@ -317,8 +329,55 @@ impl FullScreenDefaults {
         types::FullScreenDefaults {
             fullscreen: resolved.fullscreen.to_wire(),
             immersive: resolved.immersive.to_wire(),
+            top_edge_reveal: resolved.top_edge_reveal,
         }
     }
+}
+
+/// Whether the full screen windows of an app show their title bar when the pointer reaches the
+/// top edge of the screen: the app's own choice (`app`), else the user's choice for every app
+/// (`defaults`), which is off unless the user turned it on.
+pub fn top_edge_reveals(app: Option<&AppWindowSettings>, defaults: FullScreenDefaults) -> bool {
+    app.and_then(|app| app.top_edge_reveal)
+        .unwrap_or(defaults.top_edge_reveal)
+}
+
+/// The name `dsa app-window --top-edge-reveal` takes and prints for an app's choice: `default`
+/// (follow the choice for every app), `on` or `off`.
+pub fn top_edge_reveal_name(choice: Option<bool>) -> &'static str {
+    match choice {
+        None => "default",
+        Some(true) => "on",
+        Some(false) => "off",
+    }
+}
+
+/// The app's choice `name` names, as [`top_edge_reveal_name`] gives it; `None` for a name it
+/// never gives.
+pub fn top_edge_reveal_from_name(name: &str) -> Option<Option<bool>> {
+    match name {
+        "default" => Some(None),
+        "on" => Some(Some(true)),
+        "off" => Some(Some(false)),
+        _ => None,
+    }
+}
+
+fn top_edge_reveal_from_wire(value: i32) -> Option<bool> {
+    match types::TopEdgeReveal::try_from(value) {
+        Ok(types::TopEdgeReveal::On) => Some(true),
+        Ok(types::TopEdgeReveal::Off) => Some(false),
+        Ok(types::TopEdgeReveal::Default) | Err(_) => None,
+    }
+}
+
+fn top_edge_reveal_to_wire(choice: Option<bool>) -> i32 {
+    match choice {
+        None => types::TopEdgeReveal::Default,
+        Some(true) => types::TopEdgeReveal::On,
+        Some(false) => types::TopEdgeReveal::Off,
+    }
+    .into()
 }
 
 /// Where a window shows a task whose app asks for `request`: the app's own choice for that
@@ -386,6 +445,16 @@ pub struct AppWindowSettings {
     /// The guest hears the list with `TaskRequest::CaptionCompat`. Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_focus: bool,
+    /// Whether the app's full screen windows show their title bar when the pointer reaches the
+    /// top edge. `None` follows the user's choice for every app
+    /// ([`FullScreenDefaults::top_edge_reveal`], through [`top_edge_reveals`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_edge_reveal: Option<bool>,
+    /// Whether the user added the app to the Games page's list ("Add app"), which otherwise
+    /// holds only the games ([`crate::games::game_apps`]). It stays, across restarts of DSA,
+    /// until the user removes the app from the list. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_games_list: bool,
     /// Whether the app draws in the title bar: its tasks are treated as if the app had asked
     /// for a transparent caption bar background, as an app does on Android's own desktop
     /// windows to put its tabs in the title bar, so its top bar moves up under the band and
@@ -470,6 +539,8 @@ impl AppWindowSettings {
             && self.below_title_bar.is_none()
             && !self.keep_focus
             && self.title_bar_contract.is_none()
+            && self.top_edge_reveal.is_none()
+            && !self.in_games_list
     }
 
     /// Checks the settings, as a client sent them: the package must be an Android package
@@ -513,6 +584,8 @@ impl AppWindowSettings {
             title_bar_contract: (app.title_bar_contract
                 != TITLE_BAR_CONTRACT_BY_DEFAULT.contains(&app.package_name.as_str()))
             .then_some(app.title_bar_contract),
+            top_edge_reveal: top_edge_reveal_from_wire(app.top_edge_reveal),
+            in_games_list: app.in_games_list,
         }
     }
 
@@ -530,6 +603,8 @@ impl AppWindowSettings {
             below_title_bar: starts_below_title_bar(&self.package_name, Some(self)),
             keep_focus: self.keep_focus,
             title_bar_contract: draws_in_title_bar(&self.package_name, Some(self)),
+            top_edge_reveal: top_edge_reveal_to_wire(self.top_edge_reveal),
+            in_games_list: self.in_games_list,
         }
     }
 }
@@ -750,6 +825,7 @@ mod tests {
         let swapped = FullScreenDefaults {
             fullscreen: Window,
             immersive: Screen,
+            ..builtin
         };
         assert_eq!(
             full_screen_place(FullScreenRequest::Explicit, None, swapped),
@@ -763,6 +839,7 @@ mod tests {
         let unset = FullScreenDefaults {
             fullscreen: FullScreenPlace::Default,
             immersive: FullScreenPlace::Default,
+            ..builtin
         };
         assert_eq!(unset.resolved(), builtin);
         assert_eq!(
@@ -826,6 +903,79 @@ mod tests {
                 .unwrap();
         assert_eq!(old.fullscreen, FullScreenPlace::Default);
         assert_eq!(old.immersive, FullScreenPlace::Default);
+    }
+
+    #[test]
+    fn fr30_the_top_edge_reveal_is_off_by_default_with_a_per_app_override() {
+        let builtin = FullScreenDefaults::default();
+        // Off for every app until the user turns it on.
+        assert!(!builtin.top_edge_reveal);
+        assert!(!top_edge_reveals(None, builtin));
+        assert!(!top_edge_reveals(Some(&notes(false, None)), builtin));
+        let everyone = FullScreenDefaults {
+            top_edge_reveal: true,
+            ..builtin
+        };
+        assert!(top_edge_reveals(None, everyone));
+        assert!(top_edge_reveals(Some(&notes(false, None)), everyone));
+        // An app's own choice wins over the choice for every app, either way.
+        let on = AppWindowSettings {
+            top_edge_reveal: Some(true),
+            ..notes(false, None)
+        };
+        let off = AppWindowSettings {
+            top_edge_reveal: Some(false),
+            ..notes(false, None)
+        };
+        assert!(top_edge_reveals(Some(&on), builtin));
+        assert!(!top_edge_reveals(Some(&off), everyone));
+        // Each choice is an entry of its own, and survives the wire and the stored file.
+        for app in [on.clone(), off.clone()] {
+            assert!(!app.is_default());
+            assert_eq!(AppWindowSettings::from_wire(&app.to_wire()), app);
+            let stored = serde_json::to_string(&app).unwrap();
+            assert_eq!(
+                serde_json::from_str::<AppWindowSettings>(&stored).unwrap(),
+                app
+            );
+        }
+        // Following the default needs no entry and writes nothing.
+        let follows = notes(false, None);
+        assert!(follows.is_default());
+        assert_eq!(AppWindowSettings::from_wire(&follows.to_wire()), follows);
+        assert!(!serde_json::to_string(&follows)
+            .unwrap()
+            .contains("top_edge_reveal"));
+        assert!(replace(&replace(&[], on).unwrap(), follows)
+            .unwrap()
+            .is_empty());
+        // The names `dsa app-window --top-edge-reveal` takes.
+        for choice in [None, Some(true), Some(false)] {
+            assert_eq!(
+                top_edge_reveal_from_name(top_edge_reveal_name(choice)),
+                Some(choice)
+            );
+        }
+        assert_eq!(top_edge_reveal_from_name("always"), None);
+        // The choice for every app survives the wire, is kept by resolving the other parts,
+        // and reads as off from settings and messages that came before it.
+        assert_eq!(
+            FullScreenDefaults::from_wire(Some(&everyone.to_wire())),
+            everyone
+        );
+        assert_eq!(everyone.resolved(), everyone);
+        let stored = serde_json::to_string(&everyone).unwrap();
+        assert_eq!(
+            serde_json::from_str::<FullScreenDefaults>(&stored).unwrap(),
+            everyone
+        );
+        let old: FullScreenDefaults =
+            serde_json::from_str(r#"{"fullscreen":"screen","immersive":"window"}"#).unwrap();
+        assert_eq!(old, builtin);
+        let old: AppWindowSettings =
+            serde_json::from_str(r#"{"package_name":"com.example.notes","fixed_size":true}"#)
+                .unwrap();
+        assert_eq!(old.top_edge_reveal, None);
     }
 
     #[test]

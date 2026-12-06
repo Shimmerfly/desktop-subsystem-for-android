@@ -192,6 +192,31 @@ pub fn menu_items(entries: &[Entry]) -> Vec<MenuItem> {
         .collect()
 }
 
+/// `NSEventTypeKeyDown`, the type of an `NSEvent` for a key going down.
+pub const EVENT_KEY_DOWN: usize = 10;
+
+/// The virtual key code of Escape, which `CGEventSourceKeyState` takes.
+pub const ESCAPE_KEY: u16 = 0x35;
+
+/// Whether a key (Escape) closed a widget's `NSMenu` that closed with nothing chosen. AppKit
+/// does not say why a menu closed, so this reads what was happening when it did: `buttons` is
+/// `NSEvent.pressedMouseButtons`, `last_event` the app's current event as its type and its
+/// timestamp, `opened` when the menu opened (seconds since startup, as an event's timestamp
+/// is), and `escape_held` whether Escape is still down. A press closes the menu while its
+/// button is held, so a menu closed with a button held was closed by that press, never by a
+/// key; otherwise a key going down after the menu opened, or Escape still held, closed it.
+pub fn menu_closed_by_key(
+    buttons: usize,
+    last_event: Option<(usize, f64)>,
+    opened: f64,
+    escape_held: bool,
+) -> bool {
+    if buttons != 0 {
+        return false;
+    }
+    escape_held || last_event.is_some_and(|(kind, at)| kind == EVENT_KEY_DOWN && at >= opened)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,5 +455,35 @@ mod tests {
                 assert_ne!(items[0], english[0], "{lang:?} is not translated");
             }
         }
+    }
+
+    #[test]
+    fn fr12_a_key_that_closes_a_widgets_menu_is_told_from_a_press() {
+        // The menu opened at 4 s. Escape going down after that closed it.
+        assert!(menu_closed_by_key(
+            0,
+            Some((EVENT_KEY_DOWN, 5.0)),
+            4.0,
+            false
+        ));
+        // Escape still held closes it too, whatever the app's last event says.
+        assert!(menu_closed_by_key(0, None, 4.0, true));
+        // The key that opened the menu (the menu key, Return) is no key that closed it.
+        assert!(!menu_closed_by_key(
+            0,
+            Some((EVENT_KEY_DOWN, 3.5)),
+            4.0,
+            false
+        ));
+        // A press closes the menu with its button held: on the widget or beside it, it is
+        // never a key, even with a key's event last.
+        assert!(!menu_closed_by_key(
+            1,
+            Some((EVENT_KEY_DOWN, 5.0)),
+            4.0,
+            true
+        ));
+        // A mouse event (left mouse down, type 1) last is not a key.
+        assert!(!menu_closed_by_key(0, Some((1, 5.0)), 4.0, false));
     }
 }

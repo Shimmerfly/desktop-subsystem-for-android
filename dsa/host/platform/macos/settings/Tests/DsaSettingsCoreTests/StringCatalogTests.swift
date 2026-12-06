@@ -89,7 +89,7 @@ final class StringCatalogTests: XCTestCase {
         }
         // The keys made from a value at run time.
         var built = SessionStateKeys.all
-        built += ["Role_Vm", "Role_WindowManager", "Role_Renderer", "Role_AppWindow"]
+        built += HostRole.allCases.map { "Role_\($0.rawValue)" } + ["Role_Other", "Memory_ServiceDetail"]
         built += ["V", "D", "I", "W", "E", "F"].map { "Logs_Priority_\($0)" }
         built += ["incompatible", "conflicting-signature", "invalid-apk", "insufficient-storage", "downgrade", "blocked", "other"]
             .map { "Install_Reason_\($0)" }
@@ -151,7 +151,7 @@ final class StringCatalogTests: XCTestCase {
         // The shared views themselves, and the window around the pages, are not pages.
         let notPages: Set<String> = ["Components", "SettingsWindow", "DsaSettingsApp", "MenuBarIcon", "Shell"]
         // Sheets and the log page are not rows of a grouped form, so they set their own margins.
-        let ownMargins: Set<String> = ["RecoveryKeySheet", "ImportKeySheet", "LogsPage", "LogRow"]
+        let ownMargins: Set<String> = ["RecoveryKeySheet", "ImportKeySheet", "AddGameSheet", "LogsPage", "LogRow"]
         let handStyledNote = try NSRegularExpression(pattern: #"\.font\(\.callout\)\s*\.foregroundStyle\(\.secondary\)"#)
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "swift" && !notPages.contains($0.deletingPathExtension().lastPathComponent) }

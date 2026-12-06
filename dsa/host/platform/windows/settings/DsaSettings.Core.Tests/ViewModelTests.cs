@@ -530,10 +530,10 @@ public class ViewModelTests
     public async Task Nfr5_memory_page_shows_the_graphics_renderer_as_a_process_of_its_own()
     {
         const string report =
-            "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":921600,\"private_kb\":900000}," +
-            "{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":40960,\"private_kb\":30000}," +
-            "{\"role\":\"graphics renderer\",\"pid\":21,\"working_set_kb\":307200,\"private_kb\":290000}]," +
-            "\"host_total_kb\":1269760}";
+            "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":921600,\"private_kb\":900000,\"on_memory_page\":true}," +
+            "{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":40960,\"private_kb\":30000,\"on_memory_page\":true}," +
+            "{\"role\":\"graphics renderer\",\"pid\":21,\"working_set_kb\":307200,\"private_kb\":290000,\"on_memory_page\":true}]," +
+            "\"host_total_kb\":1269760,\"memory_page_total_kb\":1269760}";
         var cli = new FakeCli().Answer("memory --json", report);
         var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
         await vm.RefreshAsync();
@@ -549,9 +549,9 @@ public class ViewModelTests
             "\"buffers_kb\":1024,\"cached_kb\":203776,\"anon_pages_kb\":0,\"shmem_kb\":0,\"slab_reclaimable_kb\":51200," +
             "\"swap_total_kb\":0,\"swap_free_kb\":0,\"zram_original_kb\":0,\"zram_used_kb\":0,\"total_pss_kb\":512000," +
             "\"age_seconds\":12,\"top_processes\":[{\"pid\":42,\"name\":\"system_server\",\"pss_kb\":153600,\"swap_pss_kb\":0}]}," +
-            "\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":921600,\"private_kb\":900000}," +
-            "{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":40960,\"private_kb\":30000}]," +
-            "\"host_total_kb\":962560}";
+            "\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":921600,\"private_kb\":900000,\"on_memory_page\":true}," +
+            "{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":40960,\"private_kb\":30000,\"on_memory_page\":true}]," +
+            "\"host_total_kb\":962560,\"memory_page_total_kb\":962560}";
         var cli = new FakeCli().Answer("memory --json", report);
         var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
         await vm.RefreshAsync();
@@ -566,6 +566,51 @@ public class ViewModelTests
         Assert.Equal("500.0 MB", vm.GuestRows.Single(r => r.Label == "Memory_Apps").Size);
         Assert.Equal("200.0 MB", vm.GuestRows.Single(r => r.Label == "Memory_Cache").Size);
         Assert.Equal("system_server", vm.GuestProcessRows.Single().Label);
+    }
+
+    /// <summary>The report dsa memory --json gives with the settings app open, from the owner's
+    /// PC: 313.9 MB VM, 28.3 MB window manager, 28.1 MB renderer, the settings app and the
+    /// service, and a role this app does not know yet.</summary>
+    private const string ReportWithEveryKindOfProcess =
+        "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":423014,\"private_kb\":400000,\"mapped_kb\":101580," +
+        "\"on_memory_page\":true}," +
+        "{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":28979,\"private_kb\":20000,\"on_memory_page\":true}," +
+        "{\"role\":\"graphics renderer\",\"pid\":21,\"working_set_kb\":28774,\"private_kb\":20000,\"on_memory_page\":true}," +
+        "{\"role\":\"settings app\",\"pid\":40,\"working_set_kb\":214016,\"private_kb\":200000,\"on_memory_page\":false}," +
+        "{\"role\":\"service\",\"pid\":2,\"working_set_kb\":31744,\"private_kb\":30000,\"on_memory_page\":true}," +
+        "{\"role\":\"a role added later\",\"pid\":50,\"working_set_kb\":10240,\"private_kb\":5000,\"on_memory_page\":true}]," +
+        "\"host_total_kb\":736767,\"host_mapped_kb\":101580,\"memory_page_total_kb\":421171}";
+
+    [Fact]
+    public async Task Fr17_memory_page_rows_add_up_to_its_total_without_the_settings_app()
+    {
+        var cli = new FakeCli().Answer("memory --json", ReportWithEveryKindOfProcess);
+        var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
+        await vm.RefreshAsync();
+        // The settings app has no row; the service has one, and so does the role this app does
+        // not know, because dsa counts it in the total.
+        Assert.Equal(new[] { "Role_Vm", "Role_WindowManager", "Role_Renderer", "Role_Service", "Role_Other" },
+            vm.HostRows.Select(r => r.Label));
+        Assert.Equal("Memory_ServiceDetail", vm.HostRows[3].Detail);
+        var rows = vm.Report!.Host.Aggregate(0UL, (sum, p) => sum + p.OwnKb);
+        Assert.Equal(vm.Report.PageTotalKb, rows);
+        Assert.Equal(Format.Size(rows), vm.HostTotal);
+        Assert.Equal("411.3 MB", vm.HostTotal);
+        Assert.True(vm.HostRunning);
+    }
+
+    [Fact]
+    public async Task Fr17_memory_page_shows_the_service_alone_while_android_is_not_running()
+    {
+        var cli = new FakeCli().Answer("memory --json",
+            "{\"host\":[{\"role\":\"service\",\"pid\":2,\"working_set_kb\":31744,\"private_kb\":30000,\"on_memory_page\":true}," +
+            "{\"role\":\"settings app\",\"pid\":40,\"working_set_kb\":214016,\"private_kb\":200000,\"on_memory_page\":false}]," +
+            "\"host_total_kb\":245760,\"memory_page_total_kb\":31744}");
+        var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
+        await vm.RefreshAsync();
+        Assert.Equal(new[] { "Role_Service" }, vm.HostRows.Select(r => r.Label));
+        Assert.Equal("31.0 MB", vm.HostTotal);
+        Assert.True(vm.HostNotRunning, "the service runs for the whole PC; Android does not run");
     }
 
     [Fact]
@@ -879,6 +924,37 @@ public class ViewModelTests
         vm.ReleasePreviews();
         Assert.Equal(0, vm.PreviewCache.Count);
         Assert.True(app.Cards.All(c => !c.HasDrawnPreview));
+    }
+
+    [Fact]
+    public async Task Fr44_nfr3_a_widgets_watch_that_ended_starts_again_only_on_a_status()
+    {
+        var stream = new ListedStream("{\"event\":\"widgets\",\"widgets\":[" + PlacedClock + "]}");
+        var vm = new WidgetsViewModel(new DsaService(new FakeCli()), new KeyText(), stream);
+        var turns = new StatusTurns();
+        using var stop = new CancellationTokenSource();
+        var watch = vm.WatchAsync(turns, stop.Token);
+        int Count() => stream.Asked.Count(a => a == "widgets watch --json");
+        for (var i = 0; i < 100 && Count() < 1; i++)
+        {
+            await Task.Delay(10);
+        }
+        // The watch ended with the stream; settings and an unreachable service start none,
+        // and no time passing does either.
+        turns.Tell(new StatusNews(StatusNewsKind.Settings));
+        turns.Tell(new StatusNews(StatusNewsKind.Unreachable, Reason: "away"));
+        await Task.Delay(300);
+        Assert.Equal(1, Count());
+        Assert.Equal(new PlacedWidgetRow(3, "Clock", "Clock App", "64,64 180x110"), Assert.Single(vm.Placed));
+        // A status starts it once more.
+        turns.Tell(new StatusNews(StatusNewsKind.Status));
+        for (var i = 0; i < 100 && Count() < 2; i++)
+        {
+            await Task.Delay(10);
+        }
+        Assert.Equal(2, Count());
+        stop.Cancel();
+        await watch;
     }
 
     [Fact]

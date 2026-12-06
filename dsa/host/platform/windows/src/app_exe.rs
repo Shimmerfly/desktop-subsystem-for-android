@@ -1167,14 +1167,10 @@ pub struct ProgramLauncher {
     pub template: PathBuf,
     pub apps_dir: PathBuf,
     pub logger: Option<std::sync::Arc<crate::compositor::log::CompositorLogger>>,
-    /// The apps whose program ended while it could not take the app's name and icon, with
-    /// them and how many more ticks it is tried.
-    waiting: std::collections::BTreeMap<String, (AppInfo, u32)>,
+    /// The apps whose program's connection ended while its process, which holds its file,
+    /// still ran, with the name and icon it is made again with once the process has ended.
+    waiting: std::collections::BTreeMap<String, AppInfo>,
 }
-
-/// How many ticks of the window manager a program that ended is tried again while its file is
-/// still held: its process may end a little after its connection.
-const REMAKE_TRIES: u32 = 20;
 
 impl ProgramLauncher {
     pub fn new(
@@ -1219,20 +1215,15 @@ impl crate::compositor::hosts::HostLauncher for ProgramLauncher {
             return;
         };
         if !self.remake(app) {
-            self.waiting
-                .insert(package.to_string(), (app.clone(), REMAKE_TRIES));
+            self.waiting.insert(package.to_string(), app.clone());
         }
     }
 
-    fn tick(&mut self) {
-        if self.waiting.is_empty() {
-            return;
-        }
-        let waiting = std::mem::take(&mut self.waiting);
-        for (package, (app, tries)) in waiting {
-            if !self.remake(&app) && tries > 1 {
-                self.waiting.insert(package, (app, tries - 1));
-            }
+    fn exited(&mut self, package: &str) {
+        // Once: its process no longer holds the file. A file something else still holds is
+        // made again when the app's window program next starts, which makes it first.
+        if let Some(app) = self.waiting.remove(package) {
+            self.remake(&app);
         }
     }
 }

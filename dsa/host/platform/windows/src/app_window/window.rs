@@ -31,9 +31,11 @@
 //! screen gets a window that covers its monitor with no title bar, and one in
 //! picture-in-picture a small window in the corner of the work area that stays above the
 //! others. F11 and the window menu's Full screen turn full screen on and off. A window that fills
-//! its monitor shows its title bar while the pointer is at the monitor's top edge
-//! ([`caption_revealed`]), so minimize and close stay in reach; its middle button leaves full
-//! screen. The keyboard reaches it too: Alt pressed and released alone brings the title bar
+//! its monitor hides its title bar. Where the user's settings for the app turn the top edge reveal
+//! on, the bar shows while the pointer is at the monitor's top edge
+//! ([`pointer_reveals_caption`]); off, the default, the pointer never brings it out, as a game
+//! keeps the pointer there. Its middle button leaves full screen. The keyboard always reaches
+//! it: Alt pressed and released alone brings the title bar
 //! out and keeps it out ([`AltTap`], [`keyboard_reveal`]), and Alt again, Esc or a press in the
 //! app takes it away. Alt still reaches the app, and Alt with another key stays a shortcut.
 //! Each change of mode proposes the new size like any
@@ -51,13 +53,14 @@ use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::caption::BandSample;
 use dsa_host_core::compositor::grown_window::ScreenRect;
 use dsa_host_core::compositor::task_windows::fit_within;
 use dsa_host_core::compositor::window_hosts::{FromHost, ToHost};
 use dsa_host_core::compositor::window_mode::{
-    caption_revealed, picture_in_picture_place, ModeState, WindowMode,
+    caption_on_screen, picture_in_picture_place, pointer_reveals_caption, ModeState, WindowMode,
 };
 use dsa_host_core::compositor::window_monitor::{
     placed_on, remember_monitor, remembered_monitor, Area, DesktopMonitor,
@@ -65,12 +68,13 @@ use dsa_host_core::compositor::window_monitor::{
 use dsa_host_core::compositor::window_sizing::{
     edge_drag_proposal, frame_rect, is_edge_drag, kept_frame_action, maximized_outer,
     maximized_position, min_client_size, rescaled_rect, size_is_held, to_task_position,
-    to_task_size, to_window_position, FrameRectRequest, KeptFrame, LoopKind, MoveLoop,
+    to_task_size, to_window_position, turned_rect, FrameRectRequest, KeptFrame, LoopKind, MoveLoop,
     SizeProposal,
 };
 use dsa_host_core::compositor::window_tasks::WindowTasks;
 use dsa_host_core::ime::ImeCursor;
 use dsa_host_core::input::InputEvent;
+use dsa_host_core::key_map::MapEnd;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
@@ -109,8 +113,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_NCMOUSEMOVE, WS_SYSMENU,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
-    WM_NCRBUTTONDOWN, WM_POINTERDOWN, WM_RBUTTONDOWN,
+    WM_CAPTURECHANGED, WM_ENTERMENULOOP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+    WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_NCRBUTTONDOWN, WM_POINTERDOWN, WM_RBUTTONDOWN,
 };
 
 use crate::compositor::log::{
@@ -153,7 +157,75 @@ pub struct OpenWindow {
 pub type Report = Arc<dyn Fn(FromHost) + Send + Sync>;
 
 /// The windows' presenters by task, which the connection thread shows frames through.
-pub type Presenters = Arc<Mutex<HashMap<i32, Arc<WindowPresenter>>>>;
+pub type Presenters = Arc<PresenterMap>;
+
+/// The presenters by task behind one lock, and what tells a thread waiting for a window's
+/// presenter that one was added ([`PresenterMap::wait_for`]). Generic over the presenter only
+/// so that its waits can be shown without a GPU.
+pub struct PresenterMap<P = WindowPresenter> {
+    map: Mutex<HashMap<i32, Arc<P>>>,
+    added: std::sync::Condvar,
+    /// Set by [`PresenterMap::stop`]: every wait ends, and no later one begins.
+    stopped: std::sync::atomic::AtomicBool,
+}
+
+impl<P> Default for PresenterMap<P> {
+    fn default() -> Self {
+        PresenterMap {
+            map: Mutex::new(HashMap::new()),
+            added: std::sync::Condvar::new(),
+            stopped: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl<P> PresenterMap<P> {
+    pub fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, HashMap<i32, Arc<P>>>> {
+        self.map.lock()
+    }
+
+    /// Adds task `task_id`'s presenter and wakes whoever waits for it.
+    pub fn insert(&self, task_id: i32, presenter: Arc<P>) {
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(task_id, presenter);
+        self.added.notify_all();
+    }
+
+    /// Ends every wait for a presenter, now and from now on: the program is ending, and no
+    /// window opens any more.
+    pub fn stop(&self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // Under the lock, so a waiter that has just looked at the flag is already asleep and
+        // is woken, rather than going to sleep after this.
+        let _map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        self.added.notify_all();
+    }
+
+    /// Task `task_id`'s presenter, waiting at most `timeout` for its window, which opens on
+    /// the UI thread, to add it. The wait wakes when a presenter is added or the map is
+    /// stopped, never on a timer. `None` when the time passed or the map was stopped first.
+    pub fn wait_for(&self, task_id: i32, timeout: Duration) -> Option<Arc<P>> {
+        let deadline = Instant::now() + timeout;
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(presenter) = map.get(&task_id) {
+                return Some(Arc::clone(presenter));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
+            map = self
+                .added
+                .wait_timeout(map, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
 
 const WM_APP_COMMANDS: u32 = WM_APP + 1;
 const WM_APP_QUIT: u32 = WM_APP + 2;
@@ -196,10 +268,77 @@ fn unpack_band_sample(wparam: WPARAM, lparam: LPARAM) -> BandSample {
     }
 }
 
-/// The message window's timer, which reports windows left showing a frame of an older size
-/// and takes the commands whose wake-up message could not be posted.
+/// The message window's timer, set to fire once when something of the windows is due next
+/// (a read of the band, a still swapchain's buffer, a window left waiting for a frame of its
+/// size, a quiet accessibility watch), and not set while nothing is due.
 const TICK_TIMER: usize = 1;
-const TICK_MILLIS: u32 = 200;
+
+/// Sent to the message window when something of the windows came due sooner than its timer:
+/// it does what is due and sets the timer for what comes next.
+const WM_APP_TICK: u32 = WM_APP + 6;
+
+/// Rings the UI thread whose message window is `message_window` for a tick.
+pub(crate) fn ring_tick(message_window: isize) {
+    // SAFETY: posting to a window of any thread; a stale handle only fails.
+    unsafe { PostMessageW(message_window as HWND, WM_APP_TICK, 0, 0) };
+}
+
+/// How long the one-shot timer waits from `now` for something due at `at`: at least one
+/// millisecond (0 would be no timer at all) and at most what a timer takes.
+fn timer_delay(at: Instant, now: Instant) -> u32 {
+    let millis = at.saturating_duration_since(now).as_millis();
+    // Rounded up, so the timer never fires before the time and finds nothing due yet.
+    let millis = if at > now + Duration::from_millis(millis as u64) {
+        millis + 1
+    } else {
+        millis
+    };
+    u32::try_from(millis)
+        .unwrap_or(0x7FFF_FFFF)
+        .clamp(1, 0x7FFF_FFFF)
+}
+
+/// Whether something due at `at` rings for a tick while one is coming at `coming`: only
+/// when it comes due sooner, so a burst of events rings once.
+pub(crate) fn rings_for(coming: Option<Instant>, at: Instant) -> bool {
+    coming.is_none_or(|coming| at < coming)
+}
+
+thread_local! {
+    /// The UI thread's message window, for what on this thread rings a tick.
+    static MESSAGE_WINDOW: Cell<isize> = const { Cell::new(0) };
+}
+
+/// Rings this UI thread for a tick.
+fn ring_this_tick() {
+    let window = MESSAGE_WINDOW.with(Cell::get);
+    if window != 0 {
+        ring_tick(window);
+    }
+}
+
+/// Does what of the windows is due now and sets the message window `hwnd`'s timer, once, for
+/// what is due next. While the UI's state is in use (the message came from inside its own
+/// work) it rings again for once that is done.
+///
+/// # Safety
+/// `hwnd` is this thread's message window.
+unsafe fn run_ticks(hwnd: HWND) {
+    // SAFETY: as the caller promises.
+    unsafe { KillTimer(hwnd, TICK_TIMER) };
+    let next = UI.with(|ui| match ui.try_borrow() {
+        Ok(ui) => Some(ui.as_ref().and_then(|ui| ui.tick())),
+        Err(_) => None,
+    });
+    match next {
+        // SAFETY: as the caller promises.
+        Some(Some(at)) => unsafe {
+            SetTimer(hwnd, TICK_TIMER, timer_delay(at, Instant::now()), None);
+        },
+        Some(None) => {}
+        None => ring_tick(hwnd as isize),
+    }
+}
 
 const TASK_CLASS: &str = window_marks::TASK_WINDOW_CLASS;
 const MESSAGE_CLASS: &str = "DsaAppWindowMessages";
@@ -217,6 +356,18 @@ fn wide(text: &str) -> Vec<u16> {
         .collect()
 }
 
+/// Wakes the UI thread whose message window is `message_window` to take its commands: a
+/// posted message, or, when its queue takes no more, a sent notification.
+fn wake_for_commands(message_window: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SendNotifyMessageW;
+    // SAFETY: posting to a window of another thread; a stale handle only fails.
+    if unsafe { PostMessageW(message_window as HWND, WM_APP_COMMANDS, 0, 0) } != 0 {
+        return;
+    }
+    // SAFETY: as above; for a window of another thread it returns at once.
+    unsafe { SendNotifyMessageW(message_window as HWND, WM_APP_COMMANDS, 0, 0) };
+}
+
 /// How the connection thread reaches the UI thread, and how to stop it.
 pub struct UiHandle {
     message_window: isize,
@@ -229,15 +380,14 @@ impl UiHandle {
     ///
     /// Only the end of the UI thread ends the program. A wake-up that cannot be posted (the
     /// UI thread's queue is full while it is busy, serving a UI Automation client, say) does
-    /// not: the command waits in the channel, and the UI thread's timer takes it within
-    /// `TICK_MILLIS`. Ending here would close every window of the app, and Android would
-    /// end their tasks.
+    /// not: the command waits in the channel, and the wake-up goes as a sent notification,
+    /// which the queue's limit on posted messages does not hold back. Ending here would close
+    /// every window of the app, and Android would end their tasks.
     pub fn send(&self, command: ToHost) -> bool {
         if self.commands.send(command).is_err() {
             return false;
         }
-        // SAFETY: posting to a window of another thread; a stale handle only fails.
-        unsafe { PostMessageW(self.message_window as HWND, WM_APP_COMMANDS, 0, 0) };
+        wake_for_commands(self.message_window);
         true
     }
 
@@ -263,6 +413,10 @@ impl Drop for UiHandle {
     }
 }
 
+/// What is done once the app's first window has opened, such as closing the window shown
+/// while Android started.
+pub type FirstWindow = Box<dyn FnOnce() + Send>;
+
 /// What the UI thread is given to start.
 pub struct UiSetup {
     /// Where reports about the windows go.
@@ -277,6 +431,9 @@ pub struct UiSetup {
     pub logger: Option<Arc<CompositorLogger>>,
     /// Where the UI thread lists the windows that are open, in task ID order.
     pub listing: Arc<Mutex<Vec<OpenWindow>>>,
+    /// Called once, on the UI thread, when the app's first window has opened. It must not
+    /// block: the window's messages wait for it.
+    pub first_window: Option<FirstWindow>,
     /// Dials the service's local API to watch a task's accessibility tree, while a UI
     /// Automation client reads its window. `None` answers clients with an empty tree.
     pub accessibility: Option<ApiConnect>,
@@ -329,6 +486,9 @@ struct WindowData {
     ime: ImeWindow,
     /// The task's UI Automation tree, for screen readers and other accessibility clients.
     accessibility: RefCell<AccessibilityWindow>,
+    /// When the tree is next due to look whether its watch has gone quiet, as it last said;
+    /// the tick takes it from here while the tree is in use.
+    accessibility_due: Cell<Option<Instant>>,
     /// The title bar the window draws over the app's top, and its buttons.
     caption: CaptionWindow,
     /// The largest client area Android can draw for the task, as the window manager last
@@ -343,6 +503,9 @@ struct WindowData {
     scale: Cell<(u32, u32)>,
     /// Whether the window reports its size: not until it has been given the task's.
     reporting: Cell<bool>,
+    /// The largest client area the window can have within its monitor's work area, as the
+    /// window manager was last told ([`report_room`]); 0 by 0 until it has been.
+    reported_room: Cell<(u32, u32)>,
     /// Whether the window is minimized, so a restore is reported once.
     minimized: Cell<bool>,
     /// Which edges the user drags (left, top), so a window that takes the size of a frame
@@ -369,6 +532,8 @@ struct WindowData {
     /// screen) and shows a frame of another size in its middle, rather than take the size of
     /// the frames Android draws for it ([`size_is_held`]).
     held: Cell<bool>,
+    /// Whether the window manager was last told the window keeps its size ([`report_held`]).
+    reported_held: Cell<bool>,
     /// The cursor of the editor focused in the task, as the window manager last said, in the
     /// window's pixels at its scale; the input method gets it where the window shows it.
     ime_cursor: Cell<Option<ImeCursor>>,
@@ -388,6 +553,10 @@ struct WindowData {
     alt_tap: Cell<AltTap>,
     /// Whether the user may resize the window, as the user's settings for the app say.
     resizable: Cell<bool>,
+    /// Whether the pointer at the top edge brings out the title bar of the window while it
+    /// fills its monitor, as the user's settings for the app say. Off until the window manager
+    /// says otherwise.
+    top_edge_reveal: Cell<bool>,
     /// Where an ordinary window was before it filled its monitor or went into
     /// picture-in-picture, for when it comes back.
     restore: Cell<Option<WINDOWPLACEMENT>>,
@@ -462,6 +631,8 @@ struct Ui {
     setup: UiSetup,
     /// Whether the windows' system menu offers New window, as the window manager last said.
     new_window: bool,
+    /// What is done when the first window has opened, until it is done.
+    first_window: Cell<Option<FirstWindow>>,
 }
 
 thread_local! {
@@ -502,7 +673,7 @@ fn register_class(
     Ok(())
 }
 
-fn run(setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isize, String>>) {
+fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isize, String>>) {
     // SAFETY: plain Win32 calls on this thread's own windows.
     unsafe {
         // Sizes are in real pixels on every monitor; a window that moves to a monitor of
@@ -536,16 +707,26 @@ fn run(setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isize, S
             )));
             return;
         }
+        // The app's key map, which the task windows turn keys into touches by.
+        super::key_mapping::start(
+            &setup.package,
+            setup.accessibility.clone(),
+            setup.input.clone(),
+            key_map_frame,
+            message_window as isize,
+            setup.logger.clone(),
+        );
         UI.with(|ui| {
             *ui.borrow_mut() = Some(Ui {
                 open: HashMap::new(),
                 commands,
+                first_window: Cell::new(setup.first_window.take()),
                 setup,
                 new_window: false,
             });
         });
         let _ = ready.send(Ok(message_window as isize));
-        SetTimer(message_window, TICK_TIMER, TICK_MILLIS, None);
+        MESSAGE_WINDOW.with(|window| window.set(message_window as isize));
         let takes_drops = UI.with(|ui| {
             ui.borrow()
                 .as_ref()
@@ -566,6 +747,11 @@ fn run(setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isize, S
 
         let mut message: MSG = std::mem::zeroed();
         while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+            // A key or button the app's key map takes is neither translated into a
+            // character nor seen by the window.
+            if super::key_mapping::intercept(&message) {
+                continue;
+            }
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -612,29 +798,65 @@ unsafe extern "system" fn message_window_proc(
             PostQuitMessage(0);
             0
         }
-        WM_TIMER => {
-            UI.with(|ui| {
-                // Commands whose wake-up could not be posted are taken here.
-                if let Ok(mut ui) = ui.try_borrow_mut() {
-                    if let Some(ui) = ui.as_mut() {
-                        ui.drain_commands();
-                    }
-                }
-                if let Ok(ui) = ui.try_borrow() {
-                    if let Some(ui) = ui.as_ref() {
-                        ui.tick();
-                    }
-                }
-            });
+        _ if message == super::key_mapping::map_changed_message() => {
+            super::key_mapping::map_arrived();
+            0
+        }
+        WM_TIMER | WM_APP_TICK => {
+            run_ticks(hwnd);
             0
         }
         _ => DefWindowProcW(hwnd, message, wparam, lparam),
     }
 }
 
+/// Lets the tree of the window `hwnd` do what is due (a watch gone quiet stops, a watch that
+/// ended by itself is let go, a client is told the window no longer loads), and returns when
+/// it is due next. While the tree is in use (this runs from inside its own work) what it
+/// said last stands, when that is still to come; a time already past waits for the tree's
+/// next message ([`WM_APP_ACCESSIBILITY`]), which looks again.
+fn check_tree(hwnd: HWND, data: &WindowData) -> Option<Instant> {
+    match data.accessibility.try_borrow_mut() {
+        Ok(mut tree) => {
+            let due = tree.tick(hwnd as isize);
+            data.accessibility_due.set(due);
+            due
+        }
+        Err(_) => data
+            .accessibility_due
+            .get()
+            .filter(|at| *at > Instant::now()),
+    }
+}
+
+/// Something the tree of the window `hwnd` waits on happened: it looks now, and the UI
+/// thread is rung when that makes it due sooner than it said before.
+fn tree_may_be_due(hwnd: HWND, data: &WindowData) {
+    let before = data.accessibility_due.get();
+    if let Some(at) = check_tree(hwnd, data) {
+        if rings_for(before, at) {
+            ring_this_tick();
+        }
+    }
+}
+
 unsafe fn window_data<'a>(hwnd: HWND) -> Option<&'a WindowData> {
     let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowData;
     data.as_ref()
+}
+
+/// Where a task window's task frame is, for its key map.
+///
+/// # Safety
+///
+/// `hwnd` is a task window of this thread.
+unsafe fn key_map_frame(hwnd: HWND) -> Option<super::key_mapping::TaskFrame> {
+    let data = window_data(hwnd)?;
+    let (task_size, in_client) = data.pointer.frame_in(super::pointer::client_size(hwnd));
+    Some(super::key_mapping::TaskFrame {
+        task_size,
+        in_client,
+    })
 }
 
 /// The registered message dsa tap sends before a press it injects through the local API.
@@ -692,8 +914,26 @@ unsafe extern "system" fn task_window_proc(
                 return 0;
             }
         }
+        // The key map's touches lift when the window can no longer hear the releases of the
+        // keys and buttons that hold them: it loses the keyboard, a loop of the system's own
+        // (moving or sizing the window, its menu) takes the keys before the map sees them, or
+        // another window takes the mouse from it.
+        match message {
+            WM_KILLFOCUS => super::key_mapping::ended(hwnd as isize, MapEnd::FocusLost),
+            WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => {
+                super::key_mapping::ended(hwnd as isize, MapEnd::SystemLoop)
+            }
+            WM_CAPTURECHANGED if lparam as HWND != hwnd => {
+                super::key_mapping::ended(hwnd as isize, MapEnd::MouseLost)
+            }
+            _ => {}
+        }
         // The Android items of the system menu; Windows' own commands go on below.
         if message == WM_SYSCOMMAND {
+            if (wparam & 0xfff0) as u32 == super::key_mapping::MENU_COMMAND {
+                super::key_mapping::toggle_editor(hwnd as isize);
+                return 0;
+            }
             // How the move or size loop that may follow starts: an edge drag is the size
             // command only, whatever WM_SIZING Windows sends inside a title bar move.
             let command = (wparam & 0xfff0) as u32;
@@ -821,8 +1061,12 @@ unsafe extern "system" fn task_window_proc(
                     if data.held.get() {
                         place_ime_cursor(hwnd, data);
                     }
-                    // The buttons stay at the right end, and a maximized window's middle
-                    // button restores it. A window taking the rectangle of a new monitor scale
+                    // A maximise or a restore changes whether the window keeps its size.
+                    report_held(hwnd, data);
+                    // The buttons reached the new right end above, in the commit that showed the
+                    // content at this size, with Restore in the middle once the window is
+                    // maximized; nothing ahead of it draws or waits. The band is drawn again
+                    // here for its new width. A window taking the rectangle of a new monitor scale
                     // has its title bar drawn once its SetWindowPos returns (WM_DPICHANGED):
                     // drawn here as well, the title at the new scale and the call to the window
                     // manager held up the desktop's move of the window.
@@ -1079,6 +1323,8 @@ unsafe extern "system" fn task_window_proc(
             // Sends WM_SIZE, where the window takes a new size with its frame. A size it chose
             // and did not get no longer holds frames back.
             let result = DefWindowProcW(hwnd, message, wparam, lparam);
+            // The key map's hints and editor follow the window.
+            super::key_mapping::window_moved(hwnd as isize);
             if let Some(data) = window_data(hwnd).filter(|_| trace_detailed()) {
                 let pos = &*(lparam as *const WINDOWPOS);
                 let rect = window_rect(hwnd);
@@ -1098,6 +1344,9 @@ unsafe extern "system" fn task_window_proc(
             // place it had.
             if let Some(data) = window_data(hwnd) {
                 if IsIconic(hwnd) == 0 {
+                    // A move to another monitor, or a new scale, changes how large the window
+                    // can turn there.
+                    report_room(hwnd, data);
                     let mut client: RECT = std::mem::zeroed();
                     GetClientRect(hwnd, &mut client);
                     let (_, size) = rect_parts(&client);
@@ -1232,6 +1481,14 @@ unsafe extern "system" fn task_window_proc(
                     .repaint(hwnd, data.presenter.borrow().as_deref());
                 sync_caption_buttons(hwnd, data);
             }
+            // A screen reader may have been turned on or off, and the work area may have
+            // changed (the taskbar moved or resized).
+            if message == WM_SETTINGCHANGE {
+                if let Some(data) = window_data(hwnd) {
+                    tree_may_be_due(hwnd, data);
+                    report_room(hwnd, data);
+                }
+            }
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
         WM_ACTIVATE => {
@@ -1297,6 +1554,9 @@ unsafe extern "system" fn task_window_proc(
                 if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
                     tree.serve(hwnd as isize);
                 }
+                // What came may move when the tree is next due: a client that stopped
+                // listening, a watch that ended, the first frame.
+                tree_may_be_due(hwnd, data);
             }
             0
         }
@@ -1399,6 +1659,14 @@ unsafe fn keep_to_frame(hwnd: HWND, data: &WindowData, pos: &mut WINDOWPOS) {
         (pos.cx, pos.cy) == (current.right - current.left, current.bottom - current.top);
     // Not the size of a frame the window takes: the guest drew that one already.
     if data.reporting.get() && !data.following.get() && !same_outer {
+        // A window that holds its size takes this one when the desktop applies it (WM_SIZE),
+        // and the guest's frame for it can come first. The presenter is told before the ask
+        // goes out, so it tells that frame from the app's old drawing in either order.
+        if data.held.get() && !data.rescaling.get() {
+            if let Some(presenter) = data.presenter.borrow().as_deref() {
+                presenter.held_size_asked(proposed);
+            }
+        }
         (data.report)(FromHost::Resized {
             task_id: data.task_id,
             width: proposed.0,
@@ -1487,6 +1755,24 @@ unsafe fn set_held(hwnd: HWND, data: &WindowData, held: bool) {
         presenter.set_held(held);
     }
     place_ime_cursor(hwnd, data);
+    report_held(hwnd, data);
+}
+
+/// Tells the window manager whether the window keeps the size the desktop gave it, when that
+/// changed: maximised or holding its size ([`apply_size`] ignores the sizes it is given then).
+/// The window manager then asks Android for the window's size once more when the task did not
+/// take it in time, rather than give the window the task's size.
+unsafe fn report_held(hwnd: HWND, data: &WindowData) {
+    if !data.reporting.get() {
+        return;
+    }
+    let held = IsZoomed(hwnd) != 0 || data.held.get();
+    if data.reported_held.replace(held) != held {
+        (data.report)(FromHost::Held {
+            task_id: data.task_id,
+            held,
+        });
+    }
 }
 
 /// Gives the input method the editor's cursor where the window shows it. The window manager
@@ -1660,9 +1946,9 @@ unsafe fn maximized_border(hwnd: HWND) -> (i32, i32) {
     (left, top)
 }
 
-/// Follows the pointer over a window that fills its monitor: the title bar comes out when the
-/// pointer reaches the top edge, and goes once the pointer is below its band or out of the
-/// window. While it shows, the band's points are the title bar's (`WM_NCHITTEST`), so the
+/// Follows the pointer over a window that fills its monitor: where the top edge reveal is on, the
+/// title bar comes out when the pointer reaches the top edge, and goes once the pointer is below
+/// its band or out of the window. Off, the pointer brings nothing out. While it shows, the band's points are the title bar's (`WM_NCHITTEST`), so the
 /// window hears the pointer over it as non-client moves, and a move in the client area below
 /// is the pointer leaving it.
 ///
@@ -1698,7 +1984,13 @@ unsafe fn follow_reveal(
     };
     let dpi = GetDpiForWindow(hwnd).max(96);
     let band = data.caption.layout(hwnd).height;
-    let now = caption_revealed(data.revealed.get(), pointer_y, band, dpi);
+    let now = pointer_reveals_caption(
+        data.top_edge_reveal.get(),
+        data.revealed.get(),
+        pointer_y,
+        band,
+        dpi,
+    );
     show_revealed(hwnd, data, now, presenter);
 }
 
@@ -1717,6 +2009,8 @@ unsafe fn show_revealed(
     if data.revealed.replace(revealed) == revealed {
         return;
     }
+    data.caption
+        .set_on_screen(caption_on_screen(data.shown_mode.get(), revealed));
     if revealed {
         data.caption.paint(hwnd, presenter);
     } else {
@@ -1741,7 +2035,7 @@ enum RevealInput {
 /// brought it out (`by_keys`); `None` when the input changes nothing. Alt alone brings it out
 /// and keeps it out, as Alt shows a menu bar; Alt again, Esc or a press in the app takes away
 /// what the keyboard brought out. The pointer's reveal follows the pointer instead
-/// ([`caption_revealed`]), so Esc and presses leave it to the app.
+/// ([`pointer_reveals_caption`]), so Esc and presses leave it to the app.
 fn keyboard_reveal(revealed: bool, by_keys: bool, input: RevealInput) -> Option<(bool, bool)> {
     let held = revealed && by_keys;
     match input {
@@ -2082,6 +2376,10 @@ fn size_change_reason(why: &str) -> String {
         "frame_arrived" => "the app drew a frame of another size, and the window took its size",
         "guest_size" => "Android gave the task another size",
         "guest_size_fullscreen" => "Android gave the task another size in full screen",
+        "turn" => {
+            "the activity on top of the task declares another orientation, or the one that did \
+             finished, and the window turned about its centre"
+        }
         "mode_titled" => "the window got its title bar back",
         "mode_untopmost" => "the window left picture in picture",
         "mode_pip" => "the window went to picture in picture",
@@ -2177,6 +2475,10 @@ unsafe fn apply_mode(hwnd: HWND, data: &WindowData, mode: WindowMode) {
     data.revealed.set(false);
     data.revealed_by_keys.set(false);
     data.caption.set_full_screen(mode == WindowMode::Fullscreen);
+    // Hidden, nothing that comes after (the first frame's band colour, a new tone or title,
+    // the window's activation) draws the bar again, however the window came to fill its
+    // monitor: F11, or the app asking for it as its window opens.
+    data.caption.set_on_screen(caption_on_screen(mode, false));
     let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     match previous {
         WindowMode::Fullscreen => {
@@ -2306,6 +2608,68 @@ unsafe fn usable_client_area(hwnd: HWND, dpi: u32) -> (u32, u32) {
     )
 }
 
+/// Tells the window manager the largest client area `hwnd` can have within its monitor's work
+/// area with its title bar's frame around it, when that changed since it last said: a window
+/// that turns ([`apply_turn`]) takes no more, so the size Android is told in advance for a turn
+/// is the size the window takes. Nothing is said before the window reports its size.
+unsafe fn report_room(hwnd: HWND, data: &WindowData) {
+    if !data.reporting.get() {
+        return;
+    }
+    let Some(work) = window_work_area(hwnd) else {
+        return;
+    };
+    let frame = outer_size((0, 0), GetDpiForWindow(hwnd).max(96), false);
+    let room = (
+        (work.right - work.left - frame.0).max(1) as u32,
+        (work.bottom - work.top - frame.1).max(1) as u32,
+    );
+    if data.reported_room.replace(room) != room {
+        (data.report)(FromHost::Room {
+            task_id: data.task_id,
+            width: room.0,
+            height: room.1,
+        });
+    }
+}
+
+/// Turns `hwnd` to a client area of `size` pixels, the orientation its task's top activity
+/// declares or back from it: the window keeps its centre and fits its monitor's work area
+/// ([`turned_rect`]). It reports the size it takes as any size it gives itself, which asks
+/// Android for it. A maximized, snapped or full screen window keeps the size the desktop gave
+/// it; the window manager does not turn one, and one that became so meanwhile stays as it is.
+unsafe fn apply_turn(hwnd: HWND, size: (u32, u32)) {
+    if IsZoomed(hwnd) != 0 || window_data(hwnd).is_some_and(|data| data.held.get() || !titled(data))
+    {
+        return;
+    }
+    let Some(work) = window_work_area(hwnd) else {
+        apply_size(hwnd, size);
+        return;
+    };
+    let dpi = GetDpiForWindow(hwnd).max(96);
+    let frame = outer_size((0, 0), dpi, false);
+    let ((x, y), (width, height)) = window_rect(hwnd);
+    let (rect, _) = turned_rect(
+        (x, y, width as i32, height as i32),
+        size,
+        frame,
+        (
+            work.left,
+            work.top,
+            work.right - work.left,
+            work.bottom - work.top,
+        ),
+    );
+    place_self(
+        hwnd,
+        std::ptr::null_mut(),
+        rect,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+        "turn",
+    );
+}
+
 /// Sizes `hwnd` so its client area is `size` pixels, or the largest of that shape that fits
 /// its monitor. Returns the client area it got.
 unsafe fn apply_size(hwnd: HWND, size: (u32, u32)) -> (u32, u32) {
@@ -2401,6 +2765,22 @@ impl Ui {
                             apply_size(*hwnd, (width, height));
                         }
                     }
+                    ToHost::Turn {
+                        task_id,
+                        width,
+                        height,
+                    } => {
+                        if let Some(hwnd) = self.open.get(&task_id) {
+                            if let Some(data) = window_data(*hwnd) {
+                                let task = to_task_size((width, height), data.scale.get());
+                                data.pointer.task_resized(task);
+                                if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
+                                    tree.task_resized(task);
+                                }
+                            }
+                            apply_turn(*hwnd, (width, height));
+                        }
+                    }
                     ToHost::Close { task_id } => self.close(task_id),
                     ToHost::TaskSize {
                         task_id,
@@ -2450,19 +2830,25 @@ impl Ui {
                     }
                     ToHost::ImeEditor { task_id, editor } => {
                         if let Some(hwnd) = self.open.get(&task_id) {
+                            let takes_text = editor.kind.takes_text();
                             if let Some(data) = window_data(*hwnd) {
                                 data.ime.editor_changed(editor);
                             }
+                            // Typing into a text field of the game turns its key map off until
+                            // the field loses the focus.
+                            super::key_mapping::text_field(*hwnd as isize, takes_text);
                         }
                     }
                     ToHost::Mode {
                         task_id,
                         mode,
                         resizable,
+                        top_edge_reveal,
                     } => {
                         if let Some(hwnd) = self.open.get(&task_id) {
                             if let Some(data) = window_data(*hwnd) {
                                 data.resizable.set(resizable);
+                                data.top_edge_reveal.set(top_edge_reveal);
                                 let mut state = data.mode.get();
                                 let shown = state.app_asks(mode);
                                 data.mode.set(state);
@@ -2553,8 +2939,10 @@ impl Ui {
         self.publish();
     }
 
-    /// Logs the windows left showing a frame of an older size.
-    fn tick(&self) {
+    /// Does what of the windows is due now, and says when something is due next: the
+    /// earliest of what each window's presenter and tree say. `None` while nothing is due
+    /// until an event rings.
+    fn tick(&self) -> Option<Instant> {
         let presenters: Vec<Arc<WindowPresenter>> = self
             .setup
             .presenters
@@ -2563,22 +2951,32 @@ impl Ui {
             .values()
             .cloned()
             .collect();
+        let mut next: Option<Instant> = None;
+        let mut due = |at: Option<Instant>| {
+            if let Some(at) = at {
+                next = Some(next.map_or(at, |next| next.min(at)));
+            }
+        };
         for presenter in presenters {
-            presenter.tick();
+            due(presenter.tick());
         }
         // Each window's tree stops being watched once no client reads it.
         for hwnd in self.open.values() {
             // SAFETY: a window of this thread.
             if let Some(data) = unsafe { window_data(*hwnd) } {
-                if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
-                    tree.tick(*hwnd as isize);
-                }
+                due(check_tree(*hwnd, data));
             }
         }
+        next
     }
 
-    /// Lists the windows that are open.
+    /// Lists the windows that are open, and does what waits for the first of them once one is.
     fn publish(&self) {
+        if !self.open.is_empty() {
+            if let Some(first_window) = self.first_window.take() {
+                first_window();
+            }
+        }
         let mut listing: Vec<OpenWindow> = self
             .open
             .iter()
@@ -2614,6 +3012,9 @@ impl Ui {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&task_id);
         let hwnd = self.open.remove(&task_id);
+        if let Some(hwnd) = hwnd {
+            super::key_mapping::window_closed(hwnd as isize);
+        }
         close_whole(&mut ClosingTask { presenter, hwnd });
     }
 
@@ -2641,10 +3042,12 @@ impl Ui {
                 self.setup.accessibility.clone(),
                 self.setup.logger.clone(),
             )),
+            accessibility_due: Cell::new(None),
             max_client: Cell::new(None),
             min_client: Cell::new(None),
             scale: Cell::new((1, 1)),
             reporting: Cell::new(false),
+            reported_room: Cell::new((0, 0)),
             minimized: Cell::new(false),
             caption: CaptionWindow::new(
                 task_id,
@@ -2662,6 +3065,7 @@ impl Ui {
             traced_size: Cell::new((0, 0)),
             sizing: Cell::new(false),
             held: Cell::new(false),
+            reported_held: Cell::new(false),
             ime_cursor: Cell::new(None),
             following: Cell::new(false),
             mode: Cell::new(ModeState::new()),
@@ -2670,6 +3074,7 @@ impl Ui {
             revealed_by_keys: Cell::new(false),
             alt_tap: Cell::new(AltTap::default()),
             resizable: Cell::new(true),
+            top_edge_reveal: Cell::new(false),
             restore: Cell::new(None),
             self_sizing: Cell::new(false),
             rescaling: Cell::new(false),
@@ -2708,6 +3113,7 @@ impl Ui {
             data.ime.attach(hwnd);
         }
         window_marks::mark_task(hwnd as isize, task_id);
+        super::key_mapping::window_opened(hwnd as isize, task_id);
         // The Android window menu, under Windows' own items.
         system_menu::apply(hwnd, self.new_window);
         // The app's icon, when it changed after the program was made.
@@ -2774,11 +3180,9 @@ impl Ui {
                 // SAFETY: as above.
                 unsafe { PostMessageW(window as HWND, WM_APP_BAND_COLOUR, wparam, lparam) };
             }));
-            self.setup
-                .presenters
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(task_id, presenter);
+            let message_window = MESSAGE_WINDOW.with(Cell::get);
+            presenter.on_tick_due(Box::new(move || ring_tick(message_window)));
+            self.setup.presenters.insert(task_id, presenter);
         }
         // From here on the window reports its size. First the scale of the monitor it opened
         // on, which the window manager may answer with the size that keeps the app the same
@@ -2792,6 +3196,8 @@ impl Ui {
         });
         // Then the title bar's height, which becomes the task's top inset.
         if let Some(data) = window_data(hwnd) {
+            // And how large the window can turn on its monitor.
+            report_room(hwnd, data);
             data.caption.extend_frame(hwnd);
             data.caption.report_height(hwnd, &*self.setup.report);
             data.caption
@@ -2934,6 +3340,67 @@ fn report_drag_started(data: &WindowData) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How long a test lets a thread that should stay asleep go on waiting, to see it does.
+    const STAYS_ASLEEP: Duration = Duration::from_millis(300);
+
+    /// Starts a thread that waits for task `task_id`'s presenter in `map`, with a limit far
+    /// past the test's, and sends what the wait returned.
+    fn waiter(
+        map: &Arc<PresenterMap<u32>>,
+        task_id: i32,
+    ) -> std::sync::mpsc::Receiver<Option<Arc<u32>>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let map = Arc::clone(map);
+        std::thread::spawn(move || {
+            let _ = tx.send(map.wait_for(task_id, Duration::from_secs(600)));
+        });
+        rx
+    }
+
+    #[test]
+    fn nfr3_a_frame_waits_for_its_windows_presenter_only_until_it_is_added() {
+        let map: Arc<PresenterMap<u32>> = Arc::default();
+        let mine = waiter(&map, 7);
+        let other = waiter(&map, 8);
+        // Nothing is added yet: both sleep.
+        assert!(mine.recv_timeout(STAYS_ASLEEP).is_err());
+        map.insert(7, Arc::new(70));
+        // The waiter for task 7 wakes with its presenter, well before its limit.
+        assert_eq!(
+            mine.recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .as_deref(),
+            Some(&70)
+        );
+        // The waiter for task 8 was woken by the same notice, found nothing of its own and
+        // sleeps on.
+        assert!(other.recv_timeout(STAYS_ASLEEP).is_err());
+        map.insert(8, Arc::new(80));
+        assert_eq!(
+            other
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .as_deref(),
+            Some(&80)
+        );
+        // A presenter that is there already is returned without a wait.
+        assert_eq!(map.wait_for(7, Duration::ZERO).as_deref(), Some(&70));
+    }
+
+    #[test]
+    fn nfr3_a_stop_ends_the_wait_for_a_presenter() {
+        let map: Arc<PresenterMap<u32>> = Arc::default();
+        let waiting = waiter(&map, 3);
+        assert!(waiting.recv_timeout(STAYS_ASLEEP).is_err());
+        map.stop();
+        // The stop wakes it at once, with nothing, though its limit is minutes away.
+        assert_eq!(waiting.recv_timeout(Duration::from_secs(10)).unwrap(), None);
+        // A wait that begins after the stop does not sleep at all.
+        let started = Instant::now();
+        assert_eq!(map.wait_for(4, Duration::from_secs(600)), None);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 
     /// A task window that records what is done to it, and what it showed when it left the
     /// screen.
@@ -3189,5 +3656,61 @@ mod tests {
         // Only a UI thread that has ended ends the program.
         drop(received);
         assert!(!handle.send(ToHost::Close { task_id: 5 }));
+    }
+
+    #[test]
+    fn nfr3_events_that_come_due_ring_the_ui_thread_once_per_tick() {
+        // Sixty frames in a second, each due for a read 200 ms after the last one: the UI
+        // thread is rung when nothing is coming, and again only for what is due sooner than
+        // the tick it has coming, so it is rung once for each read, not for each frame.
+        let start = Instant::now();
+        let every = Duration::from_millis(200);
+        let mut coming: Option<Instant> = None;
+        let mut last_read: Option<Instant> = None;
+        let mut rings = 0;
+        let mut reads = 0;
+        for frame in 0..60u64 {
+            let now = start + Duration::from_millis(frame * 1000 / 60);
+            // The tick that was coming runs first when it is due.
+            if coming.is_some_and(|at| at <= now) {
+                reads += 1;
+                last_read = coming;
+                coming = None;
+            }
+            let at = last_read.map_or(now, |read| (read + every).max(now));
+            if rings_for(coming, at) {
+                rings += 1;
+                if at <= now {
+                    // Rung for now: the tick runs at once and reads.
+                    reads += 1;
+                    last_read = Some(now);
+                    coming = Some(now + every);
+                } else {
+                    coming = Some(at);
+                }
+            }
+        }
+        assert_eq!(rings, reads);
+        assert!(reads <= 6, "{reads} reads in a second");
+        // Nothing coming: the first event rings.
+        assert!(rings_for(None, start));
+        // Something due no sooner than the tick coming rings nothing.
+        assert!(!rings_for(Some(start + every), start + every));
+        assert!(rings_for(Some(start + every), start));
+    }
+
+    #[test]
+    fn nfr3_the_ui_timer_fires_once_at_the_deadline_and_never_before() {
+        let now = Instant::now();
+        assert_eq!(timer_delay(now + Duration::from_millis(200), now), 200);
+        // Part of a millisecond is waited out in full.
+        assert_eq!(timer_delay(now + Duration::from_micros(1500), now), 2);
+        // Something due now or already past still sets the timer, for the next turn.
+        assert_eq!(timer_delay(now, now), 1);
+        assert_eq!(
+            timer_delay(now, now + Duration::from_secs(1)),
+            1,
+            "a time already past fires at once"
+        );
     }
 }

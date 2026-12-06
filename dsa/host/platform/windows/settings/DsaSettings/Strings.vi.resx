@@ -114,6 +114,9 @@ Các cửa sổ ứng dụng của nó sẽ đóng. Hãy mở lại ứng dụng
   <data name="LastReason_Host" xml:space="preserve">
     <value>Máy tính này không chạy được Android. Đây là sự cố của máy tính, không phải của Android; phiên bản Android đang dùng được giữ nguyên. Xem lý do trong phần chi tiết.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>Ảnh hệ thống Android không vượt qua khởi động xác minh nên DSA đã không khởi động. Xem chi tiết để biết lý do.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>Chi tiết</value>
   </data>
@@ -236,7 +239,7 @@ DSA sẽ tải xuống ảnh khác nếu có. Để thử lại ảnh này, hãy
     <value>Đang dùng trên PC này</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>RAM mà máy ảo, trình quản lý cửa sổ và các cửa sổ ứng dụng đang chiếm giữ.</value>
+    <value>RAM mà máy ảo, trình quản lý cửa sổ, trình kết xuất đồ họa, các cửa sổ ứng dụng và dịch vụ đang chiếm giữ.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android không chạy, nên không chiếm bộ nhớ trên PC này.</value>
@@ -271,8 +274,17 @@ DSA sẽ tải xuống ảnh khác nếu có. Để thử lại ảnh này, hãy
   <data name="Role_AppWindow" xml:space="preserve">
     <value>Cửa sổ ứng dụng</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Dịch vụ</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Tiến trình khác</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>Tiến trình {0}, {1} riêng</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>Tiến trình {0}, {1} riêng. Dùng chung cho mọi người dùng của PC này.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>Đã báo cáo {0} giây trước</value>
@@ -779,11 +791,21 @@ DSA không phân phối chúng. DSA chỉ tải gói LiteGapps công khai khi b�
     <value>Đã gỡ bỏ: ứng dụng của Google sẽ rời Android ở lần khởi động tiếp theo.</value>
   </data>
   <data name="Gapps_ReinstallNeeded" xml:space="preserve">
-    <value>LiteGapps Core {0} cho Android {1} ({2}), từ DSA cũ hơn, không còn được dùng, nên Android khởi động mà không có ứng dụng Google.
-Hãy cài đặt lại Google Play.</value>
+    <value>Cần tạo lại ảnh của LiteGapps Core {0} cho Android {1} ({2}), nên Android khởi động mà không có ứng dụng Google.
+DSA không tải lại được các gói để tạo ảnh và sẽ thử lại sau.
+Hãy cài lại Google Play để làm việc này ngay.</value>
   </data>
   <data name="Gapps_Source" xml:space="preserve">
     <value>Tải từ LiteGapps: {0}</value>
+  </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Dịch vụ Google Play {0} từ gói LiteGapps cho Android {1}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.
+Lần tới khi Android khởi động, DSA tải lại các gói cho Android này và cho phiên bản Android tiếp theo, rồi lấy dịch vụ từ gói sau. Hãy cài lại Google Play để làm việc này ngay.
+Trong lúc đó ảnh hiện tại vẫn được dùng, và nếu DSA không tải được, nó sẽ thử lại sau.
+DSA không giữ gói nào đã tải: nó xóa chúng ngay khi tạo xong ảnh.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>
@@ -998,6 +1020,12 @@ Các cài đặt này áp dụng cho mọi người dùng của PC này, nên ch
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA được cấp phép theo Apache License 2.0. Mở giấy phép của mọi thành phần đi kèm.</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Xem hoạt ảnh khởi động</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Phát hoạt ảnh hiện khi Android khởi động, cho đến khi bạn đóng nó. Android không khởi động.</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Mã nguồn</value>
   </data>
@@ -1007,6 +1035,10 @@ DSA không liên kết với Microsoft hay Google, và không được hai công
   </data>
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android là nhãn hiệu của Google LLC.</value>
+  </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
   </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>Không thể mở thư mục</value>
@@ -1868,7 +1900,7 @@ Chưa khả dụng: cần một thay đổi trong framework Android mà bản d�
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Nơi yêu cầu toàn màn hình của ứng dụng hiển thị, như nút toàn màn hình của video.
-Khi trên toàn màn hình, thanh tiêu đề hiện ở mép trên.
+Khi trên toàn màn hình, nhấn Alt để hiện thanh tiêu đề.
 Lựa chọn riêng của ứng dụng trên trang Ứng dụng được ưu tiên.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1876,6 +1908,32 @@ Lựa chọn riêng của ứng dụng trên trang Ứng dụng được ưu ti�
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Nơi ứng dụng hiển thị khi chỉ ẩn các thanh của mình, như một luồng video ngắn.</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>Thanh tiêu đề ở mép trên</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>Ở chế độ toàn màn hình, hiện thanh tiêu đề khi con trỏ chạm mép trên màn hình.
+Mặc định tắt để không che trò chơi. Alt luôn hiện thanh tiêu đề, còn Esc ẩn nó.
+Lựa chọn riêng của ứng dụng trên trang Ứng dụng được ưu tiên.</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>Thanh tiêu đề ở mép trên</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>Có hiện thanh tiêu đề của ứng dụng này ở chế độ toàn màn hình khi con trỏ chạm mép trên màn hình hay không. Alt luôn hiện nó, còn Esc ẩn nó.</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>Theo mặc định (Bật)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>Theo mặc định (Tắt)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>Bật</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>Tắt</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>Trên toàn màn hình</value>
@@ -2511,6 +2569,33 @@ Hãy dùng Thay đổi với tư cách quản trị viên, và Windows sẽ hỏ
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Mỗi yêu cầu được giữ trong nhật ký dịch vụ kèm ứng dụng, thời gian, việc có được chấp thuận hay không và lệnh.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Ai phê duyệt yêu cầu root</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Cài đặt riêng của tài khoản bạn. Chuyển sang Chỉ bạn cần quản trị viên phê duyệt một lần; chuyển lại thì không cần.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>Quản trị viên (mặc định)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Chỉ bạn</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Bật yêu cầu root</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Chọn ai phê duyệt yêu cầu root của các ứng dụng Android. Bạn có thể đổi sau trên trang này.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>Mỗi lần, Kiểm soát Tài khoản Người dùng hỏi quản trị viên. Nếu tài khoản khác phê duyệt, Windows Hello sẽ xác minh đó là bạn.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>Mỗi lần, Windows Hello (hoặc mật khẩu Windows) chỉ xác minh đó là bạn. Quản trị viên phê duyệt lựa chọn này một lần.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Bật</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Chọn cấp của từng ứng dụng trên trang Ứng dụng. Mỗi người dùng chọn cho các ứng dụng trong Android của riêng mình.</value>
   </data>
@@ -2721,6 +2806,12 @@ Hãy lấy bản dựng x86_64 hoặc arm64-v8a của ứng dụng.</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Mở</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Không khả dụng khi Google Play đang được cài đặt: microG dùng cùng tên gói. Hãy gỡ Google Play trước.</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>Không khả dụng khi microG đang được cài đặt: Google Play dùng cùng tên gói. Hãy gỡ cài đặt microG trước.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Trò chơi</value>
   </data>
@@ -2743,16 +2834,212 @@ Hãy lấy bản dựng x86_64 hoặc arm64-v8a của ứng dụng.</value>
     <value>Giữ tiêu điểm trò chơi</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>Ứng dụng được bật bên dưới vẫn chạy khi bạn nhấp vào cửa sổ khác, kể cả trò chơi tự dừng khi mất tiêu điểm.
+    <value>Danh sách hiện trò chơi của bạn và các ứng dụng bạn thêm bằng Thêm ứng dụng.
+Ứng dụng được bật bên dưới vẫn chạy khi bạn nhấp vào cửa sổ khác, kể cả trò chơi tự dừng khi mất tiêu điểm.
 Phím và văn bản vẫn chỉ được gửi tới cửa sổ bạn đang dùng.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>Chọn tất cả</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>Chưa có ứng dụng nào được cài trong Android.</value>
+    <value>Chưa có trò chơi nào được cài trong Android. Dùng Thêm ứng dụng để đưa ứng dụng khác vào danh sách.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Trò chơi · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>Thêm ứng dụng</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>Chọn ứng dụng cần thêm</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>Tìm ứng dụng</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>Thêm</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>Hủy</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>Mọi ứng dụng đã cài đều đã có trong danh sách.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>Không có ứng dụng nào khớp với tìm kiếm.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>Gỡ</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>Đã thêm · {0}</value>
+  </data>
+  <data name="GamesControllersHeader.Text" xml:space="preserve">
+    <value>Tay cầm chơi game</value>
+  </data>
+  <data name="GamesControllersIntro.Text" xml:space="preserve">
+    <value>Các tay cầm Windows nhận ra. Tay cầm đã kết nối với Android sẽ gửi tới ứng dụng của cửa sổ bạn đang dùng.</value>
+  </data>
+  <data name="GamesControllersNone.Text" xml:space="preserve">
+    <value>Chưa có tay cầm nào được kết nối.</value>
+  </data>
+  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
+    <value>Tay cầm được đọc khi bạn đăng nhập vào màn hình nền.</value>
+  </data>
+  <data name="GamesController_Detail" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="GamesController_Battery" xml:space="preserve">
+    <value>Pin khoảng {0}%</value>
+  </data>
+  <data name="GamesControllerLink_Wired" xml:space="preserve">
+    <value>Có dây</value>
+  </data>
+  <data name="GamesControllerLink_Wireless" xml:space="preserve">
+    <value>Không dây</value>
+  </data>
+  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
+    <value>Bluetooth</value>
+  </data>
+  <data name="GamesControllerLink_Unknown" xml:space="preserve">
+    <value>Không rõ kiểu kết nối</value>
+  </data>
+  <data name="GamesControllerAndroid.Text" xml:space="preserve">
+    <value>Kết nối với Android</value>
+  </data>
+  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
+    <value>Kiểm tra đầu vào</value>
+  </data>
+  <data name="GamesControllerTest_Values" xml:space="preserve">
+    <value>Nút: {0}
+Cần trái {1}, {2} · Cần phải {3}, {4}
+Cò {5}, {6}</value>
+  </data>
+  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
+    <value>không có</value>
+  </data>
+  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
+    <value>Rung</value>
+  </data>
+  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
+    <value>Gán phím bàn phím thành chạm</value>
+  </data>
+  <data name="GamesKeyMapCard.Header" xml:space="preserve">
+    <value>Gán phím</value>
+  </data>
+  <data name="GamesKeyMapCard.Description" xml:space="preserve">
+    <value>Chơi game chỉ nhận cảm ứng bằng bàn phím và chuột. Mở game rồi nhấn Ctrl+Shift+E, hoặc chọn Gán phím trong menu cửa sổ.
+Khi chơi, Ctrl+Shift+K bật hoặc tắt gán phím và Ctrl+Shift+H hiện hoặc ẩn gợi ý phím.</value>
+  </data>
+  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
+    <value>Nhập</value>
+  </data>
+  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
+    <value>Xuất</value>
+  </data>
+  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
+    <value>Xóa</value>
+  </data>
+  <data name="GamesKeyMapNone.Text" xml:space="preserve">
+    <value>Chưa có game nào được gán phím.</value>
+  </data>
+  <data name="GamesKeyMap_Detail" xml:space="preserve">
+    <value>{0} điều khiển: {1}</value>
+  </data>
+  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
+    <value>Xuất gán phím</value>
+  </data>
+  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
+    <value>Nhập gán phím</value>
+  </data>
+  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
+    <value>Gán phím DSA (*.json)</value>
+  </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>Chính sách của tổ chức đã chặn lượt cài đặt này</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>Không thể cài {0} trên PC này: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>Do tổ chức của bạn quản lý</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>Quản lý</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>Chưa thay đổi được</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>Đang chờ quản trị viên chấp thuận</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>Thay đổi này cho phép thêm ứng dụng nên Windows yêu cầu quản trị viên PC này chấp thuận. Thay đổi áp dụng khi được chấp thuận.</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>Cài đặt ứng dụng</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>Những ứng dụng Android được cài trên PC này, cho mọi người dùng. Chế độ thoáng hơn cần quản trị viên chấp thuận.</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>Mở</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>Cho phép mọi lượt cài đặt, dù ứng dụng đến từ đâu.</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>Chặn APK bên ngoài</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>Chỉ ứng dụng từ cửa hàng đã cài và APK có người ký nằm trong danh sách cho phép.</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>Chỉ danh sách cho phép</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>Chỉ ứng dụng có người ký nằm trong danh sách cho phép, kể cả từ cửa hàng.</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>Người ký được phép</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>Ứng dụng ký bằng các chứng chỉ này được cài trong chế độ hạn chế: mọi ứng dụng của chứng chỉ hoặc một gói.</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>Chưa có người ký nào trong danh sách cho phép.</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>Mọi ứng dụng được ký bằng chứng chỉ này</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>SHA-256 của chứng chỉ: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>Gỡ bỏ</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>Thêm người ký</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>Dán SHA-256 của chứng chỉ, thêm tên gói nếu chỉ cho phép một ứng dụng. Việc thêm cần được chấp thuận.</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256, 64 chữ số thập lục phân (có thể có dấu hai chấm)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>SHA-256 của chứng chỉ</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>Tên gói (không bắt buộc), ví dụ com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>Tên gói</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>Thêm</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>SHA-256 của chứng chỉ gồm 64 chữ số thập lục phân (0 đến 9 và A đến F), có hoặc không có dấu hai chấm.</value>
   </data>
 </root>

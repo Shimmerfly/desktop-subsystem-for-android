@@ -19,7 +19,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -36,8 +35,9 @@ use objc2::sel;
 
 use super::log;
 use super::widget_panels::{
-    argb_of, button, desk_point, dpi_of_backing, force_click, key, look, menu_items, panel_frame,
-    widget_level, MenuItem, COLLECTION_BEHAVIOR, DESKTOP_ICON_LEVEL_KEY, STYLE,
+    argb_of, button, desk_point, dpi_of_backing, force_click, key, look, menu_closed_by_key,
+    menu_items, panel_frame, widget_level, MenuItem, COLLECTION_BEHAVIOR, DESKTOP_ICON_LEVEL_KEY,
+    ESCAPE_KEY, STYLE,
 };
 use crate::objc::{class, ns_string, on_main, CGPoint, CGRect, CGSize};
 use crate::ui_language::current as ui_language;
@@ -59,7 +59,11 @@ extern "C" {
     fn CGBitmapContextCreateImage(context: *mut c_void) -> *mut c_void;
     fn CGContextRelease(context: *mut c_void);
     fn CGImageRelease(image: *mut c_void);
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
 }
+
+/// `kCGEventSourceStateCombinedSessionState`: the keys as the whole login session has them.
+const COMBINED_SESSION_STATE: i32 = 0;
 
 /// `kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little`: premultiplied BGRA in
 /// memory, the desk's pictures as they are.
@@ -87,7 +91,7 @@ struct Panel {
 struct Panels {
     desk: Desk,
     panels: BTreeMap<i32, Panel>,
-    reports: Sender<WindowReport>,
+    reports: dsa_host_core::queue::Sender<WindowReport>,
     dirty: BTreeSet<i32>,
     /// The timer that ticks the desk, while it is busy.
     timer: Option<Retained<AnyObject>>,
@@ -610,7 +614,7 @@ unsafe fn show_menu(widget_id: i32, anchor: Anchor, entries: Vec<Entry>) {
             log(&format!(
                 "the menu of widget {widget_id} did not open: {why}"
             ));
-            with_panels(|panels| panels.desk.menu_closed(widget_id, None, false));
+            with_panels(|panels| panels.desk.menu_closed(widget_id, None, false, false));
             after_input();
             return;
         }
@@ -634,6 +638,17 @@ unsafe fn show_menu(widget_id: i32, anchor: Anchor, entries: Vec<Entry>) {
         y: bounds.size.height - f64::from(at.1 - origin.1) / scale,
     };
     CHOSEN.with(|chosen| chosen.set(None));
+    let opened: f64 = match class(c"NSProcessInfo") {
+        Ok(info) => {
+            let info: *mut AnyObject = msg_send![info, processInfo];
+            if info.is_null() {
+                0.0
+            } else {
+                msg_send![info, systemUptime]
+            }
+        }
+        Err(_) => 0.0,
+    };
     let _: Bool = msg_send![
         &*menu,
         popUpMenuPositioningItem: std::ptr::null::<AnyObject>(),
@@ -641,13 +656,35 @@ unsafe fn show_menu(widget_id: i32, anchor: Anchor, entries: Vec<Entry>) {
         inView: &*view
     ];
     let chosen = CHOSEN.with(|chosen| chosen.take());
-    // A menu closed with nothing chosen: by a press outside the widget, which ends an edit,
-    // or with Escape, which does not.
+    // A menu closed with nothing chosen: by a press outside the widget or with Escape, which
+    // end an edit, or by a press on the widget, which does not.
+    let pressed: usize = msg_send![
+        class(c"NSEvent").expect("AppKit has NSEvent"),
+        pressedMouseButtons
+    ];
+    let by_key = chosen.is_none() && {
+        let last_event = match class(c"NSApplication") {
+            Ok(app) => {
+                let app: *mut AnyObject = msg_send![app, sharedApplication];
+                let event: *mut AnyObject = if app.is_null() {
+                    std::ptr::null_mut()
+                } else {
+                    msg_send![app, currentEvent]
+                };
+                if event.is_null() {
+                    None
+                } else {
+                    let kind: usize = msg_send![event, type];
+                    let at: f64 = msg_send![event, timestamp];
+                    Some((kind, at))
+                }
+            }
+            Err(_) => None,
+        };
+        let escape_held = CGEventSourceKeyState(COMBINED_SESSION_STATE, ESCAPE_KEY);
+        menu_closed_by_key(pressed, last_event, opened, escape_held)
+    };
     let pressed_beside = chosen.is_none() && {
-        let pressed: usize = msg_send![
-            class(c"NSEvent").expect("AppKit has NSEvent"),
-            pressedMouseButtons
-        ];
         let mouse: CGPoint = msg_send![
             class(c"NSEvent").expect("AppKit has NSEvent"),
             mouseLocation
@@ -665,9 +702,12 @@ unsafe fn show_menu(widget_id: i32, anchor: Anchor, entries: Vec<Entry>) {
         pressed != 0 && !inside
     };
     with_panels(|panels| {
-        panels
-            .desk
-            .menu_closed(widget_id, chosen.map(|tag| tag as u32), pressed_beside)
+        panels.desk.menu_closed(
+            widget_id,
+            chosen.map(|tag| tag as u32),
+            pressed_beside,
+            by_key,
+        )
     });
     after_input();
 }
@@ -862,10 +902,14 @@ unsafe fn keep_timer(panels: &mut Panels, now: Instant) {
 /// The panels as the widgets' watch drives them from its thread: its commands go to the
 /// main thread, which hands the reports back.
 struct MainPanels {
-    reports: Receiver<WindowReport>,
+    reports: dsa_host_core::queue::Receiver<WindowReport>,
 }
 
 impl WidgetWindows for MainPanels {
+    fn ring_on_reports(&mut self, bell: &dsa_host_core::queue::Bell) {
+        self.reports.ring(bell);
+    }
+
     fn command(&mut self, command: WindowCommand) {
         on_main(move || {
             with_panels(|panels| {
@@ -888,13 +932,15 @@ impl WidgetWindows for MainPanels {
 /// a thread of its own through the local API at `host_api`.
 pub fn run_main(
     host_api: PathBuf,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     done: Arc<AtomicBool>,
 ) -> Result<(), String> {
+    let watch_stop = stop.clone();
+    let stop = stop.shared_flag();
     if !crate::objc::is_main_thread() {
         return Err("the widget panels must run on the main thread".into());
     }
-    let (reports, received) = channel();
+    let (reports, received) = dsa_host_core::queue::channel();
     let (dark, accent) = unsafe { appearance() };
     let decode: dsa_host_core::widget_windows::desk::Decode = Box::new(|png: &[u8]| {
         dsa_host_core::png::decode(png)
@@ -911,16 +957,18 @@ pub fn run_main(
         })
     });
     {
-        let stop = Arc::clone(&stop);
+        let stop = watch_stop;
         std::thread::Builder::new()
             .name("dsa-wm-widgets".into())
             .spawn(move || {
                 let mut panels = MainPanels { reports: received };
+                let mut starts = dsa_host_unix::socket_starts::SocketStarts::new(host_api.clone());
                 let connector = UnixLocalConnector { path: host_api };
                 dsa_host_core::widget_windows::sync(
                     Box::new(connector),
+                    &mut starts,
                     &mut panels,
-                    stop,
+                    &stop,
                     BUILD,
                     Arc::new(log),
                 );

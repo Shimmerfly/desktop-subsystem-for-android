@@ -12,8 +12,13 @@
 /dev/block/by-name/boot /boot emmc defaults recoveryonly,slotselect,first_stage_mount,avb=boot
 /dev/block/by-name/init_boot /init_boot emmc defaults recoveryonly,slotselect,first_stage_mount,avb=init_boot
 /dev/block/by-name/vendor_boot /vendor_boot emmc defaults recoveryonly,slotselect,first_stage_mount
-system /system erofs ro wait,logical,first_stage_mount,slotselect,avb=vbmeta_system,avb_keys=/avb
-system /system ext4 noatime,ro,errors=panic wait,logical,first_stage_mount,slotselect,avb=vbmeta_system,avb_keys=/avb
+# No entry carries avb_keys: that flag makes first stage init check the partition's own vbmeta
+# (its footer) first, which is there for booting a GSI and signed by no key, so a locked boot
+# logged OK_NOT_SIGNED for /system and /system_dlkm before it fell back to the chain. Each logical
+# partition's hashtree is in the vbmeta its avb= names, which the top-level vbmeta chains to and
+# the host checks, so that is where first stage init takes it from.
+system /system erofs ro wait,logical,first_stage_mount,slotselect,avb=vbmeta_system
+system /system ext4 noatime,ro,errors=panic wait,logical,first_stage_mount,slotselect,avb=vbmeta_system
 system_ext /system_ext erofs ro wait,logical,first_stage_mount,slotselect,avb=vbmeta_system,nofail
 system_ext /system_ext ext4 noatime,ro,errors=panic wait,logical,first_stage_mount,slotselect,avb=vbmeta_system,nofail
 product /product erofs ro wait,logical,first_stage_mount,slotselect,avb,nofail
@@ -22,15 +27,25 @@ vendor /vendor erofs ro wait,logical,first_stage_mount,slotselect,avb=vbmeta
 vendor /vendor ext4 noatime,ro,errors=panic wait,logical,first_stage_mount,slotselect,avb=vbmeta
 odm /odm erofs ro wait,logical,first_stage_mount,slotselect,avb,nofail
 odm /odm ext4 noatime,ro,errors=panic wait,logical,first_stage_mount,slotselect,avb,nofail
-system_dlkm /system_dlkm erofs ro wait,logical,first_stage_mount,slotselect,avb=vbmeta_system_dlkm,avb_keys=/avb,nofail
-system_dlkm /system_dlkm ext4 noatime,ro,errors=panic wait,logical,first_stage_mount,slotselect,avb=vbmeta_system_dlkm,avb_keys=/avb,nofail
+system_dlkm /system_dlkm erofs ro wait,logical,first_stage_mount,slotselect,avb=vbmeta_system_dlkm,nofail
+system_dlkm /system_dlkm ext4 noatime,ro,errors=panic wait,logical,first_stage_mount,slotselect,avb=vbmeta_system_dlkm,nofail
 vendor_dlkm /vendor_dlkm erofs ro wait,logical,first_stage_mount,slotselect,avb=vbmeta_vendor_dlkm,nofail
 vendor_dlkm /vendor_dlkm ext4 noatime,ro,errors=panic wait,logical,first_stage_mount,slotselect,avb=vbmeta_vendor_dlkm,nofail
 odm_dlkm /odm_dlkm erofs ro wait,logical,first_stage_mount,slotselect,avb,nofail
 odm_dlkm /odm_dlkm ext4 noatime,ro,errors=panic wait,logical,first_stage_mount,slotselect,avb,nofail
-/dev/block/by-name/metadata /metadata ext4 nodev,noatime,nosuid wait,check,formattable,first_stage_mount
+# discard on /metadata and /data: each block the guest frees is unmapped on its disk, so the host's
+# sparse disk file gives the space back at once rather than only when the file is compacted.
+# minixdf on /data and /metadata: df and Android see /data's whole size, the size of the host
+# volume its disk is grown to, without the share its own metadata takes off. On both, statfs
+# then counts every block in use, the file system's own metadata too, which dsa-channeld reports
+# to the host as what the disk file must hold at least.
+# noinit_itable on /data: the kernel never zeroes the part of an inode table that holds no used
+# inode. /data is as large as the host volume, and those zeros would take about 1.5% of it in the
+# host's disk file. Nothing reads that part: ext4 and e2fsck stop at each group's count of inodes
+# ever used, and DSA's kernel leaves the tables of groups an online resize adds unzeroed too.
+/dev/block/by-name/metadata /metadata ext4 nodev,noatime,nosuid,discard,minixdf wait,check,formattable,first_stage_mount
 /dev/block/by-name/misc /misc emmc defaults defaults
-/dev/block/by-name/userdata /data ext4 nodev,noatime,nosuid,errors=panic latemount,wait,check,quota,formattable,checkpoint=block,fileencryption=aes-256-xts:aes-256-hctr2
+/dev/block/by-name/userdata /data ext4 nodev,noatime,nosuid,errors=panic,discard,minixdf,noinit_itable latemount,wait,check,quota,formattable,checkpoint=block,fileencryption=aes-256-xts:aes-256-hctr2
 # Compressed swap, turned on by swapon_all (dsa-memory.rc). fs_mgr writes a stream count to
 # zram's max_comp_streams for any value of 0 or more, its default, and skips the device when
 # that file is missing. The guest's kernel no longer has it (zram keeps a stream per CPU), so

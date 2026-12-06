@@ -195,8 +195,9 @@ fn fr32_an_image_made_by_an_older_dsa_asks_for_google_play_to_be_installed_again
     assert_eq!(gapps.state(), GappsState::ReinstallNeeded);
     assert_eq!(
         view::gapps_status(&gapps),
-        "LiteGapps core 20261001 for Android 16.0 (x86_64) was installed by an older DSA and is \
-         no longer used, so Android starts without Google's apps. Install Google Play again."
+        "LiteGapps core 20261001 for Android 16.0 (x86_64) needs its image made again, so Android \
+         starts without Google's apps.\nDSA could not download the packages again to make it, and \
+         tries again later.\nInstall Google Play again to do it now."
     );
     // Installing again is the way back; removing still works.
     assert!(gapps.can_install(false));
@@ -204,4 +205,55 @@ fn fr32_an_image_made_by_an_older_dsa_asks_for_google_play_to_be_installed_again
     assert!(!gapps.can_install(true));
     // A service from before it existed does not say it.
     assert!(!Gapps::read(&installed_json(true, false)).reinstall_needed);
+}
+
+#[test]
+fn fr32_android16_shows_both_packages_google_play_came_from() {
+    let mut both = installed_json(true, false);
+    both["package"]["services"] = json!({
+        "version": "20261001",
+        "android_version": "17.0",
+        "sdk": 37,
+        "file": "LiteGapps-core-x86_64-17.0-20261001-official.zip",
+        "source": "https://example.com/17.zip",
+        "md5": "0ba555455f04e4a667ebac137fbe4c02",
+        "services_version": "26.26.34"
+    });
+    let gapps = Gapps::read(&both);
+    let services = gapps.package.as_ref().unwrap().services.clone().unwrap();
+    assert_eq!(services.sdk, 37);
+    assert_eq!(services.services_version, "26.26.34");
+    assert_eq!(
+        view::gapps_source(&gapps),
+        "Downloaded from the LiteGapps project: LiteGapps-core-x86_64-16.0-20261001-official.zip\n\
+         Google Play services 26.26.34 from the LiteGapps package for Android 17.0: \
+         LiteGapps-core-x86_64-17.0-20261001-official.zip"
+    );
+    assert!(!gapps.services_update_needed());
+    assert!(!gapps.can_install(false));
+    // A package whose own Google Play services are used names one source.
+    let one = Gapps::read(&installed_json(true, false));
+    assert!(one.package.as_ref().unwrap().services.is_none());
+    assert!(!view::gapps_source(&one).contains('\n'));
+}
+
+#[test]
+fn fr32_an_android16_install_from_before_offers_install_to_replace_play_services() {
+    let mut before = installed_json(true, false);
+    before["services_update_needed"] = json!(true);
+    let gapps = Gapps::read(&before);
+    assert!(gapps.services_update_needed());
+    // The image is still used meanwhile; the item says what fails and how it is mended.
+    assert_eq!(gapps.state(), GappsState::Installed);
+    let status = view::gapps_status(&gapps);
+    assert!(
+        status.starts_with("Installed: LiteGapps core 20261001 for Android 16.0 (x86_64).\n"),
+        "{status}"
+    );
+    assert!(status.contains("Google sign-in fails"), "{status}");
+    assert!(gapps.can_install(false), "installing again replaces them");
+    assert!(!gapps.can_install(true));
+    assert!(gapps.can_remove(false));
+    // A service from before it existed does not say it.
+    assert!(!Gapps::read(&installed_json(true, false)).services_update_needed());
 }

@@ -26,6 +26,7 @@ use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::ime::ImeCursor;
 use dsa_host_core::input::InputEvent;
 use dsa_host_core::input_relay::InputRelay;
+use dsa_host_core::key_map::MapEnd;
 use dsa_host_unix::socket::UnixLocalConnector;
 use dsa_protocol::window_host::types::{envelope::Body, Attach, FramePresented};
 use dsa_protocol::window_host::{decode, encode_body};
@@ -40,7 +41,7 @@ use super::window::{TaskWindow, WindowEvents};
 use super::window_menu::{self, WindowMenuItem};
 use super::{menu_bar, screenshot};
 use crate::input::view::InputSink;
-use crate::objc::{class, on_main, string_of};
+use crate::objc::{class, ns_string, on_main, string_of};
 use crate::shell::app_stubs::{PACKAGE_KEY, SHORTCUT_KEY};
 
 /// The build named in the handshake.
@@ -114,8 +115,9 @@ pub fn start_pinned(host_api: &Path, package: &str, id: &str) -> Result<(), Stri
     };
     let mut client = HostApiClient::connect(&mut connector, BUILD, CONNECT_TIMEOUT)
         .map_err(|e| format!("the DSA service is not running: {e}"))?;
+    let watch = || HostApiClient::connect(&mut connector, BUILD, CONNECT_TIMEOUT)?.watch_status();
     client
-        .ensure_running(Duration::from_secs(120), Duration::from_millis(500), |_| {})
+        .ensure_running(Duration::from_secs(120), watch, |_| {})
         .map_err(|e| format!("Android did not start: {e}"))?;
     client
         .launch_shortcut(package, id)
@@ -190,6 +192,10 @@ impl WindowEvents for Events {
     }
 
     fn focused(&mut self, focused: bool) {
+        if !focused {
+            // The keys' releases go to another window now: the key map's touches lift.
+            super::key_map::ended(self.task_id, MapEnd::FocusLost);
+        }
         report(
             &self.reports,
             FromHost::Focus {
@@ -200,6 +206,7 @@ impl WindowEvents for Events {
     }
 
     fn scale_changed(&mut self, scale: f64) {
+        super::key_map::window_changed(self.task_id);
         report(
             &self.reports,
             FromHost::Dpi {
@@ -219,6 +226,8 @@ impl WindowEvents for Events {
     }
 
     fn shown(&mut self, shown: bool) {
+        // The key map's overlay goes with the window into the Dock, and comes back with it.
+        super::key_map::window_changed(self.task_id);
         if !shown {
             // A window in the Dock shows no frames: its surfaces go, and the window manager
             // stops sending frames until it comes back.
@@ -241,6 +250,8 @@ impl WindowEvents for Events {
     }
 
     fn view_changed(&mut self) {
+        // The key map's overlay follows the view's size.
+        super::key_map::window_changed(self.task_id);
         // Called from inside a window call the state is busy with (the window resized
         // itself): that call takes the new size itself.
         let task_id = self.task_id;
@@ -259,6 +270,11 @@ impl WindowEvents for Events {
     }
 
     fn dragging(&mut self, dragging: bool) {
+        if dragging {
+            // A move or a resize by the pointer takes the keys and buttons until it ends: what
+            // the key map holds lifts.
+            super::key_map::ended(self.task_id, MapEnd::SystemLoop);
+        }
         report(
             &self.reports,
             FromHost::Dragging {
@@ -438,6 +454,7 @@ fn show(task_id: i32, title: &str, size: (u32, u32), focused: bool) {
                 if focused {
                     window.activate();
                 }
+                super::key_map::window_opened(task_id, window.view());
                 state.windows.insert(task_id, window);
             }
             Err(why) => {
@@ -450,10 +467,81 @@ fn show(task_id: i32, title: &str, size: (u32, u32), focused: bool) {
 /// Task `task_id`'s window may have a new size: it shows a frame kept for it.
 fn window_view_changed(state: &mut State, task_id: i32) {
     let State {
-        windows, textures, ..
+        windows,
+        textures,
+        reports,
+        ..
     } = state;
     if let Some(window) = windows.get_mut(&task_id) {
         window.view_changed(&|texture_id| textures.get(&texture_id).map(|(_, surface)| surface));
+        report_held(reports.as_ref(), task_id, window);
+        report_room(reports.as_ref(), task_id, window);
+    }
+}
+
+/// Tells the window manager how large the window can turn on its screen, when that changed.
+fn report_room(reports: Option<&Reports>, task_id: i32, window: &mut TaskWindow) {
+    if let (Some((width, height)), Some(reports)) = (window.room_change(), reports) {
+        report(
+            reports,
+            FromHost::Room {
+                task_id,
+                width,
+                height,
+            },
+        );
+    }
+}
+
+/// Watches the screens for as long as the window host runs: when the Dock or the menu bar
+/// changes a screen's visible frame, or the screens are arranged anew, each window may turn to
+/// another size there, and says so.
+fn watch_screen_parameters() {
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    unsafe {
+        let Ok(centers) = class(c"NSNotificationCenter") else {
+            return;
+        };
+        let center: *mut AnyObject = msg_send![centers, defaultCenter];
+        let Ok(queues) = class(c"NSOperationQueue") else {
+            return;
+        };
+        let main_queue: *mut AnyObject = msg_send![queues, mainQueue];
+        if center.is_null() || main_queue.is_null() {
+            return;
+        }
+        let changed = RcBlock::new(|_note: *mut AnyObject| {
+            STATE.with(|state| {
+                let Ok(mut state) = state.try_borrow_mut() else {
+                    return;
+                };
+                let State {
+                    windows, reports, ..
+                } = &mut *state;
+                for (task_id, window) in windows.iter_mut() {
+                    report_room(reports.as_ref(), *task_id, window);
+                }
+            });
+        });
+        let none: *mut AnyObject = std::ptr::null_mut();
+        let observer: Option<Retained<AnyObject>> = msg_send![
+            center,
+            addObserverForName: &*ns_string("NSApplicationDidChangeScreenParametersNotification"),
+            object: none,
+            queue: main_queue,
+            usingBlock: &*changed
+        ];
+        // The window host watches until it quits, which ends the process.
+        std::mem::forget(observer);
+    }
+}
+
+/// Tells the window manager when the window starts or stops keeping the size it was given
+/// (zoomed or in full screen).
+fn report_held(reports: Option<&Reports>, task_id: i32, window: &mut TaskWindow) {
+    if let (Some(held), Some(reports)) = (window.held_change(), reports) {
+        report(reports, FromHost::Held { task_id, held });
     }
 }
 
@@ -482,7 +570,19 @@ fn handle(message: ToHost) {
             }
             window_view_changed(&mut state, task_id);
         }),
+        ToHost::Turn {
+            task_id,
+            width,
+            height,
+        } => STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            if let Some(window) = state.windows.get_mut(&task_id) {
+                window.turn_to((width, height));
+            }
+            window_view_changed(&mut state, task_id);
+        }),
         ToHost::Close { task_id } => STATE.with(|state| {
+            super::key_map::window_closed(task_id);
             let mut state = state.borrow_mut();
             state.windows.remove(&task_id);
             state.textures.retain(|_, (task, _)| *task != task_id);
@@ -517,6 +617,9 @@ fn handle(message: ToHost) {
         }),
         // The window's input method reads it at its next call.
         ToHost::ImeEditor { task_id, editor } => STATE.with(|state| {
+            // Typing into a text field of the game turns its key map off until the field loses
+            // the focus.
+            super::key_map::text_field(task_id, editor.kind.takes_text());
             if let Ok(mut editors) = state.borrow().editors.lock() {
                 editors.insert(task_id, editor);
             }
@@ -531,8 +634,15 @@ fn handle(message: ToHost) {
             task_id,
             mode,
             resizable,
+            // The window uses the system's own full screen, whose title bar macOS itself
+            // shows at the top edge, so the top edge reveal setting has nothing to turn off.
+            ..
         } => STATE.with(|state| {
-            if let Some(window) = state.borrow_mut().windows.get_mut(&task_id) {
+            let mut state = state.borrow_mut();
+            let State {
+                windows, reports, ..
+            } = &mut *state;
+            if let Some(window) = windows.get_mut(&task_id) {
                 if mode == WindowMode::Overlay {
                     // An app overlay window: borderless, above the others, and never resized
                     // by the user or sent to full screen.
@@ -543,6 +653,7 @@ fn handle(message: ToHost) {
                 window.set_picture_in_picture(mode == WindowMode::PictureInPicture);
                 window.set_full_screen(mode == WindowMode::Fullscreen);
                 window.view_changed(&|_| None);
+                report_held(reports.as_ref(), task_id, window);
             }
         }),
         ToHost::Overlay {
@@ -648,6 +759,10 @@ fn menu_chosen(item: WindowMenuItem) {
         let Some(task_id) = front_task(&state) else {
             return;
         };
+        if item == WindowMenuItem::KeyMapping {
+            super::key_map::toggle_editor(task_id);
+            return;
+        }
         if item == WindowMenuItem::Screenshot {
             if let Err(why) = screenshot(&state, task_id) {
                 eprintln!("dsa-app-window: the screenshot was not taken: {why}");
@@ -792,8 +907,15 @@ pub struct HostSetup {
     pub shortcut: Option<String>,
 }
 
-/// How often a launch looks at how far Android has got while it starts.
-const START_POLL: Duration = Duration::from_millis(250);
+/// Wakes the main thread's [`super::starting_splash::wait_for_event`] when dropped: at the end
+/// of the thread that waits for Android, also when it panics.
+struct WakeMainOnDrop;
+
+impl Drop for WakeMainOnDrop {
+    fn drop(&mut self) {
+        super::starting_splash::wake();
+    }
+}
 
 /// Before a launch the user made reaches the window manager: Android cannot finish booting
 /// without the window manager's renderer, so the window manager must be listening first; then
@@ -806,34 +928,47 @@ fn prepare_launch(setup: &HostSetup) -> Result<(), String> {
         path: setup.host_api.clone(),
     };
     // The wait runs on a thread of its own, so the main thread keeps the starting window
-    // (the boot animation) responsive while Android starts.
+    // (the boot animation) responsive while Android starts. The main thread sleeps until an
+    // event comes; the waiting thread wakes it when it has to show the window and when it has
+    // finished, panicked or not.
     let (waiting_tx, waiting_rx) = channel::<()>();
+    let (done_tx, done_rx) = channel::<Result<(), String>>();
     let worker = std::thread::Builder::new()
         .name("dsa-app-window-starting".into())
         .spawn(move || {
-            dsa_host_core::host_api::ensure_android_for_app(
+            // Declared after the wake, so it is let go first: woken by a panic, the main thread
+            // finds the outcome's channel closed.
+            let _wake = WakeMainOnDrop;
+            let done = done_tx;
+            let outcome = dsa_host_core::host_api::ensure_android_for_app(
                 &mut api,
                 BUILD,
                 dsa_host_core::host_api::APP_START_ANDROID,
-                START_POLL,
                 || {
                     let _ = waiting_tx.send(());
+                    super::starting_splash::wake();
                 },
-            )
+            );
+            let _ = done.send(outcome);
         })
         .map_err(|e| format!("could not wait for Android: {e}"))?;
     let mut shown = false;
-    while !worker.is_finished() {
+    let outcome = loop {
         if !shown && waiting_rx.try_recv().is_ok() {
             shown = true;
             eprintln!("dsa-app-window: starting Android for {}", setup.package);
-            super::starting_splash::show(&setup.package);
+            super::starting_splash::show();
         }
-        super::starting_splash::pump(0.05);
-    }
-    let outcome = worker
-        .join()
-        .unwrap_or_else(|_| Err("waiting for Android failed".into()));
+        match done_rx.try_recv() {
+            Ok(outcome) => break outcome,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                break Err("waiting for Android failed".into())
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        super::starting_splash::wait_for_event();
+    };
+    let _ = worker.join();
     if outcome.is_err() {
         super::starting_splash::dismiss();
     }
@@ -937,6 +1072,9 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
         })
         .map_err(|e| format!("the drags out of the windows could not start: {e}"))?;
 
+    // The app's keyboard to touch maps, whose touches go out with the windows' input.
+    super::key_map::start(&setup.package, setup.host_api.clone(), input.clone());
+
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         state.reports = Some(reports);
@@ -944,6 +1082,7 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
         state.files = Some(files);
         state.drags = Some(drags);
     });
+    watch_screen_parameters();
 
     std::thread::Builder::new()
         .name("dsa-app-window-messages".into())

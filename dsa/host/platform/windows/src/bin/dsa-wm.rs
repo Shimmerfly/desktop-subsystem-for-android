@@ -21,7 +21,6 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 fn main() {
-    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
     use dsa_host_core::android_presence::SharedPresence;
@@ -143,8 +142,8 @@ fn main() {
         }
     }
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let _signout = SignOutListener::start(Arc::clone(&stop));
+    let stop = dsa_transport::Stop::new();
+    let _signout = SignOutListener::start(stop.clone());
     // Whether Android runs: the renderer and the task windows' Direct3D device are kept only
     // while it does. The service's first answer below says where it is now.
     let presence = SharedPresence::new();
@@ -225,7 +224,7 @@ fn main() {
     // is no Vulkan to draw on, and to the user where they must act.
     let news = DsaNews::default();
     let on_graphics = {
-        let news = Arc::clone(&news);
+        let news = news.clone();
         let pipe = config.pipe_name.clone();
         let logger = logger.clone();
         let notices = std::sync::Mutex::new(GraphicsNotices::new(
@@ -242,9 +241,7 @@ fn main() {
                 .should_tell(state)
             {
                 if let Some(notice) = graphics_notice::notification(state, user_language()) {
-                    news.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push_back(notice);
+                    news.push(notice);
                 }
             }
             // The service is told on a thread of its own: the renderer's connection waits
@@ -283,12 +280,10 @@ fn main() {
     );
     // Android that crashes is said in a toast, as DSA's own news.
     {
-        let news = Arc::clone(&news);
+        let news = news.clone();
         let tell: Arc<dyn Fn(dsa_host_core::notifications::Notification) + Send + Sync> =
             Arc::new(move |notice| {
-                news.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push_back(notice);
+                news.push(notice);
             });
         let logger = logger.clone();
         let told: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |line: &str| {
@@ -300,6 +295,9 @@ fn main() {
             Box::new(NamedPipeConnector {
                 name: config.pipe_name.clone(),
             }),
+            Box::new(dsa_host_windows::scm::ServiceStartWatch::new(
+                dsa_host_windows::scm::SERVICE_NAME,
+            )),
             format!("dsa-wm {} crash watch", dsa_host_windows::VERSION),
             Arc::new(user_language),
             tell,
@@ -320,13 +318,13 @@ fn main() {
         Box::new(ProgramLauncher::installed(process)),
         client.clone(),
         format!("dsa-wm {}", dsa_host_windows::VERSION),
-        Arc::clone(&stop),
+        stop.shared_flag(),
         Arc::clone(&presence),
     );
     if let Err(why) = &supervisor {
         log(&format!("the graphics renderer cannot be started: {why}"));
     }
-    let vm_thread = client.follow_vm(compositor.vm_id_slot(), Arc::clone(&stop));
+    client.follow_vm(compositor.vm_id_slot());
     // The windows' textures are made on the GPU the renderer runs on, which it names once it
     // has started. While Android is stopped no renderer starts, and nothing waits for one:
     // the windows' device is made later, once the renderer has said its GPU.
@@ -337,12 +335,9 @@ fn main() {
         );
     }
 
-    compositor.run(Arc::clone(&stop));
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    compositor.run(stop.clone());
+    stop.stop();
     if let Ok(supervisor) = supervisor {
         let _ = supervisor.join();
-    }
-    if let Ok(vm_thread) = vm_thread {
-        let _ = vm_thread.join();
     }
 }

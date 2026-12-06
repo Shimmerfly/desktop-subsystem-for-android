@@ -6,6 +6,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 
+#include <algorithm>
 #include <chrono>
 #include <variant>
 #include <vector>
@@ -22,7 +23,6 @@ namespace {
 constexpr size_t kTargetFrames = 48000 / 50;
 // 100 ms: past this the oldest sound goes, so the delay never grows.
 constexpr size_t kMaxFrames = 48000 / 10;
-constexpr auto kRetryDelay = std::chrono::seconds(1);
 
 void setTimeouts(int fd, int seconds) {
     timeval timeout{seconds, 0};
@@ -32,15 +32,18 @@ void setTimeouts(int fd, int seconds) {
 
 }  // namespace
 
-InputLink::InputLink(std::string name, uint32_t framesPerBurst, std::function<int()> connect)
+InputLink::InputLink(std::string name, uint32_t framesPerBurst, std::function<int()> connect,
+                     device_ports::PortNews& news)
     : mName(std::move(name)),
       mFramesPerBurst(framesPerBurst),
       mConnect(std::move(connect)),
-      mQueue(kTargetFrames, kMaxFrames) {}
+      mQueue(kTargetFrames, kMaxFrames),
+      mNews(news) {}
 
 std::unique_ptr<InputLink> InputLink::open(std::string name, uint32_t framesPerBurst,
-                                           std::function<int()> connect, std::string* error) {
-    auto link = std::make_unique<InputLink>(std::move(name), framesPerBurst, std::move(connect));
+                                           std::function<int()> connect, device_ports::PortNews& news,
+                                           std::string* error) {
+    auto link = std::make_unique<InputLink>(std::move(name), framesPerBurst, std::move(connect), news);
     UniqueFd fd(link->mConnect());
     if (!fd.ok()) {
         *error = "the host's audio port is not answering";
@@ -63,7 +66,7 @@ InputLink::~InputLink() {
             shutdown(mSocket, SHUT_RDWR);
         }
     }
-    mWake.notify_all();
+    mNews.wake();
     if (mThread.joinable()) {
         mThread.join();
     }
@@ -135,12 +138,11 @@ void InputLink::run(int fd) {
                    mName.c_str());
         // A new host connection is a new timeline.
         mQueue.clear();
+        // Tried again at once, then only when the host says it listens on a device port again:
+        // nothing here wakes on a timer while the host is away.
         for (;;) {
-            {
-                std::unique_lock<std::mutex> lock(mLock);
-                mWake.wait_for(lock, kRetryDelay, [this] { return mStopping; });
-                if (mStopping) return;
-            }
+            if (mStopping) return;
+            const uint32_t seen = mNews.count();
             UniqueFd next(mConnect());
             std::string error;
             if (next.ok() && handshake(next.get(), &error)) {
@@ -150,6 +152,7 @@ void InputLink::run(int fd) {
                 socket = std::move(next);
                 break;
             }
+            if (!mNews.waitPast(seen, [this] { return mStopping.load(); })) return;
         }
         AUDIO_LOGI("the %s input records from the host again", mName.c_str());
     }

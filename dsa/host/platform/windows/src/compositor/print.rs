@@ -1,350 +1,560 @@
-//! Printing the documents apps in the user's Android print, on the user's own printers.
+//! Printing from the apps in the user's Android as a Windows app prints.
 //!
 //! The window manager watches the print jobs of the user's Android over the local API
-//! ([`serve`]). Each job comes whole: a PDF that Android's print dialog laid out, with the
-//! settings the user chose there. The window manager writes it to the print spool folder
-//! ([`crate::paths::UserRoot::print_spool`]), shows the Windows print dialog so the user picks
-//! a printer, pages and copies, and prints ([`WindowsPrinter`]). The file is removed once the
-//! job is over, whatever became of it.
+//! ([`serve`]). When an app starts printing, Windows' print dialog opens at once
+//! ([`WindowsPrinter`]): the user picks the printer, copies, pages, paper and orientation there
+//! and sees the preview. Nothing of Android's own print screen shows. Each time the dialog
+//! paginates (it opened, or the user changed the paper, its orientation, colour or duplex), the
+//! app lays its document out again for those settings, through the job's link
+//! ([`PrintJobLink`]); the preview shows the app's PDF. When the user prints, the app writes the
+//! pages the user picked for the printer, and the PDF goes to the printer as vector: each page is
+//! recorded as Direct2D drawing commands by Windows' PDF renderer and handed to Direct2D's print
+//! control, which writes them into the print job's XPS document as glyphs and paths. Text and
+//! lines print at the printer's resolution, and no page becomes a bitmap.
 //!
-//! What became of the job goes back to Android: printed, canceled in the dialog, or failed
-//! with the reason, so the app and Android's print queue show the same. A job Android withdraws
-//! while its dialog is open (the app canceled it, or Android stopped) is not printed. A job
-//! that cannot be printed, for any reason, fails in Android; nothing about a job ends the
-//! window manager.
-//!
-//! The pages are drawn by Windows' own PDF renderer (`Windows.Data.Pdf`) into bitmaps at up to
-//! [`RENDER_DPI`], each fitted to the printer's printable area and turned to the paper's
-//! orientation, and sent to the printer the dialog returned.
+//! What became of the job goes back to Android: printed, canceled in the dialog, or failed with
+//! the reason. A job Android withdraws (the app or the user ended it there, or Android stopped)
+//! closes the dialog, or stops the print job. Nothing about a job ends the window manager.
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
-use std::thread;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dsa_host_core::host_paths::unique_name;
-use dsa_host_core::print::{print_spooled, PrintJob, PrintOutcome};
-use dsa_host_core::print_follower::{follow_print_jobs, PrintFollowing, PrintLog, PrintRun};
-use dsa_transport::Connector;
+use dsa_host_core::print::{Duplex, PageRange, PrintLayout, PrintOutcome};
+use dsa_host_core::print_follower::{
+    follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintLog, PrintRegions, PrintRun,
+};
+use dsa_transport::{Connector, Stop};
 
 use crate::compositor::log::{note, CompositorLogger};
 
 /// How the follower talks to the service.
-const FOLLOWING: PrintFollowing = PrintFollowing {
+static FOLLOWING: PrintFollowing = PrintFollowing {
     build: "dsa-wm print",
     answer: Duration::from_secs(5),
-    retry: Duration::from_secs(1),
-    poll: Duration::from_millis(100),
     thread_name: "dsa-wm-print",
 };
 
-/// The highest resolution a page is drawn at, in dots per inch. Text and photos print sharp at
-/// it, and a page of A4 or Letter takes about 35 MB while it is drawn.
-pub const RENDER_DPI: u32 = 300;
+/// Device-independent pixels in an inch, the unit of Windows' page sizes.
+const DIPS_PER_INCH: f32 = 96.0;
 
-/// Prints one document. The window manager's is the Windows print dialog
-/// ([`WindowsPrinter`]); a test's records what it is given.
+/// Shows the print dialog for one job and prints it. The window manager's is Windows' print
+/// dialog ([`WindowsPrinter`]); a test's is a fake.
 pub trait Printer: Send + Sync {
-    /// Prints `job`, whose PDF is the file `document`, and says what became of it. `withdrawn`
-    /// turns true when Android no longer wants it; it is then not printed, or printing stops.
-    fn print(&self, job: &PrintJob, document: &Path, withdrawn: &AtomicBool) -> PrintOutcome;
+    /// Shows the dialog for the job of `link`, asks for the app's document through it, prints,
+    /// and says what became of the job. It closes when the job is withdrawn.
+    fn print(&self, link: Arc<PrintJobLink>) -> PrintOutcome;
 }
 
-/// The print spool folder of the user this process runs as.
-pub fn default_spool_dir() -> Option<PathBuf> {
-    crate::paths::UserRoot::current().map(|root| root.print_spool())
-}
-
-/// Prints the documents of the user's Android until `stop`, reconnecting to the service
-/// whenever the connection ends. Each job prints on a thread of its own, so the watch goes on
-/// while a print dialog is open; what became of it is passed back through new connections made
-/// with `connector`.
+/// Shows the print dialog for the jobs of the user's Android until `stop`, reconnecting to the
+/// service whenever the connection ends. Each dialog runs on a thread of its own. A document
+/// that lies in the memory the VM shares for print documents is read in this process's view of
+/// the service's section (`crate::print_section`), where the agent wrote it.
 pub fn serve(
-    mut connector: Box<dyn Connector>,
+    connector: Box<dyn Connector>,
     printer: Arc<dyn Printer>,
-    spool: Option<PathBuf>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
-    if let Some(dir) = &spool {
-        // Documents an earlier run left: their jobs ended with it.
-        for problem in crate::paths::clear_tmp(dir) {
-            note(logger.as_deref(), &format!("print spool: {problem}"));
-        }
-    }
-    let run: PrintRun =
-        Arc::new(move |job, withdrawn| print_one(&job, &*printer, spool.as_deref(), withdrawn));
+    let run: PrintRun = Arc::new(move |link| printer.print(link));
     let log: PrintLog = Arc::new(move |line| note(logger.as_deref(), line));
+    let connect: PrintConnect = Arc::new(Mutex::new(connector));
     follow_print_jobs(
-        &mut *connector,
+        connect,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
         &FOLLOWING,
         &run,
         &stop,
-        &thread::sleep,
         &log,
+        print_regions(),
     );
 }
 
-/// Writes the job's document to the spool folder, prints it, and removes it.
-pub fn print_one(
-    job: &PrintJob,
-    printer: &dyn Printer,
-    spool: Option<&Path>,
-    withdrawn: &AtomicBool,
-) -> PrintOutcome {
-    let Some(spool) = spool else {
-        return PrintOutcome::Failed("this user has no folder to keep the document in".into());
-    };
-    print_spooled(
-        job,
-        spool,
-        |dir| std::fs::create_dir_all(dir),
-        &unique_name("print", ".pdf"),
-        withdrawn,
-        |document| printer.print(job, document, withdrawn),
-    )
+/// This user's view of the section the service made for print documents, opened by its name.
+#[cfg(windows)]
+fn print_regions() -> PrintRegions {
+    PrintRegions::new(Arc::new(|| {
+        let sid = crate::account::current_user_sid()
+            .map_err(|e| format!("this user's SID is unknown ({e})"))?;
+        let view =
+            crate::picture_region::SectionView::open(&crate::print_section::section_name(&sid))
+                .map_err(|e| format!("the service made no memory for print documents ({e})"))?;
+        Ok(view as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
+    }))
 }
 
-/// Where a page goes on the paper: the rectangle, in printer pixels, and whether the page is
-/// turned a quarter to fit the paper's orientation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Placement {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-    pub turned: bool,
+#[cfg(not(windows))]
+fn print_regions() -> PrintRegions {
+    PrintRegions::none()
 }
 
-/// Fits a page of `page_width` by `page_height` inches into a printable area of `area_width`
-/// by `area_height` pixels at `dpi_x` by `dpi_y` dots per inch: at its own size when it fits,
-/// smaller when it does not, centred, and turned when its orientation is not the paper's.
-pub fn place_page(
-    page_width: f64,
-    page_height: f64,
-    area_width: i32,
-    area_height: i32,
-    dpi_x: i32,
-    dpi_y: i32,
-) -> Placement {
-    let landscape_page = page_width > page_height;
-    let landscape_area = area_width > area_height;
-    let turned = landscape_page != landscape_area && page_width != page_height;
-    let (width, height) = if turned {
-        (page_height, page_width)
-    } else {
-        (page_width, page_height)
-    };
-    let natural_width = width * f64::from(dpi_x.max(1));
-    let natural_height = height * f64::from(dpi_y.max(1));
-    let scale = (f64::from(area_width) / natural_width)
-        .min(f64::from(area_height) / natural_height)
-        .min(1.0);
-    let w = ((natural_width * scale).round() as i32).clamp(1, area_width.max(1));
-    let h = ((natural_height * scale).round() as i32).clamp(1, area_height.max(1));
-    Placement {
-        x: (area_width - w) / 2,
-        y: (area_height - h) / 2,
-        width: w,
-        height: h,
-        turned,
+/// The layout the app is asked for when the dialog's page is `width` by `height`
+/// device-independent pixels (96 to an inch), as the dialog's settings turn it, on a printer of
+/// `dpi` dots per inch.
+pub fn layout_for_page(
+    width: f32,
+    height: f32,
+    dpi: u32,
+    color: bool,
+    duplex: Duplex,
+    preview: bool,
+    pages: Vec<PageRange>,
+) -> PrintLayout {
+    let mils = |dips: f32| ((dips.max(0.0) / DIPS_PER_INCH) * 1000.0).round() as u32;
+    let (narrow, long) = (mils(width.min(height)), mils(width.max(height)));
+    PrintLayout {
+        media_width_mils: narrow,
+        media_height_mils: long,
+        landscape: width > height,
+        color,
+        duplex,
+        dpi,
+        preview,
+        pages,
     }
 }
 
-/// The pages to print, numbered from 1, from the ranges the dialog returned: every page when
-/// there are none, and only pages the document has.
-pub fn pages_to_print(ranges: &[(u32, u32)], page_count: u32) -> Vec<u32> {
-    if ranges.is_empty() {
-        return (1..=page_count).collect();
-    }
-    let mut pages = Vec::new();
-    for &(from, to) in ranges {
-        let (from, to) = (from.min(to), from.max(to));
-        for page in from.max(1)..=to.min(page_count) {
-            pages.push(page);
-        }
-    }
-    pages
+/// The pages the user picked in the dialog, as its ranges of page numbers from 1, numbered from
+/// 0; none for every page. Ranges that name no page are left out.
+pub fn picked_pages(ranges: &[(i32, i32)]) -> Vec<PageRange> {
+    ranges
+        .iter()
+        .filter_map(|&(first, last)| {
+            let (first, last) = (first.min(last), first.max(last));
+            (last >= 1).then(|| PageRange::new((first.max(1) - 1) as u32, (last - 1) as u32))
+        })
+        .take(dsa_host_core::print::MAX_RANGES)
+        .collect()
 }
 
-/// Turns a picture of `width` by `height` 32-bit pixels a quarter clockwise.
-pub fn turn_quarter(pixels: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let mut turned = vec![0u8; pixels.len()];
-    for y in 0..height {
-        for x in 0..width {
-            let from = (y * width + x) * 4;
-            // Row x of the turned picture, column (height - 1 - y); it is `height` wide.
-            let to = (x * height + (height - 1 - y)) * 4;
-            turned[to..to + 4].copy_from_slice(&pixels[from..from + 4]);
-        }
-    }
-    turned
-}
-
-/// Prints through the Windows print dialog and the printer the user picks there.
+/// Prints through Windows' print dialog, and the printer the user picks there.
 #[cfg(windows)]
 pub struct WindowsPrinter;
 
 #[cfg(windows)]
 impl Printer for WindowsPrinter {
-    fn print(&self, job: &PrintJob, document: &Path, withdrawn: &AtomicBool) -> PrintOutcome {
-        // The dialog and the PDF renderer are COM objects, which need COM on this thread.
+    fn print(&self, link: Arc<PrintJobLink>) -> PrintOutcome {
+        // The dialog, the PDF renderer and Direct2D are COM objects, which need COM on this
+        // thread; the dialog's window needs its messages, which this thread pumps.
         let _com = crate::start_menu::ComApartment::enter();
-        match windows_print::print(job, document, withdrawn) {
+        match dialog::run(link) {
             Ok(outcome) => outcome,
             Err(why) => PrintOutcome::Failed(why),
         }
     }
 }
 
+/// Windows' PDF renderer and Direct2D: a page of a PDF as drawing commands, for the printer,
+/// or as a picture, for the preview.
 #[cfg(windows)]
-mod windows_print {
-    use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread;
-    use std::time::Duration;
-
-    use dsa_host_core::print::{PrintJob, PrintOutcome};
-    use windows::core::{Interface, HSTRING};
-    use windows::Data::Pdf::{PdfDocument, PdfPage, PdfPageRenderOptions};
-    use windows::Storage::StorageFile;
-    use windows::Storage::Streams::InMemoryRandomAccessStream;
-    use windows::Win32::Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGR, IWICBitmapSource, IWICImagingFactory,
-        IWICPalette, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
-        WICDecodeMetadataCacheOnDemand,
+pub mod vector {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use windows::core::{IUnknown, Interface, Result};
+    use windows::Data::Pdf::PdfDocument;
+    use windows::Storage::Streams::IRandomAccessStream;
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct2D::Common::{
+        D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_COLOR_F, D2D_RECT_F,
+        D2D_SIZE_F,
     };
-    use windows::Win32::System::Com::{CoCreateInstance, IStream, CLSCTX_INPROC_SERVER};
-    use windows::Win32::System::WinRT::CreateStreamOverRandomAccessStream;
-    use windows_future::{AsyncStatus, IAsyncInfo};
-    use windows_sys::Win32::Foundation::{GlobalFree, HWND};
-    use windows_sys::Win32::Graphics::Gdi::{
-        DeleteDC, GetDeviceCaps, SetStretchBltMode, StretchDIBits, BITMAPINFO, DIB_RGB_COLORS,
-        HALFTONE, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY, SRCCOPY, VERTRES,
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1CreateFactory, ID2D1Bitmap1, ID2D1CommandList, ID2D1Device, ID2D1DeviceContext,
+        ID2D1Factory1, ID2D1Image, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
+        D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+        D2D1_FACTORY_TYPE_MULTI_THREADED,
     };
-    use windows_sys::Win32::Storage::Xps::{
-        AbortDoc, EndDoc, EndPage, StartDocW, StartPage, DOCINFOW,
+    use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11CreateDevice, ID3D11Device, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET,
+        D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+        D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
     };
-    use windows_sys::Win32::UI::Controls::Dialogs::{
-        PrintDlgExW, PD_NOCURRENTPAGE, PD_NOSELECTION, PD_PAGENUMS, PD_RESULT_PRINT, PD_RETURNDC,
-        PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGEXW, PRINTPAGERANGE, START_PAGE_GENERAL,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GetSystemMetrics, SetForegroundWindow, ShowWindow,
-        SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNA, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+    use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
+    use windows::Win32::System::WinRT::Pdf::{
+        IPdfRendererNative, PdfCreateRenderer, PDF_RENDER_PARAMS,
     };
 
-    use super::{pages_to_print, place_page, turn_quarter, RENDER_DPI};
+    use dsa_host_core::print::PrintPdf;
+    use windows::core::{implement, Ref, HRESULT};
+    use windows::Win32::Foundation::{
+        E_INVALIDARG, E_NOTIMPL, STG_E_ACCESSDENIED, STG_E_INVALIDFUNCTION, S_FALSE, S_OK,
+    };
+    use windows::Win32::System::Com::{
+        ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE, STATFLAG, STATSTG, STGC,
+        STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_END, STREAM_SEEK_SET,
+    };
+    use windows::Win32::System::WinRT::{CreateRandomAccessStreamOverStream, BSOS_DEFAULT};
 
-    /// The most page ranges the dialog takes.
-    const MAX_RANGES: usize = 32;
+    /// White, for the page under what the PDF draws.
+    const WHITE: D2D_COLOR_F = D2D_COLOR_F {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 1.0,
+    };
+    const CLEAR: D2D1_COLOR_F = D2D1_COLOR_F {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 1.0,
+    };
 
-    /// The printer's printable area, in pixels, and its resolution, in dots per inch.
-    #[derive(Clone, Copy)]
-    struct Area {
-        width: i32,
-        height: i32,
-        dpi_x: i32,
-        dpi_y: i32,
+    /// Opens a PDF with Windows' PDF renderer, which reads it where it lies: in the memory the VM
+    /// shares for print documents, where the agent wrote it, or in this process's memory when it
+    /// came in pieces. No copy of it is made and no file is written. The stream holds the
+    /// document, so it stays readable for as long as the renderer reads it.
+    pub fn load_pdf(pdf: PrintPdf) -> Result<PdfDocument> {
+        let stream: IStream = PdfStream {
+            pdf,
+            position: AtomicU64::new(0),
+        }
+        .into();
+        // SAFETY: a stream made here; the call takes a reference of its own.
+        let stream: IRandomAccessStream =
+            unsafe { CreateRandomAccessStreamOverStream(&stream, BSOS_DEFAULT)? };
+        PdfDocument::LoadFromStreamAsync(&stream)?.join()
     }
 
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(std::iter::once(0)).collect()
+    /// A PDF as a stream the renderer reads, over the document's own bytes.
+    #[implement(IStream)]
+    struct PdfStream {
+        pdf: PrintPdf,
+        position: AtomicU64,
     }
 
-    /// Waits for a WinRT operation to finish.
-    fn finish<T: Interface>(operation: &T, what: &str) -> Result<(), String> {
-        let info: IAsyncInfo = operation.cast().map_err(|e| format!("{what}: {e}"))?;
-        loop {
-            let status = info.Status().map_err(|e| format!("{what}: {e}"))?;
-            if status == AsyncStatus::Completed {
-                return Ok(());
+    impl ISequentialStream_Impl for PdfStream_Impl {
+        fn Read(&self, out: *mut core::ffi::c_void, wanted: u32, read: *mut u32) -> HRESULT {
+            if out.is_null() {
+                return STG_E_INVALIDFUNCTION;
             }
-            if status == AsyncStatus::Started {
-                thread::sleep(Duration::from_millis(5));
-                continue;
+            let bytes: &[u8] = &self.pdf;
+            let at = (self.position.load(Ordering::Acquire) as usize).min(bytes.len());
+            let n = (wanted as usize).min(bytes.len() - at);
+            // SAFETY: `out` holds `wanted` bytes, and `n` is at most that; the source is the
+            // document's `n` bytes from `at`.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().add(at), out as *mut u8, n) };
+            self.position.store((at + n) as u64, Ordering::Release);
+            if !read.is_null() {
+                // SAFETY: the caller's count to write.
+                unsafe { *read = n as u32 };
             }
-            if status == AsyncStatus::Canceled {
-                return Err(format!("{what}: canceled"));
+            if n < wanted as usize {
+                S_FALSE
+            } else {
+                S_OK
             }
-            let code = info.ErrorCode().map(|code| code.0).unwrap_or_default();
-            return Err(format!("{what}: error 0x{code:08x}"));
+        }
+
+        fn Write(&self, _data: *const core::ffi::c_void, _len: u32, _written: *mut u32) -> HRESULT {
+            STG_E_ACCESSDENIED
         }
     }
 
-    /// Opens the document with Windows' PDF renderer.
-    fn open(document: &Path) -> Result<PdfDocument, String> {
-        let opening = |e: windows::core::Error| format!("opening the document: {e}");
-        let reading = |e: windows::core::Error| format!("reading the PDF: {e}");
-        let path = HSTRING::from(document.as_os_str());
-        let file = StorageFile::GetFileFromPathAsync(&path).map_err(opening)?;
-        finish(&file, "opening the document")?;
-        let file = file.GetResults().map_err(opening)?;
-        let pdf = PdfDocument::LoadFromFileAsync(&file).map_err(reading)?;
-        finish(&pdf, "reading the PDF")?;
-        pdf.GetResults().map_err(reading)
+    impl IStream_Impl for PdfStream_Impl {
+        fn Seek(&self, moved: i64, origin: STREAM_SEEK, new_position: *mut u64) -> Result<()> {
+            let base = if origin == STREAM_SEEK_SET {
+                0i128
+            } else if origin == STREAM_SEEK_CUR {
+                i128::from(self.position.load(Ordering::Acquire))
+            } else if origin == STREAM_SEEK_END {
+                self.pdf.len() as i128
+            } else {
+                return Err(STG_E_INVALIDFUNCTION.into());
+            };
+            let target = base + i128::from(moved);
+            if target < 0 {
+                return Err(STG_E_INVALIDFUNCTION.into());
+            }
+            self.position.store(target as u64, Ordering::Release);
+            if !new_position.is_null() {
+                // SAFETY: the caller's position to write.
+                unsafe { *new_position = target as u64 };
+            }
+            Ok(())
+        }
+
+        fn SetSize(&self, _size: u64) -> Result<()> {
+            Err(STG_E_ACCESSDENIED.into())
+        }
+
+        fn CopyTo(
+            &self,
+            _to: Ref<'_, IStream>,
+            _len: u64,
+            _read: *mut u64,
+            _written: *mut u64,
+        ) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn Commit(&self, _flags: &STGC) -> Result<()> {
+            Ok(())
+        }
+
+        fn Revert(&self) -> Result<()> {
+            Ok(())
+        }
+
+        fn LockRegion(&self, _offset: u64, _len: u64, _kind: &LOCKTYPE) -> Result<()> {
+            Err(STG_E_INVALIDFUNCTION.into())
+        }
+
+        fn UnlockRegion(&self, _offset: u64, _len: u64, _kind: u32) -> Result<()> {
+            Err(STG_E_INVALIDFUNCTION.into())
+        }
+
+        fn Stat(&self, stat: *mut STATSTG, _flags: &STATFLAG) -> Result<()> {
+            if stat.is_null() {
+                return Err(E_INVALIDARG.into());
+            }
+            // SAFETY: the caller's STATSTG to fill; zeroed is a valid STATSTG with no name.
+            unsafe {
+                *stat = std::mem::zeroed();
+                (*stat).r#type = STGTY_STREAM.0 as u32;
+                (*stat).cbSize = self.pdf.len() as u64;
+            }
+            Ok(())
+        }
+
+        fn Clone(&self) -> Result<IStream> {
+            Ok(PdfStream {
+                pdf: self.pdf.clone(),
+                position: AtomicU64::new(self.position.load(Ordering::Acquire)),
+            }
+            .into())
+        }
     }
 
-    /// A page drawn as top-down 32-bit pixels, `width` by `height`.
-    struct Picture {
-        pixels: Vec<u8>,
-        width: u32,
-        height: u32,
+    /// A Direct3D device (the GPU, else WARP), Direct2D on it, and Windows' PDF renderer.
+    pub struct Renderer {
+        d3d: ID3D11Device,
+        pub device: ID2D1Device,
+        context: ID2D1DeviceContext,
+        pdf: IPdfRendererNative,
     }
 
-    /// Draws `page` at `width` by `height` pixels.
-    fn render(
-        page: &PdfPage,
-        width: u32,
-        height: u32,
-        factory: &IWICImagingFactory,
-    ) -> Result<Picture, String> {
-        let draw = |e: windows::core::Error| format!("drawing a page: {e}");
-        let read = |e: windows::core::Error| format!("reading a drawn page: {e}");
-        let options = PdfPageRenderOptions::new().map_err(draw)?;
-        options.SetDestinationWidth(width).map_err(draw)?;
-        options.SetDestinationHeight(height).map_err(draw)?;
-        let stream = InMemoryRandomAccessStream::new().map_err(draw)?;
-        let drawing = page
-            .RenderWithOptionsToStreamAsync(&stream, &options)
-            .map_err(draw)?;
-        finish(&drawing, "drawing a page")?;
-        drawing.GetResults().map_err(draw)?;
-        stream.Seek(0).map_err(read)?;
-        let unknown: windows::core::IUnknown = stream.cast().map_err(read)?;
-        // SAFETY: COM calls on interfaces this thread made, with buffers that outlive them.
-        unsafe {
-            let com: IStream = CreateStreamOverRandomAccessStream(&unknown).map_err(read)?;
-            let cache = WICDecodeMetadataCacheOnDemand;
-            let decoder = factory
-                .CreateDecoderFromStream(&com, std::ptr::null(), cache)
-                .map_err(read)?;
-            let frame = decoder.GetFrame(0).map_err(read)?;
-            let converter = factory.CreateFormatConverter().map_err(read)?;
-            converter
-                .Initialize(
-                    &frame,
-                    &GUID_WICPixelFormat32bppBGR,
-                    WICBitmapDitherTypeNone,
-                    None::<&IWICPalette>,
-                    0.0,
-                    WICBitmapPaletteTypeCustom,
-                )
-                .map_err(read)?;
-            let source: IWICBitmapSource = converter.into();
-            let (mut w, mut h) = (0u32, 0u32);
-            source.GetSize(&mut w, &mut h).map_err(read)?;
-            let stride = w * 4;
-            let mut pixels = vec![0u8; (stride * h) as usize];
-            source
-                .CopyPixels(std::ptr::null(), stride, &mut pixels)
-                .map_err(read)?;
-            Ok(Picture {
-                pixels,
-                width: w,
-                height: h,
-            })
+    impl Renderer {
+        pub fn new() -> Result<Renderer> {
+            let mut last = None;
+            for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+                let mut d3d = None;
+                // SAFETY: a plain device creation with out-pointers that outlive the call.
+                let made = unsafe {
+                    D3D11CreateDevice(
+                        None,
+                        driver,
+                        HMODULE::default(),
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                        None,
+                        D3D11_SDK_VERSION,
+                        Some(&mut d3d),
+                        None,
+                        None,
+                    )
+                };
+                match (made, d3d) {
+                    (Ok(()), Some(d3d)) => return Renderer::on(d3d),
+                    (Err(error), _) => last = Some(error),
+                    (Ok(()), None) => {}
+                }
+            }
+            Err(last.unwrap_or_else(windows::core::Error::empty))
+        }
+
+        fn on(d3d: ID3D11Device) -> Result<Renderer> {
+            let dxgi: IDXGIDevice = d3d.cast()?;
+            // SAFETY: COM calls on interfaces made here. The factory is multithreaded because
+            // the print dialog calls the preview and the printing on threads of its own.
+            unsafe {
+                let factory: ID2D1Factory1 =
+                    D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None)?;
+                let device = factory.CreateDevice(&dxgi)?;
+                let context = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+                let pdf = PdfCreateRenderer(&dxgi)?;
+                Ok(Renderer {
+                    d3d,
+                    device,
+                    context,
+                    pdf,
+                })
+            }
+        }
+
+        /// Records page `index` of `pdf` as Direct2D drawing commands at the page's own size,
+        /// in device-independent pixels: its text as glyph runs, its lines and shapes as
+        /// geometry, its images as images.
+        pub fn record(
+            &self,
+            pdf: &PdfDocument,
+            index: u32,
+        ) -> Result<(ID2D1CommandList, D2D_SIZE_F)> {
+            let page = pdf.GetPage(index)?;
+            let size = page.Size()?;
+            let page: IUnknown = page.cast()?;
+            let params = PDF_RENDER_PARAMS {
+                SourceRect: D2D_RECT_F::default(),
+                DestinationWidth: 0,
+                DestinationHeight: 0,
+                BackgroundColor: WHITE,
+                IgnoreHighContrast: true,
+            };
+            // SAFETY: COM calls on interfaces this renderer made; the target is set back to
+            // none before the command list is used.
+            unsafe {
+                let list = self.context.CreateCommandList()?;
+                self.context.SetTarget(&list);
+                self.context.BeginDraw();
+                let drawn = self
+                    .pdf
+                    .RenderPageToDeviceContext(&page, &self.context, Some(&params));
+                let ended = self.context.EndDraw(None, None);
+                self.context.SetTarget(None::<&ID2D1Image>);
+                drawn?;
+                ended?;
+                list.Close()?;
+                Ok((
+                    list,
+                    D2D_SIZE_F {
+                        width: size.Width,
+                        height: size.Height,
+                    },
+                ))
+            }
+        }
+
+        /// Draws page `index` of `pdf` into a new picture of `width` by `height` pixels, for
+        /// the preview.
+        pub fn picture(
+            &self,
+            pdf: &PdfDocument,
+            index: u32,
+            width: u32,
+            height: u32,
+        ) -> Result<IDXGISurface> {
+            let page = pdf.GetPage(index)?;
+            let page: IUnknown = page.cast()?;
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width.max(1),
+                Height: height.max(1),
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let params = PDF_RENDER_PARAMS {
+                SourceRect: D2D_RECT_F::default(),
+                DestinationWidth: width.max(1),
+                DestinationHeight: height.max(1),
+                BackgroundColor: WHITE,
+                IgnoreHighContrast: true,
+            };
+            // SAFETY: COM calls on interfaces this renderer made, with descriptions that
+            // outlive them; the target is set back to none before the picture is used.
+            unsafe {
+                let mut texture: Option<ID3D11Texture2D> = None;
+                self.d3d.CreateTexture2D(&desc, None, Some(&mut texture))?;
+                let texture = texture.ok_or_else(windows::core::Error::empty)?;
+                let surface: IDXGISurface = texture.cast()?;
+                let properties = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: super::DIPS_PER_INCH,
+                    dpiY: super::DIPS_PER_INCH,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                    colorContext: std::mem::ManuallyDrop::new(None),
+                };
+                let bitmap: ID2D1Bitmap1 = self
+                    .context
+                    .CreateBitmapFromDxgiSurface(&surface, Some(&properties))?;
+                self.context.SetTarget(&bitmap);
+                self.context.BeginDraw();
+                self.context.Clear(Some(&CLEAR));
+                let drawn = self
+                    .pdf
+                    .RenderPageToDeviceContext(&page, &self.context, Some(&params));
+                let ended = self.context.EndDraw(None, None);
+                self.context.SetTarget(None::<&ID2D1Image>);
+                drawn?;
+                ended?;
+                Ok(surface)
+            }
+        }
+    }
+}
+
+/// Windows' print dialog, its preview and its print job.
+#[cfg(windows)]
+mod dialog {
+    use std::sync::{Arc, Mutex};
+
+    use dsa_host_core::print::{Duplex, PageRange, PrintDocument, PrintLayout, PrintOutcome};
+    use dsa_host_core::print_follower::{LinkError, PrintJobLink};
+    use windows::core::{implement, IInspectable, Interface, Ref, Result, GUID, HSTRING};
+    use windows::Data::Pdf::PdfDocument;
+    use windows::Foundation::TypedEventHandler;
+    use windows::Graphics::Printing::{
+        IPrintDocumentSource, IPrintDocumentSource_Impl, PrintColorMode, PrintDuplex, PrintManager,
+        PrintTask, PrintTaskCompletedEventArgs, PrintTaskCompletion, PrintTaskOptions,
+        PrintTaskRequestedEventArgs, PrintTaskSourceRequestedHandler, StandardPrintTaskOptions,
+    };
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1_COLOR_SPACE_SRGB, D2D1_PRINT_CONTROL_PROPERTIES, D2D1_PRINT_FONT_SUBSET_MODE_DEFAULT,
+    };
+    use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
+    use windows::Win32::Graphics::Printing::{FinalPageCount, IPrintPreviewDxgiPackageTarget};
+    use windows::Win32::Storage::Xps::Printing::IPrintDocumentPackageTarget;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoTaskMemFree, IStream, CLSCTX_INPROC_SERVER,
+    };
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::System::WinRT::Printing::{
+        IPrintDocumentPageSource, IPrintDocumentPageSource_Impl, IPrintManagerInterop,
+        IPrintPreviewPageCollection, IPrintPreviewPageCollection_Impl,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics,
+        PostThreadMessageW, SetForegroundWindow, ShowWindow, TranslateMessage, MSG, SM_CXSCREEN,
+        SM_CYSCREEN, SW_SHOWNA, WM_APP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    };
+    use windows_core::IUnknownImpl;
+    use windows_future::{AsyncOperationCompletedHandler, AsyncStatus, IAsyncOperation};
+
+    use super::vector::{load_pdf, Renderer};
+    use super::{layout_for_page, picked_pages};
+
+    /// The job was withdrawn in Android.
+    const WM_WITHDRAWN: u32 = WM_APP + 1;
+    /// The print task ended; the message's value is its completion.
+    const WM_TASK_ENDED: u32 = WM_APP + 2;
+    /// The dialog closed; the value is 1 when the user went on to print, else 0.
+    const WM_DIALOG_CLOSED: u32 = WM_APP + 3;
+
+    /// The page number the preview asks for when it lets the app choose the page.
+    const JOB_PAGE_APPLICATION_DEFINED: u32 = u32::MAX;
+
+    /// A value that may cross to the threads the print system calls back on: the COM objects
+    /// here are this module's own, which keep their state behind a lock, or the system's
+    /// free-threaded print objects.
+    struct Shared<T>(T);
+    // SAFETY: see above; nothing in them is tied to the thread that made them.
+    unsafe impl<T> Send for Shared<T> {}
+    // SAFETY: as above.
+    unsafe impl<T> Sync for Shared<T> {}
+
+    impl<T> Shared<T> {
+        /// The value; a closure that uses it takes the whole [`Shared`], which may cross.
+        fn get(&self) -> &T {
+            &self.0
         }
     }
 
@@ -353,258 +563,485 @@ mod windows_print {
     struct Owner(HWND);
 
     impl Owner {
-        fn new() -> Owner {
-            let class = wide("STATIC");
-            let title = wide("Print");
-            // SAFETY: plain calls with strings that outlive them; a null window is handled.
+        fn new() -> Result<Owner> {
+            // SAFETY: plain calls with strings that outlive them.
             unsafe {
                 let x = GetSystemMetrics(SM_CXSCREEN) / 2;
                 let y = GetSystemMetrics(SM_CYSCREEN) / 3;
                 let hwnd = CreateWindowExW(
                     WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                    class.as_ptr(),
-                    title.as_ptr(),
+                    windows::core::w!("STATIC"),
+                    windows::core::w!("Print"),
                     WS_POPUP,
                     x,
                     y,
                     1,
                     1,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                );
-                if !hwnd.is_null() {
-                    ShowWindow(hwnd, SW_SHOWNA);
-                    SetForegroundWindow(hwnd);
-                }
-                Owner(hwnd)
+                    None,
+                    None,
+                    None,
+                    None,
+                )?;
+                let _ = ShowWindow(hwnd, SW_SHOWNA);
+                let _ = SetForegroundWindow(hwnd);
+                Ok(Owner(hwnd))
             }
         }
     }
 
     impl Drop for Owner {
         fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: the window this value made, on this thread.
-                unsafe { DestroyWindow(self.0) };
-            }
-        }
-    }
-
-    /// What the user chose in the print dialog: the printer's device context, and the page
-    /// ranges (none for every page).
-    struct Chosen {
-        dc: HDC,
-        ranges: Vec<(u32, u32)>,
-    }
-
-    impl Drop for Chosen {
-        fn drop(&mut self) {
-            if !self.dc.is_null() {
-                // SAFETY: the printer's device context the dialog made for this job.
-                unsafe { DeleteDC(self.dc) };
-            }
-        }
-    }
-
-    /// Shows the print dialog. `None` when the user canceled it.
-    fn ask(job: &PrintJob, page_count: u32) -> Result<Option<Chosen>, String> {
-        let owner = Owner::new();
-        let all = PRINTPAGERANGE {
-            nFromPage: 1,
-            nToPage: page_count.max(1),
-        };
-        let mut ranges = [all; MAX_RANGES];
-        // SAFETY: a zeroed PRINTDLGEXW is a valid start; every pointer in it is set below to
-        // memory that outlives the call, and the handles it returns are freed here or by
-        // Chosen.
-        unsafe {
-            let mut dialog: PRINTDLGEXW = std::mem::zeroed();
-            dialog.lStructSize = std::mem::size_of::<PRINTDLGEXW>() as u32;
-            dialog.hwndOwner = owner.0;
-            dialog.Flags =
-                PD_RETURNDC | PD_NOSELECTION | PD_NOCURRENTPAGE | PD_USEDEVMODECOPIESANDCOLLATE;
-            dialog.nPageRanges = 0;
-            dialog.nMaxPageRanges = MAX_RANGES as u32;
-            dialog.lpPageRanges = ranges.as_mut_ptr();
-            dialog.nMinPage = 1;
-            dialog.nMaxPage = page_count.max(1);
-            dialog.nCopies = job.settings.copies.max(1);
-            dialog.nStartPage = START_PAGE_GENERAL;
-            let result = PrintDlgExW(&mut dialog);
-            if !dialog.hDevMode.is_null() {
-                GlobalFree(dialog.hDevMode);
-            }
-            if !dialog.hDevNames.is_null() {
-                GlobalFree(dialog.hDevNames);
-            }
-            let mut chosen = Chosen {
-                dc: dialog.hDC,
-                ranges: Vec::new(),
-            };
-            if result != 0 {
-                let code = result as u32;
-                return Err(format!(
-                    "the print dialog did not open (error 0x{code:08x})"
-                ));
-            }
-            if dialog.dwResultAction != PD_RESULT_PRINT {
-                return Ok(None);
-            }
-            if chosen.dc.is_null() {
-                return Err("the print dialog gave no printer to print on".into());
-            }
-            if dialog.Flags & PD_PAGENUMS != 0 {
-                let count = (dialog.nPageRanges as usize).min(MAX_RANGES);
-                chosen.ranges = ranges[..count]
-                    .iter()
-                    .map(|range| (range.nFromPage, range.nToPage))
-                    .collect();
-            }
-            Ok(Some(chosen))
-        }
-    }
-
-    /// Prints `job` from the PDF `document`.
-    pub(super) fn print(
-        job: &PrintJob,
-        document: &Path,
-        withdrawn: &AtomicBool,
-    ) -> Result<PrintOutcome, String> {
-        let pdf = open(document)?;
-        let reading = |e: windows::core::Error| format!("reading the PDF: {e}");
-        let page_count = pdf.PageCount().map_err(reading)?;
-        if page_count == 0 {
-            return Err("the document has no pages".into());
-        }
-        let Some(chosen) = ask(job, page_count)? else {
-            return Ok(PrintOutcome::Canceled);
-        };
-        if withdrawn.load(Ordering::Relaxed) {
-            return Ok(PrintOutcome::Canceled);
-        }
-        let missing = |e: windows::core::Error| format!("the imaging component is missing: {e}");
-        // SAFETY: COM is entered on this thread.
-        let factory: IWICImagingFactory =
-            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
-                .map_err(missing)?;
-        let dc = chosen.dc;
-        // SAFETY: the dialog's device context, valid until `chosen` is dropped.
-        let area = unsafe {
-            Area {
-                width: GetDeviceCaps(dc, HORZRES as _),
-                height: GetDeviceCaps(dc, VERTRES as _),
-                dpi_x: GetDeviceCaps(dc, LOGPIXELSX as _),
-                dpi_y: GetDeviceCaps(dc, LOGPIXELSY as _),
-            }
-        };
-        let name = wide(&job.title());
-        // SAFETY: a zeroed DOCINFOW with its size and a name that outlives the call.
-        let started = unsafe {
-            let mut info: DOCINFOW = std::mem::zeroed();
-            info.cbSize = std::mem::size_of::<DOCINFOW>() as i32;
-            info.lpszDocName = name.as_ptr();
-            SetStretchBltMode(dc, HALFTONE);
-            StartDocW(dc, &info)
-        };
-        if started <= 0 {
-            return Err("the printer did not take the document".into());
-        }
-        let pages = pages_to_print(&chosen.ranges, page_count);
-        let result = print_pages(&pdf, &pages, dc, area, &factory, withdrawn);
-        let printed = matches!(result, Ok(PrintOutcome::Printed));
-        // SAFETY: ends the document started above, on the same device context.
-        let ended = unsafe {
-            if printed {
-                EndDoc(dc) > 0
-            } else {
-                AbortDoc(dc);
-                true
-            }
-        };
-        if !ended {
-            return Err("the printer did not finish the document".into());
-        }
-        result
-    }
-
-    /// Draws each page and sends it to the printer.
-    fn print_pages(
-        pdf: &PdfDocument,
-        pages: &[u32],
-        dc: HDC,
-        area: Area,
-        factory: &IWICImagingFactory,
-        withdrawn: &AtomicBool,
-    ) -> Result<PrintOutcome, String> {
-        for &number in pages {
-            if withdrawn.load(Ordering::Relaxed) {
-                return Ok(PrintOutcome::Canceled);
-            }
-            let page_error = |e: windows::core::Error| format!("reading page {number}: {e}");
-            let page = pdf.GetPage(number - 1).map_err(page_error)?;
-            let size = page.Size().map_err(page_error)?;
-            // A PDF page's size is in device-independent pixels, 96 to an inch.
-            let inches_w = f64::from(size.Width) / 96.0;
-            let inches_h = f64::from(size.Height) / 96.0;
-            let place = place_page(
-                inches_w,
-                inches_h,
-                area.width,
-                area.height,
-                area.dpi_x,
-                area.dpi_y,
-            );
-            let printer_dpi = area.dpi_x.max(area.dpi_y).max(1) as u32;
-            let dpi = f64::from(RENDER_DPI.min(printer_dpi));
-            let width = ((inches_w * dpi).round() as u32).clamp(1, 20_000);
-            let height = ((inches_h * dpi).round() as u32).clamp(1, 20_000);
-            let picture = render(&page, width, height, factory)
-                .map_err(|why| format!("page {number}: {why}"))?;
-            let (w, h) = (picture.width, picture.height);
-            let (pixels, w, h) = if place.turned {
-                let turned = turn_quarter(&picture.pixels, w as usize, h as usize);
-                (turned, h, w)
-            } else {
-                (picture.pixels, w, h)
-            };
-            // SAFETY: a zeroed BITMAPINFO describing `pixels`, top-down 32-bit, which outlives
-            // the call; the device context is the printer's, inside a started document.
+            // SAFETY: the window this value made, on this thread.
             unsafe {
-                if StartPage(dc) <= 0 {
-                    return Err(format!("the printer did not take page {number}"));
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+
+    /// What the source keeps between the dialog's calls.
+    #[derive(Default)]
+    struct State {
+        renderer: Option<Renderer>,
+        preview: Option<IPrintPreviewDxgiPackageTarget>,
+        /// The layout the preview's document was made for, and the document.
+        shown: Option<(PrintLayout, Arc<PrintDocument>, PdfDocument)>,
+    }
+
+    /// The document the print dialog previews and prints: the app's own, laid out for the
+    /// dialog's settings each time it paginates.
+    #[implement(
+        IPrintDocumentSource,
+        IPrintDocumentPageSource,
+        IPrintPreviewPageCollection
+    )]
+    struct Source {
+        link: Arc<PrintJobLink>,
+        imaging: IWICImagingFactory,
+        state: Mutex<State>,
+        /// Why the job cannot print, when the app or the printer failed it.
+        failure: Arc<Mutex<Option<String>>>,
+        /// The print job being written, so a withdrawal cancels it.
+        printing: Printing,
+    }
+
+    /// The print job being written, shared with the dialog's thread.
+    type Printing = Arc<Mutex<Option<Shared<IPrintDocumentPackageTarget>>>>;
+
+    impl Source {
+        fn state(&self) -> std::sync::MutexGuard<'_, State> {
+            self.state.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        fn fail(&self, why: String) {
+            *self.failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+        }
+
+        /// The renderer, made the first time it is needed.
+        fn renderer<'a>(&self, state: &'a mut State) -> Result<&'a Renderer> {
+            if state.renderer.is_none() {
+                state.renderer = Some(Renderer::new()?);
+            }
+            state
+                .renderer
+                .as_ref()
+                .ok_or_else(windows::core::Error::empty)
+        }
+    }
+
+    /// The layout the dialog's settings ask the app for.
+    fn layout_of(
+        options: &PrintTaskOptions,
+        preview: bool,
+        pages: Vec<PageRange>,
+    ) -> Result<PrintLayout> {
+        let page = options.GetPageDescription(1)?;
+        let color = !matches!(
+            options.ColorMode()?,
+            PrintColorMode::Grayscale | PrintColorMode::Monochrome
+        );
+        let duplex = match options.Duplex()? {
+            PrintDuplex::TwoSidedLongEdge => Duplex::LongEdge,
+            PrintDuplex::TwoSidedShortEdge => Duplex::ShortEdge,
+            _ => Duplex::None,
+        };
+        Ok(layout_for_page(
+            page.PageSize.Width,
+            page.PageSize.Height,
+            page.DpiX.max(page.DpiY),
+            color,
+            duplex,
+            preview,
+            pages,
+        ))
+    }
+
+    /// The pages the user picked in the dialog; none for every page.
+    fn picked(options: &PrintTaskOptions) -> Vec<PageRange> {
+        let Ok(ranges) = options.CustomPageRanges() else {
+            return Vec::new();
+        };
+        let count = ranges.Size().unwrap_or(0);
+        let ranges: Vec<(i32, i32)> = (0..count)
+            .filter_map(|i| ranges.GetAt(i).ok())
+            .filter_map(|range| Some((range.FirstPageNumber().ok()?, range.LastPageNumber().ok()?)))
+            .collect();
+        picked_pages(&ranges)
+    }
+
+    impl IPrintDocumentSource_Impl for Source_Impl {}
+
+    impl IPrintDocumentPageSource_Impl for Source_Impl {
+        fn GetPreviewPageCollection(
+            &self,
+            target: Ref<IPrintDocumentPackageTarget>,
+        ) -> Result<IPrintPreviewPageCollection> {
+            let target = target.ok()?;
+            // The preview's target is the one of the target's types that is a DXGI preview.
+            let mut count = 0u32;
+            let mut types: *mut GUID = std::ptr::null_mut();
+            // SAFETY: the system fills the count and an array it allocated, freed below.
+            let preview = unsafe {
+                target.GetPackageTargetTypes(&mut count, &mut types)?;
+                let found = (0..count as usize).find_map(|i| {
+                    target
+                        .GetPackageTarget::<IPrintPreviewDxgiPackageTarget>(types.add(i))
+                        .ok()
+                });
+                CoTaskMemFree(Some(types as *const _));
+                found
+            };
+            self.state().preview = preview;
+            Ok(self.to_interface())
+        }
+
+        fn MakeDocument(
+            &self,
+            options: Ref<IInspectable>,
+            target: Ref<IPrintDocumentPackageTarget>,
+        ) -> Result<()> {
+            let target = target.ok()?;
+            let options: PrintTaskOptions = options.ok()?.cast()?;
+            let wanted = picked(&options);
+            let layout = layout_of(&options, false, wanted.clone())?;
+            *self.printing.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(target.clone()));
+            // The app writes the pages the user picked, laid out for the printer.
+            let document = match self.link.lay_out_and_wait(&layout) {
+                Ok(document) => document,
+                Err(error) => {
+                    if let LinkError::Failed(why) = error {
+                        self.fail(why);
+                    }
+                    // SAFETY: cancels the job this call was given.
+                    unsafe {
+                        let _ = target.Cancel();
+                    }
+                    return Ok(());
                 }
-                let mut info: BITMAPINFO = std::mem::zeroed();
-                info.bmiHeader.biSize = std::mem::size_of_val(&info.bmiHeader) as u32;
-                info.bmiHeader.biWidth = w as i32;
-                info.bmiHeader.biHeight = -(h as i32);
-                info.bmiHeader.biPlanes = 1;
-                info.bmiHeader.biBitCount = 32;
-                let drawn = StretchDIBits(
-                    dc,
-                    place.x,
-                    place.y,
-                    place.width,
-                    place.height,
-                    0,
-                    0,
-                    w as i32,
-                    h as i32,
-                    pixels.as_ptr().cast(),
-                    &info,
-                    DIB_RGB_COLORS,
-                    SRCCOPY,
-                );
-                if drawn == 0 {
-                    return Err(format!("page {number} could not be drawn for the printer"));
+            };
+            let result = (|| -> std::result::Result<(), String> {
+                let pdf = load_pdf(document.pdf.clone())
+                    .map_err(|e| format!("reading the app's PDF: {e}"))?;
+                let count = pdf
+                    .PageCount()
+                    .map_err(|e| format!("reading the app's PDF: {e}"))?;
+                let pages = document.pdf_pages(&wanted, count);
+                if pages.is_empty() {
+                    return Err("the app's document has none of the pages picked".into());
                 }
-                if EndPage(dc) <= 0 {
-                    return Err(format!("the printer did not take page {number}"));
+                let mut state = self.state();
+                let renderer = self
+                    .renderer(&mut state)
+                    .map_err(|e| format!("Direct2D: {e}"))?;
+                let properties = D2D1_PRINT_CONTROL_PROPERTIES {
+                    fontSubset: D2D1_PRINT_FONT_SUBSET_MODE_DEFAULT,
+                    // Only what XPS cannot hold as vector (some effects) is rasterised, here.
+                    rasterDPI: 300.0,
+                    colorSpace: D2D1_COLOR_SPACE_SRGB,
+                };
+                // SAFETY: COM calls on interfaces made here and the target the system gave.
+                unsafe {
+                    let control = renderer
+                        .device
+                        .CreatePrintControl(&self.imaging, target, Some(&properties))
+                        .map_err(|e| format!("the print job could not start: {e}"))?;
+                    for page in pages {
+                        if self.link.is_withdrawn() {
+                            let _ = target.Cancel();
+                            return Ok(());
+                        }
+                        let (commands, size) = renderer
+                            .record(&pdf, page)
+                            .map_err(|e| format!("page {}: {e}", page + 1))?;
+                        control
+                            .AddPage(&commands, size, None::<&IStream>, None, None)
+                            .map_err(|e| {
+                                format!("the printer did not take page {}: {e}", page + 1)
+                            })?;
+                    }
+                    control
+                        .Close()
+                        .map_err(|e| format!("the printer did not finish the document: {e}"))?;
+                }
+                Ok(())
+            })();
+            if let Err(why) = result {
+                self.fail(why);
+                // SAFETY: cancels the job this call was given.
+                unsafe {
+                    let _ = target.Cancel();
+                }
+            }
+            *self.printing.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            Ok(())
+        }
+    }
+
+    impl IPrintPreviewPageCollection_Impl for Source_Impl {
+        fn Paginate(&self, _current: u32, options: Ref<IInspectable>) -> Result<()> {
+            let options: PrintTaskOptions = options.ok()?.cast()?;
+            let layout = layout_of(&options, true, Vec::new())?;
+            let same = self
+                .state()
+                .shown
+                .as_ref()
+                .is_some_and(|(shown, _, _)| *shown == layout);
+            if !same {
+                // The app lays its document out again for the dialog's new settings.
+                match self.link.lay_out_and_wait(&layout) {
+                    Ok(document) => {
+                        let pdf = load_pdf(document.pdf.clone())?;
+                        self.state().shown = Some((layout, document, pdf));
+                    }
+                    Err(LinkError::Failed(why)) => {
+                        self.fail(why);
+                        self.state().shown = None;
+                    }
+                    // A newer pagination, or the job is gone.
+                    Err(_) => return Ok(()),
+                }
+            }
+            let state = self.state();
+            let Some(preview) = state.preview.clone() else {
+                return Ok(());
+            };
+            let pages = match &state.shown {
+                Some((_, _, pdf)) => pdf.PageCount()?,
+                None => 0,
+            };
+            drop(state);
+            // SAFETY: COM calls on the preview target the system gave.
+            unsafe {
+                preview.SetJobPageCount(FinalPageCount, pages)?;
+                preview.InvalidatePreview()
+            }
+        }
+
+        fn MakePage(&self, page: u32, width: f32, height: f32) -> Result<()> {
+            let page = if page == JOB_PAGE_APPLICATION_DEFINED {
+                1
+            } else {
+                page
+            };
+            let mut state = self.state();
+            let Some(preview) = state.preview.clone() else {
+                return Ok(());
+            };
+            let Some((_, _, pdf)) = state.shown.clone() else {
+                return Ok(());
+            };
+            if page == 0 || page > pdf.PageCount()? {
+                return Ok(());
+            }
+            let renderer = self.renderer(&mut state)?;
+            let surface = renderer.picture(
+                &pdf,
+                page - 1,
+                width.ceil().max(1.0) as u32,
+                height.ceil().max(1.0) as u32,
+            )?;
+            drop(state);
+            // SAFETY: COM calls on the preview target the system gave, with a surface made here.
+            unsafe { preview.DrawPage(page, &surface, super::DIPS_PER_INCH, super::DIPS_PER_INCH) }
+        }
+    }
+
+    /// Posts `message` to the dialog's thread.
+    fn post(thread: u32, message: u32, value: usize) {
+        // SAFETY: a plain post to a thread id; a thread that has ended drops it.
+        unsafe {
+            let _ = PostThreadMessageW(thread, message, WPARAM(value), LPARAM(0));
+        }
+    }
+
+    /// Shows the dialog for the job of `link`, and pumps this thread's messages until the job
+    /// is over.
+    pub(super) fn run(link: Arc<PrintJobLink>) -> std::result::Result<PrintOutcome, String> {
+        if link.is_withdrawn() {
+            return Ok(PrintOutcome::Canceled);
+        }
+        let opening = |e: windows::core::Error| format!("the print dialog did not open: {e}");
+        // SAFETY: COM is entered on this thread.
+        let imaging: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| format!("the imaging component is missing: {e}"))?;
+        let failure = Arc::new(Mutex::new(None));
+        let printing: Printing = Arc::new(Mutex::new(None));
+        let source: IPrintDocumentSource = Source {
+            link: Arc::clone(&link),
+            imaging,
+            state: Mutex::new(State::default()),
+            failure: Arc::clone(&failure),
+            printing: Arc::clone(&printing),
+        }
+        .into();
+        let owner = Owner::new().map_err(opening)?;
+        // SAFETY: a plain call.
+        let thread = unsafe { GetCurrentThreadId() };
+        link.on_withdrawn(move || post(thread, WM_WITHDRAWN, 0));
+
+        let interop =
+            windows::core::factory::<PrintManager, IPrintManagerInterop>().map_err(opening)?;
+        // SAFETY: the owner window lives on this thread for as long as the dialog.
+        let manager: PrintManager = unsafe { interop.GetForWindow(owner.0) }.map_err(opening)?;
+        let title = HSTRING::from(link.request().title());
+        let task_slot: Arc<Mutex<Option<Shared<PrintTask>>>> = Arc::new(Mutex::new(None));
+        let requested = {
+            let source = Shared(source.clone());
+            let task_slot = Arc::clone(&task_slot);
+            TypedEventHandler::<PrintManager, PrintTaskRequestedEventArgs>::new(move |_, args| {
+                let Some(args) = args.as_ref() else {
+                    return Ok(());
+                };
+                let source = Shared(source.get().clone());
+                let task = args.Request()?.CreatePrintTask(
+                    &title,
+                    &PrintTaskSourceRequestedHandler::new(move |args| {
+                        if let Some(args) = args.as_ref() {
+                            args.SetSource(source.get())?;
+                        }
+                        Ok(())
+                    }),
+                )?;
+                let options = task.Options()?;
+                let shown = options.DisplayedOptions()?;
+                shown.Clear()?;
+                for option in [
+                    StandardPrintTaskOptions::Copies()?,
+                    StandardPrintTaskOptions::CustomPageRanges()?,
+                    StandardPrintTaskOptions::MediaSize()?,
+                    StandardPrintTaskOptions::Orientation()?,
+                    StandardPrintTaskOptions::ColorMode()?,
+                    StandardPrintTaskOptions::Duplex()?,
+                    StandardPrintTaskOptions::Collation()?,
+                ] {
+                    shown.Append(&option)?;
+                }
+                let ranges = options.PageRangeOptions()?;
+                ranges.SetAllowAllPages(true)?;
+                ranges.SetAllowCustomSetOfPages(true)?;
+                task.Completed(
+                    &TypedEventHandler::<PrintTask, PrintTaskCompletedEventArgs>::new(
+                        move |_, args| {
+                            let completion = match args.as_ref() {
+                                Some(args) => args.Completion()?,
+                                None => PrintTaskCompletion::Abandoned,
+                            };
+                            post(thread, WM_TASK_ENDED, completion.0 as usize);
+                            Ok(())
+                        },
+                    ),
+                )?;
+                *task_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(task));
+                Ok(())
+            })
+        };
+        let token = manager.PrintTaskRequested(&requested).map_err(opening)?;
+        // SAFETY: the owner window lives on this thread for as long as the dialog.
+        let shown: std::result::Result<IAsyncOperation<bool>, _> =
+            unsafe { interop.ShowPrintUIForWindowAsync(owner.0) };
+        let shown = match shown {
+            Ok(shown) => shown,
+            Err(e) => {
+                let _ = manager.RemovePrintTaskRequested(token);
+                return Err(opening(e));
+            }
+        };
+        let _ = shown.SetCompleted(&AsyncOperationCompletedHandler::new(
+            move |operation: Ref<IAsyncOperation<bool>>, status| {
+                let printing = status == AsyncStatus::Completed
+                    && operation.as_ref().and_then(|o| o.GetResults().ok()) == Some(true);
+                post(thread, WM_DIALOG_CLOSED, usize::from(printing));
+                Ok(())
+            },
+        ));
+
+        let outcome = pump(&shown, &task_slot, &printing, &failure);
+        let _ = manager.RemovePrintTaskRequested(token);
+        drop(owner);
+        Ok(outcome)
+    }
+
+    /// Pumps the thread's messages until the job is over, and says what became of it.
+    fn pump(
+        shown: &IAsyncOperation<bool>,
+        task: &Mutex<Option<Shared<PrintTask>>>,
+        printing: &Mutex<Option<Shared<IPrintDocumentPackageTarget>>>,
+        failure: &Mutex<Option<String>>,
+    ) -> PrintOutcome {
+        let failed = || {
+            PrintOutcome::Failed(
+                failure
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .unwrap_or_else(|| "the printer could not take the document".into()),
+            )
+        };
+        let mut message = MSG::default();
+        loop {
+            // SAFETY: a plain message loop on this thread.
+            let got = unsafe { GetMessageW(&mut message, None, 0, 0) };
+            if got.0 <= 0 {
+                return PrintOutcome::Canceled;
+            }
+            match message.message {
+                WM_WITHDRAWN => {
+                    // Android ended the job: the dialog closes, and a job being written stops.
+                    let _ = shown.Cancel();
+                    let writing = printing.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    if let Some(writing) = writing {
+                        // SAFETY: cancels the job the system gave the source.
+                        unsafe {
+                            let _ = writing.0.Cancel();
+                        }
+                    }
+                    return PrintOutcome::Canceled;
+                }
+                WM_TASK_ENDED => {
+                    return match PrintTaskCompletion(message.wParam.0 as i32) {
+                        PrintTaskCompletion::Submitted => PrintOutcome::Printed,
+                        PrintTaskCompletion::Canceled => PrintOutcome::Canceled,
+                        PrintTaskCompletion::Failed => failed(),
+                        _ => PrintOutcome::Failed("printing was abandoned".into()),
+                    };
+                }
+                WM_DIALOG_CLOSED => {
+                    // The user went on to print: the print task says how it ended. Else the
+                    // dialog was closed without printing.
+                    let has_task = task.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+                    if message.wParam.0 == 0 || !has_task {
+                        return PrintOutcome::Canceled;
+                    }
+                }
+                _ => {
+                    // SAFETY: the message this loop just took.
+                    unsafe {
+                        let _ = TranslateMessage(&message);
+                        DispatchMessageW(&message);
+                    }
                 }
             }
         }
-        Ok(PrintOutcome::Printed)
     }
 }
 
@@ -613,36 +1050,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fr26_a_page_that_fits_prints_at_its_own_size_in_the_middle() {
-        // A5 portrait on a 600 dpi printer's A4 area.
-        let place = place_page(5.83, 8.27, 4760, 6779, 600, 600);
-        assert!(!place.turned);
-        assert_eq!(place.width, 3498);
-        assert_eq!(place.height, 4962);
-        assert_eq!(place.x, (4760 - 3498) / 2);
+    fn fr26_the_dialogs_paper_reaches_the_app_upright_with_its_orientation() {
+        // A4 in landscape, as the dialog describes the page: 297 by 210 mm.
+        let layout = layout_for_page(1122.52, 793.7, 600, true, Duplex::LongEdge, true, vec![]);
+        assert_eq!(layout.media_width_mils, 8268);
+        assert_eq!(layout.media_height_mils, 11693);
+        assert!(layout.landscape);
+        assert_eq!(layout.dpi, 600);
+        assert_eq!(layout.duplex, Duplex::LongEdge);
+        assert!(layout.preview);
+        // US Letter upright.
+        let letter = layout_for_page(816.0, 1056.0, 300, false, Duplex::None, false, vec![]);
+        assert_eq!(
+            (letter.media_width_mils, letter.media_height_mils),
+            (8500, 11000)
+        );
+        assert!(!letter.landscape && !letter.color && !letter.preview);
     }
 
     #[test]
-    fn fr26_a_landscape_page_is_turned_to_portrait_paper_and_shrunk_to_fit() {
-        let place = place_page(11.0, 8.5, 2400, 3150, 300, 300);
-        assert!(place.turned);
-        assert_eq!(place.width, 2400);
-        assert!(place.height <= 3150);
-    }
-
-    #[test]
-    fn fr26_the_pages_the_user_picked_are_the_ones_printed() {
-        assert_eq!(pages_to_print(&[], 3), vec![1, 2, 3]);
-        assert_eq!(pages_to_print(&[(2, 3), (5, 9)], 6), vec![2, 3, 5, 6]);
-        assert_eq!(pages_to_print(&[(0, 1)], 2), vec![1]);
-    }
-
-    #[test]
-    fn fr26_turning_a_picture_keeps_every_pixel() {
-        let pixels = [1, 1, 1, 1, 2, 2, 2, 2];
-        // A row of two turns into a column of two, the first on top.
-        assert_eq!(turn_quarter(&pixels, 2, 1), pixels.to_vec());
-        // A column of two turns into a row of two, the bottom one first.
-        assert_eq!(turn_quarter(&pixels, 1, 2), vec![2, 2, 2, 2, 1, 1, 1, 1]);
+    fn fr26_the_pages_picked_in_the_dialog_are_numbered_from_zero_for_the_app() {
+        assert_eq!(picked_pages(&[]), vec![]);
+        assert_eq!(
+            picked_pages(&[(1, 2), (5, 5), (9, 7)]),
+            vec![
+                PageRange::new(0, 1),
+                PageRange::new(4, 4),
+                PageRange::new(6, 8)
+            ]
+        );
+        assert_eq!(picked_pages(&[(0, 0), (-3, 2)]), vec![PageRange::new(0, 1)]);
     }
 }

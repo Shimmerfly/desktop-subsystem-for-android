@@ -82,9 +82,53 @@ fn fr43_each_row_says_where_its_store_stands() {
     let text = view::alt_store_status(&stores[2], false, Some(&refused));
     assert!(text.starts_with("Not installed: "), "{text}");
     assert!(text.contains("signed by another certificate"), "{text}");
-    // A service from before `dsa stores` still leaves all three offered.
+    // A service from before `dsa stores` still leaves every store offered.
     assert_eq!(AltStore::read_all(&json!({})), AltStore::defaults());
-    assert_eq!(AltStore::defaults().len(), 3);
+    assert_eq!(
+        AltStore::defaults()
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>(),
+        ["onestore", "aurora", "fdroid", "microg"]
+    );
+}
+
+#[test]
+fn fr43_microg_and_google_play_exclude_each_other() {
+    // Google Play installed: microG's Install is off and its row says why.
+    let stores = AltStore::read_all(&json!({"stores": [
+        {"id": "fdroid", "name": "F-Droid", "package": "org.fdroid.fdroid",
+         "homepage": "https://f-droid.org/", "installed": false, "version": "", "blocked_by": null},
+        {"id": "microg", "name": "microG", "package": "com.google.android.gms",
+         "homepage": "https://microg.org/", "installed": false, "version": "",
+         "blocked_by": "google_play"},
+    ]}));
+    assert!(stores[0].can_install(false));
+    assert!(!stores[1].can_install(false));
+    assert_eq!(
+        view::alt_store_status(&stores[1], false, None),
+        "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+    );
+    // microG installed: Google Play's Install is off and the item says why.
+    let gapps = |blocked_by: serde_json::Value| {
+        dsa_settings_linux::model::Gapps::read(&json!({
+            "package": null, "installed": false, "android": null, "restart_needed": false,
+            "blocked_by": blocked_by,
+            "terms_url": "https://policies.google.com/terms",
+            "registration_url": "https://www.google.com/android/uncertified/",
+        }))
+    };
+    let blocked = gapps(json!("microg"));
+    assert!(blocked.blocked());
+    assert!(!blocked.can_install(false));
+    assert_eq!(
+        view::gapps_blocked_text(&blocked),
+        "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+    );
+    let free = gapps(serde_json::Value::Null);
+    assert!(!free.blocked());
+    assert!(free.can_install(false));
+    assert_eq!(view::gapps_blocked_text(&free), "");
 }
 
 fn crate_dir() -> PathBuf {
@@ -112,7 +156,7 @@ fn catalogue(path: &Path) -> BTreeMap<String, String> {
 fn fr43_alternative_store_strings_exist_in_every_language() {
     let texts = [
         "Alternative stores",
-        "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there.",
+        "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there.",
         "Installed, version {0}",
         "Downloading and installing\u{2026}",
         "Not installed: {0}",
@@ -120,6 +164,8 @@ fn fr43_alternative_store_strings_exist_in_every_language() {
         "Installed",
         "Install",
         "Open",
+        "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first.",
+        "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first.",
     ];
     let linguas = std::fs::read_to_string(crate_dir().join("po/LINGUAS")).unwrap();
     for language in linguas.split_whitespace().filter(|l| !l.starts_with('#')) {

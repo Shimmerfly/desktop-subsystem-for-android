@@ -17,6 +17,9 @@
 //! process, whose frames can carry file descriptors, and [`renderer_launch`] starts that
 //! process.
 //!
+//! [`shared_region`] is memory the host shares with its Android VM and its window manager, the
+//! region printed documents go through.
+//!
 //! [`fetch`] downloads the image updates through `curl`.
 //!
 //! [`https_get`] is the HTTPS fetch, through `curl`, that the passkey check reads a website's
@@ -25,6 +28,9 @@
 //!
 //! [`dns_resolver`] is the system's resolver (`getaddrinfo` and `res_query`), which answers
 //! the guest's DNS queries.
+//!
+//! [`socket_starts`] tells a client of the local API when the service begins listening, by the
+//! socket appearing in its folder.
 
 pub mod backup_folder;
 #[cfg(unix)]
@@ -41,6 +47,13 @@ pub mod process;
 pub mod raw_disk;
 #[cfg(unix)]
 pub mod renderer_launch;
+pub mod shared_region;
+#[cfg(unix)]
+pub mod signals;
 #[cfg(unix)]
 pub mod socket;
+#[cfg(unix)]
+pub mod socket_starts;
 pub mod vhdx;
+#[cfg(unix)]
+pub mod wake;

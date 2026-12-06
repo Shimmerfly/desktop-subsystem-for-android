@@ -1,17 +1,36 @@
-//! The host's motion and light sensors, read by the guest's sensors HAL.
+//! The host's motion, light and environment sensors, read by the guest's sensors HAL.
 //!
 //! The guest's sensors HAL (`android.hardware.sensors`) opens one connection to the sensor
 //! port. The host answers its Hello (a Hello of [`Role::GuestSensors`], which needs no
 //! secret) with the sensors this computer has ([`SensorList`]): its accelerometer,
-//! gyroscope, orientation and light sensors, each only when it is there and the user lets
-//! DSA read it. A sensor runs only while the HAL has it on (`SensorActivate`), which is
-//! while an app in the guest listens to it, and every sensor stops when the connection ends.
+//! gyroscope, orientation, light, magnetic field, pressure, proximity and hinge angle
+//! sensors, each only when it is there and the user lets DSA read it. A sensor runs only
+//! while the HAL has it on (`SensorActivate`), which is while an app in the guest listens to
+//! it, and every sensor stops when the connection ends. Readings go out as they arrive, so
+//! nothing runs or wakes for a sensor that is off or that gives nothing.
 //!
 //! Readings are converted here to Android's units and axes, so the guest passes them on as
 //! they come: gravity in g becomes m/s^2 and its sign turns (a host reports which way gravity
 //! pulls, Android the acceleration that holds the device up), degrees per second become
 //! radians per second, and the orientation is a unit quaternion whose real part is never
-//! negative.
+//! negative. The magnetic field stays in microtesla and carries the sensor's calibration,
+//! pressure stays in hectopascals, a proximity sensor's near or far becomes centimetres
+//! ([`proximity_cm`]) and the hinge angle stays in degrees.
+//!
+//! With a magnetometer, Android's own sensor service fuses it with the accelerometer into
+//! the geomagnetic rotation vector, and with the gyroscope too into the rotation vector when
+//! the host lends none of its own, so the orientation apps read points north. A host's own
+//! orientation sensor fuses the host's magnetometer on the host, so it points north as well.
+//!
+//! The axes are the screen's as the user sees it now, not the device's own ([`to_screen`]).
+//! The host turns each app window with its desktop when the user turns a convertible, and the
+//! guest's display never turns, so an app's x axis has to be the screen's right however the
+//! device is held: a game steered by tilting turns the way the picture does. The platform
+//! says how the screen is turned through a [`ScreenOrientationCell`]
+//! ([`HostSensors::follow_screen`]): once when the sensor port starts, and again when its
+//! display system announces a change. Each reading is turned by the orientation the cell holds
+//! as the reading arrives, so the first reading after a turn is on the new axes, and nothing
+//! asks the display system while readings flow.
 //!
 //! Any guest process can reach the port, so every message is checked and nothing the peer
 //! sends can take the host down: a bad message ends that connection only.
@@ -20,8 +39,8 @@
 //! [`HostSensors`].
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,7 +51,7 @@ use dsa_protocol::control::{
 };
 use dsa_protocol::handshake::{host_accept_open, local_hello};
 use dsa_protocol::{decode, encode};
-use dsa_transport::{Connection, Listener, TransportError};
+use dsa_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
 /// The vsock port the guest's sensors HAL connects to.
 pub const SENSOR_PORT: u32 = 5580;
@@ -52,9 +71,6 @@ pub const MIN_INTERVAL: Duration = Duration::from_millis(5);
 /// use to an app.
 pub const MAX_INTERVAL: Duration = Duration::from_secs(1);
 
-/// How often the host sends the readings it has while a sensor runs.
-pub const SEND_INTERVAL: Duration = Duration::from_millis(10);
-
 /// The most readings kept waiting to be sent. A guest that does not read cannot make the
 /// host keep more: later readings are dropped until it does.
 pub const MAX_QUEUED: usize = 512;
@@ -69,15 +85,26 @@ pub enum SensorKind {
     Gyroscope,
     RotationVector,
     Light,
+    /// The magnetometer, which lets Android's orientation know where north is.
+    MagneticField,
+    /// The barometer.
+    Pressure,
+    Proximity,
+    /// The angle between a foldable's or a convertible's two halves.
+    HingeAngle,
 }
 
 impl SensorKind {
     /// Every kind, in the order the guest lists them.
-    pub const ALL: [SensorKind; 4] = [
+    pub const ALL: [SensorKind; 8] = [
         SensorKind::Accelerometer,
         SensorKind::Gyroscope,
         SensorKind::RotationVector,
         SensorKind::Light,
+        SensorKind::MagneticField,
+        SensorKind::Pressure,
+        SensorKind::Proximity,
+        SensorKind::HingeAngle,
     ];
 
     /// The kind a control message names, if it is one.
@@ -88,6 +115,10 @@ impl SensorKind {
             Ok(Control::Gyroscope) => Some(SensorKind::Gyroscope),
             Ok(Control::RotationVector) => Some(SensorKind::RotationVector),
             Ok(Control::Light) => Some(SensorKind::Light),
+            Ok(Control::MagneticField) => Some(SensorKind::MagneticField),
+            Ok(Control::Pressure) => Some(SensorKind::Pressure),
+            Ok(Control::Proximity) => Some(SensorKind::Proximity),
+            Ok(Control::HingeAngle) => Some(SensorKind::HingeAngle),
             _ => None,
         }
     }
@@ -99,6 +130,10 @@ impl SensorKind {
             SensorKind::Gyroscope => Control::Gyroscope,
             SensorKind::RotationVector => Control::RotationVector,
             SensorKind::Light => Control::Light,
+            SensorKind::MagneticField => Control::MagneticField,
+            SensorKind::Pressure => Control::Pressure,
+            SensorKind::Proximity => Control::Proximity,
+            SensorKind::HingeAngle => Control::HingeAngle,
         }
     }
 
@@ -108,18 +143,29 @@ impl SensorKind {
             SensorKind::Gyroscope => "gyroscope",
             SensorKind::RotationVector => "orientation sensor",
             SensorKind::Light => "light sensor",
+            SensorKind::MagneticField => "magnetometer",
+            SensorKind::Pressure => "barometer",
+            SensorKind::Proximity => "proximity sensor",
+            SensorKind::HingeAngle => "hinge angle sensor",
         }
     }
 
-    /// The largest value the guest is told to expect, in Android's units: 4 g, 2000 degrees
-    /// per second, a unit quaternion, and full sunlight. A host does not say its sensor's
-    /// range, and these cover the sensors PCs carry.
+    /// The largest value the guest is told to expect, in Android's units, when the platform
+    /// does not say its sensor's range: 4 g, 2000 degrees per second, a unit quaternion, full
+    /// sunlight, 2000 microtesla (more than twice what Android asks a magnetometer to cover),
+    /// 1100 hectopascals (above the highest sea-level pressure recorded), 5 centimetres (the
+    /// far reading of a proximity sensor that only knows near or far) and a full turn of a
+    /// hinge. These cover the sensors PCs carry.
     pub fn max_range(self) -> f32 {
         match self {
             SensorKind::Accelerometer => (4.0 * STANDARD_GRAVITY) as f32,
             SensorKind::Gyroscope => 2000f64.to_radians() as f32,
             SensorKind::RotationVector => 1.0,
             SensorKind::Light => 100_000.0,
+            SensorKind::MagneticField => 2000.0,
+            SensorKind::Pressure => 1100.0,
+            SensorKind::Proximity => PROXIMITY_FAR_CM,
+            SensorKind::HingeAngle => 360.0,
         }
     }
 
@@ -130,12 +176,57 @@ impl SensorKind {
             SensorKind::Gyroscope => 0.1f64.to_radians() as f32,
             SensorKind::RotationVector => 0.0001,
             SensorKind::Light => 1.0,
+            SensorKind::MagneticField => 0.1,
+            SensorKind::Pressure => 0.01,
+            SensorKind::Proximity => 0.1,
+            SensorKind::HingeAngle => 1.0,
+        }
+    }
+}
+
+/// The far reading, in centimetres, of a proximity sensor that does not say how far it sees.
+pub const PROXIMITY_FAR_CM: f32 = 5.0;
+
+/// The distance a proximity sensor reports to Android, in centimetres, from what a host says:
+/// whether something is near and, when the sensor measures it, how far in millimetres.
+/// Android reads a distance below the sensor's range as near and its range as far, so nothing
+/// near reads `max_range_cm`, and something near reads its distance, or 0 when the sensor does
+/// not measure one or measures one at or past its own range.
+pub fn proximity_cm(detected: bool, distance_mm: Option<u32>, max_range_cm: f32) -> f64 {
+    let far = f64::from(max_range_cm);
+    if !detected {
+        return far;
+    }
+    match distance_mm.map(|mm| f64::from(mm) / 10.0) {
+        Some(cm) if cm < far => cm,
+        _ => 0.0,
+    }
+}
+
+/// How well a magnetometer is calibrated, as Android's sensor status names it. Android's
+/// compass apps ask the user to calibrate when it is low or unreliable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MagneticAccuracy {
+    Unreliable,
+    Low,
+    Medium,
+    High,
+}
+
+impl MagneticAccuracy {
+    /// Android's number for it (`SensorManager.SENSOR_STATUS_ACCURACY_*`).
+    pub fn to_android(self) -> f32 {
+        match self {
+            MagneticAccuracy::Unreliable => 0.0,
+            MagneticAccuracy::Low => 1.0,
+            MagneticAccuracy::Medium => 2.0,
+            MagneticAccuracy::High => 3.0,
         }
     }
 }
 
 /// One sensor this computer has.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HostSensorInfo {
     pub kind: SensorKind,
     /// What the guest's sensor list calls it.
@@ -143,10 +234,24 @@ pub struct HostSensorInfo {
     pub vendor: String,
     /// The shortest time between readings the sensor gives.
     pub min_interval: Duration,
+    /// The largest value the sensor gives, in Android's units, when the platform knows it;
+    /// otherwise the kind's ([`SensorKind::max_range`]). A proximity sensor's far reading is
+    /// this.
+    pub max_range: Option<f32>,
 }
 
-/// One reading, in the host's own units and on its own axes: x to the right of the screen,
-/// y up it, z out of it toward the user.
+impl HostSensorInfo {
+    /// The range the guest is told.
+    pub fn range(&self) -> f32 {
+        self.max_range
+            .filter(|range| range.is_finite() && *range > 0.0)
+            .unwrap_or_else(|| self.kind.max_range())
+    }
+}
+
+/// One reading, in the host's own units and on the device's own axes: x to the right of the
+/// screen and y up it as the device stands in its natural position, z out of the screen
+/// toward the user. [`to_screen`] turns them to the screen as the user holds it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HostReading {
     /// Gravity and acceleration in g, as a host reports them: a device lying face up reads
@@ -158,6 +263,20 @@ pub enum HostReading {
     Orientation { w: f64, x: f64, y: f64, z: f64 },
     /// Illuminance in lux.
     Illuminance { lux: f64 },
+    /// The magnetic field in microtesla, on the same axes as the acceleration, and how well
+    /// the sensor is calibrated.
+    MagneticField {
+        x: f64,
+        y: f64,
+        z: f64,
+        accuracy: MagneticAccuracy,
+    },
+    /// Air pressure in hectopascals.
+    Pressure { hpa: f64 },
+    /// The distance to the nearest object in centimetres, as [`proximity_cm`] gives it.
+    Proximity { cm: f64 },
+    /// The hinge angle in degrees.
+    HingeAngle { degrees: f64 },
 }
 
 impl HostReading {
@@ -167,6 +286,10 @@ impl HostReading {
             HostReading::AngularVelocity { .. } => SensorKind::Gyroscope,
             HostReading::Orientation { .. } => SensorKind::RotationVector,
             HostReading::Illuminance { .. } => SensorKind::Light,
+            HostReading::MagneticField { .. } => SensorKind::MagneticField,
+            HostReading::Pressure { .. } => SensorKind::Pressure,
+            HostReading::Proximity { .. } => SensorKind::Proximity,
+            HostReading::HingeAngle { .. } => SensorKind::HingeAngle,
         }
     }
 
@@ -203,8 +326,159 @@ impl HostReading {
                 ]
             }
             HostReading::Illuminance { lux } => vec![lux.max(0.0) as f32],
+            // Microtesla on the device's axes, as Android's; then the calibration.
+            HostReading::MagneticField { x, y, z, accuracy } => {
+                vec![x as f32, y as f32, z as f32, accuracy.to_android()]
+            }
+            HostReading::Pressure { hpa } => vec![hpa.max(0.0) as f32],
+            HostReading::Proximity { cm } => vec![cm.max(0.0) as f32],
+            HostReading::HingeAngle { degrees } => vec![degrees.clamp(0.0, 360.0) as f32],
         };
         values.iter().all(|v| v.is_finite()).then_some(values)
+    }
+}
+
+/// How the screen the sensors are built into is turned now, from the device's natural
+/// position: how far the user has turned the device clockwise, as they look at the screen,
+/// with the host's picture turned back as far so that it reads upright. A computer whose
+/// screen is not turned, or that cannot say, is at [`ScreenOrientation::Deg0`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScreenOrientation {
+    #[default]
+    Deg0,
+    /// Turned a quarter clockwise: the device's top edge is at the user's right.
+    Deg90,
+    /// Upside down: the device's top edge is at the bottom.
+    Deg180,
+    /// Turned a quarter counter-clockwise: the device's top edge is at the user's left.
+    Deg270,
+}
+
+impl ScreenOrientation {
+    /// The orientation `degrees` clockwise, for a whole number of quarter turns; nothing for
+    /// another angle.
+    pub fn from_degrees(degrees: u32) -> Option<ScreenOrientation> {
+        match degrees % 360 {
+            0 => Some(ScreenOrientation::Deg0),
+            90 => Some(ScreenOrientation::Deg90),
+            180 => Some(ScreenOrientation::Deg180),
+            270 => Some(ScreenOrientation::Deg270),
+            _ => None,
+        }
+    }
+
+    /// How far the device is turned clockwise, in degrees.
+    pub fn degrees(self) -> u32 {
+        match self {
+            ScreenOrientation::Deg0 => 0,
+            ScreenOrientation::Deg90 => 90,
+            ScreenOrientation::Deg180 => 180,
+            ScreenOrientation::Deg270 => 270,
+        }
+    }
+
+    fn from_index(index: u8) -> ScreenOrientation {
+        match index {
+            1 => ScreenOrientation::Deg90,
+            2 => ScreenOrientation::Deg180,
+            3 => ScreenOrientation::Deg270,
+            _ => ScreenOrientation::Deg0,
+        }
+    }
+
+    fn index(self) -> u8 {
+        match self {
+            ScreenOrientation::Deg0 => 0,
+            ScreenOrientation::Deg90 => 1,
+            ScreenOrientation::Deg180 => 2,
+            ScreenOrientation::Deg270 => 3,
+        }
+    }
+}
+
+/// How the screen the sensors are built into is turned, as the platform last said. The
+/// platform holds one clone and sets it when its display system announces a turn; the sensor
+/// port holds the others and turns each reading by what it holds as the reading arrives.
+/// Reading it is one atomic load, so nothing is asked of the platform per reading. Clones share
+/// one value. A new cell holds [`ScreenOrientation::Deg0`].
+#[derive(Debug, Clone, Default)]
+pub struct ScreenOrientationCell(Arc<AtomicU8>);
+
+impl ScreenOrientationCell {
+    /// A cell holding `screen`.
+    pub fn new(screen: ScreenOrientation) -> ScreenOrientationCell {
+        ScreenOrientationCell(Arc::new(AtomicU8::new(screen.index())))
+    }
+
+    /// Says the screen is turned `screen` now. Every reading that arrives after this returns
+    /// is turned by it.
+    pub fn set(&self, screen: ScreenOrientation) {
+        self.0.store(screen.index(), Ordering::Release);
+    }
+
+    /// How the screen is turned now, as the platform last said.
+    pub fn get(&self) -> ScreenOrientation {
+        ScreenOrientation::from_index(self.0.load(Ordering::Acquire))
+    }
+}
+
+/// `reading`, taken on the device's own axes, on the axes of the screen as the user sees it
+/// when the device is turned `screen`: x to the screen's right, y up it, z out of it. z stays,
+/// since turning a screen in its own plane does not move it.
+///
+/// Turned clockwise by an angle a, the screen's right is the device's x turned by a toward
+/// its y, and its up is the device's y turned by a away from its x. A vector (acceleration,
+/// angular velocity, magnetic field) is read along those: x' = x cos a + y sin a,
+/// y' = y cos a - x sin a. A quarter clockwise makes x' = y and y' = -x, as the device's top
+/// edge, its y, is then the screen's right. The orientation's quaternion turns the device's axes into the world's; the
+/// screen's are the device's turned by a about z, so the screen's quaternion is the device's
+/// times the half-angle quaternion of that turn, (cos a/2, 0, 0, sin a/2), on the right.
+/// Illuminance, pressure, proximity and the hinge angle have no axes.
+pub fn to_screen(reading: HostReading, screen: ScreenOrientation) -> HostReading {
+    // cos a and sin a, exact for the four quarter turns.
+    let (cos, sin) = match screen {
+        ScreenOrientation::Deg0 => (1.0, 0.0),
+        ScreenOrientation::Deg90 => (0.0, 1.0),
+        ScreenOrientation::Deg180 => (-1.0, 0.0),
+        ScreenOrientation::Deg270 => (0.0, -1.0),
+    };
+    let turn = |x: f64, y: f64| (x * cos + y * sin, y * cos - x * sin);
+    match reading {
+        HostReading::Acceleration { x, y, z } => {
+            let (x, y) = turn(x, y);
+            HostReading::Acceleration { x, y, z }
+        }
+        HostReading::AngularVelocity { x, y, z } => {
+            let (x, y) = turn(x, y);
+            HostReading::AngularVelocity { x, y, z }
+        }
+        HostReading::Orientation { w, x, y, z } => {
+            // cos a/2 and sin a/2. The quaternion of 270 degrees is the negative of the one
+            // of -90, the same turn.
+            let half = std::f64::consts::FRAC_1_SQRT_2;
+            let (c, s) = match screen {
+                ScreenOrientation::Deg0 => (1.0, 0.0),
+                ScreenOrientation::Deg90 => (half, half),
+                ScreenOrientation::Deg180 => (0.0, 1.0),
+                ScreenOrientation::Deg270 => (-half, half),
+            };
+            // (w, x, y, z) * (c, 0, 0, s), the Hamilton product.
+            HostReading::Orientation {
+                w: w * c - z * s,
+                x: x * c + y * s,
+                y: y * c - x * s,
+                z: z * c + w * s,
+            }
+        }
+        HostReading::MagneticField { x, y, z, accuracy } => {
+            let (x, y) = turn(x, y);
+            HostReading::MagneticField { x, y, z, accuracy }
+        }
+        // No axes.
+        reading @ (HostReading::Illuminance { .. }
+        | HostReading::Pressure { .. }
+        | HostReading::Proximity { .. }
+        | HostReading::HingeAngle { .. }) => reading,
     }
 }
 
@@ -230,6 +504,14 @@ pub trait HostSensors: Send + Sync {
         interval: Duration,
         sink: ReadingSink,
     ) -> Result<Box<dyn RunningSensor>, String>;
+    /// Starts telling `screen` how the screen the sensors are built into is turned: once now,
+    /// read from the display system, and again each time the display system announces a
+    /// change, never by asking on a timer. Called once, when the sensor port starts serving,
+    /// before any connection. A host whose screen never turns, or that cannot tell, leaves
+    /// the cell at not turned, which is what this default does.
+    fn follow_screen(&self, screen: ScreenOrientationCell) {
+        let _ = screen;
+    }
 }
 
 /// Why a connection ended.
@@ -260,55 +542,107 @@ pub fn interval_for(interval_us: u32, sensor: &HostSensorInfo) -> Duration {
     asked.max(shortest).clamp(MIN_INTERVAL, MAX_INTERVAL)
 }
 
-/// Readings on their way from the sensors' threads to the connection.
-struct Queue {
-    rx: Receiver<SensorReading>,
-    sink: ReadingSink,
+/// A reading as a sensor gave it, and when, in microseconds since the connection began.
+type Taken = (HostReading, u64);
+
+/// What goes from the sensors' threads to the thread that sends readings: a reading, or
+/// `None` once the connection is over.
+type Queued = Option<Taken>;
+
+/// The sink the sensors of one connection hand their readings to. Each reading is turned to
+/// the screen as `screen` holds it when it arrives and queued for the sending thread, which
+/// wakes for it. A full queue means the guest is behind, and the reading is dropped.
+fn queue_sink(tx: SyncSender<Queued>, screen: ScreenOrientationCell) -> ReadingSink {
+    let started = Instant::now();
+    Arc::new(move |reading: HostReading| {
+        let elapsed = started.elapsed().as_micros();
+        let timestamp_us = u64::try_from(elapsed).unwrap_or(u64::MAX);
+        let reading = to_screen(reading, screen.get());
+        let _ = tx.try_send(Some((reading, timestamp_us)));
+    })
 }
 
-impl Queue {
-    fn new() -> Queue {
-        let (tx, rx) = mpsc::sync_channel::<SensorReading>(MAX_QUEUED);
-        let started = Instant::now();
-        let sink: ReadingSink = Arc::new(move |reading: HostReading| {
-            let Some(values) = reading.to_android() else {
+/// The kinds running now on one connection, a bit each: set by the thread that turns sensors
+/// on and off, read by the thread that sends readings, so a reading still queued when its
+/// sensor stopped is not sent.
+#[derive(Debug, Clone, Default)]
+struct Active(Arc<AtomicU32>);
+
+impl Active {
+    fn bit(kind: SensorKind) -> u32 {
+        1 << (kind as u32)
+    }
+
+    fn set(&self, kind: SensorKind, on: bool) {
+        if on {
+            self.0.fetch_or(Self::bit(kind), Ordering::AcqRel);
+        } else {
+            self.0.fetch_and(!Self::bit(kind), Ordering::AcqRel);
+        }
+    }
+
+    fn has(&self, kind: SensorKind) -> bool {
+        self.0.load(Ordering::Acquire) & Self::bit(kind) != 0
+    }
+}
+
+/// Sends one connection's readings as they arrive: it sleeps until a reading is queued, takes
+/// every other one queued with it, and sends them in one message. Nothing wakes it while no
+/// sensor gives a reading. It returns at `None`, when every sink is gone, or when the guest
+/// can no longer be sent to.
+fn send_readings(rx: Receiver<Queued>, mut sender: Box<dyn FrameSender>, active: Active) {
+    while let Ok(Some(first)) = rx.recv() {
+        let mut taken = vec![first];
+        let mut over = false;
+        while let Ok(queued) = rx.try_recv() {
+            match queued {
+                Some(more) => taken.push(more),
+                None => {
+                    over = true;
+                    break;
+                }
+            }
+        }
+        taken.retain(|(reading, _)| active.has(reading.kind()));
+        let readings = for_guest(taken);
+        if !readings.is_empty() {
+            let body = Body::SensorReadings(SensorReadings { readings });
+            if sender
+                .send(&encode(&Envelope { body: Some(body) }))
+                .is_err()
+            {
                 return;
-            };
-            let elapsed = started.elapsed().as_micros();
-            let timestamp_us = u64::try_from(elapsed).unwrap_or(u64::MAX);
-            // Full: the guest is behind, and this reading is dropped.
-            let _ = tx.try_send(SensorReading {
+            }
+        }
+        if over {
+            return;
+        }
+    }
+}
+
+/// `taken`, already on the screen's axes, in Android's units, without the readings that are
+/// not numbers.
+fn for_guest(taken: Vec<Taken>) -> Vec<SensorReading> {
+    taken
+        .into_iter()
+        .filter_map(|(reading, timestamp_us)| {
+            let values = reading.to_android()?;
+            Some(SensorReading {
                 kind: reading.kind().to_control() as i32,
                 timestamp_us,
                 values,
-            });
-        });
-        Queue { rx, sink }
-    }
-
-    /// The readings waiting, of the sensors that still run.
-    fn take(&self, running: &Running) -> Vec<SensorReading> {
-        let mut readings = Vec::new();
-        while let Ok(reading) = self.rx.try_recv() {
-            let kind = SensorKind::from_control(reading.kind);
-            if kind.is_some_and(|kind| running.contains_key(&kind)) {
-                readings.push(reading);
-            }
-        }
-        readings
-    }
-
-    /// Drops every reading waiting.
-    fn clear(&self) {
-        while self.rx.try_recv().is_ok() {}
-    }
+            })
+        })
+        .collect()
 }
 
-/// Runs one connection on the sensor port to its end. `build` names this host in its Hello;
-/// `log` takes a line for each sensor that would not start.
+/// Runs one connection on the sensor port to its end. Readings are turned to the screen as
+/// `screen` holds it when each arrives. `build` names this host in its Hello; `log` takes a
+/// line for each sensor that would not start.
 pub fn serve_connection(
     mut connection: Box<dyn Connection>,
     sensors: &dyn HostSensors,
+    screen: &ScreenOrientationCell,
     build: &str,
     log: &dyn Fn(&str),
 ) -> SensorEnd {
@@ -337,7 +671,7 @@ pub fn serve_connection(
                 kind: sensor.kind.to_control() as i32,
                 name: sensor.name.chars().take(128).collect(),
                 vendor: sensor.vendor.chars().take(128).collect(),
-                max_range: sensor.kind.max_range(),
+                max_range: sensor.range(),
                 resolution: sensor.kind.resolution(),
                 min_interval_us: micros(sensor.min_interval.clamp(MIN_INTERVAL, MAX_INTERVAL)),
             })
@@ -347,88 +681,115 @@ pub fn serve_connection(
         return SensorEnd::Failed(format!("the sensor list did not go out: {error}"));
     }
 
-    let queue = Queue::new();
-    // Dropped on every way out of the loop, which stops each sensor still running.
-    let mut running: Running = BTreeMap::new();
-    loop {
-        let wait = if running.is_empty() {
-            None
-        } else {
-            Some(SEND_INTERVAL)
-        };
-        match connection.recv(wait) {
-            Ok(frame) => match decode(&frame).ok().and_then(|e| e.body) {
-                Some(Body::SensorActivate(activate)) => {
-                    let Some(kind) = SensorKind::from_control(activate.kind) else {
-                        continue;
-                    };
-                    let name = kind.name();
-                    if !activate.enabled {
-                        running.remove(&kind);
-                        if running.is_empty() {
-                            // Nothing runs: what is left would be stale by the next start.
-                            queue.clear();
-                        }
-                        continue;
-                    }
-                    let Some(sensor) = available.iter().find(|s| s.kind == kind) else {
-                        // Not in the list this connection had, so the guest cannot have it.
-                        continue;
-                    };
-                    let interval = interval_for(activate.interval_us, sensor);
-                    if let Some(current) = running.get_mut(&kind) {
-                        if let Err(why) = current.set_interval(interval) {
-                            log(&format!("sensors: the {name} kept its rate: {why}"));
-                        }
-                        continue;
-                    }
-                    match sensors.start(kind, interval, Arc::clone(&queue.sink)) {
-                        Ok(started) => {
-                            running.insert(kind, started);
-                        }
-                        Err(why) => log(&format!("sensors: the {name} did not start: {why}")),
-                    }
-                }
-                _ => {
-                    let why = "the guest sent a message the sensor port does not take";
-                    return SensorEnd::Failed(why.into());
-                }
-            },
-            Err(TransportError::Timeout) => {}
-            Err(TransportError::Closed) => return SensorEnd::Closed,
-            Err(error) => return SensorEnd::Failed(format!("the connection failed: {error}")),
+    // Readings go out from a thread of their own, as they arrive, while this one waits for
+    // the guest's requests: neither wakes for nothing.
+    let Some(sender) = connection.try_clone_sender() else {
+        return SensorEnd::Failed("the connection cannot send from a second thread".into());
+    };
+    let (tx, rx) = mpsc::sync_channel::<Queued>(MAX_QUEUED);
+    let active = Active::default();
+    let sending = {
+        let active = active.clone();
+        thread::Builder::new()
+            .name("dsa-sensors-send".into())
+            .spawn(move || send_readings(rx, sender, active))
+    };
+    let sending = match sending {
+        Ok(sending) => sending,
+        Err(error) => {
+            return SensorEnd::Failed(format!("cannot start the thread that sends: {error}"));
         }
-        let readings = queue.take(&running);
-        if !readings.is_empty() {
-            let body = Body::SensorReadings(SensorReadings { readings });
-            if let Err(error) = send(connection.as_mut(), body) {
-                return SensorEnd::Failed(format!("readings did not go out: {error}"));
+    };
+    let sink = queue_sink(tx.clone(), screen.clone());
+
+    let mut running: Running = BTreeMap::new();
+    let end = loop {
+        let frame = match connection.recv(None) {
+            Ok(frame) => frame,
+            Err(TransportError::Closed) => break SensorEnd::Closed,
+            Err(error) => break SensorEnd::Failed(format!("the connection failed: {error}")),
+        };
+        let Some(Body::SensorActivate(activate)) = decode(&frame).ok().and_then(|e| e.body) else {
+            let why = "the guest sent a message the sensor port does not take";
+            break SensorEnd::Failed(why.into());
+        };
+        let Some(kind) = SensorKind::from_control(activate.kind) else {
+            continue;
+        };
+        let name = kind.name();
+        if !activate.enabled {
+            active.set(kind, false);
+            running.remove(&kind);
+            continue;
+        }
+        let Some(sensor) = available.iter().find(|s| s.kind == kind) else {
+            // Not in the list this connection had, so the guest cannot have it.
+            continue;
+        };
+        let interval = interval_for(activate.interval_us, sensor);
+        if let Some(current) = running.get_mut(&kind) {
+            if let Err(why) = current.set_interval(interval) {
+                log(&format!("sensors: the {name} kept its rate: {why}"));
+            }
+            continue;
+        }
+        // On before it starts, so its first reading, which some sensors give at once, goes out.
+        active.set(kind, true);
+        match sensors.start(kind, interval, Arc::clone(&sink)) {
+            Ok(started) => {
+                running.insert(kind, started);
+            }
+            Err(why) => {
+                active.set(kind, false);
+                log(&format!("sensors: the {name} did not start: {why}"));
             }
         }
+    };
+
+    // Every sensor stops, and no reading reaches the sink after.
+    for kind in SensorKind::ALL {
+        active.set(kind, false);
     }
+    drop(running);
+    drop(sink);
+    // A send the guest no longer reads returns, and the sending thread is told the connection
+    // is over; it may have ended already, and then the message has nowhere to go.
+    connection.close();
+    let _ = tx.send(None);
+    drop(tx);
+    let _ = sending.join();
+    end
 }
 
 /// Accepts connections on `listener` until `stop` is set, and runs each on a thread of its
-/// own, at most [`MAX_CONNECTIONS`] at once. `log` takes a line for each connection that ends
-/// on an error. A listener that fails (the guest's VM went away) is tried again a second
-/// later.
+/// own, at most [`MAX_CONNECTIONS`] at once. The platform is asked once, first, to follow the
+/// screen's orientation ([`HostSensors::follow_screen`]); every connection shares what it
+/// says. `log` takes a line for each connection that ends on an error. A listener that fails
+/// (the guest's VM went away) is tried again a second later.
 pub fn serve(
     mut listener: Box<dyn Listener>,
     sensors: Arc<dyn HostSensors>,
     build: String,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
+    let screen = ScreenOrientationCell::default();
+    sensors.follow_screen(screen.clone());
     let running = Arc::new(AtomicUsize::new(0));
-    while !stop.load(Ordering::Relaxed) {
-        let mut connection = match listener.accept(Duration::from_millis(250)) {
+    let _closing = stop.close_on_stop(listener.closer());
+    while !stop.is_stopped() {
+        let mut connection = match listener.accept(None) {
             Ok(connection) => connection,
-            Err(TransportError::Timeout) => continue,
             Err(error) => {
+                if stop.is_stopped() {
+                    break;
+                }
                 log(&format!(
                     "sensors: the sensor port took no connection: {error}"
                 ));
-                thread::sleep(Duration::from_secs(1));
+                if error == TransportError::Closed || stop.wait_timeout(Duration::from_secs(1)) {
+                    break;
+                }
                 continue;
             }
         };
@@ -440,8 +801,9 @@ pub fn serve(
             continue;
         }
         running.fetch_add(1, Ordering::SeqCst);
-        let (sensors, build, counter, log) = (
+        let (sensors, screen, build, counter, log) = (
             Arc::clone(&sensors),
+            screen.clone(),
             build.clone(),
             Arc::clone(&running),
             Arc::clone(&log),
@@ -450,7 +812,7 @@ pub fn serve(
             .name("dsa-sensors".into())
             .spawn(move || {
                 let report = |line: &str| log(line);
-                let end = serve_connection(connection, sensors.as_ref(), &build, &report);
+                let end = serve_connection(connection, sensors.as_ref(), &screen, &build, &report);
                 if let SensorEnd::Failed(why) = end {
                     log(&format!("sensors: a connection ended: {why}"));
                 }

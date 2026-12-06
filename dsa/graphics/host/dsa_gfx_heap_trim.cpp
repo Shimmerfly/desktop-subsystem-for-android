@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Giving the free memory of the renderer's heaps back to the system, and reading how much
- * private memory the renderer has committed, on each host system. Kept apart from the memory
- * accounting so the system headers stay out of the files that include gfxstream's. */
+/* Giving the free memory of the renderer's heaps back to the system, reading how much private
+ * memory the renderer has committed, and naming the renderer's own threads, on each host
+ * system. Kept apart from the memory accounting so the system headers stay out of the files
+ * that include gfxstream's. */
 
 #include "dsa_gfx_memory.h"
 
@@ -22,8 +23,10 @@
 #include <vector>
 #elif defined(__APPLE__)
 #include <malloc/malloc.h>
+#include <pthread.h>
 #elif defined(__linux__)
 #include <malloc.h>
+#include <pthread.h>
 #endif
 
 void dsa_gfx_compact_heaps(void) {
@@ -62,5 +65,22 @@ uint64_t dsa_gfx_private_bytes(void) {
     return counters.PrivateUsage;
 #else
     return 0;
+#endif
+}
+
+void dsa_gfx_name_thread(const char* name) {
+    if (!name) {
+        return;
+    }
+#ifdef _WIN32
+    wchar_t wide[32] = {};
+    for (size_t i = 0; i + 1 < sizeof(wide) / sizeof(wide[0]) && name[i] != '\0'; i++) {
+        wide[i] = static_cast<wchar_t>(static_cast<unsigned char>(name[i]));
+    }
+    SetThreadDescription(GetCurrentThread(), wide);
+#elif defined(__APPLE__)
+    pthread_setname_np(name);
+#elif defined(__linux__)
+    pthread_setname_np(pthread_self(), name);
 #endif
 }

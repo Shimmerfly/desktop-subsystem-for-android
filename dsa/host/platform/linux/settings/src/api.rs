@@ -11,7 +11,6 @@
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::Sender;
 
 /// What kind of thing went wrong, so a page can say it in the user's language. The detail is
 /// what the client said, in English, for a bug report.
@@ -143,12 +142,13 @@ pub fn is_administrator() -> bool {
     }
 }
 
-/// Runs `dsa` with `args` and sends each line it prints to `lines` as it comes, from a
-/// thread of its own, until the program ends or the returned child is killed. What it said
-/// on its error output, if anything, comes last as an `Err`.
+/// Runs `dsa` with `args` and hands each line it prints to `lines` as it comes, from a
+/// thread of its own, until the program ends, the returned child is killed, or `lines` says
+/// false. What it said on its error output, if anything, comes last as an `Err`. `lines` is
+/// dropped on that thread when it ends.
 pub fn spawn_lines(
     args: &[String],
-    lines: Sender<Result<String, Failure>>,
+    mut lines: impl FnMut(Result<String, Failure>) -> bool + Send + 'static,
 ) -> Result<Child, Failure> {
     let mut child = Command::new(dsa_program())
         .args(args)
@@ -163,7 +163,7 @@ pub fn spawn_lines(
         if let Some(stdout) = stdout {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
-                if lines.send(Ok(line)).is_err() {
+                if !lines(Ok(line)) {
                     return;
                 }
             }
@@ -174,7 +174,7 @@ pub fn spawn_lines(
             let _ = stderr.read_to_string(&mut error);
         }
         if !error.trim().is_empty() {
-            let _ = lines.send(Err(Failure::from_client(&error)));
+            lines(Err(Failure::from_client(&error)));
         }
     });
     Ok(child)

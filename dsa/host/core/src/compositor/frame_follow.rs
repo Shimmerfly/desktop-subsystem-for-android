@@ -95,11 +95,31 @@ pub struct FrameFollow {
     /// The largest client area the guest can draw for the task, in window pixels, when known
     /// ([`FrameFollow::set_limit`]).
     limit: Option<(u32, u32)>,
+    /// While a window that holds its size has asked the guest for a client size it has not
+    /// taken yet ([`FrameFollow::held_size_asked`]): that size, and what has been shown since.
+    asked: Option<HeldAsk>,
     /// While a window that grew or shrank waits for its frame at the new size: where it shows
     /// the frame it had, and what it fills around it ([`FrameFollow::grew`],
     /// [`FrameFollow::shrank`]).
     grown: Option<InPlaceFrame>,
 }
+
+/// A client size a window that holds its size asked the guest for before taking it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HeldAsk {
+    /// The size asked for.
+    size: (u32, u32),
+    /// The size of the frame on the screen when it was asked: frames of it are the app's old
+    /// drawing.
+    from: (u32, u32),
+    /// Sizes asked for before this one and not taken: frames of them answer those, not this.
+    superseded: Vec<(u32, u32)>,
+    /// Whether a frame of another size has been shown since: the guest's answer.
+    answered: bool,
+}
+
+/// How many sizes asked for before the newest one are remembered.
+const SUPERSEDED_KEPT: usize = 8;
 
 impl FrameFollow {
     /// A window whose client area is `view` pixels and that has shown nothing yet.
@@ -214,14 +234,57 @@ impl FrameFollow {
     }
 
     /// Whether a window that holds its size, about to take the client size `view`, already
-    /// shows the guest's answer to it: a frame of `view` itself, or the frame that ended the
-    /// wait [`set_held`](Self::set_held) began before the window took any new size. Either came
-    /// in the time between the size going to the guest and the window taking it.
+    /// shows the guest's answer to it: a frame of `view` itself, the frame that ended the wait
+    /// [`set_held`](Self::set_held) began before the window took any new size, or a frame of
+    /// another size than the one on the screen when `view` was asked for
+    /// ([`held_size_asked`](Self::held_size_asked)). Each came in the time between the size
+    /// going to the guest and the window taking it.
     pub fn answered_before_view(&self, view: (u32, u32)) -> bool {
         if !self.held || view == self.view {
             return false;
         }
-        self.shown == Some(view) || (self.waiting_ahead && self.waiting_from.is_none())
+        self.shown == Some(view)
+            || (self.waiting_ahead && self.waiting_from.is_none())
+            || self
+                .asked
+                .as_ref()
+                .is_some_and(|asked| asked.size == view && asked.answered)
+    }
+
+    /// The guest was asked for the client size `size` of a window that holds its size (a
+    /// maximise, a snap, a restore while snapped), which the window takes when the desktop
+    /// applies it. A frame of another size than the one on the screen now, shown before the
+    /// window takes `size`, is the guest's answer to it, whatever order the frame and the
+    /// window's new size come in ([`answered_before_view`](Self::answered_before_view)). Only
+    /// the newest size asked counts: a frame of a size asked for before it answers that one.
+    /// A window that does not hold its size asks through [`size_for`](Self::size_for)
+    /// instead, and this does nothing for it.
+    pub fn held_size_asked(&mut self, size: (u32, u32)) {
+        if !self.held || size == self.view {
+            return;
+        }
+        // Before any frame, the first one to come is not told apart from the app's old drawing.
+        let Some(from) = self.shown else {
+            return;
+        };
+        if self.asked.as_ref().is_some_and(|asked| asked.size == size) {
+            return;
+        }
+        let mut superseded = Vec::new();
+        if let Some(before) = self.asked.take() {
+            superseded = before.superseded;
+            superseded.retain(|older| *older != size && *older != before.size);
+            superseded.push(before.size);
+            if superseded.len() > SUPERSEDED_KEPT {
+                superseded.remove(0);
+            }
+        }
+        self.asked = Some(HeldAsk {
+            size,
+            from,
+            superseded,
+            answered: false,
+        });
     }
 
     /// A frame of `size` is on the screen of a window that holds its size.
@@ -229,6 +292,11 @@ impl FrameFollow {
         if self.waiting_from.is_some_and(|from| from != Some(size)) {
             self.waiting_from = None;
             self.grown = None;
+        }
+        if let Some(asked) = self.asked.as_mut() {
+            if asked.from != size && !asked.superseded.contains(&size) {
+                asked.answered = true;
+            }
         }
         self.shown = Some(size);
     }
@@ -302,6 +370,7 @@ impl FrameFollow {
         // Only a wait from a frame on the screen: before any frame, the first one to come is
         // not told apart from the app's old drawing.
         self.waiting_ahead = held && self.shown.is_some();
+        self.asked = None;
         self.grown = None;
         if !held {
             self.shown = Some(self.view);
@@ -467,6 +536,10 @@ impl FrameFollow {
             };
             // Whether it grew is told after this, by `grew`.
             self.grown = None;
+        }
+        if view != self.view {
+            // The size asked for is taken, or another one is: either way the ask is over.
+            self.asked = None;
         }
         self.waiting_ahead = false;
         self.view = view;
@@ -843,6 +916,112 @@ mod tests {
         assert!(follow.answered_before_view((2880, 1704)));
         follow.view_taken((2880, 1704));
         assert!(!follow.pending());
+    }
+
+    /// Where a window that holds its size shows its last frame after it took `new` from `old`,
+    /// as the window does it at WM_SIZE: `view_taken`, then `grew`.
+    fn take_held_size(follow: &mut FrameFollow, old: (u32, u32), new: (u32, u32)) {
+        follow.view_taken(new);
+        let shown = follow.shown().unwrap_or(old);
+        let placed = shown_frame_placement(shown, old, (1, 1), true, false);
+        follow.grew(
+            ScreenRect {
+                origin: (0, 0),
+                size: old,
+            },
+            ScreenRect {
+                origin: (0, 0),
+                size: new,
+            },
+            placed,
+        );
+    }
+
+    #[test]
+    fn fr4_a_snapped_window_whose_answer_of_another_size_comes_before_it_takes_its_size_shows_it() {
+        // A task at the 200% main monitor's density on a 2560x1440 monitor at 125%: the guest
+        // draws at most 2400x1380 window pixels for it. Snapped to the left half (1280x1380),
+        // the window holds its size and has its frame of that size. Maximised from there, it is
+        // proposed 2560x1380 and the guest is asked for it while the window still is 1280x1380:
+        // set_held began no wait, the window held its size already. The guest keeps the task at
+        // 2400x1380 and that frame comes before WM_SIZE (anything slow ahead of view_taken there
+        // gives it the time, as a title bar once drawn there did). The window must not wait again
+        // from that frame: every later frame of 2400x1380 would be taken for the app's old
+        // drawing, and the window would show a shrunk copy of it at its top left, the rest
+        // filled, until it changed size again.
+        let mut follow = FrameFollow::new((1000, 800));
+        follow.set_limit(Some((2400, 1380)));
+        follow.frame_arrived((1000, 800));
+        follow.set_held(true);
+        take_held_size(&mut follow, (1000, 800), (1280, 1380));
+        assert_eq!(follow.frame_arrived((1280, 1380)), Arrival::Show);
+        assert!(!follow.pending());
+
+        follow.held_size_asked((2560, 1380));
+        assert_eq!(follow.frame_arrived((2400, 1380)), Arrival::Show);
+        assert!(follow.answered_before_view((2560, 1380)));
+        take_held_size(&mut follow, (1280, 1380), (2560, 1380));
+        assert!(!follow.pending(), "the frame that came first is the answer");
+        assert_eq!(follow.in_place(), None);
+        assert_eq!(follow.frame_arrived((2400, 1380)), Arrival::Show);
+        assert!(!follow.pending());
+        // The answer leaves strips the guest can never cover: they are filled.
+        assert!(filled(&follow));
+    }
+
+    #[test]
+    fn fr4_a_held_window_waits_for_the_answer_to_the_size_it_takes_not_to_an_older_one() {
+        // A frame of the size already on the screen is the app's old drawing, not the answer.
+        let mut follow = FrameFollow::new((1280, 1380));
+        follow.frame_arrived((1280, 1380));
+        follow.set_held(true);
+        take_held_size(&mut follow, (1280, 1380), (1280, 1380));
+        follow.frame_arrived((1280, 1380));
+        follow.held_size_asked((2560, 1380));
+        assert_eq!(follow.frame_arrived((1280, 1380)), Arrival::Show);
+        assert!(!follow.answered_before_view((2560, 1380)));
+        take_held_size(&mut follow, (1280, 1380), (2560, 1380));
+        assert!(
+            follow.pending(),
+            "the last frame waits in place as in 1.1.0"
+        );
+        assert!(follow.in_place().is_some());
+        assert_eq!(follow.frame_arrived((2560, 1380)), Arrival::Show);
+        assert!(!follow.pending());
+
+        // A frame that answered a size proposed before the one the window takes is not the
+        // answer to it: the window waits for its own.
+        let mut follow = FrameFollow::new((1280, 1380));
+        follow.frame_arrived((1280, 1380));
+        follow.set_held(true);
+        take_held_size(&mut follow, (1280, 1380), (1280, 1380));
+        follow.frame_arrived((1280, 1380));
+        follow.held_size_asked((1920, 1380));
+        follow.held_size_asked((2560, 1380));
+        follow.frame_arrived((1920, 1380));
+        assert!(!follow.answered_before_view((2560, 1380)));
+        take_held_size(&mut follow, (1280, 1380), (2560, 1380));
+        assert!(follow.pending());
+
+        // A window that takes the size it was asked for ends that ask: a later frame of another
+        // size answers nothing it takes next.
+        let mut follow = FrameFollow::new((1280, 1380));
+        follow.frame_arrived((1280, 1380));
+        follow.set_held(true);
+        take_held_size(&mut follow, (1280, 1380), (1280, 1380));
+        follow.frame_arrived((1280, 1380));
+        follow.held_size_asked((2560, 1380));
+        take_held_size(&mut follow, (1280, 1380), (2560, 1380));
+        assert_eq!(follow.frame_arrived((2560, 1380)), Arrival::Show);
+        assert!(!follow.answered_before_view((1280, 1380)));
+
+        // A window that does not hold its size asks nothing this way: its drag goes through
+        // size_for.
+        let mut follow = FrameFollow::new((800, 600));
+        follow.frame_arrived((800, 600));
+        follow.held_size_asked((900, 600));
+        follow.frame_arrived((900, 600));
+        assert!(!follow.answered_before_view((900, 600)));
     }
 
     #[test]

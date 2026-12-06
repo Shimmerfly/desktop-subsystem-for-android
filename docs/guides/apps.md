@@ -79,9 +79,11 @@ Windows items, the menu has:
 
 When an app asks for full screen, its window shows it one of two ways:
 
-- **On the whole screen**: the window fills the monitor, and the title bar hides. Touch the
-  top edge of the screen with the pointer to show it, with minimize and close; the middle
-  button leaves full screen.
+- **On the whole screen**: the window fills the monitor, and the title bar hides. Press and
+  release Alt to show it, with minimize and close, and press Esc to hide it again; the middle
+  button leaves full screen. The pointer at the top edge of the screen shows it too once
+  **Title bar at the top edge** is on. That is off by default, because in a game the pointer
+  reaches the top all the time.
 - **Inside the window**: the window keeps its size and title bar, and the app fills it.
 
 Apps ask in two kinds of ways, and each kind has its own default:
@@ -95,13 +97,18 @@ Change the defaults under **App full screen** and **Apps that hide their bars** 
 **Display & GPU** page of DSA Settings, or for one app under **Full screen request** and **When only the bars hide** on the **Apps** page. An app's own choice comes first. F11 and **Full screen** in
 the window menu switch full screen on the whole screen at any time, whatever the setting.
 
+**Title bar at the top edge** is on the same **Display & GPU** page, and for one app on the
+**Apps** page, where an app can follow the default, or have it on or off.
+
 From the command line:
 
 ```
 dsa settings set app-fullscreen screen|window           # default for clear requests
 dsa settings set app-immersive screen|window            # default for hidden bars
+dsa settings set app-top-edge-reveal on|off             # title bar at the top edge
 dsa app-window <package> --fullscreen screen|window|default
 dsa app-window <package> --immersive screen|window|default
+dsa app-window <package> --top-edge-reveal on|off|default
 ```
 
 ## Set an app's window size
@@ -293,6 +300,20 @@ share one user ID are approved as one group, and the prompt lists them all.
 Every request is kept in the service log with the app, the time, the command and whether
 it was approved. Turning the feature off hides `su` from every app at once, without a
 restart.
+
+### On Linux (not released yet)
+
+On Linux, polkit asks for the administrator's password. polkit does not tell DSA which
+administrator approved, so only polkit's own line in the system log names them. polkit versions
+after 126 write that line at the INFO level, which polkit leaves out by default, so no record of
+the approving administrator remains. When DSA finds such a polkit, the **Root access** item in
+DSA Settings and `dsa settings` say so. To keep the record, lower polkit's log level to INFO:
+
+```sh
+sudo busctl set-property org.freedesktop.PolicyKit1 /org/freedesktop/LogControl1 org.freedesktop.LogControl1 LogLevel s info
+```
+
+This holds until polkit restarts. The lines are then in `journalctl -t polkitd`.
 
 ---
 

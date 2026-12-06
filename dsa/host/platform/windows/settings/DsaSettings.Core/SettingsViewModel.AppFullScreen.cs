@@ -3,7 +3,8 @@ namespace Dsa.Settings.Core;
 /// <summary>The Display page's choices of where an app's full screen shows, for every app
 /// without its own: a clear request (a video's full screen button) on the whole screen by
 /// default, and an app hiding both its bars alone inside its window by default. An app's own
-/// choice on the Apps page wins over them.</summary>
+/// choice on the Apps page wins over them, as it does over the switch that brings a full screen
+/// window's title bar out at the top edge of the screen.</summary>
 public sealed partial class SettingsViewModel
 {
     /// <summary>The two places an app's full screen can show for every app, in the order of
@@ -60,4 +61,16 @@ public sealed partial class SettingsViewModel
         var place = AppFullScreenPlaces[index];
         return ChangeAsync(() => _service.SetAppImmersiveAsync(place));
     }
+
+    /// <summary>Whether a full screen window shows its title bar when the pointer reaches the
+    /// top edge of the screen, for every app without its own choice. Off by default, so the bar
+    /// never comes out over a game; Alt shows it either way.</summary>
+    public bool AppTopEdgeReveal => _settings?.AppTopEdgeReveal ?? false;
+
+    /// <summary>Turns the top edge reveal on or off for every app without its own choice. The
+    /// windows open already follow it at once.</summary>
+    public Task SetAppTopEdgeRevealAsync(bool on) =>
+        on == AppTopEdgeReveal && Loaded
+            ? Task.CompletedTask
+            : ChangeAsync(() => _service.SetAppTopEdgeRevealAsync(on));
 }

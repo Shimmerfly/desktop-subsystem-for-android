@@ -34,7 +34,10 @@
 //!                              "host_certificates": true,
 //!                              "vulkan_driver": "auto",
 //!                              "app_full_screen": {"fullscreen": "screen",
-//!                                                    "immersive": "window"}}
+//!                                                    "immersive": "window",
+//!                                                    "top_edge_reveal": false}}
+//! <dir>/install-policy.json  {"mode": "no-sideload", "allowlist": ["<sha256> <package>"]},
+//!                             the computer's install policy, while it is not open
 //! <dir>/users/<user>.app-windows.json
 //!                             the user's window settings for each app
 //! <dir>/users/<user>.arm-translation.json
@@ -65,7 +68,9 @@ use serde::{Deserialize, Serialize};
 use crate::app_windows::{AppWindowSettings, FullScreenDefaults};
 use crate::arm_translation::{Package, Translator};
 use crate::file_share;
+use crate::games::GameSettings;
 use crate::gapps::GappsPackage;
+use crate::install_policy::{parse_allowlist, InstallPolicy, Mode};
 use crate::update::program::ReleaseChannel;
 use crate::widevine::WidevinePackage;
 
@@ -481,6 +486,17 @@ pub trait SettingsStore: Send + Sync {
         let _ = (user, apps);
         Err("this service keeps no window settings for apps".into())
     }
+    /// What `user` chose on the Games page for controllers and key maps; the defaults when
+    /// nothing was chosen.
+    fn games(&self, user: &str) -> Result<GameSettings, String> {
+        let _ = user;
+        Ok(GameSettings::default())
+    }
+    /// Replaces what `user` chose on the Games page for controllers and key maps.
+    fn set_games(&self, user: &str, games: &GameSettings) -> Result<(), String> {
+        let _ = (user, games);
+        Err("this service keeps no game settings".into())
+    }
     /// The build of Google's apps `user` has installed, if any.
     fn gapps(&self, user: &str) -> Result<Option<GappsPackage>, String> {
         let _ = user;
@@ -512,6 +528,94 @@ pub trait SettingsStore: Send + Sync {
     fn set_root_app(&self, user: &str, package: &str, level: &str) -> Result<(), String> {
         let _ = (user, package, level);
         Err("this service keeps no app root levels".into())
+    }
+    /// How `user`'s root requests are approved: `admin` unless the account switched.
+    fn root_approval(&self, user: &str) -> Result<crate::root_approval::ApprovalMode, String> {
+        let _ = user;
+        Ok(crate::root_approval::ApprovalMode::Admin)
+    }
+    /// Records how `user`'s root requests are approved. `admin`, the default, forgets it.
+    fn set_root_approval(
+        &self,
+        user: &str,
+        mode: crate::root_approval::ApprovalMode,
+    ) -> Result<(), String> {
+        let _ = (user, mode);
+        Err("this service keeps no root approval mode".into())
+    }
+    /// The public key of `user`'s owner check (the account's own key, which only its owner can
+    /// have sign), as it was registered at the account's first owner check; `None` before
+    /// that.
+    fn root_owner_key(&self, user: &str) -> Result<Option<Vec<u8>>, String> {
+        let _ = user;
+        Ok(None)
+    }
+    /// Registers the public key of `user`'s owner check, or forgets it with `None`.
+    fn set_root_owner_key(&self, user: &str, key: Option<&[u8]>) -> Result<(), String> {
+        let _ = (user, key);
+        Err("this service keeps no owner check keys".into())
+    }
+    /// The computer's install policy: which installs Android lets through. Open, with an empty
+    /// allowlist, unless someone changed it.
+    fn install_policy(&self) -> Result<InstallPolicy, String> {
+        Ok(InstallPolicy::default())
+    }
+    /// Replaces the computer's install policy. Whether the caller may is the service's
+    /// question, not the store's.
+    fn set_install_policy(&self, policy: &InstallPolicy) -> Result<(), String> {
+        let _ = policy;
+        Err("this service keeps no install policy".into())
+    }
+    /// What the organization's policy locks for every user of the computer (the alternative
+    /// stores and microG, and Google Play). Nothing is locked unless an organization policy
+    /// says so; see [`crate::org_policy::ManagedSettings`].
+    fn locks(&self) -> crate::org_policy::Locked {
+        crate::org_policy::Locked::default()
+    }
+}
+
+/// An account's stored root approval state, kept per user in
+/// `<dir>/users/<user>.root-approval.json` while it is not the default: the approval mode, and
+/// the public key of the account's owner check once it has one.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+struct RootApprovalFile {
+    mode: String,
+    /// The owner check's public key, as hex; empty until the account's first owner check.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    owner_key: String,
+}
+
+impl RootApprovalFile {
+    /// Whether the file says nothing beyond the defaults, so it need not be kept.
+    fn is_default(&self) -> bool {
+        self.owner_key.is_empty()
+            && crate::root_approval::ApprovalMode::from_code(&self.mode)
+                .is_none_or(|mode| mode == crate::root_approval::ApprovalMode::Admin)
+    }
+}
+
+/// The computer's install policy as `<dir>/install-policy.json` keeps it, while it is not the
+/// default (open, with no allowlist).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+struct InstallPolicyFile {
+    mode: String,
+    #[serde(default)]
+    allowlist: Vec<String>,
+}
+
+impl InstallPolicyFile {
+    fn of(policy: &InstallPolicy) -> InstallPolicyFile {
+        InstallPolicyFile {
+            mode: policy.mode.code().to_string(),
+            allowlist: policy.allowlist_text(),
+        }
+    }
+
+    fn policy(&self) -> Result<InstallPolicy, String> {
+        Ok(InstallPolicy {
+            mode: Mode::parse(&self.mode)?,
+            allowlist: parse_allowlist(&self.allowlist)?,
+        })
     }
 }
 
@@ -609,11 +713,22 @@ impl FileSettings {
         self.dir.join("machine.json")
     }
 
+    fn install_policy_file(&self) -> PathBuf {
+        self.dir.join("install-policy.json")
+    }
+
     fn user_file(&self, user: &str) -> Result<PathBuf, String> {
         Ok(self
             .dir
             .join("users")
             .join(format!("{}.json", user_file_stem(user)?)))
+    }
+
+    fn games_file(&self, user: &str) -> Result<PathBuf, String> {
+        Ok(self
+            .dir
+            .join("users")
+            .join(format!("{}.games.json", user_file_stem(user)?)))
     }
 
     fn app_windows_file(&self, user: &str) -> Result<PathBuf, String> {
@@ -649,6 +764,13 @@ impl FileSettings {
             .dir
             .join("users")
             .join(format!("{}.root-apps.json", user_file_stem(user)?)))
+    }
+
+    fn root_approval_file(&self, user: &str) -> Result<PathBuf, String> {
+        Ok(self
+            .dir
+            .join("users")
+            .join(format!("{}.root-approval.json", user_file_stem(user)?)))
     }
 
     fn arm_translation_boot_file(&self, user: &str) -> Result<PathBuf, String> {
@@ -859,6 +981,18 @@ impl SettingsStore for FileSettings {
         write_json(&file, &apps)
     }
 
+    fn games(&self, user: &str) -> Result<GameSettings, String> {
+        let file = self.games_file(user)?;
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        read_json(&file).map(Option::unwrap_or_default)
+    }
+
+    fn set_games(&self, user: &str, games: &GameSettings) -> Result<(), String> {
+        let file = self.games_file(user)?;
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        write_json(&file, games)
+    }
+
     fn gapps(&self, user: &str) -> Result<Option<GappsPackage>, String> {
         let file = self.gapps_file(user)?;
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -918,6 +1052,105 @@ impl SettingsStore for FileSettings {
             write_json(&file, &apps)
         }
     }
+
+    fn root_approval(&self, user: &str) -> Result<crate::root_approval::ApprovalMode, String> {
+        let file = self.root_approval_file(user)?;
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        match read_json::<RootApprovalFile>(&file)? {
+            None => Ok(crate::root_approval::ApprovalMode::Admin),
+            Some(stored) => {
+                crate::root_approval::ApprovalMode::from_code(&stored.mode).ok_or_else(|| {
+                    format!(
+                        "{} names the root approval mode {:?}, which is neither admin nor owner",
+                        file.display(),
+                        stored.mode
+                    )
+                })
+            }
+        }
+    }
+
+    fn set_root_approval(
+        &self,
+        user: &str,
+        mode: crate::root_approval::ApprovalMode,
+    ) -> Result<(), String> {
+        let file = self.root_approval_file(user)?;
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stored = read_json::<RootApprovalFile>(&file)?.unwrap_or_default();
+        stored.mode = mode.code().to_string();
+        keep_root_approval_file(&file, &stored)
+    }
+
+    fn root_owner_key(&self, user: &str) -> Result<Option<Vec<u8>>, String> {
+        let file = self.root_approval_file(user)?;
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(stored) = read_json::<RootApprovalFile>(&file)? else {
+            return Ok(None);
+        };
+        if stored.owner_key.is_empty() {
+            return Ok(None);
+        }
+        crate::hex::decode(&stored.owner_key)
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "{} holds an owner check key that is not hex",
+                    file.display()
+                )
+            })
+    }
+
+    fn install_policy(&self) -> Result<InstallPolicy, String> {
+        let file = self.install_policy_file();
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        match read_json::<InstallPolicyFile>(&file)? {
+            None => Ok(InstallPolicy::default()),
+            Some(stored) => stored.policy().map_err(|why| {
+                format!(
+                    "the install policy in {} is not usable: {why}",
+                    file.display()
+                )
+            }),
+        }
+    }
+
+    fn set_install_policy(&self, policy: &InstallPolicy) -> Result<(), String> {
+        let file = self.install_policy_file();
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if *policy == InstallPolicy::default() {
+            return match std::fs::remove_file(&file) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("removing {}: {e}", file.display())),
+            };
+        }
+        write_json(&file, &InstallPolicyFile::of(policy))
+    }
+
+    fn set_root_owner_key(&self, user: &str, key: Option<&[u8]>) -> Result<(), String> {
+        let file = self.root_approval_file(user)?;
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stored = read_json::<RootApprovalFile>(&file)?.unwrap_or_default();
+        if stored.mode.is_empty() {
+            stored.mode = crate::root_approval::ApprovalMode::Admin.code().to_string();
+        }
+        stored.owner_key = key.map(crate::hex::encode).unwrap_or_default();
+        keep_root_approval_file(&file, &stored)
+    }
+}
+
+/// Writes an account's root approval state to `file`, or removes the file when the state is
+/// all defaults.
+fn keep_root_approval_file(file: &Path, stored: &RootApprovalFile) -> Result<(), String> {
+    if stored.is_default() {
+        return match std::fs::remove_file(file) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("removing {}: {e}", file.display())),
+        };
+    }
+    write_json(file, stored)
 }
 
 /// Sets `package`'s level among `apps`. The adb shell item is kept only while it differs from
@@ -945,9 +1178,13 @@ pub struct MemorySettings {
     arm_translation: Mutex<std::collections::HashMap<String, Package>>,
     arm_translation_boot: Mutex<std::collections::HashMap<String, Translator>>,
     app_windows: Mutex<std::collections::HashMap<String, Vec<AppWindowSettings>>>,
+    games: Mutex<std::collections::HashMap<String, GameSettings>>,
     gapps: Mutex<std::collections::HashMap<String, GappsPackage>>,
     widevine: Mutex<std::collections::HashMap<String, WidevinePackage>>,
     root_apps: Mutex<std::collections::HashMap<String, Vec<RootApp>>>,
+    root_approval: Mutex<std::collections::HashMap<String, crate::root_approval::ApprovalMode>>,
+    root_owner_keys: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    install_policy: Mutex<InstallPolicy>,
 }
 
 impl SettingsStore for MemorySettings {
@@ -1054,6 +1291,24 @@ impl SettingsStore for MemorySettings {
         Ok(())
     }
 
+    fn games(&self, user: &str) -> Result<GameSettings, String> {
+        Ok(self
+            .games
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(user)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn set_games(&self, user: &str, games: &GameSettings) -> Result<(), String> {
+        self.games
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(user.to_string(), games.clone());
+        Ok(())
+    }
+
     fn gapps(&self, user: &str) -> Result<Option<GappsPackage>, String> {
         Ok(self
             .gapps
@@ -1106,6 +1361,67 @@ impl SettingsStore for MemorySettings {
         update_root_apps(apps, package, level);
         Ok(())
     }
+
+    fn root_approval(&self, user: &str) -> Result<crate::root_approval::ApprovalMode, String> {
+        Ok(self
+            .root_approval
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(user)
+            .copied()
+            .unwrap_or_default())
+    }
+
+    fn set_root_approval(
+        &self,
+        user: &str,
+        mode: crate::root_approval::ApprovalMode,
+    ) -> Result<(), String> {
+        let mut all = self.root_approval.lock().unwrap_or_else(|e| e.into_inner());
+        if mode == crate::root_approval::ApprovalMode::Admin {
+            all.remove(user);
+        } else {
+            all.insert(user.to_string(), mode);
+        }
+        Ok(())
+    }
+
+    fn root_owner_key(&self, user: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(self
+            .root_owner_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(user)
+            .cloned())
+    }
+
+    fn install_policy(&self) -> Result<InstallPolicy, String> {
+        Ok(self
+            .install_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone())
+    }
+
+    fn set_install_policy(&self, policy: &InstallPolicy) -> Result<(), String> {
+        *self
+            .install_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = policy.clone();
+        Ok(())
+    }
+
+    fn set_root_owner_key(&self, user: &str, key: Option<&[u8]>) -> Result<(), String> {
+        let mut all = self
+            .root_owner_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match key {
+            Some(key) => all.insert(user.to_string(), key.to_vec()),
+            None => all.remove(user),
+        };
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1130,6 +1446,25 @@ mod tests {
             "freeze is off unless the user turns it on"
         );
         assert_eq!(store.machine(), MachineSettings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr45_the_install_policy_is_open_until_changed_and_is_kept() {
+        let dir = scratch("install-policy");
+        let store = FileSettings::new(&dir);
+        assert_eq!(store.install_policy().unwrap(), InstallPolicy::default());
+        let chosen = InstallPolicy {
+            mode: Mode::NoSideload,
+            allowlist: parse_allowlist(&[
+                "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99 com.example.notes",
+            ])
+            .unwrap(),
+        };
+        store.set_install_policy(&chosen).unwrap();
+        assert_eq!(FileSettings::new(&dir).install_policy().unwrap(), chosen);
+        store.set_install_policy(&InstallPolicy::default()).unwrap();
+        assert!(!dir.join("install-policy.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1678,6 +2013,7 @@ mod tests {
         let chosen = FullScreenDefaults {
             fullscreen: FullScreenPlace::Window,
             immersive: FullScreenPlace::Screen,
+            top_edge_reveal: true,
         };
         let saved = store
             .set(
@@ -1704,6 +2040,7 @@ mod tests {
                     app_full_screen: FullScreenDefaults {
                         fullscreen: FullScreenPlace::Default,
                         immersive: FullScreenPlace::Default,
+                        ..FullScreenDefaults::default()
                     },
                     ..Settings::default()
                 },
@@ -1826,6 +2163,15 @@ mod tests {
             source: "https://example.com/build.zip".into(),
             md5: "ea9945a6d63849fa9e51782edfe613a4".into(),
             image_format: crate::gapps::IMAGE_FORMAT,
+            services: Some(crate::gapps::ServicesPackage {
+                version: "20261001".into(),
+                android_version: "17.0".into(),
+                sdk: 37,
+                file: "LiteGapps-core-x86_64-17.0-20261001-official.zip".into(),
+                source: "https://example.com/services.zip".into(),
+                md5: "0ba555455f04e4a667ebac137fbe4c02".into(),
+                services_version: "26.26.34".into(),
+            }),
         };
         store.set_gapps("uid:1000", Some(&package)).unwrap();
         let again = FileSettings::new(&dir);

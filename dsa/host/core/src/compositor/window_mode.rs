@@ -9,8 +9,11 @@
 //! window's side of this; the window host carries out the mode it returns. It names no window
 //! system.
 //!
-//! A window that fills its monitor has no title bar, but it shows one while the pointer is at
-//! the monitor's top edge ([`caption_revealed`]), so minimize and close are always in reach.
+//! A window that fills its monitor has no title bar. Where the user's settings for the app turn
+//! the top edge reveal on, it shows one while the pointer is at the monitor's top edge
+//! ([`caption_revealed`], [`pointer_reveals_caption`]); off, the default, the pointer never
+//! brings it out, because in a game the pointer reaches the top all the time. The keyboard
+//! brings it out either way (Alt pressed and released), so minimize and close stay in reach.
 //!
 //! A window that changes mode still changes size only together with a frame of the new size:
 //! the size of the monitor (or of the small window) is proposed like any other, the guest is
@@ -22,7 +25,8 @@ pub enum WindowMode {
     /// An ordinary window with a title bar.
     #[default]
     Normal,
-    /// Covers its whole monitor; its title bar shows only while the pointer is at the top.
+    /// Covers its whole monitor with no title bar; Alt brings the bar out, and so does the
+    /// pointer at the top edge where the user turned that on.
     Fullscreen,
     /// A small window that stays above the others.
     PictureInPicture,
@@ -105,6 +109,36 @@ pub fn caption_revealed(shown: bool, pointer_y: Option<i32>, band: u32, dpi: u32
         None => false,
         Some(y) if y < reveal_edge(dpi) => true,
         Some(y) => shown && y < band as i32,
+    }
+}
+
+/// Whether the pointer keeps a full screen window's title bar out, as [`caption_revealed`]
+/// says, when the user's settings for the app turn the top edge reveal on (`top_edge_reveal`,
+/// [`crate::app_windows::top_edge_reveals`]). Off, the pointer never brings the bar out, and
+/// takes away one it brought out before the setting was turned off; a bar the keyboard brought
+/// out is the keyboard's to take away, and the window does not ask this for it.
+pub fn pointer_reveals_caption(
+    top_edge_reveal: bool,
+    shown: bool,
+    pointer_y: Option<i32>,
+    band: u32,
+    dpi: u32,
+) -> bool {
+    top_edge_reveal && caption_revealed(shown, pointer_y, band, dpi)
+}
+
+/// Whether a window shown in `mode` may draw its title bar now: always where it has one, and
+/// in a window that fills its monitor only while the bar is brought out (`revealed`, by the
+/// pointer where the setting allows it, or by the keyboard). Everything else that would draw
+/// the bar (a new title, tone or band colour from the app's frames, the window's activation,
+/// the app's own title bar controls) waits while it is hidden, whatever way the window came
+/// to fill its monitor: F11, or the app asking for it as its window opens, before its first
+/// frame. An overlay window has no title bar.
+pub fn caption_on_screen(mode: WindowMode, revealed: bool) -> bool {
+    match mode {
+        WindowMode::Normal | WindowMode::PictureInPicture => true,
+        WindowMode::Fullscreen => revealed,
+        WindowMode::Overlay => false,
     }
 }
 
@@ -200,6 +234,61 @@ mod tests {
         // It hides below the band and when the pointer leaves the window.
         assert!(!caption_revealed(true, Some(32), band, 96));
         assert!(!caption_revealed(true, None, band, 96));
+    }
+
+    #[test]
+    fn fr30_the_pointer_at_the_top_edge_shows_nothing_unless_the_setting_is_on() {
+        let band = 32;
+        // Off, the default: the top edge brings nothing out, at any scale or place.
+        for y in [Some(0), Some(1), Some(20), Some(400), None] {
+            assert!(!pointer_reveals_caption(false, false, y, band, 96));
+            assert!(!pointer_reveals_caption(false, false, y, band * 2, 192));
+        }
+        // A bar the pointer brought out before the setting went off goes at the next move.
+        assert!(!pointer_reveals_caption(false, true, Some(10), band, 96));
+        // On, it is today's reveal: out at the top edge, kept over the band, gone below it.
+        assert!(pointer_reveals_caption(true, false, Some(0), band, 96));
+        assert!(pointer_reveals_caption(true, false, Some(3), band * 2, 192));
+        assert!(!pointer_reveals_caption(true, false, Some(10), band, 96));
+        assert!(pointer_reveals_caption(true, true, Some(31), band, 96));
+        assert!(!pointer_reveals_caption(true, true, Some(32), band, 96));
+        assert!(!pointer_reveals_caption(true, true, None, band, 96));
+    }
+
+    #[test]
+    fn fr30_a_window_opened_full_screen_by_its_app_hides_its_caption_by_default() {
+        let band = 32;
+        // A window opens as an ordinary one, with its title bar.
+        let mut mode = ModeState::new();
+        assert!(caption_on_screen(mode.effective(), false));
+        // The app asks for full screen as its window opens, before its first frame: the bar
+        // is hidden, and the frames, tone and activation that follow do not bring it back.
+        let shown = mode.app_asks(WindowMode::of(true, false));
+        assert_eq!(shown, WindowMode::Fullscreen);
+        let mut revealed = false;
+        assert!(!caption_on_screen(shown, revealed));
+        // The pointer at the top edge brings nothing out with the default setting.
+        for y in [Some(0), Some(1), Some(20), None] {
+            revealed = pointer_reveals_caption(false, revealed, y, band, 96);
+            assert!(!caption_on_screen(shown, revealed));
+        }
+        // Alt brings it out, and taking it away hides it again.
+        assert!(caption_on_screen(shown, true));
+        assert!(!caption_on_screen(shown, false));
+        // Leaving full screen gives the window its title bar back, as F11 does.
+        let shown = mode.toggle_fullscreen();
+        assert_eq!(shown, WindowMode::Normal);
+        assert!(caption_on_screen(shown, false));
+        // The same holds when F11 is the way in, and for the app's later request.
+        let shown = mode.toggle_fullscreen();
+        assert!(!caption_on_screen(shown, false));
+        let shown = mode.app_asks(WindowMode::Normal);
+        assert!(caption_on_screen(shown, false));
+        let shown = mode.app_asks(WindowMode::Fullscreen);
+        assert!(!caption_on_screen(shown, false));
+        // A picture-in-picture window keeps its title bar; an overlay never has one.
+        assert!(caption_on_screen(WindowMode::PictureInPicture, false));
+        assert!(!caption_on_screen(WindowMode::Overlay, true));
     }
 
     #[test]

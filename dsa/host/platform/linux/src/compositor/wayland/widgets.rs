@@ -45,7 +45,9 @@ use super::shm::ShmBuffer;
 use super::State;
 use crate::compositor::session::log;
 use crate::compositor::title_bar::Coverage;
-use crate::compositor::widget_menu::{paint_widget_menu, rows, WidgetMenuLayout, CHECK};
+use crate::compositor::widget_menu::{
+    menu_key, paint_widget_menu, rows, MenuKey, WidgetMenuLayout, CHECK,
+};
 use crate::compositor::widget_windows::{
     button, cursor_name, desk_local, dpi_of_scale, key, logical_place, logical_size, padded,
     shell_note, widget_shell, x11_button, WidgetShell,
@@ -469,7 +471,7 @@ impl State {
             .as_ref()
             .is_some_and(|menu| menu.widget_id == widget_id)
         {
-            self.close_widget_menu(false);
+            self.close_widget_menu(false, false);
         }
         let Some(window) = self.widgets.windows.remove(&widget_id) else {
             return;
@@ -760,7 +762,7 @@ impl State {
                     // A press on a widget closes its open menu first, as a click on its window
                     // does on Windows; the edit goes on.
                     if self.widgets.menu.is_some() {
-                        self.close_widget_menu(false);
+                        self.close_widget_menu(false, false);
                     }
                     self.widgets
                         .desk
@@ -803,7 +805,7 @@ impl State {
         };
         self.widgets.press = serial;
         if self.widgets.menu.is_some() {
-            self.close_widget_menu(false);
+            self.close_widget_menu(false, false);
         }
         // One finger at a time presses a widget, as one mouse does.
         if self.widgets.touches.values().any(|id| *id == widget_id) {
@@ -856,7 +858,7 @@ impl State {
         if down && !was_down {
             self.widgets.press = self.serial;
             if self.widgets.menu.is_some() {
-                self.close_widget_menu(false);
+                self.close_widget_menu(false, false);
             }
             self.widgets
                 .desk
@@ -956,7 +958,7 @@ impl State {
                 let local = local_of(self, root);
                 if down {
                     if self.widgets.menu.is_some() {
-                        self.close_widget_menu(false);
+                        self.close_widget_menu(false, false);
                     }
                     self.widgets
                         .desk
@@ -1003,7 +1005,7 @@ impl State {
                         && position.1 < f64::from(menu.layout.height)
                 });
                 if down && !inside {
-                    self.close_widget_menu(true);
+                    self.close_widget_menu(true, false);
                 } else {
                     self.widget_menu_button(position, down);
                 }
@@ -1018,7 +1020,7 @@ impl State {
         anchor: Anchor,
         entries: &[dsa_host_core::widget_windows::menu::Entry],
     ) {
-        self.close_widget_menu(false);
+        self.close_widget_menu(false, false);
         // One menu is open at a time; on X11 both use the one menu window.
         self.close_menu();
         let Some(window) = self.widgets.windows.get(&widget_id) else {
@@ -1029,7 +1031,7 @@ impl State {
         let rows = rows(entries);
         let Some(text) = self.text.as_ref() else {
             log("widgets: the menu cannot be drawn without Pango; Remove the widget in DSA Settings");
-            self.widgets.desk.menu_closed(widget_id, None, false);
+            self.widgets.desk.menu_closed(widget_id, None, false, false);
             self.widget_effects();
             return;
         };
@@ -1062,7 +1064,7 @@ impl State {
                     .as_mut()
                     .is_some_and(|x11| x11.open_menu(&pixels, size, at));
                 if !opened {
-                    self.widgets.desk.menu_closed(widget_id, None, false);
+                    self.widgets.desk.menu_closed(widget_id, None, false, false);
                     self.widget_effects();
                     return;
                 }
@@ -1070,7 +1072,7 @@ impl State {
             }
             shell => {
                 let Some(seat) = self.seat.clone() else {
-                    self.widgets.desk.menu_closed(widget_id, None, false);
+                    self.widgets.desk.menu_closed(widget_id, None, false, false);
                     self.widget_effects();
                     return;
                 };
@@ -1158,14 +1160,15 @@ impl State {
     }
 
     /// Closes the widget menu, if it is open, and tells the desk it closed with nothing
-    /// chosen; `pressed_beside` says a press outside the widget closed it.
-    fn close_widget_menu(&mut self, pressed_beside: bool) {
+    /// chosen; `pressed_beside` says a press outside the widget closed it, and `by_key` that a
+    /// key (Escape) did.
+    fn close_widget_menu(&mut self, pressed_beside: bool, by_key: bool) {
         let Some(widget_id) = self.take_widget_menu() else {
             return;
         };
         self.widgets
             .desk
-            .menu_closed(widget_id, None, pressed_beside);
+            .menu_closed(widget_id, None, pressed_beside, by_key);
         self.widget_effects();
     }
 
@@ -1293,30 +1296,28 @@ impl State {
     }
 
     fn widget_menu_key(&mut self, code: u32) {
-        const ESC: u32 = 1;
-        const ENTER: u32 = 28;
-        const SPACE: u32 = 57;
-        const UP: u32 = 103;
-        const DOWN: u32 = 108;
-        const KP_ENTER: u32 = 96;
+        let Some(key) = menu_key(code) else {
+            return;
+        };
         let Some((highlighted, next)) = self.widgets.menu.as_ref().map(|menu| {
-            let next = matches!(code, UP | DOWN)
-                .then(|| menu.layout.step(menu.highlighted, code == DOWN))
-                .flatten();
+            let next = match key {
+                MenuKey::Step { down } => menu.layout.step(menu.highlighted, down),
+                _ => None,
+            };
             (menu.highlighted, next)
         }) else {
             return;
         };
-        match code {
-            // Escape closes the menu; the edit goes on, as on Windows.
-            ESC => self.close_widget_menu(false),
-            UP | DOWN => self.widget_menu_highlight(next),
-            ENTER | KP_ENTER | SPACE => {
+        match key {
+            // Escape closes the menu, and a widget being edited is put down with it, as on
+            // Windows: one Escape leaves nothing of the edit on the desktop.
+            MenuKey::Close => self.close_widget_menu(false, true),
+            MenuKey::Step { .. } => self.widget_menu_highlight(next),
+            MenuKey::Choose => {
                 if let Some(index) = highlighted {
                     self.widget_menu_choose(index);
                 }
             }
-            _ => {}
         }
     }
 
@@ -1334,7 +1335,7 @@ impl State {
         };
         self.widgets
             .desk
-            .menu_closed(widget_id, Some(command), false);
+            .menu_closed(widget_id, Some(command), false, false);
         self.widget_effects();
     }
 
@@ -1526,7 +1527,7 @@ impl Dispatch<XdgPopup, WidgetMenuSurface> for State {
             if ours {
                 // The desktop closes a popup when the user clicks outside it, which is beside
                 // the widget: an edit ends.
-                state.close_widget_menu(true);
+                state.close_widget_menu(true, false);
             }
         }
     }

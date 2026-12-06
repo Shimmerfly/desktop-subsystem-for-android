@@ -13,7 +13,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -35,6 +34,7 @@ use dsa_host_core::notifications::{NotificationAction, NotificationEvent};
 use dsa_host_core::tasks::{AppInfo, PinShortcutRequest, TaskEvent, TaskRequest};
 use dsa_host_core::widget_windows::{WidgetWindows, WindowCommand, WindowReport};
 use dsa_host_unix::socket::UnixLocalConnector;
+use dsa_host_unix::socket_starts::SocketStarts;
 use dsa_transport::Connector;
 
 use super::frames::{LatestFrames, Shown};
@@ -43,7 +43,7 @@ use super::wayland::{Desktop, Event, Events, Wake};
 use super::window_menu::menu_work;
 use crate::accessibility::objects::{widget_facts, window_facts, TitleCommand, WindowFacts};
 use crate::accessibility::watch::{ApiConnect, Shared as Accessibility};
-use crate::input::evdev::EvdevGamepads;
+use crate::input::evdev::{Gamepads, Motors};
 use crate::interface_language::ui_language;
 use crate::renderer::client::RendererClient;
 use crate::shell::dbus::{Notifier, Signal};
@@ -51,15 +51,13 @@ use crate::shell::desktop_entry::{self, Folders};
 use crate::shell::notifications::{dsa_notice, Shown as ShownNotifications, UPDATE_PAGE_ARGUMENTS};
 use crate::shell::pin_shortcuts::{self, Questions};
 use dsa_host_core::android_presence::{follow_in_background as follow_presence, SharedPresence};
+use dsa_host_core::gamepads::{controllers_reach_android, PadSignals, PadWaits};
 use dsa_host_core::renderer::{spawn_supervisor_for, RendererHandler};
 use dsa_host_core::update::alerts::is_update_key;
 use dsa_host_unix::renderer_launch::{CurrentFds, UnixLauncher};
 
 /// The build this program reports to the service.
 pub const BUILD: &str = env!("CARGO_PKG_VERSION");
-
-/// How long to wait for the service before trying again.
-const RETRY: Duration = Duration::from_secs(2);
 
 /// How long input waits after it could not reach the service before it tries again.
 const INPUT_RETRY: Duration = Duration::from_millis(500);
@@ -69,9 +67,6 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How often the main loop looks at the window rules' timers.
 const TICK: Duration = Duration::from_millis(16);
-
-/// How often the windows read the user's window settings for apps again.
-const APP_WINDOWS_EVERY: Duration = Duration::from_secs(2);
 
 /// The service's local socket: `DSA_SOCKET` when set, else the system service's.
 pub fn socket_path() -> PathBuf {
@@ -163,6 +158,12 @@ fn connect() -> Result<HostApiClient, String> {
     HostApiClient::connect(&mut connector(), BUILD, TIMEOUT).map_err(|error| error.to_string())
 }
 
+/// A watch of the status on a connection of its own, which waits for Android to start.
+fn watch_status(
+) -> Result<dsa_host_core::host_api::StatusStream, dsa_host_core::host_api::ClientError> {
+    HostApiClient::connect(&mut connector(), BUILD, TIMEOUT)?.watch_status()
+}
+
 /// What the service's threads have for the main thread.
 enum Message {
     /// The tasks as a new watch starts: the windows sync to them.
@@ -189,22 +190,28 @@ enum Message {
         dark: bool,
         accent: u32,
     },
+    /// The user's key maps, as the watch brings them.
+    KeyMaps(Vec<dsa_host_core::key_map::KeyMap>),
+    /// The user's window settings for apps, and the full screen choices every app follows,
+    /// read when the watch of the status began or the service said settings were saved.
+    AppWindows(dsa_host_core::app_windows::AppWindows),
 }
 
 /// What the widget windows' watch calls itself to the service.
 const WIDGETS_BUILD: &str = "dsa-compositor widgets";
 
-/// How long the desktop's theme is waited on before it is read again.
-const LOOK_EVERY: Duration = Duration::from_secs(60);
-
 /// The widget windows on the main thread, as the widgets' watch drives them: its commands go
 /// to the main thread, which hands the windows' reports back.
 struct MainWidgets {
     to_main: ToMain,
-    reports: Receiver<WindowReport>,
+    reports: dsa_host_core::queue::Receiver<WindowReport>,
 }
 
 impl WidgetWindows for MainWidgets {
+    fn ring_on_reports(&mut self, bell: &dsa_host_core::queue::Bell) {
+        self.reports.ring(bell);
+    }
+
     fn command(&mut self, command: WindowCommand) {
         self.to_main.send(Message::Widget(command));
     }
@@ -217,7 +224,7 @@ impl WidgetWindows for MainWidgets {
 /// Shows the widgets placed on the desktop: the watch runs on a thread of its own and
 /// reconnects when the service restarts, and the desktop's theme is followed on another, so
 /// the edit border and handles of a widget window match it.
-fn show_widgets(to_main: ToMain, reports: Receiver<WindowReport>) {
+fn show_widgets(to_main: ToMain, reports: dsa_host_core::queue::Receiver<WindowReport>) {
     {
         let to_main = to_main.clone();
         std::thread::spawn(move || {
@@ -232,17 +239,19 @@ fn show_widgets(to_main: ToMain, reports: Receiver<WindowReport>) {
                 if !to_main.send(look) {
                     return;
                 }
-                settings.wait_for_change(LOOK_EVERY);
+                // Wakes on the desktop portal's change signal and nothing else.
+                settings.wait_for_change();
             }
         });
     }
     std::thread::spawn(move || {
         let mut windows = MainWidgets { to_main, reports };
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = dsa_transport::Stop::new();
         dsa_host_core::widget_windows::sync(
             Box::new(connector()),
+            &mut SocketStarts::new(socket_path()),
             &mut windows,
-            stop,
+            &stop,
             WIDGETS_BUILD,
             Arc::new(log),
         );
@@ -282,9 +291,8 @@ fn watch_tasks(to_main: ToMain) {
                     TaskFeed::Lost => Message::TasksLost,
                 })
             },
-            &AtomicBool::new(false),
-            RETRY,
-            Duration::from_secs(1),
+            &dsa_transport::Stop::new(),
+            &mut SocketStarts::new(socket_path()),
             &log,
         );
     });
@@ -399,55 +407,129 @@ fn ask_drag_out(to_main: ToMain, out: DragOut, serial: u32) {
     });
 }
 
-fn sync_clipboard(to_main: ToMain, outgoing: Receiver<dsa_host_core::clipboard::Clip>) {
-    let outgoing = Arc::new(Mutex::new(outgoing));
-    std::thread::spawn(move || loop {
-        let mut stream = match connect()
-            .and_then(|client| client.watch_clipboard().map_err(|error| error.to_string()))
-        {
-            Ok(stream) => stream,
-            Err(_) => {
-                std::thread::sleep(RETRY);
-                continue;
+/// What the desktop copied last, kept where the clipboard's loop reads it when it connects,
+/// and each copy passed on to that loop.
+struct DesktopCopies {
+    sender: dsa_host_core::queue::Sender<dsa_host_core::clipboard::Clip>,
+    latest: Arc<Mutex<Option<dsa_host_core::clipboard::Clip>>>,
+}
+
+impl DesktopCopies {
+    fn copied(&self, clip: dsa_host_core::clipboard::Clip) {
+        if let Ok(mut latest) = self.latest.lock() {
+            *latest = Some(clip.clone());
+        }
+        let _ = self.sender.send(clip);
+    }
+}
+
+/// The desktop's clipboard as the loop every host runs sees it: what it holds is what the
+/// desktop copied last, and what Android copies goes to the main thread, which owns the
+/// selection.
+struct DesktopClipboard {
+    latest: Arc<Mutex<Option<dsa_host_core::clipboard::Clip>>>,
+    to_main: ToMain,
+}
+
+impl dsa_host_core::clipboard::HostClipboard for DesktopClipboard {
+    fn read(&mut self) -> Option<dsa_host_core::clipboard::Clip> {
+        self.latest.lock().ok().and_then(|latest| latest.clone())
+    }
+
+    fn write(&mut self, clip: &dsa_host_core::clipboard::Clip) -> Result<(), String> {
+        if self.to_main.send(Message::GuestClipboard(clip.clone())) {
+            Ok(())
+        } else {
+            Err("the compositor has ended".into())
+        }
+    }
+}
+
+/// Keeps the desktop's clipboard and Android's in step through the loop every host runs
+/// ([`dsa_host_core::clipboard::sync`]), which waits for the service's socket to appear
+/// between connections.
+fn sync_clipboard(to_main: ToMain) -> DesktopCopies {
+    let (sender, receiver) = dsa_host_core::queue::channel();
+    let latest = Arc::new(Mutex::new(None));
+    let mut clipboard = DesktopClipboard {
+        latest: Arc::clone(&latest),
+        to_main,
+    };
+    std::thread::spawn(move || {
+        dsa_host_core::clipboard::sync(
+            Box::new(connector()),
+            BUILD,
+            &mut clipboard,
+            receiver,
+            &dsa_transport::Stop::new(),
+            &mut SocketStarts::new(socket_path()),
+            &log,
+        );
+    });
+    DesktopCopies { sender, latest }
+}
+
+/// The session bus's socket, to wait for when the bus cannot be reached: the path in
+/// `address` (`DBUS_SESSION_BUS_ADDRESS`, `unix:path=...`), else the standard place in the
+/// user's runtime folder. `None` for an abstract socket, which no folder shows.
+pub(crate) fn session_bus_socket(
+    address: Option<&str>,
+    runtime: Option<&std::path::Path>,
+) -> Option<PathBuf> {
+    match address {
+        Some(address) => address.split(';').find_map(|one| {
+            let rest = one.strip_prefix("unix:")?;
+            rest.split(',')
+                .find_map(|pair| pair.strip_prefix("path="))
+                .map(PathBuf::from)
+        }),
+        None => runtime.map(|runtime| runtime.join("bus")),
+    }
+}
+
+/// What tells that this session's bus has begun listening: its socket appearing, at the place
+/// `DBUS_SESSION_BUS_ADDRESS` names, else in the user's runtime folder. `None` for an abstract
+/// socket, which no folder shows.
+pub(crate) fn session_bus_starts() -> Option<SocketStarts> {
+    session_bus_socket(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref(),
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .as_deref(),
+    )
+    .map(SocketStarts::new)
+}
+
+/// A connection to the desktop's notification service, made when the session bus can be
+/// reached and otherwise when its socket appears. `None` when the bus's socket cannot be
+/// watched (an abstract socket): nothing would say when it comes, so the caller gives up.
+fn notifier_when_ready(icons: &std::path::Path, warned: &mut bool) -> Option<Notifier> {
+    let mut starts = session_bus_starts();
+    let never = dsa_transport::Stop::new();
+    loop {
+        if let Some(starts) = starts.as_mut() {
+            starts.arm();
+        }
+        match Notifier::connect(icons.to_path_buf()) {
+            Ok(notifier) => {
+                *warned = false;
+                return Some(notifier);
             }
-        };
-        loop {
-            let mut ended = false;
-            if let Ok(outgoing) = outgoing.lock() {
-                while let Ok(clip) = outgoing.try_recv() {
-                    let sent = match &clip {
-                        dsa_host_core::clipboard::Clip::Text(text) => stream.send(text),
-                        dsa_host_core::clipboard::Clip::Image(png) => stream.send_image(png),
-                    };
-                    if let Err(dsa_host_core::host_api::ClientError::Malformed(why)) = &sent {
-                        log(&format!(
-                            "clipboard: dropped an image copied on the desktop: {why}"
-                        ));
-                    }
-                    if matches!(
-                        sent,
-                        Err(dsa_host_core::host_api::ClientError::Transport(_))
-                    ) {
-                        ended = true;
-                        break;
+            Err(why) => {
+                if !*warned {
+                    log(&why);
+                    *warned = true;
+                }
+                match starts.as_mut() {
+                    Some(starts) => starts.wait(&never),
+                    None => {
+                        log("the session bus cannot be waited for, so notifications stop");
+                        return None;
                     }
                 }
-            }
-            if ended {
-                break;
-            }
-            match stream.next_clip(Duration::from_millis(100)) {
-                Ok(Some(clip)) => {
-                    if !to_main.send(Message::GuestClipboard(clip)) {
-                        return;
-                    }
-                }
-                Ok(None) => {}
-                Err(_) => break,
             }
         }
-        std::thread::sleep(RETRY);
-    });
+    }
 }
 
 /// What the thread that asks about pin requests works on.
@@ -476,19 +558,17 @@ fn ask_pins(folders: Folders) -> Sender<PinShortcutRequest> {
     let icons = folders.icons.join("notifications");
     {
         let icons = icons.clone();
-        std::thread::spawn(move || loop {
-            match Notifier::connect(icons.clone()) {
-                Ok(notifier) => {
-                    let watched = notifier.watch(|signal| {
-                        let _ = work.send(PinWork::Signal(signal));
-                    });
-                    if let Err(why) = watched {
-                        log(&why);
-                    }
+        // The watch lasts as long as the session bus; a new one starts when the bus is back.
+        std::thread::spawn(move || {
+            let mut warned = false;
+            while let Some(notifier) = notifier_when_ready(&icons, &mut warned) {
+                let watched = notifier.watch(|signal| {
+                    let _ = work.send(PinWork::Signal(signal));
+                });
+                if let Err(why) = watched {
+                    log(&why);
                 }
-                Err(why) => log(&why),
             }
-            std::thread::sleep(Duration::from_secs(10));
         });
     }
     std::thread::spawn(move || {
@@ -528,7 +608,13 @@ fn ask_pins(folders: Folders) -> Sender<PinShortcutRequest> {
             }
         };
         loop {
-            let next = todo.recv_timeout(Duration::from_secs(1));
+            // Asleep until there is work, or until the oldest question is due to be declined.
+            let next = match questions.next_expiry() {
+                Some(at) => todo.recv_timeout(at.saturating_duration_since(Instant::now())),
+                None => todo
+                    .recv()
+                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
             match next {
                 Ok(PinWork::Ask(request)) => {
                     if notifier.is_none() {
@@ -586,147 +672,199 @@ fn show_notifications(requests: Sender<Request>, icons: PathBuf) {
     {
         let shown = shown.clone();
         let icons = icons.clone();
-        std::thread::spawn(move || loop {
-            match Notifier::connect(icons.clone()) {
-                Ok(notifier) => {
-                    let watched = notifier.watch(|signal| {
-                        // [Restart now] on DSA's question: the service restarts Android into
-                        // the new image.
-                        if let Signal::ActionInvoked { id, action } = &signal {
-                            let restart = shown
-                                .lock()
-                                .is_ok_and(|shown| shown.restart_asked(*id, action));
-                            if restart {
-                                let asked = connect().and_then(|mut client| {
-                                    client.restart_for_update().map_err(|e| e.to_string())
-                                });
-                                if let Err(why) = asked {
-                                    log(&format!("Android was not restarted: {why}"));
-                                }
-                                return;
+        // The watch lasts as long as the session bus; a new one starts when the bus is back.
+        std::thread::spawn(move || {
+            let mut warned = false;
+            while let Some(notifier) = notifier_when_ready(&icons, &mut warned) {
+                let watched = notifier.watch(|signal| {
+                    // [Restart now] on DSA's question: the service restarts Android into
+                    // the new image.
+                    if let Signal::ActionInvoked { id, action } = &signal {
+                        let restart = shown
+                            .lock()
+                            .is_ok_and(|shown| shown.restart_asked(*id, action));
+                        if restart {
+                            let asked = connect().and_then(|mut client| {
+                                client.restart_for_update().map_err(|e| e.to_string())
+                            });
+                            if let Err(why) = asked {
+                                log(&format!("Android was not restarted: {why}"));
                             }
+                            return;
                         }
-                        let action = match shown.lock() {
-                            Ok(mut shown) => match signal {
-                                Signal::ActionInvoked { id, action } => {
-                                    shown.action_invoked(id, &action)
-                                }
-                                Signal::Closed { id, reason } => shown.closed(id, reason),
-                                Signal::Replied { id, text } => shown.replied(id, &text),
-                            },
-                            Err(_) => None,
-                        };
-                        match action {
-                            // DSA's own news about an update opens the settings where the
-                            // updates are; nothing about it goes to the guest.
-                            Some(NotificationAction::Open { key }) if is_update_key(&key) => {
-                                if let Err(why) = open_update_page() {
-                                    log(&why);
-                                }
-                            }
-                            Some(action) if is_update_key(action.key()) => {}
-                            Some(action) => {
-                                let _ = requests.send(Request::Notification(action));
-                            }
-                            None => {}
-                        }
-                    });
-                    if let Err(why) = watched {
-                        log(&why);
                     }
+                    let action = match shown.lock() {
+                        Ok(mut shown) => match signal {
+                            Signal::ActionInvoked { id, action } => {
+                                shown.action_invoked(id, &action)
+                            }
+                            Signal::Closed { id, reason } => shown.closed(id, reason),
+                            Signal::Replied { id, text } => shown.replied(id, &text),
+                        },
+                        Err(_) => None,
+                    };
+                    match action {
+                        // DSA's own news about an update opens the settings where the
+                        // updates are; nothing about it goes to the guest.
+                        Some(NotificationAction::Open { key }) if is_update_key(&key) => {
+                            if let Err(why) = open_update_page() {
+                                log(&why);
+                            }
+                        }
+                        Some(action) if is_update_key(action.key()) => {}
+                        Some(action) => {
+                            let _ = requests.send(Request::Notification(action));
+                        }
+                        None => {}
+                    }
+                });
+                if let Err(why) = watched {
+                    log(&why);
                 }
-                Err(why) => log(&why),
             }
-            std::thread::sleep(Duration::from_secs(10));
         });
     }
-    std::thread::spawn(move || loop {
-        let notifier = match Notifier::connect(icons.clone()) {
-            Ok(notifier) => notifier,
-            Err(why) => {
-                log(&why);
-                std::thread::sleep(Duration::from_secs(10));
-                continue;
-            }
-        };
-        let mut stream = match connect().and_then(|client| {
-            client
-                .watch_notifications()
-                .map_err(|error| error.to_string())
-        }) {
-            Ok(stream) => stream,
-            Err(_) => {
-                std::thread::sleep(RETRY);
-                continue;
-            }
-        };
-        let inline_reply = notifier.offers_inline_reply();
-        if let Ok(mut shown) = shown.lock() {
-            shown.inline_reply = inline_reply;
-        }
+    // Shows Android's notifications as the service's watch says them. Between watches it waits
+    // for the service's socket to appear, and a watch is waited on with no time limit.
+    std::thread::spawn(move || {
+        let mut starts = SocketStarts::new(socket_path());
+        let never = dsa_transport::Stop::new();
+        let mut warned = false;
+        let mut try_now = true;
         loop {
-            match stream.next(Duration::from_secs(1)) {
-                Ok(Some(NotificationEvent::Posted(notification))) => {
-                    let language = ui_language();
-                    let notification = in_user_language(notification, language);
-                    let notify = match shown.lock() {
-                        Ok(shown) => shown.notify_in(&notification, language),
-                        Err(_) => continue,
-                    };
-                    match notifier.notify(&notify, &notification.icon_png) {
-                        Ok(id) => {
-                            if let Ok(mut shown) = shown.lock() {
-                                shown.shown_with(&notification, id);
+            if !try_now {
+                starts.wait(&never);
+            }
+            let Some(notifier) = notifier_when_ready(&icons, &mut warned) else {
+                return;
+            };
+            starts.arm();
+            let mut stream = match connect().and_then(|client| {
+                client
+                    .watch_notifications()
+                    .map_err(|error| error.to_string())
+            }) {
+                Ok(stream) => stream,
+                Err(_) => {
+                    try_now = false;
+                    continue;
+                }
+            };
+            try_now = true;
+            let inline_reply = notifier.offers_inline_reply();
+            if let Ok(mut shown) = shown.lock() {
+                shown.inline_reply = inline_reply;
+            }
+            loop {
+                match stream.next(dsa_host_core::host_api::UNTIL_CLOSED) {
+                    Ok(Some(NotificationEvent::Posted(notification))) => {
+                        let language = ui_language();
+                        let notification = in_user_language(notification, language);
+                        let notify = match shown.lock() {
+                            Ok(shown) => shown.notify_in(&notification, language),
+                            Err(_) => continue,
+                        };
+                        match notifier.notify(&notify, &notification.icon_png) {
+                            Ok(id) => {
+                                if let Ok(mut shown) = shown.lock() {
+                                    shown.shown_with(&notification, id);
+                                }
                             }
+                            Err(why) => log(&why),
                         }
-                        Err(why) => log(&why),
                     }
-                }
-                Ok(Some(NotificationEvent::Removed { key })) => {
-                    let id = shown.lock().ok().and_then(|mut shown| shown.removed(&key));
-                    if let Some(id) = id {
-                        notifier.close(id);
+                    Ok(Some(NotificationEvent::Removed { key })) => {
+                        let id = shown.lock().ok().and_then(|mut shown| shown.removed(&key));
+                        if let Some(id) = id {
+                            notifier.close(id);
+                        }
                     }
+                    Ok(None) => {}
+                    Err(_) => break,
                 }
-                Ok(None) => {}
-                Err(_) => break,
+            }
+            let ids = shown
+                .lock()
+                .map(|mut shown| shown.clear())
+                .unwrap_or_default();
+            for id in ids {
+                notifier.close(id);
             }
         }
-        let ids = shown
-            .lock()
-            .map(|mut shown| shown.clear())
-            .unwrap_or_default();
-        for id in ids {
-            notifier.close(id);
-        }
-        std::thread::sleep(RETRY);
     });
 }
 
-fn follow_gamepads(active: Arc<AtomicBool>) {
-    std::thread::spawn(move || {
-        let mut source = EvdevGamepads::new();
-        let stop = AtomicBool::new(false);
-        let mut connector: Box<dyn Connector> = Box::new(connector());
-        dsa_host_core::gamepads::follow(
-            &mut *connector,
-            BUILD,
-            &mut source,
-            &|| active.load(Ordering::Relaxed),
-            &stop,
-            &log,
-        );
+/// What the windows call themselves to the service when they watch and keep the key maps.
+const KEY_MAP_BUILD: &str = "dsa-compositor key map";
+
+/// Watches the user's key maps for the windows, which take each change at once, and returns
+/// what keeps the maps the user makes on a game.
+fn follow_key_maps(to_main: ToMain) -> dsa_host_core::key_map_follow::KeyMapSaver {
+    use dsa_host_core::key_map_follow::{self, Connect, KeyMapSaver, Log};
+    let connect: Connect = Arc::new(|| -> Box<dyn Connector> { Box::new(connector()) });
+    let lines: Log = Arc::new(|line: &str| log(line));
+    let on_maps = Box::new(move |maps: Vec<dsa_host_core::key_map::KeyMap>| {
+        to_main.send(Message::KeyMaps(maps));
     });
+    let saver = KeyMapSaver::new(Arc::clone(&connect), KEY_MAP_BUILD, Arc::clone(&lines));
+    if let Err(why) = key_map_follow::follow(
+        connect,
+        Box::new(SocketStarts::new(socket_path())),
+        KEY_MAP_BUILD,
+        "dsa-key-maps",
+        on_maps,
+        saver.clone(),
+        lines,
+    ) {
+        log(&format!("key map: cannot watch the maps: {why}"));
+    }
+    saver
+}
+
+/// Carries the user's controllers to Android: the evdev reader and the compositor's focus tell
+/// core's carrier, which waits on them and on the service, and runs the motors through
+/// `motors`.
+fn follow_gamepads(waits: PadWaits, motors: Option<Motors>) {
+    let spawned = std::thread::Builder::new()
+        .name("dsa-gamepads".into())
+        .spawn(move || {
+            let mut connect = || -> Box<dyn Connector> { Box::new(connector()) };
+            let mut rumble = |pad_id: u32, strong: u16, weak: u16| {
+                if let Some(motors) = &motors {
+                    motors.rumble(pad_id, strong, weak);
+                }
+            };
+            // The compositor carries the controllers for as long as it runs.
+            let stop = dsa_transport::Stop::new();
+            dsa_host_core::gamepads::follow_events(
+                &mut connect,
+                &mut SocketStarts::new(socket_path()),
+                BUILD,
+                waits,
+                &stop,
+                &mut rumble,
+                &log,
+            );
+        });
+    if let Err(why) = spawned {
+        log(&format!("gamepads: cannot carry the controllers: {why}"));
+    }
 }
 
 /// Starts the graphics renderer process (`dsa-gfx`) while Android runs, and starts it again
 /// whenever it ends; while Android is stopped none runs. Its frames go to `frames` and
 /// `images`. The renderer runs on the GPU the user's render GPU
 /// setting names, read once now.
+///
+/// Whether Android runs comes from the service's watch of the status, which also says when
+/// settings were saved: the user's window settings for apps are read as each watch begins and
+/// then, and go to the main thread through `to_main` when they changed, so a change made in
+/// the settings app reaches the windows open already.
 fn start_renderer(
     frames: Arc<Mutex<LatestFrames>>,
     images: Option<gfxstream::GpuImages>,
     waker: Arc<PipeWaker>,
+    to_main: ToMain,
 ) -> Arc<RendererClient> {
     let render_gpu = connect()
         .and_then(|mut client| client.settings().map_err(|error| error.to_string()))
@@ -739,9 +877,30 @@ fn start_renderer(
     };
     let fds: CurrentFds = Arc::default();
     let client = RendererClient::new(sink, Arc::clone(&fds), render_gpu, Box::new(log));
-    let stop = Arc::new(AtomicBool::new(false));
+    // Nothing stops these: they live as long as the compositor.
+    let stop = dsa_transport::Stop::new();
     let presence = SharedPresence::new();
-    if let Err(why) = follow_presence(connect, Arc::clone(&presence), Arc::clone(&stop)) {
+    let mut known: Option<dsa_host_core::app_windows::AppWindows> = None;
+    let read_app_windows = move || match connect()
+        .and_then(|mut client| client.app_windows().map_err(|error| error.to_string()))
+    {
+        Ok(windows) => {
+            if known.as_ref() != Some(&windows) {
+                known = Some(windows.clone());
+                to_main.send(Message::AppWindows(windows));
+            }
+        }
+        Err(why) => log(&format!(
+            "the window settings of apps cannot be read: {why}"
+        )),
+    };
+    if let Err(why) = follow_presence(
+        connect,
+        Box::new(SocketStarts::new(socket_path())),
+        Arc::clone(&presence),
+        stop.clone(),
+        read_app_windows,
+    ) {
         log(&format!(
             "graphics: Android's state cannot be followed ({why}); the renderer starts only \
              once"
@@ -751,7 +910,7 @@ fn start_renderer(
         Box::new(UnixLauncher::installed(fds)),
         Arc::clone(&client) as Arc<dyn RendererHandler>,
         format!("dsa-compositor {BUILD}"),
-        stop,
+        stop.shared_flag(),
         presence,
     ) {
         log(&format!(
@@ -794,6 +953,7 @@ fn tell_crashes(icons: Option<PathBuf>) {
         });
     if let Err(why) = dsa_host_core::guest_crash::watch_in_background(
         Box::new(connector()),
+        Box::new(SocketStarts::new(socket_path())),
         format!("dsa-compositor {BUILD} crash watch"),
         Arc::new(ui_language),
         tell,
@@ -840,10 +1000,17 @@ struct Main {
     shown: ShownWindows,
     requests: Sender<Request>,
     input: Sender<InputEvent>,
-    clipboard: Sender<dsa_host_core::clipboard::Clip>,
+    clipboard: DesktopCopies,
     frames: Arc<Mutex<LatestFrames>>,
     images: Option<gfxstream::GpuImages>,
-    active: Arc<AtomicBool>,
+    /// The user's controllers under `/dev/input`, whose watch the loop waits on.
+    gamepads: Option<Gamepads>,
+    /// Tells the controllers' carrier whether they reach Android.
+    pad_signals: PadSignals,
+    /// Whether the controllers reach Android now.
+    controllers_reach: bool,
+    /// The task window that had the focus last, whose app may keep it.
+    last_focused: Option<i32>,
     /// The apps the guest told of, for the launcher entries.
     apps: BTreeMap<String, AppInfo>,
     folders: Option<Folders>,
@@ -859,7 +1026,7 @@ struct Main {
     /// Where the apps' requests to pin a shortcut go to be asked about.
     pins: Option<Sender<PinShortcutRequest>>,
     /// Where the widget windows' reports go, to the widgets' watch.
-    widget_reports: Sender<WindowReport>,
+    widget_reports: dsa_host_core::queue::Sender<WindowReport>,
     /// The renderer process, whose word on its GPU device is followed.
     renderer: Arc<RendererClient>,
     /// The renderer's count of device changes last seen: a change is a GPU reset.
@@ -977,6 +1144,11 @@ impl Main {
 
     fn message(&mut self, message: Message) {
         match message {
+            Message::AppWindows(windows) => {
+                let mut changes = self.windows.set_app_windows(&windows.apps);
+                changes.extend(self.windows.set_full_screen_defaults(windows.defaults));
+                self.changes(changes);
+            }
             Message::Tasks(events) => {
                 let changes = self.windows.sync(&events);
                 self.guest_changes(changes);
@@ -1007,6 +1179,7 @@ impl Main {
                 .title_bar_action(command.task_id, command.action),
             Message::Widget(command) => self.desktop.state.widget_command(command),
             Message::WidgetLook { dark, accent } => self.desktop.state.widget_look(dark, accent),
+            Message::KeyMaps(maps) => self.desktop.state.key_map_set_maps(&maps),
         }
     }
 
@@ -1074,7 +1247,7 @@ impl Main {
             }
             Event::HostClipboard(clip) => {
                 if self.guest_clipboard.as_ref() != Some(&clip) {
-                    let _ = self.clipboard.send(clip);
+                    self.clipboard.copied(clip);
                 }
             }
             Event::DragOut { mut out, serial } => {
@@ -1130,10 +1303,20 @@ impl Main {
             FromHost::Focus { task_id, focused } => {
                 if focused {
                     self.focused = Some(task_id);
+                    self.last_focused = Some(task_id);
                 } else if self.focused == Some(task_id) {
                     self.focused = None;
                 }
-                self.active.store(self.focused.is_some(), Ordering::Relaxed);
+                // The controllers reach Android while one of its windows has the focus, and
+                // after, while the last one shows an app that keeps its focus.
+                let kept = self
+                    .last_focused
+                    .is_some_and(|task| self.windows.keeps_focus(task));
+                let reach = controllers_reach_android(self.focused.is_some(), kept);
+                if reach != self.controllers_reach {
+                    self.controllers_reach = reach;
+                    self.pad_signals.active(reach);
+                }
             }
             FromHost::Dragging { task_id, dragging } => {
                 let requests = self.windows.window_dragging(task_id, dragging, now);
@@ -1143,6 +1326,14 @@ impl Main {
                 self.shown.reported(task_id, shown);
                 self.after_changes();
             }
+            // A maximised or full screen window keeps the size the compositor gave it, and
+            // asks for it once more when its task did not take it in time.
+            FromHost::Held { task_id, held } => self.windows.window_held(task_id, held),
+            FromHost::Room {
+                task_id,
+                width,
+                height,
+            } => self.windows.window_room(task_id, (width, height)),
             FromHost::Caption { task_id, band } => {
                 let requests = self.windows.window_caption(task_id, band);
                 self.requests(requests);
@@ -1343,31 +1534,40 @@ pub fn run() -> Result<(), String> {
     };
     let (requests, request_receiver) = mpsc::channel();
     let (input, input_receiver) = mpsc::channel();
-    let (clipboard, clipboard_receiver) = mpsc::channel();
     let frames = Arc::new(Mutex::new(LatestFrames::new()));
-    let active = Arc::new(AtomicBool::new(false));
+    // The controllers are heard as they come, go and change; none reaches Android until a
+    // window of it has the focus.
+    let (pad_signals, pad_waits) = dsa_host_core::gamepads::pad_signals();
+    let gamepads = match Gamepads::start(pad_signals.clone()) {
+        Ok(gamepads) => Some(gamepads),
+        Err(why) => {
+            log(&format!("gamepads: {why}"));
+            None
+        }
+    };
     let folders = Folders::from_env();
 
     watch_tasks(to_main.clone());
     send_input(input_receiver);
     let drawn = DrawnFrames::new();
     serve_requests(request_receiver, drawn.clone());
-    sync_clipboard(to_main.clone(), clipboard_receiver);
+    let clipboard = sync_clipboard(to_main.clone());
     if let Some(folders) = &folders {
         show_notifications(requests.clone(), folders.icons.join("notifications"));
     }
     let pins = folders.clone().map(ask_pins);
     tell_crashes(folders.as_ref().map(|folders| folders.icons.clone()));
-    follow_gamepads(active.clone());
+    follow_gamepads(pad_waits, gamepads.as_ref().map(Gamepads::motors));
     let images = desktop
         .state
         .takes_gpu_frames()
         .then(|| Arc::new(Mutex::new(Vec::new())));
-    let renderer = start_renderer(frames.clone(), images.clone(), waker);
+    let renderer = start_renderer(frames.clone(), images.clone(), waker, to_main.clone());
     let accessibility = start_accessibility(to_main.clone());
-    let (widget_reports, widget_report_receiver) = mpsc::channel();
+    let (widget_reports, widget_report_receiver) = dsa_host_core::queue::channel();
     show_widgets(to_main.clone(), widget_report_receiver);
 
+    let key_map_saver = follow_key_maps(to_main.clone());
     let mut main = Main {
         desktop,
         windows: TaskWindows::new(),
@@ -1377,7 +1577,10 @@ pub fn run() -> Result<(), String> {
         clipboard,
         frames,
         images,
-        active,
+        gamepads,
+        pad_signals,
+        controllers_reach: false,
+        last_focused: None,
         apps: BTreeMap::new(),
         folders,
         guest_clipboard: None,
@@ -1394,37 +1597,26 @@ pub fn run() -> Result<(), String> {
         frames_shown: 0,
         drawn,
     };
+    main.desktop.state.set_key_map_saver(key_map_saver);
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
     main.windows.watch_frames(main.drawn.clone());
-    // The user's window settings for apps, and the full screen choices every app follows, are
-    // read when the windows start and again now and then, so a change made in the settings
-    // app reaches the windows open already.
-    let mut app_windows_read: Option<(Instant, dsa_host_core::app_windows::AppWindows)> = None;
+    // The user's window settings for apps come as a message (`start_renderer`).
     loop {
-        let due = app_windows_read
-            .as_ref()
-            .is_none_or(|(at, _)| at.elapsed() >= APP_WINDOWS_EVERY);
-        if due {
-            let read = connect()
-                .ok()
-                .and_then(|mut client| client.app_windows().ok());
-            let known = app_windows_read.take().map(|(_, known)| known);
-            match read {
-                Some(windows) => {
-                    if known.as_ref() != Some(&windows) {
-                        let mut changes = main.windows.set_app_windows(&windows.apps);
-                        changes.extend(main.windows.set_full_screen_defaults(windows.defaults));
-                        main.changes(changes);
-                    }
-                    app_windows_read = Some((Instant::now(), windows));
-                }
-                None => {
-                    app_windows_read = Some((Instant::now(), known.unwrap_or_default()));
-                }
+        // The loop wakes at its own tick, or sooner when a key map's touch or note is due.
+        let wait = main.desktop.next_due().map_or(TICK, |due| {
+            due.saturating_duration_since(Instant::now()).min(TICK)
+        });
+        let gamepad_fd = main.gamepads.as_ref().map(Gamepads::fd);
+        let ready = match gamepad_fd {
+            Some(fd) => main.desktop.wait(&[wake_read.as_raw_fd(), fd], wait)?,
+            None => main.desktop.wait(&[wake_read.as_raw_fd()], wait)?,
+        };
+        drain(&wake_read);
+        if ready.get(1).copied().unwrap_or(false) {
+            if let Some(gamepads) = &main.gamepads {
+                gamepads.hotplug();
             }
         }
-        main.desktop.wait(wake_read.as_raw_fd(), TICK)?;
-        drain(&wake_read);
         while let Ok(message) = messages.try_recv() {
             main.message(message);
         }
@@ -1443,8 +1635,8 @@ pub fn launch_shortcut(package: &str, id: &str) -> Result<(), String> {
     let mut client = connect()?;
     let mut starting = None;
     client
-        .ensure_running(Duration::from_secs(120), Duration::from_millis(500), |_| {
-            show_starting(&mut starting, package)
+        .ensure_running(Duration::from_secs(120), watch_status, |_| {
+            show_starting(&mut starting)
         })
         .map_err(|error| error.to_string())?;
     let watch = starting.as_ref().and_then(|_| watch_for_window(package));
@@ -1502,9 +1694,9 @@ fn fade_into_app(
 }
 
 /// Shows the window with the boot animation the first time a launch has to wait for Android.
-fn show_starting(starting: &mut Option<super::starting_splash::StartingWindow>, package: &str) {
+fn show_starting(starting: &mut Option<super::starting_splash::StartingWindow>) {
     if starting.is_none() {
-        *starting = Some(super::starting_splash::StartingWindow::show(package));
+        *starting = Some(super::starting_splash::StartingWindow::show());
     }
 }
 
@@ -1515,8 +1707,8 @@ pub fn one_shot(action: &str, package: &str) -> Result<(), String> {
         "--launch" => {
             let mut starting = None;
             client
-                .ensure_running(Duration::from_secs(120), Duration::from_millis(500), |_| {
-                    show_starting(&mut starting, package)
+                .ensure_running(Duration::from_secs(120), watch_status, |_| {
+                    show_starting(&mut starting)
                 })
                 .map_err(|error| error.to_string())?;
             let watch = starting.as_ref().and_then(|_| watch_for_window(package));
@@ -1556,5 +1748,28 @@ mod tests {
         assert_eq!(ui_language_in(japanese), UiLanguage::Japanese);
         assert_eq!(ui_language_in(english), UiLanguage::English);
         assert_eq!(ui_language_in(both), UiLanguage::English);
+    }
+
+    #[test]
+    fn nfr3_the_session_bus_is_waited_for_at_its_socket() {
+        use std::path::Path;
+        assert_eq!(
+            session_bus_socket(Some("unix:path=/run/user/1000/bus"), None),
+            Some(PathBuf::from("/run/user/1000/bus"))
+        );
+        assert_eq!(
+            session_bus_socket(Some("unix:path=/tmp/b,guid=1234"), None),
+            Some(PathBuf::from("/tmp/b"))
+        );
+        // An abstract socket shows in no folder: nothing to wait for.
+        assert_eq!(
+            session_bus_socket(Some("unix:abstract=/tmp/dbus-x"), None),
+            None
+        );
+        assert_eq!(
+            session_bus_socket(None, Some(Path::new("/run/user/1000"))),
+            Some(PathBuf::from("/run/user/1000/bus"))
+        );
+        assert_eq!(session_bus_socket(None, None), None);
     }
 }

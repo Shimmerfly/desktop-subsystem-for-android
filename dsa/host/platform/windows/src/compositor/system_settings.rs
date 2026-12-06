@@ -7,24 +7,26 @@
 //! A hidden top-level window hears Windows announce a change (`WM_SETTINGCHANGE` for the
 //! languages, the regional format and the theme, `WM_TIMECHANGE` for the time zone,
 //! `WM_DWMCOLORIZATIONCOLORCHANGED` for the accent color), and the settings are read again
-//! then. Windows names its time zones its own way ("Korea Standard Time"); the ICU that ships
-//! with Windows gives the IANA name Android uses ("Asia/Seoul").
+//! then. The same window hears `WM_DISPLAYCHANGE`, which Windows sends when a display's mode
+//! changes, a turn of the screen included, and hands it to the sensors ([`ScreenWatch`]), so
+//! they read the built-in panel's rotation only then. Windows names its time zones its own
+//! way ("Korea Standard Time"); the ICU that ships with Windows gives the IANA name Android
+//! uses ("Asia/Seoul").
 //!
 //! The text size (Settings > Accessibility > Text size, `UISettings.TextScaleFactor`) is the
 //! current user's `TextScaleFactor` under `Software\Microsoft\Accessibility`. Windows tells
 //! running apps of a change through WinRT, not with a broadcast every window hears, so that
 //! key is watched for changes too ([`TextSizeWatch`]).
 
-use std::cell::Cell;
-use std::sync::atomic::AtomicBool;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
-use std::time::Duration;
 
 use dsa_host_core::system_settings::{self, SystemSettings, SystemSettingsSource};
-use dsa_transport::Connector;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use dsa_transport::{Closer, Connector, Stop};
+use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 
 use super::log::{note, CompositorLogger};
+use crate::sensors::ScreenWatch;
 
 /// The build the window manager names itself by when it gives the settings.
 const BUILD: &str = "dsa-wm system settings";
@@ -38,6 +40,13 @@ const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 thread_local! {
     /// Set by the hidden window when Windows announces a change.
     static CHANGED: Cell<bool> = const { Cell::new(false) };
+    /// Where the hidden window hands a display change: the sensors' watch of the screen.
+    static SCREEN: RefCell<Option<ScreenWatch>> = const { RefCell::new(None) };
+    /// Where the hidden window hands a change of the monitors: the record the service sizes
+    /// the guest's display from.
+    static MONITORS: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// Set by a display change: the hidden windows are put on the monitors there are now.
+    static PLACE_AGAIN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The accent color as `0xAARRGGBB`, from DWM's `AccentColor`, which is `0xAABBGGRR`. The
@@ -284,8 +293,8 @@ pub struct TextSizeWatch {
 }
 
 impl TextSizeWatch {
-    /// Opens the key and arms the watch, or `None` when the key is not there (a text size
-    /// that was never changed is then read again every so often instead).
+    /// Opens the key and arms the watch, or `None` when the key is not there; the size is then
+    /// read with the other settings, on their changes.
     pub fn open() -> Option<TextSizeWatch> {
         use windows_sys::Win32::System::Registry::{RegOpenKeyExW, HKEY_CURRENT_USER, KEY_NOTIFY};
         use windows_sys::Win32::System::Threading::CreateEventW;
@@ -331,15 +340,51 @@ impl Drop for TextSizeWatch {
     }
 }
 
-unsafe extern "system" fn window_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+/// Whether a message a hidden window hears says the monitors may have changed, so they are
+/// read and recorded again then and never otherwise: `WM_DISPLAYCHANGE` (a monitor came, went,
+/// or changed its mode or refresh rate), `WM_DPICHANGED` (the scale of the monitor the window
+/// sits on changed: there is one hidden window on each monitor, since Windows sends it only to
+/// the windows on the monitor whose scale changed), and `WM_SETTINGCHANGE` for the work area
+/// (the taskbar moved or changed size).
+pub fn monitors_may_have_changed(message: u32, wparam: WPARAM) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMECHANGE,
+        SPI_SETWORKAREA, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE,
     };
+    match message {
+        WM_DISPLAYCHANGE | WM_DPICHANGED => true,
+        WM_SETTINGCHANGE => wparam == SPI_SETWORKAREA as WPARAM,
+        _ => false,
+    }
+}
+
+/// What the hidden window does with a message it hears, before Windows' own handling: hands
+/// a display change to the sensors and to the record of the monitors, and notes a change of
+/// the settings.
+fn heard(message: u32, wparam: WPARAM) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMECHANGE,
+    };
+    if monitors_may_have_changed(message, wparam) {
+        MONITORS.with(|monitors| {
+            if let Ok(mut monitors) = monitors.try_borrow_mut() {
+                if let Some(record) = monitors.as_mut() {
+                    record();
+                }
+            }
+        });
+    }
+    if message == WM_DISPLAYCHANGE {
+        // Monitors may have come or gone: one hidden window for each, put in place once the
+        // messages are answered.
+        PLACE_AGAIN.with(|again| again.set(true));
+        // A display's mode changed, a turn of the screen included: the sensors read the
+        // built-in panel's rotation again. None of the settings depend on it.
+        SCREEN.with(|screen| {
+            if let Some(screen) = screen.borrow().as_ref() {
+                screen.display_changed();
+            }
+        });
+    }
     if matches!(
         message,
         WM_SETTINGCHANGE
@@ -350,64 +395,163 @@ unsafe extern "system" fn window_proc(
     ) {
         CHANGED.with(|changed| changed.set(true));
     }
-    DefWindowProcW(hwnd, message, wparam, lparam)
+}
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    heard(message, wparam);
+    windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, message, wparam, lparam)
+}
+
+/// An auto-reset event another thread sets to end the settings thread's wait
+/// ([`SystemSettingsSource::waker`]).
+struct WakeEvent(HANDLE);
+
+// SAFETY: an event handle may be set and waited on from any thread.
+unsafe impl Send for WakeEvent {}
+unsafe impl Sync for WakeEvent {}
+
+impl WakeEvent {
+    fn new() -> Option<Arc<WakeEvent>> {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        // SAFETY: an unnamed auto-reset event, not set.
+        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        (!event.is_null()).then(|| Arc::new(WakeEvent(event)))
+    }
+}
+
+impl Drop for WakeEvent {
+    fn drop(&mut self) {
+        // SAFETY: the event this value made.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
 }
 
 /// The user's settings, with the hidden window that hears of their changes. It belongs to
 /// the thread that made it, which must also wait on it.
 pub struct WindowsSettings {
     window: HWND,
+    /// One hidden window on each monitor but the main one, where `window` sits, so a change
+    /// of any monitor's scale reaches one of them as `WM_DPICHANGED`.
+    on_monitors: Vec<HWND>,
     text_size: Option<TextSizeWatch>,
+    wake: Option<Arc<WakeEvent>>,
+}
+
+/// A hidden top-level window of this thread at (`x`, `y`) on the desktop, which hears the
+/// broadcasts every top-level window hears and, being per-monitor aware, the change of scale
+/// of the monitor it sits on. Null when it could not be made.
+fn hidden_window(x: i32, y: i32) -> HWND {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::HiDpi::{
+        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, RegisterClassExW, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    };
+    let class = wide(CLASS);
+    // SAFETY: this module's handle, a class whose procedure lives as long as the program, and
+    // a hidden window of this thread, destroyed by its owner. The window is made per-monitor
+    // aware, the only kind Windows tells of a change of scale (WM_DPICHANGED); a window keeps
+    // the awareness it was made with, and the thread goes back to its own after.
+    unsafe {
+        let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let instance = GetModuleHandleW(std::ptr::null());
+        let mut description: WNDCLASSEXW = std::mem::zeroed();
+        description.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        description.lpfnWndProc = Some(window_proc);
+        description.hInstance = instance;
+        description.lpszClassName = class.as_ptr();
+        // A second registration fails harmlessly: the class is the same.
+        RegisterClassExW(&description);
+        // A top-level window, never shown: message-only windows hear no broadcasts.
+        let window = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            class.as_ptr(),
+            WS_OVERLAPPED,
+            x,
+            y,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        );
+        if !previous.is_null() {
+            SetThreadDpiAwarenessContext(previous);
+        }
+        window
+    }
+}
+
+fn destroy(window: HWND) {
+    // SAFETY: a window this thread made.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(window) };
 }
 
 impl WindowsSettings {
-    /// Opens the hidden window. Without it, changes are still found when the settings are
-    /// read again every so often.
-    pub fn open() -> WindowsSettings {
-        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, RegisterClassExW, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
-        };
-        let class = wide(CLASS);
-        // SAFETY: this module's handle, a class whose procedure lives as long as the program,
-        // and a hidden window of this thread, destroyed on drop.
-        let window = unsafe {
-            let instance = GetModuleHandleW(std::ptr::null());
-            let mut description: WNDCLASSEXW = std::mem::zeroed();
-            description.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-            description.lpfnWndProc = Some(window_proc);
-            description.hInstance = instance;
-            description.lpszClassName = class.as_ptr();
-            // A second registration fails harmlessly: the class is the same.
-            RegisterClassExW(&description);
-            // A top-level window, never shown: message-only windows hear no broadcasts.
-            CreateWindowExW(
-                WS_EX_TOOLWINDOW,
-                class.as_ptr(),
-                class.as_ptr(),
-                WS_OVERLAPPED,
-                0,
-                0,
-                0,
-                0,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                instance,
-                std::ptr::null(),
-            )
-        };
-        WindowsSettings {
+    /// Opens the hidden window, which also hands display changes to `screen`, and changes of
+    /// the monitors to `monitors` ([`monitors_may_have_changed`]), which is called once now as
+    /// well. Without the window, only the text size's changes are heard, and the monitors are
+    /// recorded as each app starts Android.
+    pub fn open(screen: ScreenWatch, mut monitors: Box<dyn FnMut()>) -> WindowsSettings {
+        // On the main monitor, whose top left corner is the desktop's origin.
+        let window = hidden_window(0, 0);
+        // The monitors as they are now: a change before the window was there was heard by no
+        // one.
+        monitors();
+        if !window.is_null() {
+            // A turn before the window was there was heard by no one: read the rotation once
+            // now that the next one will be heard.
+            screen.display_changed();
+            SCREEN.with(|slot| *slot.borrow_mut() = Some(screen));
+            MONITORS.with(|slot| *slot.borrow_mut() = Some(monitors));
+        }
+        let mut settings = WindowsSettings {
             window,
+            on_monitors: Vec::new(),
             text_size: TextSizeWatch::open(),
+            wake: WakeEvent::new(),
+        };
+        if !window.is_null() {
+            settings.place_on_monitors();
+        }
+        settings
+    }
+
+    /// Puts one hidden window on each monitor but the main one, in place of those there were:
+    /// at the top left corner of its work area, which is on that monitor alone. The main
+    /// monitor has `window`.
+    fn place_on_monitors(&mut self) {
+        for window in self.on_monitors.drain(..) {
+            destroy(window);
+        }
+        for monitor in crate::window_monitors::desktop_monitors() {
+            if monitor.main {
+                continue;
+            }
+            let (left, top, _, _) = monitor.work;
+            let window = hidden_window(left, top);
+            if !window.is_null() {
+                self.on_monitors.push(window);
+            }
         }
     }
 }
 
 impl Drop for WindowsSettings {
     fn drop(&mut self) {
+        for window in self.on_monitors.drain(..) {
+            destroy(window);
+        }
         if !self.window.is_null() {
-            // SAFETY: the window this thread made.
-            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.window) };
+            destroy(self.window);
         }
     }
 }
@@ -417,64 +561,157 @@ impl SystemSettingsSource for WindowsSettings {
         read()
     }
 
-    fn wait_for_change(&mut self, timeout: Duration) -> bool {
+    /// Waits, with no time limit, for the hidden window's messages (answered as they come),
+    /// the text size key's change and the waker. A message that is not about the settings
+    /// (a display change handed to the sensors and the monitors) is answered and the wait
+    /// goes on.
+    fn wait_for_change(&mut self) -> bool {
         use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
         use windows_sys::Win32::System::Threading::INFINITE;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, MSG,
             PM_REMOVE, QS_ALLINPUT,
         };
-        let millis = u32::try_from(timeout.as_millis()).unwrap_or(INFINITE - 1);
-        let handles: Vec<_> = self.text_size.iter().map(|watch| watch.event).collect();
-        // SAFETY: the watch's event, if there is one, and this thread's messages.
-        let waited = unsafe {
-            MsgWaitForMultipleObjects(
-                handles.len() as u32,
-                if handles.is_empty() {
-                    std::ptr::null()
-                } else {
-                    handles.as_ptr()
-                },
-                0,
-                millis,
-                QS_ALLINPUT,
-            )
-        };
-        let text_size_changed = !handles.is_empty() && waited == WAIT_OBJECT_0;
-        if text_size_changed {
-            if let Some(watch) = &self.text_size {
-                if !watch.arm() {
-                    // Changes are still found when the settings are read again.
-                    self.text_size = None;
+        loop {
+            let mut handles: Vec<HANDLE> = self.wake.iter().map(|wake| wake.0).collect();
+            let woken_at = handles.len();
+            handles.extend(self.text_size.iter().map(|watch| watch.event));
+            // SAFETY: the events this source owns, and this thread's messages.
+            let waited = unsafe {
+                MsgWaitForMultipleObjects(
+                    handles.len() as u32,
+                    if handles.is_empty() {
+                        std::ptr::null()
+                    } else {
+                        handles.as_ptr()
+                    },
+                    0,
+                    INFINITE,
+                    QS_ALLINPUT,
+                )
+            };
+            let woken = woken_at == 1 && waited == WAIT_OBJECT_0;
+            let text_size_changed =
+                self.text_size.is_some() && waited == WAIT_OBJECT_0 + woken_at as u32;
+            if text_size_changed {
+                if let Some(watch) = &self.text_size {
+                    if !watch.arm() {
+                        // The key is read with the rest on every other change.
+                        self.text_size = None;
+                    }
                 }
             }
-        }
-        // SAFETY: a message structure this thread owns, for its own messages.
-        unsafe {
-            let mut message: MSG = std::mem::zeroed();
-            while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
+            // SAFETY: a message structure this thread owns, for its own messages.
+            unsafe {
+                let mut message: MSG = std::mem::zeroed();
+                while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            if PLACE_AGAIN.with(|again| again.replace(false)) && !self.window.is_null() {
+                self.place_on_monitors();
+            }
+            let changed = CHANGED.with(|changed| changed.replace(false)) || text_size_changed;
+            if changed || woken {
+                return changed;
             }
         }
-        CHANGED.with(|changed| changed.replace(false)) || text_size_changed
+    }
+
+    fn waker(&self) -> Closer {
+        let wake = self.wake.clone();
+        Closer::new(move || {
+            if let Some(wake) = &wake {
+                // SAFETY: the event, kept alive by this closer.
+                unsafe { windows_sys::Win32::System::Threading::SetEvent(wake.0) };
+            }
+        })
     }
 }
 
-/// Gives the user's Android their Windows settings until `stop` is set.
+/// Gives the user's Android their Windows settings until `stop` comes, hands each display
+/// change Windows announces to `screen`, and records the monitors for the service when they
+/// may have changed ([`monitors_may_have_changed`]): the next start of Android sizes its
+/// display from that record, and each window that opens grows it from there.
 pub fn follow(
-    mut connector: Box<dyn Connector>,
-    stop: Arc<AtomicBool>,
+    connector: Box<dyn Connector>,
+    stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
+    screen: ScreenWatch,
 ) {
-    let mut source = WindowsSettings::open();
+    let mut watch = crate::monitors::MonitorWatch::default();
+    let monitors_logger = logger.clone();
+    let monitors = Box::new(move || {
+        if let Err(why) = watch.check() {
+            note(monitors_logger.as_deref(), &why);
+        }
+    });
+    let mut source = WindowsSettings::open(screen, monitors);
     let log = |line: &str| note(logger.as_deref(), line);
-    system_settings::follow(&mut *connector, BUILD, &mut source, &stop, &log);
+    system_settings::follow(
+        connector,
+        BUILD,
+        &mut source,
+        Box::new(crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME)),
+        &stop,
+        &log,
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr4_the_monitors_are_read_on_a_display_change_and_not_otherwise() {
+        use std::rc::Rc;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SPI_SETDESKWALLPAPER, SPI_SETWORKAREA, WM_DISPLAYCHANGE, WM_DPICHANGED,
+            WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMECHANGE,
+        };
+        let reads = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&reads);
+        MONITORS.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || counted.set(counted.get() + 1)))
+        });
+        // What the hidden window hears that is not about the monitors reads nothing.
+        for (message, wparam) in [
+            (WM_TIMECHANGE, 0),
+            (WM_THEMECHANGED, 0),
+            (WM_SETTINGCHANGE, 0),
+            (WM_SETTINGCHANGE, SPI_SETDESKWALLPAPER as WPARAM),
+            (WM_DWMCOLORIZATIONCOLORCHANGED, 0),
+        ] {
+            heard(message, wparam);
+        }
+        assert_eq!(reads.get(), 0, "read without a display change");
+        // Each display change reads them once.
+        heard(WM_DISPLAYCHANGE, 32);
+        assert_eq!(reads.get(), 1);
+        heard(WM_DPICHANGED, 0x0090_0090);
+        assert_eq!(reads.get(), 2);
+        heard(WM_SETTINGCHANGE, SPI_SETWORKAREA as WPARAM);
+        assert_eq!(reads.get(), 3);
+        MONITORS.with(|slot| *slot.borrow_mut() = None);
+        CHANGED.with(|changed| changed.set(false));
+    }
+
+    #[test]
+    fn fr4_a_display_change_puts_a_hidden_window_on_each_monitor_again_and_nothing_else_does() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SPI_SETWORKAREA, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE,
+        };
+        PLACE_AGAIN.with(|again| again.set(false));
+        // A change of a monitor's scale or of the work area keeps the monitors as they are.
+        heard(WM_DPICHANGED, 0x0090_0090);
+        heard(WM_SETTINGCHANGE, SPI_SETWORKAREA as WPARAM);
+        assert!(!PLACE_AGAIN.with(Cell::get));
+        // Monitors come and go only with a display change.
+        heard(WM_DISPLAYCHANGE, 32);
+        assert!(PLACE_AGAIN.with(|again| again.replace(false)));
+        CHANGED.with(|changed| changed.set(false));
+    }
 
     #[test]
     fn fr30_the_accent_color_is_read_as_rgb() {

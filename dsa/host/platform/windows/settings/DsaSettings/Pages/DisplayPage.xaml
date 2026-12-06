@@ -101,6 +101,20 @@
                               SelectionChanged="OnAppImmersive"
                               AutomationProperties.Name="{l:Text AppImmersiveCard.Header}" />
                 </ui:CardControl>
+                <!-- Whether the pointer at the top edge brings out a full screen window's title bar,
+                     for every app without its own choice. Off by default. -->
+                <ui:CardControl Icon="{ui:SymbolIcon FullScreenMaximize24}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="{l:Text AppTopEdgeRevealCard.Header}" Style="{StaticResource CardTitle}" />
+                            <TextBlock Text="{l:Text AppTopEdgeRevealCard.Description}" Style="{StaticResource CardDescription}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <ui:ToggleSwitch x:Name="AppTopEdgeRevealSwitch" IsChecked="{Binding AppTopEdgeReveal, Mode=OneWay}"
+                                     IsEnabled="{Binding CanChange, Mode=OneWay}" Click="OnAppTopEdgeRevealToggled"
+                                     AutomationProperties.Name="{l:Text AppTopEdgeRevealCard.Header}"
+                                     AutomationProperties.HelpText="{l:Text AppTopEdgeRevealCard.Description}" />
+                </ui:CardControl>
 
                 <ui:CardControl Icon="{ui:SymbolIcon TapDouble24}"
                                 Visibility="{Binding ShowTouchGestures, Converter={StaticResource Visible}}">

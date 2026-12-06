@@ -1,10 +1,12 @@
 //! The host computer's cameras, used by the apps in the guest.
 //!
 //! The guest's camera provider HAL shows each camera of the host to Android as a camera of
-//! its own. It opens one connection to the camera port to list the cameras, and one for each
-//! camera an app opens. On that connection the host starts the camera at the size the app's
-//! streams need and sends each picture as 8-bit 4:2:0 (NV12); the HAL fills the app's buffers
-//! from it. A still picture (JPEG) is encoded on the host from the newest picture.
+//! its own. It keeps one connection to the camera port open to follow the cameras, and opens
+//! one for each camera an app opens. On the first the host sends a new list each time its
+//! cameras change, from the platform's notifications ([`Cameras::watch`], [`CameraNews`]), so
+//! the guest never asks again. On the others the host starts the camera at the size the
+//! app's streams need and sends each picture as 8-bit 4:2:0 (NV12); the HAL fills the app's
+//! buffers from it. A still picture (JPEG) is encoded on the host from the newest picture.
 //!
 //! [`serve_connection`] runs one connection: the handshake (a Hello of
 //! [`Role::GuestCamera`], which needs no secret), the host's [`CameraList`], and then opens,
@@ -32,7 +34,7 @@ use dsa_protocol::control::{
 };
 use dsa_protocol::handshake::{host_accept_open, local_hello};
 use dsa_protocol::{decode, encode};
-use dsa_transport::{Connection, FrameSender, Listener, TransportError};
+use dsa_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
 /// The vsock port the guest's camera provider HAL connects to.
 pub const CAMERA_PORT: u32 = 5572;
@@ -243,10 +245,22 @@ pub trait CameraStream: Send {
     }
 }
 
+/// What keeps a platform's watch of the cameras running; dropping it ends the watch, and the
+/// platform then drops the callback it was given.
+pub type CameraWatch = Box<dyn Send>;
+
 /// The host's cameras.
 pub trait Cameras: Send + Sync {
-    /// The cameras now present, blocked ones included and marked. Called for each connection.
+    /// The cameras now present, blocked ones included and marked. Called when a connection
+    /// opens and once for each change [`Cameras::watch`] reports, never on a timer.
     fn list(&self) -> Vec<Camera>;
+    /// Calls `changed` each time the computer's cameras, or the user's permission to use
+    /// them, may have changed: a camera plugged in or out, turned on or off, or allowed or
+    /// blocked in the privacy settings. It is called from the operating system's own
+    /// notifications and never on a timer; a call that changed nothing costs one
+    /// [`Cameras::list`]. An error says why the platform cannot watch; the guest then knows
+    /// only the cameras present when it connected.
+    fn watch(&self, changed: Box<dyn Fn() + Send + Sync>) -> Result<CameraWatch, String>;
     /// Starts camera `id` in `mode` at `fps` frames a second.
     fn open(&self, id: &str, mode: Mode, fps: u32) -> Result<Box<dyn CameraStream>, String>;
     /// Encodes `frame` as JPEG at `quality` (1 to 100).
@@ -436,10 +450,6 @@ pub enum CameraEnd {
     Closed,
     /// It ended on an error; the detail says what.
     Failed(String),
-}
-
-fn send(connection: &mut dyn Connection, body: Body) -> Result<(), TransportError> {
-    connection.send(&encode(&Envelope { body: Some(body) }))
 }
 
 /// How a connection ends when sending `what` failed: closed when the guest went away first.
@@ -633,10 +643,98 @@ fn send_frame(
     (sent, frame)
 }
 
+/// One connection that hears of changes to the cameras, and the list it was sent last.
+struct Follower {
+    sender: SharedSender,
+    sent: Vec<CameraDevice>,
+}
+
+/// The connections that have not opened a camera, which the host tells of every change to
+/// its cameras with a new [`CameraList`]: the guest's camera provider keeps one such
+/// connection to follow the cameras, and asks for nothing. Each change is listed once, when
+/// the platform reports it ([`CameraNews::changed`]), and a connection is sent the list only
+/// when it differs from the one it has.
+#[derive(Default)]
+pub struct CameraNews {
+    followers: Mutex<Vec<Follower>>,
+}
+
+impl CameraNews {
+    pub fn new() -> CameraNews {
+        CameraNews::default()
+    }
+
+    /// The cameras may have changed: lists them once and sends the list to each following
+    /// connection that was sent another. A connection that cannot take it stops following.
+    pub fn changed(&self, cameras: &dyn Cameras) {
+        let mut followers = lock(&self.followers);
+        if followers.is_empty() {
+            return;
+        }
+        let now: Vec<CameraDevice> = listed(cameras).iter().map(device_of).collect();
+        followers.retain_mut(|follower| {
+            if follower.sent == now {
+                return true;
+            }
+            let list = Body::CameraList(CameraList {
+                cameras: now.clone(),
+            });
+            if send_shared(&follower.sender, list).is_err() {
+                return false;
+            }
+            follower.sent = now.clone();
+            true
+        });
+    }
+
+    /// How many connections follow the cameras now.
+    pub fn following(&self) -> usize {
+        lock(&self.followers).len()
+    }
+
+    /// Sends the cameras present now on `sender`, and has it follow them from then on. Held
+    /// under the followers' lock, so no change falls between the list and the following.
+    fn follow(&self, cameras: &dyn Cameras, sender: &SharedSender) -> Result<(), TransportError> {
+        let mut followers = lock(&self.followers);
+        let now: Vec<CameraDevice> = listed(cameras).iter().map(device_of).collect();
+        send_shared(
+            sender,
+            Body::CameraList(CameraList {
+                cameras: now.clone(),
+            }),
+        )?;
+        followers.push(Follower {
+            sender: Arc::clone(sender),
+            sent: now,
+        });
+        Ok(())
+    }
+
+    /// `sender` stops following the cameras: its connection opened a camera or ended.
+    fn unfollow(&self, sender: &SharedSender) {
+        lock(&self.followers).retain(|follower| !Arc::ptr_eq(&follower.sender, sender));
+    }
+}
+
+/// Ends a connection's following of the cameras when the connection ends.
+struct Unfollow<'a> {
+    news: &'a CameraNews,
+    sender: SharedSender,
+}
+
+impl Drop for Unfollow<'_> {
+    fn drop(&mut self) {
+        self.news.unfollow(&self.sender);
+    }
+}
+
 /// Runs one connection on the camera port to its end. `build` names this host in its Hello.
+/// Until the guest opens a camera on it, the connection follows the cameras through `news`:
+/// each change the platform reports comes to it as a new [`CameraList`].
 pub fn serve_connection(
     mut connection: Box<dyn Connection>,
     cameras: &dyn Cameras,
+    news: &CameraNews,
     build: &str,
 ) -> CameraEnd {
     let local = local_hello(Role::Host, build);
@@ -644,16 +742,17 @@ pub fn serve_connection(
     if let Err(error) = accepted {
         return CameraEnd::Failed(format!("the handshake failed: {error}"));
     }
-    let list = CameraList {
-        cameras: listed(cameras).iter().map(device_of).collect(),
-    };
-    if let Err(error) = send(connection.as_mut(), Body::CameraList(list)) {
-        return send_failed("the camera list", error);
-    }
     let Some(sender) = connection.try_clone_sender() else {
         return CameraEnd::Failed("the connection gives no second handle to send on".into());
     };
     let sender: SharedSender = Arc::new(Mutex::new(sender));
+    if let Err(error) = news.follow(cameras, &sender) {
+        return send_failed("the camera list", error);
+    }
+    let _unfollow = Unfollow {
+        news,
+        sender: Arc::clone(&sender),
+    };
 
     // Declared after the sender, so it is dropped (the camera let go) first on every return.
     let mut running: Option<Running> = None;
@@ -667,6 +766,8 @@ pub fn serve_connection(
         };
         let sent = match decode(&frame).ok().and_then(|e| e.body) {
             Some(Body::CameraOpen(open)) => {
+                // A connection that runs a camera has no use for the list.
+                news.unfollow(&sender);
                 // The camera running before is let go first, so a new size never needs the
                 // camera twice.
                 running = None;
@@ -783,23 +884,34 @@ fn still_of(
 /// own, at most [`MAX_CONNECTIONS`] at once. `log` takes a line for each connection that ends
 /// on an error. A listener that fails (the guest's VM went away) is tried again a second
 /// later.
+///
+/// The platform's watch ([`Cameras::watch`]) runs as long as this does. Each change it
+/// reports wakes one thread of the camera port's, which lists the cameras once and tells the
+/// connections that follow them ([`CameraNews`]); with no change, nothing lists the cameras.
 pub fn serve(
     mut listener: Box<dyn Listener>,
     cameras: Arc<dyn Cameras>,
     build: String,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
+    let news = Arc::new(CameraNews::new());
+    let _watch = follow_changes(&cameras, &news, &log);
     let running = Arc::new(AtomicUsize::new(0));
-    while !stop.load(Ordering::Relaxed) {
-        let mut connection = match listener.accept(Duration::from_millis(250)) {
+    let _closing = stop.close_on_stop(listener.closer());
+    while !stop.is_stopped() {
+        let mut connection = match listener.accept(None) {
             Ok(connection) => connection,
-            Err(TransportError::Timeout) => continue,
             Err(error) => {
+                if stop.is_stopped() {
+                    break;
+                }
                 log(&format!(
                     "camera: the camera port took no connection: {error}"
                 ));
-                thread::sleep(Duration::from_secs(1));
+                if error == TransportError::Closed || stop.wait_timeout(Duration::from_secs(1)) {
+                    break;
+                }
                 continue;
             }
         };
@@ -811,8 +923,9 @@ pub fn serve(
             continue;
         }
         running.fetch_add(1, Ordering::SeqCst);
-        let (cameras, build, counter, log) = (
+        let (cameras, news, build, counter, log) = (
             Arc::clone(&cameras),
+            Arc::clone(&news),
             build.clone(),
             Arc::clone(&running),
             Arc::clone(&log),
@@ -820,7 +933,7 @@ pub fn serve(
         let spawned = thread::Builder::new()
             .name("dsa-camera".into())
             .spawn(move || {
-                let end = serve_connection(connection, cameras.as_ref(), &build);
+                let end = serve_connection(connection, cameras.as_ref(), &news, &build);
                 if let CameraEnd::Failed(why) = end {
                     log(&format!("camera: a connection ended: {why}"));
                 }
@@ -828,6 +941,51 @@ pub fn serve(
             });
         if spawned.is_err() {
             running.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Starts the platform's watch of `cameras`, and a thread that waits for its reports and
+/// tells `news` of each. Reports that come while one is handled are taken as one. The thread
+/// ends when the watch ends, which dropping what this returns does. `None`, with a line in
+/// `log`, when the platform cannot watch or the thread cannot start.
+pub fn follow_changes(
+    cameras: &Arc<dyn Cameras>,
+    news: &Arc<CameraNews>,
+    log: &Arc<dyn Fn(&str) + Send + Sync>,
+) -> Option<CameraWatch> {
+    let (tx, rx) = mpsc::channel::<()>();
+    let tx = Mutex::new(tx);
+    let changed: Box<dyn Fn() + Send + Sync> = Box::new(move || {
+        let _ = lock(&tx).send(());
+    });
+    let watch = match cameras.watch(changed) {
+        Ok(watch) => watch,
+        Err(why) => {
+            log(&format!(
+                "camera: the cameras cannot be followed, so a camera plugged in later is not \
+                 offered until Android's camera service starts again: {why}"
+            ));
+            return None;
+        }
+    };
+    let (cameras, news) = (Arc::clone(cameras), Arc::clone(news));
+    let spawned = thread::Builder::new()
+        .name("dsa-camera-news".into())
+        .spawn(move || {
+            // Ends once the watch drops its callback, which holds the only sender.
+            while rx.recv().is_ok() {
+                while rx.try_recv().is_ok() {}
+                news.changed(cameras.as_ref());
+            }
+        });
+    match spawned {
+        Ok(_) => Some(watch),
+        Err(why) => {
+            log(&format!(
+                "camera: the thread that follows the cameras did not start: {why}"
+            ));
+            None
         }
     }
 }

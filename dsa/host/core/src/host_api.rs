@@ -31,10 +31,12 @@
 //! does with one on the host goes back with [`HostApiClient::act_on_notification`], on any
 //! connection.
 //!
-//! A client that watches print jobs ([`HostApiClient::watch_print_jobs`]) receives the
-//! documents apps in the caller's Android print, each whole job to one watcher only, and prints
-//! them on the host. It says what became of each with [`HostApiClient::report_print_job`], on
-//! any connection, and the service passes that to the caller's Android.
+//! A client that watches print jobs ([`HostApiClient::watch_print_jobs`]) hears each print job
+//! an app in the caller's Android starts, each job to one watcher only, and opens its print
+//! dialog for it. It asks for the app's document with [`HostApiClient::lay_out_print_job`], on
+//! any connection, and the documents come on the watch. It says what became of each job with
+//! [`HostApiClient::report_print_job`], on any connection, and the service passes that to the
+//! caller's Android.
 //!
 //! A client that watches widgets ([`HostApiClient::watch_widgets`]) receives the widgets placed
 //! on the caller's desktop, each with where its window goes, then every frame and change. The
@@ -45,11 +47,11 @@
 //! receives the tree and its changes, and sends actions on its nodes, on the same connection.
 //! The caller's Android reads the task's tree only while such a connection is open.
 
+use crate::queue::{Bell, Receiver};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Read};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -61,7 +63,7 @@ use dsa_protocol::host_api::{
     client_connect, decode, encode, local_hello, send, service_accept, HandshakeError,
 };
 use dsa_transport::local::{LocalListener, Peer};
-use dsa_transport::{Connection, Connector, TransportError};
+use dsa_transport::{Closer, Connection, Connector, FrameSender, Stop, TransportError};
 
 /// How setting an app's root level went, as [`HostApiClient::set_app_root`] reports it.
 pub use dsa_protocol::host_api::types::AppRootStatus;
@@ -72,6 +74,7 @@ use crate::accessibility::{
 };
 use crate::adb_discovery::AutoConnectState;
 use crate::addon_disk::{Addon, AddonDisk};
+use crate::alt_stores::{self, PlayPackages};
 use crate::apk::{self, InstallOutcome, InstallPart, InstalledPackage};
 use crate::app_audio::{self as app_audio, AppAudioStream, AppAudioWatch, VolumeChange};
 use crate::app_windows::{
@@ -97,7 +100,7 @@ use crate::geocode::{self, GeocodeOutcome, GeocodeQuery};
 use crate::graphics_state::GraphicsState;
 use crate::guest_log::{DiagnosticsEvent, LogDumpEvent, LogEntry, LogFilter, LogWatch};
 use crate::ime::{ImeCursor, ImeEditor, ImeEvent};
-use crate::input::{InputEvent, PointerEvent};
+use crate::input::{InputEvent, PointerEvent, StreamPointers};
 use crate::keys::KeyEvent;
 use crate::location::{Fix, LocationEvent, Wanted};
 use crate::memory::{
@@ -107,7 +110,10 @@ use crate::native_abi::{self, NativeLibraries, RunAsArmOutcome};
 use crate::notifications::{
     self, Notification, NotificationAction, NotificationButton, NotificationEvent,
 };
-use crate::print::{self, PrintEvent, PrintJob, PrintOutcome, PrintSettings};
+use crate::print::{
+    self, Duplex, PageRange, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintPdf,
+    PrintRequest,
+};
 use crate::resize_trace::{self, detail_requested, ResizeTrace, DETAIL_ENV};
 use crate::session::{BackgroundRequest, Session, SessionError, SessionState};
 use crate::settings::{Settings, SettingsStore};
@@ -133,7 +139,9 @@ use crate::backup::{BackupReport, BackupService};
 use crate::passkeys::{CeremonyResult, PasskeyEvent};
 use crate::session::{KeyMintKeyState, RestoreOutcome};
 
+mod games;
 mod host_services;
+pub use games::{GamepadList, GamepadListStream, GamepadSender, KeyMapStream};
 pub use host_services::{BackupOutcome, PasskeyCeremonyWatch};
 
 /// How long the service waits for Android to say whether a package is installed.
@@ -192,6 +200,13 @@ pub trait UserAndroid: Send + Sync {
     fn update_alert_told(&self, user: &str, alert: &UpdateAlert) {
         let _ = (user, alert);
     }
+    /// Rings `bell` whenever what [`UserAndroid::untold_update_alerts`] says may have changed:
+    /// an alert was raised, or what decides which are told changed. The watch of the user's
+    /// notifications waits on it instead of asking every so often. Nothing rings it for an
+    /// Android that raises no alerts.
+    fn ring_on_update_alerts(&self, bell: &Bell) {
+        let _ = bell;
+    }
     /// Lets this Android restart by itself into an Android image downloaded while it runs
     /// (`on`), or leaves the image for its next start, as the user's image auto-restart
     /// setting says.
@@ -211,6 +226,13 @@ pub trait UserAndroid: Send + Sync {
     /// The runtime ID of the VM (such as a GUID on Windows), if running.
     fn vm_id(&self) -> Option<String> {
         None
+    }
+    /// Rings `bell` whenever what [`UserAndroid::state`], [`UserAndroid::last_reason`] or
+    /// [`UserAndroid::vm_id`] says may have changed. The watch of the status waits on it
+    /// instead of asking every so often. Nothing rings it for an Android whose state never
+    /// changes.
+    fn ring_on_status_change(&self, bell: &Bell) {
+        let _ = bell;
     }
     /// The app tasks of this Android now, and every change to them from now on. `None` when
     /// this Android does not report its tasks.
@@ -242,6 +264,14 @@ pub trait UserAndroid: Send + Sync {
         Err(TaskRequestError::Failed(
             "this Android does not report its memory".into(),
         ))
+    }
+    /// Rings `bell` whenever what the memory report says of this Android may have changed:
+    /// a new report of the guest's memory, the VM's memory growing or given back, a change of
+    /// state (Doze among them), an app window opening or closing. The watch of the memory, and
+    /// a request that waits for a new report, wait on it instead of asking every so often. An
+    /// Android that tells nothing more rings it where its state changes.
+    fn ring_on_memory_change(&self, bell: &Bell) {
+        self.ring_on_status_change(bell);
     }
     /// Lets this Android be frozen once it has been in Doze a while (`on`), or never, as the
     /// user's freeze setting says.
@@ -277,6 +307,11 @@ pub trait UserAndroid: Send + Sync {
     /// as the user's setting says.
     fn links_in_android(&self, on: bool) {
         let _ = on;
+    }
+    /// The host has just started listening on this Android's device port `port`, so a HAL in
+    /// it that could not reach the port tries again.
+    fn device_port_listening(&self, port: u32) {
+        let _ = port;
     }
     /// The http and https links this Android opens from now on, while they go to the host.
     /// `None` when this Android does not send its links.
@@ -343,6 +378,28 @@ pub trait UserAndroid: Send + Sync {
         let _ = package;
         Err("this computer cannot ask its administrator for root approval".into())
     }
+    /// Asks the computer's administrator once, in this user's session and through the prompt
+    /// su calls use, to let this user's root requests ask only the account's owner. `Ok` names
+    /// who approved; `Err` says why not.
+    fn approve_owner_mode(&self) -> Result<String, String> {
+        Err("this computer cannot ask its administrator for root approval".into())
+    }
+    /// Asks the computer's administrator once, in this user's session and through the prompt
+    /// su calls use, to loosen the computer's app install policy as `what` says. `Ok` names
+    /// who approved; `Err` says why not.
+    fn approve_install_policy(&self, what: &str) -> Result<String, String> {
+        let _ = what;
+        Err("this computer cannot ask its administrator for approval".into())
+    }
+    /// Has this Android decide each install by `policy` and `locks`: the guest's verifier asks
+    /// the host about every install, and the host answers by them from now on.
+    fn set_install_policy(
+        &self,
+        policy: crate::install_policy::InstallPolicy,
+        locks: crate::install_policy::Locks,
+    ) {
+        let _ = (policy, locks);
+    }
     /// The address (a WebDAV URL on the loopback address) the host's file manager opens this
     /// Android's shared storage at. It starts this Android when it is stopped.
     fn android_files(&self) -> Result<String, String> {
@@ -359,10 +416,23 @@ pub trait UserAndroid: Send + Sync {
     fn watch_notifications(&self) -> Option<Receiver<NotificationEvent>> {
         None
     }
-    /// The documents this Android prints from now on. `None` when it does not print on the
-    /// host.
+    /// The print jobs this Android's apps start from now on, and their documents. `None` when
+    /// it does not print on the host.
     fn watch_print_jobs(&self) -> Option<Receiver<PrintEvent>> {
         None
+    }
+    /// Asks the app that prints one of this Android's print jobs for its document laid out as
+    /// `layout`.
+    fn lay_out_print_job(
+        &self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &PrintLayout,
+    ) -> Result<(), TaskRequestError> {
+        let _ = (job_id, layout_id, layout);
+        Err(TaskRequestError::Failed(
+            "this Android does not print on the host".into(),
+        ))
     }
     /// Tells this Android what became of one of its print jobs.
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
@@ -370,6 +440,11 @@ pub trait UserAndroid: Send + Sync {
         Err(TaskRequestError::Failed(
             "this Android does not print on the host".into(),
         ))
+    }
+    /// The client reads a document of one of this Android's print jobs no more, where it lies in
+    /// the memory Android shares for print documents: that memory may carry the next document.
+    fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        let _ = (job_id, layout_id);
     }
     /// The address lookups of this Android's apps from now on. `None` when the host does not
     /// answer them.
@@ -466,6 +541,19 @@ pub trait UserAndroid: Send + Sync {
     }
     /// Client `server` no longer serves this Android's speech and spelling.
     fn language_server_gone(&self, server: u64) {
+        let _ = server;
+    }
+    /// Serves this Android's Bluetooth from now on. `None` when it takes none from the host.
+    fn serve_bluetooth(&self) -> Option<crate::bluetooth::relay::Served> {
+        None
+    }
+    /// A message of client `server`'s for this Android's Bluetooth.
+    fn bluetooth_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
+        let _ = (server, envelope);
+        Err("this Android takes no Bluetooth from the host".into())
+    }
+    /// Client `server` no longer serves this Android's Bluetooth.
+    fn bluetooth_server_gone(&self, server: u64) {
         let _ = server;
     }
     /// The user's host system settings, which this Android follows: its time zone, languages,
@@ -800,7 +888,10 @@ pub trait UserAndroid: Send + Sync {
         None
     }
     /// Asks this Android for everything its log holds now that passes `filter`.
-    fn dump_log(&self, filter: LogFilter) -> Result<Receiver<LogDumpEvent>, TaskRequestError> {
+    fn dump_log(
+        &self,
+        filter: LogFilter,
+    ) -> Result<std::sync::mpsc::Receiver<LogDumpEvent>, TaskRequestError> {
         let _ = filter;
         Err(TaskRequestError::Failed(
             "this Android cannot send its log".into(),
@@ -811,7 +902,9 @@ pub trait UserAndroid: Send + Sync {
         Vec::new()
     }
     /// Asks this Android for its diagnostics.
-    fn collect_diagnostics(&self) -> Result<Receiver<DiagnosticsEvent>, TaskRequestError> {
+    fn collect_diagnostics(
+        &self,
+    ) -> Result<std::sync::mpsc::Receiver<DiagnosticsEvent>, TaskRequestError> {
         Err(TaskRequestError::Failed(
             "this Android cannot gather its diagnostics".into(),
         ))
@@ -935,6 +1028,9 @@ impl UserAndroid for Session {
     fn vm_id(&self) -> Option<String> {
         Session::vm_id(self)
     }
+    fn ring_on_status_change(&self, bell: &Bell) {
+        Session::ring_on_change(self, bell)
+    }
     fn watch_tasks(&self) -> Option<TaskWatch> {
         Some(Session::watch_tasks(self))
     }
@@ -944,13 +1040,18 @@ impl UserAndroid for Session {
     fn log_problem(&self) -> Option<String> {
         Session::log_problem(self)
     }
-    fn dump_log(&self, filter: LogFilter) -> Result<Receiver<LogDumpEvent>, TaskRequestError> {
+    fn dump_log(
+        &self,
+        filter: LogFilter,
+    ) -> Result<std::sync::mpsc::Receiver<LogDumpEvent>, TaskRequestError> {
         Session::dump_log(self, filter).map_err(request_error)
     }
     fn recent_log(&self) -> Vec<LogEntry> {
         Session::recent_log(self)
     }
-    fn collect_diagnostics(&self) -> Result<Receiver<DiagnosticsEvent>, TaskRequestError> {
+    fn collect_diagnostics(
+        &self,
+    ) -> Result<std::sync::mpsc::Receiver<DiagnosticsEvent>, TaskRequestError> {
         Session::collect_diagnostics(self).map_err(request_error)
     }
     fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
@@ -976,6 +1077,9 @@ impl UserAndroid for Session {
     }
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
         Session::request_guest_memory(self).map_err(request_error)
+    }
+    fn ring_on_memory_change(&self, bell: &Bell) {
+        Session::ring_on_memory_change(self, bell)
     }
     fn share_clipboard(&self, on: bool) {
         Session::share_clipboard(self, on)
@@ -1023,6 +1127,15 @@ impl UserAndroid for Session {
     fn language_server_gone(&self, server: u64) {
         Session::language_server_gone(self, server)
     }
+    fn serve_bluetooth(&self) -> Option<crate::bluetooth::relay::Served> {
+        Some(Session::serve_bluetooth(self))
+    }
+    fn bluetooth_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
+        Session::bluetooth_answer(self, server, envelope)
+    }
+    fn bluetooth_server_gone(&self, server: u64) {
+        Session::bluetooth_server_gone(self, server)
+    }
     fn set_system_settings(&self, settings: SystemSettings) {
         Session::set_system_settings(self, settings)
     }
@@ -1034,6 +1147,9 @@ impl UserAndroid for Session {
     }
     fn links_in_android(&self, on: bool) {
         Session::links_in_android(self, on)
+    }
+    fn device_port_listening(&self, port: u32) {
+        Session::device_port_listening(self, port)
     }
     fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
         Session::developer_mode(self, on, port)
@@ -1068,6 +1184,19 @@ impl UserAndroid for Session {
     fn approve_keep_root(&self, package: &str) -> Result<(), String> {
         Session::approve_keep_root(self, package)
     }
+    fn approve_owner_mode(&self) -> Result<String, String> {
+        Session::approve_owner_mode(self)
+    }
+    fn approve_install_policy(&self, what: &str) -> Result<String, String> {
+        Session::approve_install_policy(self, what)
+    }
+    fn set_install_policy(
+        &self,
+        policy: crate::install_policy::InstallPolicy,
+        locks: crate::install_policy::Locks,
+    ) {
+        Session::set_install_policy(self, policy, locks)
+    }
     fn android_files(&self) -> Result<String, String> {
         Session::android_files(self)
     }
@@ -1083,8 +1212,19 @@ impl UserAndroid for Session {
     fn watch_print_jobs(&self) -> Option<Receiver<PrintEvent>> {
         Some(Session::watch_print_jobs(self))
     }
+    fn lay_out_print_job(
+        &self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &PrintLayout,
+    ) -> Result<(), TaskRequestError> {
+        Session::lay_out_print_job(self, job_id, layout_id, layout).map_err(request_error)
+    }
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         Session::print_result(self, job_id, outcome).map_err(request_error)
+    }
+    fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        Session::release_print_document(self, job_id, layout_id)
     }
     fn backup(&self) -> Option<Arc<BackupService>> {
         Session::backup(self)
@@ -1328,6 +1468,12 @@ pub trait UserAndroids: Send + Sync {
     fn existing(&self) -> Vec<(String, Arc<dyn UserAndroid>)> {
         Vec::new()
     }
+    /// Rings `bell` whenever any user's Android changes its state or VM
+    /// ([`UserAndroid::ring_on_status_change`]), and when a user's Android is made, so the
+    /// service's own work that follows every Android sleeps until then.
+    fn ring_on_change(&self, bell: &Bell) {
+        let _ = bell;
+    }
 }
 
 /// The answer to a request to update DSA itself.
@@ -1466,6 +1612,8 @@ pub trait UpdateProgram: Send + Sync {
 pub struct PerUser<F> {
     create: F,
     androids: Mutex<HashMap<String, Arc<dyn UserAndroid>>>,
+    /// The bells of [`UserAndroids::ring_on_change`], given to each Android as it is made.
+    followers: Mutex<Vec<Bell>>,
 }
 
 impl<F> PerUser<F>
@@ -1476,6 +1624,7 @@ where
         PerUser {
             create,
             androids: Mutex::new(HashMap::new()),
+            followers: Mutex::new(Vec::new()),
         }
     }
 }
@@ -1532,6 +1681,16 @@ where
         }
         let android = (self.create)(user)?;
         androids.insert(user.to_string(), Arc::clone(&android));
+        drop(androids);
+        for bell in self
+            .followers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            android.ring_on_status_change(bell);
+            bell.ring();
+        }
         Ok(android)
     }
     fn running(&self) -> Vec<(String, SessionState)> {
@@ -1543,6 +1702,16 @@ where
     }
     fn existing(&self) -> Vec<(String, Arc<dyn UserAndroid>)> {
         self.snapshot()
+    }
+    fn ring_on_change(&self, bell: &Bell) {
+        // Kept first, so an Android made meanwhile gets it either way.
+        self.followers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(bell.clone());
+        for (_, android) in self.snapshot() {
+            android.ring_on_status_change(bell);
+        }
     }
 }
 
@@ -1706,6 +1875,8 @@ fn gamepad_from_wire(event: types::GamepadEvent) -> Option<GamepadEvent> {
             left_trigger: trigger(state.left_trigger),
             right_trigger: trigger(state.right_trigger),
         }),
+        // The list for the Games page, which the connection takes apart.
+        Event::Inventory(_) => return None,
     })
 }
 
@@ -1935,6 +2106,15 @@ fn installed_from_wire(installed: types::InstalledApps) -> Option<Vec<AppInfo>> 
         .then(|| installed.apps.into_iter().map(app_from_wire).collect())
 }
 
+/// What `android` has of the packages Google Play and microG both take, with the certificates
+/// each is really signed with.
+fn play_packages(android: &dyn UserAndroid) -> Result<PlayPackages, TaskRequestError> {
+    Ok(PlayPackages {
+        services: android.package_state(alt_stores::PLAY_SERVICES_PACKAGE)?,
+        store: android.package_state(alt_stores::PLAY_STORE_PACKAGE)?,
+    })
+}
+
 /// The installed apps among `events`, if the Android has said which it has.
 fn installed_of(events: Vec<TaskEvent>) -> Option<Vec<AppInfo>> {
     events.into_iter().find_map(|event| match event {
@@ -1956,83 +2136,351 @@ fn tasks_from_wire(tasks: types::Tasks) -> TaskList {
     }
 }
 
-/// How often a watching connection looks for its client having gone away while no task
-/// changes.
-const WATCH_POLL: Duration = Duration::from_millis(100);
+/// The sending half of a stream to a client, shared by the thread that sends what the host
+/// has for the client and the thread that answers what the client sends, so their frames
+/// never interleave.
+#[derive(Clone)]
+pub(crate) struct Outbox(Arc<Mutex<Box<dyn FrameSender>>>);
 
-/// How long a connection that carries the clipboard waits for the client before it looks
-/// for text from Android again.
-const CLIPBOARD_POLL: Duration = Duration::from_millis(50);
+impl Outbox {
+    /// Sends `body`. False once the client cannot be reached.
+    pub(crate) fn send(&self, body: Body) -> bool {
+        self.frame(&encode(&Envelope { body: Some(body) }))
+    }
 
-/// How long a connection that serves speech and spelling waits for the client's answers
-/// before it passes on the Android's next requests: a spelling request waits at most this.
-const LANGUAGE_POLL: Duration = Duration::from_millis(10);
+    fn frame(&self, frame: &[u8]) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(frame)
+            .is_ok()
+    }
+}
+
+/// Carries a stream with a client both ways until either side ends it.
+///
+/// `outbound` runs on a thread of its own, once at the start and again each time `bell` rings
+/// (every queue it reads rings it, [`crate::queue::Receiver::ring`]): it sends what the host
+/// has for the client, and returns false once the stream is over on the host's side, which
+/// closes the connection. This thread waits for the client's frames with no time limit and
+/// hands each to `inbound`, which returns false to end the stream; the client going away ends
+/// it too, and closes the bell, which ends the other thread. Neither thread wakes for anything
+/// else. `what` says what the stream does, for the log.
+pub(crate) fn carry_stream(
+    mut connection: Box<dyn Connection>,
+    peer: &Peer,
+    what: &str,
+    bell: Bell,
+    outbound: impl FnMut(&Outbox) -> bool + Send,
+    mut inbound: impl FnMut(Vec<u8>, &Outbox) -> bool,
+) {
+    let split = match (connection.try_clone_sender(), connection.closer()) {
+        (Some(sender), Ok(closer)) => Some((sender, closer)),
+        _ => None,
+    };
+    let Some((sender, closer)) = split else {
+        eprintln!(
+            "local API: the connection of a client of {} that {what} cannot send while it \
+             receives; closing it",
+            peer.user
+        );
+        connection.close();
+        return;
+    };
+    let outbox = Outbox(Arc::new(Mutex::new(sender)));
+    thread::scope(|scope| {
+        let ringing = bell.clone();
+        let sending = outbox.clone();
+        let mut outbound = outbound;
+        let spawned = thread::Builder::new()
+            .name("dsa-host-api-out".into())
+            .spawn_scoped(scope, move || {
+                let mut seen = 0;
+                while outbound(&sending) {
+                    if !ringing.wait(&mut seen) {
+                        return;
+                    }
+                }
+                closer.close();
+            });
+        if let Err(why) = spawned {
+            eprintln!(
+                "local API: could not start the thread that sends to a client of {} that {what} \
+                 ({why}); closing its connection",
+                peer.user
+            );
+            return;
+        }
+        loop {
+            match connection.recv(None) {
+                Ok(frame) => {
+                    if !inbound(frame, &outbox) {
+                        break;
+                    }
+                }
+                Err(TransportError::Timeout) => {}
+                Err(_) => break,
+            }
+        }
+        bell.close();
+    });
+    connection.close();
+}
+
+/// What `outbound` of a stream that only passes on a queue does with it: hands each item to
+/// `send` until the queue is empty (true: wait for more) or ends (false: the stream is over).
+/// `send` returns false when the client cannot be reached.
+pub(crate) fn pass_on<T>(queue: &Receiver<T>, mut send: impl FnMut(T) -> bool) -> bool {
+    loop {
+        match queue.try_recv() {
+            Ok(item) => {
+                if !send(item) {
+                    return false;
+                }
+            }
+            Err(TryRecvError::Empty) => return true,
+            Err(TryRecvError::Disconnected) => return false,
+        }
+    }
+}
+
+/// The time a stream's `next` waits that has no limit: it returns only with what comes, when
+/// the stream ends, or when its closer is used.
+pub const UNTIL_CLOSED: Duration = Duration::MAX;
+
+/// The time limit a client's read passes to the transport: none for [`UNTIL_CLOSED`].
+pub(crate) fn wait_limit(timeout: Duration) -> Option<Duration> {
+    (timeout != UNTIL_CLOSED).then_some(timeout)
+}
+
+/// The sending half of a stream from the service, from its `sender`: one thread sends on it
+/// while another waits in the stream's `next`.
+pub struct StreamSender(Box<dyn FrameSender>);
+
+impl StreamSender {
+    /// Sends `body` on the stream.
+    pub fn send(&mut self, body: Body) -> Result<(), ClientError> {
+        self.0
+            .send(&encode(&Envelope { body: Some(body) }))
+            .map_err(ClientError::Transport)
+    }
+
+    /// Says that the host's clipboard got `clip`, as [`ClipboardStream::send`] and
+    /// [`ClipboardStream::send_image`] do.
+    pub fn send_clip(&mut self, clip: &Clip) -> Result<(), ClientError> {
+        match clip {
+            Clip::Text(text) => self.send(Body::ClipboardText(types::ClipboardText {
+                text: text.clone(),
+            })),
+            Clip::Image(png) => {
+                crate::clipboard::check_image(png).map_err(ClientError::Malformed)?;
+                self.send(Body::ClipboardImage(types::ClipboardImage {
+                    png: png.to_vec(),
+                }))
+            }
+        }
+    }
+
+    /// Sends the host's speech and spelling answer, as [`LanguageServiceStream::send`] does.
+    pub fn send_language(&mut self, answer: &control::Envelope) -> Result<(), ClientError> {
+        self.send(Body::LanguageServiceFrame(types::LanguageServiceFrame {
+            control: dsa_protocol::encode(answer),
+        }))
+    }
+
+    /// Sends a Bluetooth message of the host, as [`BluetoothServiceStream::send`] does.
+    pub fn send_bluetooth(&mut self, message: &control::Envelope) -> Result<(), ClientError> {
+        self.send(Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
+            control: dsa_protocol::encode(message),
+        }))
+    }
+}
+
+/// Gives the client streams the two handles a follower needs to wait in `next` with no time
+/// limit: one that ends the wait from another thread, and one that sends meanwhile.
+macro_rules! stream_handles {
+    ($($stream:ty),*) => {
+        $(impl $stream {
+            /// Ends this stream from another thread: a `next` waiting now returns an error at
+            /// once, and so does every later one.
+            pub fn closer(&self) -> Result<Closer, ClientError> {
+                self.connection.closer().map_err(ClientError::Transport)
+            }
+
+            /// A handle that sends on this stream from another thread while this one waits in
+            /// `next`. An error for a transport that cannot share a connection.
+            pub fn sender(&self) -> Result<StreamSender, ClientError> {
+                self.connection
+                    .try_clone_sender()
+                    .map(StreamSender)
+                    .ok_or_else(|| {
+                        ClientError::Transport(TransportError::Unsupported(
+                            "this connection cannot send while another thread receives".into(),
+                        ))
+                    })
+            }
+        })*
+    };
+}
+
+stream_handles!(
+    TaskStream,
+    NotificationStream,
+    ClipboardStream,
+    LanguageServiceStream,
+    BluetoothServiceStream,
+    LocationStream,
+    GeocodeStream,
+    ShareStream,
+    PrintStream,
+    LinkStream,
+    WidgetStream,
+    StatusStream,
+    MemoryStream,
+    PasskeyCeremonyWatch,
+    BackgroundStream,
+    crate::app_audio::AppAudioStream
+);
+
+/// What `inbound` of a stream the client sends nothing on does with a frame: one that cannot
+/// be read is dropped, anything else closes the connection.
+fn nothing_expected(frame: &[u8], peer: &Peer, what: &str) -> bool {
+    match decode(frame) {
+        Ok(_) => {
+            eprintln!(
+                "local API: a client of {} sent something on a connection that {what}; closing \
+                 its connection",
+                peer.user
+            );
+            false
+        }
+        Err(error) => {
+            eprintln!(
+                "local API: a client of {} sent an unreadable frame on a connection that {what} \
+                 ({error}); dropping it",
+                peer.user
+            );
+            true
+        }
+    }
+}
 
 /// Carries the speech and spelling of `android` between it and the client on `connection`,
 /// until either goes away.
 fn carry_language(
-    connection: &mut dyn Connection,
+    connection: Box<dyn Connection>,
     peer: &Peer,
     android: &dyn UserAndroid,
     served: &crate::language::relay::Served,
 ) {
-    loop {
-        loop {
-            match served.requests.try_recv() {
-                Ok(request) => {
-                    let frame = Body::LanguageServiceFrame(types::LanguageServiceFrame {
-                        control: dsa_protocol::encode(&request),
-                    });
-                    if send(connection, frame).is_err() {
-                        return;
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    connection.close();
-                    return;
-                }
-            }
-        }
-        let frame = match connection.recv(Some(LANGUAGE_POLL)) {
-            Ok(frame) => frame,
-            Err(TransportError::Timeout) => continue,
-            Err(_) => return,
-        };
-        let carried = match decode(&frame) {
-            Ok(Envelope {
-                body: Some(Body::LanguageServiceFrame(frame)),
-            }) => dsa_protocol::decode(&frame.control).map_err(|e| e.to_string()),
-            Ok(_) => {
-                eprintln!(
-                    "local API: a client of {} sent something other than speech or spelling on a \
-                     connection that serves them; closing its connection",
-                    peer.user
-                );
-                connection.close();
-                return;
-            }
-            Err(error) => Err(error.to_string()),
-        };
-        match carried {
-            Ok(envelope) => {
-                if let Err(why) = android.language_answer(served.id, envelope) {
+    let bell = Bell::new();
+    served.requests.ring(&bell);
+    carry_stream(
+        connection,
+        peer,
+        "serves speech and spelling",
+        bell,
+        |out| {
+            pass_on(&served.requests, |request| {
+                out.send(Body::LanguageServiceFrame(types::LanguageServiceFrame {
+                    control: dsa_protocol::encode(&request),
+                }))
+            })
+        },
+        |frame, _| {
+            let carried = match decode(&frame) {
+                Ok(Envelope {
+                    body: Some(Body::LanguageServiceFrame(frame)),
+                }) => dsa_protocol::decode(&frame.control).map_err(|e| e.to_string()),
+                Ok(_) => {
                     eprintln!(
-                        "local API: a client of {} sent what Android did not ask for ({why}); \
-                         closing its connection",
+                        "local API: a client of {} sent something other than speech or spelling \
+                         on a connection that serves them; closing its connection",
                         peer.user
                     );
-                    connection.close();
-                    return;
+                    return false;
                 }
+                Err(error) => Err(error.to_string()),
+            };
+            match carried {
+                Ok(envelope) => {
+                    if let Err(why) = android.language_answer(served.id, envelope) {
+                        eprintln!(
+                            "local API: a client of {} sent what Android did not ask for \
+                             ({why}); closing its connection",
+                            peer.user
+                        );
+                        return false;
+                    }
+                }
+                Err(why) => eprintln!(
+                    "local API: a client of {} sent an unreadable frame on a connection that \
+                     serves speech and spelling ({why}); dropping it",
+                    peer.user
+                ),
             }
-            Err(why) => eprintln!(
-                "local API: a client of {} sent an unreadable frame on a connection that serves \
-                 speech and spelling ({why}); dropping it",
-                peer.user
-            ),
-        }
-    }
+            true
+        },
+    );
+}
+
+/// Carries the Bluetooth of `android` between it and the client on `connection`, until either
+/// goes away.
+fn carry_bluetooth(
+    connection: Box<dyn Connection>,
+    peer: &Peer,
+    android: &dyn UserAndroid,
+    served: &crate::bluetooth::relay::Served,
+) {
+    let bell = Bell::new();
+    served.requests.ring(&bell);
+    carry_stream(
+        connection,
+        peer,
+        "serves Bluetooth",
+        bell,
+        |out| {
+            pass_on(&served.requests, |request| {
+                out.send(Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
+                    control: dsa_protocol::encode(&request),
+                }))
+            })
+        },
+        |frame, _| {
+            let carried = match decode(&frame) {
+                Ok(Envelope {
+                    body: Some(Body::BluetoothServiceFrame(frame)),
+                }) => dsa_protocol::decode(&frame.control).map_err(|e| e.to_string()),
+                Ok(_) => {
+                    eprintln!(
+                        "local API: a client of {} sent something other than Bluetooth on a \
+                         connection that serves it; closing its connection",
+                        peer.user
+                    );
+                    return false;
+                }
+                Err(error) => Err(error.to_string()),
+            };
+            match carried {
+                Ok(envelope) => {
+                    if let Err(why) = android.bluetooth_answer(served.id, envelope) {
+                        eprintln!(
+                            "local API: a client of {} sent a Bluetooth message the host never \
+                             sends ({why}); closing its connection",
+                            peer.user
+                        );
+                        return false;
+                    }
+                }
+                Err(why) => eprintln!(
+                    "local API: a client of {} sent an unreadable frame on a connection that \
+                     serves Bluetooth ({why}); dropping it",
+                    peer.user
+                ),
+            }
+            true
+        },
+    );
 }
 
 /// How long the service waits for the next piece of an APK a client sends. A client reads the
@@ -2046,19 +2494,6 @@ const INSTALL_ANSWER_WAIT: Duration = Duration::from_secs(30 * 60);
 /// How long a client waits for the service to say where the Google apps stand: the service
 /// asks the running Android, and its agent for the device's Android ID.
 const GAPPS_ANSWER_WAIT: Duration = Duration::from_secs(30);
-
-/// How long a connection that carries links waits for its client before it looks for links
-/// again.
-const LINK_POLL: Duration = Duration::from_millis(100);
-
-/// How long a connection that watches an accessibility tree waits for its client's next action
-/// before it looks for news from Android again, on a transport that cannot send from a second
-/// thread. A tree waits at most this long, so a screen reader hears a focus move within it.
-const ACCESSIBILITY_POLL: Duration = Duration::from_millis(5);
-
-/// How long a watch whose trees go out on a thread of their own waits for its client before it
-/// checks that thread is still running. A tree never waits for this: it goes out as it comes.
-const ACCESSIBILITY_END_CHECK: Duration = Duration::from_millis(250);
 
 /// How long the service waits for the next piece of a file a client sends. A client reads
 /// the file before it starts, so a gap this long means it is stuck or gone.
@@ -2131,6 +2566,11 @@ pub struct ServiceFacts {
 /// service runs, so the service asks each time a client reads the settings.
 pub type AndroidVersionSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
+/// Says whether the computer's authorization service, at its default settings, keeps no record
+/// of which administrator approved a root request (polkit after 126 on Linux). The platform
+/// keeps the answer up to date from the system's own events; this only reads it.
+pub type ApproverRecordSource = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// The settings as the service reported them, with what it says about itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsReport {
@@ -2151,9 +2591,59 @@ pub struct SettingsReport {
     /// mode is on, "unavailable" while root elevation is off, and empty while developer mode is
     /// off (adb is closed) or from a service that does not report it.
     pub adb_shell_root: String,
+    /// How the caller's root requests are approved: "admin" or "owner". Empty from a service
+    /// that does not report it.
+    pub root_approval: String,
+    /// Whether the computer's authorization service, at its default settings, keeps no record
+    /// of which administrator approved a root request, so a client says so and how to turn the
+    /// record on (`ui_text::root_approval::approver_unrecorded_notice`). Only a Linux service
+    /// sets it.
+    pub root_approver_unrecorded: bool,
     /// The root certificates added to the computer that the caller's Android is given while
     /// `settings.host_certificates` is on. Empty from a service that does not report them.
     pub imported_certificates: Vec<crate::host_certificates::ImportedCertificate>,
+    /// The install policy, and what the organization's policy manages.
+    pub install: InstallPolicyReport,
+}
+
+/// The install policy as the service reports it with the settings, and what the
+/// organization's policy manages on the computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallPolicyReport {
+    pub policy: crate::install_policy::InstallPolicy,
+    /// The settings the organization's policy decides, by the names `dsa settings set` takes.
+    pub managed: Vec<String>,
+    /// Whether the alternative stores and microG may be installed.
+    pub alternative_stores_allowed: bool,
+    /// Whether Google Play may be installed and used.
+    pub google_play_allowed: bool,
+}
+
+impl Default for InstallPolicyReport {
+    /// What a service older than the install policy means: open, nothing managed, nothing
+    /// locked.
+    fn default() -> InstallPolicyReport {
+        InstallPolicyReport {
+            policy: Default::default(),
+            managed: Vec::new(),
+            alternative_stores_allowed: true,
+            google_play_allowed: true,
+        }
+    }
+}
+
+impl InstallPolicyReport {
+    /// Whether the organization's policy decides the setting `name`.
+    pub fn is_managed(&self, name: &str) -> bool {
+        self.managed.iter().any(|managed| managed == name)
+    }
+
+    /// The locks the install rule applies, as the service reported them.
+    pub fn locks(&self) -> crate::install_policy::Locks {
+        crate::install_policy::Locks {
+            alternative_stores: self.alternative_stores_allowed,
+        }
+    }
 }
 
 /// How a user's Android reaches the network.
@@ -2294,9 +2784,15 @@ pub struct GappsStatus {
     pub guest: Option<GuestGapps>,
     /// What is installed applies only once Android starts again.
     pub restart_needed: bool,
-    /// The installed package's image was made by an older DSA and cannot be made again here,
-    /// so Android starts without Google's apps until the user installs Google Play again.
+    /// The installed package's image was made by an older DSA or is lost, so Android starts
+    /// without Google's apps, and the service could not make it again: it could not download
+    /// the builds again (it tries again later) or make the image of them. Installing Google
+    /// Play does it at once.
     pub reinstall_needed: bool,
+    /// The installed package's image holds its own Google Play services on an Android where
+    /// they do not work ([`GappsPackage::services_update_needed`]): Google sign-in fails until
+    /// it is made again.
+    pub services_update_needed: bool,
 }
 
 impl GappsStatus {
@@ -2313,7 +2809,20 @@ impl GappsStatus {
                 source: package.source.clone(),
                 md5: package.md5.clone(),
                 image_format: package.image_format,
+                services: package
+                    .services
+                    .as_ref()
+                    .map(|services| types::GappsServices {
+                        version: services.version.clone(),
+                        android_version: services.android_version.clone(),
+                        sdk: services.sdk,
+                        file: services.file.clone(),
+                        source: services.source.clone(),
+                        md5: services.md5.clone(),
+                        services_version: services.services_version.clone(),
+                    }),
             }),
+            services_update_needed: self.services_update_needed,
             reinstall_needed: self.reinstall_needed,
             guest_known: self.guest.is_some(),
             guest_installed: guest.installed,
@@ -2339,6 +2848,15 @@ impl GappsStatus {
                 source: package.source,
                 md5: package.md5,
                 image_format: package.image_format,
+                services: package.services.map(|services| gapps::ServicesPackage {
+                    version: services.version,
+                    android_version: services.android_version,
+                    sdk: services.sdk,
+                    file: services.file,
+                    source: services.source,
+                    md5: services.md5,
+                    services_version: services.services_version,
+                }),
             }),
             guest: status.guest_known.then_some(GuestGapps {
                 installed: status.guest_installed,
@@ -2351,6 +2869,7 @@ impl GappsStatus {
             }),
             restart_needed: status.restart_needed,
             reinstall_needed: status.reinstall_needed,
+            services_update_needed: status.services_update_needed,
         }
     }
 }
@@ -2362,13 +2881,189 @@ const ADDON_UPKEEP_POLL: Duration = Duration::from_secs(2);
 /// stand, before that boot goes without it.
 const ADDON_UPKEEP_TRIES: u32 = 30;
 
+/// Deletes the Google apps image a DSA from before the add-on disk left on `user`'s Android
+/// disk, `android`, which is of no more use.
+fn remove_gapps_left_on_data(user: &str, android: &dyn UserAndroid) {
+    match android.remove_gapps() {
+        Ok(_) => eprintln!(
+            "gapps: deleted the Google apps image an older DSA left on {user}'s Android disk"
+        ),
+        Err(InstallError::NotRunning(why) | InstallError::Refused(why)) => eprintln!(
+            "gapps: {user}'s Android did not delete the Google apps image an older DSA left on \
+             its disk ({why}); it goes at a later start"
+        ),
+    }
+}
+
+/// How long the service waits before it tries again to download the builds a user's Google apps
+/// image is made again from, when it could not (no connection, the file host failed).
+const GAPPS_RETRY: Duration = Duration::from_secs(15 * 60);
+
+/// How making a user's Google apps image again went, the last time it did not succeed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GappsRebuildFailed {
+    /// The builds could not be downloaded. The image the user has stays in use, and the thread
+    /// making it again tries again after [`GAPPS_RETRY`].
+    Retrying,
+    /// The builds were downloaded, but no image could be made of them or put on the add-on
+    /// disk. Since each try downloads the builds again, the service does not try again until it
+    /// starts again, or the user installs Google Play.
+    Refused,
+}
+
+/// How a thread making a user's Google apps image again ended.
+enum GappsRebuildEnd {
+    /// The image is on the add-on disk.
+    Made,
+    /// Nothing is left to do: the user installed or removed Google Play meanwhile, or the
+    /// service is gone.
+    Left,
+    /// See [`GappsRebuildFailed::Refused`].
+    Refused,
+}
+
+/// Makes `user`'s Google apps image again for their installed `package`, on a thread of its
+/// own ([`HostApiService::start_gapps_rebuild`]). Nothing is kept once an image is made, so
+/// first, without holding the service or any lock, it downloads the newest builds for `target`
+/// (the guest's API level and architecture) again. Then, holding the lock on add-on changes, it
+/// makes the image of them, unless the user changed or removed Google Play meanwhile, and the
+/// builds are deleted. When the download fails, the image the user has stays in use, and it
+/// tries again after the service's retry wait, for as long as the record stays the same.
+fn rebuild_gapps_apart(
+    service: &std::sync::Weak<HostApiService>,
+    user: &str,
+    package: &GappsPackage,
+    target: gapps::Target,
+) -> GappsRebuildEnd {
+    if package.outdated() || !package.services_update_needed() {
+        eprintln!(
+            "gapps: {user}'s Google apps image (LiteGapps {} {}) is of an older format or lost; \
+             DSA keeps no build, so it downloads LiteGapps' newest builds for {} Android at API \
+             level {} again to make it again",
+            package.variant, package.version, target.arch, target.sdk
+        );
+    } else {
+        eprintln!(
+            "gapps: {user}'s Google apps image (LiteGapps {} {} for Android {}) holds Google Play \
+             services that do not work on that Android; DSA keeps no build, so it downloads \
+             LiteGapps' newest builds for {} Android at API level {} and the next Android \
+             version again, to make it again with Google Play services from the latter",
+            package.variant, package.version, package.android_version, target.arch, target.sdk
+        );
+    }
+    loop {
+        let Some((source, retry)) = service
+            .upgrade()
+            .and_then(|service| Some((service.gapps.clone()?, service.gapps_retry)))
+        else {
+            return GappsRebuildEnd::Left;
+        };
+        // This logs what it downloads, and that it is deleted once the image is made.
+        let downloaded = source.download_again(user, &target, &mut |_| {});
+        let Some(running) = service.upgrade() else {
+            return GappsRebuildEnd::Left;
+        };
+        let downloaded = match downloaded {
+            Ok(downloaded) => downloaded,
+            Err(why) => {
+                eprintln!(
+                    "gapps: the builds to make {user}'s Google apps image again could not be \
+                     downloaded ({why}); the image they have stays in use, and DSA tries again \
+                     in {} minutes",
+                    retry.as_secs().div_ceil(60)
+                );
+                running
+                    .gapps_rebuild_failed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(user.to_string(), GappsRebuildFailed::Retrying);
+                drop(running);
+                if !wait_to_retry_gapps(service, user, package, retry) {
+                    return GappsRebuildEnd::Left;
+                }
+                continue;
+            }
+        };
+        let Some((store, _)) = &running.settings else {
+            return GappsRebuildEnd::Left;
+        };
+        let _change = running
+            .addon_change
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match store.gapps(user) {
+            Ok(now) if now.as_ref() == Some(package) => {}
+            Ok(_) => {
+                eprintln!(
+                    "gapps: {user} installed or removed Google Play while their image was being \
+                     made again; it is left as they made it"
+                );
+                return GappsRebuildEnd::Left;
+            }
+            Err(why) => {
+                eprintln!("gapps: {user}'s Google apps are not known ({why})");
+                return GappsRebuildEnd::Refused;
+            }
+        }
+        let disk = match running.addon_disk(user) {
+            Ok(disk) => disk,
+            Err(why) => {
+                eprintln!("gapps: {user}'s Google apps image cannot be made again now: {why}");
+                return GappsRebuildEnd::Refused;
+            }
+        };
+        if !running.rebuild_gapps(user, &**store, &source, &disk, downloaded) {
+            return GappsRebuildEnd::Refused;
+        }
+        // A copy an older DSA left on the Android disk is of no more use.
+        if let Ok(android) = running.androids.android(user) {
+            if android.gapps().is_some_and(|guest| guest.left_on_data) {
+                remove_gapps_left_on_data(user, &*android);
+            }
+        }
+        return GappsRebuildEnd::Made;
+    }
+}
+
+/// Waits `wait` before the next try at downloading the builds for `user`'s image, looking now and
+/// then whether there is still something to try for. `false` when there is not: the service is
+/// gone, or the user installed or removed Google Play meanwhile, so their record is no longer
+/// `package`.
+fn wait_to_retry_gapps(
+    service: &std::sync::Weak<HostApiService>,
+    user: &str,
+    package: &GappsPackage,
+    wait: Duration,
+) -> bool {
+    let until = Instant::now() + wait;
+    loop {
+        let Some(running) = service.upgrade() else {
+            return false;
+        };
+        let same = running.settings.as_ref().is_some_and(|(store, _)| {
+            store
+                .gapps(user)
+                .is_ok_and(|now| now.as_ref() == Some(package))
+        });
+        drop(running);
+        if !same {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= until {
+            return true;
+        }
+        thread::sleep((until - now).min(Duration::from_secs(5)));
+    }
+}
+
 /// Runs each boot's upkeep of the add-ons ([`HostApiService::addon_upkeep`]) once that boot
 /// reaches its desktop, until `stop` is set or the service is gone. A user's boot counts as new
 /// again once their Android leaves the running states.
-fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Arc<AtomicBool>) {
+fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Stop) {
     let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut tries: HashMap<String, u32> = HashMap::new();
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.is_stopped() {
         let Some(running) = service.upgrade() else {
             return;
         };
@@ -2398,7 +3093,9 @@ fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Arc<AtomicB
             }
         }
         drop(running);
-        thread::sleep(ADDON_UPKEEP_POLL);
+        if stop.wait_timeout(ADDON_UPKEEP_POLL) {
+            return;
+        }
     }
 }
 
@@ -2408,6 +3105,7 @@ fn gapps_progress_to_wire(progress: gapps::Progress) -> types::GappsProgress {
         gapps::Stage::Downloading => types::GappsStage::Downloading,
         gapps::Stage::Building => types::GappsStage::Building,
         gapps::Stage::Sending => types::GappsStage::Sending,
+        gapps::Stage::DownloadingServices => types::GappsStage::DownloadingServices,
     };
     types::GappsProgress {
         stage: stage as i32,
@@ -2422,6 +3120,7 @@ fn gapps_progress_from_wire(progress: &types::GappsProgress) -> Option<gapps::Pr
         types::GappsStage::Downloading => gapps::Stage::Downloading,
         types::GappsStage::Building => gapps::Stage::Building,
         types::GappsStage::Sending => gapps::Stage::Sending,
+        types::GappsStage::DownloadingServices => gapps::Stage::DownloadingServices,
         types::GappsStage::Unspecified => return None,
     };
     Some(gapps::Progress {
@@ -2506,7 +3205,12 @@ pub struct HostApiService {
     androids: Arc<dyn UserAndroids>,
     program: Option<Arc<dyn UpdateProgram>>,
     settings: Option<(Arc<dyn SettingsStore>, ServiceFacts)>,
+    /// The organization's policy the settings follow, for the settings it decides.
+    org_policy: Option<Arc<crate::org_policy::OrganizationPolicy>>,
     android_version: Option<AndroidVersionSource>,
+    /// Says whether the computer's authorization service keeps no record of the approving
+    /// administrator at its default settings; reported with the settings.
+    root_approver_unrecorded: Option<ApproverRecordSource>,
     /// Reports each user's network with the settings.
     network: Option<NetworkSource>,
     hello: types::Hello,
@@ -2540,12 +3244,59 @@ pub struct HostApiService {
     /// needs done for them), so a boot's upkeep never takes an image another change just put on
     /// the add-on disk for one it must remove.
     addon_change: Mutex<()>,
+    /// The VM of each user's Android that was running when their Google apps image was last
+    /// replaced (an install, or a boot's upkeep making it again), so the status says that VM must
+    /// start again before the new image applies, even when it has Google's apps laid over
+    /// already.
+    gapps_replaced: Mutex<HashMap<String, String>>,
+    /// The users whose Google apps image this service tried to make again at a boot
+    /// ([`gapps::Upkeep::Rebuild`], [`gapps::Upkeep::ReplaceServices`]) and could not, and how
+    /// that went: their status then says so, and a refused one is not tried again (downloading
+    /// the builds again at every boot) until the service starts again. An install or a removal
+    /// clears it.
+    gapps_rebuild_failed: Mutex<HashMap<String, GappsRebuildFailed>>,
+    /// How long a user's image waits before the builds are downloaded again when they could
+    /// not be ([`GAPPS_RETRY`]).
+    gapps_retry: Duration,
+    /// The users whose Google apps image is being made again on a thread of its own
+    /// ([`start_gapps_rebuild`](Self::start_gapps_rebuild)), so a later boot does not start a
+    /// second one.
+    gapps_rebuilding: Mutex<std::collections::HashSet<String>>,
     /// The default ARM translation package of the image each user's Android starts from.
     default_arm_translation: Option<DefaultArmTranslationSource>,
     /// What each user's window manager last said about the host's touch gestures, by user.
     touch_gestures: Mutex<HashMap<String, TouchGesturesState>>,
     /// What each user's window manager last said its graphics renderer runs on, by user.
     graphics: Mutex<HashMap<String, GraphicsState>>,
+    /// The controllers each user's window manager sees, for the Games page.
+    gamepad_hub: crate::gamepads::GamepadHub,
+    /// The connections that watch each user's key maps.
+    key_map_watchers: games::Watchers,
+    /// The connections that watch each user's controllers for the Games page.
+    gamepad_watchers: games::Watchers,
+    /// Each save of settings, which the watches of the status pass on.
+    settings_saves: Arc<SettingsSaves>,
+}
+
+/// The saves of settings through this service, for the watches of the status: how many there
+/// have been, and the bells of the watches waiting for the next. Every save rings every watch,
+/// since the machine's settings belong to every user; a watch only says that settings were
+/// saved, and its client reads its own again.
+#[derive(Default)]
+struct SettingsSaves {
+    count: std::sync::atomic::AtomicU64,
+    bells: crate::queue::Bells,
+}
+
+impl SettingsSaves {
+    fn saved(&self) {
+        self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.bells.ring();
+    }
+
+    fn count(&self) -> u64 {
+        self.count.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 /// Says what the build of the image a user's Android starts from is, by user.
@@ -2568,7 +3319,9 @@ impl HostApiService {
             androids,
             program: None,
             settings: None,
+            org_policy: None,
             android_version: None,
+            root_approver_unrecorded: None,
             network: None,
             hello: local_hello(Role::Service, build),
             handshake_timeout: Duration::from_secs(5),
@@ -2588,9 +3341,17 @@ impl HostApiService {
             gapps: None,
             addon_disks: None,
             addon_change: Mutex::new(()),
+            gapps_replaced: Mutex::new(HashMap::new()),
+            gapps_rebuild_failed: Mutex::new(HashMap::new()),
+            gapps_retry: GAPPS_RETRY,
+            gapps_rebuilding: Mutex::new(std::collections::HashSet::new()),
             default_arm_translation: None,
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
+            gamepad_hub: crate::gamepads::GamepadHub::default(),
+            key_map_watchers: games::Watchers::default(),
+            gamepad_watchers: games::Watchers::default(),
+            settings_saves: Arc::new(SettingsSaves::default()),
         }
     }
 
@@ -2607,6 +3368,13 @@ impl HostApiService {
     /// Installs Google Play for users who ask, downloading it through `source`.
     pub fn with_gapps(mut self, source: gapps::Source) -> HostApiService {
         self.gapps = Some(Arc::new(source));
+        self
+    }
+
+    /// Waits `wait`, not [`GAPPS_RETRY`], before downloading again the builds a user's Google
+    /// apps image is made again from, when they could not be downloaded.
+    pub fn with_gapps_retry(mut self, wait: Duration) -> HostApiService {
+        self.gapps_retry = wait;
         self
     }
 
@@ -2721,6 +3489,74 @@ impl HostApiService {
         self
     }
 
+    /// Follows the organization's `policy`: the settings report the settings it decides as
+    /// managed, the service refuses to change them, and each change of the policy reaches every
+    /// running Android at once (the install policy, root elevation and developer mode), without
+    /// a restart. The settings store given to [`Self::with_settings`] must be a
+    /// [`crate::org_policy::ManagedSettings`] over the same policy, so what it decides wins
+    /// everywhere the settings are read.
+    pub fn with_organization_policy(
+        mut self,
+        policy: Arc<crate::org_policy::OrganizationPolicy>,
+    ) -> HostApiService {
+        if let Some((store, _)) = &self.settings {
+            let store = Arc::clone(store);
+            let androids = Arc::clone(&self.androids);
+            let saves = Arc::clone(&self.settings_saves);
+            policy.on_change(Box::new(move |_, _| {
+                for (user, android) in androids.existing() {
+                    apply_managed(android.as_ref(), store.as_ref(), &user);
+                }
+                // What the settings report changed, so every watch of the status says so and
+                // the settings apps show the new locks without asking on a timer.
+                saves.saved();
+            }));
+        }
+        self.org_policy = Some(policy);
+        self
+    }
+
+    /// The organization's policy as it stands; none when the service follows none.
+    fn org_policy_now(&self) -> crate::org_policy::OrgPolicy {
+        self.org_policy
+            .as_ref()
+            .map(|policy| policy.current())
+            .unwrap_or_default()
+    }
+
+    /// The install policy, the settings the organization manages and the locks, into `wire`.
+    fn install_policy_now(&self, store: &dyn SettingsStore, wire: &mut types::Settings) {
+        let policy = store.install_policy().unwrap_or_else(|why| {
+            eprintln!("local API: {why}");
+            Default::default()
+        });
+        wire.install_policy = policy.mode.code().to_string();
+        wire.install_allowlist = policy.allowlist_text();
+        wire.managed = self
+            .org_policy_now()
+            .managed()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let locks = store.locks();
+        wire.alternative_stores_allowed = locks.alternative_stores_allowed();
+        wire.google_play_allowed = locks.google_play_allowed();
+    }
+
+    /// Reports with the settings whether the computer's authorization service keeps no
+    /// record of the approving administrator, as `source` says.
+    pub fn with_approver_record(mut self, source: ApproverRecordSource) -> HostApiService {
+        self.root_approver_unrecorded = Some(source);
+        self
+    }
+
+    /// Whether the approving administrator goes unrecorded, as the platform last found it.
+    fn approver_unrecorded_now(&self) -> bool {
+        self.root_approver_unrecorded
+            .as_ref()
+            .is_some_and(|source| source())
+    }
+
     /// Reports each user's network, as `source` gives it, with the settings.
     pub fn with_network(mut self, source: NetworkSource) -> HostApiService {
         self.network = Some(source);
@@ -2736,11 +3572,17 @@ impl HostApiService {
         facts
     }
 
-    /// Accepts connections until `stop` is set, serving each on its own thread. A failed
-    /// accept is logged and the loop goes on; only `stop` ends it.
-    pub fn serve(self: Arc<Self>, mut listener: Box<dyn LocalListener>, stop: Arc<AtomicBool>) {
+    /// Accepts connections until `stop` is set, serving each on its own thread. The accept
+    /// waits with no time limit and the stop ends it at once. A failed accept is logged and
+    /// the loop goes on; only `stop`, or a listener that reports itself closed, ends it.
+    pub fn serve(self: Arc<Self>, mut listener: Box<dyn LocalListener>, stop: Stop) {
+        // Nothing uses the Google Play folders yet: what a stopped run left there goes, and so do
+        // the packages a DSA from before kept.
+        if let Some(source) = &self.gapps {
+            source.remove_leftovers();
+        }
         if (self.gapps.is_some() || self.addon_disks.is_some()) && self.settings.is_some() {
-            let (service, stop) = (Arc::downgrade(&self), Arc::clone(&stop));
+            let (service, stop) = (Arc::downgrade(&self), stop.clone());
             if let Err(error) = thread::Builder::new()
                 .name("dsa-addon-upkeep".into())
                 .spawn(move || addon_upkeep_loop(service, stop))
@@ -2748,14 +3590,22 @@ impl HostApiService {
                 eprintln!("add-ons: cannot look after the add-ons of each boot: {error}");
             }
         }
-        while !stop.load(Ordering::Relaxed) {
-            match listener.accept(Duration::from_millis(200)) {
+        let _closing = stop.close_on_stop(listener.closer());
+        while !stop.is_stopped() {
+            match listener.accept(None) {
                 Ok((connection, peer)) => {
                     let service = Arc::clone(&self);
+                    // The stop ends the connection's waits too, so a stream it carries ends at
+                    // once rather than with its client.
+                    let closing = connection
+                        .closer()
+                        .ok()
+                        .map(|closer| stop.close_on_stop(closer));
                     let spawned =
                         thread::Builder::new()
                             .name("dsa-host-api".into())
                             .spawn(move || {
+                                let _closing = closing;
                                 let _ =
                                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                         service.serve_connection(connection, peer);
@@ -2765,10 +3615,14 @@ impl HostApiService {
                         eprintln!("local API: could not start a connection thread: {error}");
                     }
                 }
-                Err(TransportError::Timeout) => {}
+                Err(_) if stop.is_stopped() => break,
                 Err(error) => {
                     eprintln!("local API: accepting a connection failed: {error}");
-                    thread::sleep(Duration::from_millis(200));
+                    if error == TransportError::Closed
+                        || stop.wait_timeout(Duration::from_millis(200))
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -2817,7 +3671,7 @@ impl HostApiService {
             if let Some(request::Body::WatchLog(watch)) = &request.body {
                 let android = self.androids.android(&peer.user);
                 return crate::guest_log_api::serve_watch_log(
-                    connection, android, request.id, watch,
+                    connection, &peer, android, request.id, watch,
                 );
             }
             if let Some(request::Body::CollectDiagnostics(_)) = request.body {
@@ -2850,8 +3704,20 @@ impl HostApiService {
             if let Some(request::Body::WatchGamepads(_)) = request.body {
                 return self.watch_gamepads(connection, &peer, request.id);
             }
+            if let Some(request::Body::WatchKeyMaps(_)) = request.body {
+                return self.watch_key_maps(connection, &peer, request.id);
+            }
+            if let Some(request::Body::WatchGamepadList(_)) = request.body {
+                return self.watch_gamepad_list(connection, &peer, request.id);
+            }
             if let Some(request::Body::WatchNotifications(_)) = request.body {
                 return self.watch_notifications(connection, &peer, request.id);
+            }
+            if let Some(request::Body::WatchStatus(_)) = request.body {
+                return self.watch_status(connection, &peer, request.id);
+            }
+            if let Some(request::Body::WatchMemory(_)) = request.body {
+                return self.watch_memory(connection, &peer, request.id);
             }
             if let Some(request::Body::WatchPrintJobs(_)) = request.body {
                 return self.watch_print_jobs(connection, &peer, request.id);
@@ -2864,6 +3730,9 @@ impl HostApiService {
             }
             if let Some(request::Body::ServeLanguageServices(_)) = request.body {
                 return self.serve_language(connection, &peer, request.id);
+            }
+            if let Some(request::Body::ServeBluetooth(_)) = request.body {
+                return self.serve_bluetooth(connection, &peer, request.id);
             }
             if let Some(request::Body::WatchGeocoding(_)) = request.body {
                 return self.watch_geocoding(connection, &peer, request.id);
@@ -2946,37 +3815,28 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            match watch.events.recv_timeout(WATCH_POLL) {
-                Ok(event) => {
-                    let pending = std::iter::once(event).chain(watch.events.try_iter());
-                    for event in pending {
-                        let frame = Body::TaskEvent(event_to_wire(event));
-                        if send(&mut *connection, frame).is_err() {
-                            return;
-                        }
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    connection.close();
-                    return;
-                }
-            }
-            match connection.recv(Some(Duration::from_millis(1))) {
-                Err(TransportError::Timeout) => {}
-                Err(_) => return,
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent a frame on a connection that watches \
-                         tasks; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-            }
-        }
+        let bell = Bell::new();
+        watch.events.ring(&bell);
+        let events = watch.events;
+        carry_stream(
+            connection,
+            peer,
+            "watches tasks",
+            bell,
+            |out| {
+                pass_on(&events, |event| {
+                    out.send(Body::TaskEvent(event_to_wire(event)))
+                })
+            },
+            |_, _| {
+                eprintln!(
+                    "local API: a client of {} sent a frame on a connection that watches tasks; \
+                     closing its connection",
+                    peer.user
+                );
+                false
+            },
+        );
     }
 
     /// Answers a StreamInput request, then passes every pointer, key and text event the client sends to
@@ -3034,138 +3894,73 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        // Android's trees go to the client as they come, on a thread of their own, while this
-        // one waits for the client's actions: a focus move then reaches the screen reader with
-        // no wait at all. A transport that cannot send from a second thread keeps both here,
-        // and the trees wait at most ACCESSIBILITY_POLL.
+        // Android's trees go to the client as they come, on the stream's sending thread, while
+        // this one waits for the client's actions: a focus move then reaches the screen reader
+        // with no wait at all.
         let user = peer.user.clone();
-        let forward = connection.try_clone_sender().map(|sender| {
-            let user = user.clone();
-            let sender = Arc::new(Mutex::new(sender));
-            let updates = std::mem::replace(&mut watch.updates, std::sync::mpsc::channel().1);
-            let ended = Arc::new(AtomicBool::new(false));
-            let forwarder = Arc::clone(&sender);
-            let forwarder_ended = Arc::clone(&ended);
-            let spawned = thread::Builder::new()
-                .name("dsa-accessibility-forward".into())
-                .spawn(move || {
-                    let mut trace = FocusTrace::new();
-                    while let Ok(update) = updates.recv() {
-                        trace_focus(&mut trace, &update, target, &user);
-                        let frame = encode(&Envelope {
-                            body: Some(client_body(update)),
-                        });
-                        let sent = forwarder
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .send(&frame);
-                        if sent.is_err() {
-                            break;
-                        }
-                    }
-                    forwarder_ended.store(true, Ordering::Relaxed);
-                });
-            if let Err(why) = spawned {
-                eprintln!(
-                    "local API: could not start the thread that sends {target}'s accessibility \
-                     tree ({why}); closing the watch"
-                );
-                ended.store(true, Ordering::Relaxed);
-            }
-            (sender, ended)
-        });
+        let updates = std::mem::replace(&mut watch.updates, crate::queue::channel().1);
+        let bell = Bell::new();
+        updates.ring(&bell);
         let mut trace = FocusTrace::new();
-        loop {
-            let wait = match &forward {
-                Some((_, ended)) => {
-                    if ended.load(Ordering::Relaxed) {
-                        connection.close();
-                        return;
+        carry_stream(
+            connection,
+            peer,
+            "watches an accessibility tree",
+            bell,
+            |out| {
+                pass_on(&updates, |update| {
+                    trace_focus(&mut trace, &update, target, &user);
+                    out.send(client_body(update))
+                })
+            },
+            |frame, out| {
+                let action = match decode(&frame) {
+                    Ok(Envelope {
+                        body: Some(Body::AccessibilityAction(action)),
+                    }) => ActionRequest::from_host_api(action),
+                    Ok(Envelope {
+                        body: Some(Body::AccessibilityListening(listening)),
+                    }) => {
+                        watch.set_listening(listening.listening);
+                        return true;
                     }
-                    ACCESSIBILITY_END_CHECK
-                }
-                None => {
-                    loop {
-                        let update = match watch.updates.try_recv() {
-                            Ok(update) => update,
-                            Err(TryRecvError::Empty) => break,
-                            Err(TryRecvError::Disconnected) => {
-                                connection.close();
-                                return;
-                            }
-                        };
-                        trace_focus(&mut trace, &update, target, &user);
-                        if send(&mut *connection, client_body(update)).is_err() {
-                            return;
-                        }
+                    _ => Err("something other than an action arrived".to_string()),
+                };
+                let action = match action {
+                    Ok(action) => action,
+                    Err(why) => {
+                        eprintln!(
+                            "local API: a client of {} broke the accessibility watch of \
+                             {target} ({why}); closing its connection",
+                            peer.user
+                        );
+                        return false;
                     }
-                    ACCESSIBILITY_POLL
-                }
-            };
-            let frame = match connection.recv(Some(wait)) {
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-                Ok(frame) => frame,
-            };
-            let action = match decode(&frame) {
-                Ok(Envelope {
-                    body: Some(Body::AccessibilityAction(action)),
-                }) => ActionRequest::from_host_api(action),
-                Ok(Envelope {
-                    body: Some(Body::AccessibilityListening(listening)),
-                }) => {
-                    watch.set_listening(listening.listening);
-                    continue;
-                }
-                _ => Err("something other than an action arrived".to_string()),
-            };
-            match action {
-                Ok(action) => {
-                    let request_id = action.request_id;
-                    let sent = match target {
-                        AccessibilityTarget::Task(task_id) => {
-                            android.accessibility_action(task_id, &action)
-                        }
-                        AccessibilityTarget::Widget(widget_id) => {
-                            android.widget_accessibility_action(widget_id, &action)
-                        }
-                    };
-                    if let Err(error) = sent {
-                        let why = match error {
-                            TaskRequestError::NotRunning(why) | TaskRequestError::Failed(why) => {
-                                why
-                            }
-                        };
-                        let result = ActionResult {
-                            request_id,
-                            outcome: Err(why),
-                        };
-                        let body = Body::AccessibilityActionResult(result.to_host_api());
-                        // With the trees on their own thread, the answer goes the same way, so
-                        // the two never write to the connection at once.
-                        let replied = match &forward {
-                            Some((sender, _)) => sender
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .send(&encode(&Envelope { body: Some(body) })),
-                            None => send(&mut *connection, body),
-                        };
-                        if replied.is_err() {
-                            return;
-                        }
+                };
+                let request_id = action.request_id;
+                let sent = match target {
+                    AccessibilityTarget::Task(task_id) => {
+                        android.accessibility_action(task_id, &action)
                     }
-                }
-                Err(why) => {
-                    eprintln!(
-                        "local API: a client of {} broke the accessibility watch of \
-                         {target} ({why}); closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-            }
-        }
+                    AccessibilityTarget::Widget(widget_id) => {
+                        android.widget_accessibility_action(widget_id, &action)
+                    }
+                };
+                let Err(error) = sent else {
+                    return true;
+                };
+                let why = match error {
+                    TaskRequestError::NotRunning(why) | TaskRequestError::Failed(why) => why,
+                };
+                let result = ActionResult {
+                    request_id,
+                    outcome: Err(why),
+                };
+                // The answer goes through the same sender as the trees, so the two never write
+                // to the connection at once.
+                out.send(Body::AccessibilityActionResult(result.to_host_api()))
+            },
+        );
     }
 
     /// Answers a WatchLinks request, then sends each web link the caller's Android opens until
@@ -3200,36 +3995,27 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match links.try_recv() {
-                    Ok(url) => {
-                        if send(&mut *connection, Body::OpenLink(types::OpenLink { url })).is_err()
-                        {
-                            return;
-                        }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
-                }
-            }
-            match connection.recv(Some(LINK_POLL)) {
-                Err(TransportError::Timeout) => {}
-                Err(_) => return,
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent a frame on a connection that carries \
-                         links; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-            }
-        }
+        let bell = Bell::new();
+        links.ring(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "carries links",
+            bell,
+            |out| {
+                pass_on(&links, |url| {
+                    out.send(Body::OpenLink(types::OpenLink { url }))
+                })
+            },
+            |_, _| {
+                eprintln!(
+                    "local API: a client of {} sent a frame on a connection that carries links; \
+                     closing its connection",
+                    peer.user
+                );
+                false
+            },
+        );
     }
 
     /// Answers an OpenFile request: refuses a file that is too large or badly named, else
@@ -3387,11 +4173,9 @@ impl HostApiService {
         }
         // Said once per run of failures, not once per event.
         let mut failing = false;
-        loop {
-            let frame = match connection.recv(None) {
-                Ok(frame) => frame,
-                Err(_) => return,
-            };
+        // What this stream has left down, which Android drops when the stream ends.
+        let mut pointers = StreamPointers::default();
+        while let Ok(frame) = connection.recv(None) {
             let event = match decode(&frame) {
                 Ok(Envelope {
                     body: Some(Body::PointerEvent(event)),
@@ -3435,7 +4219,7 @@ impl HostApiService {
                         peer.user
                     );
                     connection.close();
-                    return;
+                    break;
                 }
                 Err(error) => {
                     eprintln!(
@@ -3444,9 +4228,12 @@ impl HostApiService {
                         peer.user
                     );
                     connection.close();
-                    return;
+                    break;
                 }
             };
+            if let Ok(InputEvent::Pointer(event)) = &event {
+                pointers.saw(event);
+            }
             let outcome = event.and_then(|event| match event {
                 InputEvent::Pointer(event) => android
                     .pointer(&event)
@@ -3466,6 +4253,26 @@ impl HostApiService {
                     }
                     failing = true;
                 }
+            }
+        }
+        // The window that streamed this input is gone or lost its connection: a finger, a
+        // mapped key's touch, a mouse press or a hover it left would otherwise stay in Android
+        // and keep every later press of the same kind from starting.
+        let ended = pointers.ended();
+        if !ended.is_empty() {
+            eprintln!(
+                "local API: a client of {} stopped streaming input with {} pointer(s) down or \
+                 hovering; Android drops them",
+                peer.user,
+                ended.len()
+            );
+        }
+        for event in ended {
+            if let Err(why) = android.pointer(&event) {
+                eprintln!(
+                    "local API: {}: could not tell Android to drop a pointer: {why}",
+                    peer.user
+                );
             }
         }
     }
@@ -3505,34 +4312,98 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        let mut connected: Vec<u32> = Vec::new();
-        loop {
-            while let Ok(effect) = rumble.try_recv() {
-                if !connected.contains(&effect.pad_id) {
-                    continue;
-                }
-                let frame = Body::GamepadRumble(types::GamepadRumble {
-                    pad_id: effect.pad_id,
-                    strong: u32::from(effect.strong),
-                    weak: u32::from(effect.weak),
-                    duration_ms: effect.duration_ms,
-                });
-                if send(&mut *connection, frame).is_err() {
-                    break;
-                }
+        // The window manager hears the user's choices first, before it gives Android any
+        // controller the user keeps away from it.
+        let (hub_id, commands) = self.gamepad_hub.join(&peer.user);
+        // The Games page hears that a window manager reads the controllers now.
+        self.tell_gamepads(&peer.user);
+        let choices = games::hub_frame(crate::gamepads::HubCommand::Choices(
+            self.controllers_not_in_android(&peer.user),
+        ));
+        // The pads this window manager connected, which the rumble thread reads.
+        let connected: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+        if send(&mut *connection, choices).is_ok() {
+            let bell = Bell::new();
+            commands.ring(&bell);
+            rumble.ring(&bell);
+            carry_stream(
+                connection,
+                peer,
+                "carries the controllers",
+                bell,
+                |out| {
+                    // A hub that goes away ends nothing: the controllers' own stream goes on.
+                    while let Ok(command) = commands.try_recv() {
+                        if !out.send(games::hub_frame(command)) {
+                            return false;
+                        }
+                    }
+                    while let Ok(effect) = rumble.try_recv() {
+                        let ours = connected
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .contains(&effect.pad_id);
+                        if !ours {
+                            continue;
+                        }
+                        let frame = Body::GamepadRumble(types::GamepadRumble {
+                            pad_id: effect.pad_id,
+                            strong: u32::from(effect.strong),
+                            weak: u32::from(effect.weak),
+                            duration_ms: effect.duration_ms,
+                            key: String::new(),
+                        });
+                        if !out.send(frame) {
+                            return false;
+                        }
+                    }
+                    true
+                },
+                |frame, _| self.gamepad_frame(&frame, peer, &*android, &connected),
+            );
+        }
+        self.gamepad_hub.leave(&peer.user, hub_id);
+        self.tell_gamepads(&peer.user);
+        // The controllers go with the window manager that read them.
+        let connected = connected.into_inner().unwrap_or_else(|e| e.into_inner());
+        for pad_id in connected {
+            android.gamepad(GamepadEvent::Disconnected { pad_id });
+        }
+    }
+
+    /// Takes one frame the window manager sent on the connection that carries the
+    /// controllers. False when it closes the connection.
+    fn gamepad_frame(
+        &self,
+        frame: &[u8],
+        peer: &Peer,
+        android: &dyn UserAndroid,
+        connected: &Mutex<Vec<u32>>,
+    ) -> bool {
+        match decode(frame) {
+            Ok(Envelope {
+                body:
+                    Some(Body::GamepadEvent(types::GamepadEvent {
+                        event: Some(types::gamepad_event::Event::Inventory(inventory)),
+                    })),
+            }) => {
+                let list = inventory
+                    .controllers
+                    .iter()
+                    .take(crate::gamepads::MAX_PADS * 2)
+                    .map(crate::gamepads::GamepadReport::from_wire)
+                    .collect();
+                self.gamepad_hub.report(&peer.user, list);
+                self.tell_gamepads(&peer.user);
             }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => break,
-            };
-            match decode(&frame) {
-                Ok(Envelope {
-                    body: Some(Body::GamepadEvent(event)),
-                }) => {
-                    let Some(event) = gamepad_from_wire(event) else {
-                        continue;
-                    };
+            Ok(Envelope {
+                body: Some(Body::GamepadEvent(event)),
+            }) => {
+                let Some(event) = gamepad_from_wire(event) else {
+                    return true;
+                };
+                {
+                    let mut connected = connected.lock().unwrap_or_else(|e| e.into_inner());
                     match &event {
                         GamepadEvent::Connected(info) if !connected.contains(&info.pad_id) => {
                             connected.push(info.pad_id)
@@ -3542,31 +4413,26 @@ impl HostApiService {
                         }
                         _ => {}
                     }
-                    android.gamepad(event);
                 }
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something other than a controller \
-                         change on a connection that carries the controllers; closing its \
-                         connection",
-                        peer.user
-                    );
-                    connection.close();
-                    break;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "local API: a client of {} sent an unreadable frame on a connection \
-                         that carries the controllers ({error}); dropping it",
-                        peer.user
-                    );
-                }
+                android.gamepad(event);
+            }
+            Ok(_) => {
+                eprintln!(
+                    "local API: a client of {} sent something other than a controller change on \
+                     a connection that carries the controllers; closing its connection",
+                    peer.user
+                );
+                return false;
+            }
+            Err(error) => {
+                eprintln!(
+                    "local API: a client of {} sent an unreadable frame on a connection that \
+                     carries the controllers ({error}); dropping it",
+                    peer.user
+                );
             }
         }
-        // The controllers go with the window manager that read them.
-        for pad_id in connected {
-            android.gamepad(GamepadEvent::Disconnected { pad_id });
-        }
+        true
     }
 
     /// Answers a WatchClipboard request, then passes the text and the images the client copies
@@ -3607,8 +4473,14 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
+        let bell = Bell::new();
+        watch.ring(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "carries the clipboard",
+            bell,
+            |out| loop {
                 match watch.try_recv() {
                     Ok(clip) => {
                         let frame = match clip {
@@ -3617,47 +4489,41 @@ impl HostApiService {
                                 Body::ClipboardImage(types::ClipboardImage { png: png.to_vec() })
                             }
                         };
-                        if send(&mut *connection, frame).is_err() {
-                            return;
+                        if !out.send(frame) {
+                            return false;
                         }
                     }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
+                    Err(TryRecvError::Empty) => return true,
+                    Err(TryRecvError::Disconnected) => return false,
+                }
+            },
+            |frame, _| {
+                match decode(&frame) {
+                    Ok(Envelope {
+                        body: Some(Body::ClipboardText(clip)),
+                    }) => android.host_clipboard(clip.text),
+                    Ok(Envelope {
+                        body: Some(Body::ClipboardImage(image)),
+                    }) => android.host_clipboard_image(image.png),
+                    Ok(_) => {
+                        eprintln!(
+                            "local API: a client of {} sent something other than a clip on a \
+                             connection that carries the clipboard; closing its connection",
+                            peer.user
+                        );
+                        return false;
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "local API: a client of {} sent an unreadable frame on a connection \
+                             that carries the clipboard ({error}); dropping it",
+                            peer.user
+                        );
                     }
                 }
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-            };
-            match decode(&frame) {
-                Ok(Envelope {
-                    body: Some(Body::ClipboardText(clip)),
-                }) => android.host_clipboard(clip.text),
-                Ok(Envelope {
-                    body: Some(Body::ClipboardImage(image)),
-                }) => android.host_clipboard_image(image.png),
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something other than a clip on a \
-                         connection that carries the clipboard; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "local API: a client of {} sent an unreadable frame on a connection \
-                         that carries the clipboard ({error}); dropping it",
-                        peer.user
-                    );
-                }
-            }
-        }
+                true
+            },
+        );
     }
 }
 
@@ -3672,6 +4538,13 @@ impl ClipWatch {
         match self {
             ClipWatch::Text(watch) => watch.try_recv().map(Clip::Text),
             ClipWatch::Clips(watch) => watch.try_recv(),
+        }
+    }
+
+    fn ring(&self, bell: &Bell) {
+        match self {
+            ClipWatch::Text(watch) => watch.ring(bell),
+            ClipWatch::Clips(watch) => watch.ring(bell),
         }
     }
 }
@@ -3713,64 +4586,57 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match watch.try_recv() {
-                    Ok(wanted) => {
-                        let frame = Body::LocationWanted(wanted.to_host_api());
-                        if send(&mut *connection, frame).is_err() {
-                            return;
-                        }
+        let bell = Bell::new();
+        watch.ring(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "carries the location",
+            bell,
+            |out| {
+                pass_on(&watch, |wanted| {
+                    out.send(Body::LocationWanted(wanted.to_host_api()))
+                })
+            },
+            |frame, _| {
+                match decode(&frame) {
+                    Ok(Envelope {
+                        body: Some(Body::LocationFix(fix)),
+                    }) => match Fix::from_host_api(&fix) {
+                        Ok(fix) => android.host_location(LocationEvent::Fix(fix)),
+                        Err(why) => eprintln!(
+                            "local API: dropped a location from a client of {}: {why}",
+                            peer.user
+                        ),
+                    },
+                    Ok(Envelope {
+                        body: Some(Body::LocationStatus(status)),
+                    }) => match LocationEvent::from_host_api_status(&status) {
+                        Ok(event) => android.host_location(event),
+                        Err(why) => eprintln!(
+                            "local API: dropped a location status from a client of {}: {why}",
+                            peer.user
+                        ),
+                    },
+                    Ok(_) => {
+                        eprintln!(
+                            "local API: a client of {} sent something other than a location on \
+                             a connection that carries the location; closing its connection",
+                            peer.user
+                        );
+                        return false;
                     }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
+                    Err(error) => {
+                        eprintln!(
+                            "local API: a client of {} sent an unreadable frame on a connection \
+                             that carries the location ({error}); dropping it",
+                            peer.user
+                        );
                     }
                 }
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-            };
-            match decode(&frame) {
-                Ok(Envelope {
-                    body: Some(Body::LocationFix(fix)),
-                }) => match Fix::from_host_api(&fix) {
-                    Ok(fix) => android.host_location(LocationEvent::Fix(fix)),
-                    Err(why) => eprintln!(
-                        "local API: dropped a location from a client of {}: {why}",
-                        peer.user
-                    ),
-                },
-                Ok(Envelope {
-                    body: Some(Body::LocationStatus(status)),
-                }) => match LocationEvent::from_host_api_status(&status) {
-                    Ok(event) => android.host_location(event),
-                    Err(why) => eprintln!(
-                        "local API: dropped a location status from a client of {}: {why}",
-                        peer.user
-                    ),
-                },
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something other than a location on a \
-                         connection that carries the location; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "local API: a client of {} sent an unreadable frame on a connection \
-                         that carries the location ({error}); dropping it",
-                        peer.user
-                    );
-                }
-            }
-        }
+                true
+            },
+        );
     }
 
     /// Answers a ServeLanguageServices request, then passes the speech and spelling requests
@@ -3806,9 +4672,47 @@ impl HostApiService {
             body: Some(response::Body::Done(types::Done {})),
         };
         if send(&mut *connection, Body::Response(answer)).is_ok() {
-            carry_language(&mut *connection, peer, &*android, &served);
+            carry_language(connection, peer, &*android, &served);
         }
         android.language_server_gone(served.id);
+    }
+
+    /// Answers a ServeBluetooth request, then passes the Bluetooth messages of the client's
+    /// Android to it and its messages to the Android, until the client goes away. What it had
+    /// not answered then fails in the Android, and what it had open is lost there. A frame that
+    /// cannot be read is dropped; one the host never sends closes the connection.
+    fn serve_bluetooth(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        let served = match self.androids.android(&peer.user) {
+            Err(why) => Err(error(ErrorCode::Unavailable, why)),
+            Ok(android) => match android.serve_bluetooth() {
+                Some(served) => Ok((android, served)),
+                None => Err(error(
+                    ErrorCode::Unavailable,
+                    "this Android takes no Bluetooth from the host".into(),
+                )),
+            },
+        };
+        let (android, served) = match served {
+            Ok(served) => served,
+            Err(body) => {
+                let _ = send(
+                    &mut *connection,
+                    Body::Response(Response {
+                        id,
+                        body: Some(body),
+                    }),
+                );
+                return;
+            }
+        };
+        let answer = Response {
+            id,
+            body: Some(response::Body::Done(types::Done {})),
+        };
+        if send(&mut *connection, Body::Response(answer)).is_ok() {
+            carry_bluetooth(connection, peer, &*android, &served);
+        }
+        android.bluetooth_server_gone(served.id);
     }
 
     /// Answers a WatchNotifications request, then passes the notifications of the client's
@@ -3845,61 +4749,168 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            // The news about updates this user's desktop has not shown yet: raised while it
-            // was not watching, or just now.
-            for alert in android.untold_update_alerts(&peer.user) {
-                let posted = NotificationEvent::Posted(alert.notification());
-                if send(&mut *connection, notification_to_wire(posted)).is_err() {
-                    return;
-                }
-                android.update_alert_told(&peer.user, &alert);
-            }
-            loop {
-                match watch.try_recv() {
-                    Ok(event) => {
-                        if send(&mut *connection, notification_to_wire(event)).is_err() {
-                            return;
-                        }
+        // The news about updates this user's desktop has not shown yet comes with the
+        // notifications: raised while it was not watching, or later, when the update service
+        // rings the bell.
+        let bell = Bell::new();
+        watch.ring(&bell);
+        android.ring_on_update_alerts(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "watches notifications",
+            bell,
+            |out| {
+                for alert in android.untold_update_alerts(&peer.user) {
+                    let posted = NotificationEvent::Posted(alert.notification());
+                    if !out.send(notification_to_wire(posted)) {
+                        return false;
                     }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
+                    android.update_alert_told(&peer.user, &alert);
+                }
+                pass_on(&watch, |event| out.send(notification_to_wire(event)))
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches notifications"),
+        );
+    }
+
+    /// Answers a WatchStatus request, then tells the client the state of its Android, why it
+    /// last stopped and its VM, at once and again each time one of them changes, and that
+    /// settings were saved each time they are. Nothing is sent, and nothing wakes, while none
+    /// of that changes: the session rings the stream's bell where it changes state, and a
+    /// save rings it too. The client sends nothing more: anything it sends closes the
+    /// connection, except a frame that cannot be read, which is dropped.
+    fn watch_status(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        let android = match self.androids.android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => {
+                let _ = send(
+                    &mut *connection,
+                    Body::Response(Response {
+                        id,
+                        body: Some(error(ErrorCode::Unavailable, why)),
+                    }),
+                );
+                return;
+            }
+        };
+        let answer = Response {
+            id,
+            body: Some(response::Body::Done(types::Done {})),
+        };
+        if send(&mut *connection, Body::Response(answer)).is_err() {
+            return;
+        }
+        let bell = Bell::new();
+        // Followed before the first read, so a change made while it is read rings again.
+        android.ring_on_status_change(&bell);
+        let saves = Arc::clone(&self.settings_saves);
+        saves.bells.add(bell.clone());
+        let mut told: Option<StatusNow> = None;
+        let mut saves_told = saves.count();
+        // Where adb auto-connect stands is part of the settings the caller reads.
+        let mut adb_told = self.adb_auto_connect_now(&peer.user);
+        let mut versions_told = self.versions_now(peer);
+        carry_stream(
+            connection,
+            peer,
+            "watches the status",
+            bell,
+            |out| {
+                let now = StatusNow::of(&*android);
+                if told.as_ref() != Some(&now) {
+                    if !out.send(Body::StatusChange(now.to_wire())) {
+                        return false;
                     }
+                    told = Some(now);
                 }
+                let saved = saves.count();
+                let adb = self.adb_auto_connect_now(&peer.user);
+                if saved != saves_told || adb != adb_told {
+                    if !out.send(Body::SettingsChanged(types::SettingsChanged {})) {
+                        return false;
+                    }
+                    saves_told = saved;
+                    adb_told = adb;
+                }
+                let versions = self.versions_now(peer);
+                if versions != versions_told {
+                    if !out.send(Body::AndroidVersionsChanged(
+                        types::AndroidVersionsChanged {},
+                    )) {
+                        return false;
+                    }
+                    versions_told = versions;
+                }
+                true
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches the status"),
+        );
+    }
+
+    /// Answers a WatchMemory request, then sends a MemoryChanged each time what GetMemory
+    /// answers may have changed, as the Android rings for it
+    /// ([`UserAndroid::ring_on_memory_change`]): one for the rings that came while the last
+    /// was sent. Nothing is sent, and nothing wakes, while none of it changes. The client sends
+    /// nothing more: anything it sends closes the connection, except a frame that cannot be
+    /// read, which is dropped.
+    fn watch_memory(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        let android = match self.androids.android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => {
+                let _ = send(
+                    &mut *connection,
+                    Body::Response(Response {
+                        id,
+                        body: Some(error(ErrorCode::Unavailable, why)),
+                    }),
+                );
+                return;
             }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-            };
-            match decode(&frame) {
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something on a connection that watches \
-                         notifications; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
+        };
+        let answer = Response {
+            id,
+            body: Some(response::Body::Done(types::Done {})),
+        };
+        if send(&mut *connection, Body::Response(answer)).is_err() {
+            return;
+        }
+        let bell = Bell::new();
+        android.ring_on_memory_change(&bell);
+        // The first turn is the watch's start, which the client read already.
+        let mut started = false;
+        carry_stream(
+            connection,
+            peer,
+            "watches the memory",
+            bell,
+            |out| {
+                if !std::mem::replace(&mut started, true) {
+                    return true;
                 }
-                Err(error) => {
-                    eprintln!(
-                        "local API: a client of {} sent an unreadable frame on a connection \
-                         that watches notifications ({error}); dropping it",
-                        peer.user
-                    );
-                }
-            }
+                out.send(Body::MemoryChanged(types::MemoryChanged {}))
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches the memory"),
+        );
+    }
+
+    /// What GetAndroidVersions would answer `peer` now, for the watch of the status to tell
+    /// when it changes; `None` where this service keeps no images or cannot read them.
+    fn versions_now(&self, peer: &Peer) -> Option<types::AndroidVersions> {
+        match self.android_versions(peer, None) {
+            response::Body::AndroidVersions(versions) => Some(versions),
+            _ => None,
         }
     }
 
     /// Answers a WatchPrintJobs request, then passes the print jobs of the client's Android to
-    /// it until the client goes away: each job as its offer and its document in pieces, and
-    /// each job withdrawn. The client sends nothing more: anything it sends closes the
-    /// connection, except a frame that cannot be read, which is dropped. A job that cannot be
-    /// sent fails in Android, so it does not wait for an answer that never comes.
+    /// it until the client goes away: each job an app starts as its offer, each document its
+    /// layouts make (in pieces, or as its place in the memory Android shares for print
+    /// documents), each layout the app could not make, and each job withdrawn. The client sends
+    /// nothing more: anything it sends closes the connection, except a frame that cannot be read,
+    /// which is dropped. A job whose offer or document cannot be sent fails in Android, so the app
+    /// does not wait for an answer that never comes. Once the watch ends, every document it gave
+    /// in the shared memory is released: a client that went away reads none of them any more.
     fn watch_print_jobs(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
         let watched = match self.androids.android(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
@@ -3931,58 +4942,64 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match watch.try_recv() {
-                    Ok(PrintEvent::Job(job)) => {
-                        let job_id = job.job_id;
-                        if send_print_job(&mut *connection, &job).is_err() {
-                            let _ = android.print_result(
-                                job_id,
-                                &PrintOutcome::Failed(
-                                    "the desktop session that was to print it went away".into(),
-                                ),
-                            );
-                            return;
+        let bell = Bell::new();
+        watch.ring(&bell);
+        let shared: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+        carry_stream(
+            connection,
+            peer,
+            "watches print jobs",
+            bell,
+            |out| {
+                pass_on(&watch, |event| {
+                    let job_id = event.job_id();
+                    if let PrintEvent::Document(document) = &event {
+                        if document.pdf.is_shared() {
+                            shared
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push((document.job_id, document.layout_id));
                         }
                     }
-                    Ok(PrintEvent::Withdrawn { job_id }) => {
-                        let withdrawn = types::PrintJobWithdrawn { job_id };
-                        let withdrawn = Body::PrintJobWithdrawn(withdrawn);
-                        if send(&mut *connection, withdrawn).is_err() {
-                            return;
+                    let sent = match event {
+                        PrintEvent::Job(request) => {
+                            out.send(Body::PrintJobOffer(types::PrintJobOffer {
+                                job_id: request.job_id,
+                                package_name: request.package_name,
+                                app_label: request.app_label,
+                                document_name: request.document_name,
+                            }))
                         }
+                        PrintEvent::Document(document) => send_print_document(out, &document),
+                        PrintEvent::LayoutFailed {
+                            job_id,
+                            layout_id,
+                            why,
+                        } => out.send(Body::PrintJobLayoutFailed(types::PrintJobLayoutFailed {
+                            job_id,
+                            layout_id,
+                            message: why,
+                        })),
+                        PrintEvent::Withdrawn { job_id } => {
+                            return out
+                                .send(Body::PrintJobWithdrawn(types::PrintJobWithdrawn { job_id }))
+                        }
+                    };
+                    if !sent {
+                        let _ = android.print_result(
+                            job_id,
+                            &PrintOutcome::Failed(
+                                "the desktop session that was to print it went away".into(),
+                            ),
+                        );
                     }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
-                }
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-            };
-            match decode(&frame) {
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something on a connection that watches \
-                         print jobs; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "local API: a client of {} sent an unreadable frame on a connection \
-                         that watches print jobs ({error}); dropping it",
-                        peer.user
-                    );
-                }
-            }
+                    sent
+                })
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches print jobs"),
+        );
+        for (job_id, layout_id) in shared.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            android.release_print_document(job_id, layout_id);
         }
     }
 
@@ -4022,32 +5039,29 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match watch.try_recv() {
-                    Ok(query) => {
-                        let query_id = query.query_id;
-                        let frame = Body::GeocodeQuery(query.to_host_api());
-                        if send(&mut *connection, frame).is_err() {
-                            let outcome: GeocodeOutcome = Err(geocode::GeocodeError::new(
-                                geocode::GeocodeErrorKind::Refused,
-                                "the desktop session that was to look it up went away",
-                            ));
-                            let _ = android.geocode_result(query_id, &outcome);
-                            return;
-                        }
+        let bell = Bell::new();
+        watch.ring(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "watches address lookups",
+            bell,
+            |out| {
+                pass_on(&watch, |query| {
+                    let query_id = query.query_id;
+                    if out.send(Body::GeocodeQuery(query.to_host_api())) {
+                        return true;
                     }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
-                }
-            }
-            if !self.one_way_watch_continues(&mut *connection, peer, "watches address lookups") {
-                return;
-            }
-        }
+                    let outcome: GeocodeOutcome = Err(geocode::GeocodeError::new(
+                        geocode::GeocodeErrorKind::Refused,
+                        "the desktop session that was to look it up went away",
+                    ));
+                    let _ = android.geocode_result(query_id, &outcome);
+                    false
+                })
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches address lookups"),
+        );
     }
 
     /// Answers a WatchShares request, then passes what the apps of the client's Android share
@@ -4084,67 +5098,29 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match watch.try_recv() {
-                    Ok(request) => {
-                        let share_id = request.share_id;
-                        let frame = Body::ShareOffer(request.to_host_api());
-                        if send(&mut *connection, frame).is_err() {
-                            let outcome = ShareOutcome::Failed(
-                                "the desktop session that was to share it went away".into(),
-                            );
-                            let _ = android.end_drag(share_id, false);
-                            let _ = android.share_result(share_id, &outcome);
-                            return;
-                        }
+        let bell = Bell::new();
+        watch.ring(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "watches shares",
+            bell,
+            |out| {
+                pass_on(&watch, |request| {
+                    let share_id = request.share_id;
+                    if out.send(Body::ShareOffer(request.to_host_api())) {
+                        return true;
                     }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
-                }
-            }
-            if !self.one_way_watch_continues(&mut *connection, peer, "watches shares") {
-                return;
-            }
-        }
-    }
-
-    /// Waits a moment for the client of a watch it sends nothing on. False when the watch is
-    /// over: the connection ended, or the client sent something, which closes it. A frame that
-    /// cannot be read is dropped.
-    fn one_way_watch_continues(
-        &self,
-        connection: &mut dyn Connection,
-        peer: &Peer,
-        what: &str,
-    ) -> bool {
-        let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-            Ok(frame) => frame,
-            Err(TransportError::Timeout) => return true,
-            Err(_) => return false,
-        };
-        match decode(&frame) {
-            Ok(_) => {
-                eprintln!(
-                    "local API: a client of {} sent something on a connection that {what}; \
-                     closing its connection",
-                    peer.user
-                );
-                connection.close();
-                false
-            }
-            Err(error) => {
-                eprintln!(
-                    "local API: a client of {} sent an unreadable frame on a connection that \
-                     {what} ({error}); dropping it",
-                    peer.user
-                );
-                true
-            }
-        }
+                    let outcome = ShareOutcome::Failed(
+                        "the desktop session that was to share it went away".into(),
+                    );
+                    let _ = android.end_drag(share_id, false);
+                    let _ = android.share_result(share_id, &outcome);
+                    false
+                })
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches shares"),
+        );
     }
 
     /// Passes what a lookup found to the caller's Android.
@@ -4180,6 +5156,36 @@ impl HostApiService {
             Ok(()) => response::Body::Done(types::Done {}),
             Err(TaskRequestError::NotRunning(_)) => response::Body::Done(types::Done {}),
             Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Passes a print dialog's layout to the app of the caller's Android that prints the job.
+    fn lay_out_print_job(&self, peer: &Peer, layout: types::LayOutPrintJob) -> response::Body {
+        let android = match self.androids.android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        let (job_id, layout_id) = (layout.job_id, layout.layout_id);
+        match android.lay_out_print_job(job_id, layout_id, &layout_from_wire(layout)) {
+            Ok(()) => response::Body::Done(types::Done {}),
+            Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
+            Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Releases a document the client read in the memory the caller's Android shares for print
+    /// documents. Answered with Done, also for a document it no longer holds.
+    fn release_print_job_document(
+        &self,
+        peer: &Peer,
+        release: types::ReleasePrintJobDocument,
+    ) -> response::Body {
+        match self.androids.android(&peer.user) {
+            Ok(android) => {
+                android.release_print_document(release.job_id, release.layout_id);
+                response::Body::Done(types::Done {})
+            }
+            Err(why) => error(ErrorCode::Unavailable, why),
         }
     }
 
@@ -4355,15 +5361,19 @@ impl HostApiService {
                 return;
             }
         }
-        loop {
-            loop {
-                let event = match watch.events.try_recv() {
+        let bell = Bell::new();
+        watch.events.ring(&bell);
+        let events = watch.events;
+        carry_stream(
+            connection,
+            peer,
+            "watches widgets",
+            bell,
+            |out| loop {
+                let event = match events.try_recv() {
                     Ok(event) => event,
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
+                    Err(TryRecvError::Empty) => return true,
+                    Err(TryRecvError::Disconnected) => return false,
                 };
                 let body = match event {
                     WidgetEvent::Placed(widget) => {
@@ -4385,7 +5395,10 @@ impl HostApiService {
                             self.leave_stack_on_removal(&peer.user, android.as_ref(), widget_id);
                         }
                         if let Err(why) = self.placements.remove(&peer.user, widget_id) {
-                            eprintln!("widgets: the place of removed widget {widget_id} stays kept: {why}");
+                            eprintln!(
+                                "widgets: the place of removed widget {widget_id} stays kept: \
+                                 {why}"
+                            );
                         }
                         Body::WidgetEvent(types::WidgetEvent {
                             body: Some(types::widget_event::Body::Removed(types::WidgetRemoved {
@@ -4402,32 +5415,12 @@ impl HostApiService {
                         continue;
                     }
                 };
-                if send(&mut *connection, body).is_err() {
-                    return;
+                if !out.send(body) {
+                    return false;
                 }
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-            };
-            match decode(&frame) {
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something on a connection that watches \
-                         widgets; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-                Err(error) => eprintln!(
-                    "local API: a client of {} sent an unreadable frame on a connection that \
-                     watches widgets ({error}); dropping it",
-                    peer.user
-                ),
-            }
-        }
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches widgets"),
+        );
     }
 
     fn open_app_settings(
@@ -4579,6 +5572,178 @@ impl HostApiService {
             }
             Err(why) => app_root(types::AppRootStatus::Other, "off", &why),
         }
+    }
+
+    /// Sets how one account's root requests are approved. Switching to `owner` takes one
+    /// administrator approval: an administrator caller gives it by asking, and a caller that is
+    /// not one is asked for it in its own session. Switching to `admin` needs none. Only an
+    /// administrator may name another account. The switch is logged with the account, who
+    /// asked and who approved.
+    fn set_root_approval(&self, peer: &Peer, set: types::SetRootApproval) -> response::Body {
+        use crate::root_approval::ApprovalMode;
+        let Some((store, _facts)) = &self.settings else {
+            return Self::no_settings();
+        };
+        let Some(mode) = ApprovalMode::from_code(&set.mode) else {
+            return error(
+                ErrorCode::InvalidSetting,
+                format!(
+                    "the root approval mode is admin or owner, not {:?}",
+                    set.mode
+                ),
+            );
+        };
+        let account = match set.account.trim() {
+            "" => peer.user.clone(),
+            named => named.to_string(),
+        };
+        if account != peer.user && !peer.administrator {
+            return error(
+                ErrorCode::NotAllowed,
+                format!(
+                    "only an administrator may set the root approval of another account ({account}); \
+                     run the command as an administrator"
+                ),
+            );
+        }
+        if let Some(why) = crate::org_policy::root_approval_refusal(&self.org_policy_now(), mode) {
+            return error(ErrorCode::NotAllowed, why);
+        }
+        let current = store.root_approval(&account).unwrap_or_default();
+        let approved_by = match mode {
+            ApprovalMode::Owner if current != ApprovalMode::Owner => {
+                if peer.administrator {
+                    Some(format!("{}, an administrator, by asking", peer.user))
+                } else {
+                    let approved = self
+                        .androids
+                        .android(&peer.user)
+                        .and_then(|android| android.approve_owner_mode());
+                    match approved {
+                        Ok(approver) => Some(approver),
+                        Err(why) => {
+                            eprintln!(
+                                "root: {} {account}: switching to owner-only approval was not \
+                                 allowed: {why}",
+                                now_stamp()
+                            );
+                            return error(
+                                ErrorCode::NotAllowed,
+                                format!(
+                                    "switching to owner-only approval of root requests needs \
+                                     one approval of the computer's administrators, and it was \
+                                     not given: {why}"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Err(why) = store.set_root_approval(&account, mode) {
+            return error(ErrorCode::Unavailable, why);
+        }
+        if current != mode {
+            self.settings_saves.saved();
+            eprintln!(
+                "root: {} {account}: root approval switched from {} to {} by {}{}",
+                now_stamp(),
+                current.code(),
+                mode.code(),
+                peer.user,
+                match &approved_by {
+                    Some(approver) => format!(", approved by {approver}"),
+                    None => " (switching back needs no approval)".to_string(),
+                }
+            );
+        }
+        response::Body::Done(types::Done {})
+    }
+
+    /// Sets the computer's install policy. Tightening goes through at once; loosening (a freer
+    /// mode, or an allowlist entry it does not have) takes one approval of the computer's
+    /// administrators: an administrator caller gives it by asking, and a caller that is not
+    /// one is asked for it in its own session, through the prompt root elevation uses. A part
+    /// the organization's policy decides is refused. Every running Android follows the new
+    /// policy at once, and the change is logged with who asked and who approved.
+    fn set_install_policy(&self, peer: &Peer, set: types::SetInstallPolicy) -> response::Body {
+        use crate::install_policy::{parse_allowlist, InstallPolicy, Mode};
+        let Some((store, _facts)) = &self.settings else {
+            return Self::no_settings();
+        };
+        let wanted = match (Mode::parse(&set.mode), parse_allowlist(&set.allowlist)) {
+            (Ok(mode), Ok(allowlist)) => InstallPolicy { mode, allowlist },
+            (Err(why), _) | (_, Err(why)) => return error(ErrorCode::InvalidSetting, why),
+        };
+        if let Some(why) =
+            crate::org_policy::install_policy_refusal(&self.org_policy_now(), &wanted)
+        {
+            return error(ErrorCode::NotAllowed, why);
+        }
+        let current = match store.install_policy() {
+            Ok(current) => current,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        if current == wanted {
+            return response::Body::Done(types::Done {});
+        }
+        let loosened = current.loosened_by(&wanted);
+        let approved_by = if loosened.is_empty() {
+            None
+        } else if peer.administrator {
+            Some(format!("{}, an administrator, by asking", peer.user))
+        } else {
+            let what = loosened.join(", ");
+            let approved = self
+                .androids
+                .android(&peer.user)
+                .and_then(|android| android.approve_install_policy(&what));
+            match approved {
+                Ok(approver) => Some(approver),
+                Err(why) => {
+                    eprintln!(
+                        "install policy: {} {}: loosening ({what}) was not allowed: {why}",
+                        now_stamp(),
+                        peer.user
+                    );
+                    return error(
+                        ErrorCode::NotAllowed,
+                        format!(
+                            "loosening the app install policy needs one approval of the \
+                             computer's administrators, and it was not given: {why}"
+                        ),
+                    );
+                }
+            }
+        };
+        if let Err(why) = store.set_install_policy(&wanted) {
+            return error(ErrorCode::Unavailable, why);
+        }
+        self.settings_saves.saved();
+        let mut users = self.androids.existing();
+        if !users.iter().any(|(user, _)| *user == peer.user) {
+            if let Ok(android) = self.androids.android(&peer.user) {
+                users.push((peer.user.clone(), android));
+            }
+        }
+        for (_, android) in &users {
+            crate::install_policy::apply(android.as_ref(), store.as_ref());
+        }
+        eprintln!(
+            "install policy: {} {}: changed from {} ({} allowlist entries) to {} ({} entries){}",
+            now_stamp(),
+            peer.user,
+            current.mode,
+            current.allowlist.len(),
+            wanted.mode,
+            wanted.allowlist.len(),
+            match &approved_by {
+                Some(approver) => format!(", loosening approved by {approver}"),
+                None => " (tightening needs no approval)".to_string(),
+            }
+        );
+        response::Body::Done(types::Done {})
     }
 
     /// The adb shell item's level for `user`, as the Settings message reports it: empty while
@@ -5263,45 +6428,19 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match watch.events.try_recv() {
-                    Ok(event) => {
-                        if send(&mut *connection, background_event_to_wire(event)).is_err() {
-                            return;
-                        }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
-                }
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-            };
-            match decode(&frame) {
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something on a connection that watches \
-                         the apps that run in the background; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "local API: a client of {} sent an unreadable frame on a connection \
-                         that watches the apps that run in the background ({error}); dropping it",
-                        peer.user
-                    );
-                }
-            }
-        }
+        let bell = Bell::new();
+        watch.events.ring(&bell);
+        let events = watch.events;
+        carry_stream(
+            connection,
+            peer,
+            "watches the apps that run in the background",
+            bell,
+            |out| pass_on(&events, |event| out.send(background_event_to_wire(event))),
+            |frame, _| {
+                nothing_expected(&frame, peer, "watches the apps that run in the background")
+            },
+        );
     }
 
     /// Answers a WatchAppAudio request with the outputs of the caller's Android's sound now,
@@ -5340,26 +6479,21 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match watch.events.try_recv() {
-                    Ok(streams) => {
-                        let list = Body::AppAudio(app_audio::streams_to_host_api(&streams));
-                        if send(&mut *connection, list).is_err() {
-                            return;
-                        }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
-                }
-            }
-            if !self.one_way_watch_continues(&mut *connection, peer, "watches its apps' sound") {
-                return;
-            }
-        }
+        let bell = Bell::new();
+        watch.events.ring(&bell);
+        let events = watch.events;
+        carry_stream(
+            connection,
+            peer,
+            "watches its apps' sound",
+            bell,
+            |out| {
+                pass_on(&events, |streams| {
+                    out.send(Body::AppAudio(app_audio::streams_to_host_api(&streams)))
+                })
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches its apps' sound"),
+        );
     }
 
     /// Gives the caller's Android the volume the user set for one of its apps on the host.
@@ -5630,10 +6764,14 @@ impl HostApiService {
             Some(request::Body::SetDeviceIdentity(set)) => {
                 self.device_identity(peer, Some(set.identity.unwrap_or_default()))
             }
-            Some(request::Body::GetMemory(_)) => match self.androids.android(&peer.user) {
+            Some(request::Body::GetMemory(get)) => match self.androids.android(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => {
-                    let memory = self.memory_of(&peer.user, &*android);
+                    let memory = if get.last_report {
+                        self.last_memory_of(&peer.user, &*android)
+                    } else {
+                        self.memory_of(&peer.user, &*android)
+                    };
                     response::Body::Memory(snapshot_to_wire(&memory))
                 }
             },
@@ -5695,6 +6833,8 @@ impl HostApiService {
             }
             Some(request::Body::SetRunAsArm(set)) => self.set_run_as_arm(peer, set),
             Some(request::Body::SetAppRoot(set)) => self.set_app_root(peer, set),
+            Some(request::Body::SetRootApproval(set)) => self.set_root_approval(peer, set),
+            Some(request::Body::SetInstallPolicy(set)) => self.set_install_policy(peer, set),
             Some(request::Body::CloseTask(close)) => self.request(
                 peer,
                 TaskRequest::Close {
@@ -5794,6 +6934,22 @@ impl HostApiService {
                     in_window: full.in_window,
                 },
             ),
+            Some(request::Body::SetTaskReturnSize(size)) => self.request(
+                peer,
+                TaskRequest::SetReturnSize {
+                    task_id: size.task_id,
+                    width: size.width,
+                    height: size.height,
+                },
+            ),
+            Some(request::Body::SetTaskTurnSize(size)) => self.request(
+                peer,
+                TaskRequest::SetTurnSize {
+                    task_id: size.task_id,
+                    width: size.width,
+                    height: size.height,
+                },
+            ),
             Some(request::Body::RequestTaskFrame(frame)) => self.request(
                 peer,
                 TaskRequest::RequestFrame {
@@ -5813,6 +6969,22 @@ impl HostApiService {
                 self.report_touch_gestures(peer, report)
             }
             Some(request::Body::ReportGraphics(report)) => self.report_graphics(peer, report),
+            Some(request::Body::ReportDevicePort(report)) => {
+                match self.androids.android(&peer.user) {
+                    Err(why) => error(ErrorCode::Unavailable, why),
+                    Ok(android) => {
+                        android.device_port_listening(report.port);
+                        response::Body::Done(types::Done {})
+                    }
+                }
+            }
+            Some(request::Body::ListGamepads(_)) => self.gamepads(peer, None),
+            Some(request::Body::SetGamepadAndroid(set)) => self.gamepads(peer, Some(set)),
+            Some(request::Body::TestGamepadRumble(test)) => self.test_gamepad_rumble(peer, test),
+            Some(request::Body::ListKeyMaps(_)) => self.key_maps(peer, None),
+            Some(request::Body::SetKeyMap(set)) => {
+                self.key_maps(peer, Some(set.map.unwrap_or_default()))
+            }
             // An Android with nothing to draw on would boot to empty windows and say nothing
             // of why; the caller learns what to install instead.
             Some(request::Body::StartSession(_))
@@ -5830,6 +7002,10 @@ impl HostApiService {
             }
             Some(request::Body::ActOnNotification(act)) => self.act_on_notification(peer, act),
             Some(request::Body::ReportPrintJob(report)) => self.report_print_job(peer, report),
+            Some(request::Body::LayOutPrintJob(layout)) => self.lay_out_print_job(peer, layout),
+            Some(request::Body::ReleasePrintJobDocument(release)) => {
+                self.release_print_job_document(peer, release)
+            }
             Some(request::Body::ReportGeocode(report)) => self.report_geocode(peer, report),
             Some(request::Body::ReportShare(report)) => self.report_share(peer, report),
             Some(request::Body::SetAppVolume(set)) => self.set_app_volume(peer, set),
@@ -5898,6 +7074,8 @@ impl HostApiService {
                         | request::Body::SetCaptionCompat(_)
                         | request::Body::SetTaskCaption(_)
                         | request::Body::SetTaskFullScreen(_)
+                        | request::Body::SetTaskReturnSize(_)
+                        | request::Body::SetTaskTurnSize(_)
                         | request::Body::SetWindowsShown(_)
                         | request::Body::SetTasksShown(_)
                         | request::Body::FreezeSession(_)
@@ -5921,9 +7099,13 @@ impl HostApiService {
                         | request::Body::WatchLinks(_)
                         | request::Body::OpenFile(_)
                         | request::Body::WatchNotifications(_)
+                        | request::Body::WatchStatus(_)
+                        | request::Body::WatchMemory(_)
                         | request::Body::ActOnNotification(_)
                         | request::Body::WatchPrintJobs(_)
                         | request::Body::ReportPrintJob(_)
+                        | request::Body::LayOutPrintJob(_)
+                        | request::Body::ReleasePrintJobDocument(_)
                         | request::Body::ListBackgroundApps(_)
                         | request::Body::WatchBackgroundApps(_)
                         | request::Body::ActOnBackgroundApp(_)
@@ -5950,6 +7132,7 @@ impl HostApiService {
                         | request::Body::AnswerPinShortcut(_)
                         | request::Body::WatchLocation(_)
                         | request::Body::ServeLanguageServices(_)
+                        | request::Body::ServeBluetooth(_)
                         | request::Body::SetSystemSettings(_)
                         | request::Body::WatchGamepads(_)
                         | request::Body::ListAppWindowSettings(_)
@@ -5960,6 +7143,8 @@ impl HostApiService {
                         | request::Body::RestartForUpdate(_)
                         | request::Body::SetRunAsArm(_)
                         | request::Body::SetAppRoot(_)
+                        | request::Body::SetRootApproval(_)
+                        | request::Body::SetInstallPolicy(_)
                         | request::Body::BackupNow(_)
                         | request::Body::GetBackup(_)
                         | request::Body::RestoreBackup(_)
@@ -5970,6 +7155,7 @@ impl HostApiService {
                         | request::Body::WatchPasskeys(_)
                         | request::Body::ReportPasskeyCeremony(_)
                         | request::Body::ReportTouchGestures(_)
+                        | request::Body::ReportDevicePort(_)
                         | request::Body::ReportGraphics(_)
                         | request::Body::WatchGeocoding(_)
                         | request::Body::ReportGeocode(_)
@@ -5977,6 +7163,13 @@ impl HostApiService {
                         | request::Body::ReportShare(_)
                         | request::Body::WatchAppAudio(_)
                         | request::Body::SetAppVolume(_)
+                        | request::Body::ListGamepads(_)
+                        | request::Body::SetGamepadAndroid(_)
+                        | request::Body::TestGamepadRumble(_)
+                        | request::Body::ListKeyMaps(_)
+                        | request::Body::SetKeyMap(_)
+                        | request::Body::WatchKeyMaps(_)
+                        | request::Body::WatchGamepadList(_)
                         | request::Body::RequestTaskFrame(_) => unreachable!("answered above"),
                     }
                     status(android.as_ref())
@@ -6046,21 +7239,36 @@ impl HostApiService {
         }
     }
 
-    /// The memory of `user`'s Android now. A running Android is asked for a fresh report,
-    /// which is waited for a moment; a slow one leaves the last report in its place.
+    /// What the memory of `user`'s Android is now: the guest's report, after asking it for a
+    /// new one and waiting at most the service's memory wait for it, and the host's processes
+    /// as the platform measures them. The wait ends as soon as the report comes: it sleeps on
+    /// [`UserAndroid::ring_on_memory_change`], not on a timer.
     pub fn memory_of(&self, user: &str, android: &dyn UserAndroid) -> MemorySnapshot {
         let before = android.guest_memory().map(|report| report.age);
+        let bell = Bell::new();
+        android.ring_on_memory_change(&bell);
         if android.request_guest_memory().is_ok() {
             let deadline = Instant::now() + self.memory_wait;
-            while Instant::now() < deadline {
+            let mut seen = 0;
+            loop {
                 let now = android.guest_memory().map(|report| report.age);
                 // A report younger than the one before arrived since the request.
-                if now.is_some_and(|age| before.is_none_or(|before| age < before)) {
+                if now.is_some_and(|age| before.is_none_or(|age_before| age < age_before)) {
                     break;
                 }
-                thread::sleep(Duration::from_millis(50));
+                if Instant::now() >= deadline || !bell.wait_until(&mut seen, Some(deadline)) {
+                    break;
+                }
             }
         }
+        // Let go by the Android at its next ring.
+        bell.close();
+        self.last_memory_of(user, android)
+    }
+
+    /// What the memory of `user`'s Android is now, with the guest's last report as it is: what
+    /// a client that follows the watch of the memory reads.
+    pub fn last_memory_of(&self, user: &str, android: &dyn UserAndroid) -> MemorySnapshot {
         let vm_id = android.vm_id();
         MemorySnapshot {
             guest: android.guest_memory(),
@@ -6505,28 +7713,78 @@ impl HostApiService {
                 installed: on_disk,
                 ..guest
             });
-        let kept = self
-            .gapps
-            .as_ref()
-            .is_some_and(|source| source.is_kept(&peer.user));
+        // Whether the image cannot be made again now: this service cannot download, or tried
+        // and could not (it tries again later).
+        let not_made = self.gapps.is_none()
+            || self
+                .gapps_rebuild_failed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&peer.user);
+        // An image replaced while this VM runs applies only once it starts again, even when
+        // this boot has Google's apps laid over already.
+        let replaced = guest.is_some()
+            && self.gapps_replaced_in_this_boot(&peer.user)
+            && package.as_ref().is_some_and(|package| !package.outdated());
         Ok(GappsStatus {
-            restart_needed: gapps::restart_needed(package.as_ref(), guest.as_ref()),
+            restart_needed: gapps::restart_needed(package.as_ref(), guest.as_ref()) || replaced,
             reinstall_needed: gapps::reinstall_needed(
                 package.as_ref(),
                 on_disk,
                 guest.as_ref(),
-                kept,
+                not_made,
             ),
+            services_update_needed: package
+                .as_ref()
+                .is_some_and(GappsPackage::services_update_needed),
             package,
             guest,
         })
+    }
+
+    /// The VM `user`'s Android runs in now, if it runs and says.
+    fn running_vm(&self, user: &str) -> Option<String> {
+        self.androids
+            .android(user)
+            .ok()
+            .and_then(|android| android.vm_id())
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Takes note that `user`'s Google apps image was just replaced, while the VM their Android
+    /// runs in now (if any) goes on with the one it started with.
+    fn note_gapps_replaced(&self, user: &str) {
+        let mut replaced = self
+            .gapps_replaced
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match self.running_vm(user) {
+            Some(vm) => {
+                replaced.insert(user.to_string(), vm);
+            }
+            None => {
+                replaced.remove(user);
+            }
+        }
+    }
+
+    /// Whether `user`'s Google apps image was replaced while the VM their Android runs in now
+    /// was running.
+    fn gapps_replaced_in_this_boot(&self, user: &str) -> bool {
+        let replaced = self
+            .gapps_replaced
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        replaced
+            .get(user)
+            .is_some_and(|vm| self.running_vm(user).as_deref() == Some(vm.as_str()))
     }
 
     /// Does what `user`'s Android, which has just reached its desktop, needs done for its
     /// add-ons: [`gapps_upkeep`](Self::gapps_upkeep) and
     /// [`arm_translation_upkeep`](Self::arm_translation_upkeep). `false` when it is to be tried
     /// again.
-    fn addon_upkeep(&self, user: &str) -> bool {
+    fn addon_upkeep(self: &Arc<Self>, user: &str) -> bool {
         let gapps = self.gapps_upkeep(user);
         let translation = self.arm_translation_upkeep(user);
         gapps && translation
@@ -6535,10 +7793,12 @@ impl HostApiService {
     /// Does what `user`'s Android, which has just reached its desktop, needs done for the Google
     /// apps ([`gapps::upkeep`]): moves an image a DSA from before the add-on disk left on the
     /// Android disk onto the add-on disk, removes an image of no more use from the Android disk,
-    /// and makes an image that is of an older format or lost again from the kept package.
-    /// `false` when it is to be tried again: another change is being made, or the guest has not
-    /// said yet where its Google apps stand.
-    fn gapps_upkeep(&self, user: &str) -> bool {
+    /// and starts making an image that is of an older format, lost, or holds Google Play services
+    /// that do not work again, from the newest builds downloaded again, on a thread of its own
+    /// ([`start_gapps_rebuild`](Self::start_gapps_rebuild)). `false` when it is to be tried
+    /// again: another change is being made, or the guest has not said yet where its Google apps
+    /// stand.
+    fn gapps_upkeep(self: &Arc<Self>, user: &str) -> bool {
         let Some((store, _)) = &self.settings else {
             return true;
         };
@@ -6565,25 +7825,34 @@ impl HostApiService {
         };
         let disk = self.addon_disk(user);
         let on_disk = disk.as_ref().is_ok_and(|disk| disk.holds(Addon::Gapps));
-        let kept = self
-            .gapps
-            .as_ref()
-            .is_some_and(|source| source.is_kept(user));
+        // Nothing is kept once an image is made: making it again downloads the newest builds
+        // for the Android the guest runs.
+        let target = gapps::Target::for_guest(guest.sdk, &guest.abi);
+        let can_rebuild = self.gapps.is_some() && target.is_ok();
         let remove_left = || {
             if guest.left_on_data {
-                match android.remove_gapps() {
-                    Ok(_) => eprintln!(
-                        "gapps: deleted the Google apps image an older DSA left on {user}'s \
-                         Android disk"
-                    ),
-                    Err(InstallError::NotRunning(why) | InstallError::Refused(why)) => eprintln!(
-                        "gapps: {user}'s Android did not delete the Google apps image an older \
-                         DSA left on its disk ({why}); it goes at a later start"
-                    ),
-                }
+                remove_gapps_left_on_data(user, &*android);
             }
         };
-        match gapps::upkeep(installed.as_ref(), &guest, on_disk, kept) {
+        let rebuild = || {
+            let refused = self
+                .gapps_rebuild_failed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(user)
+                == Some(&GappsRebuildFailed::Refused);
+            if refused {
+                eprintln!(
+                    "gapps: {user}'s Google apps image could not be made of the builds downloaded \
+                     at an earlier boot; the image they have stays as it is, and DSA downloads \
+                     them again once the service starts again, or at once when they install \
+                     Google Play again"
+                );
+            } else if let (Some(package), Ok(target), Ok(_)) = (&installed, &target, &disk) {
+                self.start_gapps_rebuild(user, package.clone(), *target);
+            }
+        };
+        match gapps::upkeep(installed.as_ref(), &guest, on_disk, can_rebuild) {
             gapps::Upkeep::Nothing => {}
             gapps::Upkeep::RemoveImage => remove_left(),
             gapps::Upkeep::MoveImage => match &disk {
@@ -6594,18 +7863,16 @@ impl HostApiService {
                 }
                 Err(why) => eprintln!("gapps: {user}'s Google apps image stays in /data: {why}"),
             },
-            gapps::Upkeep::Rebuild => {
-                if let (Some(package), Some(source), Ok(disk)) = (&installed, &self.gapps, &disk) {
-                    if self.rebuild_gapps(user, package, &**store, source, disk) {
-                        remove_left();
-                    }
-                }
-            }
+            gapps::Upkeep::Rebuild | gapps::Upkeep::ReplaceServices => rebuild(),
             gapps::Upkeep::Reinstall => {
+                let why = match &target {
+                    Err(why) => why.clone(),
+                    Ok(_) => "this service cannot download Google Play".to_string(),
+                };
                 eprintln!(
-                    "gapps: {user}'s Google apps image is of an older format or lost and its \
-                     package is not kept; Android runs without Google's apps until they install \
-                     Google Play again"
+                    "gapps: {user}'s Google apps image is of an older format or lost and cannot \
+                     be made again ({why}); Android runs without Google's apps until they \
+                     install Google Play again"
                 );
                 remove_left();
             }
@@ -6709,28 +7976,92 @@ impl HostApiService {
         }
     }
 
-    /// Makes `user`'s Google apps image again from their kept `package` and puts it on their
-    /// add-on disk, from which Android lays it over its system from its next start. A kept
-    /// package that cannot be made into an image is removed, so the user is told to install
-    /// Google Play again. Says whether the image is on the disk.
+    /// Starts making `user`'s Google apps image again for their installed `package` on a thread
+    /// of its own ([`rebuild_gapps_apart`]), from the newest builds for `target` downloaded
+    /// again. That takes minutes, so it never runs on the thread that looks after every user's
+    /// add-ons, and it holds no lock while it downloads: other users' upkeep, installs and
+    /// removals go on meanwhile. How it ends is noted for the status and later boots
+    /// ([`gapps_rebuild_failed`](Self::gapps_rebuild_failed)).
+    fn start_gapps_rebuild(
+        self: &Arc<Self>,
+        user: &str,
+        package: GappsPackage,
+        target: gapps::Target,
+    ) {
+        let started = self
+            .gapps_rebuilding
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(user.to_string());
+        if !started {
+            eprintln!("gapps: {user}'s Google apps image is being made again already");
+            return;
+        }
+        let service = Arc::downgrade(self);
+        let who = user.to_string();
+        let spawned = thread::Builder::new()
+            .name("dsa-gapps-rebuild".into())
+            .spawn(move || {
+                let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    rebuild_gapps_apart(&service, &who, &package, target)
+                }))
+                .unwrap_or_else(|_| {
+                    eprintln!("gapps: making {who}'s Google apps image again failed unexpectedly");
+                    GappsRebuildEnd::Refused
+                });
+                if let Some(service) = service.upgrade() {
+                    let mut failed = service
+                        .gapps_rebuild_failed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    match end {
+                        GappsRebuildEnd::Made | GappsRebuildEnd::Left => {
+                            failed.remove(&who);
+                        }
+                        GappsRebuildEnd::Refused => {
+                            failed.insert(who.clone(), GappsRebuildFailed::Refused);
+                        }
+                    }
+                    drop(failed);
+                    service
+                        .gapps_rebuilding
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&who);
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("gapps: {user}'s Google apps image cannot be made again now: {error}");
+            self.gapps_rebuilding
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(user);
+        }
+    }
+
+    /// Makes `user`'s Google apps image again of `downloaded`, the newest builds downloaded
+    /// again, and puts it on their add-on disk, from which Android lays it over its system from
+    /// its next start; the record then names those builds. The builds are deleted once the image
+    /// is made or refused, so nothing of them is kept. On a failure the image the user has
+    /// stays as it is. Says whether the image is on the disk. Called with
+    /// [`addon_change`](Self::addon_change) held.
     fn rebuild_gapps(
         &self,
         user: &str,
-        package: &GappsPackage,
         store: &dyn SettingsStore,
         source: &gapps::Source,
         disk: &AddonDisk,
+        downloaded: gapps::Downloaded,
     ) -> bool {
-        eprintln!(
-            "gapps: {user}'s Google apps image (LiteGapps {} {}) is of an older format or lost; \
-             making it again from the kept package",
-            package.variant, package.version
-        );
-        let prepared = match source.rebuild(user, package) {
+        let prepared = match source.rebuild_with(user, downloaded) {
             Ok(prepared) => prepared,
             Err(why) => {
-                eprintln!("gapps: {user}'s Google apps image cannot be made again: {why}");
-                source.forget(user);
+                eprintln!(
+                    "gapps: {user}'s Google apps image cannot be made of the builds downloaded \
+                     again ({why}); they are deleted, the image they have stays as it is, and \
+                     DSA tries again once the service starts again, or at once when they install \
+                     Google Play again"
+                );
                 return false;
             }
         };
@@ -6746,17 +8077,34 @@ impl HostApiService {
             });
         match put.and_then(|()| store.set_gapps(user, Some(&prepared.package))) {
             Ok(()) => {
+                self.note_gapps_replaced(user);
+                let package = &prepared.package;
+                let services = match &package.services {
+                    Some(services) => format!(
+                        ", Google Play services {} from LiteGapps {} {} for Android {}",
+                        services.services_version,
+                        package.variant,
+                        services.version,
+                        services.android_version
+                    ),
+                    None => String::new(),
+                };
                 eprintln!(
-                    "gapps: {user}'s Google apps image is made again ({} privileged \
-                     permissions allowlisted); Android lays it over from its next start",
+                    "gapps: {user}'s Google apps image is made again from LiteGapps {} {} for \
+                     Android {}, downloaded again ({} privileged permissions allowlisted\
+                     {services}); the builds are deleted, and Android lays it over from its next \
+                     start",
+                    package.variant,
+                    package.version,
+                    package.android_version,
                     prepared.built.allowlisted
                 );
                 true
             }
             Err(why) => {
                 eprintln!(
-                    "gapps: {user}'s Google apps image is not on their add-on disk ({why}); it is \
-                     made again at the next start"
+                    "gapps: {user}'s Google apps image is not on their add-on disk ({why}); the \
+                     builds are deleted, and DSA tries again once the service starts again"
                 );
                 false
             }
@@ -6787,9 +8135,10 @@ impl HostApiService {
         if let Err(why) = store.set_gapps(&peer.user, None) {
             return error(ErrorCode::Unavailable, why);
         }
-        if let Some(source) = &self.gapps {
-            source.forget(&peer.user);
-        }
+        self.gapps_rebuild_failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&peer.user);
         if let Ok(disk) = self.addon_disk(&peer.user) {
             if let Err(why) = disk.remove(Addon::Gapps) {
                 return error(ErrorCode::Unavailable, why);
@@ -6848,6 +8197,12 @@ impl HostApiService {
         let Some((store, _)) = &self.settings else {
             return refuse(connection, Self::no_settings());
         };
+        // The organization's policy is checked first, as every host orders it
+        // (`alt_stores::google_play_install_blocked`); microG is checked once Android runs.
+        if !store.locks().google_play_allowed() {
+            let why = alt_stores::Block::OrganizationGooglePlay.reason();
+            return refuse(connection, error(ErrorCode::NotAllowed, why));
+        }
         let Some(source) = &self.gapps else {
             let why = "this service cannot download Google Play; update DSA".to_string();
             return refuse(connection, error(ErrorCode::Unavailable, why));
@@ -6867,6 +8222,22 @@ impl HostApiService {
         ) {
             let why = format!("Android is {state}; start it and install Google Play again");
             return refuse(connection, error(ErrorCode::NotRunning, why));
+        }
+        // microG takes Google Play's package names, so Google Play is not installed beside it.
+        // The agent sees each package's own signature, which tells microG from Google's apps.
+        let play = match play_packages(&*android) {
+            Ok(play) => play,
+            Err(TaskRequestError::NotRunning(why)) => {
+                return refuse(connection, error(ErrorCode::NotRunning, why))
+            }
+            Err(TaskRequestError::Failed(why)) => {
+                return refuse(connection, error(ErrorCode::Unavailable, why))
+            }
+        };
+        if let Some(block) = alt_stores::google_play_install_blocked(true, &play) {
+            let why = block.reason();
+            eprintln!("gapps: refused Google Play for {}: {why}", peer.user);
+            return refuse(connection, error(ErrorCode::InstallRefused, why));
         }
         let Some(guest) = android.gapps() else {
             let why = "Android did not say which version it runs; try again once it has \
@@ -6889,7 +8260,7 @@ impl HostApiService {
                 response::Body::GappsProgress(gapps_progress_to_wire(progress)),
             )
         });
-        let mut prepared = match prepared {
+        let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(why) => {
                 eprintln!("gapps: refused the build for {}: {why}", peer.user);
@@ -6924,16 +8295,28 @@ impl HostApiService {
         let body = match installed {
             Ok(()) => match store.set_gapps(&peer.user, Some(&prepared.package)) {
                 Ok(()) => {
-                    // Kept so that a later DSA can make the image again in a new format.
-                    if let Err(why) = source.keep(&peer.user, &mut prepared) {
-                        eprintln!("gapps: the package is not kept for {}: {why}", peer.user);
-                    }
+                    self.note_gapps_replaced(&peer.user);
+                    self.gapps_rebuild_failed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&peer.user);
                     let package = &prepared.package;
                     let (files, allowlisted) = (prepared.built.files, prepared.built.allowlisted);
+                    let services = match &package.services {
+                        Some(services) => format!(
+                            ", with Google Play services {} from LiteGapps {} {} for Android {}",
+                            services.services_version,
+                            package.variant,
+                            services.version,
+                            services.android_version
+                        ),
+                        None => String::new(),
+                    };
                     eprintln!(
-                        "gapps: {} installed LiteGapps {} {} ({files} files, {allowlisted} \
-                         privileged permissions allowlisted beside LiteGapps' own lists)",
-                        peer.user, package.variant, package.version
+                        "gapps: {} installed LiteGapps {} {} for Android {}{services} ({files} \
+                         files, {allowlisted} privileged permissions allowlisted beside \
+                         LiteGapps' own lists); what was downloaded is deleted",
+                        peer.user, package.variant, package.version, package.android_version
                     );
                     // A copy an older DSA left on the Android disk is of no more use.
                     if guest.left_on_data {
@@ -7007,6 +8390,7 @@ impl HostApiService {
             if let Err(why) = store.set_app_windows(&peer.user, &replaced) {
                 return error(ErrorCode::Unavailable, why);
             }
+            self.settings_saves.saved();
             eprintln!(
                 "local API: {} changed the window settings of {}",
                 peer.user, set.package_name
@@ -7065,6 +8449,8 @@ impl HostApiService {
                     ChooseError::Store(why) => error(ErrorCode::Unavailable, why),
                 })
                 .inspect(|report| {
+                    // A choice of the version is a setting every watch hears of.
+                    self.settings_saves.saved();
                     eprintln!(
                         "local API: {} chose Android {} (now {}, moving to {})",
                         peer.user,
@@ -7177,6 +8563,13 @@ impl HostApiService {
                 wire.network = self.network_now(&peer.user, &settings);
                 wire.adb_auto_connect_state = self.adb_auto_connect_now(&peer.user);
                 wire.adb_shell_root = self.adb_shell_root_now(&peer.user, &settings);
+                wire.root_approval = store
+                    .root_approval(&peer.user)
+                    .unwrap_or_default()
+                    .code()
+                    .to_string();
+                wire.root_approver_unrecorded = self.approver_unrecorded_now();
+                self.install_policy_now(store.as_ref(), &mut wire);
                 self.touch_gestures_now(&peer.user, &mut wire);
                 self.graphics_now(&peer.user, &mut wire);
                 wire.imported_certificates = self.host_certificates_now(&peer.user);
@@ -7355,7 +8748,11 @@ impl HostApiService {
             touch_gestures_off: wanted.touch_gestures_off,
             image_auto_restart: wanted.image_auto_restart,
             host_certificates: wanted.host_certificates,
-            app_full_screen: app_full_screen_from_wire(wanted.app_fullscreen, wanted.app_immersive),
+            app_full_screen: app_full_screen_from_wire(
+                wanted.app_fullscreen,
+                wanted.app_immersive,
+                wanted.app_top_edge_reveal,
+            ),
             // A client older than the setting sends none, which keeps what the user chose.
             vulkan_driver: if wanted.vulkan_driver.trim().is_empty() {
                 store
@@ -7378,6 +8775,10 @@ impl HostApiService {
                 }
             },
         };
+        // What the organization's policy decides is not the caller's to change, whoever asks.
+        if let Some(why) = crate::org_policy::settings_refusal(&self.org_policy_now(), &wanted) {
+            return error(ErrorCode::NotAllowed, why);
+        }
         // The update and trace settings apply to every user of the machine, so only an
         // administrator may change them; the caller's own settings are theirs to change.
         let machine = store.machine();
@@ -7416,6 +8817,8 @@ impl HostApiService {
         }
         match store.set(&peer.user, &wanted) {
             Ok(settings) => {
+                // Saved, whatever follows: the window managers read them again.
+                self.settings_saves.saved();
                 // The caller's Android follows the freeze, clipboard, link and developer mode
                 // settings at once.
                 if let Ok(android) = self.androids.android(&peer.user) {
@@ -7448,7 +8851,8 @@ impl HostApiService {
                      {}, input trace {}, resize trace {}, developer mode {} (adb port {}, \
                      auto-connect {}), file sharing {} ({}), advanced networking {}, touch \
                      gestures off in task windows {}, image auto-restart {}, host certificates {}, \
-                     app full screen on the {} (bars hidden alone: on the {})",
+                     app full screen on the {} (bars hidden alone: on the {}), full screen \
+                     title bar at the top edge {}",
                     peer.user,
                     settings.render_gpu,
                     settings.vulkan_driver,
@@ -7472,7 +8876,8 @@ impl HostApiService {
                     on_off(settings.image_auto_restart),
                     on_off(settings.host_certificates),
                     settings.app_full_screen.fullscreen.name(),
-                    settings.app_full_screen.immersive.name()
+                    settings.app_full_screen.immersive.name(),
+                    on_off(settings.app_full_screen.top_edge_reveal)
                 );
                 if settings.root_elevation != machine.root_elevation {
                     // The switch is the computer's, so every user's Android follows it. The
@@ -7503,6 +8908,13 @@ impl HostApiService {
                 wire.network = self.network_now(&peer.user, &settings);
                 wire.adb_auto_connect_state = self.adb_auto_connect_now(&peer.user);
                 wire.adb_shell_root = self.adb_shell_root_now(&peer.user, &settings);
+                wire.root_approval = store
+                    .root_approval(&peer.user)
+                    .unwrap_or_default()
+                    .code()
+                    .to_string();
+                wire.root_approver_unrecorded = self.approver_unrecorded_now();
+                self.install_policy_now(store.as_ref(), &mut wire);
                 self.touch_gestures_now(&peer.user, &mut wire);
                 self.graphics_now(&peer.user, &mut wire);
                 wire.imported_certificates = self.host_certificates_now(&peer.user);
@@ -7515,12 +8927,42 @@ impl HostApiService {
 
 /// The full screen choices for every app a local API message carries; a part left to the
 /// default is DSA's default for it.
-fn app_full_screen_from_wire(fullscreen: i32, immersive: i32) -> FullScreenDefaults {
+fn app_full_screen_from_wire(
+    fullscreen: i32,
+    immersive: i32,
+    top_edge_reveal: bool,
+) -> FullScreenDefaults {
     FullScreenDefaults {
         fullscreen: FullScreenPlace::from_wire(fullscreen),
         immersive: FullScreenPlace::from_wire(immersive),
+        top_edge_reveal,
     }
     .resolved()
+}
+
+/// Now as an ISO 8601 UTC stamp, as the root approval log writes times.
+fn now_stamp() -> String {
+    resize_trace::utc_stamp(
+        std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap_or_default(),
+    )
+}
+
+/// Has `android` (the Android of `user`) follow what the organization's policy and the
+/// settings in `store` decide now: the install policy, root elevation, and developer mode with
+/// adb. Called for every running Android when the organization's policy changes.
+fn apply_managed(android: &dyn UserAndroid, store: &dyn SettingsStore, user: &str) {
+    crate::install_policy::apply(android, store);
+    crate::root_elevation::apply(android, store, user);
+    match store.get(user) {
+        Ok(settings) => {
+            if let Err(why) = android.developer_mode(settings.developer_mode, settings.adb_port) {
+                eprintln!("organization policy: developer mode for {user}: {why}");
+            }
+        }
+        Err(why) => eprintln!("organization policy: the settings of {user}: {why}"),
+    }
 }
 
 fn on_off(value: bool) -> &'static str {
@@ -7569,6 +9011,7 @@ fn settings_to_wire(settings: &Settings, facts: &ServiceFacts) -> types::Setting
         host_certificates: settings.host_certificates,
         app_fullscreen: settings.app_full_screen.resolved().fullscreen.to_wire(),
         app_immersive: settings.app_full_screen.resolved().immersive.to_wire(),
+        app_top_edge_reveal: settings.app_full_screen.top_edge_reveal,
         imported_certificates: Vec::new(),
         touch_gestures_state: String::new(),
         touch_gestures_problem: String::new(),
@@ -7576,6 +9019,13 @@ fn settings_to_wire(settings: &Settings, facts: &ServiceFacts) -> types::Setting
         graphics_state: String::new(),
         graphics_detail: String::new(),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
+        root_approver_unrecorded: false,
+        install_policy: String::new(),
+        install_allowlist: Vec::new(),
+        managed: Vec::new(),
+        alternative_stores_allowed: true,
+        google_play_allowed: true,
         network: None,
         program_updates_available: facts.program_updates_available,
         update_channel_available: facts.update_channel_available,
@@ -7616,6 +9066,7 @@ fn settings_from_wire(settings: types::Settings) -> SettingsReport {
             app_full_screen: app_full_screen_from_wire(
                 settings.app_fullscreen,
                 settings.app_immersive,
+                settings.app_top_edge_reveal,
             ),
             // An older service sends none: its renderer chooses as `auto` does.
             vulkan_driver: crate::settings::normalise_vulkan_driver(&settings.vulkan_driver)
@@ -7637,6 +9088,15 @@ fn settings_from_wire(settings: types::Settings) -> SettingsReport {
         ),
         graphics: GraphicsState::from_wire(&settings.graphics_state, &settings.graphics_detail),
         adb_shell_root: settings.adb_shell_root,
+        root_approval: settings.root_approval,
+        root_approver_unrecorded: settings.root_approver_unrecorded,
+        install: install_policy_from_wire(
+            &settings.install_policy,
+            &settings.install_allowlist,
+            settings.managed.clone(),
+            settings.alternative_stores_allowed,
+            settings.google_play_allowed,
+        ),
         imported_certificates: settings
             .imported_certificates
             .into_iter()
@@ -7651,6 +9111,35 @@ fn settings_from_wire(settings: types::Settings) -> SettingsReport {
                 },
             )
             .collect(),
+    }
+}
+
+/// The install policy a Settings message carries. An empty mode is a service older than the
+/// install policy, which installs everything and locks nothing; a value that does not read is
+/// shown as it is closest to (an unknown mode as the most restricted, entries that do not read
+/// left out), since the service decides installs, not the client.
+fn install_policy_from_wire(
+    mode: &str,
+    allowlist: &[String],
+    managed: Vec<String>,
+    alternative_stores_allowed: bool,
+    google_play_allowed: bool,
+) -> InstallPolicyReport {
+    use crate::install_policy::{AllowEntry, InstallPolicy, Mode};
+    if mode.trim().is_empty() {
+        return InstallPolicyReport::default();
+    }
+    InstallPolicyReport {
+        policy: InstallPolicy {
+            mode: Mode::from_code(mode).unwrap_or(Mode::Allowlist),
+            allowlist: allowlist
+                .iter()
+                .filter_map(|entry| AllowEntry::parse(entry).ok())
+                .collect(),
+        },
+        managed,
+        alternative_stores_allowed,
+        google_play_allowed,
     }
 }
 
@@ -7725,6 +9214,85 @@ pub struct Status {
     pub problem: Option<String>,
     /// Where an update of DSA itself stands, when one is under way or has just ended.
     pub program_update: Option<ProgramProgress>,
+}
+
+/// The caller's Android as a watch of the status reports it ([`HostApiClient::watch_status`]):
+/// what [`Status`] says, and the runtime ID of its VM while one runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusNow {
+    pub state: SessionState,
+    pub last_reason: Option<String>,
+    pub vm_id: Option<String>,
+    /// News about the Android image, as [`Status::update_notice`].
+    pub update_notice: Option<String>,
+    /// What keeps it from being ready, as [`Status::problem`].
+    pub problem: Option<String>,
+    /// Where an update of DSA stands, as [`Status::program_update`].
+    pub program_update: Option<ProgramProgress>,
+}
+
+impl StatusNow {
+    fn of(android: &dyn UserAndroid) -> StatusNow {
+        StatusNow {
+            state: android.state(),
+            last_reason: android.last_reason(),
+            vm_id: android.vm_id(),
+            update_notice: android.update_notice(),
+            problem: android.problem(),
+            program_update: android.program_update(),
+        }
+    }
+
+    /// The status as [`HostApiClient::status`] gives it.
+    pub fn status(&self) -> Status {
+        Status {
+            state: self.state,
+            last_reason: self.last_reason.clone(),
+            update_notice: self.update_notice.clone(),
+            problem: self.problem.clone(),
+            program_update: self.program_update.clone(),
+        }
+    }
+
+    fn to_wire(&self) -> types::StatusChange {
+        types::StatusChange {
+            state: to_wire(self.state) as i32,
+            last_reason: self.last_reason.clone().unwrap_or_default(),
+            vm_id: self.vm_id.clone().unwrap_or_default(),
+            update_notice: self.update_notice.clone().unwrap_or_default(),
+            problem: self.problem.clone().unwrap_or_default(),
+            program_update: self.program_update.as_ref().map(ProgramProgress::to_wire),
+        }
+    }
+
+    fn from_wire(change: types::StatusChange) -> Result<StatusNow, ClientError> {
+        Ok(StatusNow {
+            state: from_wire(change.state).ok_or_else(|| {
+                ClientError::Malformed(format!("unknown session state {}", change.state))
+            })?,
+            last_reason: Some(change.last_reason).filter(|reason| !reason.is_empty()),
+            vm_id: Some(change.vm_id).filter(|id| !id.is_empty()),
+            update_notice: Some(change.update_notice).filter(|notice| !notice.is_empty()),
+            problem: Some(change.problem).filter(|problem| !problem.is_empty()),
+            program_update: change
+                .program_update
+                .as_ref()
+                .and_then(ProgramProgress::from_wire),
+        })
+    }
+}
+
+/// What a watch of the status says ([`StatusStream::next`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusNews {
+    /// The caller's Android as it is now: the first one when the watch begins, then one for
+    /// each change.
+    Status(StatusNow),
+    /// Settings the caller follows were saved, or where adb auto-connect stands changed; it
+    /// reads the ones it uses again.
+    SettingsChanged,
+    /// What [`HostApiClient::android_versions`] answers changed; it asks again.
+    AndroidVersionsChanged,
 }
 
 /// The tasks of the caller's Android as the service reported them.
@@ -7811,25 +9379,36 @@ pub const APP_START_ANDROID: Duration = Duration::from_secs(360);
 /// for. `api` reaches the service, `build` names the caller, and `waiting` is called once when
 /// it has to wait, so the caller can show that something is happening. Every host's window
 /// program calls this before it asks for the app, so the app's window opens once Android is
-/// ready.
+/// ready. It waits on a watch of the status, which tells each change; nothing asks on a timer.
 pub fn ensure_android_for_app(
     api: &mut dyn Connector,
     build: &str,
     timeout: Duration,
-    poll: Duration,
     mut waiting: impl FnMut(),
 ) -> Result<(), String> {
-    let mut client = HostApiClient::connect(api, build, Duration::from_secs(5))
+    let mut client = HostApiClient::connect(&mut *api, build, Duration::from_secs(5))
         .map_err(|e| format!("Android cannot be started: {e}"))?;
     let mut told = false;
+    let watch = || HostApiClient::connect(api, build, Duration::from_secs(5))?.watch_status();
     client
-        .ensure_running(timeout, poll, |_| {
+        .ensure_running(timeout, watch, |_| {
             if !told {
                 told = true;
                 waiting();
             }
         })
         .map_err(|e| format!("Android did not start: {e}"))
+}
+
+/// Tells the service that the caller has just started listening on its Android's device port
+/// `port` (sound, video decoding, sensors, cameras), so a guest HAL that found no host there
+/// connects now. Every host's window manager or device lender calls this right after it binds
+/// a device port, for each VM it binds one for. `api` reaches the service and `build` names
+/// the caller. An error says why the service could not be told; the port serves all the same.
+pub fn report_device_port(api: &mut dyn Connector, build: &str, port: u32) -> Result<(), String> {
+    HostApiClient::connect(api, build, Duration::from_secs(5))
+        .and_then(|mut client| client.report_device_port(port))
+        .map_err(|e| format!("the service was not told of device port {port}: {e}"))
 }
 
 /// The client end of the local API.
@@ -7920,6 +9499,14 @@ impl HostApiClient {
         ))
     }
 
+    /// Tells the service that the caller has just started listening on its Android's device
+    /// port `port`, so the guest's HAL for it, if it found no host there, connects now.
+    pub fn report_device_port(&mut self, port: u32) -> Result<(), ClientError> {
+        self.done(request::Body::ReportDevicePort(types::ReportDevicePort {
+            port,
+        }))
+    }
+
     /// Tells the service what the caller's graphics renderer runs on, which the settings then
     /// report; while it is unavailable the service does not start the caller's Android.
     pub fn report_graphics(&mut self, state: &GraphicsState) -> Result<(), ClientError> {
@@ -7958,10 +9545,46 @@ impl HostApiClient {
     /// asks Android for a fresh report first, so this takes a moment.
     pub fn memory(&mut self) -> Result<MemorySnapshot, ClientError> {
         let timeout = self.timeout + MEMORY_WAIT;
-        match self.exchange(request::Body::GetMemory(types::GetMemory {}), timeout)? {
+        self.get_memory(false, timeout)
+    }
+
+    /// How much memory the caller's Android takes, with the guest's last report as it is: what
+    /// a client that follows [`HostApiClient::watch_memory`] reads at each change.
+    pub fn last_memory(&mut self) -> Result<MemorySnapshot, ClientError> {
+        let timeout = self.timeout;
+        self.get_memory(true, timeout)
+    }
+
+    fn get_memory(
+        &mut self,
+        last_report: bool,
+        timeout: Duration,
+    ) -> Result<MemorySnapshot, ClientError> {
+        match self.exchange(
+            request::Body::GetMemory(types::GetMemory { last_report }),
+            timeout,
+        )? {
             response::Body::Memory(memory) => Ok(snapshot_from_wire(memory)),
             _ => Err(ClientError::Malformed(
                 "expected the memory of the caller's Android".into(),
+            )),
+        }
+    }
+
+    /// Watches for changes to what [`HostApiClient::last_memory`] answers: the guest's reports,
+    /// the VM's memory growing or given back, the state, the app windows. Each
+    /// [`MemoryStream::next`] waits for the next one. The connection carries nothing else from
+    /// here on, so the client is used up.
+    pub fn watch_memory(mut self) -> Result<MemoryStream, ClientError> {
+        match self.exchange(
+            request::Body::WatchMemory(types::WatchMemory {}),
+            self.timeout,
+        )? {
+            response::Body::Done(_) => Ok(MemoryStream {
+                connection: self.connection,
+            }),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that the memory is watched".into(),
             )),
         }
     }
@@ -8416,21 +10039,66 @@ impl HostApiClient {
         }
     }
 
+    /// Sets the computer's install policy: `mode` and the whole `allowlist`. Loosening it waits
+    /// for one administrator approval when the caller is not an administrator, so the answer is
+    /// awaited as long as su would wait. The error says why it was refused.
+    pub fn set_install_policy(
+        &mut self,
+        policy: &crate::install_policy::InstallPolicy,
+    ) -> Result<(), ClientError> {
+        match self.exchange(
+            request::Body::SetInstallPolicy(types::SetInstallPolicy {
+                mode: policy.mode.code().to_string(),
+                allowlist: policy.allowlist_text(),
+            }),
+            self.timeout.max(crate::root_elevation::ANSWER_TIMEOUT),
+        )? {
+            response::Body::Done(_) => Ok(()),
+            _ => Err(ClientError::Malformed(
+                "expected the install policy to be set".into(),
+            )),
+        }
+    }
+
+    /// Sets how `account`'s root requests are approved: "admin" or "owner"; the caller's own
+    /// when `account` is empty. Switching to "owner" waits for one administrator approval when
+    /// the caller is not an administrator, so the answer is awaited as long as su would wait.
+    pub fn set_root_approval(&mut self, mode: &str, account: &str) -> Result<(), ClientError> {
+        match self.exchange(
+            request::Body::SetRootApproval(types::SetRootApproval {
+                mode: mode.to_string(),
+                account: account.to_string(),
+            }),
+            self.timeout.max(crate::root_elevation::ANSWER_TIMEOUT),
+        )? {
+            response::Body::Done(_) => Ok(()),
+            _ => Err(ClientError::Malformed(
+                "expected the root approval mode to be set".into(),
+            )),
+        }
+    }
+
     /// Makes sure the caller's Android is ready: starts it when it is stopped, and waits at
-    /// most `timeout` for it to have finished booting with its agent connected, asking every
-    /// `poll`. `waiting` is called once whenever the state it waits through changes, so the
-    /// caller can show progress. A start that fails, or an Android that has stalled, is an error
-    /// carrying the reason the service gives.
+    /// most `timeout` for it to have finished booting with its agent connected. `waiting` is
+    /// called once whenever the state it waits through changes, so the caller can show
+    /// progress. A start that fails, or an Android that has stalled, is an error carrying the
+    /// reason the service gives.
+    ///
+    /// It waits on a watch of the status ([`HostApiClient::watch_status`]) that `watch` opens
+    /// on a connection of its own the first time it has to wait, which tells each change as it
+    /// happens; the time limit bounds that one wait, and nothing asks on a timer.
     pub fn ensure_running(
         &mut self,
         timeout: Duration,
-        poll: Duration,
+        watch: impl FnOnce() -> Result<StatusStream, ClientError>,
         mut waiting: impl FnMut(SessionState),
     ) -> Result<(), ClientError> {
         let deadline = Instant::now() + timeout;
         let mut status = self.status()?;
         let mut started = false;
         let mut last = None;
+        let mut watch = Some(watch);
+        let mut stream: Option<StatusStream> = None;
         loop {
             match status.state {
                 SessionState::Active | SessionState::Dozing | SessionState::Frozen => return Ok(()),
@@ -8461,12 +10129,8 @@ impl HostApiClient {
                 last = Some(status.state);
                 waiting(status.state);
             }
-            if Instant::now() >= deadline {
-                return Err(ClientError::Transport(TransportError::Timeout));
-            }
-            thread::sleep(poll);
             // A start asked for while it was stopping goes in once it has stopped.
-            status = self.status()?;
+            status = next_status(&mut stream, &mut watch, deadline)?;
         }
     }
 
@@ -8596,6 +10260,37 @@ impl HostApiClient {
         }))
     }
 
+    /// Asks the caller's Android to give the task `width` by `height` when the activity on top
+    /// of it now finishes, before the activity below resumes; 0 by 0 takes the size away.
+    pub fn set_task_return_size(
+        &mut self,
+        task_id: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::SetTaskReturnSize(types::SetTaskReturnSize {
+            task_id,
+            width,
+            height,
+        }))
+    }
+
+    /// Asks the caller's Android to give the task `width` by `height` when an activity that
+    /// declares a fixed orientation the task's size does not have starts on it, before that
+    /// activity is first laid out; 0 by 0 takes the size away.
+    pub fn set_task_turn_size(
+        &mut self,
+        task_id: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::SetTaskTurnSize(types::SetTaskTurnSize {
+            task_id,
+            width,
+            height,
+        }))
+    }
+
     /// Asks the caller's Android for the current frame of a task whose window has none yet:
     /// it is sent even when nothing in it changed.
     pub fn request_task_frame(&mut self, task_id: i32) -> Result<(), ClientError> {
@@ -8637,6 +10332,16 @@ impl HostApiClient {
             TaskRequest::SetFullScreen { task_id, in_window } => {
                 self.set_task_full_screen(*task_id, *in_window)
             }
+            TaskRequest::SetReturnSize {
+                task_id,
+                width,
+                height,
+            } => self.set_task_return_size(*task_id, *width, *height),
+            TaskRequest::SetTurnSize {
+                task_id,
+                width,
+                height,
+            } => self.set_task_turn_size(*task_id, *width, *height),
             TaskRequest::RequestFrame { task_id } => self.request_task_frame(*task_id),
             TaskRequest::CaptionCompat {
                 below_title_bar,
@@ -8797,6 +10502,23 @@ impl HostApiClient {
             }),
             _ => Err(ClientError::Malformed(
                 "expected the answer that speech and spelling are served".into(),
+            )),
+        }
+    }
+
+    /// Serves the Bluetooth of the caller's Android: the client hears each of its Bluetooth
+    /// messages, and sends the host's. The connection carries nothing else from here on, so the
+    /// client is used up.
+    pub fn serve_bluetooth(mut self) -> Result<BluetoothServiceStream, ClientError> {
+        match self.exchange(
+            request::Body::ServeBluetooth(types::ServeBluetooth {}),
+            self.timeout,
+        )? {
+            response::Body::Done(_) => Ok(BluetoothServiceStream {
+                connection: self.connection,
+            }),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that Bluetooth is served".into(),
             )),
         }
     }
@@ -9056,6 +10778,24 @@ impl HostApiClient {
         }
     }
 
+    /// Watches the state of the caller's Android, why it last stopped and its VM, and the
+    /// saves of settings. The first [`StatusStream::next`] gives the state as it is; each later
+    /// one waits for a change. The connection carries nothing else from here on, so the client
+    /// is used up.
+    pub fn watch_status(mut self) -> Result<StatusStream, ClientError> {
+        match self.exchange(
+            request::Body::WatchStatus(types::WatchStatus {}),
+            self.timeout,
+        )? {
+            response::Body::Done(_) => Ok(StatusStream {
+                connection: self.connection,
+            }),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that the status is watched".into(),
+            )),
+        }
+    }
+
     /// Watches the notifications of the caller's Android. The connection carries nothing
     /// else from here on, so the client is used up.
     pub fn watch_notifications(mut self) -> Result<NotificationStream, ClientError> {
@@ -9131,6 +10871,32 @@ impl HostApiClient {
                 "expected the apps that run in the background".into(),
             )),
         }
+    }
+
+    /// Asks the app that prints one of the caller's Android's print jobs for its document laid
+    /// out as `layout`. The document comes on the connection that watches print jobs, with
+    /// `layout_id`.
+    pub fn lay_out_print_job(
+        &mut self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &PrintLayout,
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::LayOutPrintJob(layout_to_wire(
+            job_id, layout_id, layout,
+        )))
+    }
+
+    /// Tells the caller's Android that the client reads a document it was given in the memory
+    /// Android shares for print documents no more ([`PrintPdf::InRegion`]).
+    pub fn release_print_job_document(
+        &mut self,
+        job_id: u32,
+        layout_id: u32,
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::ReleasePrintJobDocument(
+            types::ReleasePrintJobDocument { job_id, layout_id },
+        ))
     }
 
     /// Tells the caller's Android what became of one of its print jobs.
@@ -9730,11 +11496,14 @@ impl TaskStream {
 
     /// The next change, waiting at most `timeout`. `Ok(None)` means none came in time; an
     /// error means the watch has ended, and a new connection is needed for another.
+    /// With [`UNTIL_CLOSED`] it waits until a change comes, the watch ends or its closer is
+    /// used.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<TaskEvent>, ClientError> {
-        let deadline = Instant::now() + timeout;
+        let deadline = wait_limit(timeout).and_then(|limit| Instant::now().checked_add(limit));
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let frame = match self.connection.recv(Some(remaining)) {
+            let remaining =
+                deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            let frame = match self.connection.recv(remaining) {
                 Ok(frame) => frame,
                 Err(TransportError::Timeout) => return Ok(None),
                 Err(error) => return Err(ClientError::Transport(error)),
@@ -9805,7 +11574,7 @@ impl ClipboardStream {
     /// The next text or image the caller's Android copied, waiting at most `timeout`.
     /// `Ok(None)` means none came in time; an error means the connection has ended.
     pub fn next_clip(&mut self, timeout: Duration) -> Result<Option<Clip>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -9842,23 +11611,18 @@ impl GamepadStream {
 
     /// The next rumble effect an app in the caller's Android played, waiting at most
     /// `timeout`. `Ok(None)` means none came in time; an error means the connection has ended.
+    /// What else the service sends (the user's choices, the Games page's test) is passed over;
+    /// [`GamepadStream::receive`] gives everything.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<GamepadRumble>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
-            Ok(frame) => frame,
-            Err(TransportError::Timeout) => return Ok(None),
-            Err(error) => return Err(ClientError::Transport(error)),
-        };
-        match decode(&frame) {
-            Ok(Envelope {
-                body: Some(Body::GamepadRumble(rumble)),
-            }) => Ok(Some(GamepadRumble {
-                pad_id: rumble.pad_id,
-                strong: rumble.strong.min(u32::from(u16::MAX)) as u16,
-                weak: rumble.weak.min(u32::from(u16::MAX)) as u16,
-                duration_ms: rumble.duration_ms,
-            })),
-            Ok(_) => Err(ClientError::Malformed("expected a rumble effect".into())),
-            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.receive(left)? {
+                None => return Ok(None),
+                Some(crate::gamepads::FromService::Rumble(rumble)) => return Ok(Some(rumble)),
+                Some(_) if left.is_zero() => return Ok(None),
+                Some(_) => {}
+            }
         }
     }
 }
@@ -9885,7 +11649,7 @@ impl LanguageServiceStream {
     /// The Android's next request, waiting at most `timeout`. `Ok(None)` means none came in
     /// time; an error means the connection has ended.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<control::Envelope>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -9913,6 +11677,44 @@ impl LanguageServiceStream {
     }
 }
 
+/// A connection that serves the Bluetooth of the caller's Android, from
+/// [`HostApiClient::serve_bluetooth`].
+pub struct BluetoothServiceStream {
+    connection: Box<dyn Connection>,
+}
+
+impl BluetoothServiceStream {
+    /// The Android's next Bluetooth message, waiting at most `timeout`. `Ok(None)` means none
+    /// came in time; an error means the connection has ended.
+    pub fn next(&mut self, timeout: Duration) -> Result<Option<control::Envelope>, ClientError> {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
+            Ok(frame) => frame,
+            Err(TransportError::Timeout) => return Ok(None),
+            Err(error) => return Err(ClientError::Transport(error)),
+        };
+        match decode(&frame) {
+            Ok(Envelope {
+                body: Some(Body::BluetoothServiceFrame(frame)),
+            }) => dsa_protocol::decode(&frame.control)
+                .map(Some)
+                .map_err(|error| ClientError::Malformed(error.to_string())),
+            Ok(_) => Err(ClientError::Malformed(
+                "expected a Bluetooth message".into(),
+            )),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
+    }
+
+    /// Sends a message to the Android. Nothing is awaited. An error means the connection has
+    /// ended, and a new one is needed.
+    pub fn send(&mut self, message: &control::Envelope) -> Result<(), ClientError> {
+        let frame = Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
+            control: dsa_protocol::encode(message),
+        });
+        send(&mut *self.connection, frame).map_err(ClientError::Transport)
+    }
+}
+
 /// A connection that carries the location between the host and the caller's Android, from
 /// [`HostApiClient::watch_location`].
 pub struct LocationStream {
@@ -9923,7 +11725,7 @@ impl LocationStream {
     /// The Android's next word on whether it wants the location, waiting at most `timeout`.
     /// `Ok(None)` means none came in time; an error means the connection has ended.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<Wanted>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -9955,7 +11757,7 @@ impl GeocodeStream {
     /// The next lookup, checked, waiting at most `timeout`. `Ok(None)` means none came in
     /// time; an error means the connection has ended or the service sent something else.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<GeocodeQuery>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -9981,7 +11783,7 @@ impl ShareStream {
     /// The next share, checked, waiting at most `timeout`. `Ok(None)` means none came in
     /// time; an error means the connection has ended or the service sent something else.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<ShareRequest>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10008,7 +11810,7 @@ impl AccessibilityStream {
     /// nothing came in time; an error means the connection has ended. A tree that breaks the
     /// rules (too many nodes, say) is an error too, and the stream should be dropped.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<GuestAccessibility>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10054,6 +11856,115 @@ impl AccessibilityStream {
         )
         .map_err(ClientError::Transport)
     }
+
+    /// Follows this watch until `turn` says otherwise, `stop` comes, or `bell` is closed.
+    ///
+    /// A thread of the watch's own waits for what Android sends with no time limit, and rings
+    /// `bell` with each. This thread sleeps on `bell` and nothing else: what the window has
+    /// for Android (an action a client asked for, a screen reader that came or went, the task
+    /// the window shows changing) rings it too. Each time it wakes it calls `turn` once with
+    /// `None`, to send what the window has through the [`AccessibilitySender`], then once with
+    /// each thing that came (an `Err` when the connection ended). `deadline` bounds a wait
+    /// that has a time limit of its own, such as a read of the tree for one client; `None`
+    /// waits with no limit. Nothing wakes it on a timer.
+    ///
+    /// Returns the first [`TreeTurn`] other than [`TreeTurn::Wait`], or [`TreeTurn::End`] on the stop or
+    /// the bell closing. An error says the connection cannot be shared between the two
+    /// threads.
+    pub fn follow(
+        mut self,
+        stop: &Stop,
+        bell: &Bell,
+        mut deadline: impl FnMut() -> Option<Instant>,
+        mut turn: impl FnMut(
+            &mut AccessibilitySender,
+            Option<Result<GuestAccessibility, ClientError>>,
+        ) -> TreeTurn,
+    ) -> Result<TreeTurn, ClientError> {
+        let closer = self.connection.closer().map_err(ClientError::Transport)?;
+        let mut sender = AccessibilitySender(StreamSender(
+            self.connection.try_clone_sender().ok_or_else(|| {
+                ClientError::Transport(TransportError::Unsupported(
+                    "this connection cannot send while another thread receives".into(),
+                ))
+            })?,
+        ));
+        let (events, came) = crate::queue::channel::<Result<GuestAccessibility, ClientError>>();
+        came.ring(bell);
+        let _closing = stop.close_on_stop(closer.clone());
+        let _ringing = stop.close_on_stop(bell.closer());
+        thread::scope(|scope| {
+            let reading = thread::Builder::new()
+                .name("dsa-accessibility-in".into())
+                .spawn_scoped(scope, move || loop {
+                    match self.next(UNTIL_CLOSED) {
+                        Ok(None) => {}
+                        Ok(Some(event)) => {
+                            if events.send(Ok(event)).is_err() {
+                                return;
+                            }
+                        }
+                        Err(why) => {
+                            let _ = events.send(Err(why));
+                            return;
+                        }
+                    }
+                });
+            if let Err(why) = reading {
+                return Err(ClientError::Malformed(format!(
+                    "the watch's reader did not start: {why}"
+                )));
+            }
+            let mut seen = 0;
+            let ended = 'watching: loop {
+                let next = turn(&mut sender, None);
+                if next != TreeTurn::Wait {
+                    break next;
+                }
+                for item in came.try_iter() {
+                    let next = turn(&mut sender, Some(item));
+                    if next != TreeTurn::Wait {
+                        break 'watching next;
+                    }
+                }
+                if stop.is_stopped() || !bell.wait_until(&mut seen, deadline()) {
+                    break TreeTurn::End;
+                }
+            };
+            // The reader ends with the connection.
+            closer.close();
+            Ok(ended)
+        })
+    }
+}
+
+/// What a watch of a tree does after one of [`AccessibilityStream::follow`]'s turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeTurn {
+    /// Goes on: waits for what comes next.
+    Wait,
+    /// Ends this connection; the caller watches the tree again on a new one.
+    Again,
+    /// Ends the watch.
+    End,
+}
+
+/// Sends on a watch of a tree from the thread that waits on its bell, while the watch's own
+/// thread waits for what Android sends ([`AccessibilityStream::follow`]).
+pub struct AccessibilitySender(StreamSender);
+
+impl AccessibilitySender {
+    /// Asks for an action on a node, as [`AccessibilityStream::perform`] does.
+    pub fn perform(&mut self, action: &ActionRequest) -> Result<(), ClientError> {
+        self.0.send(Body::AccessibilityAction(action.to_host_api()))
+    }
+
+    /// Says whether a screen reader listens, as [`AccessibilityStream::set_listening`] does.
+    pub fn set_listening(&mut self, listening: bool) -> Result<(), ClientError> {
+        self.0.send(Body::AccessibilityListening(
+            types::AccessibilityListening { listening },
+        ))
+    }
 }
 
 /// The web links the caller's Android opens, from [`HostApiClient::watch_links`].
@@ -10066,7 +11977,7 @@ impl LinkStream {
     /// means the connection has ended, and a new one is needed. The link is as the service
     /// sent it: the caller checks it again before opening it.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<String>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10095,7 +12006,7 @@ impl BackgroundStream {
     /// error means the connection has ended, and a new watch is needed.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<BackgroundEvent>, ClientError> {
         use types::background_app_event::Body as Event;
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10138,7 +12049,7 @@ impl NotificationStream {
     /// The next change to the notifications, waiting at most `timeout`. `Ok(None)` means none
     /// came in time; an error means the connection has ended.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<NotificationEvent>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10179,6 +12090,102 @@ impl NotificationStream {
     }
 }
 
+/// The state of the caller's Android and every change to it, and the saves of settings, from
+/// [`HostApiClient::watch_status`].
+pub struct StatusStream {
+    connection: Box<dyn Connection>,
+}
+
+impl StatusStream {
+    /// What the service says next, waiting at most `timeout` ([`UNTIL_CLOSED`]: with no
+    /// limit). `Ok(None)` means nothing came in time; an error means the connection has ended.
+    pub fn next(&mut self, timeout: Duration) -> Result<Option<StatusNews>, ClientError> {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
+            Ok(frame) => frame,
+            Err(TransportError::Timeout) => return Ok(None),
+            Err(error) => return Err(ClientError::Transport(error)),
+        };
+        match decode(&frame) {
+            Ok(Envelope {
+                body: Some(Body::StatusChange(change)),
+            }) => StatusNow::from_wire(change).map(|now| Some(StatusNews::Status(now))),
+            Ok(Envelope {
+                body: Some(Body::SettingsChanged(_)),
+            }) => Ok(Some(StatusNews::SettingsChanged)),
+            Ok(Envelope {
+                body: Some(Body::AndroidVersionsChanged(_)),
+            }) => Ok(Some(StatusNews::AndroidVersionsChanged)),
+            Ok(_) => Err(ClientError::Malformed("expected a status".into())),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
+    }
+
+    /// The next status the watch tells (the one it was at when the watch began, then one for
+    /// each change), passing over its other news, or a timeout at `deadline`. A command that
+    /// waits for its Android to start or stop waits here, with its time limit as `deadline`.
+    pub fn next_status(&mut self, deadline: Instant) -> Result<Status, ClientError> {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(ClientError::Transport(TransportError::Timeout));
+            }
+            match self.next(left)? {
+                Some(StatusNews::Status(now)) => return Ok(now.status()),
+                Some(_) => {}
+                None => return Err(ClientError::Transport(TransportError::Timeout)),
+            }
+        }
+    }
+}
+
+/// The next status from `stream`, which `open` opens the first time it is needed.
+fn next_status(
+    stream: &mut Option<StatusStream>,
+    open: &mut Option<impl FnOnce() -> Result<StatusStream, ClientError>>,
+    deadline: Instant,
+) -> Result<Status, ClientError> {
+    if stream.is_none() {
+        let open = open
+            .take()
+            .ok_or_else(|| ClientError::Malformed("the watch of the status ended".into()))?;
+        *stream = Some(open()?);
+    }
+    match stream.as_mut() {
+        Some(stream) => stream.next_status(deadline),
+        None => Err(ClientError::Malformed(
+            "the watch of the status ended".into(),
+        )),
+    }
+}
+
+/// Word of changes to the memory of the caller's Android, from
+/// [`HostApiClient::watch_memory`].
+pub struct MemoryStream {
+    connection: Box<dyn Connection>,
+}
+
+impl MemoryStream {
+    /// Waits at most `timeout` ([`UNTIL_CLOSED`]: with no limit) for word that the memory
+    /// changed. `Ok(true)` when it came, `Ok(false)` when nothing came in time; an error means
+    /// the connection has ended.
+    pub fn next(&mut self, timeout: Duration) -> Result<bool, ClientError> {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
+            Ok(frame) => frame,
+            Err(TransportError::Timeout) => return Ok(false),
+            Err(error) => return Err(ClientError::Transport(error)),
+        };
+        match decode(&frame) {
+            Ok(Envelope {
+                body: Some(Body::MemoryChanged(_)),
+            }) => Ok(true),
+            Ok(_) => Err(ClientError::Malformed(
+                "expected word that the memory changed".into(),
+            )),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
+    }
+}
+
 /// The widgets of the caller's Android and every change to them, from
 /// [`HostApiClient::watch_widgets`].
 pub struct WidgetStream {
@@ -10201,7 +12208,7 @@ impl WidgetStream {
     /// The next change, waiting at most `timeout`. `Ok(None)` means none came in time; an
     /// error means the watch has ended.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<WidgetEvent>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10358,42 +12365,104 @@ fn frame_to_wire(frame: WidgetFrame) -> Body {
     })
 }
 
-/// Sends a whole print job on a connection that watches them: its offer, then its document
-/// in pieces.
-fn send_print_job(connection: &mut dyn Connection, job: &PrintJob) -> Result<(), TransportError> {
-    let offer = types::PrintJobOffer {
-        job_id: job.job_id,
-        package_name: job.package_name.clone(),
-        app_label: job.app_label.clone(),
-        document_name: job.document_name.clone(),
-        size: job.pdf.len() as u64,
-        page_count: job.settings.page_count,
-        copies: job.settings.copies,
-        color: job.settings.color,
-        duplex: job.settings.duplex,
-        landscape: job.settings.landscape,
-        media_width_mils: job.settings.media_width_mils,
-        media_height_mils: job.settings.media_height_mils,
-    };
-    send(connection, Body::PrintJobOffer(offer))?;
-    let mut offset = 0usize;
-    for piece in job.pdf.chunks(print::PIECE_BYTES) {
-        send(
-            connection,
-            Body::PrintJobData(types::PrintJobData {
-                job_id: job.job_id,
-                offset: offset as u64,
-                data: piece.to_vec(),
-            }),
-        )?;
-        offset += piece.len();
+/// A print layout on the wire, for the job `job_id`.
+fn layout_to_wire(job_id: u32, layout_id: u32, layout: &PrintLayout) -> types::LayOutPrintJob {
+    types::LayOutPrintJob {
+        job_id,
+        layout_id,
+        media_width_mils: layout.media_width_mils,
+        media_height_mils: layout.media_height_mils,
+        landscape: layout.landscape,
+        color: layout.color,
+        duplex: match layout.duplex {
+            Duplex::None => types::PrintDuplex::None,
+            Duplex::LongEdge => types::PrintDuplex::LongEdge,
+            Duplex::ShortEdge => types::PrintDuplex::ShortEdge,
+        } as i32,
+        dpi: layout.dpi,
+        preview: layout.preview,
+        pages: ranges_to_wire(&layout.pages),
     }
-    Ok(())
 }
 
-/// A print job whose document is still arriving on a [`PrintStream`].
-struct ArrivingJob {
-    offer: types::PrintJobOffer,
+/// A print layout from the wire.
+fn layout_from_wire(layout: types::LayOutPrintJob) -> PrintLayout {
+    PrintLayout {
+        media_width_mils: layout.media_width_mils,
+        media_height_mils: layout.media_height_mils,
+        landscape: layout.landscape,
+        color: layout.color,
+        duplex: Duplex::from_wire(layout.duplex),
+        dpi: layout.dpi,
+        preview: layout.preview,
+        pages: ranges_from_wire(&layout.pages),
+    }
+}
+
+fn ranges_to_wire(ranges: &[PageRange]) -> Vec<types::PrintPageRange> {
+    ranges
+        .iter()
+        .take(print::MAX_RANGES)
+        .map(|range| types::PrintPageRange {
+            first: range.first,
+            last: range.last,
+        })
+        .collect()
+}
+
+fn ranges_from_wire(ranges: &[types::PrintPageRange]) -> Vec<PageRange> {
+    ranges
+        .iter()
+        .take(print::MAX_RANGES)
+        .map(|range| PageRange::new(range.first, range.last))
+        .collect()
+}
+
+/// Sends a document on a connection that watches print jobs: its header, then its pieces, or
+/// only its header when it lies in the memory Android shares for print documents, where the
+/// client reads it.
+fn send_print_document(out: &Outbox, document: &PrintDocument) -> bool {
+    let (in_region, region_id, region_offset) = match &document.pdf {
+        PrintPdf::InRegion {
+            region_id, offset, ..
+        } => (true, *region_id, *offset),
+        _ => (false, 0, 0),
+    };
+    let header = types::PrintJobDocument {
+        job_id: document.job_id,
+        layout_id: document.layout_id,
+        size: document.pdf.size(),
+        page_count: document.page_count,
+        written: ranges_to_wire(&document.written),
+        in_region,
+        region_id,
+        region_offset,
+    };
+    if !out.send(Body::PrintJobDocument(header)) {
+        return false;
+    }
+    if in_region {
+        return true;
+    }
+    let mut offset = 0usize;
+    for piece in document.pdf.chunks(print::PIECE_BYTES) {
+        let data = Body::PrintJobData(types::PrintJobData {
+            job_id: document.job_id,
+            offset: offset as u64,
+            data: piece.to_vec(),
+            layout_id: document.layout_id,
+        });
+        if !out.send(data) {
+            return false;
+        }
+        offset += piece.len();
+    }
+    true
+}
+
+/// A document whose pieces are still arriving on a [`PrintStream`].
+struct ArrivingDocument {
+    header: types::PrintJobDocument,
     pdf: Vec<u8>,
 }
 
@@ -10401,86 +12470,110 @@ struct ArrivingJob {
 /// [`HostApiClient::watch_print_jobs`].
 pub struct PrintStream {
     connection: Box<dyn Connection>,
-    arriving: Option<ArrivingJob>,
+    arriving: Option<ArrivingDocument>,
 }
 
 impl PrintStream {
-    /// The next whole print job or withdrawal, waiting at most `timeout` for each frame.
-    /// `Ok(None)` means nothing whole came in time; an error means the connection has ended
-    /// or the service sent something that is not a print job.
+    /// The next print job, whole document, failed layout or withdrawal, waiting at most
+    /// `timeout` for each frame ([`UNTIL_CLOSED`] for no limit). `Ok(None)` means nothing whole
+    /// came in time; an error means the connection has ended or the service sent something
+    /// that is not about a print job.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<PrintEvent>, ClientError> {
         loop {
-            let frame = match self.connection.recv(Some(timeout)) {
+            let frame = match self.connection.recv(wait_limit(timeout)) {
                 Ok(frame) => frame,
                 Err(TransportError::Timeout) => return Ok(None),
                 Err(error) => return Err(ClientError::Transport(error)),
             };
-            match decode(&frame) {
-                Ok(Envelope {
-                    body: Some(Body::PrintJobOffer(offer)),
-                }) => {
-                    if offer.size == 0 || offer.size > print::MAX_PRINT_BYTES {
-                        return Err(ClientError::Malformed(format!(
-                            "a print job of {} bytes",
-                            offer.size
-                        )));
-                    }
-                    self.arriving = Some(ArrivingJob {
-                        offer,
-                        pdf: Vec::new(),
-                    });
-                }
-                Ok(Envelope {
-                    body: Some(Body::PrintJobData(piece)),
-                }) => {
-                    let Some(arriving) = self.arriving.as_mut() else {
-                        return Err(ClientError::Malformed(
-                            "a piece of a print job that was not offered".into(),
-                        ));
-                    };
-                    let received = arriving.pdf.len() as u64;
-                    let end = received + piece.data.len() as u64;
-                    let in_place = piece.job_id == arriving.offer.job_id
-                        && piece.offset == received
-                        && end <= arriving.offer.size;
-                    if !in_place {
-                        return Err(ClientError::Malformed(
-                            "a piece of a print job out of place".into(),
-                        ));
-                    }
-                    arriving.pdf.extend_from_slice(&piece.data);
-                    if (arriving.pdf.len() as u64) < arriving.offer.size {
-                        continue;
-                    }
-                    let Some(ArrivingJob { offer, pdf }) = self.arriving.take() else {
-                        continue;
-                    };
-                    return Ok(Some(PrintEvent::Job(PrintJob {
+            let body = match decode(&frame) {
+                Ok(Envelope { body: Some(body) }) => body,
+                Ok(_) => return Err(ClientError::Malformed("expected a print job".into())),
+                Err(error) => return Err(ClientError::Malformed(error.to_string())),
+            };
+            match body {
+                Body::PrintJobOffer(offer) => {
+                    return Ok(Some(PrintEvent::Job(PrintRequest {
                         job_id: offer.job_id,
                         package_name: offer.package_name,
                         app_label: offer.app_label,
                         document_name: offer.document_name,
-                        settings: PrintSettings {
-                            page_count: offer.page_count,
-                            copies: offer.copies.max(1),
-                            color: offer.color,
-                            duplex: offer.duplex,
-                            landscape: offer.landscape,
-                            media_width_mils: offer.media_width_mils,
-                            media_height_mils: offer.media_height_mils,
-                        },
-                        pdf: Arc::new(pdf),
                     })));
                 }
-                Ok(Envelope {
-                    body: Some(Body::PrintJobWithdrawn(withdrawn)),
-                }) => {
+                Body::PrintJobDocument(header) => {
+                    if header.size == 0 || header.size > print::MAX_PRINT_BYTES {
+                        return Err(ClientError::Malformed(format!(
+                            "a print document of {} bytes",
+                            header.size
+                        )));
+                    }
+                    if header.in_region {
+                        // No pieces follow: the client reads it in its own view of the memory.
+                        self.arriving = None;
+                        return Ok(Some(PrintEvent::Document(PrintDocument {
+                            job_id: header.job_id,
+                            layout_id: header.layout_id,
+                            page_count: header.page_count,
+                            written: ranges_from_wire(&header.written),
+                            pdf: PrintPdf::InRegion {
+                                region_id: header.region_id,
+                                offset: header.region_offset,
+                                size: header.size,
+                            },
+                        })));
+                    }
+                    self.arriving = Some(ArrivingDocument {
+                        header,
+                        pdf: Vec::new(),
+                    });
+                }
+                Body::PrintJobData(piece) => {
+                    let Some(arriving) = self.arriving.as_mut() else {
+                        return Err(ClientError::Malformed(
+                            "a piece of a print document that was not announced".into(),
+                        ));
+                    };
+                    let received = arriving.pdf.len() as u64;
+                    let end = received + piece.data.len() as u64;
+                    let in_place = piece.job_id == arriving.header.job_id
+                        && piece.layout_id == arriving.header.layout_id
+                        && piece.offset == received
+                        && end <= arriving.header.size;
+                    if !in_place {
+                        return Err(ClientError::Malformed(
+                            "a piece of a print document out of place".into(),
+                        ));
+                    }
+                    if arriving.pdf.is_empty() {
+                        arriving.pdf.reserve_exact(arriving.header.size as usize);
+                    }
+                    arriving.pdf.extend_from_slice(&piece.data);
+                    if (arriving.pdf.len() as u64) < arriving.header.size {
+                        continue;
+                    }
+                    let Some(ArrivingDocument { header, pdf }) = self.arriving.take() else {
+                        continue;
+                    };
+                    return Ok(Some(PrintEvent::Document(PrintDocument {
+                        job_id: header.job_id,
+                        layout_id: header.layout_id,
+                        page_count: header.page_count,
+                        written: ranges_from_wire(&header.written),
+                        pdf: PrintPdf::Bytes(Arc::new(pdf)),
+                    })));
+                }
+                Body::PrintJobLayoutFailed(failed) => {
+                    return Ok(Some(PrintEvent::LayoutFailed {
+                        job_id: failed.job_id,
+                        layout_id: failed.layout_id,
+                        why: failed.message,
+                    }));
+                }
+                Body::PrintJobWithdrawn(withdrawn) => {
                     return Ok(Some(PrintEvent::Withdrawn {
                         job_id: withdrawn.job_id,
                     }));
                 }
-                Ok(_) => return Err(ClientError::Malformed("expected a print job".into())),
-                Err(error) => return Err(ClientError::Malformed(error.to_string())),
+                _ => return Err(ClientError::Malformed("expected a print job".into())),
             }
         }
     }

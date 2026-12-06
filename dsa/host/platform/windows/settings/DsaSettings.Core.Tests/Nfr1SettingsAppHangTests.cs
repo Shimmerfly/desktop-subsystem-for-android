@@ -17,9 +17,9 @@ public class Nfr1SettingsAppHangTests
     {
         var top = string.Join(",", Enumerable.Range(0, processes)
             .Select(i => $"{{\"name\":\"p{i}\",\"pid\":{100 + i},\"pss_kb\":{1024 * (i + 1)}}}"));
-        return "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":" + vmKb + ",\"private_kb\":900000}," +
-            "{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":40960,\"private_kb\":30000}]," +
-            "\"host_total_kb\":" + (vmKb + 40960) + ",\"guest\":{\"mem_total_kb\":2097152," +
+        return "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":" + vmKb + ",\"private_kb\":900000,\"on_memory_page\":true}," +
+            "{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":40960,\"private_kb\":30000,\"on_memory_page\":true}]," +
+            "\"host_total_kb\":" + (vmKb + 40960) + ",\"memory_page_total_kb\":" + (vmKb + 40960) + ",\"guest\":{\"mem_total_kb\":2097152," +
             "\"mem_available_kb\":1048576,\"top_processes\":[" + top + "]}}";
     }
 
@@ -195,16 +195,23 @@ public class Nfr1SettingsAppHangTests
     }
 
     [Fact]
-    public void Nfr1_page_timers_skip_a_tick_while_their_poll_runs()
+    public void Nfr3_pages_follow_the_status_watch_and_let_news_pass_while_their_last_run_goes()
     {
         var pages = Path.Combine(SettingsSources.Dir("DsaSettings", "Pages"));
         foreach (var file in Directory.GetFiles(pages, "*.xaml.cs"))
         {
-            foreach (var line in File.ReadAllLines(file).Where(l => l.Contains(".Tick +=")))
-            {
-                Assert.Contains("PollingTimers.Once(", line);
-            }
+            var code = File.ReadAllText(file);
+            // No page asks on a timer: the only timer left is the deadline of an update of
+            // DSA whose service has not come back.
+            Assert.DoesNotContain("PollingTimers", code);
+            Assert.DoesNotMatch(@"Interval = TimeSpan\.From(Milli)?Seconds", code);
         }
+        foreach (var page in new[] { "GeneralPage.xaml.cs", "MemoryPage.xaml.cs", "NetworkPage.xaml.cs", "UpdatesPage.xaml.cs" })
+        {
+            Assert.Contains("StatusFollow.Attach(this", File.ReadAllText(SettingsSources.File("DsaSettings", "Pages", page)));
+        }
+        var follow = File.ReadAllText(SettingsSources.File("DsaSettings", "StatusFollow.cs"));
+        Assert.Contains("if (!flight.Running)", follow);
         var window = File.ReadAllText(SettingsSources.File("DsaSettings", "MainWindow.xaml.cs"));
         Assert.Contains("if (side == _pageSide)", window);
         var trim = File.ReadAllText(SettingsSources.File("DsaSettings", "WorkingSetTrim.cs"));

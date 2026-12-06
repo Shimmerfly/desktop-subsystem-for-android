@@ -38,6 +38,8 @@ The results go to dsa/target/image/<version>/:
   partitions, which Android writes and formats on first boot;
 - initrd.img: the vendor and generic ramdisks, which the VM boots with DSA's kernel;
 - image.json: the version, the kernel command line the VM needs, and the files' SHA-256;
+- image.json.sig: image.json's signature by the verified boot key, which the host checks with
+  DSA's AVB public key before every boot (sign-image.sh);
 - arm-translation.zip, with --arm-translation (x86_64 only): the default ARM translation
   package released beside the image, which image.json describes under "arm_translation". The
   system partition carries the same package's system image, which Android uses from its first
@@ -73,6 +75,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from pathlib import Path
@@ -131,8 +134,6 @@ UNNEEDED_APPS = [
     "PhotoTable",
     "LiveWallpapersPicker",
     "WallpaperPicker",
-    # Bluetooth MIDI needs the Bluetooth stack, which has no controller here.
-    "BluetoothMidiService",
     # The secure element service is a persistent process, and no secure element exists here.
     "SecureElement",
     # The search widget lives on the launcher, which is removed.
@@ -158,8 +159,9 @@ REMOVED_APPS = SHELL_APPS + UNNEEDED_APPS
 
 # Vendor HALs whose devices a Hyper-V VM does not have: oemlock, UWB and Bluetooth talk to
 # the host over Cuttlefish's virtio consoles, and Thread needs a radio. They abort in a loop,
-# and system_server waits for the oemlock HAL, which their APEXes declare, forever. Without
-# its HAL the Bluetooth app aborts too, waiting for the controller, each time it restarts.
+# and system_server waits for the oemlock HAL, which their APEXes declare, forever. Cuttlefish's
+# Bluetooth HAL reaches a controller emulator on Cuttlefish's host; DSA's (BLUETOOTH_FILES)
+# takes its place and reaches the host's Bluetooth.
 # NFC and the radio interface layer reach Cuttlefish's NFC and modem simulators the same way.
 REMOVED_APEXES = [
     "com.google.cf.oemlock",
@@ -574,13 +576,14 @@ PARTITION_IMAGES = {
     "vendor_boot_a": "vendor_boot.img",
 }
 
-# ro.adb.secure is 0 because the guest has no SystemUI to show the prompt that authorises an
-# adb key, so a secure adbd could never be used. adbd honours it on a user build because the
-# boot is unlocked (androidboot.verifiedbootstate=orange). adbd itself stays stopped, and
+# ro.adb.secure is 1: adbd authenticates every adb client. A user build's adbd follows 0 only on
+# an unlocked boot, and the host boots a verified image locked. The guest has no SystemUI to show
+# the prompt that authorises an unknown key, so the host gives the guest the user's adb public key
+# at each boot, which init writes into adbd's list (dsa-adb.rc). adbd itself stays stopped, and
 # reachable only through the host's loopback bridge, until the user turns developer mode on.
 USER_PROPS = {
     "ro.debuggable": "0",
-    "ro.adb.secure": "0",
+    "ro.adb.secure": "1",
     "ro.secure": "1",
     "ro.force.debuggable": "0",
 }
@@ -663,8 +666,9 @@ MEMORY_PROPS = {
 # load into memory of its own, and pure cost for the classes no process here ever uses. These
 # are the features a desktop guest has no device or app for: the modem's telephony (the radio
 # HAL and TeleService are removed), SIM and eSIM, SMS and MMS, IMS and carrier services, cars,
-# TV input, watches and wearables, NFC, the Bluetooth profiles (the guest has no controller),
-# and the lock screen's pattern and credential UI (there is no keyguard and no SystemUI). An
+# TV input, watches and wearables, NFC, the Bluetooth profiles (only the Bluetooth app and the
+# few apps that use Bluetooth load them, and the guest's audio stays with the host's), and the
+# lock screen's pattern and credential UI (there is no keyguard and no SystemUI). An
 # app that does use one loads the class the first time it does, as for any class not
 # preloaded, so nothing behaves differently. The telephony and Bluetooth classes apps reach in
 # ordinary code (TelephonyManager for the network's country, BluetoothAdapter to ask whether
@@ -844,6 +848,29 @@ FRP_PROPS = {
 # kernel's messages only until boot completes (dsa-console.rc).
 LOG_PROPS = {
     "ro.logd.kernel": "true",
+}
+
+# Keys an app creates with an attestation challenge are attested with the guest KeyMint's own
+# batch key (the AOSP software attestation root). Cuttlefish's product properties set
+# rkp_only=1, which makes keystore2 take attestation keys from remote key provisioning alone.
+# Google's provisioning server gives keys only to devices registered at the factory, so it
+# never gives any to DSA, and with rkp_only=1 every key generation that asks for attestation
+# failed (KeyStoreException 26, out of keys). With 0, keystore2 hands the request to KeyMint
+# without a provisioned key and KeyMint signs with its batch key. The remotely provisioned
+# component stays declared, and the attestation still says what is true: a software root, and the
+# boot as the host reports it, a locked device and a verified boot when the host checked the image
+# with DSA's key (unlocked and unverified from a host built without it, or for an image from before
+# image.json was signed). init keeps the last value it reads for a property,
+# read-only or not, and reads the product build.prop after every other partition's, so the
+# product one decides. The system, system_ext and vendor ramdisk files say 0 too. The vendor
+# and odm files carry no line for it (VENDOR_FORBIDDEN_PROPS): init reads them as vendor_init,
+# which the platform's policy does not let set it, so a line there is refused and logged.
+# The boot state an image says for a host that does not verify the boot (see kernel_cmdline).
+# A host that verifies it removes every verified boot word from the command line and gives its own.
+OLD_HOST_BOOT_STATE = ("androidboot.verifiedbootstate=orange", "androidboot.vbmeta.device_state=unlocked")
+
+KEY_ATTESTATION_PROPS = {
+    "remote_provisioning.tee.rkp_only": "0",
 }
 
 # Cuttlefish ships selectable vendor APEX implementations. Its launcher passes
@@ -1202,6 +1229,7 @@ DSA_SERVED_INSTANCES = {
     "VENDOR/bin/hw/dsa-power": ("aidl", "android.hardware.power", "IPower", "default"),
     "VENDOR/bin/hw/dsa-health": ("aidl", "android.hardware.health", "IHealth", "default"),
     "VENDOR/bin/hw/dsa-gnss": ("aidl", "android.hardware.gnss", "IGnss", "default"),
+    "VENDOR/bin/hw/dsa-bluetooth": ("aidl", "android.hardware.bluetooth", "IBluetoothHci", "default"),
     "VENDOR/bin/hw/dsa-codec2": ("aidl", "android.hardware.media.c2", "IComponentStore", "default"),
     "VENDOR/bin/hw/dsa-sensors": ("aidl", "android.hardware.sensors", "ISensors", "default"),
     "VENDOR/bin/hw/dsa-camera": ("aidl", "android.hardware.camera.provider", "ICameraProvider", "internal/0"),
@@ -1770,6 +1798,11 @@ def design_overlay_resources(apk):
             extra = ' translatable="false"' if kind == "string" else ""
             lines.append(f'<{kind} name="{name}"{extra}>{text}</{kind}>')
         return {"res/values/dsa.xml": resources_xml(lines)}, {key: key for key in GAPPS_FRAMEWORK_OVERLAY}
+    if apk == SETTINGS_PROVIDER_OVERLAY_APK:
+        return ({"res/values/dsa.xml": resources_xml(
+            [f'<bool name="{key.split("/", 1)[1]}">{str(value).lower()}</bool>'
+             for key, value in SETTINGS_PROVIDER_DEFAULTS.items()])},
+            {key: key for key in SETTINGS_PROVIDER_DEFAULTS})
     raise ValueError(f"{apk} is not one of the design's overlays")
 
 
@@ -3151,15 +3184,21 @@ def edit_apk(data, name, code=None, controllers=None, dimensions=None, theme_att
     return out.getvalue()
 
 
-def edit_settings_apk(data, name):
-    """Settings.apk without the preferences, and the code, that need the Bluetooth service,
-    without the calls into apps the image leaves out (SETTINGS_CODE_WITHOUT_REMOVED_APPS),
+def edit_settings_apk(data, name, bluetooth=False):
+    """Settings.apk without the preferences, and the code, that need the Bluetooth service, when
+    the image has no Bluetooth HAL (`bluetooth` false), without the calls into apps the image
+    leaves out (SETTINGS_CODE_WITHOUT_REMOVED_APPS),
     without the Display page's brightness rows (SETTINGS_PREFERENCES_WITHOUT_BRIGHTNESS), and
     with its pages' large titles opening expanded or folded as the Settings overlay's theme
     says (SETTINGS_TITLE_EXPANDED). Its home list keeps Android's own freeform padding
     (SETTINGS_FREEFORM_WINDOW), and its other pages get the same room below their last row
     (SETTINGS_LIST_END, SETTINGS_CODE_LIST_END)."""
-    return edit_apk(data, name, code=SETTINGS_CODE, controllers=SETTINGS_CONTROLLERS_WITHOUT_BLUETOOTH,
+    if bluetooth:
+        code = {**SETTINGS_CODE_WITHOUT_REMOVED_APPS, **SETTINGS_CODE_LIST_END}
+        controllers = {}
+    else:
+        code, controllers = SETTINGS_CODE, SETTINGS_CONTROLLERS_WITHOUT_BLUETOOTH
+    return edit_apk(data, name, code=code, controllers=controllers,
                     dimensions=SETTINGS_LIST_END, theme_attributes=SETTINGS_TITLE_EXPANDED,
                     keys=SETTINGS_PREFERENCES_WITHOUT_BRIGHTNESS)
 
@@ -3345,9 +3384,11 @@ def permission_controller_edits():
 
 # Properties the vendor and odm build.prop files may not set. init reads those two files as
 # vendor_init, and the platform's policy gives vendor_init no right to set these: each line
-# was refused, and logged as a denial, on every boot. The system build.prop sets them.
-# adbd's listening address and the USB configuration are the system's to set too.
-VENDOR_FORBIDDEN_PROPS = {*USER_PROPS, *ADB_PROPS, "sys.use_memfd", *SERVICE_PROPS}
+# was refused, and logged as a denial, on every boot. The system build.prop sets them, and the
+# product one too for the key attestation property, which only init and a few system services
+# may set. adbd's listening address and the USB configuration are the system's to set too.
+VENDOR_FORBIDDEN_PROPS = {*USER_PROPS, *ADB_PROPS, "sys.use_memfd", *SERVICE_PROPS,
+                          *KEY_ATTESTATION_PROPS}
 VENDOR_PROP_FILES = {"VENDOR/build.prop", "ODM/etc/build.prop"}
 
 # The build's own fingerprint is AOSP's, and it stays the same however often DSA's image
@@ -3501,7 +3542,7 @@ def edit_props(text, codec2=False, vendor=False, build_tag=None, product=False, 
     with the imports of the identity the user chose. With `network`, it is the vendor build.prop
     that chooses how the VM's network adapter reaches Android (NETWORK_PROPS)."""
     props_to_apply = {**USER_PROPS, **ADB_PROPS, **GRAPHICS_PROPS, **MEMORY_PROPS, **SERVICE_PROPS,
-                      **LOADER_PROPS, **FRP_PROPS,
+                      **LOADER_PROPS, **FRP_PROPS, **KEY_ATTESTATION_PROPS,
                       **LOG_PROPS, **(CODEC2_PROPS if codec2 else {}), **(NETWORK_PROPS if network else {})}
     if vendor:
         props_to_apply = {k: v for k, v in props_to_apply.items() if k not in VENDOR_FORBIDDEN_PROPS}
@@ -3591,6 +3632,33 @@ def network_problems(names, read, cmdline):
     for arg in STATIC_NETWORK_ARGS:
         if any(part.startswith(arg) for part in cmdline.split()):
             problems.append(f"the kernel command line sets {arg}, a static address in place of DHCP")
+    return problems
+
+
+def key_attestation_problems(names, read):
+    """What would make keystore2 refuse every key an app asks to have attested, as lines for
+    check-image.py: a build.prop that leaves attestation to remote key provisioning alone, or a
+    product build.prop, the one init reads last, that does not say otherwise
+    (KEY_ATTESTATION_PROPS). `names` lists the target files and `read` returns one's bytes."""
+    problems = []
+    for key, value in KEY_ATTESTATION_PROPS.items():
+        for name in sorted(PROP_FILES | IDENTITY_PROP_FILES):
+            if name not in names:
+                continue
+            for line in read(name).decode(errors="replace").splitlines():
+                if line.startswith(f"{key}=") and line.split("=", 1)[1].strip() != value:
+                    problems.append(f"{name} sets {line.strip()}, so every key an app asks to have "
+                                    "attested waits for a provisioning server that never gives DSA keys, "
+                                    "and fails")
+        if PRODUCT_PROP_FILE not in names:
+            problems.append(f"{PRODUCT_PROP_FILE} is missing, so nothing sets {key}={value}")
+            continue
+        last = [line.split("=", 1)[1].strip()
+                for line in read(PRODUCT_PROP_FILE).decode(errors="replace").splitlines()
+                if line.startswith(f"{key}=")]
+        if not last or last[-1] != value:
+            problems.append(f"{PRODUCT_PROP_FILE}, the build.prop init reads last, does not set {key}={value}, "
+                            "so keys an app asks to have attested are not attested with KeyMint's batch key")
     return problems
 
 
@@ -3876,6 +3944,40 @@ CUTTLEFISH_GNSS_FOLDERS = [
     "VENDOR/etc/init/",
     "VENDOR/etc/vintf/manifest/",
 ]
+# DSA's Bluetooth HAL (dsa/guest/bluetooth), a virtual controller that lends the host's
+# Bluetooth to Android's stack, in the place of Cuttlefish's (com.google.cf.bt, removed with the
+# other HALs a VM has no device for). It runs in the vendor Bluetooth HAL domain as a lazy
+# service, started only while the adapter is on; bluetooth.cil lets it reach dsa-channeld. With
+# it the image declares the Bluetooth features again (BLUETOOTH_FEATURES), and Settings keeps
+# the screens it can only show with Bluetooth (edit_settings_apk).
+BLUETOOTH_DIR = REPO / "dsa/guest/bluetooth"
+BLUETOOTH_FILES = {
+    "VENDOR/bin/hw/dsa-bluetooth": None,
+    "VENDOR/etc/init/dsa-bluetooth.rc": BLUETOOTH_DIR / "dsa-bluetooth.rc",
+    "VENDOR/etc/vintf/manifest/dsa-bluetooth.xml": BLUETOOTH_DIR / "dsa-bluetooth.xml",
+}
+BLUETOOTH_CONTEXT = "/vendor/bin/hw/dsa-bluetooth u:object_r:hal_bluetooth_default_exec:s0"
+# Where the HAL keeps what names the keys the stack holds for remote centrals it paired the stack
+# with, so they outlive its process: dsa-bluetooth.rc makes the folder, and this label keeps it
+# to the Bluetooth HAL (bluetooth.cil).
+BLUETOOTH_DATA_DIR = "/data/vendor/dsa_bluetooth"
+BLUETOOTH_DATA_CONTEXT = f"{BLUETOOTH_DATA_DIR}(/.*)? u:object_r:dsa_bluetooth_data_file:s0"
+BLUETOOTH_DATA_MKDIR = f"    mkdir {BLUETOOTH_DATA_DIR} 0700 bluetooth bluetooth"
+# The features unavailable-features.xml withdraws only while the image has no Bluetooth HAL:
+# declared without one, system_server starts a Bluetooth stack that waits for a controller
+# forever.
+BLUETOOTH_FEATURES = ["android.hardware.bluetooth", "android.hardware.bluetooth_le"]
+
+
+def unavailable_features(bluetooth=False):
+    """The features the image withdraws (unavailable-features.xml), the Bluetooth ones only
+    while it has no Bluetooth HAL."""
+    text = (HERE / "unavailable-features.xml").read_text()
+    if bluetooth:
+        text = "".join(line for line in text.splitlines(keepends=True)
+                       if not any(f'<unavailable-feature name="{f}" />' in line for f in BLUETOOTH_FEATURES))
+    return text.encode()
+
 # DSA's Codec 2.0 HAL (dsa/guest/codec2), whose video decoders decode on the host's GPU. It
 # runs in the vendor codec domain (mediacodec); codec2.cil lets it reach the host's video port
 # and map the buffers it writes pictures into. Its decoders are listed in
@@ -3896,9 +3998,9 @@ CODEC2_SERVICE_CONTEXT = f"{CODEC2_INSTANCE} u:object_r:hal_codec2_service:s0"
 # allocator. The guest's software decoders take handles as well.
 CODEC2_PROPS = {"debug.stagefright.c2-poolmask": str(1 << 18)}
 # DSA's sensors HAL (dsa/guest/sensors), which shows the host's accelerometer, gyroscope,
-# orientation and light sensors to Android, and the Cuttlefish APEXes whose sensors HAL it
-# replaces. It runs in the vendor sensors domain; sensors.cil lets it reach the host's sensor
-# port over vsock.
+# orientation, light, magnetic field, pressure, proximity and hinge angle sensors to Android,
+# and the Cuttlefish APEXes whose sensors HAL it replaces. It runs in the vendor sensors
+# domain; sensors.cil lets it reach the host's sensor port over vsock.
 SENSORS_DIR = REPO / "dsa/guest/sensors"
 SENSORS_FILES = {
     "VENDOR/bin/hw/dsa-sensors": None,
@@ -3957,16 +4059,102 @@ DISPLAY_BOOTCONFIG = {
 MEMORY_RC = "VENDOR/etc/init/dsa-memory.rc"
 # Sets the density SurfaceFlinger starts at from the boot's androidboot.lcd_density.
 DISPLAY_RC = "VENDOR/etc/init/dsa-display.rc"
+# The window manager's base settings for the guest's display, which it reads from the product
+# partition's etc/display_settings.xml, else the vendor's, below the user's own
+# (/data/system/display_settings.xml). The display is fixed to the user rotation
+# (fixedToUserRotation, IWindowManager.FIXED_TO_USER_ROTATION_ENABLED): the window manager then
+# gives it the user rotation, 0, whatever an app asks for (setRequestedOrientation, a
+# manifest's screenOrientation, a full screen task) and whatever the accelerometer says, and
+# never turns it. An app that asks for portrait or landscape still gets a task window of that
+# shape from the host, as before. Turning auto-rotation off (AUTO_ROTATION) alone would leave
+# an app's own request for an orientation turning the whole display.
+#
+# The display is named by its port (identifier 1, IDENTIFIER_PORT): the hwcomposer gives no
+# identification data (EDID), so SurfaceFlinger names its one display by the legacy primary
+# port, 0, on Android 16 and 17, and its unique id is derived from that. A product file would
+# replace this one, so the image has none (DISPLAY_SETTINGS_SHADOWS).
+DISPLAY_SETTINGS = "VENDOR/etc/display_settings.xml"
+DISPLAY_SETTINGS_SHADOWS = ("PRODUCT/etc/display_settings.xml",)
+DISPLAY_SETTINGS_IDENTIFIER_PORT = 1
+DISPLAY_SETTINGS_NAME = "port:0"
+FIXED_TO_USER_ROTATION_ENABLED = 2
+
+
+def display_settings_xml():
+    """The window manager's base settings for the guest's display (DISPLAY_SETTINGS)."""
+    return ("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n"
+            "<!-- The guest's display never turns: the host turns each task's window. Written by"
+            " make-image.py. -->\n"
+            "<display-settings>\n"
+            f'    <config identifier="{DISPLAY_SETTINGS_IDENTIFIER_PORT}" />\n'
+            f'    <display name="{DISPLAY_SETTINGS_NAME}" userRotationMode="1" userRotation="0"'
+            f' fixedToUserRotation="{FIXED_TO_USER_ROTATION_ENABLED}" />\n'
+            "</display-settings>\n")
+
+
+def display_rotation_problems(names, read):
+    """What would let the guest's display turn by itself, in an image whose names are `names`
+    and whose files `read` reads: auto-rotation supported by the framework overlay or on by
+    default in the SettingsProvider overlay, or a display not fixed to the user rotation by the
+    window manager's base settings."""
+    problems = []
+    turns = "so Android turns its display by itself and an app on a turned convertible shows upside down"
+    for path, name in [(FRAMEWORK_OVERLAY_APK, AUTO_ROTATION),
+                       (f"VENDOR/overlay/{SETTINGS_PROVIDER_OVERLAY_APK}", ACCELEROMETER_ROTATION_DEFAULT)]:
+        if path not in names:
+            problems.append(f"{path} is missing, so nothing sets {name} to false, {turns}")
+            continue
+        try:
+            found = arsc_booleans(apk_resource_table(read(path))).get(name)
+        except (zipfile.BadZipFile, KeyError, ValueError, IndexError, struct.error):
+            problems.append(f"{path}: its resource table cannot be read, so {name} is not known to be false")
+            continue
+        if not found:
+            problems.append(f"{path}: {name} has no value, {turns}")
+        elif any(found):
+            problems.append(f"{path}: {name} is true, not false, {turns}")
+    for shadow in DISPLAY_SETTINGS_SHADOWS:
+        if shadow in names:
+            problems.append(f"{shadow} is in the image, so the window manager reads it instead of "
+                            f"{DISPLAY_SETTINGS}, {turns}")
+    if DISPLAY_SETTINGS not in names:
+        problems.append(f"{DISPLAY_SETTINGS} is missing, so an app's request for an orientation turns the "
+                        "guest's display")
+        return problems
+    try:
+        root = ET.fromstring(read(DISPLAY_SETTINGS))
+    except ET.ParseError as error:
+        problems.append(f"{DISPLAY_SETTINGS} cannot be read ({error}), so the window manager ignores it and "
+                        "an app's request for an orientation turns the guest's display")
+        return problems
+    config = root.find("config")
+    displays = [d for d in root.findall("display") if d.get("name") == DISPLAY_SETTINGS_NAME]
+    if root.tag != "display-settings":
+        problems.append(f"{DISPLAY_SETTINGS} is not a display-settings file")
+    elif config is None or config.get("identifier") != str(DISPLAY_SETTINGS_IDENTIFIER_PORT):
+        problems.append(f"{DISPLAY_SETTINGS} does not name displays by port, so its {DISPLAY_SETTINGS_NAME} "
+                        "entry matches no display")
+    elif not displays:
+        problems.append(f"{DISPLAY_SETTINGS} has no entry for {DISPLAY_SETTINGS_NAME}, the guest's display")
+    elif displays[0].get("fixedToUserRotation") != str(FIXED_TO_USER_ROTATION_ENABLED):
+        problems.append(f"{DISPLAY_SETTINGS} does not fix {DISPLAY_SETTINGS_NAME} to the user rotation "
+                        f"(fixedToUserRotation={FIXED_TO_USER_ROTATION_ENABLED}), so an app's request for an "
+                        "orientation turns the guest's display")
+    return problems
 # Main thread timing for the input trace (dsa-trace.rc). A system script, so init itself runs it.
 TRACE_RC = "SYSTEM/etc/init/dsa-trace.rc"
 # Quiets the serial console once boot completes, so it carries only the kernel's early boot and
 # a panic. A system script, because only init itself may write the kernel's printk levels.
 CONSOLE_RC = "SYSTEM/etc/init/dsa-console.rc"
 SU_GUARD_RC = "SYSTEM/etc/init/dsa-su-guard.rc"
+# Writes the user's adb public key, which the host passes at each boot, into adbd's list of keys
+# while developer mode is on. A system script, because only init itself may write /data/misc/adb.
+ADB_RC = "SYSTEM/etc/init/dsa-adb.rc"
 SYSTEM_FS_CONFIG = "META/filesystem_config.txt"
 TRACE_FS_CONFIG = [
     "system/etc/init/dsa-trace.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-console.rc 0 0 644 capabilities=0x0",
+    "system/etc/init/dsa-adb.rc 0 0 644 capabilities=0x0",
 ]
 # ARM app translation. The host puts androidboot.dsa.arm_translation=on in the boot's
 # bootconfig while the user has a translation package installed (`dsa arm-translation
@@ -4184,6 +4372,10 @@ ARM_TRANSLATION_IMAGE = "system.img"
 ARM_TRANSLATION_ABIS = ["arm64-v8a"]
 ARM_TRANSLATION_LIBRARY = re.compile(r"^[A-Za-z0-9._-]+\.so$")
 EROFS_MAGIC = 0xE0F5E1E2
+# The translator lock and patches (dsa/guest/arm-translation) name the package version an image
+# made from this checkout takes as its default translator.
+sys.path.insert(0, str(REPO / "dsa/guest/arm-translation"))
+import digitalis_lock  # noqa: E402
 
 
 def arm_translation_problems(description, image_head):
@@ -4207,9 +4399,34 @@ def arm_translation_problems(description, image_head):
     return problems
 
 
-def checked_arm_translation(package, arch):
+def arm_translation_version_problems(description, major, lock=None, patches=None):
+    """What is wrong with taking the translation package `description` as the default
+    translator of an Android `major` image made from this checkout: its version must be the
+    one this checkout's translator lock and patches make (digitalis_lock.py version). A
+    package built from other sources, such as an older release's or one built before a patch
+    to the translator changed, would ship a translator without this commit's fixes, and the
+    image's boot checks would report its faults as this commit's."""
+    lock = digitalis_lock.LOCK if lock is None else lock
+    patches = digitalis_lock.PATCHES if patches is None else patches
+    android = f"android{major}"
+    try:
+        version = digitalis_lock.version_entry(digitalis_lock.load(lock, patches), android)
+        expected = digitalis_lock.translator_version(version, patches)
+    except digitalis_lock.LockError as e:
+        return [f"the translator lock has no build for Android {major}: {e}"]
+    found = description.get("version")
+    if found == expected:
+        return []
+    return [f"the ARM translation package is {description.get('name')} {found}, but this checkout's "
+            f"translator lock and patches make {expected}, so the package was built from other "
+            f"sources and lacks this commit's translator; take the Translator build's "
+            f"arm-translation-{android}-{expected}"]
+
+
+def checked_arm_translation(package, arch, major=None):
     """The description of the translation package folder `package`, once it is one the host
-    takes and `arch` is an architecture that needs a translator."""
+    takes, `arch` is an architecture that needs a translator, and, given the image's Android
+    `major`, the package is the one this checkout's translator lock and patches make."""
     if arch != "x86_64":
         raise SystemExit(f"an {arch} image runs ARM apps without a translator, so it takes no "
                          "ARM translation package")
@@ -4218,15 +4435,17 @@ def checked_arm_translation(package, arch):
     with open(package / ARM_TRANSLATION_IMAGE, "rb") as f:
         head = f.read(1028)
     problems = arm_translation_problems(description, head)
+    if major is not None:
+        problems += arm_translation_version_problems(description, major)
     if problems:
         raise SystemExit("; ".join(problems))
     return description
 
 
-def default_arm_translation(package, arch, out):
+def default_arm_translation(package, arch, out, major=None):
     """Zips the translation package folder `package` into `out` as the image's default
     translator, and returns what image.json says of it."""
-    description = checked_arm_translation(package, arch)
+    description = checked_arm_translation(package, arch, major)
     package = Path(package)
     target = Path(out) / ARM_TRANSLATION_ZIP
     with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as z:
@@ -4424,6 +4643,19 @@ def keymint_library_problems(binary, vendor_names):
     if needed is None:
         return ["the KeyMint binary is not an ELF file whose libraries can be read"]
     return [f"the KeyMint binary needs {lib}, which the vendor partition does not carry"
+            for lib in needed if lib not in LLNDK_LIBRARIES and f"VENDOR/lib64/{lib}" not in vendor_names]
+
+
+def bluetooth_library_problems(binary, vendor_names):
+    """The libraries DSA's Bluetooth HAL needs that neither the vendor partition (by the
+    target_files names in `vendor_names`) nor the LLNDK gives it. It links the platform's
+    BoringSSL (libcrypto.so) for LE pairing, which the vendor partition carries in every supported
+    release; an image whose vendor partition lacked it would have a HAL the linker stops, and
+    Android no Bluetooth."""
+    needed = elf_needed(binary)
+    if needed is None:
+        return ["the Bluetooth HAL is not an ELF file whose libraries can be read"]
+    return [f"the Bluetooth HAL needs {lib}, which the vendor partition does not carry"
             for lib in needed if lib not in LLNDK_LIBRARIES and f"VENDOR/lib64/{lib}" not in vendor_names]
 
 
@@ -4968,11 +5200,19 @@ INIT_RC = "SYSTEM/etc/init/hw/init.rc"
 WIDEVINE_EARLY_RC = HERE / "dsa-widevine-early.rc"
 APEXD_BOOTSTRAP = "exec_start apexd-bootstrap"
 WIDEVINE_TRIGGER = "on early-init && property:ro.boot.dsa.widevine=on"
-WIDEVINE_OVERLAY = "mount overlay overlay /vendor/apex ro nodev noexec lowerdir=/mnt/dsa-widevine:/vendor/apex"
+# Where the module's image and the add-on disk it comes from are mounted. Both are mounted at
+# early-init, before vold starts at early-fs, and vold starts by force-unmounting every mount
+# under /mnt except those under the prefixes it keeps (VolumeManager::unmountAll, the same in
+# Android 16 and 17). The mounts are under one of those, so vold leaves them alone; at
+# /mnt/dsa-widevine SELinux refused vold the unmount, and vold spent about 20 seconds retrying.
+WIDEVINE_POINT = "/mnt/vendor/dsa-widevine"
+WIDEVINE_DISK_POINT = "/mnt/vendor/dsa-widevine-disk"
+VOLD_KEEPS_MOUNTS_UNDER = ("/mnt/vendor", "/mnt/product", "/mnt/installer", "/mnt/androidwritable")
+WIDEVINE_OVERLAY = f"mount overlay overlay /vendor/apex ro nodev noexec lowerdir={WIDEVINE_POINT}:/vendor/apex"
 # Where the module's image is mounted from: its file on the add-on disk, or its own partition in
 # the host's direct-mapped mode.
 WIDEVINE_IMAGES = {
-    "disk": "/mnt/dsa-widevine-disk/widevine.img",
+    "disk": f"{WIDEVINE_DISK_POINT}/widevine.img",
     "dax": "/dev/block/by-name/dsa_widevine",
 }
 WIDEVINE_OFF_TRIGGER = "on post-fs-data && property:ro.boot.dsa.widevine=off"
@@ -4991,6 +5231,16 @@ WIDEVINE_SERVICE_CONTEXT = f"{WIDEVINE_INSTANCE} u:object_r:hal_drm_service:s0"
 def declares_type(policy, name):
     """Whether the CIL text `policy` declares the type `name`."""
     return re.search(rf"\(type {re.escape(name)}\)", policy) is not None
+
+
+def sensors_wake_lock_policy(plat_policy):
+    """The rules that let the sensors HAL hold a wake lock (SENSORS_WAKE_LOCK_POLICY), to add to
+    the platform policy `plat_policy`, or nothing when it does not declare sysfs_wake_lock: a
+    rule on a type the policy lacks would stop the policy compiling at boot, and the HAL then
+    only goes without its wake lock."""
+    if not declares_type(plat_policy, "sysfs_wake_lock"):
+        return ""
+    return "\n" + SENSORS_WAKE_LOCK_POLICY.read_text()
 
 
 def needs_widevine_hal_policy(vendor_policy):
@@ -5058,6 +5308,24 @@ def with_widevine_early(init_rc, fragment=None):
     return "\n".join(spliced) + "\n"
 
 
+def early_mounts_vold_unmounts(sections):
+    """The mounts that the init script sections `sections` (as rc_sections gives them, all run
+    before vold starts) make under /mnt where vold, when it starts, force-unmounts them: it is
+    refused the unmount by SELinux and retries for about 20 seconds, or, where it is allowed,
+    takes the mount away from whatever was laid over it."""
+    problems = []
+    for trigger, commands in sections:
+        for command in commands:
+            words = command.split()
+            if words[:1] != ["mount"] or len(words) < 4:
+                continue
+            point = words[3]
+            if point.startswith("/mnt/") and not point.startswith(VOLD_KEEPS_MOUNTS_UNDER):
+                problems.append(f"{trigger}: {point} is mounted before vold starts, under /mnt but not under "
+                                f"{', '.join(VOLD_KEEPS_MOUNTS_UNDER)}, so vold force-unmounts it when it starts")
+    return problems
+
+
 def widevine_problems(names, read):
     """The problems with how an image takes the Widevine module a user installs, given the names in
     its target files and a function that reads one: init.rc mounts the module's image and lays it
@@ -5083,10 +5351,11 @@ def widevine_problems(names, read):
                         "never activates it and its HAL never registers")
     for kind, image in WIDEVINE_IMAGES.items():
         trigger = f"{WIDEVINE_TRIGGER} && property:ro.boot.dsa.widevine_image={kind}"
-        if not any(c.startswith(f"mount erofs {image} /mnt/dsa-widevine ")
+        if not any(c.startswith(f"mount erofs {image} {WIDEVINE_POINT} ")
                    for t, commands in early if t == trigger for c in commands):
             problems.append(f"init.rc does not mount the module's image ({image}) before apexd-bootstrap "
                             f"when the host says it is there ({kind})")
+    problems += early_mounts_vold_unmounts(early)
     for trigger, commands in early:
         if "widevine=on" not in trigger and any("dsa-widevine" in c for c in commands if c.startswith("mount ")):
             problems.append(f"init.rc mounts Widevine's image without the host's word: {trigger}")
@@ -5281,6 +5550,11 @@ ROOT_ELEVATION_PROPERTY_CONTEXT = f"{ROOT_ELEVATION_PROPERTY} u:object_r:dsa_roo
 # query to the daemon's stub, or stop doing so, to match (channeld.cil).
 DNS_PROPERTY = "vendor.dsa.dns"
 DNS_PROPERTY_CONTEXT = f"{DNS_PROPERTY} u:object_r:dsa_dns_prop:s0 exact enum on off"
+# dsa-channeld counts in this each device port (sound, cameras, sensors, video decoding) the host
+# starts listening on; the HALs that reach those ports wait for it to change after a failed
+# connection instead of trying again on a timer (channeld.cil).
+DEVICE_PORTS_PROPERTY = "vendor.dsa.device_ports"
+DEVICE_PORTS_PROPERTY_CONTEXT = f"{DEVICE_PORTS_PROPERTY} u:object_r:dsa_device_ports_prop:s0 exact uint"
 # dsa-channeld sets this to "request" when the agent has no Google Services Framework Android ID
 # to give; dsa-channeld.rc has dsa-channeld --google-device-id read it from Google Play services'
 # files as root and set it to the ID or to "none" (channeld.cil).
@@ -5302,6 +5576,14 @@ VIDEO_PICTURES_PROPERTY_CONTEXT = f"{VIDEO_PICTURES_PROPERTY} u:object_r:dsa_vid
 # The driver's device, which only the codec HAL may open (codec2.cil): it holds the pictures of
 # every app's video. Its type is in memory.cil, which every image carries, so the label is too.
 VIDEO_PICTURES_DEVICE_CONTEXT = "/dev/dsa_video_pictures u:object_r:dsa_video_pictures_device:s0"
+# dsa-channeld sets this to where the memory the host shares for the PDFs apps print is in the VM
+# ("<address>,<length>"), and dsa-memory.rc hands it to the kernel's driver (memory.cil).
+PRINT_DOCUMENTS_PROPERTY = "vendor.dsa.print_documents"
+PRINT_DOCUMENTS_PROPERTY_CONTEXT = (f"{PRINT_DOCUMENTS_PROPERTY} u:object_r:dsa_print_documents_prop:s0 "
+                                    "exact string")
+# The driver's device, which only the agent's domain may open (memory.cil): it holds every app's
+# printed documents. Its type is in memory.cil, which every image carries, so the label is too.
+PRINT_DOCUMENTS_DEVICE_CONTEXT = "/dev/dsa_print_documents u:object_r:dsa_print_documents_device:s0"
 # dsa-channeld sets this to where the two regions of the graphics memory the host shares are in
 # the VM, and dsa-memory.rc hands it to the kernel's driver (memory.cil).
 GRAPHICS_MEMORY_PROPERTY = "vendor.dsa.graphics_memory"
@@ -5406,6 +5688,22 @@ ZRAM_BACKING_LABELS = {
     ("proc", "/diskstats"): "proc_diskstats",
 }
 
+# What the vendor's file_contexts gives the disks' folders in sysfs, which ueventd applies over
+# the genfscon label as each device appears. Cuttlefish, which the image is made from, labels a
+# virtio-blk disk's folder sysfs_devices_block on both architectures and on Android 16 and 17
+# ("/sys/devices/pci0000:00/0000:00:[0-9a-fA-F]{2}\.[0-7]/virtio[0-9]+/(block|ndbus[0-9]+)(/.*)?"
+# on x86_64, the same under /sys/devices/platform/10000.pci on arm64), and leaves Hyper-V's
+# vmbus disks alone. The paths are the zram disk's on crosvm (PCI slot 14, Linux and macOS
+# hosts) and on Hyper-V. The helper read the virtio ones as plain sysfs until the Image test on
+# Linux found zram without a backing device at every boot.
+ZRAM_BACKING_FILE_LABELS = {
+    "/sys/devices/pci0000:00/0000:00:14.0/virtio6/block/vdf/vdf1/uevent": "sysfs_devices_block",
+    "/sys/devices/platform/10000.pci/pci0000:00/0000:00:14.0/virtio6/block/vdf/vdf1/uevent":
+        "sysfs_devices_block",
+    "/sys/devices/platform/vmbus/fd1d2cbd-ce7c-535c-966b-eb5f811c95f0/host0/target0:0:0/"
+    "0:0:0:1/block/sdb/sdb1/uevent": "sysfs",
+}
+
 # Every access zram's backing device and its writeback runs make, in order, as (domain, type,
 # class, permissions, what): the image check refuses a policy that lacks one, so a rule that is
 # missing fails the build instead of a boot on the owner's PC. Rules Android's own policy gives
@@ -5421,6 +5719,12 @@ ZRAM_BACKING_ACCESS = [
     ("dsa_zram_backing", "sysfs_block", "lnk_file", "read", "/sys/class/block/<name>, a link into /sys/devices"),
     ("dsa_zram_backing", "sysfs", "dir", "search", "/sys/devices/platform/vmbus/... on the way to each disk"),
     ("dsa_zram_backing", "sysfs", "file", "read open getattr", "each block device's uevent and size"),
+    # On a Linux or macOS host the disks are virtio-blk on PCI, whose folders the vendor's
+    # file_contexts labels sysfs_devices_block (ZRAM_BACKING_FILE_LABELS).
+    ("dsa_zram_backing", "sysfs_devices_block", "dir", "search",
+     "/sys/devices/pci0000:00/.../virtio<n>/block/... on the way to each virtio disk"),
+    ("dsa_zram_backing", "sysfs_devices_block", "file", "read open getattr",
+     "each virtio block device's uevent and size"),
     # It reads zram's state and makes the dm-crypt mapping: DM_DEV_CREATE, DM_TABLE_LOAD and
     # DM_DEV_SUSPEND (and DM_DEV_REMOVE on a failure) on the control device, which the kernel
     # allows only with CAP_SYS_ADMIN. The key comes from getrandom(), which opens nothing.
@@ -5540,10 +5844,39 @@ def zram_backing_policy_problems(policy):
     return problems
 
 
-def zram_backing_label_problems(policy):
+def file_context_label(file_contexts, path):
+    """The type the file_contexts text `file_contexts` gives `path`, or None when no line
+    matches it. As libselinux does, the line whose expression has the longest fixed start wins,
+    and of equally specific lines the last."""
+    found, best = None, -1
+    for line in file_contexts.splitlines():
+        words = line.split()
+        if len(words) < 2 or words[0].startswith("#") or words[-1].count(":") < 3:
+            continue
+        try:
+            matched = re.fullmatch(words[0], path)
+        except re.error:
+            continue
+        if matched:
+            stem = len(re.split(r"[\.^$?*+|\[({]", words[0], maxsplit=1)[0])
+            if stem >= best:
+                found, best = words[-1].split(":")[2], stem
+    return found
+
+
+def zram_backing_label_problems(policy, file_contexts=""):
     """Where the image's policy labels a file of zram's backing path otherwise than
-    ZRAM_BACKING_LABELS says, so the rules in ZRAM_BACKING_ACCESS would name the wrong type."""
+    ZRAM_BACKING_LABELS says, or its file_contexts (`file_contexts`, the system's and the
+    vendor's) label a disk's folder otherwise than ZRAM_BACKING_FILE_LABELS says, so the rules in
+    ZRAM_BACKING_ACCESS would name the wrong type."""
     problems = []
+    if file_contexts:
+        for path, expected in ZRAM_BACKING_FILE_LABELS.items():
+            # A folder no line names keeps its genfscon label, plain sysfs for these.
+            found = file_context_label(file_contexts, path) or "sysfs"
+            if found != expected:
+                problems.append(f"the file contexts label {path} {found}, where the zram backing "
+                                f"rules expect {expected}: give the helper's rules the type it has")
     block = class_block_type(policy)
     for (fs, path), expected in ZRAM_BACKING_LABELS.items():
         if expected == CLASS_BLOCK_TYPE:
@@ -5576,6 +5909,12 @@ UNAVAILABLE_FEATURES = "VENDOR/etc/permissions/dsa-unavailable-features.xml"
 CHANNELD_BINARY = "VENDOR/bin/dsa-channeld"
 CHANNELD_RC = "VENDOR/etc/init/dsa-channeld.rc"
 CHANNELD_CONTEXT = "/vendor/bin/dsa-channeld u:object_r:dsa_channeld_exec:s0"
+# /data's partition, which dsa-channeld reads (its group descriptors) and dsa-channeld
+# --data-itable changes before /data is mounted (dsa-channeld.rc). ueventd gives the device node the
+# label of its by-name link. A build whose vendor file_contexts already names the link keeps its
+# own line (a second one for the same path would conflict); one that has none gets this, since the
+# node would otherwise be block_device, which Android keeps to the kernel, init and recovery.
+USERDATA_DEVICE_CONTEXT = "/dev/block/by-name/userdata u:object_r:userdata_block_device:s0"
 # The binder service the daemon serves the agent and the hwcomposer through: the vendor
 # manifest declares it, which servicemanager requires of a VINTF-stable service, and
 # vendor_service_contexts gives it the label the policy grants on.
@@ -5590,6 +5929,9 @@ CHANNEL_SERVICE_CONTEXT = f"{CHANNEL_INSTANCE} u:object_r:dsa_channel_service:s0
 KEYMINT_KEY_RC = "SYSTEM/etc/init/dsa-keymint-key.rc"
 KEYMINT_KEY_SERVICE = "service dsa_keymint_key /vendor/bin/dsa-channeld --keymint-key"
 KEYMINT_KEY_DIR = "/dev/dsa_keymint"
+# First stage init leaves /proc/bootconfig 0440 root root and init.rc gives it to the system
+# group only on boot, after KeyMint needs its key, so the KeyMint script does it first.
+KEYMINT_BOOTCONFIG_CHOWN = "    chown root system /proc/bootconfig"
 KEYMINT_KEY_CONTEXT = f"{KEYMINT_KEY_DIR}(/.*)? u:object_r:dsa_keymint_key_file:s0"
 # The root certificates a user or administrator added to the host, among Android's system
 # certificates: a system script (as init, which alone may mount over a system folder) makes a
@@ -5656,9 +5998,16 @@ def image_apps():
     return json.loads(DEFAULT_APPS_SOURCE.read_text(encoding="utf-8"))["apps"]
 
 
+# The roles of the apps that stand in place of a published app of the same name and keep the
+# build's own configuration: the system screens, and the apps of the platform's modules that DSA
+# patches (the Bluetooth module's app).
+IN_PLACE_ROLES = ("system", "module")
+
+
 def default_apps():
-    """The default apps apps.json lists (a clock, a gallery and the rest), not the system screens."""
-    return [app for app in image_apps() if app.get("role") != "system"]
+    """The default apps apps.json lists (a clock, a gallery and the rest), not the system screens
+    or the module apps."""
+    return [app for app in image_apps() if app.get("role") not in IN_PLACE_ROLES]
 
 
 # The system screens apps.json lists (role "system"): Settings, PermissionController,
@@ -5675,6 +6024,33 @@ def system_screen_apps():
 def in_apex(app):
     """Whether `app` is inside an APEX (PermissionController) rather than an APK of its own."""
     return "apex" in app["build"]
+
+
+# The apps of the platform's modules apps.json lists (role "module"): the Bluetooth module's
+# app, built in the Framework build's tree from the image's own pin with DSA's patches, which
+# hand the stack's GATT server database to the guest's Bluetooth HAL and show the host's
+# connected audio devices to apps as connected. It is inside the Bluetooth APEX, so its "image"
+# path is the APEX's followed by the APK's name, and make-image.py puts it into the APEX's
+# payload in place of the published APK (edit_apex_app).
+def module_apps():
+    """The module apps apps.json lists."""
+    return [app for app in image_apps() if app.get("role") == "module"]
+
+
+def apex_members(app):
+    """The target_files names the APEX of `app`, an app inside an APEX, may have: compressed
+    or not."""
+    apex = app["build"]["apex"]
+    return [f"SYSTEM/apex/{apex}.apex", f"SYSTEM/apex/{apex}.capex"]
+
+
+def apex_app_for(name, apps):
+    """The (app, APK) of `apps`, a map from an app's image path to the app and its APK built from
+    dsa/apps, whose APEX the target_files member `name` is, or None."""
+    for app, apk in apps.values():
+        if name in apex_members(app):
+            return app, apk
+    return None
 
 
 # Where the permission APEX's PermissionController goes in the default apps' payloads.
@@ -5880,22 +6256,26 @@ def system_screen_override_problems():
 
 
 def system_screens_problems(names, read, records, android):
-    """What is wrong with the system screens of a signed target_files whose members are `names`
-    and read with `read`: one missing or under another package, or built from another pin or
-    other patches than dsa/apps has now (`records`, image.json's "default_apps"), so the image
-    would show the published AOSP screen and not DSA's design. PermissionController is inside
-    the permission APEX, which takes otatools to open, so for it the APEX must be there and the
-    record must match."""
+    """What is wrong with the system screens and the module apps of a signed target_files whose
+    members are `names` and read with `read`: one missing or under another package, or built from
+    another pin or other patches than dsa/apps has now (`records`, image.json's "default_apps"),
+    so the image would show the published AOSP screen and not DSA's design, or carry the
+    published Bluetooth app, which hands the controller no GATT database. PermissionController
+    and the Bluetooth app are inside APEXes, which take otatools to open, so for them the APEX
+    must be there and the record must match."""
     problems = []
     names = set(names)
     recorded = {r.get("name"): r for r in records or []}
-    for app in system_screen_apps():
-        label = app["label"]
+    for app in system_screen_apps() + module_apps():
+        screens = app.get("role") == "system"
+        label = f"{app['label']} screens" if screens else f"{app['label']} app"
+        were = "were" if screens else "was"
         if in_apex(app):
-            if not any(apex in names for apex in PERMISSION_APEXES):
-                problems.append(f"the image has no permission APEX, so it has no {label} screens")
+            if not any(apex in names for apex in apex_members(app)):
+                apex = "permission" if app["build"]["apex"] == "com.android.permission" else app["label"]
+                problems.append(f"the image has no {apex} APEX, so it has no {label}")
         elif app["image"] not in names:
-            problems.append(f"{app['image']} is missing, so the image has no {label} screens")
+            problems.append(f"{app['image']} is missing, so the image has no {label}")
             continue
         else:
             try:
@@ -5908,10 +6288,10 @@ def system_screens_problems(names, read, records, android):
         wanted = default_app_provenance(app, android)
         record = recorded.get(app["name"])
         if record is None:
-            problems.append(f"image.json does not say what the {label} screens were built from, so the "
-                            "image may carry the published AOSP app without DSA's design")
+            problems.append(f"image.json does not say what the {label} {were} built from, so the "
+                            "image may carry the published AOSP app without DSA's changes")
         elif {key: record.get(key) for key in wanted} != wanted:
-            problems.append(f"the {label} screens were built from another source or other patches than "
+            problems.append(f"the {label} {were} built from another source or other patches than "
                             "dsa/apps has now")
     return problems
 
@@ -5992,8 +6372,17 @@ FRAMEWORK_OVERLAY_INTEGERS = {"config_tapTimeoutMillis": 0, "config_customizedMa
 # Settings counts its adaptive brightness pages unavailable, in search too (the Display
 # page's row goes with its category: SETTINGS_PREFERENCES_WITHOUT_BRIGHTNESS).
 ADAPTIVE_BRIGHTNESS = "config_automatic_brightness_available"
+# The guest's display never turns by itself (AUTO_ROTATION off, and DISPLAY_SETTINGS). The
+# host turns each task window with its desktop when the user turns a convertible, and hands
+# the apps sensor readings on the axes of the screen as the user sees it. Cuttlefish's display
+# turned by the accelerometer the host lends it (Cuttlefish's SettingsProvider overlay turns
+# auto-rotation on), so an app on a laptop turned upside down was turned twice and showed
+# upside down. Without auto-rotation the window manager neither listens to the accelerometer
+# for the display nor offers the switch in Settings, whatever the user's setting says.
+AUTO_ROTATION = "config_supportAutoRotation"
 FRAMEWORK_OVERLAY_BOOLEANS = {
     ADAPTIVE_BRIGHTNESS: False,
+    AUTO_ROTATION: False,
     "config_appCompatUserAppAspectRatioSettingsIsEnabled": True,
     "config_checkWallpaperAtBoot": False,
     "config_enableNetworkLocationOverlay": False,
@@ -6027,6 +6416,22 @@ GAPPS_GEOCODER_PACKAGE = "com.google.android.gms"
 GAPPS_FRAMEWORK_OVERLAY = {
     "bool/config_enableGeocoderOverlay": False,
     "string/config_geocoderProviderPackageName": GAPPS_GEOCODER_PACKAGE,
+}
+# The settings a fresh data partition starts with, which SettingsProvider takes from its own
+# resources the first time it runs. Bluetooth starts off: AOSP's default is on, and the
+# Bluetooth service turns on at every boot whose setting is on, which keeps the Bluetooth app
+# (about 13 MiB, and more in swap) and the guest's Bluetooth HAL running while no app uses
+# Bluetooth. The agent turns the adapter on while an app that uses Bluetooth is open, and off
+# again after it closes, which keeps the setting off from then on.
+#
+# Auto-rotation starts off too. Cuttlefish's own SettingsProvider overlay turns it on (AOSP's
+# default is off); AUTO_ROTATION makes the window manager ignore the setting either way, and
+# this keeps the setting itself from saying the display turns.
+SETTINGS_PROVIDER_OVERLAY_APK = "DsaSettingsProviderOverlay.apk"
+ACCELEROMETER_ROTATION_DEFAULT = "def_accelerometer_rotation"
+SETTINGS_PROVIDER_DEFAULTS = {
+    "bool/def_bluetooth_on": False,
+    f"bool/{ACCELEROMETER_ROTATION_DEFAULT}": False,
 }
 # The host window's title bar is Android's status bar (see SERVICES_INSETS_CODE): many apps
 # take the status bar's height from the framework's resources (getIdentifier("status_bar_height",
@@ -6228,6 +6633,12 @@ SYSTEM_OVERLAYS = [
      "priority": 101, "required_property": ("ro.boot.dsa.gapps", "on"),
      "without": "with Google Play installed, apps' address lookups still go to DSA's geocoder instead of "
                 "Google's"},
+    # SettingsProvider declares no overlayable sets. Cuttlefish's own overlay of it has priority 1
+    # and leaves def_bluetooth_on as it is; this one is above it.
+    {"apk": SETTINGS_PROVIDER_OVERLAY_APK, "package": "io.github.thisisthepy.dsa.overlay.settingsprovider",
+     "target": "com.android.providers.settings", "target_apk": "/priv-app/SettingsProvider/SettingsProvider.apk",
+     "without": "a fresh Android turns Bluetooth on at every boot, and the Bluetooth app and HAL run while no "
+                "app uses Bluetooth, and its display starts with auto-rotation on"},
 ]
 SYSTEM_OVERLAY_FILES = [overlay["apk"] for overlay in SYSTEM_OVERLAYS]
 # The overlays built from a resource map (design_overlay_resources): the design's, and the
@@ -6614,7 +7025,7 @@ AGENT_FS_CONFIG = [
 
 def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power=False, codec2=False,
                                 audio=False, gnss=False, sensors=False,
-                                camera=False, keymint=False, dxg=None):
+                                camera=False, keymint=False, dxg=None, bluetooth=False):
     """Adds same_process_hal_file contexts for guest graphics libraries if not present, and
     opens the DRM cards to every graphics client. With `dxg`, the dxg drivers' target_files
     names, it labels them and /dev/dxg too.
@@ -6636,6 +7047,7 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
     ]
     if channeld:
         entries.append((r"/vendor/bin/dsa-channeld", CHANNELD_CONTEXT))
+        entries.append(("/dev/block/by-name/userdata", USERDATA_DEVICE_CONTEXT))
         # The elevation helper's sockets: init gives a socket file the label its path has here.
         entries += SU_SOCKET_CONTEXTS
         # KeyMint's root key, readable only by KeyMint.
@@ -6652,6 +7064,9 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
         entries.append((r"/vendor/bin/hw/dsa-audio", AUDIO_CONTEXT))
     if gnss:
         entries.append((r"/vendor/bin/hw/dsa-gnss", GNSS_CONTEXT))
+    if bluetooth:
+        entries.append((r"/vendor/bin/hw/dsa-bluetooth", BLUETOOTH_CONTEXT))
+        entries.append((f"{BLUETOOTH_DATA_DIR}(", BLUETOOTH_DATA_CONTEXT))
     if keymint:
         entries.append((r"/vendor/bin/hw/dsa-keymint", KEYMINT_CONTEXT))
     if sensors:
@@ -6662,6 +7077,8 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
     entries.append((r"/dev/dsa_video_pictures", VIDEO_PICTURES_DEVICE_CONTEXT))
     # The kernel's shared graphics memory: every GPU user may open it.
     entries.append((r"/dev/dsa_graphics_memory", GRAPHICS_MEMORY_DEVICE_CONTEXT))
+    # The kernel's shared print documents: the agent alone may open it.
+    entries.append((r"/dev/dsa_print_documents", PRINT_DOCUMENTS_DEVICE_CONTEXT))
     if dxg:
         entries += dxg_vendor_file_contexts(dxg)
     # Usually there already, as /(vendor|system/vendor)/overlay(/.*)?.
@@ -6715,6 +7132,8 @@ def update_vendor_property_contexts(text):
         lines.append(ROOT_ELEVATION_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [DNS_PROPERTY] for line in lines):
         lines.append(DNS_PROPERTY_CONTEXT)
+    if not any(line.split()[:1] == [DEVICE_PORTS_PROPERTY] for line in lines):
+        lines.append(DEVICE_PORTS_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [GOOGLE_DEVICE_ID_PROPERTY] for line in lines):
         lines.append(GOOGLE_DEVICE_ID_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [HOST_MEMORY_PROPERTY] for line in lines):
@@ -6725,6 +7144,8 @@ def update_vendor_property_contexts(text):
         lines.append(VIDEO_PICTURES_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [GRAPHICS_MEMORY_PROPERTY] for line in lines):
         lines.append(GRAPHICS_MEMORY_PROPERTY_CONTEXT)
+    if not any(line.split()[:1] == [PRINT_DOCUMENTS_PROPERTY] for line in lines):
+        lines.append(PRINT_DOCUMENTS_PROPERTY_CONTEXT)
     for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS}.items():
         if not any(line.split()[:1] == [name] for line in lines):
             lines.append(context)
@@ -6799,7 +7220,7 @@ def add_filesystem_config(fs_config_text, rules):
 
 def update_vendor_filesystem_config(fs_config_text, channeld=False, hwcomposer=False, power=False,
                                     codec2=False, audio=False, gnss=False, sensors=False,
-                                    camera=False, keymint=False):
+                                    camera=False, keymint=False, bluetooth=False):
     """Adds filesystem configuration entries for the files DSA adds to vendor if not present."""
     lines = fs_config_text.splitlines()
     entries = [
@@ -6807,6 +7228,7 @@ def update_vendor_filesystem_config(fs_config_text, channeld=False, hwcomposer=F
         ("vendor/lib64/libOpenglSystemCommon.so", "vendor/lib64/libOpenglSystemCommon.so 0 0 644 capabilities=0x0"),
         ("vendor/etc/init/dsa-memory.rc", "vendor/etc/init/dsa-memory.rc 0 0 644 capabilities=0x0"),
         ("vendor/etc/init/dsa-display.rc", "vendor/etc/init/dsa-display.rc 0 0 644 capabilities=0x0"),
+        ("vendor/etc/display_settings.xml", "vendor/etc/display_settings.xml 0 0 644 capabilities=0x0"),
         ("vendor/etc/selinux/vendor_property_contexts",
          "vendor/etc/selinux/vendor_property_contexts 0 0 644 capabilities=0x0"),
         # Always labels Widevine's service, so it is always there.
@@ -6831,6 +7253,7 @@ def update_vendor_filesystem_config(fs_config_text, channeld=False, hwcomposer=F
         ]
     for name in ((list(POWER_FILES) if power else []) + (list(CODEC2_FILES) if codec2 else [])
                  + (list(GNSS_FILES) if gnss else [])
+                 + (list(BLUETOOTH_FILES) if bluetooth else [])
                  + (list(SENSORS_FILES) if sensors else [])
                  + (list(CAMERA_FILES) if camera else [])):
         path = name.lower()
@@ -6861,8 +7284,12 @@ CHANNELD_POLICY = HERE / "sepolicy/channeld.cil"
 FILES_POLICY = HERE / "sepolicy/files.cil"
 POWER_POLICY = HERE / "sepolicy/power.cil"
 GNSS_POLICY = HERE / "sepolicy/gnss.cil"
+BLUETOOTH_POLICY = HERE / "sepolicy/bluetooth.cil"
 CODEC2_POLICY = HERE / "sepolicy/codec2.cil"
 SENSORS_POLICY = HERE / "sepolicy/sensors.cil"
+# The sensors HAL's wake lock for its wake-up sensors' events, added only where the platform
+# policy declares the type of /sys/power/wake_lock (sensors_wake_lock_policy).
+SENSORS_WAKE_LOCK_POLICY = HERE / "sepolicy/sensors-wake-lock.cil"
 CAMERA_POLICY = HERE / "sepolicy/camera.cil"
 AGENT_POLICY = HERE / "sepolicy/agent.cil"
 MEMORY_POLICY = HERE / "sepolicy/memory.cil"
@@ -7028,6 +7455,8 @@ def keymint_key_problems(names, read):
     for line, why in [
         (KEYMINT_KEY_SERVICE, "nothing fetches KeyMint's root key from the host"),
         ("    user nobody", "the key file is not KeyMint's user's"),
+        ("    group nobody system", "the helper cannot read the boot's secret in /proc/bootconfig, "
+         "which is 0440 and readable by the system group alone, so it never reaches the host"),
         ("    seclabel u:r:dsa_keymint_key:s0", "the key is fetched outside its own domain"),
         ("    oneshot", "init would ask the host for the key again, which it refuses"),
     ]:
@@ -7041,6 +7470,11 @@ def keymint_key_problems(names, read):
             if line not in script:
                 problems.append(f"{KEYMINT_KEY_RC} lacks \"{line.strip()}\", so the key is not there "
                                 "before KeyMint starts")
+        chown, start = KEYMINT_BOOTCONFIG_CHOWN, "    start dsa_keymint_key"
+        if chown not in script or (start in script and script.index(chown) > script.index(start)):
+            problems.append(f"{KEYMINT_KEY_RC} does not run \"{chown.strip()}\" before it starts the helper, so "
+                            "/proc/bootconfig is still root's alone (init.rc gives it to the system group only "
+                            "on boot), the helper cannot read the boot's secret, and vold reboots into recovery")
     contexts = (read("VENDOR/etc/selinux/vendor_file_contexts").decode().splitlines()
                 if "VENDOR/etc/selinux/vendor_file_contexts" in names else [])
     if KEYMINT_KEY_CONTEXT not in contexts:
@@ -7367,7 +7801,7 @@ def recompile_precompiled_sepolicy(otatools, cil_map, vendor_version, genfs_vers
 
 def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=None, channeld=None,
            agent=None, hwcomposer=None, framework_overlay=None, settings_overlay=None, power_hal=None,
-           codec2=None, audio=None, gnss_hal=None,
+           codec2=None, audio=None, gnss_hal=None, bluetooth_hal=None,
            sensors=None, camera=None, arm_translation=None, framework=None, overlays=None, su_client=None,
            arch=None, uncompressed_erofs=False, dxg_drivers=None, default_apps_payloads=None):
     """Copies target_files, removing the shell apps and the published kernel modules,
@@ -7379,7 +7813,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     Cuttlefish's when `power_hal` names the folder that holds dsa-power and dsa-health, and
     DSA's codec HAL, whose video decoders decode on the host's GPU, when `codec2` names it,
     and DSA's GNSS HAL, which gives the guest the host's location, in place of Cuttlefish's
-    when `gnss_hal` names it, and DSA's sensors HAL in place of Cuttlefish's when `sensors`
+    when `gnss_hal` names it, and DSA's Bluetooth HAL, which lends the host's Bluetooth, with the
+    Bluetooth features it brings back, when `bluetooth_hal` names it, and DSA's sensors HAL in
+    place of Cuttlefish's when `sensors`
     names it, and DSA's camera HAL, which lends the host's cameras, in place of Cuttlefish's
     emulated cameras when `camera` names it, and the default ARM translation package's system
     image when `arm_translation` names the package's folder, and the patched framework's files
@@ -7397,12 +7833,18 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     apps they replace."""
     apps_in_image = [app for app in image_apps() if app["image"] in (default_apps_payloads or {})]
     # The default apps get their own configuration; the system screens keep the build's.
-    default_apps_in_image = [app for app in apps_in_image if app.get("role") != "system"]
+    default_apps_in_image = [app for app in apps_in_image if app.get("role") not in IN_PLACE_ROLES]
     permission_controller_payload = None
+    # The module apps inside an APEX, by image path: each with the APK built from dsa/apps.
+    apex_app_payloads = {}
     if default_apps_payloads is not None:
         default_apps_payloads = dict(default_apps_payloads)
         # PermissionController goes into the permission APEX, not to a path of its own.
         permission_controller_payload = default_apps_payloads.pop(PERMISSION_CONTROLLER_IMAGE, None)
+        # So does the Bluetooth app into the Bluetooth APEX.
+        for app in module_apps():
+            if in_apex(app) and app["image"] in default_apps_payloads:
+                apex_app_payloads[app["image"]] = (app, default_apps_payloads.pop(app["image"]))
         unknown = sorted(set(default_apps_payloads) - {app["image"] for app in image_apps()})
         if unknown:
             raise ValueError(f"{', '.join(unknown)} is not where apps.json puts a default app")
@@ -7450,6 +7892,15 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             for name, source in GNSS_FILES.items()
         }
     has_gnss = gnss_payloads is not None
+    bluetooth_payloads = None
+    if bluetooth_hal is not None:
+        if channeld is None:
+            raise ValueError("the Bluetooth HAL reaches the host through dsa-channeld; give --channeld too")
+        bluetooth_payloads = {
+            name: Path(bluetooth_hal).read_bytes() if source is None else source.read_bytes()
+            for name, source in BLUETOOTH_FILES.items()
+        }
+    has_bluetooth = bluetooth_payloads is not None
     sensors_payloads = None
     if sensors is not None:
         sensors_payloads = {
@@ -7470,7 +7921,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         graphics_payload, vulkan_payload, channeld_payload, agent_payload, hwcomposer_payload,
         overlay_payload, settings_overlay_payload, *design_payloads.values(),
         *(power_payloads or {}).values(), *(codec2_payloads or {}).values(),
-        audio_payload, *(gnss_payloads or {}).values(), *(sensors_payloads or {}).values(),
+        audio_payload, *(gnss_payloads or {}).values(), *(bluetooth_payloads or {}).values(),
+        *(sensors_payloads or {}).values(),
         *(camera_payloads or {}).values(), *(framework or {}).values(),
         *(dxg_payloads or {}).values(), *(default_apps_payloads or {}).values(),
     ])
@@ -7494,6 +7946,12 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     if has_keymint:
         with zipfile.ZipFile(source) as z:
             problems = keymint_library_problems(framework[KEYMINT_BINARY], set(z.namelist()) | set(framework))
+        if problems:
+            raise ValueError("; ".join(problems))
+
+    if has_bluetooth:
+        with zipfile.ZipFile(source) as z:
+            problems = bluetooth_library_problems(bluetooth_payloads["VENDOR/bin/hw/dsa-bluetooth"], z.namelist())
         if problems:
             raise ValueError("; ".join(problems))
 
@@ -7581,9 +8039,14 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             if has_gnss:
                 # The GNSS HAL reaches the daemon.
                 plat_patched += "\n" + GNSS_POLICY.read_text()
+            if has_bluetooth:
+                # The Bluetooth HAL reaches the daemon.
+                plat_patched += "\n" + BLUETOOTH_POLICY.read_text()
             if has_sensors:
-                # The sensors HAL reaches the host's sensor port.
+                # The sensors HAL reaches the host's sensor port, and holds a wake lock for
+                # its wake-up sensors' events.
                 plat_patched += "\n" + SENSORS_POLICY.read_text()
+                plat_patched += sensors_wake_lock_policy(plat_patched)
             if has_camera:
                 # The camera HAL reaches the host's camera port.
                 plat_patched += "\n" + CAMERA_POLICY.read_text()
@@ -7634,7 +8097,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 text = update_plat_file_contexts(text)
             if name == "VENDOR/etc/selinux/vendor_file_contexts":
                 text = update_vendor_file_contexts(text, channeld_payload is not None, has_hwcomposer,
-                                                   has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint,
+                                                   has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth,
                                                    dxg=dxg_payloads)
             file_contexts.append(text if text.endswith("\n") or not text else text + "\n")
         compiled_file_contexts = compile_file_contexts(otatools, "".join(file_contexts))
@@ -7664,6 +8127,10 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     or (default_apps_payloads is not None and replaced_by_default_apps(name))):
                 if name.endswith((".apk", ".apex", ".capex")):
                     print(f"removing {name}", flush=True)
+                continue
+            if name == DISPLAY_SETTINGS or name in DISPLAY_SETTINGS_SHADOWS:
+                # The guest's display settings are DSA's own, written below; a product file
+                # would replace them.
                 continue
             if (has_sensors and name.startswith("VENDOR/etc/vintf/manifest/")
                     and other_sensors_manifest(name, zin.read(name))):
@@ -7704,7 +8171,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 print(f"replacing {name} with the app built from dsa/apps", flush=True)
                 data = default_apps_payloads.pop(name)
                 if name.endswith(SETTINGS_APK):
-                    data = edit_settings_apk(data, name)
+                    data = edit_settings_apk(data, name, bluetooth=has_bluetooth)
             else:
                 data = zin.read(name)
                 if name in PROP_FILES:
@@ -7732,7 +8199,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 elif name == DXG_UEVENTD and dxg_payloads is not None:
                     data = add_dxg_ueventd_rule(data.decode()).encode()
                 elif name.endswith(SETTINGS_APK):
-                    data = edit_settings_apk(data, name)
+                    data = edit_settings_apk(data, name, bluetooth=has_bluetooth)
                 elif name.endswith(tuple(BOOT_RECEIVER_FREE_APKS)):
                     data = edit_boot_receivers(data, name)
                 elif name == SERVICES_JAR:
@@ -7740,6 +8207,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 elif name in PERMISSION_APEXES:
                     data = edit_permission_apex(data, name, otatools, Path(dest).parent,
                                                 replacement=permission_controller_payload)
+                elif apex_app_for(name, apex_app_payloads) is not None:
+                    app, apk = apex_app_for(name, apex_app_payloads)
+                    data = edit_apex_app(data, name, app, otatools, Path(dest).parent, apk)
                 elif name.endswith("lib/modules/modules.load") or name.endswith("lib/modules/modules.dep"):
                     data = b""
                 elif name == "META/apexkeys.txt":
@@ -7811,7 +8281,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                             text += f"{prefix}{DIRECT_MAPPED_FSTAB} 0 0 644 capabilities=0x0\n"
                     if name == "META/vendor_filesystem_config.txt":
                         text = update_vendor_filesystem_config(text, channeld_payload is not None, has_hwcomposer,
-                                                               has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint)
+                                                               has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth)
                         if overlay_payload is not None:
                             text = add_filesystem_config(text, FRAMEWORK_OVERLAY_FS_CONFIG)
                         if settings_overlay_payload is not None:
@@ -7832,7 +8302,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 elif name in ("VENDOR/etc/selinux/vendor_file_contexts", "META/vendor_file_contexts"):
                     data = update_vendor_file_contexts(data.decode(), channeld_payload is not None,
                                                        has_hwcomposer, has_power, codec2=has_codec2,
-                                                       audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint,
+                                                       audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth,
                                                        dxg=dxg_payloads).encode()
                     if widevine_hal:
                         data = with_widevine_file_contexts(data.decode()).encode()
@@ -7859,8 +8329,10 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(directory + DIRECT_MAPPED_FSTAB, mapped_fstab)
         zout.writestr(MEMORY_RC, (HERE / "dsa-memory.rc").read_bytes())
         zout.writestr(DISPLAY_RC, (HERE / "dsa-display.rc").read_bytes())
+        zout.writestr(DISPLAY_SETTINGS, display_settings_xml())
         zout.writestr(TRACE_RC, (HERE / "dsa-trace.rc").read_bytes())
         zout.writestr(CONSOLE_RC, (HERE / "dsa-console.rc").read_bytes())
+        zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())
         zout.writestr(ARM_TRANSLATION_RC, (HERE / "dsa-arm-translation.rc").read_bytes())
         for target, source_file in ARM_TRANSLATION_PROPS.items():
             zout.writestr(target, source_file.read_bytes())
@@ -7888,7 +8360,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(directory_entry(folder + "/"), b"")
         if VENDOR_PROPERTY_CONTEXTS not in names:
             zout.writestr(VENDOR_PROPERTY_CONTEXTS, update_vendor_property_contexts(""))
-        zout.writestr(UNAVAILABLE_FEATURES, (HERE / "unavailable-features.xml").read_bytes())
+        zout.writestr(UNAVAILABLE_FEATURES, unavailable_features(has_bluetooth))
         if has_hwcomposer:
             zout.writestr(HWCOMPOSER_BINARY, hwcomposer_payload)
             zout.writestr(HWCOMPOSER_RC, (HWCOMPOSER_DIR / "dsa-hwcomposer.rc").read_bytes())
@@ -7913,6 +8385,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(AUDIO_RC, (AUDIO_DIR / "dsa-audio.rc").read_bytes())
         if has_gnss:
             for name, payload in gnss_payloads.items():
+                zout.writestr(name, payload)
+        if has_bluetooth:
+            for name, payload in bluetooth_payloads.items():
                 zout.writestr(name, payload)
         if has_sensors:
             for name, payload in sensors_payloads.items():
@@ -7963,7 +8438,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             replaced_vulkan_payload = True
         if "VENDOR/etc/selinux/vendor_file_contexts" not in names:
             contexts = update_vendor_file_contexts("", channeld_payload is not None, has_hwcomposer, has_power,
-                                                   codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint,
+                                                   codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth,
                                                    dxg=dxg_payloads)
             if widevine_hal:
                 contexts = with_widevine_file_contexts(contexts)
@@ -7976,6 +8451,36 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         raise ValueError("target_files does not contain "
                          + ", ".join(sorted(set(framework) - replaced_framework))
                          + ", which the patched framework replaces")
+
+
+# image.json's signature, beside it: PKCS #1 v1.5 with SHA-256 by the verified boot key, the AVB
+# key that signs the vbmeta images. The host is the guest's bootloader and checks it with DSA's AVB
+# public key before every boot, so the kernel, initrd and system disk hashes and the kernel command
+# line image.json records are as trusted as the vbmeta images. sign-image.sh makes it; whatever
+# changes image.json afterwards (dsa-release direct-mapped records the system disk's hashes in it)
+# runs it again.
+MANIFEST_SIGNATURE = "image.json.sig"
+SIGN_IMAGE = HERE / "sign-image.sh"
+
+
+def sign_manifest(folder, keys):
+    """Signs the image.json in `folder` with the verified boot key in the key set `keys`."""
+    run("bash", SIGN_IMAGE, folder, keys)
+
+
+def manifest_signature_problems(folder, keys):
+    """The problems with the signature of the image.json in `folder`: it must be there, and be the
+    signature of the verified boot key in the key set `keys`."""
+    signature = Path(folder) / MANIFEST_SIGNATURE
+    if not signature.exists():
+        return [f"the image has no {MANIFEST_SIGNATURE}, so the host would boot it unverified"]
+    result = subprocess.run(["openssl", "dgst", "-sha256", "-prverify", str(Path(keys) / "avb.pem"),
+                             "-signature", str(signature), str(Path(folder) / "image.json")],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        return [f"{MANIFEST_SIGNATURE} is not the verified boot key's signature of image.json, so the "
+                f"host would refuse to boot the image ({(result.stdout + result.stderr).strip()})"]
+    return []
 
 
 def key_arguments(target_files, keys):
@@ -9265,6 +9770,26 @@ def edit_permission_apex(data, name, otatools, work, replacement=None):
     return edit_apex_apks(data, name, edit, otatools, work)
 
 
+def edit_apex_app(data, name, app, otatools, work, replacement):
+    """The APEX `data` (`name` in target_files) with `replacement`, the module app `app` built
+    from dsa/apps (the Bluetooth app), in place of the published APK of the same file name in its
+    payload, packed again as edit_apex_apks packs one; signing then signs it with the image's
+    keys. Without otatools nothing can pack it again, and it is left as it is."""
+    if otatools is None:
+        print(f"not replacing the {app['label']} app in {name}: there is no otatools to pack it again",
+              flush=True)
+        return data
+    apk_file = Path(app["image"]).name
+
+    def edit(apk, apk_name):
+        if not apk_name.endswith("/" + apk_file):
+            return apk
+        print(f"replacing {apk_name} with the app built from dsa/apps", flush=True)
+        return replacement
+
+    return edit_apex_apks(data, name, edit, otatools, work)
+
+
 def apk_edits_left(apk, code=None, controllers=None, dimensions=None, theme_attributes=None, keys=None):
     """What an APK still has of what edit_apk takes out or changes, given the same edits: the
     methods, controllers, preferences and compiled XML files edit_apk would change. An empty
@@ -9701,6 +10226,61 @@ def unlisted_verified_boot_partitions(found, fstab):
     return [name for _, name in found if name not in listed]
 
 
+def vbmeta_algorithm(info):
+    """The signing algorithm `avbtool info_image` prints for a vbmeta image, `NONE` for one no key
+    signs; None when it prints none."""
+    for line in info.splitlines():
+        if line.strip().startswith("Algorithm:"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def unsigned_vbmeta_problems(found, info_of):
+    """The problems with the signatures of the vbmeta images verified boot reads: the top-level
+    vbmeta and every partition it chains to (`found`, from verified_boot_partitions) must be
+    signed, or a locked boot refuses them. `info_of` gives `avbtool info_image`'s output for an
+    image file of PARTITION_IMAGES, or None when the build made no such file."""
+    problems = []
+    files = {name[:-len("_a")]: file for name, file in PARTITION_IMAGES.items()}
+    for name in ["vbmeta"] + [name for kind, name in found if kind == "chain"]:
+        file = files.get(name)
+        info = info_of(file) if file else None
+        if info is None:
+            problems.append(f"verified boot reads {name}'s vbmeta, which the build did not make")
+            continue
+        algorithm = vbmeta_algorithm(info)
+        if algorithm in (None, "NONE"):
+            problems.append(f"{file}'s vbmeta is signed by no key, so a locked boot refuses it "
+                            f"(OK_NOT_SIGNED)")
+    return problems
+
+
+def standalone_vbmeta_entries(fstab):
+    """The fstab entries that have first stage init check their partition's own vbmeta (avb_keys).
+    A logical partition's own vbmeta is the one in its footer, which the build signs with no key:
+    its hashtree is described by the chained vbmeta its avb= names. A locked boot logs that the
+    footer is not signed (OK_NOT_SIGNED) before it falls back, so no entry asks for it."""
+    entries = []
+    for line in fstab.splitlines():
+        fields = line.split()
+        if line.startswith("#") or len(fields) < 5:
+            continue
+        if any(flag.split("=", 1)[0] == "avb_keys" for flag in fields[4].split(",")):
+            entries.append(fields[1])
+    return entries
+
+
+def avbtool_info(otatools, image):
+    """`avbtool info_image`'s output for `image`, or None when it is not there."""
+    if not image.exists():
+        return None
+    result = subprocess.run([otatools / "bin/avbtool", "info_image", "--image", image],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.exit(f"avbtool could not read {image.name}: {result.stderr.strip()}")
+    return result.stdout
+
+
 def system_disk(images, otatools, work, out):
     """Lays the system images out on the shared read-only system disk and converts it to a dynamic VHDX."""
     super_raw = work / "super.raw"
@@ -9725,6 +10305,13 @@ def system_disk(images, otatools, work, out):
     unlisted = unlisted_verified_boot_partitions(found, (HERE / "fstab.dsa").read_text())
     if unlisted:
         sys.exit(f"verified boot reads {', '.join(unlisted)}, which fstab.dsa does not list for first stage mount")
+    unsigned = unsigned_vbmeta_problems(found, lambda file: avbtool_info(otatools, images / file))
+    if unsigned:
+        sys.exit("; ".join(unsigned))
+    standalone = standalone_vbmeta_entries((HERE / "fstab.dsa").read_text())
+    if standalone:
+        sys.exit(f"fstab.dsa has first stage init check the unsigned footer vbmeta of {', '.join(standalone)} "
+                 "(avb_keys); their hashtrees are in the chained vbmeta images")
     sgdisk = shutil.which("sgdisk") or str(otatools / "bin/sgdisk")
     cmd = [sgdisk, "--clear", f"--disk-guid={SYSTEM_DISK_GUID}"]
     number = 1
@@ -9810,8 +10397,14 @@ def kernel_cmdline(partition_cmdline, hwcomposer=False, arch=DEFAULT_ARCH, camer
         "firmware_class.path=/vendor/etc/", "loop.max_part=7", "init=/init", partition_cmdline,
         "androidboot.boot_devices=vmbus", "androidboot.fstab_suffix=dsa",
         "androidboot.slot_suffix=_a", "androidboot.force_normal_boot=1",
-        "androidboot.hardware=cutf_cvm", "androidboot.verifiedbootstate=orange",
-        "androidboot.vbmeta.device_state=unlocked",
+        # The host is the guest's bootloader: it checks the image at each boot, removes these
+        # words and passes the verified state and the vbmeta digest in the boot's bootconfig.
+        # They stay here for a host from before it verified the boot, which passes the command
+        # line as it is: without them Android takes the boot as locked, finds no vbmeta digest to
+        # compare and cannot mount its partitions, so an image that arrives before the program
+        # update would not start.
+        *OLD_HOST_BOOT_STATE,
+        "androidboot.hardware=cutf_cvm",
         "androidboot.hardware.gltransport=hvsocket",
         "androidboot.hardware.egl=angle",
         "androidboot.hardware.vulkan=ranchu",
@@ -9879,7 +10472,7 @@ def main():
                              "guest's sound on the host's default output device")
     parser.add_argument("--sensors", type=Path,
                         help="DSA's sensors HAL (dsa-sensors) built for the guest; it replaces "
-                             "Cuttlefish's, and shows the host's motion and light sensors")
+                             "Cuttlefish's, and shows the host's motion, light and environment sensors")
     parser.add_argument("--camera", type=Path,
                         help="DSA's camera HAL (dsa-camera) built for the guest; it replaces "
                              "Cuttlefish's emulated cameras with the host computer's")
@@ -9890,6 +10483,9 @@ def main():
     parser.add_argument("--gnss-hal", type=Path,
                         help="DSA's GNSS HAL (dsa-gnss) built for the guest; it replaces Cuttlefish's "
                              "and gives the guest the host computer's location")
+    parser.add_argument("--bluetooth-hal", type=Path,
+                        help="DSA's Bluetooth HAL (dsa-bluetooth) built for the guest; it lends the "
+                             "host computer's Bluetooth to the apps, and brings the Bluetooth features back")
     parser.add_argument("--agent", type=Path,
                         help="the guest agent's APK (DsaAgent), unsigned or signed with any key; "
                         "the image signs it with the platform key")
@@ -9923,7 +10519,7 @@ def main():
                              "a boot uses them only when the host asks (androidboot.dsa.vulkan=dxg)")
     args = parser.parse_args()
     if args.arm_translation:
-        checked_arm_translation(args.arm_translation, args.arch)
+        checked_arm_translation(args.arm_translation, args.arch, args.major)
 
     spec = image_spec(json.loads((HERE / "inputs.json").read_text())["images"], args.major, args.arch)
     if args.next_revision:
@@ -9994,7 +10590,7 @@ def main():
     modify(target_files, modified, graphics_library=graphics_library, vulkan_driver=vulkan_driver,
            otatools=otatools, channeld=args.channeld, agent=args.agent, hwcomposer=args.hwcomposer,
            framework_overlay=framework_overlay, settings_overlay=settings_overlay, power_hal=args.power_hal,
-           codec2=args.codec2, audio=args.audio, gnss_hal=args.gnss_hal,
+           codec2=args.codec2, audio=args.audio, gnss_hal=args.gnss_hal, bluetooth_hal=args.bluetooth_hal,
            sensors=args.sensors, camera=args.camera, arm_translation=args.arm_translation,
            framework=framework_payloads, overlays=design_overlays, su_client=args.su_client,
            arch=args.arch, uncompressed_erofs=args.uncompressed_erofs,
@@ -10080,7 +10676,8 @@ def main():
     }
     (out / ARM_TRANSLATION_ZIP).unlink(missing_ok=True)
     if args.arm_translation:
-        manifest["arm_translation"] = default_arm_translation(args.arm_translation, args.arch, out)
+        manifest["arm_translation"] = default_arm_translation(args.arm_translation, args.arch, out,
+                                                              args.major)
     if framework_description is not None:
         manifest["framework"] = framework_entry(framework_description, framework_payloads)
     if args.dxg_drivers:
@@ -10090,6 +10687,7 @@ def main():
         # What each default app was built from, which check-image.py compares with dsa/apps.
         manifest["default_apps"] = default_apps_records
     (out / "image.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    sign_manifest(out, keys)
     shutil.copy(signed, out / "signed-target_files.zip")
     shutil.rmtree(work)
     print(json.dumps(manifest, indent=2))

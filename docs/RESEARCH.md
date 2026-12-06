@@ -823,7 +823,7 @@ INTENT 제안:
 - 위 절감량 전부. system_server의 서비스별 비용은 `dumpsys meminfo`로 나뉘지 않으므로, 서비스를 하나씩 끈 이미지로 차이를 재야 한다.
 - WSA, Waydroid의 대기 메모리 공개 실측.
 
-## R9. ARM 앱 번역 계층: 안드로이드의 네이티브 브리지와 오픈 소스 후보 (PROJECT Q3)
+## R9. ARM 앱 번역 계층: 안드로이드의 네이티브 브리지와 오픈 소스 후보 (옛 PROJECT Q3, SPEC FR-25로 결정)
 
 **기준.** 2026-11-05, 공개 자료와 소스 저장소를 읽었다. 이 조사에서 빌드하거나 실행하지 않았다. 게스트는 x86_64 전용이고 32비트 zygote가 없다.
 
@@ -1794,7 +1794,7 @@ Windows의 Hyper-V VM 대신 USB로 연결한 폰의 AVF(Android Virtualization 
 
 결정은 소유자의 몫이다(INTENT를 바꾸는 일이다). 이 조사가 권하는 다음 단계는 기기 하나(Pixel 8 이후나 Exynos 2600)에서 두 가지를 재는 것이다. 하나는 DSA arm64 커널로 crosvm VM을 shell에서 띄우는 것이고, 다른 하나는 adb forward(burst 켬과 끔) 위의 작은 메시지 왕복과 처리량이다. 이 두 수치가 있어야 앱 시작 비용을 계산할 수 있다.
 
-2026-11-08 소유자가 이 백엔드를 정식으로 받아들였다(INTENT D26, SPEC FR-33, PROJECT M10). 구현은 M9 뒤에 위의 측정부터 시작한다.
+2026-11-08 소유자가 이 백엔드를 정식으로 받아들였다(INTENT D26, SPEC FR-33, PROJECT 로드맵). 구현은 M9 뒤에 위의 측정부터 시작한다.
 
 폰의 안드로이드 자체에서 앱을 띄워 PC로 보내는 방식은 하지 않는다. 폰을 잠근 채 쓰려면 잠금을 무시하는 가상 화면이 필요한데, 그 화면은 PC 앞의 누구에게나 그 앱을 잠금 없이 여는 것과 같다. 이 백엔드의 VM은 폰과 별개의 시스템이라 폰의 잠금이 폰의 앱과 데이터를 그대로 지킨다.
 
@@ -4367,3 +4367,131 @@ FLO와 Play 스토어, Play 서비스가 매핑한 페이지 캐시가 92 MiB였
 ### 확인하지 못한 것
 
 - 모두 CI와 PC에서: 두 버전의 Translator build(패치 적용, 빌드, `berberis_arm64_host_tests`), probe의 컴파일(`.arch_extension`이 든 인라인 asm)과 부팅 검사, 게임이 메뉴까지 가는지, `BAD proxy` 줄이 사라지는지, 다른 ARM 앱과 게임.
+
+## R66. Play Integrity가 세 판정을 모두 주지 않는 까닭과 정당한 길 (FR-32, FR-36)
+
+2026-12-04. 측정은 소유자 PC의 개발 빌드(develop `d4e90ea45` 직전, Android 17 x86_64, LiteGapps core, Play 서비스 26.x)에서 했고, 소스와 문서 조사는 같은 날 읽기만 했다.
+
+### 측정한 것
+
+- Play Integrity API Checker(`gr.nikolasspyr.integritycheck`, Play에서 설치): MEETS_BASIC_INTEGRITY, MEETS_DEVICE_INTEGRITY, MEETS_STRONG_INTEGRITY 모두 실패.
+- 게스트 속성: `remote_provisioning.tee.rkp_only=1`, `remote_provisioning.hostname=preprod-remoteprovisioning.googleapis.com`, `ro.boot.verifiedbootstate=orange`, `ro.boot.vbmeta.device_state=unlocked`, `ro.build.type=user`.
+- 로그: keystore2 `remote_provisioning.rs:117 Failed to get rkpd key ... HTTP error status encountered: 444`, Finsky `Integrity key attestation record generation failed ... KeyStoreException: 26 ... Trying to get attestation key from RKPD`.
+
+### 찾은 것
+
+- **키 생성이 실패하는 직접 원인은 `rkp_only=1`이다.** keystore2(`system/security` `keystore2/src/remote_provisioning.rs`, main과 android16-release가 같다)는 증명이 붙은 앱 키를 만들 때 RKPD에 증명 키를 묻는다. 실패하면 `rkp_only`가 참일 때 오류(`OUT_OF_KEYS_PERMANENT_ERROR`, 26)를 돌려주고, 거짓이면 증명 키 없이 KeyMint에 넘겨 KeyMint 자신의 배치 키로 서명하게 한다. 이 두 속성은 Cuttlefish `shared/device.mk`의 `PRODUCT_PRODUCT_PROPERTIES`에서 그대로 들어온다. `dsa/guest/`는 이를 다루지 않는다.
+- 그래서 지금은 Play 스토어뿐 아니라 `setAttestationChallenge`로 키를 만드는 모든 앱의 키 생성이 실패한다. 판정과 별개인 결함이다.
+- **444는 "등록되지 않은 기기"다.** RKPD(`packages/modules/RemoteKeyProvisioning` `RkpdException.java`)가 444를 `DEVICE_NOT_REGISTERED`로 바꾸고 다시 시도하지 않는다. 서버는 공장에서 기기의 `UDS_pub`를 올렸거나 심사받은 OEM CA가 인증한 기기만 받는다(`hardware/interfaces/security/rkp/README.md`). nonsecure TA는 DICE 사슬을 기기 안에서 스스로 만들므로(`ta/rpc.rs`), 운영 서버로 바꿔도 받을 수 없다.
+- **`rkp_only=0`이면 키 생성은 성공한다.** nonsecure TA(`security/keymint/aidl/default/ta/attest.rs`)는 AOSP 소프트웨어 증명 키와 사슬(`Android Keystore Software Attestation Root`)을 가진다. 증명서의 RootOfTrust는 `hal/lib.rs`가 속성에서 채우므로 지금처럼 잠금 해제, `Unverified`로 사실대로 나간다. VTS는 `rkp_only`를 기기의 선택으로 다루고(`AttestKeyTest.cpp`), IRPC 선언은 vendor API 33 이상에서 요구하므로(`KeyMintTest.cpp`) 그대로 둔다.
+- **그래도 판정은 바뀌지 않는다.** Play Integrity 문서(developer.android.com `google/play/integrity/verdicts`, `improvements`)는 Android 13 이상에서 BASIC도 "증명의 신뢰 루트가 Google이 준 것"을 요구한다고 적는다. DEVICE는 인증된 제조사 이미지와 하드웨어 기반의 긍정적 검증 부팅을, STRONG은 그에 더해 1년 안의 보안 패치를 요구한다. AOSP 소프트웨어 루트는 Google 루트가 아니고, DSA에는 Google이 넣은 하드웨어 키가 없다. 부트로더 잠금 해제와 `orange`는 BASIC을 떨어뜨리는 조건이 아니다.
+- 언락으로 보고하는 까닭: 게스트에는 부트로더가 없고, `make-image.py`가 `androidboot.verifiedbootstate=orange`와 `androidboot.vbmeta.device_state=unlocked`를 명령줄에 넣는다. SystemUI가 없어 adb 키 승인 창을 띄울 수 없으므로 `ro.adb.secure=0`을 쓰는데, user 빌드의 adbd는 언락일 때만 이를 따르기 때문이다.
+
+### 정당한 길과 판정 변화
+
+| 길 | 얻는 것 | 판정 변화 | 비용 |
+|---|---|---|---|
+| `rkp_only=0`, 배치 키로 소프트웨어 증명 | 증명을 요청하는 키 생성이 모든 앱에서 성공 | 없음(확신 85% 정도) | product 속성 하나, Android 16과 17 둘 다 |
+| DSA 자체 AVB 키로 검증하고 `yellow`, `locked` 보고 | 증명 내용이 더 정확 | 없음 | 호스트의 AVB 검증, adb 인증 방식 다시 설계 |
+| 미인증 기기 등록(`g.co/AndroidDeviceRegistration`, 2026-12-04 살아 있음) | Google 로그인 차단을 피할 길 | 없음 | 사용자 안내 |
+| GMS 인증, Google과 가상 환경 라벨 협의 | 공개된 길 없음 | 알 수 없음 | Google 앱을 싣지 않는다는 제약과 부딪침, 대외 결정 |
+
+Google의 가상 환경용 라벨 MEETS_VIRTUAL_INTEGRITY는 지금 Google Play Games on PC에만 있다. Android Emulator의 Play 이미지도 문서상 빈 판정의 예다.
+
+인증 기기 지문 위장, 유출되었거나 남의 keybox, GMS 후킹과 숨기기, PIF나 TrickyStore 같은 모듈은 Google의 검사를 속이거나 다른 회사의 키를 쓰므로 후보에서 뺐다.
+
+### 결정
+
+- 정당한 방법으로 DSA가 Play Integrity 라벨을 받을 길은 지금 없다. 이것을 사용자에게 사실대로 알린다.
+- 키 생성 실패는 고칠 결함이다. `rkp_only=0`은 새 동작이므로 SPEC 항목을 먼저 정한다(소유자 결정 대기).
+
+### 확인하지 못한 것
+
+- `rkp_only=0`에서 실제로 키 생성이 성공하는지, 실패할 때마다 RKPD를 거치는 지연(감시 시간 1000 ms)이 얼마인지, `remote_provisioning.hostname`을 비우면 RKPD가 서버를 부르지 않는지.
+- 소프트웨어 루트 사슬을 받은 Play 서비스가 실제로 BASIC을 주지 않는지(문서로만 판단).
+- ChromeOS ARCVM과 Microsoft WSA(GMS를 따로 넣은 경우)의 판정. 공개 출처를 찾지 못했다.
+- 은행 앱과 게임이 요구하는 판정. 공식 목록이 없다. Google Wallet 매장 결제는 잠금 해제나 미인증 기기에서 동작하지 않는다고 도움말이 적는다.
+
+## R67. polkit이 인증한 관리자 계정을 어디에 남기는가 (FR-35)
+
+2026-12-06. polkit의 소스를 웹에서 읽기만 했다(내려받거나 복제하지 않았다).
+
+### 확인한 버전과 방법
+
+- 저장소: `github.com/polkit-org/polkit`(예전 `gitlab.freedesktop.org/polkit/polkit`).
+- 읽은 태그: 0.105, 0.120, 121, 124, 125, 126, 그리고 2026-12-06의 `main`.
+- 읽은 파일: `src/polkitbackend/polkitbackendinteractiveauthority.c`(인증 결과 처리), `src/polkitbackend/polkitbackendauthority.c`(로그 함수, 121, 126, `main`), `polkitbackendauthority.h`(로그 수준, `main`).
+- 방법: `raw.githubusercontent.com/polkit-org/polkit/<태그>/...`의 파일을 열어 해당 함수를 읽었다. 원문에 줄 번호가 없어 함수 이름으로 적는다.
+
+### 찾은 것
+
+- **polkitd는 인증한 계정을 시스템 로그에 남긴다.** `check_authorization_challenge_cb()`가 인증에 성공하면 `"Operator of %s successfully authenticated as %s to gain ONE-SHOT authorization for action %s for %s [%s] (owned by %s)"`를 남긴다(보관하는 권한이면 `TEMPORARY`). 두 번째 `%s`는 `authenticated_identity`다. 인증 에이전트가 `AuthenticationAgentResponse`로 알려 주고, polkitd가 그 요청에 허용된 계정 목록과 맞춰 본 계정, 곧 암호를 넣은 관리자다. 실패하면 `"Operator of %s FAILED to authenticate ..."`를 남기고, 이 줄에는 계정이 없다.
+- **문구는 확인한 모든 버전에서 같다.** 0.105, 0.120, 121, 124, 125, 126, `main` 모두 위 문구가 있다.
+- **어디에 쓰는가.** `polkit_backend_authority_log()`가 `syslog()`로 쓴다. `openlog("polkitd", LOG_PID, LOG_AUTHPRIV)`로 연 뒤이므로 식별자는 `polkitd`, 시설은 `authpriv`다. journald가 있는 배포판에서는 syslog 소켓을 거쳐 저널에도 들어간다(코드에 저널 API 호출은 없다). 121은 수준 없이 늘 `LOG_NOTICE`로 쓴다. 125와 126은 성공과 실패 모두 `LOG_LEVEL_NOTICE`이고 기본 문턱도 NOTICE라 기본 설정에서 남는다.
+- **`main`에서는 기본으로 남지 않는다.** `main`은 성공 줄을 `LOG_LEVEL_INFO`로 낮췄고 기본 문턱은 `LOG_LEVEL_NOTICE`라, 성공 줄은 버려지고 실패 줄만 남는다. root가 `org.freedesktop.LogControl1`의 `LogLevel`을 `info`로 올리면 남는다(126부터 있는 속성). 126 다음 릴리스부터 해당할 것으로 보인다.
+- **프로그램은 그 계정을 받지 못한다.** `CheckAuthorization`의 응답 `(bba{ss})` 세부에는 `polkit.dismissed`, `polkit.retains_authorization_after_challenge`, `polkit.temporary_authorization_id`, `polkit.result`만 들어가고 인증한 계정은 없다. `EnumerateTemporaryAuthorizations`도 `main`이 안에 두는 `administrator_identity`를 돌려주지 않는다.
+- **관리자 identity 목록을 묻는 API도 없다.** `org.freedesktop.PolicyKit1.Authority`의 메서드(126, `main`) 가운데 `addAdminRule`의 결과를 돌려주는 것은 없다. 그 목록은 인증할 때 세션의 인증 에이전트에게 `BeginAuthentication`의 인자로만 간다.
+
+### DSA가 하는 것
+
+- 세션 사용자가 polkit의 관리자 identity이면 DSA의 두 번째 동작 `io.github.thisisthepy.DSA.root-owner`(`auth_self`)로 묻는다. 본인 인증 하나로 권한과 주인을 함께 확인하고, 세션 사용자를 승인자로 기록한다.
+- 관리자 identity인지는 polkit처럼 규칙 파일(`/etc/polkit-1/rules.d`, `/usr/share/polkit-1/rules.d`, 같은 이름이면 `/etc` 먼저)을 이름 순서로 읽어 판단한다. 0.105는 `/etc/polkit-1/localauthority.conf.d`의 `AdminIdentities`를 쓴다. 첫 `addAdminRule`이 문자열 목록을 그대로 돌려줄 때만 답으로 삼는다. 조건이 있는 규칙처럼 확실히 읽을 수 없으면 관리자가 아닌 것으로 다룬다. 그러면 창이 하나 더 뜰 뿐, 덜 뜨지는 않는다.
+- 관리자가 아니면 `auth_admin`(`io.github.thisisthepy.DSA.root-elevation`)을 묻고, 이어서 같은 `auth_self` 동작으로 주인 확인을 묻는다. 누가 인증했는지는 알 수 없으므로 DSA 로그에 그 시각과 polkit 동작 이름을 남긴다. 관리자는 같은 시각의 `polkitd` 줄(`journalctl -t polkitd` 또는 `/var/log/auth.log`, `/var/log/secure`)에서 계정을 찾는다.
+
+### 확인하지 못한 것
+
+- 실제 Linux 데스크톱(GNOME, KDE의 polkit 에이전트)에서 `auth_self` 창과 `auth_admin` 창이 뜨는 모습과 로그 줄. 이 머신은 Windows라 실행하지 않았다.
+- `authentication_agent_response` 처리부의 세부(호출자가 root인지 보는 것, 계정 목록과 맞추는 것)는 웹 읽기 도구가 요약한 내용이고, 원문을 한 줄씩 옮겨 적지는 않았다.
+- 0.105, 0.120, 124의 `polkitbackendauthority.c`는 열지 않아 syslog 수준을 확인하지 않았다.
+- `main`처럼 성공 줄을 INFO로 남기는 polkit에서 DSA가 할 일(사용자 안내, 또는 다른 방법)은 정하지 않았다. 소유자의 결정이 필요하다.
+
+## R68. 긱벤치 7 기준 수치: 소유자 PC의 Windows와 DSA (NFR-10)
+
+2026-12-06. 프로세서 정책(NFR-10)을 바꾸기 전과 뒤를 비교하려고 남기는 기준 수치다. 같은 PC에서 Windows용 긱벤치 7과 DSA 안의 Android용 긱벤치 7을 돌렸다.
+
+### 환경
+
+- PC: Samsung NT960XGP-G72AG, Intel Core Ultra 7 155H(Meteor Lake, 성능 코어 6개와 효율 코어 10개, 16코어 22스레드), DDR5 5586 MT/s 31.51 GB, Windows 11 Pro 26300, 전원 계획 "SAMSUNG MODE".
+- Windows: 긱벤치 7.1.0 for Windows AVX2. 결과 `https://browser.geekbench.com/v7/cpu/1033564`(2026-12-06 01:38 UTC 올림).
+- DSA: 1.1.1-dev.76, Android 17 x86_64, 긱벤치 7.1.0 for Android AVX2. 가상 프로세서 4개(긱벤치가 "1 Processor, 2 Cores, 4 Threads"로 보임), 기본 주파수 3.00 GHz로 보임, 메모리 28.4 GB로 보임. 결과는 올리지 않았고 화면에서 옮겨 적었다. 측정 동안 호스트는 입력이 없을 때 VM의 프로세서를 Windows의 판단에 맡겼다(호스트 로그 `power: ... as any program`).
+
+### CPU 점수
+
+| 항목 | Windows 싱글 | DSA 싱글 | Windows 멀티 | DSA 멀티 |
+|---|---|---|---|---|
+| 종합 | 1203 | 1145 | 6663 | 3070 |
+| File Compression | 1157 | 1180 | 5414 | 3460 |
+| Navigation | 1111 | 1106 | | |
+| HTML5 Browser | 1004 | 1259 | | |
+| PDF Viewer | 1329 | 1447 | | |
+| Photo Library | 1294 | 1123 | 6535 | 3116 |
+| Clang | 1051 | 1062 | 7318 | 2474 |
+| Text Processing | 1161 | 1018 | 8751 | 2899 |
+| Asset Compression | 1444 | 1221 | 7630 | 4105 |
+| HDR | 1133 | 758 | 5309 | 2225 |
+| Photo Editor | 1331 | 685 | 6059 | 3547 |
+| Ray Tracer | 1104 | 985 | 6986 | 3151 |
+| Structure from Motion | 1422 | 1366 | | |
+| Game Physics | 1458 | 1435 | | |
+| Video Encoder | 1017 | 1324 | | |
+| Audio Encoder | 1359 | 1326 | | |
+| Video Player | 1031 | 1408 | | |
+
+긱벤치 7의 멀티코어는 위 여덟 항목만 잰다.
+
+### GPU 점수
+
+- Windows: 26803(Vulkan, `Intel(R) Arc(TM) Graphics`). 결과 `https://browser.geekbench.com/v7/gpu/473442`(2026-12-06 01:43 UTC 올림). 항목별: Background Blur 28866, Face Tracking 22815, Super Resolution 41997, Horizon Detection 25654, Photo Filter 30839, Video Filter 23123, RAW 27771, Feature Matching 29121, Path Tracer 27867, Particle Physics 40607, Fluid Simulation 11076.
+- DSA: 21787(Vulkan, 게스트의 원격 Vulkan이 같은 Arc에서 돈다). Windows의 81%다. 항목별(괄호는 Windows 대비): Background Blur 21016(73%), Face Tracking 17070(75%), Super Resolution 33567(80%), Horizon Detection 19594(76%), Photo Filter 25076(81%), Video Filter 21966(95%), RAW 20425(74%), Feature Matching 25680(88%), Path Tracer 24608(88%), Particle Physics 32518(80%), Fluid Simulation 9627(87%).
+- 같은 GPU와 같은 드라이버에서 19%가 빠진다. 원격 경로의 비용으로 보인다. 그림을 GPU에 올리고 결과를 다시 읽는 항목(Background Blur, RAW, Face Tracking, Horizon Detection)이 73~76%로 가장 많이 빠지고, GPU 안에서 오래 계산하는 항목(Video Filter, Path Tracer, Feature Matching, Fluid Simulation)은 87~95%다. 그래서 손실의 큰 몫은 게스트와 호스트 사이의 버퍼 전송과 제출, 기다림의 왕복에 있는 것으로 읽는다. 측정이 아니라 항목의 성격에서 끌어낸 판단이다.
+
+### 읽은 것
+
+- 멀티코어는 DSA가 Windows의 46%다. 스레드가 22개 대 4개이므로 이 차이는 프로세서 수에서 온다.
+- 싱글코어 종합은 DSA가 Windows의 95%다. 항목마다 위아래로 갈린다. HTML5 Browser, Video Player, Video Encoder, PDF Viewer는 DSA가 높고, Photo Editor(51%), HDR(67%), Photo Library(87%)는 크게 낮다. 같은 항목도 Android판과 Windows판은 컴파일러와 라이브러리가 달라 1:1로 비교되지 않는다. 그래서 비교는 DSA의 전과 뒤(같은 Android판)를 기준으로 하고, Windows 수치는 상한의 참고로 쓴다.
+- 싱글코어에서 크게 낮은 항목이 VM의 프로세서가 효율 코어로 간 탓인지는 확인하지 않았다. NFR-10 구현 뒤 같은 측정을 하면서 프로세스의 전원 제한 상태와 스레드가 돈 코어를 함께 기록한다.
+
+### 확인하지 못한 것
+
+- DSA 결과를 긱벤치 서버에 올리지 않아, 화면에서 옮긴 값만 있다.
+- 측정은 한 번씩이다. 편차는 재지 않았다.

@@ -1,0 +1,337 @@
+//! The words of the keyboard to touch map on a game's window: the window menu item that opens
+//! the editor, the editor's instructions and menu, and the notes shown when the shortcut turns
+//! the map on or off, in each of the languages the interface is shown in.
+
+use crate::ui_language::UiLanguage;
+
+/// The key map's words in one language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyMapText {
+    /// The window menu item that opens the editor over the game.
+    pub menu_item: &'static str,
+    /// The line across the top of the editor.
+    pub instructions: &'static str,
+    pub tap: &'static str,
+    pub hold: &'static str,
+    pub joystick: &'static str,
+    pub swipe: &'static str,
+    pub repeat: &'static str,
+    /// Removes the control the menu was opened on.
+    pub delete: &'static str,
+    /// Makes the right mouse button work the control the menu was opened on.
+    pub right_button: &'static str,
+    /// A repeat's interval, with `{ms}` for the milliseconds.
+    pub every_ms: &'static str,
+    pub save_close: &'static str,
+    pub discard: &'static str,
+    /// The note when the shortcut turns the map on.
+    pub on: &'static str,
+    /// The note when the shortcut turns the map off.
+    pub off: &'static str,
+}
+
+/// The key map's words in `language`.
+pub fn key_map_text(language: UiLanguage) -> KeyMapText {
+    match language {
+        UiLanguage::English => KeyMapText {
+            menu_item: "Key mapping",
+            instructions: "Right-click to add a control. Drag a control to move it, or its edge \
+                           to resize it. Select one and press a key or mouse button to assign \
+                           it. Esc saves and closes.",
+            tap: "Tap",
+            hold: "Hold",
+            joystick: "Joystick",
+            swipe: "Swipe",
+            repeat: "Repeat",
+            delete: "Delete",
+            right_button: "Use the right mouse button",
+            every_ms: "Every {ms} ms",
+            save_close: "Save and close",
+            discard: "Close without saving",
+            on: "Key mapping on",
+            off: "Key mapping off",
+        },
+        UiLanguage::Korean => KeyMapText {
+            menu_item: "키 매핑",
+            instructions: "오른쪽 단추를 눌러 컨트롤을 추가합니다. 컨트롤을 끌어 옮기고, \
+                           가장자리를 끌어 크기를 바꿉니다. 컨트롤을 고른 뒤 키나 마우스 \
+                           단추를 누르면 지정됩니다. Esc를 누르면 저장하고 닫습니다.",
+            tap: "탭",
+            hold: "누르고 있기",
+            joystick: "조이스틱",
+            swipe: "스와이프",
+            repeat: "반복",
+            delete: "삭제",
+            right_button: "마우스 오른쪽 단추 사용",
+            every_ms: "{ms}ms마다",
+            save_close: "저장하고 닫기",
+            discard: "저장하지 않고 닫기",
+            on: "키 매핑 켜짐",
+            off: "키 매핑 꺼짐",
+        },
+        UiLanguage::Japanese => KeyMapText {
+            menu_item: "キー割り当て",
+            instructions: "右クリックでコントロールを追加します。コントロールをドラッグして\
+                           移動し、端をドラッグしてサイズを変更します。選んでからキーか\
+                           マウスボタンを押すと割り当てます。Esc で保存して閉じます。",
+            tap: "タップ",
+            hold: "長押し",
+            joystick: "ジョイスティック",
+            swipe: "スワイプ",
+            repeat: "連打",
+            delete: "削除",
+            right_button: "マウスの右ボタンを使う",
+            every_ms: "{ms} ミリ秒ごと",
+            save_close: "保存して閉じる",
+            discard: "保存せずに閉じる",
+            on: "キー割り当てオン",
+            off: "キー割り当てオフ",
+        },
+        UiLanguage::ChineseSimplified => KeyMapText {
+            menu_item: "按键映射",
+            instructions: "右键单击添加控件。拖动控件可移动，拖动其边缘可调整大小。选中控件后\
+                           按下按键或鼠标按钮即可分配。按 Esc 保存并关闭。",
+            tap: "点击",
+            hold: "按住",
+            joystick: "摇杆",
+            swipe: "滑动",
+            repeat: "连点",
+            delete: "删除",
+            right_button: "使用鼠标右键",
+            every_ms: "每 {ms} 毫秒",
+            save_close: "保存并关闭",
+            discard: "关闭但不保存",
+            on: "按键映射已开启",
+            off: "按键映射已关闭",
+        },
+        UiLanguage::ChineseTraditional => KeyMapText {
+            menu_item: "按鍵對應",
+            instructions: "按滑鼠右鍵新增控制項。拖曳控制項可移動，拖曳其邊緣可調整大小。選取\
+                           控制項後按下按鍵或滑鼠按鈕即可指派。按 Esc 儲存並關閉。",
+            tap: "點按",
+            hold: "按住",
+            joystick: "搖桿",
+            swipe: "滑動",
+            repeat: "連點",
+            delete: "刪除",
+            right_button: "使用滑鼠右鍵",
+            every_ms: "每 {ms} 毫秒",
+            save_close: "儲存並關閉",
+            discard: "關閉但不儲存",
+            on: "按鍵對應已開啟",
+            off: "按鍵對應已關閉",
+        },
+        UiLanguage::Spanish => KeyMapText {
+            menu_item: "Asignación de teclas",
+            instructions: "Haz clic derecho para añadir un control. Arrastra un control para \
+                           moverlo, o su borde para cambiar su tamaño. Selecciónalo y pulsa una \
+                           tecla o un botón del ratón para asignarlo. Esc guarda y cierra.",
+            tap: "Toque",
+            hold: "Mantener",
+            joystick: "Joystick",
+            swipe: "Deslizar",
+            repeat: "Repetir",
+            delete: "Eliminar",
+            right_button: "Usar el botón derecho del ratón",
+            every_ms: "Cada {ms} ms",
+            save_close: "Guardar y cerrar",
+            discard: "Cerrar sin guardar",
+            on: "Asignación de teclas activada",
+            off: "Asignación de teclas desactivada",
+        },
+        UiLanguage::French => KeyMapText {
+            menu_item: "Mappage des touches",
+            instructions: "Faites un clic droit pour ajouter une commande. Faites glisser une \
+                           commande pour la déplacer, ou son bord pour la redimensionner. \
+                           Sélectionnez-la et appuyez sur une touche ou un bouton de la souris \
+                           pour l'attribuer. Échap enregistre et ferme.",
+            tap: "Appui",
+            hold: "Maintien",
+            joystick: "Joystick",
+            swipe: "Balayage",
+            repeat: "Répétition",
+            delete: "Supprimer",
+            right_button: "Utiliser le bouton droit de la souris",
+            every_ms: "Toutes les {ms} ms",
+            save_close: "Enregistrer et fermer",
+            discard: "Fermer sans enregistrer",
+            on: "Mappage des touches activé",
+            off: "Mappage des touches désactivé",
+        },
+        UiLanguage::German => KeyMapText {
+            menu_item: "Tastenbelegung",
+            instructions: "Mit einem Rechtsklick fügen Sie ein Steuerelement hinzu. Ziehen Sie \
+                           ein Steuerelement, um es zu verschieben, oder seinen Rand, um die \
+                           Größe zu ändern. Wählen Sie es aus und drücken Sie eine Taste oder \
+                           Maustaste, um sie zuzuweisen. Esc speichert und schließt.",
+            tap: "Tippen",
+            hold: "Halten",
+            joystick: "Joystick",
+            swipe: "Wischen",
+            repeat: "Wiederholen",
+            delete: "Löschen",
+            right_button: "Rechte Maustaste verwenden",
+            every_ms: "Alle {ms} ms",
+            save_close: "Speichern und schließen",
+            discard: "Schließen ohne Speichern",
+            on: "Tastenbelegung ein",
+            off: "Tastenbelegung aus",
+        },
+        UiLanguage::PortugueseBrazil => KeyMapText {
+            menu_item: "Mapeamento de teclas",
+            instructions: "Clique com o botão direito para adicionar um controle. Arraste um \
+                           controle para movê-lo, ou a borda para redimensioná-lo. Selecione-o e \
+                           pressione uma tecla ou botão do mouse para atribuí-lo. Esc salva e \
+                           fecha.",
+            tap: "Toque",
+            hold: "Segurar",
+            joystick: "Joystick",
+            swipe: "Deslizar",
+            repeat: "Repetir",
+            delete: "Excluir",
+            right_button: "Usar o botão direito do mouse",
+            every_ms: "A cada {ms} ms",
+            save_close: "Salvar e fechar",
+            discard: "Fechar sem salvar",
+            on: "Mapeamento de teclas ativado",
+            off: "Mapeamento de teclas desativado",
+        },
+        UiLanguage::Russian => KeyMapText {
+            menu_item: "Назначение клавиш",
+            instructions: "Щелкните правой кнопкой, чтобы добавить элемент. Перетащите элемент, \
+                           чтобы переместить его, или его край, чтобы изменить размер. Выберите \
+                           элемент и нажмите клавишу или кнопку мыши, чтобы назначить ее. Esc \
+                           сохраняет и закрывает.",
+            tap: "Нажатие",
+            hold: "Удержание",
+            joystick: "Джойстик",
+            swipe: "Свайп",
+            repeat: "Повтор",
+            delete: "Удалить",
+            right_button: "Использовать правую кнопку мыши",
+            every_ms: "Каждые {ms} мс",
+            save_close: "Сохранить и закрыть",
+            discard: "Закрыть без сохранения",
+            on: "Назначение клавиш включено",
+            off: "Назначение клавиш выключено",
+        },
+        UiLanguage::Italian => KeyMapText {
+            menu_item: "Mappatura dei tasti",
+            instructions: "Fai clic con il pulsante destro per aggiungere un controllo. \
+                           Trascina un controllo per spostarlo, o il suo bordo per \
+                           ridimensionarlo. Selezionalo e premi un tasto o un pulsante del mouse \
+                           per assegnarlo. Esc salva e chiude.",
+            tap: "Tocco",
+            hold: "Tieni premuto",
+            joystick: "Joystick",
+            swipe: "Scorrimento",
+            repeat: "Ripeti",
+            delete: "Elimina",
+            right_button: "Usa il pulsante destro del mouse",
+            every_ms: "Ogni {ms} ms",
+            save_close: "Salva e chiudi",
+            discard: "Chiudi senza salvare",
+            on: "Mappatura dei tasti attivata",
+            off: "Mappatura dei tasti disattivata",
+        },
+        UiLanguage::Vietnamese => KeyMapText {
+            menu_item: "Gán phím",
+            instructions: "Nhấp chuột phải để thêm điều khiển. Kéo điều khiển để di chuyển, hoặc \
+                           kéo viền để đổi kích thước. Chọn một điều khiển rồi nhấn phím hoặc \
+                           nút chuột để gán. Esc lưu và đóng.",
+            tap: "Chạm",
+            hold: "Giữ",
+            joystick: "Cần điều khiển",
+            swipe: "Vuốt",
+            repeat: "Lặp lại",
+            delete: "Xóa",
+            right_button: "Dùng nút chuột phải",
+            every_ms: "Mỗi {ms} ms",
+            save_close: "Lưu và đóng",
+            discard: "Đóng không lưu",
+            on: "Đã bật gán phím",
+            off: "Đã tắt gán phím",
+        },
+        UiLanguage::Indonesian => KeyMapText {
+            menu_item: "Pemetaan tombol",
+            instructions: "Klik kanan untuk menambahkan kontrol. Seret kontrol untuk \
+                           memindahkannya, atau tepinya untuk mengubah ukurannya. Pilih kontrol \
+                           lalu tekan tombol keyboard atau mouse untuk menetapkannya. Esc \
+                           menyimpan dan menutup.",
+            tap: "Ketuk",
+            hold: "Tahan",
+            joystick: "Joystick",
+            swipe: "Geser",
+            repeat: "Ulangi",
+            delete: "Hapus",
+            right_button: "Gunakan tombol kanan mouse",
+            every_ms: "Setiap {ms} md",
+            save_close: "Simpan dan tutup",
+            discard: "Tutup tanpa menyimpan",
+            on: "Pemetaan tombol aktif",
+            off: "Pemetaan tombol nonaktif",
+        },
+        UiLanguage::Turkish => KeyMapText {
+            menu_item: "Tuş eşleme",
+            instructions: "Denetim eklemek için sağ tıklayın. Taşımak için denetimi, boyutunu \
+                           değiştirmek için kenarını sürükleyin. Bir denetim seçip atamak için \
+                           bir tuşa veya fare düğmesine basın. Esc kaydeder ve kapatır.",
+            tap: "Dokunma",
+            hold: "Basılı tutma",
+            joystick: "Joystick",
+            swipe: "Kaydırma",
+            repeat: "Yineleme",
+            delete: "Sil",
+            right_button: "Farenin sağ düğmesini kullan",
+            every_ms: "Her {ms} ms'de",
+            save_close: "Kaydet ve kapat",
+            discard: "Kaydetmeden kapat",
+            on: "Tuş eşleme açık",
+            off: "Tuş eşleme kapalı",
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fields(text: KeyMapText) -> [&'static str; 14] {
+        [
+            text.menu_item,
+            text.instructions,
+            text.tap,
+            text.hold,
+            text.joystick,
+            text.swipe,
+            text.repeat,
+            text.delete,
+            text.right_button,
+            text.every_ms,
+            text.save_close,
+            text.discard,
+            text.on,
+            text.off,
+        ]
+    }
+
+    #[test]
+    fn fr44_the_key_map_words_are_there_in_every_language() {
+        for language in UiLanguage::ALL {
+            let text = key_map_text(language);
+            assert!(
+                fields(text).iter().all(|word| !word.trim().is_empty()),
+                "{language:?}"
+            );
+            assert!(text.every_ms.contains("{ms}"), "{language:?}");
+            assert!(text.instructions.contains("Esc"), "{language:?}");
+            if language != UiLanguage::English {
+                assert_ne!(
+                    text.menu_item,
+                    key_map_text(UiLanguage::English).menu_item,
+                    "{language:?}"
+                );
+            }
+        }
+    }
+}

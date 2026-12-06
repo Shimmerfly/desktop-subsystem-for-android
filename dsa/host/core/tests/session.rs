@@ -10,6 +10,9 @@ use std::time::Duration;
 use dsa_host_core::apk::{self, InstallPart, InstallStatus};
 use dsa_host_core::apps::UninstallStatus;
 use dsa_host_core::background::{BackgroundCommand, BackgroundEvent, MediaCommand, Playback};
+use dsa_host_core::disk::space::{
+    reserve_bytes, DiskFacts, GuestSpace, HostVolume, VolumeChanged, GIB,
+};
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::ime::{ImeCursor, ImeEvent};
 use dsa_host_core::input::{buttons, PointerAction, PointerEvent, PointerTool};
@@ -20,7 +23,7 @@ use dsa_host_core::notifications::{
 };
 use dsa_host_core::power::{PowerHub, PowerState};
 use dsa_host_core::power_hints::{mode, PowerHint};
-use dsa_host_core::print::{PrintEvent, PrintJob, PrintOutcome};
+use dsa_host_core::print::{Duplex, PrintEvent, PrintLayout, PrintOutcome, PrintRequest};
 use dsa_host_core::session::{
     BackgroundRequest, BootProblem, GuestLauncher, GuestPower, GuestStall, MemoryResizer, Session,
     SessionConfig, SessionError, SessionEvent, SessionState, StopReason,
@@ -32,7 +35,7 @@ use dsa_protocol::control::{envelope::Body, Envelope, RejectReason, Role};
 use dsa_protocol::encode;
 use dsa_protocol::handshake::{guest_connect, local_hello, HandshakeError};
 use dsa_transport::memory::{self, MemoryConnector};
-use dsa_transport::stream::{accept_with_timeout, FramedConnection, StreamSocket};
+use dsa_transport::stream::{FramedConnection, StreamSocket};
 use dsa_transport::{Connection, Connector, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -79,6 +82,15 @@ struct Guest {
     resize_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     /// What the launcher tells about a guest that is late.
     stall: Option<String>,
+    /// The host volume under the guest's disk, and `/data`'s partition; none by default.
+    disk: Option<DiskFacts>,
+    /// The memory the guest shares for print documents, as the service maps it; none by
+    /// default.
+    print_region: Option<Arc<dsa_host_core::video_slots::MemoryRegion>>,
+    /// Every report of how `/data` stands the session handed the launcher.
+    disk_reports: Vec<GuestSpace>,
+    /// What the session asked to be called when the host volume changes, as the OS would.
+    volume_watch: Option<VolumeChanged>,
 }
 
 #[derive(Clone, Default)]
@@ -106,6 +118,11 @@ impl FakeLauncher {
 }
 
 impl GuestLauncher for FakeLauncher {
+    fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
+        let region = self.0.lock().unwrap().print_region.clone()?;
+        Some(region as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
+    }
+
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         let mut guest = self.0.lock().unwrap();
         guest.starts += 1;
@@ -185,6 +202,18 @@ impl GuestLauncher for FakeLauncher {
             launcher: self.clone(),
             gate,
         }))
+    }
+
+    fn disk_facts(&mut self) -> Option<DiskFacts> {
+        self.0.lock().unwrap().disk
+    }
+
+    fn guest_disk_space(&mut self, space: &GuestSpace) {
+        self.0.lock().unwrap().disk_reports.push(*space);
+    }
+
+    fn watch_disk_volume(&mut self, changed: VolumeChanged) {
+        self.0.lock().unwrap().volume_watch = Some(changed);
     }
 
     fn explain_stall(&mut self, _stall: GuestStall) -> Option<String> {
@@ -2159,25 +2188,61 @@ impl StreamSocket for Tcp {
     }
 }
 
-struct TcpListener(std::net::TcpListener);
+/// The standard library has no readiness wait for a TCP listener, so this test vehicle
+/// accepts on a thread of its own, blocked in `accept`, and hands each connection over a
+/// channel the closer can also end.
+struct TcpListener {
+    accepted: std::sync::mpsc::Receiver<Option<std::net::TcpStream>>,
+    wake: Arc<Mutex<std::sync::mpsc::Sender<Option<std::net::TcpStream>>>>,
+}
+
+impl TcpListener {
+    fn new(listener: std::net::TcpListener) -> TcpListener {
+        let (send, accepted) = std::sync::mpsc::channel();
+        let wake = Arc::new(Mutex::new(send.clone()));
+        thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                if send.send(Some(stream)).is_err() {
+                    return;
+                }
+            }
+        });
+        TcpListener { accepted, wake }
+    }
+}
 
 impl dsa_transport::Listener for TcpListener {
-    fn accept(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
-        let (stream, _) = accept_with_timeout(timeout, || self.0.accept())?;
-        stream.set_nonblocking(false)?;
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let next = match timeout {
+            None => self.accepted.recv().map_err(|_| TransportError::Closed)?,
+            Some(timeout) => match self.accepted.recv_timeout(timeout) {
+                Ok(next) => next,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(TransportError::Timeout)
+                }
+                Err(_) => return Err(TransportError::Closed),
+            },
+        };
+        let stream = next.ok_or(TransportError::Closed)?;
         Ok(Box::new(FramedConnection::new(Tcp(stream))))
+    }
+
+    fn closer(&self) -> dsa_transport::Closer {
+        let wake = Arc::clone(&self.wake);
+        dsa_transport::Closer::new(move || {
+            let _ = wake.lock().unwrap().send(None);
+        })
     }
 }
 
 #[test]
 fn fr5_pointer_input_does_not_wait_for_the_session_to_stop_reading_the_channel() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.set_nonblocking(true).expect("nonblocking");
     let address = listener.local_addr().unwrap();
     let launcher = FakeLauncher::default();
     let session = Session::new(
         launcher.clone(),
-        Box::new(TcpListener(listener)),
+        Box::new(TcpListener::new(listener)),
         ControlHandshake::new("dsa-host test", WAIT),
         SessionConfig {
             connect_timeout: WAIT,
@@ -2847,6 +2912,98 @@ fn nfr2_a_host_short_of_memory_tells_the_guest_when_it_changes_and_when_the_agen
     assert!(!hub.memory_low());
     hub.update_memory(true);
     assert_eq!(next_body(&mut agent), host_memory(true));
+}
+
+#[test]
+fn nfr2_a_window_opening_reads_memory_and_can_report_short() {
+    use dsa_host_core::power::{MemoryFollow, MemoryMoment, MemoryWake};
+    let hub = Arc::new(PowerHub::new());
+    // The host's available memory, in percent of 1000 KiB, as the platform would read it.
+    let available = Arc::new(Mutex::new(500u64));
+    let moments = Arc::new(Mutex::new(Vec::new()));
+    {
+        // The platform: at each moment it reads the memory, as a real host's thread does.
+        let (watched, available, moments) = (
+            Arc::downgrade(&hub),
+            Arc::clone(&available),
+            Arc::clone(&moments),
+        );
+        let follow = MemoryFollow::new();
+        hub.on_memory_moment(move |moment| {
+            moments.lock().unwrap().push(moment);
+            if let Some(hub) = watched.upgrade() {
+                let now = *available.lock().unwrap();
+                follow.woke(&hub, MemoryWake::Moment, std::time::Instant::now(), || {
+                    Some((1000, now))
+                });
+            }
+        });
+    }
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    let session = Arc::new(session);
+    session.windows_shown(true).unwrap();
+    hub.attach(&session);
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    assert!(!hub.memory_low());
+
+    // Another program took memory while nothing happened; the app that opens now is the
+    // moment the host's memory is read again.
+    *available.lock().unwrap() = 50;
+    send_body(&mut agent, task_updated(7, "Clock"));
+    assert_eq!(
+        host_memory_words(&mut agent, Duration::from_secs(1)),
+        [host_memory(true)]
+    );
+    // Closing it brings 20% back, which clears it at once.
+    *available.lock().unwrap() = 200;
+    send_body(
+        &mut agent,
+        Body::TaskRemoved(dsa_protocol::control::TaskRemoved { task_id: 7 }),
+    );
+    assert_eq!(
+        host_memory_words(&mut agent, Duration::from_secs(1)),
+        [host_memory(false)]
+    );
+    let seen = moments.lock().unwrap().clone();
+    assert!(seen.contains(&MemoryMoment::VmStarted), "{seen:?}");
+    assert!(seen.contains(&MemoryMoment::WindowOpened), "{seen:?}");
+    assert!(seen.contains(&MemoryMoment::WindowClosed), "{seen:?}");
+}
+
+#[test]
+fn nfr2_a_guest_memory_report_and_the_vms_stop_are_memory_moments() {
+    use dsa_host_core::power::MemoryMoment;
+    let hub = PowerHub::new();
+    let moments = Arc::new(Mutex::new(Vec::new()));
+    {
+        let moments = Arc::clone(&moments);
+        hub.on_memory_moment(move |moment| moments.lock().unwrap().push(moment));
+    }
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    let session = Arc::new(session);
+    hub.attach(&session);
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    send_body(
+        &mut agent,
+        Body::GuestMemory(dsa_protocol::control::GuestMemory::default()),
+    );
+    wait_until("the report is a moment", || {
+        moments
+            .lock()
+            .unwrap()
+            .contains(&MemoryMoment::GuestMemoryReport)
+    });
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    wait_until("the stop is a moment", || {
+        moments.lock().unwrap().contains(&MemoryMoment::VmStopped)
+    });
 }
 
 /// The host-memory words the guest is sent within `within`, skipping everything else.
@@ -3791,7 +3948,7 @@ fn nothing_for_the_guest(agent: &mut Box<dyn Connection>) {
 }
 
 /// Asserts that no watcher hears of anything for a while.
-fn nothing_for_the_host(watch: &Receiver<String>) {
+fn nothing_for_the_host(watch: &dsa_host_core::queue::Receiver<String>) {
     if let Ok(text) = watch.recv_timeout(Duration::from_millis(300)) {
         panic!("the host was given {text:?}");
     }
@@ -3961,7 +4118,9 @@ fn send_image(agent: &mut Box<dyn Connection>, clip_id: u32, png: &[u8]) {
     }
 }
 
-fn nothing_for_the_host_clips(watch: &Receiver<dsa_host_core::clipboard::Clip>) {
+fn nothing_for_the_host_clips(
+    watch: &dsa_host_core::queue::Receiver<dsa_host_core::clipboard::Clip>,
+) {
     if let Ok(clip) = watch.recv_timeout(Duration::from_millis(300)) {
         panic!("the host was given {clip:?}");
     }
@@ -4130,7 +4289,7 @@ fn clicked(key: &str) -> Body {
     Body::NotificationClicked(dsa_protocol::control::NotificationClicked { key: key.into() })
 }
 
-fn nothing_for_the_watcher(watch: &Receiver<NotificationEvent>) {
+fn nothing_for_the_watcher(watch: &dsa_host_core::queue::Receiver<NotificationEvent>) {
     if let Ok(event) = watch.recv_timeout(Duration::from_millis(300)) {
         panic!("the watcher heard of {event:?}");
     }
@@ -6625,28 +6784,32 @@ fn fr20_developer_mode_stays_off_without_a_way_to_reach_adbd() {
 
 const REPORT: &[u8] = b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n";
 
-fn print_job(job_id: u32, size: u64) -> Body {
+fn print_job(job_id: u32) -> Body {
     Body::PrintJob(dsa_protocol::control::PrintJob {
         job_id,
         package_name: "com.example.docs".into(),
         app_label: "Docs".into(),
         document_name: "Report".into(),
-        size,
-        page_count: 1,
-        copies: 2,
-        color: true,
-        duplex: false,
-        landscape: true,
-        media_width_mils: 8500,
-        media_height_mils: 11000,
     })
 }
 
-fn print_piece(job_id: u32, offset: u64, data: &[u8]) -> Body {
+fn print_document(job_id: u32, layout_id: u32, size: u64) -> Body {
+    Body::PrintDocument(dsa_protocol::control::PrintDocument {
+        job_id,
+        layout_id,
+        size,
+        page_count: 1,
+        written: Vec::new(),
+        in_slot: false,
+    })
+}
+
+fn print_piece(job_id: u32, layout_id: u32, offset: u64, data: &[u8]) -> Body {
     Body::PrintJobChunk(dsa_protocol::control::PrintJobChunk {
         job_id,
         offset,
         data: data.to_vec(),
+        layout_id,
     })
 }
 
@@ -6659,39 +6822,255 @@ fn next_print_result(agent: &mut Box<dyn Connection>) -> dsa_protocol::control::
     }
 }
 
-/// Sends a whole print job from the agent, and returns what the watcher was given.
+/// The next print layout the guest is asked for, past anything else it is sent.
+fn next_print_layout(agent: &mut Box<dyn Connection>) -> dsa_protocol::control::PrintLayout {
+    loop {
+        if let Body::PrintLayout(layout) = next_body(agent) {
+            return layout;
+        }
+    }
+}
+
+/// Starts a print job from the agent, and returns the job the watcher was given.
 fn print_from_guest(
     agent: &mut Box<dyn Connection>,
-    watch: &Receiver<PrintEvent>,
+    watch: &dsa_host_core::queue::Receiver<PrintEvent>,
     guest_id: u32,
-) -> PrintJob {
-    send_body(agent, print_job(guest_id, REPORT.len() as u64));
-    send_body(agent, print_piece(guest_id, 0, &REPORT[..10]));
-    send_body(agent, print_piece(guest_id, 10, &REPORT[10..]));
+) -> PrintRequest {
+    send_body(agent, print_job(guest_id));
     match watch.recv_timeout(WAIT).expect("a print job") {
         PrintEvent::Job(job) => job,
         other => panic!("expected a print job, got {other:?}"),
     }
 }
 
+fn a4_landscape_preview() -> PrintLayout {
+    PrintLayout {
+        media_width_mils: 8268,
+        media_height_mils: 11693,
+        landscape: true,
+        color: true,
+        duplex: Duplex::None,
+        dpi: 600,
+        preview: true,
+        pages: Vec::new(),
+    }
+}
+
+/// A session whose guest shares memory for print documents: a fake region the service maps, the
+/// agent writes into and the watcher's document points at.
+fn session_sharing_print_memory() -> (
+    Session,
+    Box<dyn Connection>,
+    Arc<dsa_host_core::video_slots::MemoryRegion>,
+) {
+    let launcher = FakeLauncher::default();
+    let region = dsa_host_core::print_region::memory_region(64 << 20, 0x5150);
+    launcher.0.lock().unwrap().print_region = Some(Arc::clone(&region));
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.start();
+    let agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    (session, agent, region)
+}
+
+/// What the agent does with a slot: reads the app's PDF into it, its one write.
+fn agent_writes(region: &dsa_host_core::video_slots::MemoryRegion, offset: u64, pdf: &[u8]) {
+    use dsa_host_core::video_slots::SharedRegion;
+    // SAFETY: inside the region; nothing else writes it in this test.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            pdf.as_ptr(),
+            region.as_ptr().add(offset as usize),
+            pdf.len(),
+        )
+    };
+}
+
+fn in_slot(job_id: u32, layout_id: u32, size: u64) -> Body {
+    Body::PrintDocument(dsa_protocol::control::PrintDocument {
+        job_id,
+        layout_id,
+        size,
+        page_count: 1,
+        written: Vec::new(),
+        in_slot: true,
+    })
+}
+
 #[test]
-fn fr26_a_document_the_guest_prints_reaches_the_watcher_whole() {
+fn nfr3_a_printed_document_crosses_in_shared_memory_with_no_copy_beyond_the_agents_write() {
+    use dsa_host_core::print::PrintPdf;
+    let (session, mut agent, region) = session_sharing_print_memory();
+    let watch = session.watch_print_jobs();
+    let job = print_from_guest(&mut agent, &watch, 7);
+    session
+        .lay_out_print_job(job.job_id, 1, &a4_landscape_preview())
+        .expect("asked");
+    let layout = next_print_layout(&mut agent);
+    assert_eq!(layout.region_id, 0x5150, "the layout names the region");
+    assert!(layout.slot_length as usize >= REPORT.len());
+    agent_writes(&region, layout.slot_offset, REPORT);
+    send_body(&mut agent, in_slot(7, 1, REPORT.len() as u64));
+    let PrintEvent::Document(document) = watch.recv_timeout(WAIT).expect("a document") else {
+        panic!("expected the app's document");
+    };
+    // The watcher is told where the document lies, not given its bytes: no piece crossed the
+    // channel, and the session made no copy.
+    assert_eq!(
+        document.pdf,
+        PrintPdf::InRegion {
+            region_id: 0x5150,
+            offset: layout.slot_offset,
+            size: REPORT.len() as u64,
+        }
+    );
+    assert_eq!(
+        region.read(layout.slot_offset as usize, REPORT.len()),
+        REPORT
+    );
+    // Read no more: the slot is lent again, to the next layout.
+    session.release_print_document(job.job_id, 1);
+    session
+        .lay_out_print_job(job.job_id, 2, &a4_landscape_preview())
+        .expect("asked");
+    let next = next_print_layout(&mut agent);
+    assert_eq!(next.slot_offset, layout.slot_offset);
+    session
+        .print_result(job.job_id, &PrintOutcome::Printed)
+        .expect("told");
+    next_print_result(&mut agent);
+}
+
+#[test]
+fn fr26_a_slot_is_not_lent_again_while_the_agent_may_write_it() {
+    let (session, mut agent, _region) = session_sharing_print_memory();
+    let watch = session.watch_print_jobs();
+    let job = print_from_guest(&mut agent, &watch, 7);
+    session
+        .lay_out_print_job(job.job_id, 1, &a4_landscape_preview())
+        .expect("asked");
+    let first = next_print_layout(&mut agent);
+    // The host answers the job while the agent still writes the slot.
+    session
+        .print_result(job.job_id, &PrintOutcome::Canceled)
+        .expect("told");
+    next_print_result(&mut agent);
+    let other = print_from_guest(&mut agent, &watch, 8);
+    session
+        .lay_out_print_job(other.job_id, 1, &a4_landscape_preview())
+        .expect("asked");
+    let second = next_print_layout(&mut agent);
+    let overlap = second.slot_offset < first.slot_offset + first.slot_length
+        && first.slot_offset < second.slot_offset + second.slot_length;
+    assert!(!overlap, "the first job's slot is still the agent's");
+    // The agent says the first job writes nothing more: its slot is free again.
+    send_body(
+        &mut agent,
+        Body::PrintJobCancel(dsa_protocol::control::PrintJobCancel { job_id: 7 }),
+    );
+    // The guest's messages are taken in order: once a later job reaches the watcher, the
+    // cancel was taken too.
+    print_from_guest(&mut agent, &watch, 10);
+    session
+        .lay_out_print_job(other.job_id, 2, &a4_landscape_preview())
+        .expect("asked");
+    let third = next_print_layout(&mut agent);
+    assert_ne!(third.slot_length, 0, "a slot was free for it");
+}
+
+#[test]
+fn fr26_a_document_in_a_slot_that_is_not_a_pdf_fails_the_job() {
+    let (session, mut agent, region) = session_sharing_print_memory();
+    let watch = session.watch_print_jobs();
+    let job = print_from_guest(&mut agent, &watch, 7);
+    session
+        .lay_out_print_job(job.job_id, 1, &a4_landscape_preview())
+        .expect("asked");
+    let layout = next_print_layout(&mut agent);
+    agent_writes(&region, layout.slot_offset, b"not a pdf at all");
+    send_body(&mut agent, in_slot(7, 1, 16));
+    let result = next_print_result(&mut agent);
+    assert_eq!(
+        result.outcome,
+        dsa_protocol::control::PrintOutcome::Failed as i32
+    );
+    // Larger than the slot it was lent.
+    let job = print_from_guest(&mut agent, &watch, 9);
+    session
+        .lay_out_print_job(job.job_id, 1, &a4_landscape_preview())
+        .expect("asked");
+    let layout = next_print_layout(&mut agent);
+    send_body(&mut agent, in_slot(9, 1, layout.slot_length + 1));
+    let result = next_print_result(&mut agent);
+    assert_eq!(result.job_id, 9);
+}
+
+#[test]
+fn fr26_printing_opens_the_host_dialog_before_any_document_is_written() {
     let (session, mut agent, _launcher) = active_session();
     let watch = session.watch_print_jobs();
     let job = print_from_guest(&mut agent, &watch, 7);
-    assert_eq!(*job.pdf, REPORT);
     assert_eq!(job.document_name, "Report");
     assert_eq!(job.app_label, "Docs");
-    assert_eq!(job.settings.copies, 2);
-    assert!(job.settings.landscape);
+    nothing_for_the_guest(&mut agent);
+}
+
+#[test]
+fn fr26_the_dialogs_choices_reach_the_apps_layout_and_its_document_comes_back() {
+    let (session, mut agent, _launcher) = active_session();
+    let watch = session.watch_print_jobs();
+    let job = print_from_guest(&mut agent, &watch, 7);
+    session
+        .lay_out_print_job(job.job_id, 1, &a4_landscape_preview())
+        .expect("asked");
+    let layout = next_print_layout(&mut agent);
+    assert_eq!(layout.job_id, 7, "the guest's own number for the job");
+    assert_eq!(layout.layout_id, 1);
+    assert_eq!(
+        (layout.media_width_mils, layout.media_height_mils),
+        (8268, 11693)
+    );
+    assert!(layout.landscape && layout.preview);
+    send_body(&mut agent, print_document(7, 1, REPORT.len() as u64));
+    send_body(&mut agent, print_piece(7, 1, 0, &REPORT[..10]));
+    send_body(&mut agent, print_piece(7, 1, 10, &REPORT[10..]));
+    let PrintEvent::Document(document) = watch.recv_timeout(WAIT).expect("a document") else {
+        panic!("expected the app's document");
+    };
+    assert_eq!(&document.pdf[..], REPORT);
+    assert_eq!((document.job_id, document.layout_id), (job.job_id, 1));
     session
         .print_result(job.job_id, &PrintOutcome::Printed)
         .expect("told");
     let result = next_print_result(&mut agent);
-    assert_eq!(result.job_id, 7, "the guest's own number for the job");
+    assert_eq!(result.job_id, 7);
     assert_eq!(
         result.outcome,
         dsa_protocol::control::PrintOutcome::Printed as i32
+    );
+}
+
+#[test]
+fn fr26_a_layout_the_app_cannot_make_reaches_the_dialog() {
+    let (session, mut agent, _launcher) = active_session();
+    let watch = session.watch_print_jobs();
+    let job = print_from_guest(&mut agent, &watch, 7);
+    send_body(
+        &mut agent,
+        Body::PrintLayoutFailed(dsa_protocol::control::PrintLayoutFailed {
+            job_id: 7,
+            layout_id: 2,
+            message: "no pages".into(),
+        }),
+    );
+    assert_eq!(
+        watch.recv_timeout(WAIT).unwrap(),
+        PrintEvent::LayoutFailed {
+            job_id: job.job_id,
+            layout_id: 2,
+            why: "no pages".into()
+        }
     );
 }
 
@@ -6733,8 +7112,7 @@ fn fr26_a_failure_on_the_host_reaches_the_guest_with_its_reason() {
 #[test]
 fn fr26_a_job_nobody_on_the_host_can_print_fails_in_the_guest() {
     let (_session, mut agent, _launcher) = active_session();
-    send_body(&mut agent, print_job(9, REPORT.len() as u64));
-    send_body(&mut agent, print_piece(9, 0, REPORT));
+    send_body(&mut agent, print_job(9));
     let result = next_print_result(&mut agent);
     assert_eq!(result.job_id, 9);
     assert_eq!(
@@ -6745,26 +7123,39 @@ fn fr26_a_job_nobody_on_the_host_can_print_fails_in_the_guest() {
 }
 
 #[test]
-fn nfr5_a_bad_print_job_fails_in_the_guest_and_the_session_goes_on() {
+fn nfr5_a_bad_print_document_fails_the_job_on_both_sides_and_the_session_goes_on() {
     let (session, mut agent, _launcher) = active_session();
     let watch = session.watch_print_jobs();
+    let first = print_from_guest(&mut agent, &watch, 1);
     send_body(
         &mut agent,
-        print_job(1, dsa_host_core::print::MAX_PRINT_BYTES + 1),
+        print_document(1, 1, dsa_host_core::print::MAX_PRINT_BYTES + 1),
     );
     assert_eq!(
         next_print_result(&mut agent).outcome,
         dsa_protocol::control::PrintOutcome::Failed as i32
     );
-    send_body(&mut agent, print_job(2, 4));
-    send_body(&mut agent, print_piece(2, 0, b"MZ\0\0"));
+    assert_eq!(
+        watch.recv_timeout(WAIT).unwrap(),
+        PrintEvent::Withdrawn {
+            job_id: first.job_id
+        }
+    );
+    let second = print_from_guest(&mut agent, &watch, 2);
+    send_body(&mut agent, print_document(2, 1, 4));
+    send_body(&mut agent, print_piece(2, 1, 0, b"MZ\0\0"));
     let result = next_print_result(&mut agent);
     assert_eq!(result.job_id, 2);
     assert_eq!(
         result.outcome,
         dsa_protocol::control::PrintOutcome::Failed as i32
     );
-    assert!(watch.recv_timeout(Duration::from_millis(300)).is_err());
+    assert_eq!(
+        watch.recv_timeout(WAIT).unwrap(),
+        PrintEvent::Withdrawn {
+            job_id: second.job_id
+        }
+    );
     assert_eq!(session.state(), SessionState::Active);
 }
 
@@ -6781,7 +7172,10 @@ fn fr26_a_job_canceled_in_the_guest_is_withdrawn_from_the_watcher() {
         watch.recv_timeout(WAIT).unwrap(),
         PrintEvent::Withdrawn { job_id: job.job_id }
     );
-    // Its outcome no longer goes to the guest.
+    // Its layouts and its outcome no longer go to the guest.
+    session
+        .lay_out_print_job(job.job_id, 1, &a4_landscape_preview())
+        .expect("taken");
     session
         .print_result(job.job_id, &PrintOutcome::Canceled)
         .expect("taken");
@@ -7659,7 +8053,6 @@ fn geocode_until_answered(
 fn fr36_network_location_and_geocoder_come_from_the_host() {
     use dsa_host_core::geocode;
     use dsa_protocol::control::{GeocodeRequest, GeocodeStatus, LocationRequest};
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     let (session, mut agent, _launcher) = lifecycle_session(None);
     let session = Arc::new(session);
@@ -7689,9 +8082,9 @@ fn fr36_network_location_and_geocoder_come_from_the_host() {
     // session, from the boundary data the host keeps.
     let (_service, connector) = service_over(&session);
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let watcher = {
-        let (seen, stop) = (Arc::clone(&seen), Arc::clone(&stop));
+        let (seen, stop) = (Arc::clone(&seen), stop.clone());
         thread::spawn(move || {
             let mut connector = connector;
             let mut geocoder = RecordingGeocoder {
@@ -7700,6 +8093,7 @@ fn fr36_network_location_and_geocoder_come_from_the_host() {
             };
             geocode::serve(
                 &mut connector,
+                &mut dsa_host_core::follower::NoStarts,
                 "test geocoder",
                 &mut geocoder,
                 &stop,
@@ -7799,7 +8193,7 @@ fn fr36_network_location_and_geocoder_come_from_the_host() {
     assert_eq!(invalid.request_id, 9);
     assert_eq!(invalid.status, GeocodeStatus::Invalid as i32);
 
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     watcher.join().unwrap();
 }
 
@@ -7871,7 +8265,6 @@ fn shared_text(text: &str) -> dsa_protocol::control::DragItem {
 #[test]
 fn fr36_sharing_hands_content_to_the_host_share_ui() {
     use dsa_protocol::control::{DragData, DragEnd, ShareOutcome, ShareToHost};
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     let (session, mut agent, _launcher) = lifecycle_session(None);
     let session = Arc::new(session);
@@ -7879,14 +8272,15 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
     let spool = std::env::temp_dir().join(format!("dsa-share-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&spool);
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let watcher = {
-        let (seen, stop, spool) = (Arc::clone(&seen), Arc::clone(&stop), spool.clone());
+        let (seen, stop, spool) = (Arc::clone(&seen), stop.clone(), spool.clone());
         thread::spawn(move || {
             let mut connector = connector;
             let mut ui = FakeShareUi { seen };
             dsa_host_core::share::serve(
                 &mut connector,
+                &mut dsa_host_core::follower::NoStarts,
                 "test share",
                 &mut ui,
                 &spool,
@@ -7974,7 +8368,7 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
     assert_eq!(content.links, vec!["https://example.com/trip".to_string()]);
     assert_eq!(files, &vec![("photo.jpg".to_string(), photo)]);
 
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     watcher.join().unwrap();
     let _ = std::fs::remove_dir_all(&spool);
 }
@@ -8038,4 +8432,251 @@ fn fr10_a_request_for_the_address_of_android_files_starts_a_stopped_android() {
     wait_until("the start goes in", || {
         launcher.0.lock().unwrap().starts == 1
     });
+}
+
+/// The next body the guest is sent about its disk, skipping everything else.
+fn next_disk_body(daemon: &mut Box<dyn Connection>) -> Body {
+    loop {
+        let body = next_body(daemon);
+        if matches!(
+            body,
+            Body::GuestDiskSpaceQuery(_) | Body::GuestDiskReserve(_)
+        ) {
+            return body;
+        }
+    }
+}
+
+/// The disk bodies the guest is sent within `within`.
+fn disk_bodies(daemon: &mut Box<dyn Connection>, within: Duration) -> Vec<Body> {
+    let deadline = std::time::Instant::now() + within;
+    let mut bodies = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return bodies;
+        }
+        let Ok(frame) = daemon.recv(Some(left)) else {
+            return bodies;
+        };
+        let body = dsa_protocol::decode(&frame).unwrap().body;
+        if let Some(body @ (Body::GuestDiskSpaceQuery(_) | Body::GuestDiskReserve(_))) = body {
+            bodies.push(body);
+        }
+    }
+}
+
+fn disk_report(total: u64, free: u64, reserve: u64) -> Body {
+    Body::GuestDiskSpace(dsa_protocol::control::GuestDiskSpace {
+        total_bytes: total,
+        free_bytes: free,
+        reserve_bytes: reserve,
+        unwritten_bytes: 0,
+        error: String::new(),
+        // The guest's own count; here the files on /data, as it would report them.
+        used_bytes: total - free - reserve,
+    })
+}
+
+fn disk_launcher(volume_total: u64, volume_free: u64, partition: u64) -> FakeLauncher {
+    let launcher = FakeLauncher::default();
+    launcher.0.lock().unwrap().disk = Some(DiskFacts {
+        volume: HostVolume {
+            total_bytes: volume_total,
+            free_bytes: volume_free,
+        },
+        data_partition_bytes: partition,
+    });
+    launcher
+}
+
+#[test]
+fn nfr9_the_guest_holds_back_what_the_host_volume_does_not_have() {
+    // A 1000 GiB volume with 300 GiB free; /data already fills its partition.
+    let launcher = disk_launcher(1000 * GIB, 300 * GIB, 1000 * GIB);
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.windows_shown(true).unwrap();
+    session.start();
+    let mut daemon = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    // Once Android has booted, the daemon is asked how /data stands.
+    assert!(matches!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskSpaceQuery(_)
+    ));
+    send_body(&mut daemon, disk_report(1000 * GIB, 900 * GIB, 0));
+    let space = GuestSpace {
+        total_bytes: 1000 * GIB,
+        free_bytes: 900 * GIB,
+        reserve_bytes: 0,
+        unwritten_bytes: 0,
+        used_bytes: 100 * GIB,
+    };
+    assert_eq!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskReserve(dsa_protocol::control::GuestDiskReserve {
+            reserve_bytes: reserve_bytes(&space, 300 * GIB),
+            data_partition_bytes: 1000 * GIB,
+        })
+    );
+    // The launcher has the report, to decide on compacting the disk file after a stop.
+    assert_eq!(launcher.0.lock().unwrap().disk_reports, [space]);
+}
+
+/// The host volume now has `free` bytes free, and the OS says it changed.
+fn volume_changed(launcher: &FakeLauncher, free: u64) {
+    let watch = {
+        let mut guest = launcher.0.lock().unwrap();
+        if let Some(disk) = guest.disk.as_mut() {
+            disk.volume.free_bytes = free;
+        }
+        guest.volume_watch.clone()
+    };
+    (watch.expect("the session asked for the volume to be watched once Android booted"))();
+}
+
+#[test]
+fn nfr9_the_host_volume_is_followed_by_its_events_not_by_a_timer() {
+    let launcher = disk_launcher(1000 * GIB, 300 * GIB, 1000 * GIB);
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.windows_shown(true).unwrap();
+    session.start();
+    let mut daemon = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    // The start of Android asks, and has the launcher watch the volume.
+    assert!(matches!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskSpaceQuery(_)
+    ));
+    send_body(&mut daemon, disk_report(1000 * GIB, 299 * GIB, 0));
+    assert!(launcher.0.lock().unwrap().volume_watch.is_some());
+    // With no event, nothing asks again: the session does not look on a period.
+    assert_eq!(
+        disk_bodies(&mut daemon, Duration::from_secs(6)),
+        Vec::<Body>::new()
+    );
+    // An event that left the free space where it was asks nothing either.
+    volume_changed(&launcher, 300 * GIB);
+    assert_eq!(
+        disk_bodies(&mut daemon, Duration::from_secs(1)),
+        Vec::<Body>::new()
+    );
+    // A host file of 50 GiB: the OS says the volume changed, and the guest is asked.
+    volume_changed(&launcher, 250 * GIB);
+    assert!(matches!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskSpaceQuery(_)
+    ));
+    send_body(&mut daemon, disk_report(1000 * GIB, 299 * GIB, 0));
+    let space = GuestSpace {
+        total_bytes: 1000 * GIB,
+        free_bytes: 299 * GIB,
+        reserve_bytes: 0,
+        unwritten_bytes: 0,
+        used_bytes: 701 * GIB,
+    };
+    assert_eq!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskReserve(dsa_protocol::control::GuestDiskReserve {
+            reserve_bytes: reserve_bytes(&space, 250 * GIB),
+            data_partition_bytes: 1000 * GIB,
+        })
+    );
+}
+
+#[test]
+fn nfr9_a_report_the_guest_sends_by_itself_gets_the_reserve_for_the_volume_now() {
+    // The guest wrote to the host's volume outside /data (zram's backing disk), which no event
+    // on the host reports: it says how /data stands without being asked.
+    let launcher = disk_launcher(1000 * GIB, 300 * GIB, 1000 * GIB);
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.windows_shown(true).unwrap();
+    session.start();
+    let mut daemon = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    assert!(matches!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskSpaceQuery(_)
+    ));
+    send_body(&mut daemon, disk_report(1000 * GIB, 299 * GIB, 0));
+    assert_eq!(
+        disk_bodies(&mut daemon, Duration::from_secs(1)),
+        Vec::<Body>::new()
+    );
+    launcher
+        .0
+        .lock()
+        .unwrap()
+        .disk
+        .as_mut()
+        .unwrap()
+        .volume
+        .free_bytes = 297 * GIB;
+    send_body(&mut daemon, disk_report(1000 * GIB, 299 * GIB, 0));
+    let space = GuestSpace {
+        total_bytes: 1000 * GIB,
+        free_bytes: 299 * GIB,
+        reserve_bytes: 0,
+        unwritten_bytes: 0,
+        used_bytes: 701 * GIB,
+    };
+    assert_eq!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskReserve(dsa_protocol::control::GuestDiskReserve {
+            reserve_bytes: reserve_bytes(&space, 297 * GIB),
+            data_partition_bytes: 1000 * GIB,
+        })
+    );
+}
+
+#[test]
+fn nfr9_a_guest_whose_data_is_smaller_than_its_partition_is_told_to_grow_it() {
+    // A disk made at 64 GiB, grown to a 512 GiB volume that is mostly free.
+    let launcher = disk_launcher(512 * GIB, 500 * GIB, 512 * GIB);
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.start();
+    let mut daemon = connect_agent(&mut connector, &launcher);
+    assert!(matches!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskSpaceQuery(_)
+    ));
+    // Nothing to hold back, but /data is still the old size.
+    send_body(&mut daemon, disk_report(64 * GIB, 52 * GIB, 0));
+    assert_eq!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskReserve(dsa_protocol::control::GuestDiskReserve {
+            reserve_bytes: 0,
+            data_partition_bytes: 512 * GIB,
+        })
+    );
+}
+
+#[test]
+fn nfr9_a_guest_that_needs_no_change_is_sent_nothing() {
+    let launcher = disk_launcher(1000 * GIB, 900 * GIB, 1000 * GIB);
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.start();
+    let mut daemon = connect_agent(&mut connector, &launcher);
+    assert!(matches!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskSpaceQuery(_)
+    ));
+    // The guest's free space is what the host has, and it holds nothing back.
+    send_body(&mut daemon, disk_report(1000 * GIB, 899 * GIB, 0));
+    assert_eq!(
+        disk_bodies(&mut daemon, Duration::from_secs(1)),
+        Vec::<Body>::new()
+    );
+}
+
+#[test]
+fn nfr9_a_launcher_that_cannot_tell_its_volume_asks_the_guest_nothing() {
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.start();
+    let mut daemon = connect_agent(&mut connector, &launcher);
+    assert_eq!(
+        disk_bodies(&mut daemon, Duration::from_secs(1)),
+        Vec::<Body>::new()
+    );
 }

@@ -20,12 +20,13 @@
 //!                                    addons.vhd.sha256 holds its images' digests
 //!     pstore.vhd                     the guest kernel's last log, a fixed 4 MiB disk
 //!     zram-backing.vhd               what the guest's zram writes back, a dynamic disk made
-//!                                    new at each start, encrypted by the guest with a key
-//!                                    that lasts one boot
+//!                                    new at each start and removed at each stop, encrypted by
+//!                                    the guest with a key that lasts one boot
 //!
 //! %LOCALAPPDATA%\DSA                 each user's (the user, SYSTEM and Administrators)
 //!   android.vhdx                     the user's Android disk, which uninstalling keeps
 //!   android.image-version            the image version that disk holds, kept with it
+//!   android.fitted-size              the size its partition table was grown to, kept with it
 //!   apps\<package>\                  each app's own window program
 //!   notifications\                   the icons notifications show
 //!   logs\                            dsa-wm.log, dsa-app-window.log
@@ -171,8 +172,8 @@ impl MachineRoot {
     pub fn direct_mapped(&self) -> PathBuf {
         join(&self.0, &["direct-mapped"])
     }
-    /// Where each user's installed Google apps package is kept, so a later DSA can make its
-    /// image again; `tmp` is cleared at every start of the service.
+    /// Where a DSA from before kept each user's downloaded Google apps packages. Nothing is
+    /// kept there now, and the service removes what it finds there as it starts.
     pub fn gapps(&self) -> PathBuf {
         join(&self.0, &["gapps"])
     }
@@ -325,11 +326,14 @@ impl UserRoot {
     }
 
     /// Whether uninstalling keeps the entry named `name` in this root: the Android disk and the
-    /// image version recorded with it, which is the user's data, and the sealed keys, without
+    /// image version and size recorded with it, which is the user's data, and the sealed keys, without
     /// which Android's keys on that disk and the backup folder could not be read again.
     pub fn kept_on_uninstall(name: &str) -> bool {
         let name = name.to_ascii_lowercase();
-        name == "android.vhdx" || name == "android.image-version" || name == "keys"
+        name == "android.vhdx"
+            || name == "android.image-version"
+            || name == "android.fitted-size"
+            || name == "keys"
     }
 }
 

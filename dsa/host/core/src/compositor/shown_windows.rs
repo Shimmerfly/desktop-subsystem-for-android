@@ -61,6 +61,29 @@ pub fn wholly_covered(target: ScreenRect, above: &[ScreenRect]) -> bool {
     visible.iter().all(|&(l, t, r, b)| l >= r || t >= b)
 }
 
+/// Whether the user can see nothing of `target`: no part of it that lies on one of `monitors`
+/// is left uncovered by the windows `above`. A window that lies on no monitor at all shows
+/// nothing. Every rectangle is in the same pixels: a window's frame and the monitors read in
+/// two different scales place a window on one monitor outside the others, and a window on a
+/// monitor counts as hidden while it is in plain sight. With no monitors read, nothing is
+/// known to be hidden.
+pub fn hidden_on_monitors(
+    target: ScreenRect,
+    monitors: &[ScreenRect],
+    above: &[ScreenRect],
+) -> bool {
+    !monitors.is_empty()
+        && monitors.iter().all(|&(left, top, right, bottom)| {
+            let part = (
+                target.0.max(left),
+                target.1.max(top),
+                target.2.min(right),
+                target.3.min(bottom),
+            );
+            wholly_covered(part, above)
+        })
+}
+
 /// How long a window must stay covered before it counts as hidden: past switching between
 /// windows with Alt+Tab or a click, so a window covered for a moment is not trimmed.
 pub const COVERED_AFTER: Duration = Duration::from_secs(2);
@@ -70,6 +93,8 @@ pub const COVERED_AFTER: Duration = Duration::from_secs(2);
 #[derive(Debug, Default)]
 pub struct CoverWatch {
     since: BTreeMap<i32, Instant>,
+    /// The windows covered at the last [`seen`](Self::seen), and when it was.
+    last: Option<(BTreeSet<i32>, Instant)>,
 }
 
 impl CoverWatch {
@@ -79,11 +104,33 @@ impl CoverWatch {
         for task_id in covered {
             self.since.entry(*task_id).or_insert(now);
         }
+        self.last = Some((covered.clone(), now));
         self.since
             .iter()
             .filter(|(_, since)| now.duration_since(**since) >= COVERED_AFTER)
             .map(|(task_id, _)| *task_id)
             .collect()
+    }
+
+    /// The windows covered at the last look, unchanged since: no window moved or changed
+    /// above them. Empty before the first look.
+    pub fn last_covered(&self) -> BTreeSet<i32> {
+        self.last
+            .as_ref()
+            .map(|(covered, _)| covered.clone())
+            .unwrap_or_default()
+    }
+
+    /// When a covered window comes to count as hidden if nothing changes on the screen: the
+    /// earliest one covered at the last look, and not long enough then, reaches
+    /// [`COVERED_AFTER`]. `None` while no window is on its way to count.
+    pub fn next_due(&self) -> Option<Instant> {
+        let (_, looked) = self.last.as_ref()?;
+        self.since
+            .values()
+            .map(|since| *since + COVERED_AFTER)
+            .filter(|due| due > looked)
+            .min()
     }
 }
 
@@ -258,6 +305,57 @@ mod tests {
         assert!(wholly_covered(window, &closed));
     }
 
+    /// A main monitor at 160% and two monitors at 100% to its right, one above the other, in
+    /// physical pixels: the desktop on which 3DMark's launcher window was taken for hidden.
+    const MAIN: ScreenRect = (0, 0, 2880, 1800);
+    const RIGHT_TOP: ScreenRect = (2880, -716, 5440, 724);
+    const RIGHT_BOTTOM: ScreenRect = (2880, 725, 5440, 2165);
+    const MONITORS: [ScreenRect; 3] = [MAIN, RIGHT_TOP, RIGHT_BOTTOM];
+
+    #[test]
+    fn nfr1_a_window_on_a_monitor_of_another_scale_is_seen() {
+        // The launcher's 438x758 window near the right edge of the upper right monitor, after
+        // its workload left full screen, with nothing above it.
+        let launcher = (4900, -200, 5338, 558);
+        assert!(!hidden_on_monitors(launcher, &MONITORS, &[]));
+        // Read against the desktop as a thread unaware of the scales sees it (the main
+        // monitor's 160% divides every monitor: the desktop ends at 4480), it lay outside the
+        // desktop and counted as covered: that box is not the monitors the window is on.
+        let unaware_desktop = [(0, -716, 4480, 2165)];
+        assert!(hidden_on_monitors(launcher, &unaware_desktop, &[]));
+        // The same window across both right monitors is seen too.
+        assert!(!hidden_on_monitors((4900, 600, 5338, 900), &MONITORS, &[]));
+    }
+
+    #[test]
+    fn nfr1_a_window_counts_as_hidden_only_when_its_part_on_every_monitor_is_covered() {
+        let launcher = (4900, -200, 5338, 558);
+        // Another app's window over the whole upper right monitor covers it.
+        assert!(hidden_on_monitors(launcher, &MONITORS, &[RIGHT_TOP]));
+        // A window over the lower right monitor does not.
+        assert!(!hidden_on_monitors(launcher, &MONITORS, &[RIGHT_BOTTOM]));
+        // Across two monitors, the part on each must be covered.
+        let across = (4900, 600, 5338, 900);
+        assert!(!hidden_on_monitors(across, &MONITORS, &[RIGHT_TOP]));
+        assert!(hidden_on_monitors(
+            across,
+            &MONITORS,
+            &[RIGHT_TOP, RIGHT_BOTTOM]
+        ));
+        // The part off every monitor (below the main monitor, left of the right ones) needs
+        // no window over it.
+        let off_the_edge = (2000, 1500, 3000, 2000);
+        assert!(hidden_on_monitors(
+            off_the_edge,
+            &MONITORS,
+            &[(2000, 1500, 2880, 1800), (2880, 1500, 3000, 2000)]
+        ));
+        // A window on no monitor shows nothing.
+        assert!(hidden_on_monitors((6000, 0, 6400, 400), &MONITORS, &[]));
+        // Without the monitors, no window is said to be hidden.
+        assert!(!hidden_on_monitors(launcher, &[], &[RIGHT_TOP]));
+    }
+
     #[test]
     fn nfr1_a_window_covered_for_a_moment_does_not_count_as_hidden() {
         let mut watch = CoverWatch::default();
@@ -271,6 +369,25 @@ mod tests {
             .seen(&BTreeSet::new(), start + Duration::from_secs(3))
             .is_empty());
         assert!(watch.seen(&one, start + Duration::from_secs(4)).is_empty());
+    }
+
+    #[test]
+    fn nfr3_a_covered_window_is_due_once_when_it_comes_to_count_and_never_after() {
+        let mut watch = CoverWatch::default();
+        let start = Instant::now();
+        assert_eq!(watch.next_due(), None, "never looked, nothing waits");
+        let one = BTreeSet::from([1]);
+        watch.seen(&one, start);
+        assert_eq!(watch.next_due(), Some(start + COVERED_AFTER));
+        assert_eq!(watch.last_covered(), one);
+        // At that time the same windows count, read from the last look: nothing moved.
+        let last = watch.last_covered();
+        let counted = watch.seen(&last, start + COVERED_AFTER);
+        assert_eq!(counted, one);
+        assert_eq!(watch.next_due(), None, "counted, nothing waits");
+        // Uncovered, nothing waits either.
+        watch.seen(&BTreeSet::new(), start + COVERED_AFTER * 2);
+        assert_eq!(watch.next_due(), None);
     }
 
     #[test]

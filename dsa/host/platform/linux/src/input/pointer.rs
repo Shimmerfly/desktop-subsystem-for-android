@@ -32,6 +32,20 @@ pub fn mouse_button(code: u32) -> Option<MouseButton> {
     })
 }
 
+/// The bit a key map names button `code` by ([`dsa_host_core::input::buttons`]): the right,
+/// middle, back and forward buttons. The left button is never mapped, so the window can always
+/// be used.
+pub fn key_map_button(code: u32) -> Option<u32> {
+    use evdev_button as b;
+    Some(match code {
+        b::RIGHT => 2,
+        b::MIDDLE => 4,
+        b::SIDE | b::BACK => 8,
+        b::EXTRA | b::FORWARD => 16,
+        _ => return None,
+    })
+}
+
 /// The mouse button an X11 `ButtonPress` names by its `detail`: 1 to 3 are the left, middle
 /// and right buttons, 8 and 9 the back and forward buttons (4 to 7 are the wheel's steps).
 pub fn x11_button(detail: u8) -> Option<MouseButton> {
@@ -307,5 +321,14 @@ mod tests {
             window_hit(&layout, (400, 300), 6, x, 1, &bar),
             WindowHit::Resize(Edge::Top)
         );
+    }
+
+    #[test]
+    fn fr44_a_key_map_names_the_mouse_buttons_as_windows_does() {
+        assert_eq!(key_map_button(evdev_button::RIGHT), Some(2));
+        assert_eq!(key_map_button(evdev_button::MIDDLE), Some(4));
+        assert_eq!(key_map_button(evdev_button::SIDE), Some(8));
+        assert_eq!(key_map_button(evdev_button::EXTRA), Some(16));
+        assert_eq!(key_map_button(evdev_button::LEFT), None);
     }
 }

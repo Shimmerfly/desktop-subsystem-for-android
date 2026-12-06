@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use super::caption::{reported_tone, CaptionBand, CaptionTone};
 use super::frame_requests::FrameRequests;
+use super::manager_looks::earliest;
 use super::resize_queue::DrawnFrames;
 use super::window_mode::WindowMode;
 use super::window_monitor::ClosedSize;
@@ -20,9 +21,9 @@ use super::window_sizing::{
 };
 use crate::app_windows::{
     below_title_bar_packages, full_screen_place, keep_focus_packages, title_bar_contract_packages,
-    AppWindowSettings, DpiScaling, FullScreenDefaults, FullScreenPlace,
+    top_edge_reveals, AppWindowSettings, DpiScaling, FullScreenDefaults, FullScreenPlace,
 };
-use crate::tasks::{Bounds, Task, TaskEvent, TaskOrientation, TaskRequest};
+use crate::tasks::{Bounds, FullScreenRequest, Task, TaskEvent, TaskOrientation, TaskRequest};
 
 /// The display the guest's whole freeform screen is posted to. Its frames are never shown,
 /// whatever the guest says about it.
@@ -50,6 +51,14 @@ pub enum WindowChange {
     /// The window's client area takes this size: the guest resized the task on its own, or
     /// did not take the size the window asked for.
     Resize {
+        task_id: i32,
+        width: u32,
+        height: u32,
+    },
+    /// The window turns to a client area of `width` x `height` pixels, the orientation its
+    /// task's top activity declares, or back from it once that activity has finished: it keeps
+    /// its centre, and fits its monitor's work area.
+    Turn {
         task_id: i32,
         width: u32,
         height: u32,
@@ -92,12 +101,15 @@ pub enum WindowChange {
         tone: Option<CaptionTone>,
     },
     /// How the window is shown (as the app asks), and whether the user may resize it (as the
-    /// user's settings for the app say). Comes with a window that opens unless it is an
-    /// ordinary resizable one, and with every change.
+    /// user's settings for the app say), and whether the pointer at the top edge brings out its
+    /// title bar while it fills its monitor (as the user's settings say,
+    /// [`crate::app_windows::top_edge_reveals`]). Comes with a window that opens unless it is
+    /// an ordinary resizable one without the top edge reveal, and with every change.
     Mode {
         task_id: i32,
         mode: WindowMode,
         resizable: bool,
+        top_edge_reveal: bool,
     },
     /// Whether the app draws its own title bar, and where its controls are in the band, in
     /// the window's client pixels (the task's at the window's scale). Comes with a window that
@@ -280,6 +292,7 @@ impl Overlay {
                 task_id: self.task.task_id,
                 mode: WindowMode::Overlay,
                 resizable: false,
+                top_edge_reveal: false,
             },
             self.place(),
         ];
@@ -452,6 +465,34 @@ struct PendingOpen {
     asked: Option<Instant>,
 }
 
+/// Why a window took another size for the activity on top of its task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SizedFor {
+    /// The activity's clear request to fill the screen, shown on the whole screen.
+    FullScreen,
+    /// The fixed orientation the activity declares, which the window turned to.
+    Orientation(TaskOrientation),
+}
+
+/// The size a task returns to, in its pixels, when the activity its window took another size
+/// for finishes: the size from before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReturnSize {
+    sized_for: SizedFor,
+    size: (u32, u32),
+}
+
+/// The orientation a client area of `size` has: wider than high is landscape.
+fn orientation_of((width, height): (u32, u32)) -> TaskOrientation {
+    if width > height {
+        TaskOrientation::Landscape
+    } else if height > width {
+        TaskOrientation::Portrait
+    } else {
+        TaskOrientation::Unspecified
+    }
+}
+
 /// The compositor's tasks and their windows.
 #[derive(Debug, Default)]
 pub struct TaskWindows {
@@ -478,6 +519,18 @@ pub struct TaskWindows {
     fullscreen_defaults: FullScreenDefaults,
     /// Whether each task was last told to keep a clear full screen request inside its window.
     told_full_screen: BTreeMap<i32, bool>,
+    /// For each task, the sizes it returns to as the activities its window took another size
+    /// for finish, the activity highest in the task last. The guest is given the last one's
+    /// ([`Self::return_size_requests`]), which it ties to the activity on top.
+    returns: BTreeMap<i32, Vec<ReturnSize>>,
+    /// The size each task was last told to return to; none (0 by 0) when missing.
+    told_returns: BTreeMap<i32, (u32, u32)>,
+    /// The largest client area each task's window can have within its monitor's work area,
+    /// as its window host last said ([`Self::window_room`]).
+    rooms: BTreeMap<i32, (u32, u32)>,
+    /// The size each task was last told to take when an activity of the other orientation
+    /// starts on it ([`Self::turn_size_requests`]); none (0 by 0) when missing.
+    told_turns: BTreeMap<i32, (u32, u32)>,
     /// Tasks whose window opens once the guest has given them their start size.
     pending: BTreeMap<i32, PendingOpen>,
     /// The DPI of the monitor each app's next window opens on, by package, as the platform
@@ -493,8 +546,8 @@ pub struct TaskWindows {
     /// Requests made while a window opened, which go with the next
     /// [`TaskWindows::reconfigures`].
     queued: Vec<TaskRequest>,
-    /// The mode and resizability each window was last told.
-    told_modes: BTreeMap<i32, (WindowMode, bool)>,
+    /// The mode, resizability and top edge reveal each window was last told.
+    told_modes: BTreeMap<i32, (WindowMode, bool, bool)>,
     /// Where the guest last said the cursor of each task's focused editor is, in the task's
     /// pixels: shown again at a window's new scale, since the window has it in its own.
     cursors: BTreeMap<i32, crate::ime::ImeCursor>,
@@ -763,6 +816,16 @@ impl TaskWindows {
             .map(|task| task.package_name.as_str())
     }
 
+    /// Whether the task has a window and its app keeps its focus while another window has it
+    /// (the Games page's "keep game focus").
+    pub fn keeps_focus(&self, task_id: i32) -> bool {
+        self.windows().contains(&task_id)
+            && self
+                .package_of(task_id)
+                .and_then(|package| self.app_windows.get(package))
+                .is_some_and(|app| app.keep_focus)
+    }
+
     /// The packages of the tasks that have a window, each once, in task ID order of their
     /// first window: the apps to open again once Android has started again.
     pub fn window_packages(&self) -> Vec<String> {
@@ -898,38 +961,39 @@ impl TaskWindows {
     }
 
     /// The mode and resizability `task`'s window has.
-    fn mode_of(&self, task: &Task) -> (WindowMode, bool) {
-        let fixed = self
-            .app_windows
-            .get(&task.package_name)
-            .is_some_and(|app| app.fixed_size);
+    fn mode_of(&self, task: &Task) -> (WindowMode, bool, bool) {
+        let app = self.app_windows.get(&task.package_name);
+        let fixed = app.is_some_and(|app| app.fixed_size);
         (
             WindowMode::of(
                 self.full_screen_place_of(task) == Some(FullScreenPlace::Screen),
                 task.picture_in_picture,
             ),
             !fixed,
+            top_edge_reveals(app, self.fullscreen_defaults),
         )
     }
 
     /// The change that tells the task's window its mode, when it differs from what it was
-    /// last told; a window that has just opened is taken to be an ordinary resizable one.
+    /// last told; a window that has just opened is taken to be an ordinary resizable one
+    /// without the top edge reveal.
     fn mode_change(&mut self, task_id: i32, opened: bool) -> Option<WindowChange> {
         let task = self.tasks.get(&task_id)?;
         let now = self.mode_of(task);
         if opened {
             self.told_modes.remove(&task_id);
         }
-        let told = self
-            .told_modes
-            .get(&task_id)
-            .copied()
-            .unwrap_or((WindowMode::Normal, true));
+        let told =
+            self.told_modes
+                .get(&task_id)
+                .copied()
+                .unwrap_or((WindowMode::Normal, true, false));
         self.told_modes.insert(task_id, now);
         (told != now).then_some(WindowChange::Mode {
             task_id,
             mode: now.0,
             resizable: now.1,
+            top_edge_reveal: now.2,
         })
     }
 
@@ -1293,7 +1357,18 @@ impl TaskWindows {
                                 title,
                             });
                         }
-                        if let Some((width, height)) = follow {
+                        // Another activity on top may have the window turn, or the one it
+                        // turned for may have finished, which takes it back.
+                        if let Some((width, height)) =
+                            self.activity_switched(&previous, task, follow)
+                        {
+                            changes.push(WindowChange::Turn {
+                                task_id: task.task_id,
+                                width,
+                                height,
+                            });
+                            self.retell_size(task.task_id);
+                        } else if let Some((width, height)) = follow {
                             changes.push(WindowChange::Resize {
                                 task_id: task.task_id,
                                 width,
@@ -1319,6 +1394,10 @@ impl TaskWindows {
                 self.cursors.remove(task_id);
                 self.bands.remove(task_id);
                 self.told_full_screen.remove(task_id);
+                self.returns.remove(task_id);
+                self.told_returns.remove(task_id);
+                self.rooms.remove(task_id);
+                self.told_turns.remove(task_id);
                 if self.pending.remove(task_id).is_some() {
                     self.closing.remove(task_id);
                     self.tasks.remove(task_id);
@@ -1624,6 +1703,42 @@ impl TaskWindows {
         request.into_iter().collect()
     }
 
+    /// The task's window keeps the size the desktop gave it from now on (`held`: it is
+    /// maximised, snapped or full screen), or takes its frames' size again. A window that
+    /// keeps its size and whose task did not take it within
+    /// [`SETTLE`] asks for it once more ([`Self::tick`]).
+    pub fn window_held(&mut self, task_id: i32, held: bool) {
+        if !self.has_window(task_id) {
+            return;
+        }
+        if let Some(sizing) = self.sizes.get_mut(&task_id) {
+            sizing.set_held(held);
+        }
+        // Maximised or snapped, the window keeps the place the user chose for it: it does not
+        // turn back either when the activity it turned for finishes. A window that fills the
+        // screen for its app's request is held too, and keeps what it turned for.
+        let asks = self
+            .tasks
+            .get(&task_id)
+            .is_some_and(Task::asks_for_full_screen);
+        if held && !asks {
+            if let Some(returns) = self.returns.get_mut(&task_id) {
+                returns.retain(|r| r.sized_for == SizedFor::FullScreen);
+            }
+        }
+    }
+
+    /// The largest client area the task's window can have within its monitor's work area, with
+    /// its frame around it, is `room` pixels now: it opened, moved to another monitor, or the
+    /// work area or the scale changed. A window that turns takes no more than this, nor does
+    /// the size its task is told in advance for a turn ([`Self::reconfigures`]).
+    pub fn window_room(&mut self, task_id: i32, room: (u32, u32)) {
+        if !self.has_window(task_id) || self.overlays.contains_key(&task_id) {
+            return;
+        }
+        self.rooms.insert(task_id, (room.0.max(1), room.1.max(1)));
+    }
+
     /// The task's window is on a monitor of `dpi` now. Returns what the window must hear (the
     /// scale it shows its task at until the task draws at that monitor's density, or for good
     /// for a task that keeps its density). The density itself is asked for when the move ends
@@ -1699,7 +1814,9 @@ impl TaskWindows {
     }
 
     /// Time has passed: the windows whose task did not take the size they asked for take the
-    /// task's size instead.
+    /// task's size instead. A window that keeps the size the desktop gave it ([`Self::window_held`])
+    /// asks for it once more first ([`Self::reconfigures`] sends the request), and takes the
+    /// task's size only if the second request goes unanswered too.
     pub fn tick(&mut self, now: Instant) -> Vec<WindowChange> {
         let mut changes = Vec::new();
         // A guest that did not give a task its start size in time: its window opens at the
@@ -1728,6 +1845,12 @@ impl TaskWindows {
             }
             let scale = sizing.scale();
             let tick = sizing.tick(now);
+            if let Some((width, height)) = sizing.take_given_up() {
+                self.notes.push(format!(
+                    "task {task_id}: Android did not take {width}x{height}, its window's size, \
+                     though asked twice; the task is reconfigured at the size it has"
+                ));
+            }
             if sizing.scale() != scale {
                 // A window that waited for its task's new density in vain shows it 1:1.
                 rescaled.push(*task_id);
@@ -1751,6 +1874,33 @@ impl TaskWindows {
         self.track_frames(&changes)
     }
 
+    /// When [`tick`](Self::tick) or [`reconfigures`](Self::reconfigures) has something to do
+    /// next if nothing else happens: the earliest of a start size the guest has had
+    /// [`SETTLE`] to give, a window's own timers ([`WindowSizing::next_due`]) and a window's
+    /// next ask for its frame. `None` while everything waits for an event: a look after each
+    /// event does what that event made due.
+    pub fn next_due(&self) -> Option<Instant> {
+        let mut due = None;
+        for pending in self.pending.values() {
+            earliest(&mut due, pending.asked.map(|asked| asked + SETTLE));
+        }
+        for (task_id, sizing) in &self.sizes {
+            if self.closing.contains(task_id) || !self.tasks.contains_key(task_id) {
+                continue;
+            }
+            earliest(&mut due, sizing.next_due());
+        }
+        if self.drawn.is_some() {
+            earliest(
+                &mut due,
+                self.frame_requests.next_due(|task_id| {
+                    self.displays.contains_key(&task_id) && self.has_window(task_id)
+                }),
+            );
+        }
+        due
+    }
+
     /// The requests that reconfigure each task for a size its window gave it live outside a
     /// drag (a maximise, a snap), now that the task has taken it, and that give the caption
     /// inset again, in the task's pixels, to a task whose window shows it at another scale
@@ -1765,6 +1915,8 @@ impl TaskWindows {
                 .filter_map(|task_id| self.recaption(task_id)),
         );
         requests.extend(self.full_screen_requests());
+        requests.extend(self.return_size_requests());
+        requests.extend(self.turn_size_requests());
         requests.append(&mut self.queued);
         // An overlay of a forced app whose task took another density, or whose app the user
         // set to another mode, may be drawn at its monitor's density now, or at its app's again.
@@ -1856,6 +2008,213 @@ impl TaskWindows {
             .is_some_and(Task::asks_for_full_screen)
     }
 
+    /// Whether `task`'s window fills its monitor for a clear request of its app to fill the
+    /// screen: the window takes another size for the activity that asks.
+    fn fills_screen_for(&self, task: &Task) -> bool {
+        task.fullscreen_request == FullScreenRequest::Explicit
+            && self.full_screen_place_of(task) == Some(FullScreenPlace::Screen)
+    }
+
+    /// What another activity on top of the task changes in its window's size, now that the
+    /// guest reports `task` after `previous`. Returns the client size the window turns to, in
+    /// its pixels, when it turns.
+    ///
+    /// - A clear request to fill the screen, shown on the whole screen: the task is to return to
+    ///   the size it had before when the activity that asked finishes, so that the activity
+    ///   below comes back unchanged and is not relaunched. The window itself follows the full
+    ///   screen as before.
+    /// - An activity that declares another fixed orientation than the window has: the window
+    ///   turns, and the task returns to the size it had when that activity finishes. A window
+    ///   that is maximised or snapped (it keeps the size the desktop gave it), dragged, in
+    ///   picture-in-picture or asked to fill the screen does not turn.
+    /// - The guest gave the task the size it was told in advance for a turn, as an activity of
+    ///   the other orientation started on it: the window turns to that size.
+    /// - The guest gave the task the size from before the turn, as the activity the window
+    ///   turned for finished: the window turns back.
+    ///
+    /// `follow` is the client size the window takes for a size the guest gave its task on its
+    /// own, not one the window asked for.
+    fn activity_switched(
+        &mut self,
+        previous: &Task,
+        task: &Task,
+        follow: Option<(u32, u32)>,
+    ) -> Option<(u32, u32)> {
+        let task_id = task.task_id;
+        let was_full = self.fills_screen_for(previous);
+        let is_full = self.fills_screen_for(task);
+        let size = window_size(&task.bounds);
+        let returns = self.returns.entry(task_id).or_default();
+        if is_full && !was_full {
+            returns.push(ReturnSize {
+                sized_for: SizedFor::FullScreen,
+                size: window_size(&previous.bounds),
+            });
+            return None;
+        }
+        if was_full && !is_full {
+            // The request ended: the activity that asked finished, and the guest returned the
+            // task before the one below resumed, or the app ended it. Either way its window
+            // leaves the full screen as before, and the size is no longer the one to return to.
+            if let Some(at) = returns
+                .iter()
+                .rposition(|r| r.sized_for == SizedFor::FullScreen)
+            {
+                returns.truncate(at);
+            }
+            return None;
+        }
+        if is_full || task.asks_for_full_screen() || task.picture_in_picture {
+            return None;
+        }
+        let scale = self.scale_of(task_id);
+        let returns = self.returns.entry(task_id).or_default();
+        let before = window_size(&previous.bounds);
+        if let Some(top) = returns.last().copied() {
+            if let SizedFor::Orientation(turned) = top.sized_for {
+                // By the size's shape rather than the orientation the guest reports, which may
+                // reach the host a report after the size.
+                if orientation_of(size) != turned && size == top.size && size != before {
+                    returns.pop();
+                    return Some(to_window_size(size, scale));
+                }
+            }
+        }
+        // The guest gave the task, on its own, the size it was told in advance as an activity
+        // of the other orientation started on it, before that activity was first laid out: the
+        // window turns to the size the guest reports, which the activity already has. A window
+        // that turned itself first asked the guest for its new size, which is no turn of the
+        // guest's.
+        let shape = orientation_of(size);
+        if let Some(view) = follow {
+            if shape != TaskOrientation::Unspecified
+                && orientation_of(before) != shape
+                && self.told_turns.get(&task_id) == Some(&size)
+            {
+                self.returns.entry(task_id).or_default().push(ReturnSize {
+                    sized_for: SizedFor::Orientation(shape),
+                    size: before,
+                });
+                return Some(view);
+            }
+        }
+        if task.orientation == previous.orientation
+            || task.orientation == TaskOrientation::Unspecified
+        {
+            return None;
+        }
+        let sizing = self.sizes.get(&task_id)?;
+        if sizing.held() || sizing.is_dragging() {
+            return None;
+        }
+        let shape = orientation_of(sizing.view());
+        if shape == task.orientation || shape == TaskOrientation::Unspecified {
+            return None;
+        }
+        let turned = self.turned_view(task_id)?;
+        self.returns.entry(task_id).or_default().push(ReturnSize {
+            sized_for: SizedFor::Orientation(task.orientation),
+            size: before,
+        });
+        Some(turned)
+    }
+
+    /// The client size `task_id`'s window takes when it turns: its client area on its side,
+    /// within what the guest can draw and within its monitor's work area, its shape kept.
+    fn turned_view(&self, task_id: i32) -> Option<(u32, u32)> {
+        let sizing = self.sizes.get(&task_id)?;
+        let view = sizing.view();
+        let mut turned = (view.1, view.0);
+        if let Some(max) = sizing.max_client_size() {
+            turned = fit_within(turned, max);
+        }
+        if let Some(room) = self.rooms.get(&task_id) {
+            turned = fit_within(turned, *room);
+        }
+        Some(turned)
+    }
+
+    /// The size, in its pixels, `task_id` is to take when an activity that declares a fixed
+    /// orientation its size does not have starts on it, so that the window turns without that
+    /// activity being relaunched; `None` while the window may not turn. It does not turn while
+    /// it keeps the size the desktop gave it (maximised, snapped, full screen), while the user
+    /// drags it, in picture-in-picture, while its app asks to fill the screen, or when it is
+    /// square.
+    fn turn_size(&self, task_id: i32) -> Option<(u32, u32)> {
+        let task = self.tasks.get(&task_id)?;
+        let sizing = self.sizes.get(&task_id)?;
+        if sizing.held()
+            || sizing.is_dragging()
+            || task.picture_in_picture
+            || task.asks_for_full_screen()
+            || orientation_of(sizing.view()) == TaskOrientation::Unspecified
+        {
+            return None;
+        }
+        let turned = self.turned_view(task_id)?;
+        let scale = sizing.scale();
+        // The task's size, shown at the window's scale, must not come back larger than the
+        // window may be, or the window would shrink and ask the task for another size.
+        let length = |window: u32| {
+            let mut length = to_task_length(window, scale).max(1);
+            while length > 1 && to_window_size((length, length), scale).0 > window {
+                length -= 1;
+            }
+            length
+        };
+        Some((length(turned.0), length(turned.1)))
+    }
+
+    /// The requests that give each task with a window the size it takes when an activity of the
+    /// other orientation starts on it ([`Self::turn_size`]), when that differs from what it was
+    /// last told; 0 by 0 while its window may not turn.
+    fn turn_size_requests(&mut self) -> Vec<TaskRequest> {
+        let mut requests = Vec::new();
+        for task_id in self.windows() {
+            if self.overlays.contains_key(&task_id) {
+                continue;
+            }
+            let wanted = self.turn_size(task_id).unwrap_or((0, 0));
+            let told = self.told_turns.get(&task_id).copied().unwrap_or((0, 0));
+            if told != wanted {
+                self.told_turns.insert(task_id, wanted);
+                requests.push(TaskRequest::SetTurnSize {
+                    task_id,
+                    width: wanted.0,
+                    height: wanted.1,
+                });
+            }
+        }
+        requests
+    }
+
+    /// The requests that give each task with a window the size it returns to when the activity
+    /// on top of it finishes, when that differs from what it was last told: the size from
+    /// before its window took another size for that activity, or none.
+    fn return_size_requests(&mut self) -> Vec<TaskRequest> {
+        let mut requests = Vec::new();
+        for task_id in self.windows() {
+            if self.overlays.contains_key(&task_id) {
+                continue;
+            }
+            let wanted = self
+                .returns
+                .get(&task_id)
+                .and_then(|returns| returns.last())
+                .map_or((0, 0), |r| r.size);
+            let told = self.told_returns.get(&task_id).copied().unwrap_or((0, 0));
+            if told != wanted {
+                self.told_returns.insert(task_id, wanted);
+                requests.push(TaskRequest::SetReturnSize {
+                    task_id,
+                    width: wanted.0,
+                    height: wanted.1,
+                });
+            }
+        }
+        requests
+    }
+
     fn size_reconfigures(&mut self, now: Instant) -> Vec<TaskRequest> {
         let mut requests = Vec::new();
         let forced: BTreeMap<i32, bool> = self
@@ -1893,6 +2252,18 @@ impl TaskWindows {
             requests.extend(sizing.settle(now));
             // The guest's display grew under a window it was too small for.
             requests.extend(sizing.limit_grown(now));
+            // A window that keeps its size asks once more for the size its task did not take.
+            if let Some(retry) = sizing.retry() {
+                if let TaskRequest::Resize { width, height, .. } = retry {
+                    self.notes.push(format!(
+                        "task {task_id}: Android did not take {width}x{height} within {} s; its \
+                         window keeps that size (maximised, snapped or full screen), so it is \
+                         asked once more",
+                        SETTLE.as_secs()
+                    ));
+                }
+                requests.push(retry);
+            }
             requests.extend(sizing.reconfigure(now));
         }
         requests
@@ -1922,6 +2293,9 @@ impl TaskWindows {
         self.cursors.clear();
         self.bands.clear();
         self.told_full_screen.clear();
+        self.returns.clear();
+        self.told_returns.clear();
+        self.told_turns.clear();
         self.overlays.clear();
         self.frame_requests.clear();
         // The service that comes back may have a guest that was never told.
@@ -1960,6 +2334,10 @@ impl TaskWindows {
         self.frame_requests
             .retain(|task_id| present.contains(&task_id));
         self.told_full_screen.clear();
+        self.returns.retain(|task_id, _| present.contains(task_id));
+        // The guest that the new watch reads may have lost what it was told.
+        self.told_returns.clear();
+        self.told_turns.clear();
         // A new watch may be of an Android that started again and was never told.
         self.told_below_title_bar = None;
         self.displays.clear();
@@ -2800,6 +3178,23 @@ mod tests {
     }
 
     #[test]
+    fn nfr3_a_window_whose_task_has_not_taken_its_size_is_due_once_when_its_time_is_up() {
+        use super::super::window_sizing::SETTLE;
+        let mut windows = TaskWindows::new();
+        windows.apply(&updated(1, "Clock"));
+        assert_eq!(windows.next_due(), None, "nothing waits");
+        let now = Instant::now();
+        windows.window_resized(1, (900, 1000), now);
+        windows.apply(&TaskEvent::Updated(task(1, "Clock", 850, 1000)));
+        assert_eq!(windows.next_due(), Some(now + SETTLE));
+        // A look before then changes nothing, and the time stays.
+        assert!(windows.tick(now + SETTLE / 2).is_empty());
+        assert_eq!(windows.next_due(), Some(now + SETTLE));
+        assert!(!windows.tick(now + SETTLE).is_empty());
+        assert_eq!(windows.next_due(), None, "done, nothing waits");
+    }
+
+    #[test]
     fn fr4_a_maximised_window_reconfigures_its_task_once_the_task_has_its_size() {
         let mut windows = TaskWindows::new();
         windows.apply(&updated(1, "Clock"));
@@ -2823,6 +3218,85 @@ mod tests {
         windows.apply(&TaskEvent::Updated(task(1, "Clock", 700, 1000)));
         windows.user_closed(1);
         assert_eq!(windows.reconfigures(now), vec![]);
+    }
+
+    #[test]
+    fn fr4_a_maximised_window_whose_task_did_not_take_its_size_asks_for_it_once_more() {
+        let resize = |(width, height), live| TaskRequest::Resize {
+            task_id: 1,
+            width,
+            height,
+            live,
+        };
+        // A task window of 1270x1009 that the user maximises to 2880x1704, whose task Android
+        // does not give that size within SETTLE.
+        let maximised = |now| {
+            let mut windows = TaskWindows::new();
+            windows.apply(&TaskEvent::Updated(task(1, "Clock", 1270, 1009)));
+            windows.window_held(1, true);
+            assert_eq!(
+                windows.window_resized(1, (2880, 1704), now),
+                vec![resize((2880, 1704), true)]
+            );
+            assert_eq!(windows.reconfigures(now), vec![]);
+            windows
+        };
+        let now = Instant::now();
+        let again = now + SETTLE;
+
+        // The window keeps its size, and Android is asked for it once more.
+        let mut windows = maximised(now);
+        assert_eq!(windows.tick(again), vec![]);
+        assert_eq!(
+            windows.reconfigures(again),
+            vec![resize((2880, 1704), true)]
+        );
+        assert_eq!(windows.reconfigures(again), vec![]);
+        // Android takes it this time: the task is reconfigured at the window's size.
+        windows.apply(&TaskEvent::Updated(task(1, "Clock", 2880, 1704)));
+        assert_eq!(
+            windows.reconfigures(again),
+            vec![resize((2880, 1704), false)]
+        );
+        assert_eq!(windows.reconfigures(again + SETTLE), vec![]);
+
+        // Unanswered a second time, it ends as it did before: the window is given the task's
+        // size and the task is reconfigured at it, and nothing more is asked.
+        let mut windows = maximised(now);
+        windows.tick(again);
+        assert_eq!(
+            windows.reconfigures(again),
+            vec![resize((2880, 1704), true)]
+        );
+        assert!(windows
+            .tick(again + SETTLE)
+            .contains(&WindowChange::Resize {
+                task_id: 1,
+                width: 1270,
+                height: 1009
+            }));
+        assert_eq!(
+            windows.reconfigures(again + SETTLE),
+            vec![resize((1270, 1009), false)]
+        );
+        assert_eq!(windows.tick(again + SETTLE * 2), vec![]);
+        assert_eq!(windows.reconfigures(again + SETTLE * 2), vec![]);
+
+        // A window that does not keep its size takes its task's at once, as before.
+        let mut windows = TaskWindows::new();
+        windows.apply(&TaskEvent::Updated(task(1, "Clock", 1270, 1009)));
+        windows.window_held(1, true);
+        windows.window_held(1, false);
+        windows.window_resized(1, (2880, 1704), now);
+        assert!(windows.tick(again).contains(&WindowChange::Resize {
+            task_id: 1,
+            width: 1270,
+            height: 1009
+        }));
+        assert_eq!(
+            windows.reconfigures(again),
+            vec![resize((1270, 1009), false)]
+        );
     }
 
     #[test]
@@ -3731,6 +4205,7 @@ mod tests {
             task_id: 1,
             mode: WindowMode::Normal,
             resizable: false,
+            top_edge_reveal: false,
         }));
         // Resetting the app's settings lets its window be resized again at once.
         assert_eq!(
@@ -3739,8 +4214,52 @@ mod tests {
                 task_id: 1,
                 mode: WindowMode::Normal,
                 resizable: true,
+                top_edge_reveal: false,
             }]
         );
+    }
+
+    #[test]
+    fn fr30_the_top_edge_reveal_setting_reaches_open_windows_and_each_app_can_override_it() {
+        let mode = |top_edge_reveal: bool| WindowChange::Mode {
+            task_id: 1,
+            mode: WindowMode::Normal,
+            resizable: true,
+            top_edge_reveal,
+        };
+        let mut windows = TaskWindows::new();
+        windows.set_app_windows(&[]);
+        // Off by default: a window that opens needs no word of it.
+        let opened = windows.apply(&updated(1, "Game"));
+        assert!(!opened
+            .iter()
+            .any(|change| matches!(change, WindowChange::Mode { .. })));
+        // Turned on for every app, the window open already hears it at once, before any F11,
+        // so it knows what to do once it fills its monitor.
+        let everyone = FullScreenDefaults {
+            top_edge_reveal: true,
+            ..FullScreenDefaults::default()
+        };
+        assert_eq!(windows.set_full_screen_defaults(everyone), vec![mode(true)]);
+        // The same choice again tells it nothing.
+        assert!(windows.set_full_screen_defaults(everyone).is_empty());
+        // The app's own choice wins over the choice for every app.
+        let off = AppWindowSettings {
+            package_name: "com.example.app1".into(),
+            top_edge_reveal: Some(false),
+            ..AppWindowSettings::default()
+        };
+        assert_eq!(windows.set_app_windows(&[off]), vec![mode(false)]);
+        // Back to following the choice for every app.
+        assert_eq!(windows.set_app_windows(&[]), vec![mode(true)]);
+        // An app turned on while every other app stays off.
+        windows.set_full_screen_defaults(FullScreenDefaults::default());
+        let on = AppWindowSettings {
+            package_name: "com.example.app1".into(),
+            top_edge_reveal: Some(true),
+            ..AppWindowSettings::default()
+        };
+        assert_eq!(windows.set_app_windows(&[on]), vec![mode(true)]);
     }
 
     #[test]
@@ -3796,6 +4315,7 @@ mod tests {
                 task_id: 1,
                 mode: WindowMode::Fullscreen,
                 resizable: true,
+                top_edge_reveal: false,
             }]
         );
     }
@@ -3815,6 +4335,7 @@ mod tests {
                 task_id: 1,
                 mode: WindowMode::Fullscreen,
                 resizable: true,
+                top_edge_reveal: false,
             }));
         // The app's own choice wins over the default, at once for the window open already.
         let package = windows.package_of(1).unwrap().to_string();
@@ -3828,6 +4349,7 @@ mod tests {
                 task_id: 1,
                 mode: WindowMode::Normal,
                 resizable: true,
+                top_edge_reveal: false,
             }]
         );
     }
@@ -3866,6 +4388,7 @@ mod tests {
         windows.set_full_screen_defaults(crate::app_windows::FullScreenDefaults {
             fullscreen: FullScreenPlace::Window,
             immersive: FullScreenPlace::Window,
+            ..crate::app_windows::FullScreenDefaults::default()
         });
         assert!(windows.reconfigures(now).is_empty());
         windows.set_full_screen_defaults(crate::app_windows::FullScreenDefaults::default());
@@ -3892,6 +4415,7 @@ mod tests {
                 task_id: 1,
                 mode: WindowMode::Fullscreen,
                 resizable: true,
+                top_edge_reveal: false,
             }]
         );
         let pip = Task {
@@ -3904,6 +4428,7 @@ mod tests {
                 task_id: 1,
                 mode: WindowMode::PictureInPicture,
                 resizable: true,
+                top_edge_reveal: false,
             }]
         );
         assert_eq!(
@@ -3912,8 +4437,347 @@ mod tests {
                 task_id: 1,
                 mode: WindowMode::Normal,
                 resizable: true,
+                top_edge_reveal: false,
             }]
         );
+    }
+
+    /// Task 30 of 3DMark as the guest reports it: a window of `width` x `height`, its top
+    /// activity locked to `orientation`, asking for `request`. The first screen is portrait,
+    /// the benchmark launcher declares landscape (which Android 17 ignores on a large screen
+    /// because of the app's target SDK, but still reports), and the workload asks to fill the
+    /// screen through its full screen theme.
+    fn dmark(
+        width: i32,
+        height: i32,
+        orientation: TaskOrientation,
+        request: crate::tasks::FullScreenRequest,
+    ) -> TaskEvent {
+        TaskEvent::Updated(Task {
+            orientation,
+            fullscreen_request: request,
+            density_dpi: 196,
+            max_width: 4096,
+            max_height: 2304,
+            ..task(30, "3DMark", width, height)
+        })
+    }
+
+    fn returns_to(task_id: i32, width: u32, height: u32) -> TaskRequest {
+        TaskRequest::SetReturnSize {
+            task_id,
+            width,
+            height,
+        }
+    }
+
+    fn sizes_asked(requests: &[TaskRequest]) -> Vec<TaskRequest> {
+        requests
+            .iter()
+            .filter(|request| matches!(request, TaskRequest::Resize { .. }))
+            .cloned()
+            .collect()
+    }
+
+    fn turns(changes: &[WindowChange]) -> Vec<WindowChange> {
+        changes
+            .iter()
+            .filter(|change| matches!(change, WindowChange::Turn { .. }))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn fr30_an_activity_with_another_fixed_orientation_turns_the_window() {
+        use crate::tasks::FullScreenRequest::None as Asks;
+        use TaskOrientation::{Landscape, Unspecified};
+        let now = Instant::now();
+        let mut windows = TaskWindows::new();
+        // The portrait first screen opens a portrait window.
+        windows.apply(&dmark(671, 1197, Unspecified, Asks));
+        windows.reconfigures(now);
+        // The launcher, locked to landscape, comes to the top: the window turns.
+        let changes = windows.apply(&dmark(671, 1197, Landscape, Asks));
+        assert_eq!(
+            turns(&changes),
+            vec![WindowChange::Turn {
+                task_id: 30,
+                width: 1197,
+                height: 671,
+            }]
+        );
+        // The guest hears the size the task returns to when the launcher finishes.
+        assert!(windows
+            .reconfigures(now)
+            .contains(&returns_to(30, 671, 1197)));
+        // The turned window asks the task for its size, which the guest gives it.
+        assert_eq!(
+            windows.window_resized(30, (1197, 671), now),
+            vec![TaskRequest::Resize {
+                task_id: 30,
+                width: 1197,
+                height: 671,
+                live: true,
+            }]
+        );
+        assert!(turns(&windows.apply(&dmark(1197, 671, Landscape, Asks))).is_empty());
+        windows.reconfigures(now);
+        // The user resizes the window while the launcher is on top: their size holds.
+        assert_eq!(
+            sizes_asked(&windows.window_resized(30, (1400, 700), now)),
+            vec![TaskRequest::Resize {
+                task_id: 30,
+                width: 1400,
+                height: 700,
+                live: true,
+            }]
+        );
+        assert!(turns(&windows.apply(&dmark(1400, 700, Landscape, Asks))).is_empty());
+        windows.reconfigures(now);
+        // The launcher finishes: the guest gave the task its size from before the turn before
+        // the first screen showed, and the window turns back to it.
+        let changes = windows.apply(&dmark(671, 1197, Unspecified, Asks));
+        assert_eq!(
+            turns(&changes),
+            vec![WindowChange::Turn {
+                task_id: 30,
+                width: 671,
+                height: 1197,
+            }]
+        );
+        assert!(!changes
+            .iter()
+            .any(|change| matches!(change, WindowChange::Resize { .. })));
+        let requests = windows.reconfigures(now);
+        assert!(requests.contains(&returns_to(30, 0, 0)), "{requests:?}");
+        assert!(sizes_asked(&windows.window_resized(30, (671, 1197), now)).is_empty());
+
+        // A maximized or snapped window keeps the size the desktop gave it: it does not turn.
+        let mut windows = TaskWindows::new();
+        windows.apply(&dmark(671, 1197, Unspecified, Asks));
+        windows.reconfigures(now);
+        windows.window_held(30, true);
+        let changes = windows.apply(&dmark(671, 1197, Landscape, Asks));
+        assert!(turns(&changes).is_empty(), "{changes:?}");
+        assert!(!windows
+            .reconfigures(now)
+            .iter()
+            .any(|request| matches!(request, TaskRequest::SetReturnSize { .. })));
+
+        // A window that is maximized after it turned keeps that place when the activity it
+        // turned for finishes, and the guest is told no size to return to.
+        let mut windows = TaskWindows::new();
+        windows.apply(&dmark(671, 1197, Unspecified, Asks));
+        windows.reconfigures(now);
+        windows.apply(&dmark(671, 1197, Landscape, Asks));
+        assert!(windows
+            .reconfigures(now)
+            .contains(&returns_to(30, 671, 1197)));
+        windows.window_held(30, true);
+        assert!(windows.reconfigures(now).contains(&returns_to(30, 0, 0)));
+    }
+
+    fn turns_to(task_id: i32, width: u32, height: u32) -> TaskRequest {
+        TaskRequest::SetTurnSize {
+            task_id,
+            width,
+            height,
+        }
+    }
+
+    fn turn_sizes(requests: &[TaskRequest]) -> Vec<TaskRequest> {
+        requests
+            .iter()
+            .filter(|request| matches!(request, TaskRequest::SetTurnSize { .. }))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn fr30_a_launcher_of_another_orientation_is_not_relaunched_when_the_window_turns() {
+        use crate::tasks::FullScreenRequest::{Explicit, None as Asks};
+        use TaskOrientation::{Landscape, Unspecified};
+        let now = Instant::now();
+        let mut windows = TaskWindows::new();
+        // The portrait first screen opens a portrait window. The guest hears in advance the
+        // size the task takes when an activity of the other orientation starts on it: the
+        // window's client area on its side.
+        windows.apply(&dmark(671, 1197, Unspecified, Asks));
+        windows.window_room(30, (2544, 1352));
+        assert_eq!(
+            turn_sizes(&windows.reconfigures(now)),
+            vec![turns_to(30, 1197, 671)]
+        );
+        // The landscape-fixed launcher starts: Android gave the task that size before the
+        // launcher was first laid out, so the launcher starts in it. The window turns to the
+        // size the guest reports, about its centre.
+        let changes = windows.apply(&dmark(1197, 671, Landscape, Asks));
+        assert_eq!(
+            turns(&changes),
+            vec![WindowChange::Turn {
+                task_id: 30,
+                width: 1197,
+                height: 671,
+            }]
+        );
+        assert!(!changes
+            .iter()
+            .any(|change| matches!(change, WindowChange::Resize { .. })));
+        // Android is asked for no other size, which would relaunch the launcher: not when the
+        // window has turned and reports its size, nor afterwards.
+        let requests = windows.reconfigures(now);
+        assert!(sizes_asked(&requests).is_empty(), "{requests:?}");
+        assert!(
+            requests.contains(&returns_to(30, 671, 1197)),
+            "{requests:?}"
+        );
+        assert_eq!(turn_sizes(&requests), vec![turns_to(30, 671, 1197)]);
+        assert!(windows.window_resized(30, (1197, 671), now).is_empty());
+        assert!(sizes_asked(&windows.reconfigures(now + SETTLE)).is_empty());
+        assert_eq!(windows.task_size(30), Some((1197, 671)));
+        // The workload fills the screen and finishes: the task returns to the launcher's size
+        // as before, and the window may turn again only once it no longer fills the screen.
+        windows.apply(&dmark(1197, 671, Landscape, Explicit));
+        windows.window_held(30, true);
+        assert_eq!(
+            turn_sizes(&windows.reconfigures(now)),
+            vec![turns_to(30, 0, 0)]
+        );
+        windows.window_resized(30, (4090, 2300), now);
+        windows.apply(&dmark(4090, 2300, Landscape, Explicit));
+        windows.reconfigures(now);
+        let changes = windows.apply(&dmark(1197, 671, Landscape, Asks));
+        assert!(turns(&changes).is_empty(), "{changes:?}");
+        windows.window_held(30, false);
+        assert!(windows.window_resized(30, (1197, 671), now).is_empty());
+        let requests = windows.reconfigures(now);
+        assert!(sizes_asked(&requests).is_empty(), "{requests:?}");
+        assert_eq!(turn_sizes(&requests), vec![turns_to(30, 671, 1197)]);
+        // The launcher finishes: the task returns to the first screen's size, and the window
+        // turns back.
+        let changes = windows.apply(&dmark(671, 1197, Unspecified, Asks));
+        assert_eq!(
+            turns(&changes),
+            vec![WindowChange::Turn {
+                task_id: 30,
+                width: 671,
+                height: 1197,
+            }]
+        );
+
+        // The guest may report the size a report before the launcher's orientation: the window
+        // turns all the same, and the task returns to its size when the launcher finishes.
+        let mut windows = TaskWindows::new();
+        windows.apply(&dmark(671, 1197, Unspecified, Asks));
+        windows.reconfigures(now);
+        let changes = windows.apply(&dmark(1197, 671, Unspecified, Asks));
+        assert_eq!(
+            turns(&changes),
+            vec![WindowChange::Turn {
+                task_id: 30,
+                width: 1197,
+                height: 671,
+            }]
+        );
+        assert!(turns(&windows.apply(&dmark(1197, 671, Landscape, Asks))).is_empty());
+        assert!(windows
+            .reconfigures(now)
+            .contains(&returns_to(30, 671, 1197)));
+
+        // A large landscape window turns within its monitor's work area: the size the guest is
+        // told in advance is the one the window can take, so it asks for no other.
+        let mut windows = TaskWindows::new();
+        windows.apply(&dmark(2000, 1100, Unspecified, Asks));
+        windows.window_room(30, (2544, 1352));
+        assert_eq!(
+            turn_sizes(&windows.reconfigures(now)),
+            vec![turns_to(30, 744, 1352)]
+        );
+
+        // A maximized or snapped window does not turn: the guest is told no size to turn to.
+        let mut windows = TaskWindows::new();
+        windows.apply(&dmark(671, 1197, Unspecified, Asks));
+        windows.reconfigures(now);
+        windows.window_held(30, true);
+        assert_eq!(
+            turn_sizes(&windows.reconfigures(now)),
+            vec![turns_to(30, 0, 0)]
+        );
+        // Nor while the user drags it.
+        windows.window_held(30, false);
+        assert_eq!(
+            turn_sizes(&windows.reconfigures(now)),
+            vec![turns_to(30, 1197, 671)]
+        );
+        windows.window_dragging(30, true, now);
+        assert_eq!(
+            turn_sizes(&windows.reconfigures(now)),
+            vec![turns_to(30, 0, 0)]
+        );
+    }
+
+    #[test]
+    fn fr30_a_finished_full_screen_activity_returns_the_task_before_the_one_below_shows() {
+        use crate::tasks::FullScreenRequest::{Explicit, None as Asks};
+        use TaskOrientation::{Landscape, Unspecified};
+        let now = Instant::now();
+        let mut windows = TaskWindows::new();
+        windows.apply(&dmark(671, 1197, Unspecified, Asks));
+        windows.reconfigures(now);
+        // The launcher shows in a landscape window.
+        let changes = windows.apply(&dmark(671, 1197, Landscape, Asks));
+        assert_eq!(
+            turns(&changes),
+            vec![WindowChange::Turn {
+                task_id: 30,
+                width: 1197,
+                height: 671,
+            }]
+        );
+        windows.window_resized(30, (1197, 671), now);
+        windows.apply(&dmark(1197, 671, Landscape, Asks));
+        windows.reconfigures(now);
+        // The workload asks to fill the screen: the window fills its monitor as before, and the
+        // guest hears the launcher's landscape size to return the task to when it finishes.
+        let changes = windows.apply(&dmark(1197, 671, Landscape, Explicit));
+        assert!(changes.contains(&WindowChange::Mode {
+            task_id: 30,
+            mode: WindowMode::Fullscreen,
+            resizable: true,
+            top_edge_reveal: false,
+        }));
+        assert!(turns(&changes).is_empty());
+        assert!(windows
+            .reconfigures(now)
+            .contains(&returns_to(30, 1197, 671)));
+        // Full screen as the settings say: the task takes the monitor's size.
+        windows.window_held(30, true);
+        windows.window_resized(30, (4090, 2300), now);
+        windows.apply(&dmark(4090, 2300, Landscape, Explicit));
+        windows.reconfigures(now);
+        // The workload finishes. The guest gave the task the launcher's size before the
+        // launcher resumed, so the launcher shows at the size it had: it is never relaunched.
+        let changes = windows.apply(&dmark(1197, 671, Landscape, Asks));
+        assert!(changes.contains(&WindowChange::Mode {
+            task_id: 30,
+            mode: WindowMode::Normal,
+            resizable: true,
+            top_edge_reveal: false,
+        }));
+        assert!(turns(&changes).is_empty(), "{changes:?}");
+        // The window leaves the full screen at the launcher's landscape size, and Android is
+        // asked for no other size, which would relaunch the launcher.
+        windows.window_held(30, false);
+        assert!(windows.window_resized(30, (1197, 671), now).is_empty());
+        let requests = windows.reconfigures(now);
+        assert!(sizes_asked(&requests).is_empty(), "{requests:?}");
+        assert_eq!(windows.task_size(30), Some((1197, 671)));
+        // The launcher is on top again: it still returns the task to the first screen's size.
+        assert!(
+            requests.contains(&returns_to(30, 671, 1197)),
+            "{requests:?}"
+        );
+        assert!(windows.reconfigures(now + SETTLE).is_empty());
     }
 
     use crate::tasks::{OverlayWindow, OVERLAY_ID_BASE};
@@ -3975,6 +4839,7 @@ mod tests {
                     task_id: LYRICS,
                     mode: WindowMode::Overlay,
                     resizable: false,
+                    top_edge_reveal: false,
                 },
                 placed(158, 82, false, true),
             ]

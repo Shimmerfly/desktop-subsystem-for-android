@@ -55,6 +55,25 @@ enum Shell {
         NSWorkspace.shared.open(folder)
     }
 
+    /// Plays the boot animation in a window of its own through the app window program, without
+    /// starting Android. The program ends when the user closes the window; Foundation collects
+    /// its exit, and nothing here waits for it. Returns why it could not start, or nil.
+    static func playBootAnimation() -> String? {
+        let program = BootAnimationPreview.locate()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: program)
+        process.arguments = BootAnimationPreview.arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            return nil
+        } catch {
+            return "\(program): \(error.localizedDescription)"
+        }
+    }
+
     /// Shows `message` under `title`, with an OK button.
     static func tell(_ title: String, _ message: String) {
         let alert = NSAlert()
@@ -166,6 +185,28 @@ enum Shell {
         stamp.dateFormat = "yyyyMMdd-HHmmss"
         panel.nameFieldStringValue = "dsa-diagnostics-\(stamp.string(from: Date())).zip"
         panel.allowedContentTypes = [.zip]
+        return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+
+    /// Asks for a key map file to import; nil when the user cancels.
+    static func askKeyMapToImport() -> String? {
+        let panel = NSOpenPanel()
+        panel.title = T("GamesKeyMap_ImportTitle")
+        panel.message = T("GamesKeyMap_ImportTitle")
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+
+    /// Asks where to export the key map of `package`; nil when the user cancels.
+    static func askKeyMapExportPath(_ package: String) -> String? {
+        let panel = NSSavePanel()
+        panel.title = T("GamesKeyMap_ExportTitle")
+        panel.message = T("GamesKeyMap_ExportTitle")
+        panel.nameFieldStringValue = "\(package).keymap.json"
+        panel.allowedContentTypes = [.json]
         return panel.runModal() == .OK ? panel.url?.path : nil
     }
 

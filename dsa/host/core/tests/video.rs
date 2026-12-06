@@ -121,7 +121,7 @@ fn connect(role: Role) -> Connected {
         log: Arc::clone(&log),
     };
     let host = thread::spawn(move || {
-        let connection = listener.accept(WAIT).expect("accepts");
+        let connection = listener.accept(Some(WAIT)).expect("accepts");
         serve_connection(connection, &decoders, "dsa-host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");
@@ -347,7 +347,7 @@ fn pr4_each_packet_reaches_the_decoder_with_its_presentation_time() {
         times: Arc::clone(&times),
     };
     let host = thread::spawn(move || {
-        let connection = listener.accept(WAIT).expect("accepts");
+        let connection = listener.accept(Some(WAIT)).expect("accepts");
         serve_connection(connection, &decoders, "dsa-host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");
@@ -425,15 +425,15 @@ fn wait_for(events: &Mutex<Vec<String>>, count: usize) -> Vec<String> {
 
 #[test]
 fn nfr2_the_platform_hears_once_the_last_decoder_closed_so_it_lets_its_device_go() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use dsa_transport::Stop;
     let (listener, connector) = memory::pair();
     let events = Arc::new(Mutex::new(Vec::new()));
     let decoders: Arc<dyn VideoDecoders> = Arc::new(ReleasedDecoders {
         events: Arc::clone(&events),
     });
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let host = {
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         thread::spawn(move || {
             dsa_host_core::video::serve(
                 Box::new(listener),
@@ -474,7 +474,7 @@ fn nfr2_the_platform_hears_once_the_last_decoder_closed_so_it_lets_its_device_go
         wait_for(&events, 5),
         ["opened", "opened", "dropped", "dropped", "all closed"]
     );
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     host.join().unwrap();
 }
 
@@ -545,7 +545,7 @@ fn connect_freeing(idle_after: Duration) -> Freeing {
     let host = {
         let lines = Arc::clone(&lines);
         thread::spawn(move || {
-            let connection = listener.accept(WAIT).expect("accepts");
+            let connection = listener.accept(Some(WAIT)).expect("accepts");
             dsa_host_core::video::serve_connection_idle(
                 connection,
                 &decoders,

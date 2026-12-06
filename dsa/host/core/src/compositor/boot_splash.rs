@@ -9,12 +9,170 @@
 //! off, and draws the frames with its own 2D API.
 //!
 //! The window's visible text is gone, but what it says to a screen reader is not: the host
-//! names the window with [`crate::ui_text::caption::starting_android`].
+//! names the window with [`SplashPurpose::accessible_name`].
+//!
+//! The same window also shows the animation on its own, opened from the settings app's About
+//! page ([`SplashPurpose::Preview`]): Android is not started, the animation loops until the
+//! user closes the window, and the program that shows it ends with it. What differs between
+//! the two is [`SplashPurpose`]'s, so every host opens, names and closes the preview alike;
+//! the size, the frames, the timing, the theme and the animations-off setting are the same
+//! rules for both.
 
 use std::time::Duration;
 
+use dsa_transport::Connector;
+
+use super::boot_animation::{BootAnimation, Frame};
 use super::caption::{caption_tone, CaptionLayout, CaptionTone};
 use crate::tasks::StatusBarAppearance;
+use crate::ui_language::UiLanguage;
+
+/// The argument that makes a host's window program show the boot animation on its own
+/// ([`SplashPurpose::Preview`]) instead of an app: the settings apps start it with this.
+pub const PREVIEW_ARGUMENT: &str = "--boot-animation";
+
+/// Why the waiting window is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplashPurpose {
+    /// An app waits for Android: the window stays until the app's window shows its first
+    /// frame, then fades out over it.
+    Launch,
+    /// The boot animation on its own, from the settings app's About page: Android is not
+    /// started, it loops until the user closes the window, and the program ends with it.
+    Preview,
+}
+
+impl SplashPurpose {
+    /// The purpose `args` (a window program's arguments, without the program) ask for.
+    pub fn of(args: &[String]) -> SplashPurpose {
+        if args.iter().any(|arg| arg == PREVIEW_ARGUMENT) {
+            SplashPurpose::Preview
+        } else {
+            SplashPurpose::Launch
+        }
+    }
+
+    /// Whether the window waits for Android, which is started when it is not running.
+    pub fn starts_android(self) -> bool {
+        self == SplashPurpose::Launch
+    }
+
+    /// Whether closing the window fades it out. The fade blends the window into the app's
+    /// window under it; the preview has none, so it goes at once, as any window does.
+    pub fn fades_on_close(self) -> bool {
+        self == SplashPurpose::Launch
+    }
+
+    /// Whether Esc closes the window. The waiting window is not the user's to dismiss while
+    /// the app opens; the preview is a window the user opened to look at, and closes like a
+    /// dialog.
+    pub fn closes_on_escape(self) -> bool {
+        self == SplashPurpose::Preview
+    }
+
+    /// The window's title, which its band, the taskbar or dock and the window switcher show,
+    /// in `language`: that Android is starting while an app waits, the animation's name for
+    /// the preview. The waiting window closes when the app's own window opens, so it does not
+    /// name the app it was opened for.
+    pub fn title(self, language: UiLanguage) -> &'static str {
+        match self {
+            SplashPurpose::Launch => crate::ui_text::caption::starting_android_title(language),
+            SplashPurpose::Preview => crate::ui_text::caption::boot_animation_preview(language),
+        }
+    }
+
+    /// The taskbar or Dock item the window stands on. For both purposes it is the waiting
+    /// window's own item, never the app's: the window shows the robot head, and the app's
+    /// button appears beside it when the app's window opens.
+    pub fn taskbar_item(self) -> TaskbarItem<'static> {
+        TaskbarItem::BootSplash
+    }
+
+    /// The icon of the band's icon cell, `side` pixels square (the layout's
+    /// [`CaptionLayout::icon`], the size a task window's app icon has at that DPI), as rows of
+    /// premultiplied BGRA pixels: the green robot head, its eyes in the band's `background`.
+    /// The same for both purposes, as the preview shows the waiting window.
+    pub fn band_icon(self, side: u32, background: [u8; 3]) -> Vec<u8> {
+        super::robot_head::paint(side, Some(background))
+    }
+}
+
+/// The name the waiting window's taskbar item is told apart by: one word, which no Android
+/// package can be (a package has at least two parts), so it never matches an app's.
+pub const BOOT_SPLASH_ITEM: &str = "BootSplash";
+
+/// Which taskbar or Dock item a window stands on. A host turns [`TaskbarItem::name`] into its
+/// own identity the way it does for an app (Windows' AppUserModelID, a Linux desktop's app ID),
+/// so the waiting window gets an item of its own with the robot head, apart from the app's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskbarItem<'a> {
+    /// The app of this package: its windows share one item with the app's icon.
+    App(&'a str),
+    /// The waiting window's own item.
+    BootSplash,
+}
+
+impl TaskbarItem<'_> {
+    /// The name the host builds the item's identity from: the package, or
+    /// [`BOOT_SPLASH_ITEM`].
+    pub fn name(&self) -> &str {
+        match self {
+            TaskbarItem::App(package) => package,
+            TaskbarItem::BootSplash => BOOT_SPLASH_ITEM,
+        }
+    }
+}
+
+/// The sides of the robot icons a host that keeps an icon as images (the Dock, a desktop's
+/// icon theme) is given, from the smallest list entry to the largest Retina Dock icon.
+pub const SHELL_ICON_SIDES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
+
+impl SplashPurpose {
+    /// What the window says of itself to a screen reader in `language`: that Android is
+    /// starting, or, for the preview, which starts nothing, the animation's name.
+    pub fn accessible_name(self, language: UiLanguage) -> &'static str {
+        match self {
+            SplashPurpose::Launch => crate::ui_text::caption::starting_android(language),
+            SplashPurpose::Preview => crate::ui_text::caption::boot_animation_preview(language),
+        }
+    }
+}
+
+/// Readies Android for a waiting window opened for `purpose`, then has `waiting` show it when
+/// it has to wait. For a launch, the service at `api` is asked to start the user's Android when
+/// it is stopped, and this waits at most `timeout` for it on a watch of the status; `waiting` is
+/// called once when it has to wait. The preview starts nothing and asks the service nothing:
+/// `waiting` is called at once and `api` is never connected.
+pub fn ready_android(
+    purpose: SplashPurpose,
+    api: &mut dyn Connector,
+    build: &str,
+    timeout: Duration,
+    mut waiting: impl FnMut(),
+) -> Result<(), String> {
+    if !purpose.starts_android() {
+        waiting();
+        return Ok(());
+    }
+    crate::host_api::ensure_android_for_app(api, build, timeout, waiting)
+}
+
+/// The frame a waiting window shows first, for either purpose: the animation's frame at the
+/// moment the window opens, which is also the frame that stands still with animations off.
+pub fn first_frame(
+    animation: &BootAnimation,
+    view: (u32, u32),
+    dpi: u32,
+    dark: bool,
+    reduce_motion: bool,
+) -> Frame {
+    animation.frame(
+        animation.time_at(Duration::ZERO, reduce_motion),
+        view,
+        dpi,
+        dark,
+    )
+}
 
 /// How long the waiting window takes to fade out once the app's window is there.
 pub const CROSSFADE: Duration = Duration::from_millis(250);
@@ -108,7 +266,7 @@ pub fn window_size(dpi: u32) -> (u32, u32) {
 
 /// How long the starting window waits for the app's window after Android is ready before it
 /// fades out anyway: an app that never opens a window must not leave the logo on the screen.
-pub const APP_WINDOW_WAIT: Duration = Duration::from_secs(20);
+pub const APP_WINDOW_WAIT: Duration = Duration::from_secs(60);
 
 /// Watches the tasks for the app's first frame, for a host whose starting window lives in
 /// another process than the app's window: it fades out once a task of `package` has frames,
@@ -353,5 +511,207 @@ mod tests {
         assert!(lit(band.buttons_left() + band.button_width as i32));
         // Nothing where a maximize button would stand.
         assert!(!lit(band.buttons_left() - band.button_width as i32));
+    }
+
+    /// A local API that records every connection asked of it, and refuses each: a request
+    /// to the service cannot be made without one.
+    #[derive(Default)]
+    struct RecordingApi {
+        connections: usize,
+    }
+
+    impl Connector for RecordingApi {
+        fn connect(
+            &mut self,
+            _: Duration,
+        ) -> Result<Box<dyn dsa_transport::Connection>, dsa_transport::TransportError> {
+            self.connections += 1;
+            Err(dsa_transport::TransportError::Closed)
+        }
+    }
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    #[test]
+    fn fr17_boot_animation_preview_asks_the_local_api_for_nothing() {
+        let purpose = SplashPurpose::of(&args(&[PREVIEW_ARGUMENT]));
+        assert_eq!(purpose, SplashPurpose::Preview);
+        let mut api = RecordingApi::default();
+        let mut shown = 0;
+        let ready = ready_android(purpose, &mut api, "test", ms(1000), || shown += 1);
+        assert_eq!(ready, Ok(()));
+        assert_eq!(shown, 1, "the preview's window opens at once");
+        assert_eq!(
+            api.connections, 0,
+            "the preview asked the service for something"
+        );
+        // A launch asks the service to start Android, through the same function.
+        let launch = SplashPurpose::of(&args(&["--package", "com.example.notes"]));
+        assert_eq!(launch, SplashPurpose::Launch);
+        let mut api = RecordingApi::default();
+        let ready = ready_android(launch, &mut api, "test", ms(1000), || {});
+        assert!(ready.is_err());
+        assert!(
+            api.connections > 0,
+            "a launch must ask the service for Android"
+        );
+    }
+
+    #[test]
+    fn fr17_boot_animation_preview_shows_the_waiting_windows_animation_and_first_frame() {
+        use crate::compositor::boot_animation;
+        // One animation, the embedded file: the preview has no data of its own.
+        let animation = boot_animation::embedded().expect("the embedded animation parses");
+        let again = boot_animation::embedded().expect("the embedded animation parses");
+        assert!(std::ptr::eq(animation, again));
+        for dpi in [96, 144, 192] {
+            let view = layout(window_size(dpi), 32, dpi).view;
+            for dark in [false, true] {
+                for reduce_motion in [false, true] {
+                    let first = first_frame(animation, view, dpi, dark, reduce_motion);
+                    // The frame the waiting window draws when it opens, as it builds it.
+                    let t = animation.time_at(Duration::ZERO, reduce_motion);
+                    assert_eq!(first, animation.frame(t, view, dpi, dark));
+                    assert_eq!(first.size, window_size(dpi));
+                    assert_eq!(first.background, background(dark));
+                }
+            }
+        }
+        // With animations off the first frame stands still, and no frame clock runs.
+        assert!(animation.frame_interval(true, true).is_none());
+        // The same window rules: it opens at the waiting window's size for its DPI.
+        assert_eq!(window_size(144), (960, 540));
+    }
+
+    #[test]
+    fn fr17_boot_animation_preview_loops_until_the_user_closes_it() {
+        let animation = crate::compositor::boot_animation::embedded().expect("parses");
+        let turn = animation.loop_length();
+        // A turn later it shows the same moment again: it loops rather than ends.
+        let later = turn * 3 + ms(400);
+        let a = animation.time_at(ms(400), false);
+        let b = animation.time_at(later, false);
+        assert!((a - b).abs() < 1e-6, "{a} {b}");
+        // Shown, it keeps asking for frames; nothing in it ends the window.
+        assert!(animation.frame_interval(false, true).is_some());
+        // The user closes it with the close button or Esc, and it goes at once.
+        let preview = SplashPurpose::Preview;
+        assert!(preview.closes_on_escape());
+        assert!(!preview.fades_on_close());
+        assert!(!preview.starts_android());
+        // The waiting window of a launch keeps its fade, and Esc does not dismiss it.
+        let launch = SplashPurpose::Launch;
+        assert!(launch.fades_on_close());
+        assert!(!launch.closes_on_escape());
+        assert!(launch.starts_android());
+    }
+
+    #[test]
+    fn fr17_boot_animation_preview_is_titled_for_itself_and_says_android_does_not_start() {
+        for language in UiLanguage::ALL {
+            let title = SplashPurpose::Preview.title(language);
+            assert!(!title.trim().is_empty(), "{language:?}");
+            assert_eq!(
+                SplashPurpose::Preview.accessible_name(language),
+                title,
+                "{language:?}"
+            );
+            // A screen reader is not told that Android starts: the preview starts nothing.
+            assert_ne!(
+                SplashPurpose::Preview.accessible_name(language),
+                crate::ui_text::caption::starting_android(language)
+            );
+            // A launch is titled that Android starts, not with the app's name, and says so.
+            assert_eq!(
+                SplashPurpose::Launch.title(language),
+                crate::ui_text::caption::starting_android_title(language)
+            );
+            assert_ne!(
+                SplashPurpose::Launch.title(language),
+                SplashPurpose::Preview.title(language)
+            );
+            assert_eq!(
+                SplashPurpose::Launch.accessible_name(language),
+                crate::ui_text::caption::starting_android(language)
+            );
+        }
+    }
+
+    #[test]
+    fn fr7_boot_splash_shows_the_android_robot_and_title_in_every_language() {
+        use crate::compositor::caption::{
+            paint_title_bar, CaptionLayout, CaptionPalette, CaptionState, TitleBarContent,
+        };
+        use crate::compositor::robot_head::{self, GREEN_RGB};
+        let [r, g, b] = GREEN_RGB;
+        assert_eq!([r, g, b], [0x3D, 0xDC, 0x84]);
+        for dpi in [96, 120, 144, 192] {
+            let band = layout(window_size(dpi), 32 * dpi / 96, dpi).title_bar;
+            // The icon has the size and place a task window's app icon has in its band.
+            let task = CaptionLayout::new(band.width, band.height, dpi, 0);
+            assert_eq!(band.icon_rect(), task.icon_rect(), "{dpi}");
+            let side = band.icon;
+            for dark in [false, true] {
+                let ground = background(dark);
+                for purpose in [SplashPurpose::Launch, SplashPurpose::Preview] {
+                    // The band's icon is the robot head drawn from core's geometry at the
+                    // window's DPI, its eyes in the band's background.
+                    let icon = purpose.band_icon(side, ground);
+                    assert_eq!(icon, robot_head::paint(side, Some(ground)), "{dpi}");
+                    let face = robot_head::HEAD.coverage(side, side / 2, side * 13 / 24);
+                    assert_eq!(face, (1.0, 0.0));
+                    let at = (((side * 13 / 24) * side + side / 2) * 4) as usize;
+                    assert_eq!(&icon[at..at + 4], &[b, g, r, 255], "{dpi}");
+                }
+                // Drawn in the band where a task window draws its app's icon.
+                let icon = SplashPurpose::Launch.band_icon(side, ground);
+                let pixels = paint_title_bar(
+                    &band,
+                    dpi,
+                    &CaptionPalette::of(title_bar_tone(ground)),
+                    &CaptionState {
+                        active: true,
+                        ..CaptionState::default()
+                    },
+                    &TitleBarContent {
+                        icon: Some(&icon),
+                        ..TitleBarContent::default()
+                    },
+                );
+                let (left, top, ..) = band.icon_rect().expect("room for the icon");
+                let (x, y) = (left as u32 + side / 2, top as u32 + side * 13 / 24);
+                let at = ((y * band.width + x) * 4) as usize;
+                assert_eq!(&pixels[at..at + 4], &[b, g, r, 255], "{dpi}");
+            }
+        }
+        // The title says that Android starts, in every interface language, and it is no
+        // longer the app's name.
+        for language in UiLanguage::ALL {
+            let title = SplashPurpose::Launch.title(language);
+            assert!(!title.trim().is_empty(), "{language:?}");
+            assert!(title.contains("Android"), "{language:?}: {title}");
+            assert!(!title.contains(char::from_u32(0x2014).unwrap()));
+            if language != UiLanguage::English {
+                assert_ne!(title, SplashPurpose::Launch.title(UiLanguage::English));
+            }
+        }
+        assert_eq!(
+            SplashPurpose::Launch.title(UiLanguage::Korean),
+            "Android 시작 중"
+        );
+        // The waiting window stands on a taskbar item of its own, never the app's.
+        for purpose in [SplashPurpose::Launch, SplashPurpose::Preview] {
+            let item = purpose.taskbar_item();
+            assert_eq!(item, TaskbarItem::BootSplash);
+            for package in ["com.example.notes", "android", "BootSplash.app"] {
+                assert_ne!(item, TaskbarItem::App(package));
+                assert_ne!(item.name(), TaskbarItem::App(package).name());
+            }
+            assert!(!crate::compositor::window_hosts::is_valid_package(
+                item.name()
+            ));
+        }
     }
 }

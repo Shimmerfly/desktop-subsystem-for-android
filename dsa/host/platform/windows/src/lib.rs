@@ -38,6 +38,8 @@
 //! - [`scm`]: running under the Service Control Manager (Windows only).
 //! - [`uninstall`]: what uninstalling needs from `dsa-hostd`.
 //! - [`user_disk`]: each user's Android disk (Windows only).
+//! - [`disk_return`]: that disk grown to its volume, made sparse and compacted, so Android sees
+//!   the volume's space and the file holds only what Android uses (Windows only).
 //! - [`user_registry`]: removing the keys DSA wrote in each user's classes (Windows only).
 //! - [`account`]: the Windows account the host runs as (Windows only).
 //! - [`render_gpu`]: which GPU the host renderer runs on, and the setting that chooses it.
@@ -58,8 +60,8 @@
 //! - [`picture_region`]: the memory the VM shares with the window manager, where decoded
 //!   video pictures go instead of through the video port (making and mapping it on Windows
 //!   only).
-//! - [`sensors`]: the computer's motion and light sensors, read for the guest's sensors HAL
-//!   (the reading part on Windows only).
+//! - [`sensors`]: the computer's motion, light and environment sensors, read for the guest's
+//!   sensors HAL (the reading part on Windows only).
 //! - [`start_menu`]: a Start menu shortcut for each app installed in the user's Android, which
 //!   Windows search finds (Windows only).
 //! - [`ui_language`]: the language DSA's own words are shown in, from the user's Windows
@@ -84,6 +86,7 @@ pub mod app_exe;
 #[cfg(windows)]
 pub mod app_window;
 pub mod camera_capture;
+pub mod capability_access;
 pub mod child_probe;
 #[cfg(windows)]
 pub mod compositor;
@@ -96,6 +99,8 @@ pub mod credential_store;
 pub mod data_reset;
 #[cfg(windows)]
 pub mod desktop_shortcuts;
+#[cfg(windows)]
+pub mod disk_return;
 #[cfg(windows)]
 pub mod dns_resolver;
 #[cfg(windows)]
@@ -128,12 +133,14 @@ pub mod machine_user_folder;
 pub mod mapped_pages;
 pub mod monitors;
 pub mod network;
+pub mod org_policy;
 pub mod paths;
 pub mod picture_region;
 #[cfg(windows)]
 pub mod pipe;
 pub mod pmem_disk;
 pub mod power;
+pub mod print_section;
 #[cfg(windows)]
 pub mod profile;
 pub mod render_gpu;
@@ -152,6 +159,8 @@ pub mod service;
 pub mod setup;
 #[cfg(windows)]
 pub mod start_menu;
+#[cfg(windows)]
+pub(crate) mod stop_event;
 pub mod ui_automation;
 pub mod ui_language;
 pub mod uninstall;

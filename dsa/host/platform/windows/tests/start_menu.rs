@@ -4,7 +4,6 @@
 #![cfg(windows)]
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -370,44 +369,104 @@ fn fr7_opening_an_app_starts_the_window_manager_before_it_waits_for_android() {
     assert!(failed.is_err());
 }
 
+/// Says the window manager's pipe began listening as many times as `events`, one for each
+/// wait, and counts the waits and the deadlines they were given.
+struct Listening {
+    events: u32,
+    waits: u32,
+    deadlines: Vec<Instant>,
+}
+
+impl Listening {
+    fn after(events: u32) -> Listening {
+        Listening {
+            events,
+            waits: 0,
+            deadlines: Vec::new(),
+        }
+    }
+}
+
+impl dsa_host_core::follower::ServiceStarts for Listening {
+    fn arm(&mut self) {}
+    fn wait(&mut self, _: &dsa_transport::Stop) {
+        unreachable!("the wait for the window manager always has its time limit");
+    }
+    fn wait_until(&mut self, _: &dsa_transport::Stop, deadline: Instant) -> bool {
+        self.waits += 1;
+        self.deadlines.push(deadline);
+        if self.events == 0 {
+            return false;
+        }
+        self.events -= 1;
+        true
+    }
+}
+
 #[test]
 fn fr7_opening_an_app_starts_the_window_manager_only_when_it_is_not_running() {
     let mut starts = 0;
+    let mut listening = Listening::after(0);
     ensure_window_manager(
+        &mut listening,
         || true,
         || {
             starts += 1;
             Ok(())
         },
         WAIT,
-        Duration::from_millis(1),
     )
     .unwrap();
     assert_eq!(starts, 0);
+    assert_eq!(listening.waits, 0);
 
+    let mut listening = Listening::after(1);
     let mut asked = 0;
     ensure_window_manager(
+        &mut listening,
         || {
             asked += 1;
-            asked > 3
+            asked > 2
         },
         || {
             starts += 1;
             Ok(())
         },
         WAIT,
-        Duration::from_millis(1),
     )
     .unwrap();
     assert_eq!(starts, 1);
+    // Looked for before the start, once after it, and once when the pipe began listening.
+    assert_eq!(asked, 3);
 
-    let never = ensure_window_manager(
-        || false,
-        || Ok(()),
-        Duration::from_millis(20),
-        Duration::from_millis(1),
-    );
+    let mut listening = Listening::after(0);
+    let never = ensure_window_manager(&mut listening, || false, || Ok(()), WAIT);
     assert!(never.is_err());
+}
+
+#[test]
+fn nfr3_the_wait_for_the_window_manager_wakes_once_per_listening_pipe_and_has_only_its_deadline() {
+    // Three pipes of other window managers come and go before this one's: the wait wakes
+    // once for each and looks once each time, and every wait ends at the same deadline.
+    let mut listening = Listening::after(4);
+    let mut looked = 0;
+    let started = Instant::now();
+    ensure_window_manager(
+        &mut listening,
+        || {
+            looked += 1;
+            looked > 5
+        },
+        || Ok(()),
+        WAIT,
+    )
+    .unwrap();
+    assert_eq!(listening.waits, 4);
+    assert_eq!(looked, 6);
+    let deadline = listening.deadlines[0];
+    assert!(listening.deadlines.iter().all(|at| *at == deadline));
+    assert!(deadline >= started + WAIT);
+    assert!(deadline <= Instant::now() + WAIT);
 }
 
 /// Connects to the in-memory local API as [`USER`].
@@ -442,7 +501,6 @@ fn fr7_the_window_manager_keeps_the_start_menu_in_step_with_androids_apps() {
     let menu_dir = setup.menu.dir.clone();
     let compositor = Compositor::with_custom_transport(
         CompositorConfig {
-            status_poll_interval: Duration::from_millis(50),
             ..Default::default()
         },
         Arc::new(FakeRenderer::new()),
@@ -458,8 +516,8 @@ fn fr7_the_window_manager_keeps_the_start_menu_in_step_with_androids_apps() {
         Box::new(NoHosts),
     )
     .with_start_menu(setup);
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&stop);
+    let stop = dsa_transport::Stop::new();
+    let flag = stop.clone();
     let thread = thread::spawn(move || compositor.run(flag));
 
     wait_for("the window manager to watch the tasks", || {
@@ -480,7 +538,7 @@ fn fr7_the_window_manager_keeps_the_start_menu_in_step_with_androids_apps() {
         files(&menu_dir) == vec!["Clock.lnk".to_string()]
     });
 
-    stop.store(true, Ordering::SeqCst);
+    stop.stop();
     let _ = thread.join();
 }
 

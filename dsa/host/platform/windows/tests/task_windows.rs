@@ -32,7 +32,7 @@ use dsa_host_windows::compositor::touch_gestures::TouchGestureSetup;
 use dsa_host_windows::compositor::{Compositor, CompositorConfig};
 use dsa_transport::local::{self, MemoryLocalConnector, Peer};
 use dsa_transport::memory::{self, MemoryConnector};
-use dsa_transport::{Connection, Connector, Listener, TransportError};
+use dsa_transport::{Connection, Connector, Listener, Stop, TransportError};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -87,6 +87,10 @@ type Hosts = Arc<Mutex<BTreeMap<String, Arc<Mutex<Vec<OpenWindow>>>>>>;
 /// Each window host this test was asked to start: its package and its app's details.
 type Started = Arc<Mutex<Vec<(String, Option<AppInfo>)>>>;
 
+/// Each time a window host said its app's first window had opened: its package and the
+/// thread it said so on.
+type FirstWindows = Arc<Mutex<Vec<(String, u32)>>>;
+
 /// Starts each app's window host on a thread of this process.
 struct InProcessHosts {
     connector: MemoryConnector,
@@ -94,6 +98,7 @@ struct InProcessHosts {
     api: MemoryLocalConnector,
     hosts: Hosts,
     started: Started,
+    first_windows: FirstWindows,
 }
 
 impl HostLauncher for InProcessHosts {
@@ -107,6 +112,8 @@ impl HostLauncher for InProcessHosts {
             .lock()
             .unwrap()
             .insert(package.to_string(), Arc::clone(&listing));
+        let first_windows = Arc::clone(&self.first_windows);
+        let first_package = package.to_string();
         let setup = HostSetup {
             package: package.to_string(),
             launch: false,
@@ -116,6 +123,13 @@ impl HostLauncher for InProcessHosts {
             process_id: std::process::id(),
             logger: None,
             listing,
+            first_window: Some(Box::new(move || {
+                use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+                first_windows
+                    .lock()
+                    .unwrap()
+                    .push((first_package, unsafe { GetCurrentThreadId() }));
+            })),
             accessibility: None,
         };
         thread::spawn(move || {
@@ -131,7 +145,8 @@ struct Running {
     android: Arc<FakeAndroid>,
     hosts: Hosts,
     started: Started,
-    stop: Arc<AtomicBool>,
+    first_windows: FirstWindows,
+    stop: Stop,
     thread: Option<thread::JoinHandle<()>>,
     service: Option<RunningService>,
     /// A way into the local API kept until the service has stopped, so the service's
@@ -141,7 +156,7 @@ struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -187,7 +202,6 @@ fn start_with(
         RunningService::start(Box::new(api_listener), androids.clone())
     };
     let config = CompositorConfig {
-        status_poll_interval: Duration::from_millis(50),
         ..Default::default()
     };
     let unbound = || -> Result<Box<dyn Listener>, TransportError> {
@@ -196,11 +210,13 @@ fn start_with(
     let (host_listener, host_connector) = memory::pair();
     let hosts: Hosts = Arc::default();
     let started = Arc::default();
+    let first_windows: FirstWindows = Arc::default();
     let launcher = InProcessHosts {
         connector: host_connector,
         api: api_connector.clone(),
         hosts: Arc::clone(&hosts),
         started: Arc::clone(&started),
+        first_windows: Arc::clone(&first_windows),
     };
     let kept_api = api_connector.clone();
     let mut compositor = Compositor::with_custom_transport(
@@ -220,8 +236,8 @@ fn start_with(
     if let Some(setup) = touch_gestures {
         compositor = compositor.with_touch_gestures(setup);
     }
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&stop);
+    let stop = Stop::new();
+    let flag = stop.clone();
     let thread = thread::spawn(move || compositor.run(flag));
     let android = wait_for("the window manager to watch the tasks", || {
         androids.of(USER)
@@ -230,6 +246,7 @@ fn start_with(
         android,
         hosts,
         started,
+        first_windows,
         stop,
         thread: Some(thread),
         service: Some(service),
@@ -443,6 +460,28 @@ fn fr3_two_tasks_of_one_app_share_its_window_host() {
     let open = windows_of(&running, 2);
     assert_eq!(running.started.lock().unwrap().len(), 1);
     assert_eq!(window_thread(open[0].hwnd), window_thread(open[1].hwnd));
+}
+
+#[test]
+fn fr7_the_waiting_window_is_told_once_on_the_windows_thread_when_the_first_window_opens() {
+    // The window shown while Android starts closes on this call, made as the app's first
+    // window opens; nothing looks at the open windows in between.
+    let running = start(None);
+    assert!(running.first_windows.lock().unwrap().is_empty());
+    running
+        .android
+        .publish(TaskEvent::Updated(task(1, "Inbox", 400, 300)));
+    let open = windows_of(&running, 1);
+    assert_eq!(
+        *running.first_windows.lock().unwrap(),
+        vec![("com.example.app1".to_string(), window_thread(open[0].hwnd))]
+    );
+    // The app's next window does not call it again.
+    let mut second = task(2, "Inbox 2", 400, 300);
+    second.package_name = "com.example.app1".into();
+    running.android.publish(TaskEvent::Updated(second));
+    windows_of(&running, 2);
+    assert_eq!(running.first_windows.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -1281,10 +1320,22 @@ fn nfr5_a_service_that_goes_away_closes_every_task_window() {
     windows_of(&running, 0);
 }
 
-/// A renderer whose Vulkan device the test loses and makes again, as a GPU reset does.
+/// A renderer whose Vulkan device the test loses and makes again, as a GPU reset does, and
+/// says so, as the renderer's DeviceState does.
 #[derive(Default)]
 struct ResettingPresenter {
     generation: AtomicU64,
+    told: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl ResettingPresenter {
+    /// The renderer lost its device, and says so.
+    fn lose_device(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        for changed in self.told.lock().unwrap().iter() {
+            changed();
+        }
+    }
 }
 
 impl DisplayPresenter for ResettingPresenter {
@@ -1296,6 +1347,9 @@ impl DisplayPresenter for ResettingPresenter {
     }
     fn device_generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
+    }
+    fn on_device_change(&self, changed: Arc<dyn Fn() + Send + Sync>) {
+        self.told.lock().unwrap().push(changed);
     }
 }
 
@@ -1319,9 +1373,9 @@ fn nfr5_every_input_of_a_window_taken_over_after_a_gpu_reset_reaches_the_new_tas
     let open = windows_of(&running, 1);
     let hwnd = open[0].hwnd;
 
-    // A GPU reset, which the window manager sees at its next look; then the app's task ends
-    // because of it, and the window stays for the app's next task.
-    presenter.generation.fetch_add(1, Ordering::SeqCst);
+    // A GPU reset, which the renderer tells and the window manager looks at; then the app's
+    // task ends because of it, and the window stays for the app's next task.
+    presenter.lose_device();
     thread::sleep(Duration::from_secs(2));
     running.android.publish(TaskEvent::Removed { task_id: 9 });
     wait_for("the app to be started again", || {

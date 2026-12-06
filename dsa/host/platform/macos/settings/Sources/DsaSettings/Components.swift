@@ -180,6 +180,29 @@ struct Note: View {
     }
 }
 
+/// What a setting the organization's policy decides shows by its control, which does not move:
+/// a lock and the words that say who decides it, then, when given, what that means here.
+/// VoiceOver reads it as one line.
+struct ManagedNote: View {
+    var detail = ""
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "lock.fill")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Note(text: T("ManagedByOrganization.Text"))
+                if !detail.isEmpty {
+                    Note(text: detail)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .help(T("ManagedByOrganization.Text"))
+    }
+}
+
 /// More about a row, folded away until the user opens it, so the row itself stays short.
 struct LearnMore: View {
     let text: String

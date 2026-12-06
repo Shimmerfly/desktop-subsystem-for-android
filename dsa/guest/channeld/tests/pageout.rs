@@ -1,12 +1,13 @@
 //! When the daemon pages an app that no window shows back out to zram after something woke it.
 
 use std::collections::BTreeSet;
-use std::sync::mpsc;
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use dsa_guest_channeld::pageout::{
     anonymous_ranges, cpu_ticks, eligible, has_window, is_exiting, is_google_play, skip_reason,
-    state, Pageout, PageoutPolicy, ProcessSample, Recheck, Status, QUIET_AFTER_WAKE,
+    state, watch, Pageout, PageoutPolicy, ProcessSample, Recheck, Status, Wake, Wakes, PAGEOUT_GAP,
+    QUIET_AFTER_WAKE,
 };
 use dsa_guest_channeld::router::{Peer, Router};
 use dsa_protocol::control::envelope::Body;
@@ -365,7 +366,7 @@ fn frame(body: Body) -> Vec<u8> {
 
 #[test]
 fn nfr2_the_router_says_which_packages_have_a_window() {
-    let (to_host, _host) = mpsc::channel();
+    let (to_host, _host) = dsa_guest_channeld::to_host::channel();
     let router = Router::new(to_host, |_| Err("no agent here".to_string()));
     router
         .from_guest(
@@ -511,4 +512,420 @@ fn nfr2_a_process_that_reads_back_all_a_pageout_took_is_paged_out_less_often() {
     partly.paged(700, 6 * MIB);
     partly.look(secs(30), &[gms(1, 8)], &no_windows());
     assert_eq!(partly.look(secs(36), &[gms(1, 8)], &no_windows()).len(), 1);
+}
+
+/// The kernel's cgroup events, faked: each wait records its timeout and takes the next answer;
+/// `true` is a wake (a process started, exited or thawed, or the timeout passed), and an empty
+/// script ends the watch.
+struct FakeWakes {
+    script: std::collections::VecDeque<bool>,
+    waited: Vec<Option<Duration>>,
+}
+
+impl Wakes for FakeWakes {
+    fn wait(&mut self, timeout: Option<Duration>) -> Option<Wake> {
+        self.waited.push(timeout);
+        self.script
+            .pop_front()
+            .unwrap_or(false)
+            .then_some(Wake::Any)
+    }
+}
+
+#[test]
+fn nfr3_once_every_woken_process_is_decided_the_daemon_reads_nothing_until_an_event() {
+    // /proc faked: what each look reads, and how many looks read it.
+    let proc_reads = std::cell::RefCell::new(Vec::new());
+    let looks = [
+        (secs(0), gms(100, 30)),
+        (secs(6), gms(100, 30)),
+        // An event: Google Play services started a process of its own and ran.
+        (secs(600), gms(180, 48)),
+        (secs(606), gms(180, 48)),
+    ];
+    let mut next = looks.iter();
+    let mut pageout = Pageout::new(PageoutPolicy::default());
+    let mut wakes = FakeWakes {
+        script: [true, true, true].into_iter().collect(),
+        waited: Vec::new(),
+    };
+    let mut paged = Vec::new();
+    watch(&mut wakes, |_| {
+        let Some((now, sample)) = next.next() else {
+            return ControlFlow::Break(());
+        };
+        proc_reads.borrow_mut().push(*now);
+        for target in pageout.look(*now, std::slice::from_ref(sample), &no_windows()) {
+            paged.push((*now, target.grown_kb));
+            pageout.paged(target.pid, 8 * MIB);
+        }
+        ControlFlow::Continue(pageout.next_look(*now))
+    });
+    // First look: it counts as woken, so the next look is when it has been quiet long enough.
+    // Second look: paged out, nothing is due, and the wait has no limit: no read until the
+    // kernel says something happened. Third look (the event): it woke, so a look once it has
+    // been quiet again, then nothing again.
+    assert_eq!(
+        wakes.waited,
+        vec![Some(QUIET_AFTER_WAKE), None, Some(QUIET_AFTER_WAKE), None]
+    );
+    assert_eq!(
+        *proc_reads.borrow(),
+        vec![secs(0), secs(6), secs(600), secs(606)]
+    );
+    assert_eq!(paged, vec![(secs(6), 30 * MIB), (secs(606), 40 * MIB)]);
+}
+
+#[test]
+fn nfr2_a_process_paged_out_recently_is_looked_at_again_when_its_wait_ends() {
+    let mut pageout = Pageout::new(PageoutPolicy::default());
+    pageout.look(secs(0), &[gms(100, 30)], &no_windows());
+    let due = pageout.look(secs(6), &[gms(100, 30)], &no_windows());
+    assert_eq!(due.len(), 1);
+    pageout.paged(700, 8 * MIB);
+    assert_eq!(pageout.next_look(secs(6)), None);
+    // It woke 10 s later (seen at a look an event caused); quiet at 16 s, but its wait
+    // between pageouts (30 s) only ends at 36 s: the next look is then, not every two seconds.
+    assert!(pageout
+        .look(secs(10), &[gms(150, 15)], &no_windows())
+        .is_empty());
+    assert_eq!(pageout.next_look(secs(10)), Some(secs(26)));
+    let due = pageout.look(secs(36), &[gms(150, 15)], &no_windows());
+    assert_eq!(due.len(), 1);
+}
+
+#[test]
+fn nfr3_a_process_that_cannot_be_paged_out_sets_no_deadline() {
+    let mut pageout = Pageout::new(PageoutPolicy::default());
+    let mut foreground = gms(100, 30);
+    foreground.oom_score_adj = 0;
+    pageout.look(secs(0), &[foreground], &no_windows());
+    // Woken but the foreground app: only an event (it goes to the background) can change that.
+    assert_eq!(pageout.next_look(secs(0)), None);
+}
+
+#[test]
+fn nfr2_two_processes_due_together_are_paged_out_one_per_gap() {
+    let mut other = gms(100, 20);
+    other.pid = 701;
+    other.name = "com.google.android.gms.persistent".into();
+    let mut pageout = Pageout::new(PageoutPolicy::default());
+    pageout.look(secs(0), &[gms(100, 30), other.clone()], &no_windows());
+    let due = pageout.look(secs(6), &[gms(100, 30), other.clone()], &no_windows());
+    assert_eq!(due.len(), 1);
+    // The other was due too: it is looked at again after the gap, not at once.
+    assert_eq!(pageout.next_look(secs(6)), Some(PAGEOUT_GAP));
+}
+
+// The CPU stall triggers on the app process groups, faked: the cgroup folders are names, each
+// trigger is a value that records when it is closed, and the kernel is a script of what happens
+// between two waits, checked against the trigger as the kernel checks it (a trigger fires when
+// the group's stall within the window reaches its threshold).
+
+use dsa_guest_channeld::app_cgroups::{ArmTrigger, RunTriggers, Seen, RUN_TRIGGER};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const GMS_GROUP: &str = "/sys/fs/cgroup/uid_10123/pid_700";
+
+/// The stall threshold and the window of a trigger as written, in microseconds.
+fn trigger_parts(trigger: &str) -> (&str, u64, u64) {
+    let parts: Vec<&str> = trigger.split(' ').collect();
+    assert_eq!(parts.len(), 3, "{trigger}");
+    (
+        parts[0],
+        parts[1].parse().unwrap(),
+        parts[2].parse().unwrap(),
+    )
+}
+
+/// A trigger armed on a fake `cpu.pressure`: what was written, and the closes it is counted in.
+struct FakeTrigger {
+    group: String,
+    threshold_us: u64,
+    closed: Rc<RefCell<Vec<String>>>,
+}
+
+impl Drop for FakeTrigger {
+    fn drop(&mut self) {
+        self.closed.borrow_mut().push(self.group.clone());
+    }
+}
+
+/// Arms fake triggers on the groups that exist.
+struct FakeArm {
+    groups: Rc<RefCell<BTreeSet<String>>>,
+    closed: Rc<RefCell<Vec<String>>>,
+    /// The error a group's `cpu.pressure` gives instead, as the kernel would.
+    refused: Option<std::io::ErrorKind>,
+}
+
+impl ArmTrigger for FakeArm {
+    type Trigger = FakeTrigger;
+
+    fn arm(&mut self, group: &str) -> std::io::Result<FakeTrigger> {
+        if let Some(kind) = self.refused {
+            return Err(std::io::Error::from(kind));
+        }
+        if !self.groups.borrow().contains(group) {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        }
+        let (kind, threshold_us, _) = trigger_parts(RUN_TRIGGER);
+        assert_eq!(kind, "some");
+        Ok(FakeTrigger {
+            group: group.to_string(),
+            threshold_us,
+            closed: Rc::clone(&self.closed),
+        })
+    }
+}
+
+/// What happens between two waits.
+enum Step {
+    /// The wait's time passes and nothing happens.
+    Elapse(Duration),
+    /// At this time the group's tasks waited this many microseconds in all for a CPU (0: the
+    /// process stayed idle).
+    Stall(Duration, &'static str, u64),
+    /// At this time the group is removed: its process exited.
+    Removed(Duration, &'static str),
+}
+
+/// The kernel, faked: the cgroup events and the triggers on the groups, in one wait.
+struct FakeKernel {
+    triggers: RunTriggers<FakeArm>,
+    groups: Rc<RefCell<BTreeSet<String>>>,
+    script: std::collections::VecDeque<Step>,
+    now: Rc<RefCell<Duration>>,
+    waited: Vec<Option<Duration>>,
+}
+
+impl FakeKernel {
+    fn new(groups: &[&str], script: Vec<Step>) -> (FakeKernel, Rc<RefCell<Vec<String>>>) {
+        let closed = Rc::new(RefCell::new(Vec::new()));
+        let existing = Rc::new(RefCell::new(
+            groups
+                .iter()
+                .map(|g| g.to_string())
+                .collect::<BTreeSet<_>>(),
+        ));
+        let mut triggers = RunTriggers::new(FakeArm {
+            groups: Rc::clone(&existing),
+            closed: Rc::clone(&closed),
+            refused: None,
+        });
+        for group in groups {
+            let pid = group.rsplit("pid_").next().unwrap().parse().unwrap();
+            triggers.appeared(group, pid).unwrap();
+        }
+        let kernel = FakeKernel {
+            triggers,
+            groups: existing,
+            script: script.into(),
+            now: Rc::new(RefCell::new(Duration::ZERO)),
+            waited: Vec::new(),
+        };
+        (kernel, closed)
+    }
+}
+
+impl Wakes for FakeKernel {
+    fn wait(&mut self, timeout: Option<Duration>) -> Option<Wake> {
+        self.waited.push(timeout);
+        loop {
+            match self.script.pop_front()? {
+                Step::Elapse(at) => {
+                    assert!(timeout.is_some(), "the wait had no limit, so no time is up");
+                    *self.now.borrow_mut() = at;
+                    return Some(Wake::Any);
+                }
+                Step::Stall(at, group, stall_us) => {
+                    *self.now.borrow_mut() = at;
+                    let fired: Vec<(String, Seen)> = self
+                        .triggers
+                        .armed()
+                        .filter(|(armed, trigger)| {
+                            *armed == group && stall_us >= trigger.threshold_us
+                        })
+                        .map(|(armed, _)| (armed.to_string(), Seen::Fired))
+                        .collect();
+                    let ran = self.triggers.seen(&fired);
+                    if !ran.is_empty() {
+                        return Some(Wake::Ran(ran));
+                    }
+                    // No trigger fired: the wait goes on.
+                }
+                Step::Removed(at, group) => {
+                    *self.now.borrow_mut() = at;
+                    self.groups.borrow_mut().remove(group);
+                    // inotify says the group's folder is gone.
+                    self.triggers.gone(group);
+                    return Some(Wake::Any);
+                }
+            }
+        }
+    }
+}
+
+/// Google Play services' persistent process as `/proc` gives it: asleep until 600 s, then it
+/// ran where it was (no start, exit, freeze or thaw) and read pages back.
+fn gms_at(now: Duration) -> ProcessSample {
+    if now < secs(600) {
+        gms(100, 30)
+    } else {
+        gms(180, 48)
+    }
+}
+
+/// What each read took in: every process, or only the ones that ran.
+#[derive(Debug, PartialEq, Eq)]
+enum Read {
+    All(Duration),
+    Ran(Duration, Vec<i32>),
+}
+
+/// Runs the watch over `kernel` with `/proc` faked by [`gms_at`], as the daemon's thread does,
+/// and says what it read and what it paged out.
+fn run(kernel: &mut FakeKernel) -> (Vec<Read>, Vec<(Duration, u64)>) {
+    let now = Rc::clone(&kernel.now);
+    let mut pageout = Pageout::new(PageoutPolicy::default());
+    let mut reads = Vec::new();
+    let mut paged = Vec::new();
+    watch(kernel, |wake| {
+        let now = *now.borrow();
+        match wake {
+            Wake::Ran(pids) => {
+                reads.push(Read::Ran(now, pids.clone()));
+                let ran: Vec<ProcessSample> = [gms_at(now)]
+                    .into_iter()
+                    .filter(|s| pids.contains(&s.pid))
+                    .collect();
+                pageout.ran(now, &ran, &no_windows());
+            }
+            Wake::Any => {
+                reads.push(Read::All(now));
+                for target in pageout.look(now, &[gms_at(now)], &no_windows()) {
+                    paged.push((now, target.grown_kb));
+                    pageout.paged(target.pid, 8 * MIB);
+                }
+            }
+        }
+        ControlFlow::Continue(pageout.next_look(now))
+    });
+    (reads, paged)
+}
+
+#[test]
+fn nfr2_an_unfrozen_process_that_runs_in_place_is_heard_and_paged_out_after_the_quiet_period() {
+    let (mut kernel, closed) = FakeKernel::new(
+        &[GMS_GROUP],
+        vec![
+            Step::Elapse(secs(6)),
+            // At 600 s a binder call runs it where it is: its threads waited 1 microsecond in
+            // all for a CPU, the least a run can, and nothing else happened.
+            Step::Stall(secs(600), GMS_GROUP, 1),
+            Step::Elapse(secs(606)),
+        ],
+    );
+    let (reads, paged) = run(&mut kernel);
+    // Paged out once quiet at 6 s; then nothing is due and the wait has no limit. The trigger
+    // alone wakes the watch at 600 s, which reads that one process: its CPU time moved, so its
+    // quiet period starts, and the look it falls due at pages out what the run read back.
+    assert_eq!(
+        reads,
+        vec![
+            Read::All(secs(0)),
+            Read::All(secs(6)),
+            Read::Ran(secs(600), vec![700]),
+            Read::All(secs(606)),
+        ]
+    );
+    assert_eq!(
+        kernel.waited,
+        vec![Some(QUIET_AFTER_WAKE), None, Some(QUIET_AFTER_WAKE), None]
+    );
+    assert_eq!(paged, vec![(secs(6), 30 * MIB), (secs(606), 40 * MIB)]);
+    assert!(closed.borrow().is_empty(), "its group is still there");
+}
+
+#[test]
+fn nfr3_an_idle_process_fires_no_trigger_and_the_daemon_reads_nothing() {
+    // The trigger: CPU stall of the group, a threshold the kernel takes (above 0, within the
+    // window) and a window a process without CAP_SYS_RESOURCE may use (a multiple of 2 s, at
+    // most 10 s), so no real-time kernel thread is started for it.
+    let (kind, threshold_us, window_us) = trigger_parts(RUN_TRIGGER);
+    assert_eq!(kind, "some");
+    assert!(threshold_us >= 1 && threshold_us <= window_us);
+    assert_eq!(window_us % 2_000_000, 0);
+    assert!(window_us <= 10_000_000);
+    // An idle process has no task that can run, so its group's stall does not grow: window
+    // after window, its trigger stays silent.
+    let idle = (1..=300)
+        .map(|n| Step::Stall(secs(6 + 2 * n), GMS_GROUP, 0))
+        .collect();
+    let (mut kernel, _closed) = FakeKernel::new(&[GMS_GROUP], {
+        let mut script = vec![Step::Elapse(secs(6))];
+        script.extend::<Vec<Step>>(idle);
+        script
+    });
+    let (reads, paged) = run(&mut kernel);
+    // After the pageout at 6 s, ten idle minutes: no read at all, and one wait without a limit.
+    assert_eq!(reads, vec![Read::All(secs(0)), Read::All(secs(6))]);
+    assert_eq!(kernel.waited, vec![Some(QUIET_AFTER_WAKE), None]);
+    assert_eq!(paged, vec![(secs(6), 30 * MIB)]);
+}
+
+#[test]
+fn nfr3_a_process_group_that_goes_away_closes_its_trigger() {
+    let other = "/sys/fs/cgroup/uid_10123/pid_701";
+    let (mut kernel, closed) = FakeKernel::new(
+        &[GMS_GROUP, other],
+        vec![Step::Elapse(secs(6)), Step::Removed(secs(20), other)],
+    );
+    run(&mut kernel);
+    // The process of pid 701 exited and its group was removed: its trigger is closed, and only
+    // its own.
+    assert_eq!(*closed.borrow(), vec![other.to_string()]);
+    assert!(kernel.triggers.is_armed(GMS_GROUP));
+    assert!(!kernel.triggers.is_armed(other));
+
+    // A group the kernel says is gone on the trigger itself (POLLERR: the file was removed
+    // before inotify told of it) is closed too, and counts as no run.
+    assert!(kernel
+        .triggers
+        .seen(&[(GMS_GROUP.to_string(), Seen::Gone)])
+        .is_empty());
+    assert_eq!(
+        *closed.borrow(),
+        vec![other.to_string(), GMS_GROUP.to_string()]
+    );
+    // A trigger closed is not heard from again.
+    assert!(kernel
+        .triggers
+        .seen(&[(GMS_GROUP.to_string(), Seen::Fired)])
+        .is_empty());
+    drop(kernel);
+    assert_eq!(closed.borrow().len(), 2, "nothing is left to close");
+}
+
+#[test]
+fn nfr3_a_group_gone_before_its_trigger_is_armed_is_no_failure_and_a_refusal_is_said() {
+    let closed = Rc::new(RefCell::new(Vec::new()));
+    let groups = Rc::new(RefCell::new(BTreeSet::new()));
+    let mut triggers = RunTriggers::new(FakeArm {
+        groups: Rc::clone(&groups),
+        closed: Rc::clone(&closed),
+        refused: None,
+    });
+    // The process came and went before the trigger could be armed.
+    assert_eq!(triggers.appeared(GMS_GROUP, 700), Ok(()));
+    assert!(!triggers.is_armed(GMS_GROUP));
+    // The kernel or the policy refuses the write: said, so the daemon falls back and logs why.
+    let mut refused = RunTriggers::new(FakeArm {
+        groups,
+        closed,
+        refused: Some(std::io::ErrorKind::PermissionDenied),
+    });
+    let why = refused.appeared(GMS_GROUP, 700).unwrap_err();
+    assert!(why.contains("cpu.pressure"), "{why}");
 }

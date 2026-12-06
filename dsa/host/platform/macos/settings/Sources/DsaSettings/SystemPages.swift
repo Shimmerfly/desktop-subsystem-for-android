@@ -19,6 +19,7 @@ func pressStart(_ vm: GeneralViewModel) {
 struct GeneralPage: View {
     @ObservedObject var vm: GeneralViewModel
     @ObservedObject var settings: SettingsViewModel
+    let status: StatusFollower
 
     var body: some View {
         Form {
@@ -66,9 +67,9 @@ struct GeneralPage: View {
         .settingsPage()
         .task {
             await vm.refresh()
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                await vm.poll()
+            // The state as the watch says it, at each change; the task ends with the page.
+            for await news in status.news() {
+                vm.follow(news)
             }
         }
     }
@@ -91,6 +92,9 @@ struct MemoryRowView: View {
 struct MemoryPage: View {
     @ObservedObject var vm: MemoryViewModel
     @ObservedObject var settings: SettingsViewModel
+    @State private var live = LiveFollow()
+    @State private var appeared = false
+    @State private var windowVisible = false
 
     var body: some View {
         Form {
@@ -158,13 +162,23 @@ struct MemoryPage: View {
         .toolbar {
             Button { Task { await vm.refresh() } } label: { Label(T("MemoryRefreshButton.Content"), systemImage: "arrow.clockwise") }
         }
-        .task {
-            await settings.load()
-            while !Task.isCancelled {
-                await vm.refresh()
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-            }
+        // The numbers are live: one `dsa memory --watch` process runs while the page is seen,
+        // reads the report once a second over one connection and says it when it changed, and
+        // ends the moment the page is left or its window is minimised, hidden or covered.
+        // Nothing tells how much memory a VM uses as it changes.
+        .background(WindowVisibility { visible in
+            windowVisible = visible
+            live.update(appeared: appeared, windowVisible: visible) { await vm.follow() }
+        })
+        .onAppear {
+            appeared = true
+            live.update(appeared: true, windowVisible: windowVisible) { await vm.follow() }
         }
+        .onDisappear {
+            appeared = false
+            live.update(appeared: false, windowVisible: windowVisible) {}
+        }
+        .task { await settings.load() }
     }
 }
 
@@ -261,6 +275,7 @@ struct UpdatesPage: View {
     @ObservedObject var android: AndroidVersionViewModel
     @ObservedObject var general: GeneralViewModel
     @ObservedObject var update: ProgramUpdateViewModel
+    let status: StatusFollower
 
     var body: some View {
         Form {
@@ -392,11 +407,13 @@ struct UpdatesPage: View {
             await vm.load()
             await android.load()
             await general.poll()
-            // A download moves on by itself, so the version is read again while the page is
-            // shown; the task ends when the page goes away.
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                await android.refresh()
+            // The version is read again when the watch says the Android versions changed (an
+            // image downloaded or put in place, a trial boot ended, a restart that waits); the
+            // task ends when the page goes away.
+            for await news in status.news() {
+                if case .androidVersions = news {
+                    await android.refresh()
+                }
             }
         }
         .task {
@@ -409,10 +426,26 @@ struct UpdatesPage: View {
                     await general.poll()
                 }
             }
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                await update.poll()
+            // The status the watch says carries where an update stands, so nothing is asked. A
+            // service that went away during an update gets one deadline, after which the page
+            // says it did not come back.
+            var deadline: Task<Void, Never>?
+            for await news in status.news() {
+                update.follow(news)
+                general.follow(news)
+                if case .status = news {
+                    deadline?.cancel()
+                    deadline = nil
+                } else if case .unreachable = news, update.away, deadline == nil {
+                    deadline = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: UInt64((ProgramUpdateViewModel.restartLimit + 1) * 1_000_000_000))
+                        if !Task.isCancelled {
+                            update.follow(news)
+                        }
+                    }
+                }
             }
+            deadline?.cancel()
         }
     }
 
@@ -477,7 +510,8 @@ struct UpdatesPage: View {
     }
 }
 
-/// About: the versions, the licences, the source code, and the trademark notices.
+/// About: the versions, the boot animation, the licences, the source code, and the trademark
+/// notices.
 struct AboutPage: View {
     @ObservedObject var vm: SettingsViewModel
 
@@ -502,6 +536,11 @@ struct AboutPage: View {
                     ValueRow(title: T("AboutAndroidVersionCard.Header"), detail: T("AboutAndroidVersionCard.Description"),
                              value: vm.androidVersion)
                 }
+                LinkRow(title: T("AboutBootAnimationCard.Header"), detail: T("AboutBootAnimationCard.Description")) {
+                    if let problem = Shell.playBootAnimation() {
+                        Shell.tell(T("AboutBootAnimationCard.Header"), problem)
+                    }
+                }
                 LinkRow(title: T("AboutLicenseCard.Header"), detail: T("AboutLicenseCard.Description")) {
                     Shell.open(folder: Shell.licenseFolder)
                 }
@@ -513,6 +552,7 @@ struct AboutPage: View {
             Section {
                 Note(text: T("AboutIndependent.Text"))
                 Note(text: T("AboutTrademark.Text"))
+                Note(text: T("AboutRobotAttribution.Text"))
             }
         }
         .settingsPage()

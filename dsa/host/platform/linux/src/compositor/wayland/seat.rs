@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use dsa_host_core::compositor::caption::{CaptionButton, CaptionHit};
 use dsa_host_core::compositor::window_hosts::FromHost;
 use dsa_host_core::input::{buttons, ContactPhase, PointerTool, WindowInput};
+use dsa_host_core::key_map::MapEnd;
 use dsa_host_core::keys::{keycode, KeyInput};
 use wayland_client::protocol::{
     wl_keyboard::{self, WlKeyboard},
@@ -305,6 +306,26 @@ impl State {
         } else {
             WindowHit::Caption(CaptionHit::Client)
         };
+        // A button the app's key map works touches the game instead of reaching it, pressed in
+        // the app; its release is the map's wherever it comes.
+        if (hit == WindowHit::Caption(CaptionHit::Client) || !down)
+            && self.key_map_mouse(task_id, code, down)
+        {
+            return;
+        }
+        // A press on the edge or the title bar hands the pointer to the desktop (a move, a
+        // resize, the window menu), which takes the keys and buttons before the map sees them.
+        if down
+            && matches!(
+                hit,
+                WindowHit::Resize(_) | WindowHit::Caption(CaptionHit::Caption)
+            )
+        {
+            self.key_map_ended(task_id, MapEnd::SystemLoop);
+        }
+        let Some(window) = self.windows.get_mut(&task_id) else {
+            return;
+        };
         let left = code == evdev_button::LEFT;
         let right = code == evdev_button::RIGHT;
         // A press on the back arrow that ends elsewhere sends nothing.
@@ -561,6 +582,16 @@ impl State {
         if !down && repeated == Some(code) {
             self.seat_state.repeat = None;
         }
+        // A key the app's key map takes (or a shortcut of the map, or any key while its editor
+        // is open) never types or reaches the app, and is not repeated.
+        if let Some(key_code) = guest_key(code) {
+            if self.key_map_key(task_id, key_code, down) {
+                if repeated == Some(code) {
+                    self.seat_state.repeat = None;
+                }
+                return;
+            }
+        }
         if down {
             let typed = self.xkb.as_mut().map(|xkb| xkb.press(code));
             match typed {
@@ -649,6 +680,8 @@ impl State {
         let Some(task_id) = self.seat_state.keyboard_focus.take() else {
             return;
         };
+        // The keys' releases go to another window now: the map's touches lift.
+        self.key_map_ended(task_id, MapEnd::FocusLost);
         let time = self.key_time(Instant::now());
         let Some(window) = self.windows.get_mut(&task_id) else {
             return;
@@ -919,6 +952,13 @@ impl Dispatch<WlPointer, ()> for State {
                     state.seat_state.pointer_focus = None;
                     return;
                 }
+                // The key map's editor over a game takes the pointer while it is open.
+                if let Some(task_id) = state.key_map_overlay_of(&surface) {
+                    state.seat_state.pointer_focus = None;
+                    state.set_shape(Shape::Default);
+                    state.key_map_pointer(task_id, (surface_x, surface_y));
+                    return;
+                }
                 state.seat_state.pointer_focus = task_of(&surface);
                 let offset = state
                     .seat_state
@@ -939,7 +979,16 @@ impl Dispatch<WlPointer, ()> for State {
                 if state.widget_pointer_leave() {
                     return;
                 }
+                if state.key_map_has_pointer() {
+                    state.key_map_pointer_left();
+                    return;
+                }
                 if let Some(task_id) = state.seat_state.pointer_focus.take() {
+                    // A mapped button held as the pointer leaves will not be heard coming up
+                    // here: the touches it holds lift.
+                    if state.key_map_holds_mouse(task_id) {
+                        state.key_map_ended(task_id, MapEnd::MouseLost);
+                    }
                     if let Some(window) = state.windows.get_mut(&task_id) {
                         let caption = window.hover(None);
                         let back = window.title_bar.hover_back(false);
@@ -965,6 +1014,10 @@ impl Dispatch<WlPointer, ()> for State {
                 if state.widget_pointer_motion((surface_x, surface_y)) {
                     return;
                 }
+                if let Some((task_id, _)) = state.key_maps_pointer_on() {
+                    state.key_map_pointer(task_id, (surface_x, surface_y));
+                    return;
+                }
                 let offset = state.seat_state.offset;
                 state.seat_state.position = (surface_x + offset.0, surface_y + offset.1);
                 if let Some(task_id) = state.seat_state.pointer_focus {
@@ -986,6 +1039,10 @@ impl Dispatch<WlPointer, ()> for State {
                 }
                 state.serial = serial;
                 if state.widget_pointer_button(serial, button, down) {
+                    return;
+                }
+                if state.key_map_has_pointer() {
+                    state.key_map_button(serial, button, down);
                     return;
                 }
                 if let Some(task_id) = state.seat_state.pointer_focus {

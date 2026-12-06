@@ -14,11 +14,11 @@
 #[cfg(target_os = "linux")]
 fn main() {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
     use dsa_host_linux::devices::{self, ConnectorFactory, Followers, Log};
     use dsa_host_unix::socket::UnixLocalConnector;
+    use dsa_transport::Stop;
 
     let mut socket = PathBuf::from("/run/dsa/host.sock");
     let mut which = Followers::default();
@@ -50,16 +50,14 @@ fn main() {
         }
     }
 
-    let stop = Arc::new(AtomicBool::new(false));
-    for signal in [libc::SIGTERM, libc::SIGINT] {
-        let stop = Arc::clone(&stop);
-        // SAFETY: the handler only stores to an atomic, which is signal safe.
-        if let Err(error) = unsafe { register(signal, stop) } {
-            eprintln!("dsa-devices: cannot handle signal {signal}: {error}");
-        }
+    // SIGTERM and SIGINT end the lender the moment they come.
+    let stop = Stop::new();
+    if let Err(error) = dsa_host_unix::signals::stop_on_signals(stop.clone()) {
+        eprintln!("dsa-devices: cannot handle the stop signals: {error}");
     }
 
     let log: Log = Arc::new(|line: &str| eprintln!("{line}"));
+    let api_socket = socket.clone();
     let connect: ConnectorFactory = Arc::new(move || {
         Box::new(UnixLocalConnector {
             path: socket.clone(),
@@ -67,14 +65,20 @@ fn main() {
     });
     let mut threads = Vec::new();
     if ports {
-        threads.extend(devices::start_guest_ports(&connect, &stop, &log));
+        threads.extend(devices::start_guest_ports(
+            &connect,
+            &api_socket,
+            &stop,
+            &log,
+        ));
     }
-    threads.extend(devices::start_followers(connect, which, &stop, &log));
-    threads.extend(devices::start_monitor_refresh(&stop, &log));
+    let flag = stop.shared_flag();
+    threads.extend(devices::start_followers(
+        connect, api_socket, which, &stop, &log,
+    ));
+    threads.extend(devices::start_monitor_refresh(&flag, &log));
     eprintln!("dsa-devices {}: running", dsa_host_linux::VERSION);
-    while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
+    stop.wait();
     eprintln!("dsa-devices: stopping");
     for thread in threads {
         let _ = thread.join();
@@ -90,37 +94,6 @@ const HELP: &str = "usage: dsa-devices [--socket <path>] [--no-location] [--no-p
 fn usage(why: &str) -> ! {
     eprintln!("dsa-devices: {why}\n{HELP}");
     std::process::exit(2);
-}
-
-/// The flag each handled signal sets.
-#[cfg(target_os = "linux")]
-static STOP: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
-    std::sync::OnceLock::new();
-
-#[cfg(target_os = "linux")]
-extern "C" fn on_signal(_: libc::c_int) {
-    if let Some(stop) = STOP.get() {
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-/// Sets `stop` when `signal` comes.
-///
-/// # Safety
-///
-/// Replaces the process's handler for `signal`.
-#[cfg(target_os = "linux")]
-unsafe fn register(
-    signal: libc::c_int,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> std::io::Result<()> {
-    let _ = STOP.set(stop);
-    let handler: extern "C" fn(libc::c_int) = on_signal;
-    // SAFETY: installs a handler that only stores to an atomic.
-    if unsafe { libc::signal(signal, handler as libc::sighandler_t) } == libc::SIG_ERR {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]

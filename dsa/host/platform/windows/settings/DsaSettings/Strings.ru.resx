@@ -114,6 +114,9 @@
   <data name="LastReason_Host" xml:space="preserve">
     <value>Этому компьютеру не удалось запустить Android. Проблема в компьютере, а не в Android; используемая версия Android сохраняется. Причина указана в подробностях.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>Образ Android не прошёл проверку загрузки, поэтому DSA не запустил его. Причина указана в подробностях.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>Подробности</value>
   </data>
@@ -236,7 +239,7 @@ DSA скачает другой образ, если он есть. Чтобы �
     <value>Используется на этом компьютере</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>ОЗУ, которое сейчас занимают виртуальная машина, диспетчер окон и окна приложений.</value>
+    <value>ОЗУ, которое сейчас занимают виртуальная машина, диспетчер окон, графический отрисовщик, окна приложений и служба.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android не запущен, поэтому не занимает память на этом компьютере.</value>
@@ -271,8 +274,17 @@ DSA скачает другой образ, если он есть. Чтобы �
   <data name="Role_AppWindow" xml:space="preserve">
     <value>Окно приложения</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Служба</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Другой процесс</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>Процесс {0}, личная память {1}</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>Процесс {0}, личная память {1}. Общий для всех пользователей этого компьютера.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>Отчёт получен {0} с назад</value>
@@ -779,11 +791,21 @@ DSA не распространяет их. Публичный пакет LiteGa
     <value>Удалено: приложения Google исчезнут из Android при следующем запуске.</value>
   </data>
   <data name="Gapps_ReinstallNeeded" xml:space="preserve">
-    <value>LiteGapps Core {0} для Android {1} ({2}) от прежней версии DSA больше не используется, и Android запускается без приложений Google.
-Установите Google Play снова.</value>
+    <value>Образ LiteGapps Core {0} для Android {1} ({2}) нужно создать заново, поэтому Android запускается без приложений Google.
+DSA не удалось заново скачать пакеты для него; он попробует ещё раз позже.
+Чтобы сделать это сейчас, установите Google Play заново.</value>
   </data>
   <data name="Gapps_Source" xml:space="preserve">
     <value>Скачано из LiteGapps: {0}</value>
+  </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Сервисы Google Play {0} из пакета LiteGapps для Android {1}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>Сервисы Google Play из этого пакета не работают на этом Android, поэтому вход в Google не удаётся.
+При следующем запуске Android DSA заново скачает пакеты для этого Android и для следующей версии Android и возьмёт сервисы из второго. Чтобы сделать это сейчас, установите Google Play заново.
+До тех пор образ продолжает использоваться, а если DSA не сможет скачать пакеты, он попробует ещё раз позже.
+DSA не хранит скачанные пакеты: он удаляет их, как только образ создан.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>
@@ -998,6 +1020,12 @@ ID это десятичное число, формат, который прин
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA распространяется по лицензии Apache License 2.0. Откройте лицензии всех компонентов, которые входят в поставку.</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Показать анимацию загрузки</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Воспроизводит анимацию, которая показывается при запуске Android, пока вы её не закроете. Android не запускается.</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Исходный код</value>
   </data>
@@ -1007,6 +1035,10 @@ ID это десятичное число, формат, который прин
   </data>
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android является товарным знаком Google LLC.</value>
+  </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
   </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>Не удалось открыть папку</value>
@@ -1868,7 +1900,7 @@ Android запустит его только с пакетом трансляц�
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Где показывается запрос приложения на полный экран, например кнопка в видео.
-Во весь экран строка заголовка появляется у верхнего края.
+Во весь экран строку заголовка показывает Alt.
 Выбор для приложения на странице «Приложения» важнее.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1876,6 +1908,32 @@ Android запустит его только с пакетом трансляц�
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Где показывается приложение, когда оно только скрывает панели, как лента коротких видео.</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>Строка заголовка у верхнего края</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>В полноэкранном режиме показывать строку заголовка, когда указатель касается верхнего края экрана.
+По умолчанию выключено, чтобы не закрывать игры. Alt всегда показывает строку заголовка, Esc скрывает её.
+Выбор для приложения на странице «Приложения» важнее.</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>Строка заголовка у верхнего края</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>Показывать ли строку заголовка этого приложения в полноэкранном режиме, когда указатель касается верхнего края экрана. Alt всегда показывает её, Esc скрывает.</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>Как по умолчанию (Включено)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>Как по умолчанию (Выключено)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>Включено</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>Выключено</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>Во весь экран</value>
@@ -2511,6 +2569,33 @@ Android сейчас остановится, а при следующем зап
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Каждый запрос записывается в журнал службы: приложение, время, одобрен ли он и команда.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Кто одобряет запросы root</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Настройка вашей учётной записи. Для перехода на «Только вы» один раз нужно одобрение администратора; для возврата оно не нужно.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>Администратор (по умолчанию)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Только вы</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Включить запросы root</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Выберите, кто одобряет запросы root ваших приложений Android. Позже это можно изменить на этой странице.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>Каждый раз контроль учётных записей спрашивает администратора. Если одобряет другая учётная запись, затем Windows Hello проверяет, что это вы.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>Каждый раз Windows Hello (или ваш пароль Windows) только проверяет, что это вы. Этот выбор один раз одобряет администратор.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Включить</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Уровень для каждого приложения выбирается на странице «Приложения». Каждый пользователь выбирает его для приложений в своём Android.</value>
   </data>
@@ -2721,6 +2806,12 @@ Android его отклонит.</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Открыть</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Недоступно, пока установлен Google Play: microG использует те же имена пакетов. Сначала удалите Google Play.</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>Недоступно, пока установлен microG: Google Play использует те же имена пакетов. Сначала удалите microG.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Игры</value>
   </data>
@@ -2743,16 +2834,212 @@ Android его отклонит.</value>
     <value>Сохранять фокус игры</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>Включённые ниже приложения продолжают работать, когда вы щёлкаете другое окно, даже игры, которые без фокуса встают на паузу.
+    <value>В списке показаны игры и приложения, добавленные кнопкой «Добавить приложение».
+Включённые ниже приложения продолжают работать, когда вы щёлкаете другое окно, даже игры, которые без фокуса встают на паузу.
 Нажатия клавиш и ввод текста по-прежнему идут только в окно, с которым вы работаете.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>Выбрать все</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>В Android ещё не установлено ни одного приложения.</value>
+    <value>В Android не установлено ни одной игры. Другие приложения можно внести в список кнопкой «Добавить приложение».</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Игра · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>Добавить приложение</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>Выберите приложения для добавления</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>Поиск приложений</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>Добавить</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>Отмена</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>Все установленные приложения уже в списке.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>Нет приложений, подходящих под поиск.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>Убрать</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>Добавлено · {0}</value>
+  </data>
+  <data name="GamesControllersHeader.Text" xml:space="preserve">
+    <value>Игровые контроллеры</value>
+  </data>
+  <data name="GamesControllersIntro.Text" xml:space="preserve">
+    <value>Контроллеры, которые видит Windows. Подключенные к Android передают ввод приложению окна, с которым вы работаете.</value>
+  </data>
+  <data name="GamesControllersNone.Text" xml:space="preserve">
+    <value>Игровые контроллеры не подключены.</value>
+  </data>
+  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
+    <value>Контроллеры читаются после входа на рабочий стол.</value>
+  </data>
+  <data name="GamesController_Detail" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="GamesController_Battery" xml:space="preserve">
+    <value>Заряд около {0}%</value>
+  </data>
+  <data name="GamesControllerLink_Wired" xml:space="preserve">
+    <value>Проводной</value>
+  </data>
+  <data name="GamesControllerLink_Wireless" xml:space="preserve">
+    <value>Беспроводной</value>
+  </data>
+  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
+    <value>Bluetooth</value>
+  </data>
+  <data name="GamesControllerLink_Unknown" xml:space="preserve">
+    <value>Тип подключения неизвестен</value>
+  </data>
+  <data name="GamesControllerAndroid.Text" xml:space="preserve">
+    <value>Подключить к Android</value>
+  </data>
+  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
+    <value>Проверка ввода</value>
+  </data>
+  <data name="GamesControllerTest_Values" xml:space="preserve">
+    <value>Кнопки: {0}
+Левый стик {1}, {2} · Правый стик {3}, {4}
+Курки {5}, {6}</value>
+  </data>
+  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
+    <value>нет</value>
+  </data>
+  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
+    <value>Вибрация</value>
+  </data>
+  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
+    <value>Назначение клавиш на касания</value>
+  </data>
+  <data name="GamesKeyMapCard.Header" xml:space="preserve">
+    <value>Назначения клавиш</value>
+  </data>
+  <data name="GamesKeyMapCard.Description" xml:space="preserve">
+    <value>Играйте с клавиатурой и мышью в игры, которые понимают только касания. Откройте игру и нажмите Ctrl+Shift+E или выберите
+Назначение клавиш в меню окна. Во время игры Ctrl+Shift+K включает и выключает назначение, Ctrl+Shift+H показывает подсказки.</value>
+  </data>
+  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
+    <value>Импорт</value>
+  </data>
+  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
+    <value>Экспорт</value>
+  </data>
+  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
+    <value>Удалить</value>
+  </data>
+  <data name="GamesKeyMapNone.Text" xml:space="preserve">
+    <value>Пока ни у одной игры нет назначения клавиш.</value>
+  </data>
+  <data name="GamesKeyMap_Detail" xml:space="preserve">
+    <value>Элементов: {0}: {1}</value>
+  </data>
+  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
+    <value>Экспорт назначения клавиш</value>
+  </data>
+  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
+    <value>Импорт назначения клавиш</value>
+  </data>
+  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
+    <value>Назначения клавиш DSA (*.json)</value>
+  </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>Политика организации заблокировала эту установку</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>Приложение {0} нельзя установить на этот компьютер: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>Управляется вашей организацией</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>Управление</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>Изменение не внесено</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>Ожидается одобрение администратора</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>Изменение разрешает больше приложений, поэтому Windows запросит одобрение администратора. Оно действует после одобрения.</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>Установка приложений</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>Какие приложения Android может устанавливать для всех пользователей компьютера. Ослабление требует одобрения.</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>Открытый</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>Разрешена любая установка, откуда бы ни было приложение.</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>Блокировать внешние APK</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>Только приложения из установленных магазинов и APK, чья подпись есть в списке разрешённых.</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>Только список разрешённых</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>Только приложения, чья подпись есть в списке разрешённых, в том числе из магазинов.</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>Разрешённые подписи</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>Приложения с этими подписями устанавливаются в ограниченных режимах: все приложения сертификата или один пакет.</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>В списке разрешённых пока нет подписей.</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>Все приложения с этой подписью</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>SHA-256 сертификата: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>Удалить</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>Добавить подпись</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>Вставьте SHA-256 сертификата и, чтобы разрешить одно приложение, имя пакета. Добавление требует одобрения.</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256, 64 шестнадцатеричные цифры (можно с двоеточиями)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>SHA-256 сертификата</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>Имя пакета (необязательно), например com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>Имя пакета</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>Добавить</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>SHA-256 сертификата состоит из 64 шестнадцатеричных цифр (от 0 до 9 и от A до F), с двоеточиями или без.</value>
   </data>
 </root>

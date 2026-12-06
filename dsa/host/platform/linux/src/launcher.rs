@@ -27,7 +27,7 @@ use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::host_api::NetworkStatus;
 use dsa_host_core::memory::growth_failed_line;
-use dsa_host_core::session::{GuestLauncher, GuestStall};
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
 use dsa_host_core::start_failure::FailureSide;
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
@@ -192,6 +192,20 @@ pub struct LinuxVmLauncher {
     /// The service's maker of direct-mapped system disks, while the host's direct-mapped mode
     /// is on: each boot maps the read-only disks as virtio-pmem where it can.
     direct_mapped: Option<Arc<DirectMappedImages>>,
+    /// Checks each boot's image before it boots, as a bootloader does (see
+    /// `dsa_host_core::verified_boot`).
+    verifier: Arc<dsa_host_core::verified_boot::Verifier>,
+    /// The size in MiB of the memory shared for print documents; `None` for the default, 0 for
+    /// none.
+    print_shared_memory_mb: Option<u64>,
+    /// Whether this start maps the memory for print documents: on, until crosvm refused to start
+    /// with it. The next start tries again.
+    print_this_start: bool,
+    /// This boot's memory for print documents, as the service maps it, and where the VM sees it.
+    print_region: Option<(
+        Arc<dsa_host_unix::shared_region::SharedFileRegion>,
+        dsa_protocol::control::GuestSharedMemory,
+    )>,
 }
 
 /// What a launcher is made from: who it is for and where their files are.
@@ -215,6 +229,9 @@ pub struct LauncherSetup {
     pub run_dir: PathBuf,
     pub console_log: PathBuf,
     pub grow_memory: bool,
+    /// The size in MiB of the memory the VM shares for print documents (`None` for the default,
+    /// 0 for none).
+    pub print_shared_memory_mb: Option<u64>,
 }
 
 impl LinuxVmLauncher {
@@ -247,6 +264,10 @@ impl LinuxVmLauncher {
             signs: Arc::default(),
             report: None,
             direct_mapped: None,
+            verifier: Arc::new(dsa_host_core::verified_boot::Verifier::built_in(None)),
+            print_shared_memory_mb: setup.print_shared_memory_mb,
+            print_this_start: true,
+            print_region: None,
         }
     }
 
@@ -339,6 +360,57 @@ impl LinuxVmLauncher {
         self
     }
 
+    /// Checks every boot with `verifier`, which keeps its hashes where the service says. Without
+    /// it, the boot is checked with the key built into this host and nothing is kept between
+    /// runs of the service.
+    pub fn with_verified_boot(
+        mut self,
+        verifier: Arc<dsa_host_core::verified_boot::Verifier>,
+    ) -> LinuxVmLauncher {
+        self.verifier = verifier;
+        self
+    }
+
+    /// Checks the image of the boot `files` describe (with the copy of the system disk
+    /// `mapped` attaches instead, in the direct-mapped mode) before anything boots it.
+    fn verify(
+        &self,
+        files: &ImageFiles,
+        mapped: Option<&crate::crosvm::DirectMapped>,
+    ) -> Result<dsa_host_core::verified_boot::VerifiedBoot, String> {
+        use dsa_host_core::verified_boot::{BootImage, MappedCopy};
+        let system = files
+            .system_disk
+            .clone()
+            .unwrap_or_else(|| self.data_disk.clone());
+        let image_dir = files
+            .initrd
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let image = BootImage {
+            image_dir: &image_dir,
+            kernel: &files.kernel,
+            initrd: files.initrd.as_deref(),
+            system_disk: &system,
+            mapped_copy: mapped.map(|mapped| MappedCopy {
+                path: &mapped.system_disk,
+                disk: &mapped.support.system_disk,
+            }),
+        };
+        match self.verifier.verify(&image) {
+            Ok(verified) => {
+                eprintln!("{}: {}", self.name, verified.describe());
+                Ok(verified)
+            }
+            Err(why) => {
+                eprintln!("{}: {why}", self.name);
+                Err(why)
+            }
+        }
+    }
+
     pub fn with_boot_properties(mut self, properties: BootProperties) -> LinuxVmLauncher {
         self.boot_properties = Some(properties);
         self
@@ -364,6 +436,7 @@ impl LinuxVmLauncher {
         secret: &BootSecret,
         mapped: Option<&crate::crosvm::DirectMapped>,
         zram_disk: bool,
+        verified: &dsa_host_core::verified_boot::VerifiedBoot,
     ) -> Result<TransientFile, String> {
         let source = files.initrd.as_ref().ok_or(
             "the Android image has no initrd, which is what carries the boot's secret to the guest",
@@ -389,6 +462,12 @@ impl LinuxVmLauncher {
         }
         if zram_disk {
             more.push_str(dsa_host_core::disk::zram_backing::BOOTCONFIG_ON);
+        }
+        {
+            let name = &self.name;
+            more.push_str(
+                &verified.bootconfig_for_data(&self.data_disk, &|line| eprintln!("{name}: {line}")),
+            );
         }
         let text = format!("{}{more}", bootconfig_entry(secret));
         let unique = SystemTime::now()
@@ -435,7 +514,75 @@ impl LinuxVmLauncher {
             networking.network.detach();
             *networking.status.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
+        // The VM no longer maps it; the file goes once the session and the window manager let
+        // their views go too.
+        self.print_region = None;
         self.report = self.console_report("ended with");
+    }
+
+    /// Makes this boot's memory for print documents, owned by the user, and says where the VM
+    /// maps it. `None`, with the reason in the log, when it cannot be made or placed: every
+    /// document then goes through the control channel.
+    fn make_print_region(&mut self, memory_max_mb: u32) -> Option<crate::crosvm::FileMapping> {
+        use dsa_host_unix::shared_region::{region_len, RegionPlace, SharedFileRegion};
+        self.print_region = None;
+        if !self.print_this_start {
+            return None;
+        }
+        let length = region_len(self.print_shared_memory_mb)?;
+        let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+        let Some(bits) = crate::crosvm::guest_phys_bits(self.arch, &cpuinfo) else {
+            eprintln!(
+                "{}: printed documents go through the control channel: the CPU's address size is \
+                 unknown",
+                self.name
+            );
+            return None;
+        };
+        let Some(address) =
+            crate::crosvm::print_region_address(bits, length, u64::from(memory_max_mb))
+        else {
+            eprintln!(
+                "{}: printed documents go through the control channel: a {bits}-bit address space \
+                 has no room for their memory above the VM's",
+                self.name
+            );
+            return None;
+        };
+        let place = RegionPlace::print_documents(self.account.uid);
+        let RegionPlace::File(path) = place.clone() else {
+            return None;
+        };
+        match SharedFileRegion::create(
+            &place,
+            self.account.uid,
+            length,
+            dsa_host_core::print_region::write_header,
+        ) {
+            Ok(region) => {
+                self.print_region = Some((
+                    std::sync::Arc::new(region),
+                    dsa_protocol::control::GuestSharedMemory {
+                        name: dsa_host_core::print_region::REGION_NAME.into(),
+                        guest_physical_address: address,
+                        length,
+                    },
+                ));
+                Some(crate::crosvm::FileMapping {
+                    path,
+                    address,
+                    length,
+                })
+            }
+            Err(why) => {
+                eprintln!(
+                    "{}: {}",
+                    self.name,
+                    dsa_host_unix::shared_region::not_made(&why)
+                );
+                None
+            }
+        }
     }
 
     fn start_vm(&mut self, secret: &BootSecret) -> Result<(), String> {
@@ -501,11 +648,14 @@ impl LinuxVmLauncher {
             }
             None => None,
         };
+        // The host is the guest's bootloader: an image that fails its check is not booted.
+        let verified = self.verify(&plan.files, direct_mapped.as_ref())?;
         let initrd = self.boot_initrd(
             &plan.files,
             secret,
             direct_mapped.as_ref(),
             zram_disk.is_some(),
+            &verified,
         )?;
         let (backend, mac, tap) = match &mut self.networking {
             Some(networking) => {
@@ -539,7 +689,7 @@ impl LinuxVmLauncher {
             arch: self.arch,
             kernel: plan.files.kernel.clone(),
             initrd: initrd.0.clone(),
-            kernel_cmdline: plan.files.kernel_cmdline.clone(),
+            kernel_cmdline: dsa_host_core::verified_boot::strip_cmdline(&plan.files.kernel_cmdline),
             memory_mb: plan.memory_mb,
             memory_max_mb,
             processors: self.processors,
@@ -555,6 +705,7 @@ impl LinuxVmLauncher {
             network: backend,
             mac_address: mac.unwrap_or_else(|| crate::crosvm::mac_address(self.account.uid)),
             direct_mapped,
+            print_region: self.make_print_region(memory_max_mb.unwrap_or(plan.memory_mb)),
         };
         let args = config.crosvm_args().map_err(|e| e.to_string())?;
         let mut command = Command::new(&self.crosvm);
@@ -669,10 +820,22 @@ impl GuestLauncher for LinuxVmLauncher {
             self.finish(vm);
         }
         self.grow_this_start = self.grow;
+        self.print_this_start = true;
         let mut started = self.start_vm(secret);
         if started.is_err() && self.grow_this_start && self.vmm_tail.contains("guest memory") {
             // A host that cannot map the VM's virtio-mem region: it keeps its starting size.
             self.memory_growth_failed("crosvm could not make the VM's hot-pluggable memory");
+            started = self.start_vm(secret);
+        }
+        if let (Err(why), true) = (&started, self.print_region.is_some()) {
+            // A crosvm or KVM that refuses the file mapping where it was placed: Android starts
+            // without it, and printed documents go through the control channel.
+            eprintln!(
+                "{}: Android did not start with the memory shared for printed documents ({why});                  it starts without it",
+                self.name
+            );
+            self.print_this_start = false;
+            self.print_region = None;
             started = self.start_vm(secret);
         }
         if started.is_err() {
@@ -721,6 +884,34 @@ impl GuestLauncher for LinuxVmLauncher {
         Some(format!("the Android VM exited by itself (crosvm {status})"))
     }
 
+    /// A thread waits for crosvm to end with `waitid` and `WNOWAIT`, which leaves the child
+    /// to be reaped by [`GuestLauncher::exited`] and [`GuestLauncher::stop`] as before.
+    fn notify_exit(&mut self, exit: GuestExit) -> bool {
+        let Some(vm) = self.vm.as_ref() else {
+            return false;
+        };
+        let pid = vm.child.id() as libc::id_t;
+        let spawned = std::thread::Builder::new()
+            .name("dsa-vm-exit".into())
+            .spawn(move || loop {
+                // SAFETY: a zeroed siginfo_t is a valid buffer for waitid to fill.
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                // SAFETY: waits on our own child without reaping it.
+                let waited = unsafe {
+                    libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT)
+                };
+                if waited == 0 {
+                    exit.ended();
+                    return;
+                }
+                if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    // Already reaped: the launcher stopped it, and the session knows.
+                    return;
+                }
+            });
+        spawned.is_ok()
+    }
+
     /// The guest ran once its kernel printed on the console. A start that failed before that
     /// (crosvm could not be spawned, or exited or hung before the kernel printed) and a VM
     /// that ended during boot without a line from the guest failed on the host.
@@ -744,6 +935,18 @@ impl GuestLauncher for LinuxVmLauncher {
         self.report
             .clone()
             .or_else(|| self.console_report("last showed"))
+    }
+
+    fn shared_memory(&self) -> Vec<dsa_protocol::control::GuestSharedMemory> {
+        self.print_region
+            .iter()
+            .map(|(_, told)| told.clone())
+            .collect()
+    }
+
+    fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
+        let (region, _) = self.print_region.as_ref()?;
+        Some(Arc::clone(region) as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
     }
 
     fn vm_id(&self) -> Option<String> {

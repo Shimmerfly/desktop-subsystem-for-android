@@ -11,24 +11,23 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use dsa_host_core::compositor::boot_splash::{ready_android, SplashPurpose};
+use dsa_host_core::follower::{reach_until, ServiceStarts};
 use dsa_transport::Connector;
-use windows_sys::Win32::Foundation::{GetLastError, ERROR_SEM_TIMEOUT, HWND};
+
+use super::starting_splash::SplashControl;
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_SEM_TIMEOUT};
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
 /// How long Android may take to start before opening the app gives up.
 pub const START_ANDROID: Duration = dsa_host_core::host_api::APP_START_ANDROID;
 
 /// How long the window manager may take to open its pipe once started.
 pub const START_WINDOW_MANAGER: Duration = Duration::from_secs(20);
-
-/// How often the progress of either is looked at.
-pub const POLL: Duration = Duration::from_millis(250);
 
 /// The build the window program names itself by on the local API.
 const BUILD: &str = "dsa-app-window";
@@ -49,32 +48,50 @@ pub fn ensure_android(api: &mut dyn Connector, waiting: impl FnMut()) -> Result<
     if let Err(why) = crate::monitors::record_current() {
         eprintln!("{BUILD}: {why}");
     }
-    dsa_host_core::host_api::ensure_android_for_app(api, BUILD, START_ANDROID, POLL, waiting)
+    ready_android(SplashPurpose::Launch, api, BUILD, START_ANDROID, waiting)
+}
+
+/// Plays the boot animation in the waiting window until the user closes it, for the settings
+/// app's About page (`dsa-app-window.exe --boot-animation`). Android is not started and the
+/// service at `api` is never asked anything; the window runs on the calling thread, so the
+/// program ends when it closes.
+pub fn preview_boot_animation(
+    api: &mut dyn Connector,
+    logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
+) -> Result<(), String> {
+    let mut logger = Some(logger);
+    ready_android(SplashPurpose::Preview, api, BUILD, START_ANDROID, || {
+        if let Some(logger) = logger.take() {
+            super::starting_splash::run_preview(logger);
+        }
+    })
 }
 
 /// Makes sure the window manager runs: when `running` says it does not, `start` starts it,
-/// and this waits at most `timeout` for `running` to say it does, asking every `poll`.
+/// and this waits at most `timeout` for `running` to say it does. `running` is asked again
+/// only when `listening` says the window manager's pipe has begun listening (its listener
+/// sets an event once the pipe is made, [`crate::pipe::PipeStarts`]), so the wait wakes once
+/// for that and never on a timer; `timeout` is its only deadline.
 pub fn ensure_window_manager(
+    listening: &mut dyn ServiceStarts,
     mut running: impl FnMut() -> bool,
     start: impl FnOnce() -> Result<(), String>,
     timeout: Duration,
-    poll: Duration,
 ) -> Result<(), String> {
+    // Armed before the first look, so a window manager that begins listening after it is
+    // not missed by the wait.
+    listening.arm();
     if running() {
         return Ok(());
     }
     start()?;
     let deadline = Instant::now() + timeout;
-    while !running() {
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "the DSA Window Manager did not start within {} s",
-                timeout.as_secs()
-            ));
-        }
-        thread::sleep(poll);
-    }
-    Ok(())
+    reach_until(listening, deadline, || running().then_some(())).ok_or_else(|| {
+        format!(
+            "the DSA Window Manager did not start within {} s",
+            timeout.as_secs()
+        )
+    })
 }
 
 /// Makes sure what an app needs runs, in the order that works: Android cannot finish booting
@@ -219,34 +236,25 @@ pub fn starting_text() -> &'static str {
     super::messages::starting(crate::ui_language::user_language())
 }
 
-/// A window under the app's name and icon, shown while the app is being opened, so the
-/// taskbar shows the app at once. It shows the boot animation while Android starts
-/// ([`super::starting_splash`]) and fades out when it is closed.
+/// The window shown while Android starts for something the user opened, so the taskbar shows
+/// at once that it is coming: the boot animation under the robot head and "Starting Android",
+/// on a taskbar button of its own ([`super::starting_splash`]). It fades out when it is closed.
 pub struct StartingWindow {
-    hwnd: Arc<AtomicIsize>,
+    control: Arc<SplashControl>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl StartingWindow {
-    /// Shows the window, titled `title`, on a thread of its own. What it showed, and how long
+    /// Shows the window on a thread of its own. What it showed, and how long
     /// its frames took, goes to `logger`.
-    pub fn show(
-        title: &str,
-        logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
-    ) -> StartingWindow {
-        let hwnd = Arc::new(AtomicIsize::new(0));
-        let shared = Arc::clone(&hwnd);
-        let title = title.to_string();
+    pub fn show(logger: Option<Arc<crate::compositor::log::CompositorLogger>>) -> StartingWindow {
+        let control = Arc::new(SplashControl::default());
+        let shared = Arc::clone(&control);
         let thread = thread::Builder::new()
             .name("dsa-app-window-starting".into())
-            .spawn(move || super::starting_splash::run(&title, &shared, logger))
+            .spawn(move || super::starting_splash::run(SplashPurpose::Launch, shared, logger))
             .ok();
-        StartingWindow { hwnd, thread }
-    }
-
-    /// The window, once it is open; 0 before.
-    pub fn hwnd(&self) -> isize {
-        self.hwnd.load(Ordering::SeqCst)
+        StartingWindow { control, thread }
     }
 
     /// Closes the window and waits for its thread.
@@ -254,19 +262,19 @@ impl StartingWindow {
         self.end();
     }
 
+    /// Lets the window go on by itself, closed through the control this returns. Nothing waits
+    /// for its thread, which ends when the window has closed or with the program.
+    pub fn detach(mut self) -> Arc<SplashControl> {
+        self.thread.take();
+        Arc::clone(&self.control)
+    }
+
     fn end(&mut self) {
         let Some(thread) = self.thread.take() else {
             return;
         };
-        // The window may still be opening; it is closed as soon as it is there.
-        while !thread.is_finished() {
-            let hwnd = self.hwnd.load(Ordering::SeqCst);
-            if hwnd != 0 {
-                // SAFETY: a window of this process; posting to one that is gone does nothing.
-                unsafe { PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0) };
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+        // Closed as soon as it is open, if it is not yet; the thread ends once it has gone.
+        self.control.close();
         let _ = thread.join();
     }
 }

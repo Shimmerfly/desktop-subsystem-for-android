@@ -25,6 +25,7 @@ pub mod drag_source;
 pub mod drop_target;
 pub mod host_file;
 pub mod ime;
+pub mod key_mapping;
 pub mod keys;
 pub mod launch;
 pub mod live_icon;
@@ -136,9 +137,6 @@ pub fn this_process_app_user_model_id() -> Option<String> {
 /// How long connecting and the handshake may take.
 const CONNECT: Duration = Duration::from_secs(5);
 
-/// How long the connection thread waits for a message before it looks at the windows again.
-const RECV_TICK: Duration = Duration::from_millis(200);
-
 /// How long a frame for a window that is being opened waits for the window to be there. The
 /// window manager sends the frames a task drew before this window host connected (its splash
 /// screen) right after the window, and the window opens on another thread.
@@ -163,6 +161,9 @@ pub struct HostSetup {
     pub logger: Option<Arc<CompositorLogger>>,
     /// Where the windows that are open are listed, for tests.
     pub listing: Arc<Mutex<Vec<OpenWindow>>>,
+    /// Called once, on the windows' thread, when the app's first window has opened: the
+    /// window shown while Android started is closed from here. It must not block.
+    pub first_window: Option<window::FirstWindow>,
     /// Dials the service's local API to watch a task's accessibility tree while a UI Automation
     /// client reads its window (see [`accessibility`]). `None` answers clients with an empty
     /// tree.
@@ -231,6 +232,7 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
         presenters: Arc::clone(&presenters),
         logger: log.clone(),
         listing: Arc::clone(&setup.listing),
+        first_window: setup.first_window.take(),
         accessibility: setup.accessibility.clone(),
         tasks: tasks.clone(),
         drops: setup.accessibility.clone().map(|api| {
@@ -317,7 +319,12 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
                     break 'connected;
                 }
             }
-            let frame = match connection.recv(Some(RECV_TICK)) {
+            // The connection is waited on with no time limit, but for the time a new window
+            // manager is given to name the windows, when the windows it did not name close.
+            let wait = kept
+                .settles_at(REATTACH_SETTLE)
+                .map(|at| at.saturating_duration_since(Instant::now()));
+            let frame = match connection.recv(wait) {
                 Ok(frame) => frame,
                 Err(TransportError::Timeout) => continue,
                 Err(TransportError::Closed) => {
@@ -469,6 +476,8 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
     // Nothing waits on the window manager any more.
     surfaces.close();
     drop(frames_tx);
+    // A frame still waiting for its window's presenter waits no more.
+    presenters.stop();
     let _ = presenting.join();
     // The windows close first; the pointer input ends with them.
     ui.stop();
@@ -492,7 +501,7 @@ fn show_frames(
             continue;
         }
         let presenter = if opening {
-            wait_for_presenter(&presenters, frame.task_id, WINDOW_OPENING)
+            presenters.wait_for(frame.task_id, WINDOW_OPENING)
         } else {
             presenters
                 .lock()
@@ -538,27 +547,6 @@ fn show_frames(
                 &format!("could not tell the window manager a frame was shown: {why}"),
             );
         }
-    }
-}
-
-/// The presenter of task `task_id`'s window, waiting at most `timeout` for the window, which
-/// opens on the UI thread, to make it.
-fn wait_for_presenter(
-    presenters: &Presenters,
-    task_id: i32,
-    timeout: Duration,
-) -> Option<Arc<crate::compositor::present::WindowPresenter>> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let presenter = presenters
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&task_id)
-            .cloned();
-        if presenter.is_some() || Instant::now() >= deadline {
-            return presenter;
-        }
-        std::thread::sleep(Duration::from_millis(2));
     }
 }
 

@@ -243,6 +243,26 @@
 (allow vendor_init dsa_graphics_memory_prop (file (read open getattr map)))
 (allow vendor_init gpu_device (chr_file (getattr setattr)))
 
+; The memory the host shares for the PDFs apps print (dsa_print_documents in DSA's kernel,
+; dsa-memory.rc). dsa-channeld sets where it is in vendor.dsa.print_documents (channeld.cil), and
+; init writes that to /sys/module/dsa_print_documents/parameters/print_documents, which only init
+; may write. The driver's device holds every app's printed documents, so only the agent's domain
+; (platform_app: DSA's agent is a platform-signed privileged app) may open it; the agent reads each
+; app's PDF into the slot the host named. It is an MLS-trusted object as the GPU's device is, since
+; an app's domain runs at a level of its own and writes a device at s0.
+(genfscon sysfs "/module/dsa_print_documents" (u object_r dsa_sysfs_shared_memory ((s0) (s0))))
+(type dsa_print_documents_prop)
+(roletype object_r dsa_print_documents_prop)
+(typeattributeset property_type (dsa_print_documents_prop))
+(typeattributeset vendor_property_type (dsa_print_documents_prop))
+(allow vendor_init dsa_print_documents_prop (file (read open getattr map)))
+(type dsa_print_documents_device)
+(roletype object_r dsa_print_documents_device)
+(typeattributeset dev_type (dsa_print_documents_device))
+(typeattributeset mlstrustedobject (dsa_print_documents_device))
+(allow vendor_init dsa_print_documents_device (chr_file (getattr setattr)))
+(allow platform_app dsa_print_documents_device (chr_file (open read write getattr map)))
+
 ; The second zram device for memory added after boot: dsa-channeld --zram-extra, which init
 ; starts as root when the daemon sets vendor.dsa.memory.zram_extra (dsa-memory.rc). It reads the
 ; property and what is swapped (/proc/swaps), adds zram1 through zram-control (hot_add, plain
@@ -306,6 +326,14 @@
 (allow dsa_zram_backing sysfs_block (lnk_file (read getattr)))
 (allow dsa_zram_backing sysfs (dir (search)))
 (allow dsa_zram_backing sysfs (file (read open getattr)))
+; On a Linux or macOS host the disks are virtio-blk devices on PCI, and the vendor's
+; file_contexts labels their folders sysfs_devices_block
+; ("/sys/devices/pci0000:00/0000:00:[0-9a-fA-F]{2}\.[0-7]/virtio[0-9]+/(block|ndbus[0-9]+)(/.*)?"
+; on x86_64, the same under /sys/devices/platform/10000.pci on arm64), which ueventd applies as
+; each device appears. With rules for plain sysfs alone the helper could read no disk's uevent
+; there, found no partition, and zram had no backing device on every Linux boot.
+(allow dsa_zram_backing sysfs_devices_block (dir (search)))
+(allow dsa_zram_backing sysfs_devices_block (file (read open getattr)))
 (allow dsa_zram_backing sysfs_zram (dir (search getattr)))
 (allow dsa_zram_backing sysfs_zram (file (read write open getattr)))
 (allow dsa_zram_backing block_device (dir (search)))

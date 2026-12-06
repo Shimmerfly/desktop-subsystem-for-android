@@ -23,11 +23,11 @@ guest are platform neutral so Linux and macOS hosts can follow.
   - `dsa/kernel/`: the guest kernel configuration (binder built in) and its build.
   - `dsa/apps/`: the default apps the image ships, as patches over pinned upstream sources
     (LineageOS apps and AOSP DocumentsUI) and the scripts that fetch and build them.
-- `docs/INTENT.md`: why the project exists, decisions (D1 to D13), rejected alternatives.
+- `docs/INTENT.md`: why the project exists, decisions (D1 onward), rejected alternatives.
 - `docs/RESEARCH.md`: the investigations behind decisions: what was checked, how, and what
   was found.
 - `docs/SPEC.md`: requirements (`FR-*`, `NFR-*`, `PR-*`) with acceptance criteria.
-- `PROJECT.md`: scope, milestones (M0 to M9), open questions.
+- `PROJECT.md`: the roadmap: what comes next, deferred work, and questions not decided yet.
 
 The layout above is the agreed shape. Most of those folders do not exist yet; a folder is
 created by the first change that puts real code in it.
@@ -57,6 +57,13 @@ created by the first change that puts real code in it.
    evidence, so it is never made on an agent's own judgement.
 6. Resolved open questions are removed from `PROJECT.md` and recorded as decisions in
    INTENT and SPEC, once the question has actually been answered by the person who asked it.
+7. **`PROJECT.md` is kept current by these events, without being asked each time.** Every
+   release updates it in the release's own change: what the release finished leaves the
+   roadmap (CHANGELOG keeps it). Work that is deferred, or a question left for the owner, is
+   added in the change that defers or raises it, and other documents point to that entry
+   instead of keeping lists of their own. Any other edit to `PROJECT.md` still waits to be
+   asked for (2). Before this rule it went unchanged from 2026-11-08 past two releases,
+   because nothing ever called for an edit.
 
 ## Branches
 
@@ -84,7 +91,7 @@ therefore never depend on those documents; a comment may name them only as being
    build directory run each other's binaries. Never set `CARGO_TARGET_DIR` or a shared
    output directory anywhere that outlives a single command.
 5. **Prune worktrees you are not using.** Android images, the kernel and gfxstream are large
-   builds, and a forgotten worktree holds gigabytes.
+   builds, and a forgotten worktree holds gigabytes. "Where files go" 6 says when.
 6. **One worktree per agent, and never two workers in the same checkout.** Switching
    branches changes every file under that checkout, so a `git checkout` while an agent is
    working pulls the files out from under it.
@@ -97,8 +104,11 @@ therefore never depend on those documents; a comment may name them only as being
    2. Delete the remote branch yourself: `git push origin --delete <branch>`, and confirm
       with `git ls-remote --heads origin <branch>` that nothing is left.
    3. Remove the worktree (`git worktree remove`) and the local branch (`git branch -D`).
-      If Windows refuses because a file is still open, leave the folder, and remove it once
-      the shell or process holding it has moved out.
+      If Windows refuses because a file is still open, move the shell out of the folder,
+      stop what holds it, and try again before the turn ends (`rd /s /q "\\?\<path>"` also
+      handles paths longer than 260 characters). Reporting "the folder is left" does not
+      finish the cleanup: a folder still there at the end of the turn is listed in the
+      report, and the next session removes it first (see "Where files go" 6).
 9. **Only `main`, `develop` and `release` stay on the remote.** A branch merged into
    `develop` is deleted; its commits are in `develop`, so nothing is kept for it.
 10. **Integrate on `develop` without waiting for CI.** Feature branches go into `develop` as soon as
@@ -147,6 +157,20 @@ Job names are English sentence case and say briefly what the job does. Matrix jo
    it inside `.scratch/`.
 5. If a task seems to need a path outside the repository, ask before writing there. Being
    asked and told yes is the only exception, and it covers that path for that task.
+6. **Clean up when the task is done, in the same session.** A task is done when its pull
+   request is merged or the owner says it is finished. Then the session that ran it deletes
+   the task's worktree and local branch, its `.scratch/<name>/` folders, and any build output
+   it made. A downloaded build (Development builds, CI artifacts, installers, images) is
+   deleted once a newer one is installed or the check it was for is over. What an experiment
+   found goes into `docs/RESEARCH.md` first; the probe goes with the cleanup. The reason:
+   on 2026-12-04 this repository held about 115 GB of finished work (504 `.scratch` folders,
+   19 worktree folders no git worktree pointed at), because nothing said when to delete it.
+   - Keep only what an unfinished task still uses, and say which task it is for.
+   - Never delete keys, certificates or anything that may be the only copy (for example
+     `.scratch/release-keys*`, `test_keys`, `*.key`) without asking the owner.
+   - Every session starts by comparing `.claude/worktrees/` with `git worktree list`: a folder
+     no worktree points at, or a worktree whose branch is merged, is removed before other
+     work.
 
 ## Repository root
 
@@ -220,6 +244,21 @@ These bind the agent and whoever dispatches it equally.
    other way. Running tests, `cargo build` of binaries for use, Gradle, Swift, the Android
    image, the guest kernel and gfxstream stay forbidden. A clean check is not a test result:
    CI still decides.
+8. **No avoidable cost, and none hidden.** Take the event the OS, the framework or the guest
+   already gives over polling for the same fact; no timer, periodic query, cache or fixed
+   delay that stands in for an event or papers over a cost; no extra thread, process, copy or
+   resident memory the feature does not need. Meet the SPEC's wording exactly, not
+   approximately. Every brief says this, and every agent works to it.
+9. **A disclosed compromise is sent back, not merged.** Before merging, the dispatching
+   session reads every "not verified", "limit", "trade-off" and "the owner decides" item in
+   the report. One that is a shortcut in the design (polling where an event exists, a cache
+   or delay hiding a cost, a missing fallback, a test changed instead of its cause, a
+   requirement met only approximately) goes back to the agent to be removed. Saying it in the
+   report does not make it acceptable (2), and passing it on to the owner as a caveat is the
+   same failure. Only a limit that truly cannot be removed goes to the owner, with why, and
+   the work is not called done. On 2026-12-05 a merged change polled the screen orientation
+   and cached it for 100 ms although every host sends an event when the screen turns, and the
+   report said so.
 
 ## Window behaviour changes
 

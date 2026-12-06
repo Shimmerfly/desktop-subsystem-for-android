@@ -7,10 +7,9 @@
 //! link is one argument after `--`, never shell text.
 
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
 use std::thread;
 
+use dsa_host_core::follower::ServiceStarts;
 use dsa_transport::Connector;
 
 use super::Log;
@@ -46,11 +45,12 @@ impl LinkOpener for XdgOpener {
 /// until `stop` is set.
 pub fn follow(
     mut connector: Box<dyn Connector>,
+    mut starts: Box<dyn ServiceStarts>,
     opener: &mut dyn LinkOpener,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     log: Log,
 ) {
-    dsa_host_core::links::follow(&mut *connector, BUILD, opener, &stop, &*log);
+    dsa_host_core::links::follow(&mut *connector, &mut *starts, BUILD, opener, &stop, &*log);
 }
 
 #[cfg(test)]

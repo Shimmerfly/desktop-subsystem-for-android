@@ -33,6 +33,7 @@
 
 use std::time::{Duration, Instant};
 
+use super::manager_looks::earliest;
 use super::task_windows::{fit_within, window_size};
 pub use crate::app_windows::ScalingMode;
 use crate::tasks::{Bounds, Task, TaskRequest};
@@ -182,9 +183,12 @@ pub const DENSITY_AT_BASE_DPI: u32 = 130;
 /// guest that cannot give the size at all.
 pub const SETTLE: Duration = Duration::from_secs(2);
 
-/// How often a window manager looks at its windows' timers ([`WindowSizing::tick`],
-/// [`WindowSizing::settle`]) and for window hosts that are late. A quarter of [`SETTLE`], so a
-/// size the guest did not take is followed within a little more than [`SETTLE`] on every host.
+/// The pace of a window manager's looks at its windows' timers ([`WindowSizing::tick`],
+/// [`WindowSizing::settle`]) and for window hosts that are late: at most one look in this
+/// time. A quarter of [`SETTLE`], so a size the guest did not take is followed within a
+/// little more than [`SETTLE`] on every host. A window manager that looks only when an event
+/// came or a timer is due paces its looks with
+/// [`ManagerLooks`](super::manager_looks::ManagerLooks).
 pub const MANAGER_TICK: Duration = Duration::from_millis(500);
 
 /// How long a window host may take to show a frame before the next one goes to it without
@@ -302,6 +306,35 @@ pub fn maximized_position(start: i32, area: i32, outer: i32, border: i32) -> i32
 /// primary one, a size measured on the primary would also reach past its screen's edge.
 pub fn maximized_outer(work: (i32, i32), frame: (i32, i32)) -> (i32, i32) {
     ((work.0 + frame.0).max(1), (work.1 + frame.1).max(1))
+}
+
+/// Where a window goes when it turns to the orientation its task's top activity declares, or
+/// back from it: `old` is its outer rectangle now, `client` the client area it turns to, `frame`
+/// what its frame adds around the client area (width, height), and `area` its monitor's work
+/// area. Rectangles are (x, y, width, height), all in one unit and one direction of y.
+///
+/// The client area keeps its shape and shrinks only as far as the window must to fit in the
+/// work area. The window keeps its centre, and moves only as far as an edge would leave the
+/// work area. Returns the outer rectangle and the client area it holds.
+pub fn turned_rect(
+    old: (i32, i32, i32, i32),
+    client: (u32, u32),
+    frame: (i32, i32),
+    area: (i32, i32, i32, i32),
+) -> ((i32, i32, i32, i32), (u32, u32)) {
+    let room = (
+        (area.2 - frame.0).max(1) as u32,
+        (area.3 - frame.1).max(1) as u32,
+    );
+    let client = super::task_windows::fit_within(client, room);
+    let outer = (client.0 as i32 + frame.0, client.1 as i32 + frame.1);
+    let place = |old_start: i32, old_length: i32, length: i32, start: i32, room: i32| {
+        let centred = old_start + old_length / 2 - length / 2;
+        centred.min(start + room - length).max(start)
+    };
+    let x = place(old.0, old.2, outer.0, area.0, area.2);
+    let y = place(old.1, old.3, outer.1, area.1, area.3);
+    ((x, y, outer.0, outer.1), client)
 }
 
 /// What the window system is doing with a window when a size is proposed for it, as far as
@@ -708,6 +741,18 @@ pub struct WindowSizing {
     /// Whether the guest's display grew while the window was larger than the task could be,
     /// so the task is to be asked for more of the window ([`limit_grown`](Self::limit_grown)).
     limit_grew: bool,
+    /// Whether the window keeps the size the desktop gave it (maximised, snapped or full
+    /// screen) and ignores the sizes it is given ([`set_held`](Self::set_held)).
+    held: bool,
+    /// Whether the size last asked of the guest was asked a second time, by a window that keeps
+    /// its size and whose task did not take it within [`SETTLE`] ([`tick`](Self::tick)).
+    retried: bool,
+    /// The size to ask of the guest once more, until the window manager takes the request
+    /// ([`retry`](Self::retry)).
+    retry: Option<(u32, u32)>,
+    /// The size a window that keeps its size asked of the guest twice in vain, until the window
+    /// manager takes it to log ([`take_given_up`](Self::take_given_up)).
+    given_up: Option<(u32, u32)>,
 }
 
 /// The most task pixels, in either direction, by which the size a desktop gives a window for
@@ -767,7 +812,70 @@ impl WindowSizing {
             late_echo: None,
             rescaled_in_drag: false,
             limit_grew: false,
+            held: false,
+            retried: false,
+            retry: None,
+            given_up: None,
         }
+    }
+
+    /// The window keeps the size the desktop gave it from now on (`held`: it is maximised,
+    /// snapped or full screen), or takes its frames' size again. A window that keeps its size
+    /// ignores a size it is given, so when its task does not take the window's size within
+    /// [`SETTLE`] the guest is asked for it once more rather than the window being given the
+    /// task's size ([`tick`](Self::tick)).
+    pub fn set_held(&mut self, held: bool) {
+        self.held = held;
+    }
+
+    /// Whether the window keeps the size the desktop gave it: it is maximised, snapped or full
+    /// screen ([`set_held`](Self::set_held)).
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// Whether the user is dragging the window now.
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    /// The window's client size, as it last reported it or was last given.
+    pub fn view(&self) -> (u32, u32) {
+        self.view
+    }
+
+    /// Asks the guest for `size` from `now`: a new size, which a window that keeps its size
+    /// may ask for a second time.
+    fn ask(&mut self, size: (u32, u32), now: Instant) {
+        self.asked = Some((size, now));
+        self.retried = false;
+    }
+
+    /// Returns the request that asks the guest once more, live, for the size of a window that
+    /// keeps its size, when its task did not take it within [`SETTLE`] ([`tick`](Self::tick)).
+    /// The task is reconfigured for it once it has taken it, as for the first request
+    /// ([`reconfigure`](Self::reconfigure)).
+    pub fn retry(&mut self) -> Option<TaskRequest> {
+        let size = self.retry.take()?;
+        self.reconfigure = true;
+        Some(TaskRequest::Resize {
+            task_id: self.task_id,
+            width: size.0,
+            height: size.1,
+            live: true,
+        })
+    }
+
+    /// The size a window that keeps its size asked of the guest twice without its task taking
+    /// it, once, when [`tick`](Self::tick) gave it up. The window manager logs it.
+    pub fn take_given_up(&mut self) -> Option<(u32, u32)> {
+        self.given_up.take()
+    }
+
+    /// Whether a size the task did not take within [`SETTLE`] is asked once more rather than
+    /// given up: the window keeps its size, and the size was asked only once.
+    fn retries(&self) -> bool {
+        self.held && !self.retried
     }
 
     /// How the task follows its window's monitor now.
@@ -969,7 +1077,7 @@ impl WindowSizing {
         let size = clamp_size(self.view, self.max);
         let current = self.asked.map(|(size, _)| size).unwrap_or(self.guest);
         if size != current {
-            self.asked = Some((size, now));
+            self.ask(size, now);
             self.reconfigure = true;
             requests.push(TaskRequest::Resize {
                 task_id: self.task_id,
@@ -1027,7 +1135,7 @@ impl WindowSizing {
         if size == current {
             return None;
         }
-        self.asked = Some((size, now));
+        self.ask(size, now);
         if self.dragging {
             self.resized_live = true;
         } else {
@@ -1053,9 +1161,13 @@ impl WindowSizing {
             return None;
         }
         if let Some((_, since)) = self.asked {
-            if now.saturating_duration_since(since) < SETTLE {
+            // A window that keeps its size asks once more instead ([`tick`](Self::tick)).
+            if now.saturating_duration_since(since) < SETTLE || self.retries() {
                 return None;
             }
+        }
+        if self.retry.is_some() {
+            return None;
         }
         self.reconfigure = false;
         Some(TaskRequest::Resize {
@@ -1082,7 +1194,7 @@ impl WindowSizing {
         if size == current {
             return None;
         }
-        self.asked = Some((size, now));
+        self.ask(size, now);
         self.reconfigure = true;
         Some(TaskRequest::Resize {
             task_id: self.task_id,
@@ -1140,7 +1252,7 @@ impl WindowSizing {
             let current = self.asked.map(|(size, _)| size).unwrap_or(self.guest);
             if beyond_rescale_rounding(size, current) {
                 self.pass(size);
-                self.asked = Some((size, now));
+                self.ask(size, now);
                 return Some(TaskRequest::Resize {
                     task_id: self.task_id,
                     width: size.0,
@@ -1160,7 +1272,7 @@ impl WindowSizing {
             // recreated; it is reconfigured at that size afterwards
             // ([`reconfigure`](Self::reconfigure)).
             self.pass(size);
-            self.asked = Some((size, now));
+            self.ask(size, now);
             self.reconfigure = true;
             return Some(TaskRequest::Resize {
                 task_id: self.task_id,
@@ -1171,7 +1283,7 @@ impl WindowSizing {
         }
         if !std::mem::take(&mut self.resized_live) {
             if let Some((size, _)) = self.asked {
-                self.asked = Some((size, now));
+                self.ask(size, now);
             }
             return None;
         }
@@ -1180,6 +1292,7 @@ impl WindowSizing {
         // A task that has the size already reports the same bounds after it is
         // reconfigured, if it reports at all, so there is nothing to wait for.
         self.asked = (size != self.guest).then_some((size, now));
+        self.retried = false;
         Some(TaskRequest::Resize {
             task_id: self.task_id,
             width: size.0,
@@ -1315,6 +1428,13 @@ impl WindowSizing {
     /// taken the size the host asked for within [`SETTLE`]: the window then shows the task
     /// at the size it has, 1:1, rather than wait for a size that never comes.
     ///
+    /// A window that keeps the size the desktop gave it ([`set_held`](Self::set_held)) ignores
+    /// a size it is given, so it would keep showing the task's old frame in its corner. Its
+    /// task is asked for the window's size once more instead ([`retry`](Self::retry)), and
+    /// the window keeps its size. Only when the second request also goes unanswered for
+    /// [`SETTLE`] does the window go back to the size the task has, as any other window does:
+    /// a guest that cannot give the task that size is not asked for it every [`SETTLE`].
+    ///
     /// A window shown scaled since the end of a move, whose task has not reported the new
     /// density within [`SETTLE`], shows it 1:1 again, without changing its size.
     pub fn tick(&mut self, now: Instant) -> Option<(u32, u32)> {
@@ -1331,9 +1451,18 @@ impl WindowSizing {
                 self.passed.clear();
             }
         }
-        let (_, since) = self.asked?;
+        let (size, since) = self.asked?;
         if self.dragging || now.saturating_duration_since(since) < SETTLE {
             return None;
+        }
+        if self.retries() {
+            self.retried = true;
+            self.asked = Some((size, now));
+            self.retry = Some(size);
+            return None;
+        }
+        if self.retried {
+            self.given_up = Some(size);
         }
         self.asked = None;
         let shown = window_size_of(self.guest, self.scale(), &[self.view]);
@@ -1342,6 +1471,20 @@ impl WindowSizing {
         }
         self.view = shown;
         Some(shown)
+    }
+
+    /// When [`tick`](Self::tick) has something to do next if nothing else happens: the
+    /// earliest of a size asked for, a scale shown while a density is awaited, and the late
+    /// reports of an ended drag reaching [`SETTLE`]. `None` while it waits only for an event
+    /// (the task's report, the end of a drag).
+    pub fn next_due(&self) -> Option<Instant> {
+        let mut due = None;
+        if !self.dragging {
+            earliest(&mut due, self.interim_asked.map(|since| since + SETTLE));
+            earliest(&mut due, self.asked.map(|(_, since)| since + SETTLE));
+        }
+        earliest(&mut due, self.drag_ended.map(|ended| ended + SETTLE));
+        due
     }
 }
 
@@ -1660,6 +1803,33 @@ pub mod vectors {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fr30_a_turned_window_keeps_its_centre_within_the_work_area() {
+        // A portrait window of 671 x 1197 with 16 x 8 of frame, in the middle of a 2560 x 1400
+        // work area: it turns about its centre.
+        let old = (937, 97, 687, 1205);
+        let ((x, y, width, height), client) =
+            super::turned_rect(old, (1197, 671), (16, 8), (0, 0, 2560, 1400));
+        assert_eq!(client, (1197, 671));
+        assert_eq!((width, height), (1213, 679));
+        assert_eq!(x + width / 2, old.0 + old.2 / 2);
+        assert_eq!(y + height / 2, old.1 + old.3 / 2);
+        // Near the left edge, it moves right only as far as the work area needs.
+        let ((x, _, _, _), _) = super::turned_rect(
+            (10, 97, 687, 1205),
+            (1197, 671),
+            (16, 8),
+            (0, 0, 2560, 1400),
+        );
+        assert_eq!(x, 0);
+        // A work area too small for the turned window: it shrinks with its shape kept, and fits.
+        let ((x, y, width, height), client) =
+            super::turned_rect(old, (1197, 671), (16, 8), (0, 0, 1016, 1400));
+        assert_eq!(client, (1000, 561));
+        assert_eq!((x, width), (0, 1016));
+        assert!(y >= 0 && y + height <= 1400);
+    }
+
     use super::*;
     use crate::tasks::Bounds;
 
@@ -1859,6 +2029,27 @@ mod tests {
         // it does not keep the configuration the live size held.
         assert_eq!(sizing.tick(start + SETTLE), Some((608, 1080)));
         assert_eq!(sizing.reconfigure(start + SETTLE), resize(608, 1080));
+    }
+
+    #[test]
+    fn nfr3_a_size_asked_for_is_due_once_when_the_guest_has_had_its_time() {
+        let mut sizing = WindowSizing::new(&task(608, 1080, 320));
+        let start = Instant::now();
+        assert_eq!(sizing.next_due(), None, "nothing waits");
+        sizing.view_resized((1920, 1080), start);
+        assert_eq!(sizing.next_due(), Some(start + SETTLE));
+        assert_eq!(sizing.tick(start + SETTLE), Some((608, 1080)));
+        assert_eq!(sizing.next_due(), None, "given up once, nothing waits");
+        // While the user drags, a size asked for is not due: the drag's end is an event.
+        let dragged = start + SETTLE * 2;
+        sizing.dragging(true, dragged);
+        sizing.view_resized((900, 1080), dragged);
+        assert_eq!(sizing.next_due(), None);
+        let ended = dragged + SETTLE / 4;
+        sizing.dragging(false, ended);
+        assert!(sizing
+            .next_due()
+            .is_some_and(|due| due >= dragged && due <= ended + SETTLE));
     }
 
     #[test]

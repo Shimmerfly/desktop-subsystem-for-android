@@ -31,8 +31,9 @@ records reaches apps that record, through the same port.
    late deliveries.
 
 While the host is not there (the user signed out, the window manager restarts), the
-stream's sound is dropped and the module connects again each second. The guest plays on,
-silent, and nothing in it waits.
+stream's sound is dropped. The module connects again when the host says it listens on its
+device ports again (`dsa/guest/device_ports`), never on a timer. The guest plays on, silent,
+and nothing in it waits. While the stream is connected, nothing wakes but its sound.
 
 ## Volume
 

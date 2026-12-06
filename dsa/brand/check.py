@@ -240,6 +240,30 @@ def fr17_no_icon_has_a_badge(out):
             fail(f"the master {svg.name} draws a badge")
 
 
+def fr17_the_shipped_icons_are_drawn_from_the_masters_as_they_are(out):
+    """Every icon file that ships is the one the generator draws from today's masters.
+
+    A change to a master SVG that was not followed by `generate.py` left the old drawing in
+    every shipped .ico and .png, so the installed icons kept a shadow the masters no longer
+    had. Only a `--out` run can tell: it compares the files the generator just wrote with
+    the files where they ship.
+    """
+    if out is None:
+        return
+    for rendered in sorted(p for p in out.rglob("*") if p.is_file()):
+        shipped = icons.ROOT / rendered.relative_to(out)
+        if not shipped.is_file():
+            continue
+        ours, fresh = shipped.read_bytes(), rendered.read_bytes()
+        if rendered.suffix in (".svg", ".json"):
+            ours, fresh = lf(ours), lf(fresh)
+        if ours != fresh:
+            fail(
+                f"{shipped.relative_to(icons.ROOT).as_posix()} is not what its master draws now;"
+                " run `uv run dsa/brand/generate.py` and commit the icons"
+            )
+
+
 def inner_paths(svg):
     import re
 
@@ -257,6 +281,7 @@ def main(argv):
         fr11_the_apk_installer_is_the_open_box_with_no_badge,
         fr29_the_files_icon_has_no_badge,
         fr17_no_icon_has_a_badge,
+        fr17_the_shipped_icons_are_drawn_from_the_masters_as_they_are,
     ]
     for check in checks:
         before = len(failures)
