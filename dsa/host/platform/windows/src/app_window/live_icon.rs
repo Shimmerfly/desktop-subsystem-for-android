@@ -23,9 +23,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SM_CXICON, SM_CXSMICON, WM_SETICON,
 };
 
+use dsa_exe_resources::{CAPTION_ICON_ID, SPLASH_ICON_ID};
 use dsa_host_core::compositor::caption_icon::{
     caption_icon_source, CaptionIconSource, MAX_ICON_SOURCE,
 };
+use dsa_host_core::compositor::window_hosts::keeps_caption_icon;
 
 use crate::compositor::widgets::png::{size, with_com, Decoder};
 
@@ -42,9 +44,40 @@ thread_local! {
 /// image that is not a PNG of a sensible size is ignored, and the windows keep the icon they
 /// have. Returns whether it was taken.
 pub fn set(icon_png: Vec<u8>, caption_icon_png: Vec<u8>) -> bool {
-    let Some(icon) = caption_icon_source(icon_png, caption_icon_png) else {
+    let program = || {
+        (
+            super::splash::rcdata(SPLASH_ICON_ID).unwrap_or_default(),
+            super::splash::rcdata(CAPTION_ICON_ID).unwrap_or_default(),
+        )
+    };
+    set_knowing(icon_png, caption_icon_png, program)
+}
+
+/// [`set`], where `program` gives the icon and the title bar's icon this program was made
+/// with. The same icon without the title bar's icon keeps the title bar's icon known for it:
+/// the one sent before, else the program's own.
+fn set_knowing<'a>(
+    icon_png: Vec<u8>,
+    caption_icon_png: Vec<u8>,
+    program: impl FnOnce() -> (&'a [u8], &'a [u8]),
+) -> bool {
+    let Some(mut icon) = caption_icon_source(icon_png, caption_icon_png) else {
         return false;
     };
+    if icon.caption_icon_png.is_empty() {
+        let sent = current().and_then(|sent| {
+            keeps_caption_icon(&icon.icon_png, &[], &sent.icon_png, &sent.caption_icon_png)
+                .then(|| sent.caption_icon_png.clone())
+        });
+        let known = sent.or_else(|| {
+            let (own_icon, own_caption_icon) = program();
+            keeps_caption_icon(&icon.icon_png, &[], own_icon, own_caption_icon)
+                .then(|| own_caption_icon.to_vec())
+        });
+        if let Some(known) = known {
+            icon.caption_icon_png = known;
+        }
+    }
     CURRENT.with(|current| *current.borrow_mut() = Some(Arc::new(icon)));
     true
 }
@@ -257,5 +290,45 @@ mod tests {
     #[test]
     fn fr7_bytes_that_are_no_png_never_replace_the_icon() {
         assert!(!set(vec![1, 2, 3], Vec::new()));
+    }
+
+    /// The start of a PNG `side` pixels square, as far as its size is read, ending in `mark`
+    /// so two images of one size differ.
+    fn png(side: u32, mark: u8) -> Vec<u8> {
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&side.to_be_bytes());
+        png.extend_from_slice(&side.to_be_bytes());
+        png.push(mark);
+        png
+    }
+
+    fn caption_shown() -> Vec<u8> {
+        current().map(|icon| icon.caption_icon_png.clone()).unwrap()
+    }
+
+    #[test]
+    fn fr22_a_running_window_keeps_the_foreground_it_was_sent_for_the_same_icon() {
+        // Each test runs on a thread of its own, so it starts with nothing sent.
+        let none = || (&[][..], &[][..]);
+        assert!(set_knowing(png(48, 1), png(48, 2), none));
+        assert_eq!(caption_shown(), png(48, 2));
+        // The same icon again without its foreground: the foreground stays.
+        assert!(set_knowing(png(48, 1), Vec::new(), none));
+        assert_eq!(caption_shown(), png(48, 2));
+        // A new icon brings its own title bar icon, or none.
+        assert!(set_knowing(png(48, 3), Vec::new(), none));
+        assert!(caption_shown().is_empty());
+    }
+
+    #[test]
+    fn fr22_a_window_keeps_its_programs_foreground_for_the_same_icon() {
+        let (own_icon, own_caption) = (png(48, 1), png(48, 2));
+        let program = || (own_icon.as_slice(), own_caption.as_slice());
+        assert!(set_knowing(png(48, 1), Vec::new(), program));
+        assert_eq!(caption_shown(), own_caption);
+        // The app's icon changed: the program's foreground is of the old one.
+        assert!(set_knowing(png(48, 4), Vec::new(), program));
+        assert!(caption_shown().is_empty());
     }
 }

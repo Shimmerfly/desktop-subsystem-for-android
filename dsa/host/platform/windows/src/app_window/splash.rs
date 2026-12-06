@@ -90,7 +90,7 @@ fn splash_png() -> Option<&'static [u8]> {
 }
 
 /// The bytes of this program's raw data resource `id`.
-fn rcdata(id: u16) -> Option<&'static [u8]> {
+pub(super) fn rcdata(id: u16) -> Option<&'static [u8]> {
     // SAFETY: integer resource IDs in this program's own module, which stays loaded while it
     // runs, so the locked resource lives as long as the program.
     unsafe {
