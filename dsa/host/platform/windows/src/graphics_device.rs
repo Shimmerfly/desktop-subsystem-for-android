@@ -39,9 +39,10 @@ use windows_sys::core::{GUID, HRESULT};
 use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE, HMODULE};
 use windows_sys::Win32::System::HostComputeSystem::HCS_SYSTEM;
 use windows_sys::Win32::System::Hypervisor::{
-    HdvDeviceTypePCI, HdvMmioMappingFlagNone, HdvMmioMappingFlagWriteable,
-    HdvPciDeviceInterfaceVersion1, HDV_DEVICE_TYPE, HDV_MMIO_MAPPING_FLAGS, HDV_PCI_BAR_SELECTOR,
-    HDV_PCI_DEVICE_INTERFACE, HDV_PCI_PNP_ID,
+    HdvDeviceHostFlagInitializeComSecurity, HdvDeviceTypePCI, HdvMmioMappingFlagNone,
+    HdvMmioMappingFlagWriteable, HdvPciDeviceInterfaceVersion1, HDV_DEVICE_HOST_FLAGS,
+    HDV_DEVICE_TYPE, HDV_MMIO_MAPPING_FLAGS, HDV_PCI_BAR_SELECTOR, HDV_PCI_DEVICE_INTERFACE,
+    HDV_PCI_PNP_ID,
 };
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
@@ -53,11 +54,20 @@ use crate::graphics_region::{
 
 const S_OK: HRESULT = 0;
 const E_INVALIDARG: HRESULT = 0x8007_0057_u32 as HRESULT;
+const E_ACCESSDENIED: HRESULT = 0x8007_0005_u32 as HRESULT;
 const PAGE: u64 = 4096;
 /// `ERROR_COMMITMENT_LIMIT` and `ERROR_NOT_ENOUGH_MEMORY`: the system would not commit.
 const COMMIT_ERRORS: [i32; 2] = [1455, 8];
 
 type InitializeDeviceHost = unsafe extern "system" fn(HCS_SYSTEM, *mut *mut c_void) -> HRESULT;
+type InitializeDeviceHostEx =
+    unsafe extern "system" fn(HCS_SYSTEM, HDV_DEVICE_HOST_FLAGS, *mut *mut c_void) -> HRESULT;
+
+/// What the service asks of HDV as it starts a device host: that HDV set the process's COM
+/// security so the VM worker may call in. `HdvInitializeDeviceHost` asks for the same; the service
+/// sets that security itself before anything uses COM (`crate::com_security`), since HDV cannot
+/// once COM has been used.
+pub const DEVICE_HOST_FLAGS: HDV_DEVICE_HOST_FLAGS = HdvDeviceHostFlagInitializeComSecurity;
 type TeardownDeviceHost = unsafe extern "system" fn(*const c_void) -> HRESULT;
 type CreateDeviceInstance = unsafe extern "system" fn(
     *const c_void,
@@ -86,6 +96,8 @@ type DestroySectionBackedMmioRange =
 struct Api {
     _module: Module,
     initialize_device_host: InitializeDeviceHost,
+    /// `HdvInitializeDeviceHostEx`, on the Windows builds that export it.
+    initialize_device_host_ex: Option<InitializeDeviceHostEx>,
     teardown_device_host: TeardownDeviceHost,
     create_device_instance: CreateDeviceInstance,
     create_section_backed_mmio_range: CreateSectionBackedMmioRange,
@@ -145,8 +157,20 @@ fn load() -> Result<Api, String> {
             }
         };
     }
+    // SAFETY: a loaded module and a NUL-terminated name; the signature is the one
+    // `hypervdevicevirtualization.h` declares. Builds before it have only the function above.
+    let initialize_device_host_ex = unsafe {
+        GetProcAddress(module, c"HdvInitializeDeviceHostEx".as_ptr().cast())
+    }
+    .map(|f| {
+        // SAFETY: as above.
+        unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, InitializeDeviceHostEx>(f)
+        }
+    });
     Ok(Api {
         initialize_device_host: function!("HdvInitializeDeviceHost", InitializeDeviceHost),
+        initialize_device_host_ex,
         teardown_device_host: function!("HdvTeardownDeviceHost", TeardownDeviceHost),
         create_device_instance: function!("HdvCreateDeviceInstance", CreateDeviceInstance),
         create_section_backed_mmio_range: function!(
@@ -584,11 +608,21 @@ impl GraphicsDevice {
         let api = api()?;
         let mut host: *mut c_void = std::ptr::null_mut();
         // SAFETY: a created, not yet started compute system and an out pointer.
-        let hresult = unsafe { (api.initialize_device_host)(system.raw_handle(), &mut host) };
+        let hresult = unsafe {
+            match api.initialize_device_host_ex {
+                Some(initialize) => initialize(system.raw_handle(), DEVICE_HOST_FLAGS, &mut host),
+                None => (api.initialize_device_host)(system.raw_handle(), &mut host),
+            }
+        };
         if hresult < 0 || host.is_null() {
             return Err(format!(
-                "HCS would not let the service host the VM's devices ({:#010x})",
-                hresult as u32
+                "HCS would not let the service host the VM's devices ({:#010x}){}",
+                hresult as u32,
+                if hresult == E_ACCESSDENIED {
+                    ": the VM worker process may not call this process over COM"
+                } else {
+                    ""
+                }
             ));
         }
         let context = Box::new(DeviceContext {

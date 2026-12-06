@@ -1052,6 +1052,15 @@ pub fn hypervisor_present() -> Option<bool> {
 
 /// Serves the local API until `stop` is set, then stops every user's VM.
 pub fn serve(config: HostConfig, build: &str, stop: Stop) -> Result<(), String> {
+    // First, before any thread uses COM: the VM worker process calls the graphics memory
+    // device's host in this process over COM, and COM fixes who may call in the first time it
+    // is used.
+    if let Err(why) = crate::com_security::admit_vm_workers() {
+        eprintln!(
+            "{build}: the VM worker processes may not call this service over COM ({why}); \
+             Android's graphics memory device may be refused"
+        );
+    }
     // A service, yet every pointer event passes through this process.
     if let Err(why) = crate::scheduling::raise_this_process() {
         eprintln!("{why}");

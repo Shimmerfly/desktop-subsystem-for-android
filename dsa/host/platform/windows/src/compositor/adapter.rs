@@ -307,6 +307,23 @@ unsafe extern "C" fn grow_piece(context: *mut c_void, offset: u64, length: u64) 
     // SAFETY: as the caller promises; the views outlive every call (they are retired, never
     // dropped, while the backend lives).
     let views = unsafe { &*(context as *const crate::graphics_region::RendererGraphicsMemory) };
+    // Fixed regions are the VM's already: the grant's pages are committed here, in the view
+    // the guest maps too, before its key is written.
+    if views.is_fixed() {
+        return match views.commit_piece(offset, length) {
+            Ok(()) => GROW_DONE,
+            Err(why) => {
+                super::log::renderer_log(
+                    b'W',
+                    &format!(
+                        "graphics memory: a grant's pages could not be committed ({why}); it is \
+                         copied through the stream"
+                    ),
+                );
+                GROW_COMMIT_REFUSED
+            }
+        };
+    }
     let mut api = service_api();
     let answer = dsa_host_core::host_api::HostApiClient::connect(
         &mut api,
@@ -365,7 +382,8 @@ unsafe extern "C" fn shrink_piece(context: *mut c_void, offset: u64, tell: c_int
     // SAFETY: as the caller promises.
     let views = unsafe { &*(context as *const crate::graphics_region::RendererGraphicsMemory) };
     views.unmap_piece(offset);
-    if tell == 0 {
+    // Fixed regions have nothing the service backs: the pages went back above.
+    if tell == 0 || views.is_fixed() {
         return;
     }
     let mut api = service_api();
@@ -395,6 +413,13 @@ unsafe extern "C" fn shrink_piece(context: *mut c_void, offset: u64, tell: c_int
 unsafe extern "C" fn grow_table(context: *mut c_void, unit: u64) -> c_int {
     // SAFETY: as the caller promises; the views outlive every call.
     let views = unsafe { &*(context as *const crate::graphics_region::RendererGraphicsMemory) };
+    // Fixed regions hold every unit of the table from the start.
+    if views.is_fixed() {
+        return match views.map_table_unit("", unit) {
+            Ok(()) => GROW_DONE,
+            Err(_) => GROW_FAILED,
+        };
+    }
     let mut api = service_api();
     let answer = dsa_host_core::host_api::HostApiClient::connect(
         &mut api,
@@ -455,7 +480,7 @@ unsafe extern "C" fn shrink_table(context: *mut c_void, unit: u64, tell: c_int) 
     // SAFETY: as the caller promises.
     let views = unsafe { &*(context as *const crate::graphics_region::RendererGraphicsMemory) };
     views.unmap_table_unit(unit);
-    if tell == 0 {
+    if tell == 0 || views.is_fixed() {
         return;
     }
     let mut api = service_api();
@@ -537,6 +562,41 @@ impl NativeBackend {
         }
     }
 
+    /// The units of the device's table backed now and the pieces of its window, as the service
+    /// lists them: those a renderer before this one granted, which this one takes back as the
+    /// guest lets go of them. The units past the first are mapped here as they are there; one
+    /// that cannot be mapped ends the table before it, and the allocator lets go of the ones
+    /// after.
+    fn device_pieces(
+        views: &crate::graphics_region::RendererGraphicsMemory,
+    ) -> (u64, Vec<(u64, u64)>) {
+        let mut api = service_api();
+        let list = dsa_host_core::host_api::HostApiClient::connect(
+            &mut api,
+            "dsa-gfx graphics memory",
+            std::time::Duration::from_secs(5),
+        )
+        .and_then(|mut client| client.list_graphics_memory())
+        .unwrap_or_default();
+        let mut table_units = 1;
+        for unit in &list.table_units {
+            if unit.offset != table_units
+                || views
+                    .map_table_unit(&unit.section_name, unit.offset)
+                    .is_err()
+            {
+                break;
+            }
+            table_units += 1;
+        }
+        let pieces = list
+            .pieces
+            .iter()
+            .map(|piece| (piece.offset, piece.length))
+            .collect();
+        (table_units, pieces)
+    }
+
     /// Hands the renderer the graphics memory the VM shares, when the service made it and it is
     /// not the one already handed over: at the start, and as each guest process starts, since
     /// the renderer may start before the VM and outlive a boot (each boot's table has a new id).
@@ -574,31 +634,14 @@ impl NativeBackend {
         };
         let views = Arc::new(views);
         let region_id = views.region_id();
-        // The pieces the service backs now, and the units of the table: those a renderer before
-        // this one granted, which this one takes back as the guest lets go of them.
-        let mut api = service_api();
-        let list = dsa_host_core::host_api::HostApiClient::connect(
-            &mut api,
-            "dsa-gfx graphics memory",
-            std::time::Duration::from_secs(5),
-        )
-        .and_then(|mut client| client.list_graphics_memory())
-        .unwrap_or_default();
-        // The units past the first are mapped here as they are there; one that cannot be
-        // mapped ends the table before it, and the allocator lets go of the ones after.
-        let mut table_units = 1;
-        for unit in &list.table_units {
-            if unit.offset != table_units
-                || views
-                    .map_table_unit(&unit.section_name, unit.offset)
-                    .is_err()
-            {
-                break;
-            }
-            table_units += 1;
-        }
-        let offsets: Vec<u64> = list.pieces.iter().map(|piece| piece.offset).collect();
-        let lengths: Vec<u64> = list.pieces.iter().map(|piece| piece.length).collect();
+        let (table_units, pieces) = match views.fixed_table_units() {
+            // Fixed regions: every unit is there, and the grants the table names are the ones
+            // a renderer before this one made, whose pages are committed.
+            Some(units) => (units, views.fixed_pieces()),
+            None => Self::device_pieces(&views),
+        };
+        let offsets: Vec<u64> = pieces.iter().map(|piece| piece.0).collect();
+        let lengths: Vec<u64> = pieces.iter().map(|piece| piece.1).collect();
         let (window, window_len) = views.window();
         let (table, table_len) = views.table();
         let (slots, slots_len) = views.slots();
@@ -636,12 +679,21 @@ impl NativeBackend {
         }
         super::log::renderer_log(
             b'W',
-            &format!(
-                "graphics memory: a window of {} MiB shared with the guest, backed piece by \
-                 piece as apps allocate; host-visible memory goes there where the driver takes \
-                 it, and is copied through the stream elsewhere",
-                window_len >> 20
-            ),
+            &if views.is_fixed() {
+                format!(
+                    "graphics memory: {} MiB of shared memory with the guest, each grant's pages \
+                     committed as apps allocate; host-visible memory goes there where the driver \
+                     takes it, and is copied through the stream elsewhere",
+                    window_len >> 20
+                )
+            } else {
+                format!(
+                    "graphics memory: a window of {} MiB shared with the guest, backed piece by \
+                     piece as apps allocate; host-visible memory goes there where the driver \
+                     takes it, and is copied through the stream elsewhere",
+                    window_len >> 20
+                )
+            },
         );
         shared.said = None;
         shared.region_id = region_id;

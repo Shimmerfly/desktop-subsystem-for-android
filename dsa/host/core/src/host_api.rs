@@ -9725,7 +9725,8 @@ pub struct GraphicsMemoryList {
     /// is its unit.
     pub table_units: Vec<GraphicsPiece>,
     /// Why Android runs without the window, when something refused it this boot: Android
-    /// started without it, and host-visible memory is copied through the graphics stream.
+    /// started without it, and host-visible memory goes through shared memory of a fixed size,
+    /// or, without that too, is copied through the graphics stream.
     pub unavailable: Option<String>,
 }
 

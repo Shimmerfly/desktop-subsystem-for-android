@@ -417,8 +417,9 @@ pub fn shared_memory_regions_supported(build: u32) -> bool {
 pub enum StartAttempt {
     /// The VM as configured.
     AsConfigured,
-    /// Without the graphics memory device alone: host-visible graphics memory is then copied
-    /// through the graphics stream, and every shared memory region stays.
+    /// Without the graphics memory device alone: host-visible graphics memory then goes through
+    /// two shared memory regions of a fixed size instead, as it did before the device, and every
+    /// other shared memory region stays.
     WithoutGraphicsDevice,
     /// Without the memory shared for graphics, and for print documents: the regions the guest
     /// writes.
@@ -434,7 +435,7 @@ pub type StartAttemptFn<'a> = dyn FnMut(StartAttempt, Option<&str>) -> Result<()
 /// Creates and starts the VM named `vm` through `attempt`. A host that refuses the graphics
 /// memory device (`graphics_device`) refuses the whole VM, at its creation, as the service
 /// registers as the device's host, or as the VM starts: Android then starts at once without
-/// the device, its host-visible graphics memory copied through the graphics stream, and
+/// the device, its host-visible graphics memory in fixed shared memory regions instead, and
 /// `attempt` hears of the refusal with that attempt. A Windows build whose HCS does not take the
 /// shared memory regions refuses the whole VM too: Android then starts without the regions the
 /// guest writes (when `graphics` is configured), then without the pictures region (when
@@ -456,21 +457,25 @@ pub fn start_dropping_shared_memory(
     let mut started = attempt(StartAttempt::AsConfigured, None);
     if let (Err(why), true) = (&started, graphics_device) {
         log(&format!(
-            "{vm}: Android did not start with its graphics memory device ({why}); it starts              without it, and host-visible graphics memory is copied through the graphics stream"
+            "{vm}: Android did not start with its graphics memory device ({why}); it starts \
+             without it, and host-visible graphics memory goes through shared memory of a fixed \
+             size instead"
         ));
         reasons.push(why.clone());
         started = attempt(StartAttempt::WithoutGraphicsDevice, Some(why));
     }
     if let (Err(why), true) = (&started, graphics) {
         log(&format!(
-            "{vm}: Android did not start with memory shared for graphics ({why}); it starts              without it"
+            "{vm}: Android did not start with memory shared for graphics ({why}); it starts \
+             without it"
         ));
         reasons.push(why.clone());
         started = attempt(StartAttempt::WithoutGraphicsMemory, Some(why));
     }
     if let (Err(why), true) = (&started, pictures) {
         log(&format!(
-            "{vm}: Android did not start with memory shared for decoded video pictures ({why});              it starts without it"
+            "{vm}: Android did not start with memory shared for decoded video pictures ({why}); \
+             it starts without it"
         ));
         reasons.push(why.clone());
         started = attempt(StartAttempt::WithoutPictureMemory, Some(why));
@@ -939,11 +944,16 @@ impl AndroidVmConfig {
         }
         if let Some(shared) = crate::graphics_region::shared_memory_device(
             self.picture_region.as_ref(),
+            self.graphics_region.as_ref(),
             self.print_region.as_ref(),
         ) {
             devices["SharedMemory"] = shared;
         }
-        if let Some(graphics) = &self.graphics_region {
+        if let Some(graphics) = self
+            .graphics_region
+            .as_ref()
+            .filter(|graphics| graphics.is_device())
+        {
             devices["FlexibleIov"] = graphics.to_flexible_iov();
         }
         let mut memory = json!({

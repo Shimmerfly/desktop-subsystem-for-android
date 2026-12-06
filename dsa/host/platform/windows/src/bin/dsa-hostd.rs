@@ -491,6 +491,14 @@ mod windows_host {
     }
 
     fn one_vm(config: HostConfig) -> Result<(), String> {
+        // First, before anything uses COM: the VM worker process calls the graphics memory
+        // device's host in this process over COM.
+        if let Err(why) = dsa_host_windows::com_security::admit_vm_workers() {
+            eprintln!(
+                "the VM worker process may not call this program over COM ({why}); Android's \
+                 graphics memory device may be refused"
+            );
+        }
         let fallback_sid = if config.user_sid.is_none() {
             Some(current_user_sid()?)
         } else {

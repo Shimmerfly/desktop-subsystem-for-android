@@ -99,6 +99,10 @@ pub struct AndroidVmLauncher {
     /// The device the running VM's graphics memory comes through, with the pieces of its data
     /// window, held while the VM runs (see `crate::graphics_device`).
     graphics_device: Option<crate::graphics_device::GraphicsDevice>,
+    /// The two shared memory regions the graphics memory goes through instead of the device,
+    /// when the device cannot start this boot, held while the VM runs (see
+    /// `crate::graphics_region::GraphicsRegion::in_fixed_regions`).
+    fixed_graphics: Option<crate::graphics_region::FixedGraphicsSections>,
     /// Why this boot runs without the graphics memory device although the settings ask for
     /// it: what refused it, for the renderer and the user to read (see
     /// `GuestLauncher::graphics_memory_unavailable`).
@@ -346,6 +350,7 @@ impl AndroidVmLauncher {
             picture_section: None,
             graphics_sections: None,
             graphics_device: None,
+            fixed_graphics: None,
             graphics_unavailable: None,
             print_section: None,
             shared_memory: Vec::new(),
@@ -438,6 +443,7 @@ impl AndroidVmLauncher {
     /// reason is logged.
     fn make_graphics_sections(&mut self, config: &mut AndroidVmConfig) {
         self.graphics_sections = None;
+        self.fixed_graphics = None;
         let Some(region) = config.graphics_region.clone() else {
             return;
         };
@@ -446,14 +452,19 @@ impl AndroidVmLauncher {
             return;
         };
         // A build without the device virtualization API would refuse the VM that names the
-        // device; it is left out of the document instead, and Android starts at once.
-        let made = crate::graphics_device::available()
-            .map_err(|why| format!("this Windows cannot host the device it comes through ({why})"))
-            .and_then(|()| {
-                let sddl = crate::picture_region::section_sddl(user);
-                crate::graphics_region::GraphicsSections::create(&region, &sddl)
-                    .map_err(|why| format!("the memory shared for it could not be made ({why})"))
-            });
+        // device; the memory goes through shared memory regions of a fixed size instead, and
+        // Android starts at once.
+        if let Err(why) = crate::graphics_device::available() {
+            config.graphics_region = Some(region.in_fixed_regions());
+            self.make_fixed_graphics_sections(
+                config,
+                &format!("this Windows cannot host the device it comes through ({why})"),
+            );
+            return;
+        }
+        let sddl = crate::picture_region::section_sddl(user);
+        let made = crate::graphics_region::GraphicsSections::create(&region, &sddl)
+            .map_err(|why| format!("the memory shared for it could not be made ({why})"));
         match made {
             Ok(sections) => self.graphics_sections = Some(sections),
             Err(why) => {
@@ -465,6 +476,93 @@ impl AndroidVmLauncher {
                 self.graphics_unavailable = Some(why);
                 config.graphics_region = None;
             }
+        }
+    }
+
+    /// Makes the two shared memory regions of a fixed size the graphics memory of `config` goes
+    /// through when the device cannot start, `because` saying why it cannot, as it went before
+    /// the device: the grants table and the data region, which only reserve their size. Regions
+    /// that cannot be made are left out of this boot, which then sends every host-visible byte
+    /// through the graphics stream; the reason is logged.
+    fn make_fixed_graphics_sections(&mut self, config: &mut AndroidVmConfig, because: &str) {
+        self.fixed_graphics = None;
+        let Some(region) = config.graphics_region.clone().filter(|r| !r.is_device()) else {
+            return;
+        };
+        let sddl = crate::picture_region::section_sddl(&region.user_sid);
+        match crate::graphics_region::FixedGraphicsSections::create(&region, &sddl) {
+            Ok(sections) => {
+                self.fixed_graphics = Some(sections);
+                self.graphics_unavailable = Some(format!(
+                    "{because}; host-visible graphics memory goes through shared memory of a \
+                     fixed size instead"
+                ));
+            }
+            Err(why) => {
+                eprintln!(
+                    "{}: host-visible graphics memory goes through the graphics stream this boot: \
+                     {because}, and the shared memory instead could not be made ({why})",
+                    self.id
+                );
+                self.graphics_unavailable = Some(format!(
+                    "{because}, and the shared memory instead could not be made ({why})"
+                ));
+                config.graphics_region = None;
+            }
+        }
+    }
+
+    /// Asks the running VM where the graphics memory's fixed regions are, for the guest's
+    /// control daemon, which hears of both or of neither.
+    fn find_fixed_graphics_regions(&mut self, system: &ComputeSystem, config: &AndroidVmConfig) {
+        let Some((region, fixed)) = config
+            .graphics_region
+            .as_ref()
+            .and_then(|region| Some((region, region.fixed?)))
+        else {
+            return;
+        };
+        use crate::picture_region::{guest_address_from_properties, properties_query};
+        let found = system
+            .properties(&properties_query(), CALL_TIMEOUT)
+            .map(|document| {
+                (
+                    guest_address_from_properties(&document, &region.data_section()),
+                    guest_address_from_properties(&document, region.grants_section()),
+                    document,
+                )
+            });
+        match found {
+            Ok((Some(data), Some(grants), _)) => {
+                eprintln!(
+                    "{}: host-visible graphics memory goes through {} MiB of shared memory, which \
+                     HCS places at {data:#x} in the VM (its grants at {grants:#x})",
+                    self.id,
+                    fixed.data_bytes >> 20
+                );
+                self.shared_memory
+                    .push(dsa_protocol::control::GuestSharedMemory {
+                        name: dsa_host_core::graphics_memory::GRANTS_NAME.into(),
+                        guest_physical_address: grants,
+                        length: fixed.grants_bytes,
+                    });
+                self.shared_memory
+                    .push(dsa_protocol::control::GuestSharedMemory {
+                        name: dsa_host_core::graphics_memory::DATA_NAME.into(),
+                        guest_physical_address: data,
+                        length: fixed.data_bytes,
+                    });
+            }
+            Ok((_, _, document)) => eprintln!(
+                "{}: host-visible graphics memory goes through the graphics stream this boot: HCS \
+                 did not say where the shared memory is ({document})",
+                self.id
+            ),
+            Err(why) => eprintln!(
+                "{}: host-visible graphics memory goes through the graphics stream this boot: HCS \
+                 did not say where the shared memory is ({why})",
+                self.id
+            ),
         }
     }
 
@@ -771,7 +869,7 @@ impl AndroidVmLauncher {
         // starts. A host that cannot be made fails this attempt, and the same start goes on at
         // once without the device (`start_dropping_shared_memory`).
         self.graphics_device = None;
-        if let Some(region) = &config.graphics_region {
+        if let Some(region) = config.graphics_region.as_ref().filter(|r| r.is_device()) {
             let sections = self.graphics_sections.take().ok_or_else(|| {
                 "the graphics memory's sections were not made for this start".to_string()
             })?;
@@ -828,6 +926,8 @@ impl AndroidVmLauncher {
         };
         self.vm_id.set(Some(vm_id));
         self.find_picture_region(&system, config);
+        // After the pictures', which starts the list afresh.
+        self.find_fixed_graphics_regions(&system, config);
         self.find_print_region(&system, config);
         self.system = Some(Arc::new(system));
         self.memory_base = Some(u64::from(config.memory_mb));
@@ -1056,7 +1156,10 @@ impl GuestLauncher for AndroidVmLauncher {
         // The print documents' region goes with the graphics memory: both are written by the
         // guest.
         let (graphics_device, graphics, pictures) = (
-            config.graphics_region.is_some(),
+            config
+                .graphics_region
+                .as_ref()
+                .is_some_and(|region| region.is_device()),
             config.graphics_region.is_some() || config.print_region.is_some(),
             config.picture_region.is_some(),
         );
@@ -1069,15 +1172,21 @@ impl GuestLauncher for AndroidVmLauncher {
                 match attempt {
                     StartAttempt::AsConfigured => {}
                     StartAttempt::WithoutGraphicsDevice => {
-                        // What refused it is what the renderer and the user read.
-                        self.graphics_unavailable = refused.map(|why| {
-                            format!(
-                                "Android did not start with the device it comes through ({why})"
-                            )
-                        });
-                        config.graphics_region = None;
+                        // The memory goes through shared memory regions of a fixed size
+                        // instead, as it did before the device; what refused the device is what
+                        // the renderer and the user read.
+                        let because = format!(
+                            "Android did not start with the device it comes through ({})",
+                            refused.unwrap_or("refused")
+                        );
+                        self.graphics_unavailable = Some(because.clone());
                         self.graphics_sections = None;
                         self.graphics_device = None;
+                        config.graphics_region = config
+                            .graphics_region
+                            .take()
+                            .map(crate::graphics_region::GraphicsRegion::in_fixed_regions);
+                        self.make_fixed_graphics_sections(&mut config, &because);
                         self.renew_network(&mut config);
                     }
                     StartAttempt::WithoutGraphicsMemory => {
@@ -1091,6 +1200,7 @@ impl GuestLauncher for AndroidVmLauncher {
                         config.graphics_region = None;
                         self.graphics_sections = None;
                         self.graphics_device = None;
+                        self.fixed_graphics = None;
                         config.print_region = None;
                         self.print_section = None;
                         self.renew_network(&mut config);
@@ -1171,6 +1281,7 @@ impl GuestLauncher for AndroidVmLauncher {
         self.shared_memory.clear();
         self.picture_section = None;
         self.graphics_sections = None;
+        self.fixed_graphics = None;
         self.print_section = None;
         // Nothing reads the boot's files any more.
         self.boot_files.stopped();

@@ -277,6 +277,10 @@ class GraphicsMemory {
             sharedLoad(grants + kGrantsGranuleAt) != kGraphicsGranule) {
             return false;
         }
+        // A host that names fixed regions puts the release slots at the start of the data
+        // region: whole granules there, which are never granted.
+        const uint64_t ackBytes = sharedLoad(grants + kGrantsAckBytesAt);
+        if (ackBytes % kGraphicsGranule != 0 || ackBytes >= windowLength) return false;
         detach();
         std::vector<std::pair<uint64_t, uint64_t>> drops;
         {
@@ -767,7 +771,9 @@ class GraphicsMemory {
         mFreeCount = 0;
         mUnits = 0;
         for (uint64_t unit = 0; unit < units; ++unit) addUnitLocked(unit);
-        mFree.emplace(0, mWindowLength);
+        // The release slots a fixed data region starts with are never granted.
+        const uint64_t ackBytes = sharedLoad(mGrants + kGrantsAckBytesAt);
+        mFree.emplace(ackBytes, mWindowLength - ackBytes);
         std::map<uint64_t, uint64_t> backed;
         for (uint32_t i = 0; pieceOffsets && pieceLengths && i < pieces; ++i) {
             backed.emplace(pieceOffsets[i], pieceLengths[i]);
@@ -782,7 +788,8 @@ class GraphicsMemory {
             const uint64_t seq = sharedLoad(at + kGrantSeqAt);
             auto piece = backed.find(offset);
             const bool fits = offset % kGraphicsGranule == 0 && length % kGraphicsGranule == 0 &&
-                              offset < mWindowLength && length <= mWindowLength - offset;
+                              offset >= ackBytes && offset < mWindowLength &&
+                              length <= mWindowLength - offset;
             if (fits && piece != backed.end() && piece->second == length &&
                 guestHoldsLocked(slot, seq)) {
                 // Held by the guest: backed until it lets go, and not mapped here.
@@ -807,7 +814,8 @@ class GraphicsMemory {
         // once it has (runDrops).
         for (const auto& piece : backed) {
             if (piece.first % kGraphicsGranule != 0 || piece.second % kGraphicsGranule != 0 ||
-                piece.first >= mWindowLength || piece.second > mWindowLength - piece.first) {
+                piece.first < ackBytes || piece.first >= mWindowLength ||
+                piece.second > mWindowLength - piece.first) {
                 continue;
             }
             carveLocked(piece.first, piece.second);

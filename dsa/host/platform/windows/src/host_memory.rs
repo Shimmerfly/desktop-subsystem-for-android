@@ -152,15 +152,36 @@ pub fn section_kb(role: HostRole, process: &ProcessInfo, section_committed_kb: u
     }
 }
 
-/// The names of the sections the VM of `user_sid` shares under fixed names: the graphics
-/// memory's first unit of its grants table and release slots, and the video pictures. The
-/// pieces of the graphics memory and the table's further units have names of their own and are
-/// counted apart (`crate::graphics_device::backed_bytes`).
-pub fn section_names(user_sid: &str) -> [String; 2] {
+/// What the sections the VM of `user_sid` shares with the renderer and the window manager have
+/// committed, in KiB: the graphics memory's ([`graphics_sections_committed_kb`]), the video
+/// pictures', and the pieces and further table units of the graphics memory device, which have
+/// names of their own and are counted as the service backs them
+/// (`crate::graphics_device::backed_bytes`).
+#[cfg(windows)]
+pub fn sections_committed_kb(user_sid: &str) -> u64 {
+    graphics_sections_committed_kb(&crate::graphics_region::GraphicsSectionNames::for_user(
+        user_sid,
+    )) + system::section_committed_kb(&crate::picture_region::section_name(user_sid))
+        + crate::graphics_device::backed_bytes(user_sid) / 1024
+}
+
+/// What the graphics memory's sections of `names` have committed, in KiB: the device's first
+/// unit of its grants table and release slots, and without the device the fixed grants region
+/// and the fixed data region its header names (`crate::graphics_region::fixed_data_section`),
+/// whose grants' pages the renderer commits as apps allocate and which keep their commit until
+/// the VM stops.
+#[cfg(windows)]
+pub fn graphics_sections_committed_kb(names: &crate::graphics_region::GraphicsSectionNames) -> u64 {
+    let fixed_data = crate::graphics_region::fixed_data_section(names);
     [
-        crate::graphics_region::grants_section_name(user_sid),
-        crate::picture_region::section_name(user_sid),
+        Some(&names.device_grants),
+        Some(&names.fixed_grants),
+        fixed_data.as_ref(),
     ]
+    .into_iter()
+    .flatten()
+    .map(|name| system::section_committed_kb(name))
+    .sum()
 }
 
 /// The IDs of the processes of the VM `vm_id` (its `vmmem` process), from the system's
@@ -201,14 +222,7 @@ pub struct WindowsHostMemory;
 impl dsa_host_core::memory::HostMemory for WindowsHostMemory {
     fn processes(&self, user: &str, vm_id: Option<&str>) -> Vec<HostProcessMemory> {
         match system::processes() {
-            Ok(list) => {
-                let committed = section_names(user)
-                    .iter()
-                    .map(|name| system::section_committed_kb(name))
-                    .sum::<u64>()
-                    + crate::graphics_device::backed_bytes(user) / 1024;
-                select(&list, user, vm_id, committed)
-            }
+            Ok(list) => select(&list, user, vm_id, sections_committed_kb(user)),
             Err(error) => {
                 eprintln!("memory: cannot list the host's processes: {error}");
                 Vec::new()

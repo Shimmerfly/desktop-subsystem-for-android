@@ -8,6 +8,7 @@
 
 #include "dsa_graphics_memory.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -561,6 +562,45 @@ static void nfr3_the_guest_kernel_tells_the_renderer_when_it_lets_go_of_a_revoke
     EXPECT(memory.reclaim() == kMiB);
 }
 
+// pr7: a host that cannot start the device gives the memory as two fixed regions, the release
+// slots at the start of the data region, as the guest kernel reads them there. No grant ever
+// covers them, every unit of the table is there from the start, and a grant is still backed
+// (committed) before its key is written and given back after the guest lets go: host-visible
+// memory is mapped, not copied.
+static void pr7_a_fixed_region_never_grants_its_release_slots() {
+    const uint64_t slots = 2 * dsa::kUnitSlotBytes;
+    FakeVm vm(512 * kMiB);
+    dsa::writeGrantsHeader(vm.grants.data(), 0x52, 512 * kMiB, slots);
+    FakeHost host;
+    host.tableUnits = 2;
+    dsa::GraphicsMemory memory;
+    // A piece a renderer before named at the slots is not taken as a grant's.
+    EXPECT(attach(memory, vm, host, {{0, kGranule}}));
+    uint64_t lowest = UINT64_MAX;
+    uint64_t granted = 0;
+    for (;;) {
+        dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+        auto grant = memory.allocate(16 * kMiB, 100, &why);
+        if (!grant) {
+            EXPECT(why == dsa::GrantRefusal::Full);
+            break;
+        }
+        lowest = std::min(lowest, grant->offset);
+        granted += grant->length;
+        EXPECT(host.pieces.count(grant->offset) == 1);
+    }
+    EXPECT(lowest == slots);
+    // Everything but the slots, short of one 16 MiB block, is granted without a copy.
+    EXPECT(granted + 16 * kMiB > 512 * kMiB - slots);
+    EXPECT(host.tableGrows == 0);
+    // Release slots that are not whole granules, or the whole region, are refused.
+    FakeVm odd(512 * kMiB);
+    dsa::writeGrantsHeader(odd.grants.data(), 0x53, 512 * kMiB, kGranule / 2);
+    FakeHost other;
+    dsa::GraphicsMemory refused;
+    EXPECT(!attach(refused, odd, other));
+}
+
 int main() {
     pr7_the_window_grows_past_512_mib_without_the_copy_path();
     pr7_a_grant_is_backed_before_the_guest_can_see_it();
@@ -583,6 +623,7 @@ int main() {
     nfr1_a_staging_grant_larger_than_16_mib_is_not_kept();
     nfr3_a_revoke_wakes_the_trim_and_a_grant_let_go_first_needs_no_note();
     nfr3_the_guest_kernel_tells_the_renderer_when_it_lets_go_of_a_revoked_grant();
+    pr7_a_fixed_region_never_grants_its_release_slots();
     if (failures) {
         std::fprintf(stderr, "%d failures\n", failures);
         return 1;
