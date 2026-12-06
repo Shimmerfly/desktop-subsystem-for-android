@@ -18,9 +18,11 @@
 //!   host watches its free space and asks the guest how `/data` stands when it has moved
 //!   ([`SpaceFollower`]), then sends the reserve for the answer.
 //! - **The disk file.** The guest discards what it frees, and on a host that lets the disk
-//!   file stay sparse the discard frees the file's space at once. What is left (blocks the
-//!   discard could not free, or every block on a host without sparse disk files) is given back
-//!   by compacting the file after the VM stops ([`should_compact`]).
+//!   file stay sparse the discard frees the file's space at once. Blocks freed before the
+//!   discards (an older disk) are discarded by the guest's trim, once for each build. What is
+//!   left (blocks the discard could not free, or every block on a host without sparse disk
+//!   files) is given back by compacting the file after the VM stops, when it holds much more
+//!   than the guest reports it uses ([`compact_decision`]).
 //!
 //! The rules are here, once; a host supplies the volume's numbers and runs the disk calls.
 
@@ -95,16 +97,9 @@ pub struct GuestSpace {
     pub reserve_bytes: u64,
     /// Data written in the guest that is not on its disk yet.
     pub unwritten_bytes: u64,
-}
-
-impl GuestSpace {
-    /// The bytes the guest's files take, the reserve file left out: what the disk file must
-    /// hold at least.
-    pub fn used_bytes(&self) -> u64 {
-        self.total_bytes
-            .saturating_sub(self.free_bytes)
-            .saturating_sub(self.reserve_bytes)
-    }
+    /// The ext4 blocks in use on `/data` and `/metadata`, the reserve file's left out, as the
+    /// guest counts them: what the disk file must hold at least.
+    pub used_bytes: u64,
 }
 
 /// The size the user's disk is grown to on a host volume of `volume_total` bytes: `/data`'s
@@ -176,15 +171,43 @@ pub fn reserve_changed(current: u64, wanted: u64) -> bool {
     wanted > current || current - wanted >= RESERVE_STEP
 }
 
-/// Whether the user's disk file, which takes `file_bytes` of the host volume, is worth
+/// Whether to compact the user's disk file after the VM stopped, and why, for the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactDecision {
+    pub compact: bool,
+    pub why: String,
+}
+
+/// Whether the user's disk file, which holds `held_bytes` of the host volume, is worth
 /// compacting after the VM stopped, when the guest last reported `guest` (`None` when it did
-/// not report in that boot). A file that holds more than [`COMPACT_SLACK`] above what the guest
-/// uses is; without a report it is compacted, since stops are rare and an idle compaction of a
-/// file with nothing to give back is quick.
-pub fn should_compact(file_bytes: u64, guest: Option<&GuestSpace>) -> bool {
+/// not report in that boot). `held_bytes` is what the file takes on the volume (a sparse
+/// file's allocated size), not its length: the space given back is what counts, and a sparse
+/// file's length holds ranges that take nothing. A file that holds more than
+/// [`COMPACT_SLACK`] above what the guest uses is compacted; without a report it is, since
+/// stops are rare and a compaction of a file with nothing to give back costs only a read of it.
+pub fn compact_decision(held_bytes: u64, guest: Option<&GuestSpace>) -> CompactDecision {
+    let mib = |bytes: u64| bytes >> 20;
     match guest {
-        None => true,
-        Some(guest) => file_bytes > guest.used_bytes().saturating_add(COMPACT_SLACK),
+        None => CompactDecision {
+            compact: true,
+            why: format!(
+                "it holds {} MiB and Android did not say this boot how much it uses",
+                mib(held_bytes)
+            ),
+        },
+        Some(guest) => {
+            let limit = guest.used_bytes.saturating_add(COMPACT_SLACK);
+            CompactDecision {
+                compact: held_bytes > limit,
+                why: format!(
+                    "it holds {} MiB and Android uses {} MiB; it is compacted when it holds \
+                     more than {} MiB above that",
+                    mib(held_bytes),
+                    mib(guest.used_bytes),
+                    mib(COMPACT_SLACK)
+                ),
+            }
+        }
     }
 }
 
