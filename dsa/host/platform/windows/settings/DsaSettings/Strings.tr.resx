@@ -2921,7 +2921,7 @@ Tetikler {5}, {6}</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>Yalnızca dokunma alan oyunları klavye ve fareyle oynayın. Bir oyun açıp Ctrl+Shift+E'ye basın ya da pencere menüsünden
-Tuş eşleme'yi seçin. Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shift+H tuş ipuçlarını gösterir veya gizler.</value>
+Tuş eşleme'yi seçin. Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shift+H tuş ipuçlarını gösterir veya gizler. Ctrl+Shift+M fareyle bakışı açar veya kapatır.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>İçe aktar</value>

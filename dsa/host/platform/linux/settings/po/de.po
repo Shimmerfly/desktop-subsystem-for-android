@@ -2007,8 +2007,8 @@ msgstr "Tastatur-zu-Touch-Belegung"
 msgid "Key maps"
 msgstr "Tastenbelegungen"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "Spielen Sie reine Touch-Spiele mit Tastatur und Maus. Öffnen Sie ein Spiel und drücken Sie Strg+Umschalt+E, oder wählen Sie\nTastenbelegung im Fenstermenü. Im Spiel schaltet Strg+Umschalt+K die Belegung um, Strg+Umschalt+H zeigt oder verbirgt die Tasten."
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints. Ctrl+Shift+M turns the mouse view on or off."
+msgstr "Spielen Sie reine Touch-Spiele mit Tastatur und Maus. Öffnen Sie ein Spiel und drücken Sie Strg+Umschalt+E, oder wählen Sie\nTastenbelegung im Fenstermenü. Im Spiel schaltet Strg+Umschalt+K die Belegung um, Strg+Umschalt+H zeigt oder verbirgt die Tasten. Strg+Umschalt+M schaltet den Mausblick ein oder aus."
 
 msgid "Import"
 msgstr "Importieren"

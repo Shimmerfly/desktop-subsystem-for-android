@@ -2921,7 +2921,7 @@ Android 会拒绝安装它。</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>用键盘和鼠标玩只支持触控的游戏。打开游戏后按 Ctrl+Shift+E，或在窗口菜单中选择按键映射。
-游戏时按 Ctrl+Shift+K 开启或关闭映射，按 Ctrl+Shift+H 显示或隐藏按键提示。</value>
+游戏时按 Ctrl+Shift+K 开启或关闭映射，按 Ctrl+Shift+H 显示或隐藏按键提示。鼠标视角用 Ctrl+Shift+M 开启或关闭。</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>导入</value>

@@ -2921,7 +2921,7 @@ Grilletti {5}, {6}</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>Gioca con tastiera e mouse ai giochi che accettano solo il tocco. Apri un gioco e premi Ctrl+Maiusc+E, o scegli Mappatura dei tasti
-nel menu della finestra. Durante il gioco, Ctrl+Maiusc+K attiva o disattiva la mappatura e Ctrl+Maiusc+H mostra o nasconde i tasti.</value>
+nel menu della finestra. Durante il gioco, Ctrl+Maiusc+K attiva o disattiva la mappatura e Ctrl+Maiusc+H mostra o nasconde i tasti. Ctrl+Maiusc+M attiva o disattiva la visuale con il mouse.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Importa</value>

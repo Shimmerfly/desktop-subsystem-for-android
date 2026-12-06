@@ -2921,7 +2921,7 @@ Gatillos {5}, {6}</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>Juega con teclado y ratón a juegos que solo aceptan toques. Abre un juego y pulsa Ctrl+Shift+E, o elige Asignación de teclas
-en su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ctrl+Shift+H muestra u oculta las teclas.</value>
+en su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ctrl+Shift+H muestra u oculta las teclas. Ctrl+Shift+M activa o desactiva la vista con el ratón.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Importar</value>

@@ -2007,8 +2007,8 @@ msgstr "Mappage du clavier vers le tactile"
 msgid "Key maps"
 msgstr "Mappages des touches"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "Jouez au clavier et à la souris aux jeux uniquement tactiles. Ouvrez un jeu et appuyez sur Ctrl+Maj+E, ou choisissez\nMappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le mappage et Ctrl+Maj+H affiche ou masque les touches."
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints. Ctrl+Shift+M turns the mouse view on or off."
+msgstr "Jouez au clavier et à la souris aux jeux uniquement tactiles. Ouvrez un jeu et appuyez sur Ctrl+Maj+E, ou choisissez\nMappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le mappage et Ctrl+Maj+H affiche ou masque les touches. Ctrl+Maj+M active ou désactive la vue à la souris."
 
 msgid "Import"
 msgstr "Importer"

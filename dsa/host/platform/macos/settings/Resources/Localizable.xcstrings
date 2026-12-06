@@ -69983,85 +69983,85 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Play games that only take touch with the keyboard and mouse. Open a game and press Command+Shift+E, or choose Window > Key Mapping.\nWhile you play, Command+Shift+K turns the map on or off and Command+Shift+H shows or hides the key hints."
+            "value": "Play games that only take touch with the keyboard and mouse. Open a game and press Command+Shift+E, or choose Window > Key Mapping.\nWhile you play, Command+Shift+K turns the map on or off and Command+Shift+H shows or hides the key hints. Command+Shift+M turns the mouse view on or off."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Spielen Sie reine Touch-Spiele mit Tastatur und Maus. Öffnen Sie ein Spiel und drücken Sie Command+Umschalt+E, oder wählen Sie\nTastenbelegung im Fenstermenü. Im Spiel schaltet Command+Umschalt+K die Belegung um, Command+Umschalt+H zeigt oder verbirgt die Tasten."
+            "value": "Spielen Sie reine Touch-Spiele mit Tastatur und Maus. Öffnen Sie ein Spiel und drücken Sie Command+Umschalt+E, oder wählen Sie\nTastenbelegung im Fenstermenü. Im Spiel schaltet Command+Umschalt+K die Belegung um, Command+Umschalt+H zeigt oder verbirgt die Tasten. Command+Umschalt+M schaltet den Mausblick ein oder aus."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Juega con teclado y ratón a juegos que solo aceptan toques. Abre un juego y pulsa Command+Shift+E, o elige Asignación de teclas\nen su menú de ventana. Mientras juegas, Command+Shift+K la activa o desactiva y Command+Shift+H muestra u oculta las teclas."
+            "value": "Juega con teclado y ratón a juegos que solo aceptan toques. Abre un juego y pulsa Command+Shift+E, o elige Asignación de teclas\nen su menú de ventana. Mientras juegas, Command+Shift+K la activa o desactiva y Command+Shift+H muestra u oculta las teclas. Command+Shift+M activa o desactiva la vista con el ratón."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Jouez au clavier et à la souris aux jeux uniquement tactiles. Ouvrez un jeu et appuyez sur Command+Maj+E, ou choisissez\nMappage des touches dans son menu. En jeu, Command+Maj+K active ou désactive le mappage et Command+Maj+H affiche ou masque les touches."
+            "value": "Jouez au clavier et à la souris aux jeux uniquement tactiles. Ouvrez un jeu et appuyez sur Command+Maj+E, ou choisissez\nMappage des touches dans son menu. En jeu, Command+Maj+K active ou désactive le mappage et Command+Maj+H affiche ou masque les touches. Command+Maj+M active ou désactive la vue à la souris."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Command+Shift+E, atau pilih\nPemetaan tombol di menu jendelanya. Saat bermain, Command+Shift+K menyalakan atau mematikan dan Command+Shift+H menampilkan petunjuk tombol."
+            "value": "Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Command+Shift+E, atau pilih\nPemetaan tombol di menu jendelanya. Saat bermain, Command+Shift+K menyalakan atau mematikan dan Command+Shift+H menampilkan petunjuk tombol. Command+Shift+M mengaktifkan atau menonaktifkan pandangan mouse."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gioca con tastiera e mouse ai giochi che accettano solo il tocco. Apri un gioco e premi Command+Maiusc+E, o scegli Mappatura dei tasti\nnel menu della finestra. Durante il gioco, Command+Maiusc+K attiva o disattiva la mappatura e Command+Maiusc+H mostra o nasconde i tasti."
+            "value": "Gioca con tastiera e mouse ai giochi che accettano solo il tocco. Apri un gioco e premi Command+Maiusc+E, o scegli Mappatura dei tasti\nnel menu della finestra. Durante il gioco, Command+Maiusc+K attiva o disattiva la mappatura e Command+Maiusc+H mostra o nasconde i tasti. Command+Maiusc+M attiva o disattiva la visuale con il mouse."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "タッチだけのゲームをキーボードとマウスで遊べます。ゲームを開いて Command+Shift+E を押すか、ウィンドウ メニューの\nキー割り当てを選びます。プレイ中は Command+Shift+K でオン/オフ、Command+Shift+H でキー表示の表示/非表示を切り替えます。"
+            "value": "タッチだけのゲームをキーボードとマウスで遊べます。ゲームを開いて Command+Shift+E を押すか、ウィンドウ メニューの\nキー割り当てを選びます。プレイ中は Command+Shift+K でオン/オフ、Command+Shift+H でキー表示の表示/非表示を切り替えます。マウス視点は Command+Shift+M でオン・オフします。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "터치만 받는 게임을 키보드와 마우스로 합니다. 게임을 열고 Command+Shift+E를 누르거나 윈도우 메뉴에서 키 매핑을 고르십시오.\n게임 중에 Command+Shift+K로 매핑을 켜고 끄며, Command+Shift+H로 키 표시를 보이거나 감춥니다."
+            "value": "터치만 받는 게임을 키보드와 마우스로 합니다. 게임을 열고 Command+Shift+E를 누르거나 윈도우 메뉴에서 키 매핑을 고르십시오.\n게임 중에 Command+Shift+K로 매핑을 켜고 끄며, Command+Shift+H로 키 표시를 보이거나 감춥니다. 마우스 시점은 Command+Shift+M로 켜고 끕니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Jogue com teclado e mouse jogos que só aceitam toque. Abra um jogo e pressione Command+Shift+E, ou escolha Mapeamento de teclas\nno menu da janela. Durante o jogo, Command+Shift+K liga ou desliga o mapeamento e Command+Shift+H mostra ou oculta as teclas."
+            "value": "Jogue com teclado e mouse jogos que só aceitam toque. Abra um jogo e pressione Command+Shift+E, ou escolha Mapeamento de teclas\nno menu da janela. Durante o jogo, Command+Shift+K liga ou desliga o mapeamento e Command+Shift+H mostra ou oculta as teclas. Command+Shift+M ativa ou desativa a visão com o mouse."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Играйте с клавиатурой и мышью в игры, которые понимают только касания. Откройте игру и нажмите Command+Shift+E или выберите\nНазначение клавиш в меню окна. Во время игры Command+Shift+K включает и выключает назначение, Command+Shift+H показывает подсказки."
+            "value": "Играйте с клавиатурой и мышью в игры, которые понимают только касания. Откройте игру и нажмите Command+Shift+E или выберите\nНазначение клавиш в меню окна. Во время игры Command+Shift+K включает и выключает назначение, Command+Shift+H показывает подсказки. Command+Shift+M включает и выключает обзор мышью."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Yalnızca dokunma alan oyunları klavye ve fareyle oynayın. Bir oyun açıp Command+Shift+E'ye basın ya da pencere menüsünden\nTuş eşleme'yi seçin. Oyunda Command+Shift+K eşlemeyi açıp kapatır, Command+Shift+H tuş ipuçlarını gösterir veya gizler."
+            "value": "Yalnızca dokunma alan oyunları klavye ve fareyle oynayın. Bir oyun açıp Command+Shift+E'ye basın ya da pencere menüsünden\nTuş eşleme'yi seçin. Oyunda Command+Shift+K eşlemeyi açıp kapatır, Command+Shift+H tuş ipuçlarını gösterir veya gizler. Command+Shift+M fareyle bakışı açar veya kapatır."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Chơi game chỉ nhận cảm ứng bằng bàn phím và chuột. Mở game rồi nhấn Command+Shift+E, hoặc chọn Gán phím trong menu cửa sổ.\nKhi chơi, Command+Shift+K bật hoặc tắt gán phím và Command+Shift+H hiện hoặc ẩn gợi ý phím."
+            "value": "Chơi game chỉ nhận cảm ứng bằng bàn phím và chuột. Mở game rồi nhấn Command+Shift+E, hoặc chọn Gán phím trong menu cửa sổ.\nKhi chơi, Command+Shift+K bật hoặc tắt gán phím và Command+Shift+H hiện hoặc ẩn gợi ý phím. Command+Shift+M bật hoặc tắt góc nhìn bằng chuột."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用键盘和鼠标玩只支持触控的游戏。打开游戏后按 Command+Shift+E，或在窗口菜单中选择按键映射。\n游戏时按 Command+Shift+K 开启或关闭映射，按 Command+Shift+H 显示或隐藏按键提示。"
+            "value": "用键盘和鼠标玩只支持触控的游戏。打开游戏后按 Command+Shift+E，或在窗口菜单中选择按键映射。\n游戏时按 Command+Shift+K 开启或关闭映射，按 Command+Shift+H 显示或隐藏按键提示。鼠标视角用 Command+Shift+M 开启或关闭。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "用鍵盤和滑鼠玩只支援觸控的遊戲。開啟遊戲後按 Command+Shift+E，或在視窗功能表中選擇按鍵對應。\n遊戲時按 Command+Shift+K 開啟或關閉對應，按 Command+Shift+H 顯示或隱藏按鍵提示。"
+            "value": "用鍵盤和滑鼠玩只支援觸控的遊戲。開啟遊戲後按 Command+Shift+E，或在視窗功能表中選擇按鍵對應。\n遊戲時按 Command+Shift+K 開啟或關閉對應，按 Command+Shift+H 顯示或隱藏按鍵提示。滑鼠視角用 Command+Shift+M 開啟或關閉。"
           }
         }
       }
