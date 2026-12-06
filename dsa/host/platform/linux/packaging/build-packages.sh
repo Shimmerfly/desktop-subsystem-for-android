@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds the Linux packages of DSA, a .deb and an .rpm, from programs already built.
 #
-#   build-packages.sh --bin-dir <cargo release folder> --version <x.y.z> --out <folder>
+#   build-packages.sh --bin-dir <cargo release folder> --version <x.y.z[-dev.n]> --out <folder>
 #                     --vm-programs <folder> [--licenses <folder>]
 #                     (--kernel <file> | --placeholder-kernel) [--image-dir <folder>]
-#                     --repo-key <armored public key> [--repo-url <url>]
+#                     (--repo-key <armored public key> | --no-repo) [--repo-url <url>]
 #                     [--channel stable|prerelease]
 #                     [--arch amd64|arm64] [--no-deb] [--no-rpm]
 #                     [--geodata-dir <folder>]
@@ -51,6 +51,13 @@
 # channel. An upgrade keeps the channel the entry already has, because the user chose it (the
 # service points the entries at the channel the prerelease-updates setting chooses).
 #
+# --no-repo builds packages that register no repository and carry no repository key, for a
+# release made before the repository's signing key exists. Such a package installs and runs
+# the same, but nothing announces its next version: that is installed from its own file.
+#
+# A development build's version is x.y.z-dev.<n>. The packages carry it as x.y.z~dev.<n>,
+# which dpkg and rpm both order below x.y.z, so the release it leads up to replaces it.
+#
 #   AppArmor                 crosvm's and passt's sandboxes, which make user namespaces
 #   /usr/share/doc/<package> the licences, crosvm's crate list and passt's source
 #
@@ -81,6 +88,7 @@ arch=""
 make_deb=1
 make_rpm=1
 repo_key=""
+no_repo=0
 repo_url="https://thisisthepy.github.io/desktop-subsystem-for-android"
 channel=""
 geodata_dir=""
@@ -104,6 +112,7 @@ while [[ $# -gt 0 ]]; do
         --no-deb) make_deb=0; shift ;;
         --no-rpm) make_rpm=0; shift ;;
         --repo-key) repo_key="$2"; shift 2 ;;
+        --no-repo) no_repo=1; shift ;;
         --repo-url) repo_url="${2%/}"; shift 2 ;;
         --channel) channel="$2"; shift 2 ;;
         --geodata-dir) geodata_dir="$2"; shift 2 ;;
@@ -112,7 +121,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$bin_dir" && -d "$bin_dir" ]] || die "name the folder of the built programs with --bin-dir"
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "name the version as x.y.z with --version"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?$ ]] \
+    || die "name the version as x.y.z, or x.y.z-dev.<n> for a development build, with --version"
+# The version as the packages carry it: the tilde orders it below x.y.z in dpkg and rpm.
+package_version="$version"
+if [[ "$version" == *-dev.* ]]; then
+    package_version="${version%%-dev.*}~dev.${version##*-dev.}"
+fi
 [[ -n "$out" ]] || die "name the output folder with --out"
 if [[ -z "$arch" ]]; then
     case "$(uname -m)" in
@@ -130,8 +145,12 @@ if [[ -z "$kernel" && "$placeholder_kernel" -eq 0 ]]; then
     die "name the guest kernel with --kernel (or --placeholder-kernel for a package test)"
 fi
 [[ -x "$bin_dir/dsa" ]] || die "$bin_dir has no dsa"
-[[ -n "$repo_key" && -f "$repo_key" ]] \
-    || die "name the repository's public key (ASCII armored) with --repo-key"
+if [[ "$no_repo" -eq 1 ]]; then
+    [[ -z "$repo_key" ]] || die "--repo-key and --no-repo exclude each other"
+else
+    [[ -n "$repo_key" && -f "$repo_key" ]] \
+        || die "name the repository's public key (ASCII armored) with --repo-key, or pass --no-repo"
+fi
 [[ "$repo_url" =~ ^https?://[^[:space:]]+$ ]] || die "the repository URL $repo_url is not a URL"
 if [[ -z "$channel" ]]; then
     if [[ "${version%%.*}" == 0 ]]; then channel=prerelease; else channel=stable; fi
@@ -140,7 +159,9 @@ case "$channel" in
     stable | prerelease) ;;
     *) die "the channel is stable or prerelease, not $channel" ;;
 esac
-command -v gpg >/dev/null || die "gpg is needed to write the repository keyring"
+if [[ "$no_repo" -eq 0 ]]; then
+    command -v gpg >/dev/null || die "gpg is needed to write the repository keyring"
+fi
 for file in crosvm passt passt-source.tar.gz crosvm-crates.txt; do
     [[ -f "$vm_programs/$file" ]] || die "name the folder crosvm/build.sh filled with --vm-programs (it has no $file)"
 done
@@ -187,8 +208,11 @@ system_image=""
 if [[ -n "$image_dir" ]]; then
     [[ -f "$image_dir/image.json" ]] || die "$image_dir has no image.json"
     install -d "$stage/usr/lib/dsa/vm/image"
+    # A hard link where the image is on the same disk, as it is gigabytes.
     for file in "$image_dir"/*; do
-        install -m 0644 "$file" "$stage/usr/lib/dsa/vm/image/"
+        ln -f "$file" "$stage/usr/lib/dsa/vm/image/" 2>/dev/null \
+            || cp "$file" "$stage/usr/lib/dsa/vm/image/"
+        chmod 0644 "$stage/usr/lib/dsa/vm/image/$(basename "$file")"
     done
     for name in system.img system.vhdx disk.img disk.vhdx; do
         if [[ -f "$stage/usr/lib/dsa/vm/image/$name" ]]; then
@@ -274,7 +298,7 @@ if has_program dsa-settings; then
     install -m 0644 "$settings_dir/data/io.github.thisisthepy.DSA.Settings.desktop" \
         "$stage/usr/share/applications/"
     install -d "$stage/usr/share/metainfo"
-    sed -e "s|@VERSION@|$version|g" -e "s|@DATE@|$(date -u +%Y-%m-%d)|g" \
+    sed -e "s|@VERSION@|$package_version|g" -e "s|@DATE@|$(date -u +%Y-%m-%d)|g" \
         "$settings_dir/data/io.github.thisisthepy.DSA.Settings.metainfo.xml" \
         > "$stage/usr/share/metainfo/io.github.thisisthepy.DSA.Settings.metainfo.xml"
     chmod 0644 "$stage/usr/share/metainfo/io.github.thisisthepy.DSA.Settings.metainfo.xml"
@@ -305,7 +329,7 @@ fi
 
 # What the software center shows for the package.
 install -d "$stage/usr/share/metainfo"
-sed -e "s|@VERSION@|$version|g" -e "s|@DATE@|$(date -u +%Y-%m-%d)|g" \
+sed -e "s|@VERSION@|$package_version|g" -e "s|@DATE@|$(date -u +%Y-%m-%d)|g" \
     "$here/appstream/io.github.thisisthepy.DSA.metainfo.xml" \
     > "$stage/usr/share/metainfo/io.github.thisisthepy.DSA.metainfo.xml"
 chmod 0644 "$stage/usr/share/metainfo/io.github.thisisthepy.DSA.metainfo.xml"
@@ -315,9 +339,11 @@ chmod 0644 "$stage/usr/share/metainfo/io.github.thisisthepy.DSA.metainfo.xml"
 # removing the package removes the key.
 key_dir="$out/key"
 rm -rf "$key_dir"
-install -d "$key_dir"
-gpg --batch --yes --dearmor --output "$key_dir/dsa-archive-keyring.gpg" "$repo_key"
-chmod 0644 "$key_dir/dsa-archive-keyring.gpg"
+if [[ "$no_repo" -eq 0 ]]; then
+    install -d "$key_dir"
+    gpg --batch --yes --dearmor --output "$key_dir/dsa-archive-keyring.gpg" "$repo_key"
+    chmod 0644 "$key_dir/dsa-archive-keyring.gpg"
+fi
 
 # AppArmor: the sandboxes of crosvm and passt.
 install -d "$stage/etc/apparmor.d"
@@ -436,6 +462,12 @@ fi"
 # time they read the repository; a scriptlet cannot take it out again, because rpm holds its
 # database while the scriptlet runs.
 rpm_remove_repo="rm -f /etc/yum.repos.d/dsa.repo /etc/zypp/repos.d/dsa.repo"
+# Without a repository there is no entry to write. A removal still takes away an entry an
+# earlier package wrote, since its key went with that package's files.
+if [[ "$no_repo" -eq 1 ]]; then
+    deb_add_repo=":"
+    rpm_add_repo=":"
+fi
 
 # What the package scripts do, the same for both formats.
 system_units_text="${system_units[*]:-}"
@@ -508,14 +540,18 @@ sound, cameras, location, sensors, printers and folders lent to its apps."
 if [[ "$make_deb" -eq 1 ]]; then
     deb_root="$out/deb"
     rm -rf "$deb_root"
-    cp -a "$stage" "$deb_root"
-    install -d "$deb_root/usr/share/keyrings"
-    install -m 0644 "$key_dir/dsa-archive-keyring.gpg" "$deb_root/usr/share/keyrings/"
+    # Hard links, not copies: the Android image alone is gigabytes, and nothing below changes
+    # a staged file, it only adds new ones.
+    cp -al "$stage" "$deb_root"
+    if [[ "$no_repo" -eq 0 ]]; then
+        install -d "$deb_root/usr/share/keyrings"
+        install -m 0644 "$key_dir/dsa-archive-keyring.gpg" "$deb_root/usr/share/keyrings/"
+    fi
     install -d "$deb_root/DEBIAN"
     size_kb="$(du -sk "$stage" | cut -f1)"
     {
         echo "Package: $package"
-        echo "Version: $version"
+        echo "Version: $package_version"
         echo "Architecture: $arch"
         echo "Maintainer: thisisthepy <noreply@github.com>"
         echo "Installed-Size: $size_kb"
@@ -534,7 +570,7 @@ if [[ "$make_deb" -eq 1 ]]; then
     printf '#!/bin/sh\nset -e\nif [ "$1" = remove ] || [ "$1" = purge ]; then\n%s\nfi\n%s\n' \
         "$deb_remove_repo" "$after_remove" > "$deb_root/DEBIAN/postrm"
     chmod 0755 "$deb_root/DEBIAN/postinst" "$deb_root/DEBIAN/prerm" "$deb_root/DEBIAN/postrm"
-    deb="$out/${package}_${version}_${arch}.deb"
+    deb="$out/${package}_${package_version}_${arch}.deb"
     dpkg-deb --root-owner-group --build "$deb_root" "$deb"
     echo "built $deb"
 fi
@@ -545,9 +581,11 @@ if [[ "$make_rpm" -eq 1 ]]; then
     mkdir -p "$top/SPECS" "$top/BUILD" "$top/RPMS" "$top/SOURCES" "$top/SRPMS"
     rpm_stage="$out/rpm-stage"
     rm -rf "$rpm_stage"
-    cp -a "$stage" "$rpm_stage"
-    install -d "$rpm_stage/etc/pki/rpm-gpg"
-    install -m 0644 "$repo_key" "$rpm_stage/etc/pki/rpm-gpg/RPM-GPG-KEY-dsa"
+    cp -al "$stage" "$rpm_stage"
+    if [[ "$no_repo" -eq 0 ]]; then
+        install -d "$rpm_stage/etc/pki/rpm-gpg"
+        install -m 0644 "$repo_key" "$rpm_stage/etc/pki/rpm-gpg/RPM-GPG-KEY-dsa"
+    fi
     files_list="$top/files.list"
     (
         cd "$rpm_stage"
@@ -564,7 +602,7 @@ if [[ "$make_rpm" -eq 1 ]]; then
         [[ -d usr/lib/dsa/vm/image ]] && echo "%dir /usr/lib/dsa/vm/image"
         echo "%dir /etc/dsa"
     ) > "$files_list"
-    sed -e "s|@NAME@|$package|g" -e "s|@VERSION@|$version|g" \
+    sed -e "s|@NAME@|$package|g" -e "s|@VERSION@|$package_version|g" \
         -e "s|@SUMMARY@|$summary|g" -e "s|@STAGE@|$rpm_stage|g" -e "s|@FILES@|$files_list|g" \
         "$here/rpm/dsa.spec.in" > "$top/SPECS/dsa.spec"
     {
