@@ -22,7 +22,7 @@ use dsa_host_core::compositor::caption::{BandSample, CaptionBand, CaptionTone};
 use dsa_host_core::compositor::frame_follow::{Arrival, FrameFollow};
 use dsa_host_core::compositor::window_sizing::{
     frame_rect, kept_frame_action, shown_frame_placement, to_task_size, to_window_size,
-    FrameRectRequest, KeptFrame, MoveLoop,
+    turned_rect, FrameRectRequest, KeptFrame, MoveLoop,
 };
 use dsa_host_core::tasks::Bounds;
 use dsa_host_core::ui_text::caption::back_name;
@@ -1258,6 +1258,56 @@ impl TaskWindow {
     pub fn resize_to(&mut self, pixels: (u32, u32)) {
         self.task = to_task_size(pixels, self.frame_scale);
         self.set_content_pixels(pixels);
+    }
+
+    /// Turns the window to a content area of `pixels`, the orientation its task's top activity
+    /// declares or back from it: it keeps its centre, and fits the visible frame of its screen
+    /// ([`turned_rect`]). AppKit counts y from the bottom, which turning about a centre and
+    /// keeping within an area do not mind.
+    pub fn turn_to(&mut self, pixels: (u32, u32)) {
+        unsafe {
+            let screen: *mut AnyObject = msg_send![&*self.window, screen];
+            if screen.is_null() {
+                self.resize_to(pixels);
+                return;
+            }
+            let visible: CGRect = msg_send![screen, visibleFrame];
+            let backing: f64 = msg_send![&*self.window, backingScaleFactor];
+            let backing = if backing > 0.0 { backing } else { 1.0 };
+            let frame: CGRect = msg_send![&*self.window, frame];
+            let content: CGRect = msg_send![&*self.window, contentRectForFrameRect: frame];
+            let px = |points: f64| (points * backing).round() as i32;
+            let old = (
+                px(frame.origin.x),
+                px(frame.origin.y),
+                px(frame.size.width),
+                px(frame.size.height),
+            );
+            let around = (
+                px(frame.size.width) - px(content.size.width),
+                px(frame.size.height) - px(content.size.height),
+            );
+            let area = (
+                px(visible.origin.x),
+                px(visible.origin.y),
+                px(visible.size.width),
+                px(visible.size.height),
+            );
+            let ((x, y, width, height), client) = turned_rect(old, pixels, around, area);
+            let points = |pixels: i32| f64::from(pixels) / backing;
+            let target = CGRect {
+                origin: CGPoint {
+                    x: points(x),
+                    y: points(y),
+                },
+                size: CGSize {
+                    width: points(width),
+                    height: points(height),
+                },
+            };
+            self.task = to_task_size(client, self.frame_scale);
+            let _: () = msg_send![&*self.window, setFrame: target, display: true];
+        }
     }
 
     /// Enters or leaves full screen in its own space.

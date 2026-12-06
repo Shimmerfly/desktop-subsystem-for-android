@@ -1963,6 +1963,7 @@ impl Manager {
                         | ToHost::AppIcon { .. }
                         | ToHost::AppMedia { .. }
                         | ToHost::Resize { .. }
+                        | ToHost::Turn { .. }
                         | ToHost::TaskSize { .. }
                         | ToHost::ImeCursor { .. }
                         | ToHost::ImeEditor { .. }

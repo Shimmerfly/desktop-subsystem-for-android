@@ -273,6 +273,27 @@ impl State {
                     }
                 }
             }
+            WindowChange::Turn {
+                task_id,
+                width,
+                height,
+            } => {
+                // The window turns to the orientation its task's top activity declares, or back.
+                // A Wayland client cannot place its own window, so it keeps the place the
+                // compositor gives it. It takes the size with the task's next frame, and the task
+                // is asked for that size as for any size the window takes.
+                let Some(window) = self.windows.get_mut(task_id) else {
+                    return;
+                };
+                if window.last.is_none() {
+                    window.model.frame_shown((*width, *height));
+                }
+                self.report(FromHost::Resized {
+                    task_id: *task_id,
+                    width: *width,
+                    height: *height,
+                });
+            }
             WindowChange::Close { task_id } => self.close_window(*task_id),
             WindowChange::TaskSize {
                 task_id,

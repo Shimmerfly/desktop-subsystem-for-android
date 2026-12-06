@@ -337,6 +337,15 @@ impl GpuResetWindows {
                 width,
                 height,
             },
+            WindowChange::Turn {
+                task_id,
+                width,
+                height,
+            } => WindowChange::Turn {
+                task_id: window(task_id),
+                width,
+                height,
+            },
             WindowChange::Close { task_id } => WindowChange::Close {
                 task_id: window(task_id),
             },

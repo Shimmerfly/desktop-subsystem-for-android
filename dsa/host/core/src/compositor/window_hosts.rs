@@ -103,6 +103,14 @@ pub enum ToHost {
         width: u32,
         height: u32,
     },
+    /// The window turns to a client area of this size, the orientation its task's top activity
+    /// declares or back from it: it keeps its centre and fits its monitor's work area
+    /// ([`super::window_sizing::turned_rect`]).
+    Turn {
+        task_id: i32,
+        width: u32,
+        height: u32,
+    },
     Close {
         task_id: i32,
     },
@@ -261,6 +269,7 @@ impl ToHost {
             ToHost::Show { task_id, .. }
             | ToHost::Retitle { task_id, .. }
             | ToHost::Resize { task_id, .. }
+            | ToHost::Turn { task_id, .. }
             | ToHost::TaskSize { task_id, .. }
             | ToHost::ImeCursor { task_id, .. }
             | ToHost::ImeEditor { task_id, .. }
@@ -681,6 +690,15 @@ impl WindowHosts {
                 width,
                 height,
             } => self.forward(ToHost::Resize {
+                task_id: *task_id,
+                width: *width,
+                height: *height,
+            }),
+            WindowChange::Turn {
+                task_id,
+                width,
+                height,
+            } => self.forward(ToHost::Turn {
                 task_id: *task_id,
                 width: *width,
                 height: *height,
@@ -1131,6 +1149,17 @@ pub fn to_wire(message: &ToHost) -> Body {
             task_id,
             width,
             height,
+            turn: false,
+        }),
+        ToHost::Turn {
+            task_id,
+            width,
+            height,
+        } => Body::SetSize(SetSize {
+            task_id,
+            width,
+            height,
+            turn: true,
         }),
         ToHost::Close { task_id } => Body::CloseWindow(CloseWindow { task_id }),
         ToHost::TaskSize {
@@ -1296,6 +1325,11 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
         Body::SetTitle(set) => ToHost::Retitle {
             task_id: set.task_id,
             title: set.title,
+        },
+        Body::SetSize(set) if set.turn => ToHost::Turn {
+            task_id: set.task_id,
+            width: set.width,
+            height: set.height,
         },
         Body::SetSize(set) => ToHost::Resize {
             task_id: set.task_id,
@@ -2138,6 +2172,11 @@ mod tests {
                 task_id: 3,
                 width: 10,
                 height: 20,
+            },
+            ToHost::Turn {
+                task_id: 3,
+                width: 20,
+                height: 10,
             },
             ToHost::Close { task_id: 4 },
             ToHost::Mode {

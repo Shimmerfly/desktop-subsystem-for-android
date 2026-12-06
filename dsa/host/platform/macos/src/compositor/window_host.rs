@@ -511,6 +511,17 @@ fn handle(message: ToHost) {
             }
             window_view_changed(&mut state, task_id);
         }),
+        ToHost::Turn {
+            task_id,
+            width,
+            height,
+        } => STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            if let Some(window) = state.windows.get_mut(&task_id) {
+                window.turn_to((width, height));
+            }
+            window_view_changed(&mut state, task_id);
+        }),
         ToHost::Close { task_id } => STATE.with(|state| {
             super::key_map::window_closed(task_id);
             let mut state = state.borrow_mut();

@@ -68,7 +68,7 @@ use dsa_host_core::compositor::window_monitor::{
 use dsa_host_core::compositor::window_sizing::{
     edge_drag_proposal, frame_rect, is_edge_drag, kept_frame_action, maximized_outer,
     maximized_position, min_client_size, rescaled_rect, size_is_held, to_task_position,
-    to_task_size, to_window_position, FrameRectRequest, KeptFrame, LoopKind, MoveLoop,
+    to_task_size, to_window_position, turned_rect, FrameRectRequest, KeptFrame, LoopKind, MoveLoop,
     SizeProposal,
 };
 use dsa_host_core::compositor::window_tasks::WindowTasks;
@@ -2368,6 +2368,9 @@ fn size_change_reason(why: &str) -> String {
         "frame_arrived" => "the app drew a frame of another size, and the window took its size",
         "guest_size" => "Android gave the task another size",
         "guest_size_fullscreen" => "Android gave the task another size in full screen",
+        "turn" => {
+            "the activity on top of the task declares another orientation, or the one that did              finished, and the window turned about its centre"
+        }
         "mode_titled" => "the window got its title bar back",
         "mode_untopmost" => "the window left picture in picture",
         "mode_pip" => "the window went to picture in picture",
@@ -2596,6 +2599,43 @@ unsafe fn usable_client_area(hwnd: HWND, dpi: u32) -> (u32, u32) {
     )
 }
 
+/// Turns `hwnd` to a client area of `size` pixels, the orientation its task's top activity
+/// declares or back from it: the window keeps its centre and fits its monitor's work area
+/// ([`turned_rect`]). It reports the size it takes as any size it gives itself, which asks
+/// Android for it. A maximized, snapped or full screen window keeps the size the desktop gave
+/// it; the window manager does not turn one, and one that became so meanwhile stays as it is.
+unsafe fn apply_turn(hwnd: HWND, size: (u32, u32)) {
+    if IsZoomed(hwnd) != 0 || window_data(hwnd).is_some_and(|data| data.held.get() || !titled(data))
+    {
+        return;
+    }
+    let Some(work) = window_work_area(hwnd) else {
+        apply_size(hwnd, size);
+        return;
+    };
+    let dpi = GetDpiForWindow(hwnd).max(96);
+    let frame = outer_size((0, 0), dpi, false);
+    let ((x, y), (width, height)) = window_rect(hwnd);
+    let (rect, _) = turned_rect(
+        (x, y, width as i32, height as i32),
+        size,
+        frame,
+        (
+            work.left,
+            work.top,
+            work.right - work.left,
+            work.bottom - work.top,
+        ),
+    );
+    place_self(
+        hwnd,
+        std::ptr::null_mut(),
+        rect,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+        "turn",
+    );
+}
+
 /// Sizes `hwnd` so its client area is `size` pixels, or the largest of that shape that fits
 /// its monitor. Returns the client area it got.
 unsafe fn apply_size(hwnd: HWND, size: (u32, u32)) -> (u32, u32) {
@@ -2689,6 +2729,22 @@ impl Ui {
                                 }
                             }
                             apply_size(*hwnd, (width, height));
+                        }
+                    }
+                    ToHost::Turn {
+                        task_id,
+                        width,
+                        height,
+                    } => {
+                        if let Some(hwnd) = self.open.get(&task_id) {
+                            if let Some(data) = window_data(*hwnd) {
+                                let task = to_task_size((width, height), data.scale.get());
+                                data.pointer.task_resized(task);
+                                if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
+                                    tree.task_resized(task);
+                                }
+                            }
+                            apply_turn(*hwnd, (width, height));
                         }
                     }
                     ToHost::Close { task_id } => self.close(task_id),
