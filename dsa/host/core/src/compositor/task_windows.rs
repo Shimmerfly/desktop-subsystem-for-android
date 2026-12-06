@@ -3868,6 +3868,40 @@ mod tests {
     }
 
     #[test]
+    fn fr4_an_app_mode_task_moved_from_a_200_to_a_125_percent_monitor_is_given_164_dpi() {
+        // Chrome, which says it handles a change of density, opened on a 200% monitor at
+        // 262 dpi and moved to a 125% one: its task is given 131 x 1.25 = 163.75, rounded to
+        // 164 dpi. The guest gives the task's density to everything the app reads (its
+        // configuration, its resources, its Display and its window contexts), so web content
+        // is drawn at 164 dpi there too.
+        let mut windows = TaskWindows::new();
+        let mut chrome = task(1, "Chrome", 1600, 1200);
+        chrome.density_dpi = 262;
+        chrome.max_width = 4096;
+        chrome.max_height = 4096;
+        chrome.handles_density_change = true;
+        windows.apply(&TaskEvent::Updated(chrome));
+        let (_, requests) = windows.window_dpi(1, 192);
+        assert!(
+            !asks_for_density(&requests),
+            "it starts at its monitor's density"
+        );
+        let now = Instant::now();
+        let (_, requests) = windows.window_dpi(1, 120);
+        assert!(!asks_for_density(&requests), "not before the move ends");
+        windows.window_resized(1, (1000, 750), now);
+        let requests = windows.reconfigures(now);
+        assert!(
+            requests.contains(&TaskRequest::SetDensity {
+                task_id: 1,
+                density_dpi: 164,
+                forced: false,
+            }),
+            "{requests:?}"
+        );
+    }
+
+    #[test]
     fn fr4_an_explicit_app_choice_gives_the_density_to_an_app_that_does_not_handle_it() {
         // The user chose the app mode for an app that does not say it handles a change of
         // density: it is given the new density anyway, and Android recreates its activity and
