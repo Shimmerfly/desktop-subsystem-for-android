@@ -46,7 +46,7 @@ impl HostApiService {
         let (games, left_out) = games.without_broken_controls();
         if left_out > 0 {
             eprintln!(
-                "local API: left out {left_out} key map control(s) of {} with no key or mouse                  button, which would do nothing",
+                "local API: left out {left_out} key map control(s) of {} with no key or mouse button, which would do nothing",
                 peer.user
             );
             if let Err(why) = store.set_games(&peer.user, &games) {

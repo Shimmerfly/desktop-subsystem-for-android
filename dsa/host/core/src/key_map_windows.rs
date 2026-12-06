@@ -744,7 +744,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                         // A control with no key or mouse button would do nothing: it is not
                         // kept, and the note over the game says so.
                         out.log.push(format!(
-                            "key map: left out {left_out} control(s) of {package} with no key                              or mouse button"
+                            "key map: left out {left_out} control(s) of {package} with no key or mouse button"
                         ));
                         if let Some(mapped) = self.windows.get_mut(&window) {
                             mapped.note = Some((self.text.not_kept.to_string(), now + NOTE_TIME));
