@@ -89,7 +89,11 @@
 # .rpm), each in SHA256SUMS.txt and the notes (.github/scripts/release/unix-assets.sh names
 # them). They are built by the actions the macOS and Linux package tests check, with this
 # run's version and the images on its signed lists, and no Windows job waits for them, so a
-# failure there never holds the Windows installers back. With the DSA_REPO_GPG_KEY secret the
+# failure there never holds the Windows installers back. The ARM64 installers, the macOS files
+# and the arm64 Linux files ship the arm64 guest kernel, so each job that ships it adds the
+# kernel's source to the release as kernel-source-arm64.tar.gz
+# (.github/scripts/release/publish-kernel-source.sh), as the x64 installer adds the x86_64 one's
+# as kernel-source.tar.gz; a Development build keeps it in the artifacts that carry the kernel. With the DSA_REPO_GPG_KEY secret the
 # release then starts "Linux repository release", which signs DSA's Linux package
 # repositories with the new packages; without it the packages register no repository. A
 # development build with an installer keeps the default macOS pair and the Linux packages of
@@ -2022,10 +2026,20 @@ jobs:
             if (-not $kernel) { throw "the newest published arm64 image has no Image" }
             Invoke-WebRequest -Uri $kernel.url -OutFile "$dir\Image"
             if ((Get-FileHash "$dir\Image").Hash -ne $kernel.sha256.ToUpperInvariant()) { throw "the arm64 kernel does not match the signed list" }
+            # The kernel's source, published beside it in the same image release.
+            $sourceUrl = $kernel.url.Substring(0, $kernel.url.LastIndexOf('/')) + '/kernel-source.tar.gz'
+            Invoke-WebRequest -Uri $sourceUrl -OutFile "$dir\kernel-source.tar.gz"
           }
           $image = Get-ChildItem -Recurse -File $dir -Filter Image | Select-Object -First 1
           if (-not $image -or $image.Length -eq 0) { throw "no arm64 kernel named Image" }
           "KERNEL=$($image.FullName)" >> $env:GITHUB_ENV
+          # setup.exe carries this kernel, so the release carries its source: the bundle the
+          # kernel build made, from this run's kernel-arm64 artifact or the image release.
+          $source = Get-ChildItem -Recurse -File $dir -Filter kernel-source.tar.gz | Select-Object -First 1
+          if (-not $source -or $source.Length -eq 0) { throw "the arm64 kernel comes without its source (kernel-source.tar.gz)" }
+          $kept = (New-Item -ItemType Directory -Force .scratch\kernel-source).FullName
+          Copy-Item $source.FullName (Join-Path $kept kernel-source-arm64.tar.gz)
+          "KERNEL_SOURCE=$(Join-Path $kept kernel-source-arm64.tar.gz)" >> $env:GITHUB_ENV
 
       - name: Take the ARM64 graphics library from the newest graphics build
         run: |
@@ -2085,6 +2099,10 @@ jobs:
           [IO.File]::WriteAllText($notesFile, $notes, [Text.UTF8Encoding]::new($false))
           gh release edit "v$version" --repo ${{ github.repository }} --notes-file $notesFile
           if ($LASTEXITCODE -ne 0) { throw "updating the release notes failed" }
+          # setup.exe carries the arm64 kernel, so the release carries its source,
+          # kernel-source-arm64.tar.gz, in SHA256SUMS.txt and the notes.
+          & "$env:ProgramFiles\Git\bin\bash.exe" .github/scripts/release/publish-kernel-source.sh --version $version --arch arm64 ($env:KERNEL_SOURCE -replace '\\', '/')
+          if ($LASTEXITCODE -ne 0) { throw "adding kernel-source-arm64.tar.gz to v$version failed" }
 
       # The ARM64 services update from this list, which names the ARM64 setup file.
       - name: Write, sign, check and publish the ARM64 program list
@@ -2160,13 +2178,17 @@ jobs:
           name: image-lists
           path: .scratch/image-lists
 
+      # With each image the source of the arm64 kernel it carries, which the release publishes
+      # beside the packages (one kernel for all of them, or the step fails).
       - name: Take the arm64 image of each Android major the packages install
         run: |
           for major in $(printf '%s\n' "$NEWEST_MAJOR" $PRESET_MAJORS | sort -urn); do
-            echo "Android $major: $(.github/scripts/release/take-image.sh --lists .scratch/image-lists \
-              --channel "$CHANNEL" --major "$major" --arch arm64 --out ".scratch/macos-images/a$major")"
+            version="$(.github/scripts/release/take-image.sh --lists .scratch/image-lists \
+              --channel "$CHANNEL" --major "$major" --arch arm64 --out ".scratch/macos-images/a$major" \
+              --kernel-source .scratch/kernel-source/kernel-source-arm64.tar.gz)"
+            echo "Android $major: $version"
           done
-          du -sh .scratch/macos-images/*
+          du -sh .scratch/macos-images/* .scratch/kernel-source/kernel-source-arm64.tar.gz
 
       # The renderer the newest passing graphics build made, as the ARM64 Windows installer
       # takes its own, with the Vulkan loader and MoltenVK it links, which build-app.sh bundles.
@@ -2207,6 +2229,8 @@ jobs:
               mv ".scratch/macos-package/DSA-$VERSION-a$major.$kind" "$out/DSA-v$VERSION-a$major-macos-arm64.$kind"
             done
           done
+          # The packages ship the arm64 kernel, so its source goes with them.
+          mv .scratch/kernel-source/kernel-source-arm64.tar.gz "$out/"
           .github/scripts/release/unix-assets.sh check --version "$VERSION" --macos "$PRESET_MAJORS" "$out"
           # Each disk image holds the package of its name, so the two install the same thing.
           .github/scripts/release/macos-dmg.sh pairs "$out"
@@ -2275,11 +2299,17 @@ jobs:
           name: development-image${{ inputs.dev_arch == 'arm64' && '-arm64' || '' }}
           path: .scratch/development-image
 
+      # The arm64 packages carry the source of their kernel too: the x86_64 kernel's source is the
+      # Windows installer's, and the arm64 one's is published only beside the arm64 files.
       - name: Take the image and its kernel
         run: |
+          source=()
+          if [[ "${{ matrix.image_arch }}" == arm64 ]]; then
+            source=(--kernel-source .scratch/kernel-source/kernel-source-arm64.tar.gz)
+          fi
           version="$(.github/scripts/release/take-image.sh --lists .scratch/image-lists --channel "$CHANNEL" \
             --major "$NEWEST_MAJOR" --arch "${{ matrix.image_arch }}" --out .scratch/linux-image \
-            --local .scratch/development-image)"
+            --local .scratch/development-image "${source[@]}")"
           echo "the packages carry Android image $version"
           case "${{ matrix.image_arch }}" in
             x86_64) kernel=bzImage ;;
@@ -2333,6 +2363,9 @@ jobs:
             [[ ${#built[@]} -eq 1 && -f "${built[0]}" ]] || { echo "::error::the build made no single .$kind" >&2; exit 1; }
             mv "${built[0]}" "$out/DSA-v$VERSION-linux-${{ matrix.asset_arch }}.$kind"
           done
+          if [[ -f .scratch/kernel-source/kernel-source-arm64.tar.gz ]]; then
+            mv .scratch/kernel-source/kernel-source-arm64.tar.gz "$out/"
+          fi
           .github/scripts/release/unix-assets.sh check --version "$VERSION" --linux "${{ matrix.asset_arch }}" "$out"
           ls -l "$out"
 
@@ -2382,6 +2415,16 @@ jobs:
             || echo "::warning::this run kept no macOS or Linux package"
           find .scratch/unix-artifacts -type f \( -name '*.pkg' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' \) \
             -exec mv {} .scratch/unix-release/ \;
+          # The source of the arm64 kernel, which the macOS and the ARM64 Linux artifacts both
+          # carry: one file, since one kernel ships in both.
+          while read -r source; do
+            if [[ ! -f .scratch/unix-release/kernel-source-arm64.tar.gz ]]; then
+              mv "$source" .scratch/unix-release/
+            elif ! cmp -s "$source" .scratch/unix-release/kernel-source-arm64.tar.gz; then
+              echo "::error::the macOS and the ARM64 Linux packages carry different arm64 kernels, so one kernel-source-arm64.tar.gz cannot cover both; rebuild the images" >&2
+              exit 1
+            fi
+          done < <(find .scratch/unix-artifacts -type f -name kernel-source-arm64.tar.gz)
           ls -l .scratch/unix-release
 
       - name: Add them to the release

@@ -36,21 +36,28 @@ DSA-v1.2.0-macos-arm64.dmg
 DSA-v1.2.0-a17-macos-arm64.pkg
 DSA-v1.2.0-a17-macos-arm64.dmg
 DSA-v1.2.0-a16-macos-arm64.pkg
-DSA-v1.2.0-a16-macos-arm64.dmg"
-[[ "$out" == "$expected" ]] || fail "the macOS files are not named DSA-v<version>[-a<major>]-macos-arm64.pkg and .dmg: $out"
+DSA-v1.2.0-a16-macos-arm64.dmg
+kernel-source-arm64.tar.gz"
+[[ "$out" == "$expected" ]] || fail "the macOS files are not named DSA-v<version>[-a<major>]-macos-arm64.pkg and .dmg with the arm64 kernel's source: $out"
 # When 18 ships, the names follow the majors given, with no edit here.
 bash "$assets" names --version 1.3.0 --macos "18 17" | grep -qx 'DSA-v1.3.0-a18-macos-arm64.pkg' \
     || fail "a preset for a new major is not named"
 [[ "$(bash "$assets" names --version 1.2.1-dev.7 --macos "")" == "DSA-v1.2.1-dev.7-macos-arm64.pkg
-DSA-v1.2.1-dev.7-macos-arm64.dmg" ]] || fail "a Development build's default macOS pair is not named as a release's"
+DSA-v1.2.1-dev.7-macos-arm64.dmg
+kernel-source-arm64.tar.gz" ]] || fail "a Development build's default macOS pair is not named as a release's"
 
 # fr15_a_release_names_the_linux_packages_per_architecture
 out="$(bash "$assets" names --version 1.2.0 --linux "x64 arm64")"
 expected="DSA-v1.2.0-linux-x64.deb
 DSA-v1.2.0-linux-x64.rpm
 DSA-v1.2.0-linux-arm64.deb
-DSA-v1.2.0-linux-arm64.rpm"
-[[ "$out" == "$expected" ]] || fail "the Linux files are not named DSA-v<version>-linux-<arch>.deb and .rpm: $out"
+DSA-v1.2.0-linux-arm64.rpm
+kernel-source-arm64.tar.gz"
+[[ "$out" == "$expected" ]] || fail "the Linux files are not named DSA-v<version>-linux-<arch>.deb and .rpm with the arm64 kernel's source: $out"
+# The x86_64 packages alone ship no arm64 kernel; their kernel's source is the Windows
+# installer's kernel-source.tar.gz.
+[[ "$(bash "$assets" names --version 1.2.0 --linux x64)" == "DSA-v1.2.0-linux-x64.deb
+DSA-v1.2.0-linux-x64.rpm" ]] || fail "the x86_64 Linux packages alone are named with an arm64 kernel source"
 if bash "$assets" names --version 1.2.0 --linux amd64 >/dev/null 2>&1; then
     fail "a Linux architecture other than the Windows files' x64 and arm64 was named"
 fi
@@ -79,6 +86,48 @@ if bash "$assets" check "${full[@]}" "$dir" >/dev/null 2>&1; then
     fail "an empty package was accepted"
 fi
 printf 'x' > "$dir/DSA-v1.2.0-linux-x64.deb"
+
+# fr1_a_release_with_an_arm64_kernel_and_no_arm64_source_fails
+# The macOS files and the arm64 Linux packages carry the arm64 kernel, so each set alone needs
+# its source too.
+for set in "--macos 17" "--linux arm64" "--macos 17 --linux x64"; do
+    read -r -a flags <<<"$set"
+    mv "$dir/kernel-source-arm64.tar.gz" "$scratch/held"
+    if out="$(bash "$assets" check --version 1.2.0 "${flags[@]}" "$dir" 2>&1)"; then
+        mv "$scratch/held" "$dir/kernel-source-arm64.tar.gz"
+        fail "a release with the arm64 kernel and no arm64 source was accepted ($set)"
+    fi
+    [[ "$out" == *"kernel-source-arm64.tar.gz is missing"* ]] || fail "the missing arm64 source is not named ($set): $out"
+    mv "$scratch/held" "$dir/kernel-source-arm64.tar.gz"
+done
+mv "$dir/kernel-source-arm64.tar.gz" "$scratch/held"
+x64="$scratch/x64"
+mkdir -p "$x64"
+cp "$dir/DSA-v1.2.0-linux-x64.deb" "$dir/DSA-v1.2.0-linux-x64.rpm" "$x64/"
+bash "$assets" check --version 1.2.0 --linux x64 "$x64" >/dev/null \
+    || fail "the x86_64 Linux packages alone were asked for an arm64 kernel source"
+mv "$scratch/held" "$dir/kernel-source-arm64.tar.gz"
+: > "$dir/kernel-source-arm64.tar.gz"
+if bash "$assets" check "${full[@]}" "$dir" >/dev/null 2>&1; then
+    fail "an empty arm64 kernel source was accepted"
+fi
+printf 'x' > "$dir/kernel-source-arm64.tar.gz"
+# Every job that ships the arm64 kernel takes the source the kernel build made, from the image
+# that carries the kernel, and publishes it through one script.
+grep -Fq -- '--kernel-source .scratch/kernel-source/kernel-source-arm64.tar.gz' <<<"$(job macos-package)" \
+    || fail "the macOS packages are built without their kernel's source"
+grep -Fq -- '--kernel-source .scratch/kernel-source/kernel-source-arm64.tar.gz' <<<"$(job linux-packages)" \
+    || fail "the arm64 Linux packages are built without their kernel's source"
+installer_arm64="$(job installer-arm64)"
+grep -Fq 'publish-kernel-source.sh --version $version --arch arm64' <<<"$installer_arm64" \
+    || fail "the ARM64 installer ships the arm64 kernel without its source"
+grep -Fq 'kernel-source.tar.gz' <<<"$installer_arm64" || fail "the ARM64 installer does not take the source of its kernel"
+grep -Fq 'publish-kernel-source.sh' "$publish" || fail "the macOS and Linux files are published without the arm64 kernel's source"
+for text in 'SHA256SUMS.txt' 'gh release edit "$tag" --notes-file' 'kernel-source-$arch.tar.gz' 'cmp -s'; do
+    grep -Fq "$text" "$release/publish-kernel-source.sh" || fail "publish-kernel-source.sh does not use $text"
+done
+grep -Fq 'carries another $arch kernel than the images taken before it' "$release/take-image.sh" \
+    || fail "images with different arm64 kernels could share one source file"
 
 # fr1_a_file_named_otherwise_fails
 for stray in DSA-1.2.0.pkg DSA-1.2.0-a17.dmg desktop-subsystem-for-android_1.2.0_amd64.deb DSA-v1.2.0-a15-macos-arm64.pkg; do
@@ -141,6 +190,8 @@ for text in "preview" "may not work fully" "not notarized" "Open Anyway" "Contro
     [[ "$section" == *"$text"* ]] || fail "the notes do not say \"$text\": $section"
 done
 while read -r name; do
+    # The arm64 kernel's source has its own line (publish-kernel-source.sh).
+    [[ "$name" == *.tar.gz ]] && continue
     [[ "$section" == *"**$name**"* ]] || fail "the notes do not name $name"
 done < <(bash "$assets" names "${full[@]}")
 # a17 before a16, as the Windows table lists them.

@@ -79,6 +79,39 @@ class Workflow(unittest.TestCase):
         self.assertEqual(ksr.problems(bad),
                          ["job installer: publishes a release with the kernel but not kernel-source.tar.gz"])
 
+    ARM64_INSTALLER = """  installer-arm64:
+    steps:
+      - name: Take the arm64 kernel
+        run: gh run download 7 --name kernel-arm64 --dir out
+      - name: Add the ARM64 installer to the release
+        run: |
+          gh release upload "v$version" setup-arm64.exe SHA256SUMS.txt --clobber
+          bash publish-kernel-source.sh --version $version --arch arm64 out/kernel-source-arm64.tar.gz
+"""
+
+    def test_fr1_a_release_with_the_arm64_kernel_and_its_source_passes(self):
+        self.assertEqual(ksr.problems(GOOD + self.ARM64_INSTALLER), [])
+
+    def test_fr1_a_release_with_the_arm64_kernel_and_no_arm64_source_fails(self):
+        bad = self.ARM64_INSTALLER.replace(
+            "          bash publish-kernel-source.sh --version $version --arch arm64 out/kernel-source-arm64.tar.gz\n", "")
+        self.assertEqual(ksr.problems(GOOD + bad),
+                         ["job installer-arm64: publishes v<version> with the arm64 kernel but not "
+                          "kernel-source-arm64.tar.gz"])
+
+    def test_fr1_an_arm64_image_release_keeps_the_plain_source_name(self):
+        image = """  image-arm64:
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-arm64
+      - name: Publish the image
+        run: |
+          files+=(out/kernel-source.tar.gz)
+          gh release create "$tag" "${files[@]}"
+"""
+        self.assertEqual(ksr.problems(GOOD + image), [])
+
     def test_nfr7_the_real_release_workflow_ships_the_kernel_source(self):
         self.assertEqual(ksr.problems(ksr.DEFAULT.read_text(encoding="utf-8")), [])
 

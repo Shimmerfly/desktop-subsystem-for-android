@@ -12,6 +12,10 @@
 #   DSA-v<v>-linux-<arch>.deb and .rpm            with --linux: the packages of each architecture
 #                                                 it names (x64, arm64), as the Windows files
 #                                                 name them
+#   kernel-source-arm64.tar.gz                    the source of the arm64 guest kernel, whenever the
+#                                                 files carry it: with --macos, or --linux naming
+#                                                 arm64. A release without it ships a GPL-2.0
+#                                                 kernel without its source, so it fails.
 #
 # The preset majors come from the image list (installer-majors.sh), never from a number written
 # here; --macos "" is the default pair alone, as a Development build makes. "check" fails,
@@ -70,6 +74,9 @@ names() {
             echo "DSA-v$version-linux-$arch.deb"
             echo "DSA-v$version-linux-$arch.rpm"
         done
+    fi
+    if [[ "$macos" -eq 1 || " $archs " == *" arm64 "* ]]; then
+        echo "kernel-source-arm64.tar.gz"
     fi
 }
 
