@@ -892,6 +892,7 @@ PROTOBUF_CONSTEXPR GuestDiskSpace::GuestDiskSpace(
   , /*decltype(_impl_.free_bytes_)*/uint64_t{0u}
   , /*decltype(_impl_.reserve_bytes_)*/uint64_t{0u}
   , /*decltype(_impl_.unwritten_bytes_)*/uint64_t{0u}
+  , /*decltype(_impl_.used_bytes_)*/uint64_t{0u}
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct GuestDiskSpaceDefaultTypeInternal {
   PROTOBUF_CONSTEXPR GuestDiskSpaceDefaultTypeInternal()
@@ -22713,6 +22714,7 @@ GuestDiskSpace::GuestDiskSpace(const GuestDiskSpace& from)
     , decltype(_impl_.free_bytes_){}
     , decltype(_impl_.reserve_bytes_){}
     , decltype(_impl_.unwritten_bytes_){}
+    , decltype(_impl_.used_bytes_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
@@ -22725,8 +22727,8 @@ GuestDiskSpace::GuestDiskSpace(const GuestDiskSpace& from)
       _this->GetArenaForAllocation());
   }
   ::memcpy(&_impl_.total_bytes_, &from._impl_.total_bytes_,
-    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.unwritten_bytes_) -
-    reinterpret_cast<char*>(&_impl_.total_bytes_)) + sizeof(_impl_.unwritten_bytes_));
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.used_bytes_) -
+    reinterpret_cast<char*>(&_impl_.total_bytes_)) + sizeof(_impl_.used_bytes_));
   // @@protoc_insertion_point(copy_constructor:dsa.control.v1.GuestDiskSpace)
 }
 
@@ -22740,6 +22742,7 @@ inline void GuestDiskSpace::SharedCtor(
     , decltype(_impl_.free_bytes_){uint64_t{0u}}
     , decltype(_impl_.reserve_bytes_){uint64_t{0u}}
     , decltype(_impl_.unwritten_bytes_){uint64_t{0u}}
+    , decltype(_impl_.used_bytes_){uint64_t{0u}}
     , /*decltype(_impl_._cached_size_)*/{}
   };
   _impl_.error_.InitDefault();
@@ -22774,8 +22777,8 @@ void GuestDiskSpace::Clear() {
 
   _impl_.error_.ClearToEmpty();
   ::memset(&_impl_.total_bytes_, 0, static_cast<size_t>(
-      reinterpret_cast<char*>(&_impl_.unwritten_bytes_) -
-      reinterpret_cast<char*>(&_impl_.total_bytes_)) + sizeof(_impl_.unwritten_bytes_));
+      reinterpret_cast<char*>(&_impl_.used_bytes_) -
+      reinterpret_cast<char*>(&_impl_.total_bytes_)) + sizeof(_impl_.used_bytes_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -22824,6 +22827,14 @@ const char* GuestDiskSpace::_InternalParse(const char* ptr, ::_pbi::ParseContext
           ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
           CHK_(ptr);
           CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      // uint64 used_bytes = 6;
+      case 6:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 48)) {
+          _impl_.used_bytes_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
         } else
           goto handle_unusual;
         continue;
@@ -22890,6 +22901,12 @@ uint8_t* GuestDiskSpace::_InternalSerialize(
         5, this->_internal_error(), target);
   }
 
+  // uint64 used_bytes = 6;
+  if (this->_internal_used_bytes() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt64ToArray(6, this->_internal_used_bytes(), target);
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -22933,6 +22950,11 @@ size_t GuestDiskSpace::ByteSizeLong() const {
     total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(this->_internal_unwritten_bytes());
   }
 
+  // uint64 used_bytes = 6;
+  if (this->_internal_used_bytes() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(this->_internal_used_bytes());
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
   }
@@ -22969,6 +22991,9 @@ void GuestDiskSpace::MergeFrom(const GuestDiskSpace& from) {
   if (from._internal_unwritten_bytes() != 0) {
     _this->_internal_set_unwritten_bytes(from._internal_unwritten_bytes());
   }
+  if (from._internal_used_bytes() != 0) {
+    _this->_internal_set_used_bytes(from._internal_used_bytes());
+  }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
 
@@ -22993,8 +23018,8 @@ void GuestDiskSpace::InternalSwap(GuestDiskSpace* other) {
       &other->_impl_.error_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(GuestDiskSpace, _impl_.unwritten_bytes_)
-      + sizeof(GuestDiskSpace::_impl_.unwritten_bytes_)
+      PROTOBUF_FIELD_OFFSET(GuestDiskSpace, _impl_.used_bytes_)
+      + sizeof(GuestDiskSpace::_impl_.used_bytes_)
       - PROTOBUF_FIELD_OFFSET(GuestDiskSpace, _impl_.total_bytes_)>(
           reinterpret_cast<char*>(&_impl_.total_bytes_),
           reinterpret_cast<char*>(&other->_impl_.total_bytes_));

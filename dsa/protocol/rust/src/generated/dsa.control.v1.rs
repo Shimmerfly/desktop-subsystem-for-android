@@ -1021,6 +1021,11 @@ pub struct GuestDiskSpace {
     /// Why /data could not be read, when it could not; the other fields are zero then.
     #[prost(string, tag = "5")]
     pub error: ::prost::alloc::string::String,
+    /// The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
+    /// guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
+    /// file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+    #[prost(uint64, tag = "6")]
+    pub used_bytes: u64,
 }
 /// Host to guest, to the control daemon: how large /data may be and how much of its free space
 /// the guest must hold back. The daemon grows the file system to `data_partition_bytes` when it is
