@@ -89,11 +89,11 @@ part = "settings"
 distribution = "linked"
 source = "https://github.com/dotnet/runtime"
 
-# The graphics path: gfxstream's host renderer, linked statically into dsa-gfx (fetched by
-# dsa/graphics/host/fetch.sh or fetch.ps1 and built by build.ps1, build.sh or build-macos.sh;
-# no library ships beside dsa-gfx), and the guest's graphics libraries (dsa/graphics/fetch.sh).
-# Everything the renderer's static library holds is listed here; each licence allows a static
-# link beside Apache-2.0.
+# The host graphics path (gfxstream_backend.dll), from dsa/graphics/fetch.sh.
+# gfxstream_backend.dll is built only for the renderer's own tests: what ships is its static
+# library, linked into dsa-gfx (dsa/graphics/host/build.ps1, build.sh or build-macos.sh), so no
+# library ships beside dsa-gfx. Everything that library holds is listed here, each under a
+# licence that allows a static link beside Apache-2.0.
 
 [[component]]
 name = "gfxstream"
