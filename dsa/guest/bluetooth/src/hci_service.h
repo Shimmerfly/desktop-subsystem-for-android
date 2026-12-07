@@ -38,7 +38,7 @@ class BluetoothHci : public hal::BnBluetoothHci {
 
     // A control frame from the host.
     void hostFrame(const std::vector<uint8_t>& frame);
-    // dsa-channeld came (back): the host hears again that the stack runs.
+    // dsa-channeld came (back): it hears again what the stack holds, nothing included.
     void channelConnected();
 
    private:

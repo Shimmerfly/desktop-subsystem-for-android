@@ -2746,6 +2746,9 @@ class ImageLayoutTests(unittest.TestCase):
                         self.assertIn("(allow hal_bluetooth_server dsa_channel_service (service_manager (find)))",
                                       policy)
                         self.assertIn("(allow dsa_channeld hal_bluetooth_server (binder (call transfer)))", policy)
+                        # A daemon that starts while the HAL runs looks it up, to wait for its word.
+                        self.assertIn("(allow dsa_channeld hal_bluetooth_service (service_manager (find)))",
+                                      policy)
                         self.assertIn("/data/vendor/dsa_bluetooth(/.*)? u:object_r:dsa_bluetooth_data_file:s0",
                                       contexts.splitlines())
                         self.assertIn("(typeattributeset data_file_type (dsa_bluetooth_data_file))", policy)

@@ -126,7 +126,10 @@ Nothing of Bluetooth runs in the guest while no app uses it:
    connections, advertisements and the database it published. It tells the agent too, so the
    agent hears when the stack holds something for an app. An agent that connects hears it at
    once, even when nothing is held, and turns no adapter off before it has: an agent that
-   starts again while the stack holds an app's background scan leaves the adapter on.
+   starts again while the stack holds an app's background scan leaves the adapter on. A
+   `dsa-channeld` that starts again while this HAL runs (servicemanager has it registered)
+   cannot know that yet, so it tells the agent nothing until this HAL has said what the stack
+   holds, which it does each time it subscribes, closed or not, or until it dies.
 4. While it runs, this HAL sleeps until its next deadline (an unanswered request's time limit,
    the end of a discovery) or until a packet or a host message comes; it wakes on no fixed
    period.
@@ -161,7 +164,7 @@ Compare readings of the same image and the same host only. `scripts/memory-scena
 
 `make-image.py --bluetooth-hal <out>` installs it, with its init script, VINTF fragment and
 label (`hal_bluetooth_default`), and declares the Bluetooth features again.
-`sepolicy/bluetooth.cil` lets it reach the daemon.
+`sepolicy/bluetooth.cil` lets it reach the daemon, and the daemon look it up.
 
 ## Checking on a running guest
 

@@ -9,6 +9,13 @@
 (allow hal_bluetooth_server dsa_channeld (binder (call transfer)))
 (allow dsa_channeld hal_bluetooth_server (binder (call transfer)))
 
+; A daemon that starts while the HAL runs looks the HAL's service up once
+; (android.hardware.bluetooth.IBluetoothHci/default, which the platform's service_contexts labels
+; hal_bluetooth_service), and watches for its death until the HAL says what Android's stack
+; holds: until then it cannot tell the agent the stack holds nothing. The look never starts the
+; lazy service, and the daemon never calls it.
+(allow dsa_channeld hal_bluetooth_service (service_manager (find)))
+
 ; The HAL keeps what names the keys the stack holds for remote centrals it paired the stack with
 ; in /data/vendor/dsa_bluetooth (made by dsa-bluetooth.rc as the bluetooth user, labelled by
 ; vendor_file_contexts), so they outlive its process as the stack's bonds do. The folder is the
