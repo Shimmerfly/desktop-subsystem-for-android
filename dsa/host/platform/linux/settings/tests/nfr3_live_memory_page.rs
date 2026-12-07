@@ -26,7 +26,13 @@ fn nfr3_the_memory_page_follows_its_watch_only_while_it_is_seen() {
 #[test]
 fn nfr3_the_memory_page_is_kept_live_by_its_own_visibility_events() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
-    let status = std::fs::read_to_string(root.join("status.rs")).unwrap();
+    // A checkout on Windows has CRLF line breaks; the searches below are written with LF.
+    let source = |name: &str| {
+        std::fs::read_to_string(root.join(name))
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    let status = source("status.rs");
     let memory = &status[status.find("pub fn memory(").unwrap()..];
     let memory = &memory[..memory.find("\nfn memory_row").unwrap()];
     // rustfmt may put the call's arguments on lines of their own.
@@ -34,7 +40,7 @@ fn nfr3_the_memory_page_is_kept_live_by_its_own_visibility_events() {
     assert!(joined.contains("live(&page.root"));
     // The page follows one `dsa memory --watch`, which says each change as it comes.
     assert!(memory.contains("\"--watch\""));
-    let common = std::fs::read_to_string(root.join("common.rs")).unwrap();
+    let common = source("common.rs");
     let live = &common[common.find("pub fn live(").unwrap()..];
     for event in ["connect_map", "connect_unmap", "connect_suspended_notify"] {
         assert!(
