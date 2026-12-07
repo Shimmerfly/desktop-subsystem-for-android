@@ -111,6 +111,14 @@ impl VmExit {
         }
     }
 
+    /// Whether the host ended the VM rather than the guest: its worker process died
+    /// ([`worker_died`](Self::worker_died)), or a virtual device the host gives the VM failed
+    /// while the guest did not crash. Either way nothing says the image the guest booted is at
+    /// fault: the same image starts once the host works.
+    pub fn host_failed(&self) -> bool {
+        self.worker_died() || (!self.failed_devices.is_empty() && !self.guest_crash)
+    }
+
     /// Whether a `VirtualDeviceFailure` record names the device whose instance is `instance`
     /// (a GUID, with or without braces).
     pub fn names_device(&self, instance: &str) -> bool {

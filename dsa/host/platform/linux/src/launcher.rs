@@ -914,9 +914,20 @@ impl GuestLauncher for LinuxVmLauncher {
 
     /// The guest ran once its kernel printed on the console. A start that failed before that
     /// (crosvm could not be spawned, or exited or hung before the kernel printed) and a VM
-    /// that ended during boot without a line from the guest failed on the host.
+    /// that ended during boot without a line from the guest failed on the host. So did a boot
+    /// whose crosvm was ended by a signal, whatever the guest printed: crosvm exits with a
+    /// status of its own when the guest powers off, resets or crashes, so a signal means the
+    /// process that runs the VM crashed or was killed, which says nothing about the image.
     fn failure_side(&mut self) -> FailureSide {
-        FailureSide::from_guest_output(!self.tail.text().is_empty())
+        use std::os::unix::process::ExitStatusExt;
+        let killed = self.vm.as_mut().is_some_and(|vm| {
+            vm.child
+                .try_wait()
+                .ok()
+                .flatten()
+                .is_some_and(|status| status.signal().is_some())
+        });
+        FailureSide::from_ended_vm(killed, Some(!self.tail.text().is_empty()))
     }
 
     /// Linux runs the VM on KVM, whose absence the prerequisite check names before a start
