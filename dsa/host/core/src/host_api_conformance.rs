@@ -4670,7 +4670,8 @@ impl FakeLiteGapps {
 
 /// Where the fake file host serves LiteGapps' Android 17 build, which Google Play services for
 /// Android 16 come from.
-const FAKE_SERVICES_DOWNLOAD: &str = "https://litegapps.test/projects/litegapps/files/litegapps/     x86_64/37/core/2026-10-01/LiteGapps-core-x86_64-17.0-20261001-official.zip/download";
+const FAKE_SERVICES_DOWNLOAD: &str = "https://litegapps.test/projects/litegapps/files/litegapps/\
+     x86_64/37/core/2026-10-01/LiteGapps-core-x86_64-17.0-20261001-official.zip/download";
 
 /// How many times the Android 17 build was downloaded, of the URLs in `asked`.
 fn services_downloads(asked: &Mutex<Vec<String>>) -> usize {
