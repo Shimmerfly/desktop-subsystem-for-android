@@ -47,6 +47,23 @@ fn pr1_a_cloned_sender_sends_while_another_thread_waits_to_receive() {
     assert_eq!(reader.join().unwrap().unwrap(), b"back");
 }
 
+/// A connection whose peer has left still gives a sender, as a socket does: its send and the
+/// connection's recv report the end, rather than the connection seeming unable to share.
+#[test]
+fn pr1_a_sender_made_after_the_peer_left_reports_the_end() {
+    let (near, far) = memory::connection_pair();
+    drop(far);
+    let mut near = near;
+    let mut sender = near
+        .try_clone_sender()
+        .expect("a connection whose peer left still shares a sender");
+    assert_eq!(
+        sender.send(b"late"),
+        Err(dsa_transport::TransportError::Closed)
+    );
+    assert_eq!(near.recv(None), Err(dsa_transport::TransportError::Closed));
+}
+
 /// How long the idle checks leave a waiting thread alone before they look at it.
 const IDLE: std::time::Duration = std::time::Duration::from_millis(300);
 

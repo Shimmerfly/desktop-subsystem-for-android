@@ -131,12 +131,15 @@ impl Listener for DeviceSocketListener {
                 }
                 _ => None,
             };
-            let (stream, _) = accept_when_ready(
+            let stream = accept_when_ready(
                 left,
-                || self.listener.accept(),
+                || {
+                    let (stream, _) = self.listener.accept()?;
+                    stream.set_nonblocking(false)?;
+                    Ok(stream)
+                },
                 |timeout| self.wake.wait(fd, timeout),
             )?;
-            stream.set_nonblocking(false)?;
             match peer_uid(&stream) {
                 Ok(uid) if peer_allowed(uid, self.owner) => {
                     return Ok(Box::new(FramedConnection::new(UnixSocket(stream))));

@@ -77,6 +77,40 @@ fn pr5_the_server_learns_the_clients_user_from_the_kernel() {
     assert_eq!(peer.user, format!("uid:{}", current_uid()));
 }
 
+/// A client that gives up (a `dsa` whose answer did not come in time) and goes before the
+/// service accepts it must not end the service's listening: the next client is accepted,
+/// and the kernel still says who it is. The one that left is dropped, or handed over as a
+/// connection that has already ended where the kernel cannot tell before a read.
+#[test]
+fn nfr5_a_client_that_left_before_it_was_accepted_leaves_the_socket_listening() {
+    let path = socket_path();
+    let mut listener = UnixLocalListener::bind(&path, 0o600).unwrap();
+    let left = UnixLocalConnector { path: path.clone() }
+        .connect(Duration::from_secs(5))
+        .unwrap();
+    drop(left);
+    let mut next = UnixLocalConnector { path }
+        .connect(Duration::from_secs(5))
+        .expect("the socket is still there for the next client");
+    next.send(b"next").unwrap();
+    let mut arrived = None;
+    for _ in 0..2 {
+        let (mut accepted, peer) = listener
+            .accept(Some(Duration::from_secs(5)))
+            .expect("the listener goes on after a client that left");
+        assert_eq!(peer.user, format!("uid:{}", current_uid()));
+        match accepted.recv(Some(Duration::from_secs(5))) {
+            Ok(frame) => {
+                arrived = Some(frame);
+                break;
+            }
+            Err(dsa_transport::TransportError::Closed) => {}
+            Err(error) => panic!("expected the next client's frame, got {error}"),
+        }
+    }
+    assert_eq!(arrived.as_deref(), Some(&b"next"[..]));
+}
+
 #[test]
 fn pr5_the_socket_file_gets_the_permissions_asked_for() {
     let path = socket_path();

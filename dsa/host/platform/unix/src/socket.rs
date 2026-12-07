@@ -131,13 +131,19 @@ impl LocalListener for UnixLocalListener {
         timeout: Option<Duration>,
     ) -> Result<(Box<dyn Connection>, Peer), TransportError> {
         let fd = self.listener.as_raw_fd();
-        let (stream, _) = accept_when_ready(
+        // Who the client is is read as part of taking it: a client that left before the
+        // kernel said (a system may answer ENOTCONN then) is dropped like one that left
+        // before the accept, and the listener goes on waiting.
+        let (stream, uid) = accept_when_ready(
             timeout,
-            || self.listener.accept(),
+            || {
+                let (stream, _) = self.listener.accept()?;
+                stream.set_nonblocking(false)?;
+                let uid = peer_uid(&stream)?;
+                Ok((stream, uid))
+            },
             |timeout| self.wake.wait(fd, timeout),
         )?;
-        stream.set_nonblocking(false)?;
-        let uid = peer_uid(&stream)?;
         let peer = Peer {
             user: format!("uid:{uid}"),
             administrator: uid == 0,

@@ -77,15 +77,27 @@ impl fmt::Display for TransportError {
 
 impl std::error::Error for TransportError {}
 
-impl From<io::Error> for TransportError {
-    fn from(error: io::Error) -> Self {
-        match error.kind() {
-            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => TransportError::Timeout,
-            io::ErrorKind::UnexpectedEof
+/// Whether an I/O error says that the peer of one connection has gone: on a connection it
+/// reads as [`TransportError::Closed`]; while a listener takes a connection it is that one
+/// client's end, never the listener's.
+pub(crate) fn peer_left(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof
             | io::ErrorKind::ConnectionReset
             | io::ErrorKind::ConnectionAborted
             | io::ErrorKind::BrokenPipe
-            | io::ErrorKind::NotConnected => TransportError::Closed,
+            | io::ErrorKind::NotConnected
+    )
+}
+
+impl From<io::Error> for TransportError {
+    fn from(error: io::Error) -> Self {
+        if peer_left(&error) {
+            return TransportError::Closed;
+        }
+        match error.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => TransportError::Timeout,
             kind => TransportError::Io {
                 kind,
                 message: error.to_string(),
@@ -142,6 +154,12 @@ pub trait Listener: Send {
     /// Waits at most `timeout` for the next connection (with no limit when `None`). The
     /// thread sleeps until a connection comes, the time passes or the listener's [`Closer`]
     /// is used; nothing wakes it in between.
+    ///
+    /// [`TransportError::Closed`] means only that the listener has ended (its closer was
+    /// used, or nothing can reach it any more), so a caller may stop accepting on it. A client
+    /// that left before it was accepted never ends it: the listener drops that client and
+    /// waits for the next, or, when it cannot tell before a read, hands it over as a
+    /// connection whose `recv` reports `Closed`.
     fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError>;
 
     /// A handle that ends this listener from another thread: the `accept` waiting now

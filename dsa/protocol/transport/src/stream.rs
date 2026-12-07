@@ -380,6 +380,11 @@ pub enum Readiness {
 /// an event wait on Windows) and must report [`Readiness::Closed`] from then on once the
 /// closer was used, even when it is asked with a zero time. Every socket listener accepts
 /// through this, so a timeout and an end from another thread behave the same everywhere.
+///
+/// `try_accept` takes one connection and reads what the listener needs about it (who the
+/// peer is, say). When it fails because that client has already gone, the client is dropped
+/// and the wait goes on for the next: [`TransportError::Closed`] comes only from `wait`, once
+/// the listener's closer was used, so an accept loop never ends for one client that left.
 pub fn accept_when_ready<T>(
     timeout: Option<Duration>,
     mut try_accept: impl FnMut() -> io::Result<T>,
@@ -387,7 +392,7 @@ pub fn accept_when_ready<T>(
 ) -> Result<T, TransportError> {
     let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
     // A closed listener accepts nothing more, even what is already waiting.
-    if wait(Some(Duration::ZERO))? == Readiness::Closed {
+    if wait(Some(Duration::ZERO)).map_err(listener_failed)? == Readiness::Closed {
         return Err(TransportError::Closed);
     }
     loop {
@@ -396,6 +401,9 @@ pub fn accept_when_ready<T>(
             Err(error)
                 if error.kind() == io::ErrorKind::WouldBlock
                     || error.kind() == io::ErrorKind::Interrupted => {}
+            // That client left before it was accepted: the listener is fine, and sleeps
+            // until the next one comes.
+            Err(error) if crate::peer_left(&error) => {}
             Err(error) => return Err(error.into()),
         }
         let left = match (timeout, deadline) {
@@ -413,7 +421,20 @@ pub fn accept_when_ready<T>(
             Ok(Readiness::Closed) => return Err(TransportError::Closed),
             Ok(Readiness::TimedOut) => return Err(TransportError::Timeout),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(listener_failed(error)),
         }
+    }
+}
+
+/// A failed wait on the listening socket itself. It never reads as
+/// [`TransportError::Closed`], which only the listener's closer gives.
+fn listener_failed(error: io::Error) -> TransportError {
+    if crate::peer_left(&error) {
+        TransportError::Io {
+            kind: error.kind(),
+            message: error.to_string(),
+        }
+    } else {
+        error.into()
     }
 }

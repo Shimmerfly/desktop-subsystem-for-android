@@ -92,10 +92,6 @@ impl<T> Mailbox<T> {
         self.changed.notify_all();
     }
 
-    pub(crate) fn is_closed(&self) -> bool {
-        self.lock().closed
-    }
-
     /// Takes the next item, waiting at most `timeout` (with no limit when `None`).
     pub(crate) fn take(&self, timeout: Option<Duration>) -> Result<T, TransportError> {
         let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
@@ -302,8 +298,11 @@ impl Connection for MemoryConnection {
         self.end.close();
     }
 
+    /// `None` only once this end is closed. A peer that has left does not stop the sender
+    /// from being made, as a socket's handle can still be duplicated then: its sends report
+    /// [`TransportError::Closed`], and a `recv` on this end reports the end.
     fn try_clone_sender(&self) -> Option<Box<dyn FrameSender>> {
-        if self.end.closed.load(Ordering::SeqCst) || self.outgoing.is_closed() {
+        if self.end.closed.load(Ordering::SeqCst) {
             return None;
         }
         self.outgoing.add_writer();
