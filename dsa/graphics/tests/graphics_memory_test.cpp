@@ -774,6 +774,94 @@ static void pr7_a_fixed_region_under_512_mib_is_taken_not_refused() {
     EXPECT(!attach(memory, vm, host));
 }
 
+// pr7: a fixed region hands out what the cap allows and refuses past it for the cap. Nobody but
+// the renderer hands a fixed region out (the service backs no piece of it), so the renderer
+// keeps to the cap there itself. A region of 102 MiB for a cap of 101 MiB (the cap in whole
+// 2 MiB units) has 896 KiB of free range left once 101 MiB is held: a grant there took what was
+// held past the cap, since the renderer was told no cap for fixed regions (83a9ffcde, #1264).
+static void pr7_a_fixed_region_larger_than_its_cap_refuses_a_grant_past_it_for_the_cap() {
+    const uint64_t cap = 101 * kMiB;
+    FixedRegion region(cap);
+    EXPECT(region.vm.length == 102 * kMiB);
+    dsa::GraphicsMemory memory;
+    EXPECT(attach(memory, region.vm, region.host, {}, cap));
+    std::vector<dsa::GraphicsGrant> grants;
+    for (int i = 0; i < 101; ++i) {
+        auto grant = memory.allocate(kMiB, 100);
+        EXPECT(grant.has_value());
+        if (grant) grants.push_back(*grant);
+    }
+    EXPECT(region.host.backed == cap);
+    dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+    EXPECT(!memory.allocate(kGranule, 100, &why).has_value());
+    EXPECT(why == dsa::GrantRefusal::CapReached);
+    why = dsa::GrantRefusal::NotRefused;
+    EXPECT(!memory.allocate(512 * 1024, 100, &why).has_value());
+    EXPECT(why == dsa::GrantRefusal::CapReached);
+    EXPECT(region.host.backed == cap && region.host.grows == 101);
+    // What was let go of makes room under the cap again.
+    if (grants.size() != 101) return;
+    memory.release(grants[50].offset);
+    auto again = memory.allocate(kMiB, 100, &why);
+    EXPECT(again.has_value() && why == dsa::GrantRefusal::NotRefused);
+    EXPECT(region.host.backed == cap);
+}
+
+// pr7: in a fixed region of exactly its cap, the release slots at its start leave 128 KiB less
+// than the cap to grant. A grant past the cap is refused for the cap; one under the cap that no
+// free range is long enough for is refused as Full, which it is: the region cannot hold the
+// cap's layout, and the log says no free range was long enough though less than the cap is
+// held. Before the renderer was told the cap here, every refusal at the region's end was Full.
+static void pr7_a_fixed_region_says_the_cap_past_it_and_full_below_it() {
+    const uint64_t cap = 512 * kMiB;
+    FixedRegion region(cap);
+    EXPECT(region.vm.length == cap);
+    dsa::GraphicsMemory memory;
+    EXPECT(attach(memory, region.vm, region.host, {}, cap));
+    for (int i = 0; i < 511; ++i) EXPECT(memory.allocate(kMiB, 100).has_value());
+    // 511 MiB held; 896 KiB of free range left at the end, past the slots' 128 KiB.
+    EXPECT(region.host.backed == 511 * kMiB);
+    dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+    EXPECT(!memory.allocate(2 * kMiB, 100, &why).has_value());
+    EXPECT(why == dsa::GrantRefusal::CapReached);
+    why = dsa::GrantRefusal::NotRefused;
+    EXPECT(!memory.allocate(kMiB, 100, &why).has_value());
+    EXPECT(why == dsa::GrantRefusal::Full);
+    // What fits in the free range left is granted, up to the region's end.
+    for (int i = 0; i < 14; ++i) EXPECT(memory.allocate(kGranule, 100).has_value());
+    EXPECT(region.host.backed == cap - FixedRegion::kSlots);
+    why = dsa::GrantRefusal::NotRefused;
+    EXPECT(!memory.allocate(kGranule, 100, &why).has_value());
+    EXPECT(why == dsa::GrantRefusal::Full);
+    why = dsa::GrantRefusal::NotRefused;
+    EXPECT(!memory.allocate(3 * kGranule, 100, &why).has_value());
+    EXPECT(why == dsa::GrantRefusal::CapReached);
+    EXPECT(std::strstr(dsa::grantRefusalText(dsa::GrantRefusal::Full), "long enough") != nullptr);
+    EXPECT(std::strstr(dsa::grantRefusalText(dsa::GrantRefusal::Full), "less than") != nullptr);
+}
+
+// pr7: with a cap past the largest fixed region (4 GiB against 1022 MiB), the region's end, not
+// the cap, refuses what does not fit: a grant larger than the region is too large, and one that
+// finds no free range while less than the cap is held is Full. The cap still refuses a grant
+// larger than itself.
+static void pr7_a_fixed_region_smaller_than_its_cap_refuses_at_its_end_as_it_is() {
+    const uint64_t cap = 4 * kGiB;
+    FixedRegion region(cap);
+    EXPECT(region.vm.length == 1022 * kMiB);
+    dsa::GraphicsMemory memory;
+    EXPECT(attach(memory, region.vm, region.host, {}, cap));
+    dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+    EXPECT(!memory.allocate(2 * kGiB, 100, &why).has_value());
+    EXPECT(why == dsa::GrantRefusal::TooLarge);
+    why = dsa::GrantRefusal::NotRefused;
+    EXPECT(!memory.allocate(cap + kGranule, 100, &why).has_value());
+    EXPECT(why == dsa::GrantRefusal::CapReached);
+    for (int i = 0; i < 1021; ++i) EXPECT(memory.allocate(kMiB, 100).has_value());
+    why = dsa::GrantRefusal::NotRefused;
+    EXPECT(!memory.allocate(kMiB, 100, &why).has_value());
+    EXPECT(why == dsa::GrantRefusal::Full);
+}
+
 int main() {
     pr7_the_window_grows_past_512_mib_without_the_copy_path();
     pr7_a_grant_is_backed_before_the_guest_can_see_it();
@@ -801,6 +889,9 @@ int main() {
     pr7_a_window_cut_up_below_a_1023_mib_cap_still_grants_what_fits_under_it();
     pr7_with_a_cap_only_the_cap_refuses_a_grant_however_grants_come_and_go();
     pr7_a_fixed_region_under_512_mib_is_taken_not_refused();
+    pr7_a_fixed_region_larger_than_its_cap_refuses_a_grant_past_it_for_the_cap();
+    pr7_a_fixed_region_says_the_cap_past_it_and_full_below_it();
+    pr7_a_fixed_region_smaller_than_its_cap_refuses_at_its_end_as_it_is();
     if (failures) {
         std::fprintf(stderr, "%d failures\n", failures);
         return 1;
