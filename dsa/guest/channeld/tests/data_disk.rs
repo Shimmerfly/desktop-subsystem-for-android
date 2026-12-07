@@ -463,14 +463,16 @@ fn nfr9_the_daemon_answers_the_host_and_reports_again_after_a_growth() {
     assert_eq!(after.total_bytes, 512 * GIB);
     assert_eq!(after.free_bytes, first.free_bytes);
     assert_eq!(after.reserve_bytes, 448 * GIB);
-    // A reserve alone gets no answer.
+    // A reserve alone gets no answer: the next frame is the answer to the query sent after it,
+    // which the daemon takes in order, so it already holds the reserve.
     assert!(disk.handle(&Body::GuestDiskReserve(GuestDiskReserve {
         reserve_bytes: 100 * GIB,
         data_partition_bytes: 512 * GIB,
     })));
-    assert!(from_daemon
-        .recv_timeout(Duration::from_millis(300))
-        .is_err());
+    assert!(disk.handle(&Body::GuestDiskSpaceQuery(GuestDiskSpaceQuery {})));
+    let next = guest_disk_space(&from_daemon.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert_eq!(next.reserve_bytes, 100 * GIB);
+    assert!(from_daemon.try_recv().is_err());
     assert_eq!(volume.0.lock().unwrap().reserve, 100 * GIB);
     assert_eq!(volume.0.lock().unwrap().done.len(), 3);
     // Other messages are not the disk's.
