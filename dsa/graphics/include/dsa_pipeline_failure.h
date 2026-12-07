@@ -82,7 +82,7 @@ inline bool pipelineFailed(int32_t result) { return result < 0; }
 // What the renderer did about a call.
 enum class PipelineRecovery {
     // Made at the first try: nothing to say.
-    None,
+    FirstTry,
     // Refused with the app's pipeline cache, made without it; that cache is left out from now on.
     WithoutCache,
     // The driver lost the device: the app gets VK_ERROR_DEVICE_LOST and makes a new one.
@@ -94,7 +94,7 @@ enum class PipelineRecovery {
 struct PipelineOutcome {
     // What the app gets.
     int32_t result = vk_result::kSuccess;
-    PipelineRecovery recovery = PipelineRecovery::None;
+    PipelineRecovery recovery = PipelineRecovery::FirstTry;
     // What the driver answered first, for the log.
     int32_t driverResult = vk_result::kSuccess;
     // Whether the app's pipeline cache went to the driver at the first try.
@@ -136,7 +136,7 @@ PipelineOutcome createPipelines(bool cacheGiven, bool cacheRefusedBefore, Create
 // What the log says the renderer did, after "<call> failed for <process> with <result>: ".
 inline std::string pipelineRecoveryText(const PipelineOutcome& outcome) {
     switch (outcome.recovery) {
-        case PipelineRecovery::None:
+        case PipelineRecovery::FirstTry:
             return "";
         case PipelineRecovery::WithoutCache:
             return "the driver refused it with the app's pipeline cache and made it without; "

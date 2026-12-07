@@ -69,12 +69,6 @@
 #include "vulkan/VkCommonOperations.h"
 #include "vulkan/VulkanDispatch.h"
 
-// On Linux the renderer's headers bring in X11's X.h, whose None macro would replace the
-// PipelineRecovery value of that name below.
-#ifdef None
-#undef None
-#endif
-
 /* The embedder's log (dsa_gfx_backend.cpp). */
 void dsa_gfx_log_line(char severity, const char* message);
 
@@ -422,7 +416,7 @@ VkResult create_pipelines(const char* name, VkDevice device, VkPipelineCache cac
             s_refused_caches.insert({device, cache});
         }
     }
-    if (outcome.recovery == dsa::PipelineRecovery::None) {
+    if (outcome.recovery == dsa::PipelineRecovery::FirstTry) {
         return static_cast<VkResult>(outcome.result);
     }
     log_pipeline_failure(name, device, own_device ? 0 : process, outcome.driverResult,
