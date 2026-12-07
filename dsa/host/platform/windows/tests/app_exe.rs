@@ -1027,10 +1027,9 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
     let deadline = Instant::now() + WAIT;
     let mut seen = 0;
     while windows_titled(child.id(), "Alarm").is_empty() {
-        assert!(
-            opened.wait_until(&mut seen, Some(deadline)),
-            "the window did not open"
-        );
+        // The bell's wait returns at the deadline too, so the deadline is looked at here.
+        assert!(Instant::now() < deadline, "the window did not open");
+        opened.wait_until(&mut seen, Some(deadline));
     }
     drop(window_events);
 

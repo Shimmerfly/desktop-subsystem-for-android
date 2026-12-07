@@ -9,12 +9,15 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::follower::ServiceStarts;
 use dsa_host_core::host_api::HostApiClient;
+use dsa_host_core::queue::Bell;
 use dsa_host_core::session::SessionState;
 use dsa_host_windows::pipe::{current_user_sid, NamedPipeConnector};
+use dsa_host_windows::scm::ServiceStartWatch;
+use dsa_transport::Stop;
 
 fn sc(args: &[&str]) -> String {
     let output = Command::new("sc.exe")
@@ -39,22 +42,60 @@ fn create_service(name: &str, bin_path: &str) -> Installed {
     Installed(name.to_string())
 }
 
-/// Connects to the service's named pipe once it is there. Windows gives no word when a named
-/// pipe is created, and a connection to one that is not there yet fails at once, so the
-/// connection is tried again 200 ms after each refusal, within `timeout`.
+/// Connects to the service's named pipe once it is there, within `timeout`. Windows gives no
+/// word when a named pipe is created, and a connection to one that is not there yet fails at
+/// once, so after a refusal the next try waits on `starts`: the SCM's word that the service
+/// runs, which it says only once its pipe listens ([`ServiceStartWatch`]), or, for a service
+/// body run in this process, the body's own word ([`BodyListens`]).
 fn connect_when_there(
     connector: &mut NamedPipeConnector,
+    starts: &mut dyn ServiceStarts,
     what: &str,
     timeout: Duration,
     answer: Duration,
 ) -> HostApiClient {
     let deadline = Instant::now() + timeout;
+    let stop = Stop::new();
     loop {
+        // Armed before the try, so a start during it is not missed.
+        starts.arm();
         if let Ok(client) = HostApiClient::connect(connector, "service test", answer) {
             return client;
         }
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        thread::sleep(Duration::from_millis(200));
+        starts.wait_until(&stop, deadline);
+    }
+}
+
+/// What tells this test that a service body run in this process listens: the body's own word
+/// ([`dsa_host_windows::scm::ring_when_listening`]), since no SCM started it to say so. Made
+/// before the body starts, so its word is not missed.
+struct BodyListens {
+    bell: Bell,
+    seen: u64,
+}
+
+impl BodyListens {
+    fn new() -> BodyListens {
+        let bell = Bell::new();
+        dsa_host_windows::scm::ring_when_listening(&bell);
+        BodyListens { bell, seen: 0 }
+    }
+}
+
+impl ServiceStarts for BodyListens {
+    fn arm(&mut self) {
+        // Counts what rang so far, so only a later word ends the next wait.
+        self.bell.wait_until(&mut self.seen, Some(Instant::now()));
+    }
+
+    fn wait(&mut self, _stop: &Stop) {
+        self.bell.wait(&mut self.seen);
+    }
+
+    fn wait_until(&mut self, _stop: &Stop, deadline: Instant) -> bool {
+        self.bell.wait_until(&mut self.seen, Some(deadline));
+        Instant::now() < deadline
     }
 }
 
@@ -175,8 +216,10 @@ fn pr5_the_installed_service_serves_each_caller_their_own_android() {
     );
 
     let mut connector = NamedPipeConnector { name: pipe };
+    let mut starts = ServiceStartWatch::new(&name);
     let mut client = connect_when_there(
         &mut connector,
+        &mut starts,
         "the service's pipe",
         Duration::from_secs(20),
         Duration::from_secs(5),
@@ -188,6 +231,7 @@ fn pr5_the_installed_service_serves_each_caller_their_own_android() {
     // Watched before the start, so the service's word of the failure is not missed.
     let mut statuses = connect_when_there(
         &mut connector,
+        &mut starts,
         "the service's pipe",
         Duration::from_secs(20),
         Duration::from_secs(5),
@@ -318,10 +362,12 @@ fn fr14_a_new_image_that_does_not_boot_is_undone_by_the_service() {
         if let Some(notice) = android.update_notice() {
             break notice;
         }
+        // The bell's wait returns at the deadline too, so the deadline is looked at here.
         assert!(
-            told.wait_until(&mut seen, Some(deadline)),
+            Instant::now() < deadline,
             "timed out waiting for the trial to end"
         );
+        told.wait_until(&mut seen, Some(deadline));
     };
     eprintln!("the service told the user: {notice}");
     assert!(
@@ -410,8 +456,10 @@ fn fr15_the_installed_service_runs_a_signed_setup_and_reports_when_it_fails() {
     sc(&["start", &name]);
 
     let mut connector = NamedPipeConnector { name: pipe };
+    let mut starts = ServiceStartWatch::new(&name);
     let mut client = connect_when_there(
         &mut connector,
+        &mut starts,
         "the service's pipe",
         Duration::from_secs(20),
         Duration::from_secs(5),
@@ -421,6 +469,7 @@ fn fr15_the_installed_service_runs_a_signed_setup_and_reports_when_it_fails() {
     // no window manager is started for them.
     let mut alerts = connect_when_there(
         &mut connector,
+        &mut starts,
         "the service's pipe",
         Duration::from_secs(20),
         Duration::from_secs(5),
@@ -521,12 +570,14 @@ fn nfr5_service_keeps_running_when_update_store_has_bad_file() {
 
     let stop = dsa_transport::Stop::new();
     let stop_serve = stop.clone();
+    let mut listens = BodyListens::new();
     let server =
         std::thread::spawn(move || dsa_host_windows::service::serve(config, "test", stop_serve));
 
     let mut connector = NamedPipeConnector { name: pipe };
     let mut client = connect_when_there(
         &mut connector,
+        &mut listens,
         "the pipe to appear",
         Duration::from_secs(10),
         Duration::from_secs(1),
