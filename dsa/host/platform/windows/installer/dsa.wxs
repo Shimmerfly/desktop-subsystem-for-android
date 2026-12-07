@@ -246,6 +246,16 @@
                         ThirdFailureActionType="restart"
                         RestartServiceDelayInSeconds="5"
                         ResetPeriodInDays="1" />
+                    <!-- The restarts above also follow a service that reports itself stopped
+                         with an error (dsa-hostd's own failures end that way, with exit code
+                         1), not only a process that dies: without this the SCM restarts only a
+                         crash, and the service would stay stopped where the Linux and macOS
+                         hosts restart it. A stop someone asks for ends with success and is not
+                         restarted. Set on every installation, upgrade and repair, so a service
+                         an earlier package installed gets it too. -->
+                    <ServiceConfig FailureActionsWhen="failedToStopOrReturnedError"
+                                   OnInstall="yes"
+                                   OnReinstall="yes" />
                 </ServiceInstall>
                 <ServiceControl Id="DsaHost" Name="DsaHost" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
             </Component>
