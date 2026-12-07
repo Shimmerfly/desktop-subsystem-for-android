@@ -26,9 +26,9 @@
 //!   app uses Bluetooth, the Bluetooth HAL while Android's stack runs and whether it holds
 //!   something for an app) and tells the host what they use together, again each time it
 //!   connects, and again when a process that used it dies, so the host lets go of its
-//!   Bluetooth once nothing uses it. The agent hears the same each time it changes and when
-//!   it connects, so it learns from the HAL when the stack holds something; no other process
-//!   reads it. The host's
+//!   Bluetooth once nothing uses it. The agent hears the same each time it changes, and when
+//!   it connects even if nothing uses Bluetooth, so it learns from the HAL when the stack
+//!   holds something and knows when it does not; no other process reads it. The host's
 //!   Bluetooth messages go only to the processes that use Bluetooth, not to every listener:
 //!   they carry a device's data, which nothing else in the guest reads.
 //! - The agent says it is there (`AgentConnected`); that stops here. The host hears how far the
@@ -309,10 +309,18 @@ impl State {
     /// whether or not an app of its own uses Bluetooth: what the stack holds is what keeps
     /// Bluetooth on for an app without a window. No other process reads it, so none is sent it.
     fn tell_agent_bluetooth(&mut self) {
-        let together = self.bluetooth_together();
-        if together == self.bluetooth_joint {
+        if self.bluetooth_together() == self.bluetooth_joint {
             return;
         }
+        self.tell_agent_bluetooth_now();
+    }
+
+    /// Tells the agent what the processes use of Bluetooth together now, even when that is
+    /// nothing. An agent that has just connected leaves Android's adapter as it is until it
+    /// hears this, so it never turns the adapter off under a scan the stack holds for an app,
+    /// and when nothing is held, this is what lets it turn the adapter off.
+    fn tell_agent_bluetooth_now(&mut self) {
+        let together = self.bluetooth_together();
         self.bluetooth_joint = together;
         let Some(agent) = self.agent else {
             return;
@@ -1212,9 +1220,8 @@ impl Router {
                 if state.agent != Some(sender) {
                     state.agent = Some(sender);
                     let _ = self.to_host.send(state.boot_report());
-                    // An agent that started again hears what the stack still holds for an app.
-                    state.bluetooth_joint = BluetoothUse::default();
-                    state.tell_agent_bluetooth();
+                    // A new agent hears what the stack holds for an app now, nothing included.
+                    state.tell_agent_bluetooth_now();
                 }
                 return Ok(());
             }

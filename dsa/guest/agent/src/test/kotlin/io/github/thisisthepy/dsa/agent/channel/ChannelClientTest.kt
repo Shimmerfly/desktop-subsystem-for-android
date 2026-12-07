@@ -15,6 +15,7 @@ class ChannelClientTest {
     private val locator = FakeLocator()
     private val frames = mutableListOf<String>()
     private var connections = 0
+    private var losses = 0
     private val log = RecordingLog()
     private val client = ChannelClient(
         locator = locator,
@@ -23,6 +24,7 @@ class ChannelClientTest {
         onFrame = { frames += String(it) },
         onConnected = { connections++ },
         retryMillis = 1000,
+        onLost = { losses++ },
     )
 
     @Test
@@ -61,10 +63,13 @@ class ChannelClientTest {
         scheduler.runDue()
         assertEquals(1, connections)
 
+        assertEquals(0, losses)
         locator.up = null
         first.die()
         scheduler.runDue()
         assertFalse(client.connected)
+        // The agent hears the daemon is gone, once, for what it learns only from the daemon.
+        assertEquals(1, losses)
 
         val second = FakeEndpoint()
         locator.up = second
@@ -90,6 +95,7 @@ class ChannelClientTest {
         first.dead = true
         assertFalse(client.send("lost".toByteArray()))
         assertFalse(client.connected)
+        assertEquals(1, losses)
 
         locator.up = FakeEndpoint()
         scheduler.advance(1000)

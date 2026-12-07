@@ -124,7 +124,9 @@ Nothing of Bluetooth runs in the guest while no app uses it:
 3. `dsa-channeld` tells the host what the guest uses (`BluetoothUse`), and the host runs its
    Bluetooth only while something does. When this HAL exits, the host lets go of its scans,
    connections, advertisements and the database it published. It tells the agent too, so the
-   agent hears when the stack holds something for an app.
+   agent hears when the stack holds something for an app. An agent that connects hears it at
+   once, even when nothing is held, and turns no adapter off before it has: an agent that
+   starts again while the stack holds an app's background scan leaves the adapter on.
 4. While it runs, this HAL sleeps until its next deadline (an unanswered request's time limit,
    the end of a discovery) or until a packet or a host message comes; it wakes on no fixed
    period.
