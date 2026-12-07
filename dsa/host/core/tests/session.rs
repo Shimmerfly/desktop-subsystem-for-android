@@ -1501,6 +1501,44 @@ fn active_session() -> (Session, Box<dyn Connection>, FakeLauncher) {
     (session, agent, launcher)
 }
 
+/// Each new agent hears whether app installs are restricted, also when they are not: Android
+/// keeps the restriction it was last told across restarts, so a guest restricted before is
+/// opened up again. A change reaches the running agent at once. The other tests read past this
+/// message (`common::PastConnectSettings`), so this one reads the channel as it comes.
+#[test]
+fn fr45_a_new_agent_hears_whether_installs_are_restricted() {
+    use dsa_host_core::install_policy::{InstallPolicy, Locks, Mode};
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.start();
+    let secret = launcher.secret();
+    let mut agent = connector.connect(WAIT).expect("the agent connects");
+    guest_connect(
+        agent.as_mut(),
+        &local_hello(Role::Guest, "dsa-guestd test"),
+        &secret,
+        WAIT,
+    )
+    .expect("the host accepts the agent");
+    report_boot(&mut agent, true, true);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    let restricted = |agent: &mut Box<dyn Connection>| loop {
+        if let Body::InstallPolicyState(state) = next_body(agent) {
+            return state.restricted;
+        }
+    };
+    assert!(!restricted(&mut agent), "an open policy is said too");
+    session.set_install_policy(
+        InstallPolicy {
+            mode: Mode::NoSideload,
+            ..InstallPolicy::default()
+        },
+        Locks::default(),
+    );
+    assert!(restricted(&mut agent));
+    session.stop();
+}
+
 #[test]
 fn nfr2_the_guest_memory_grows_when_its_daemon_says_it_is_short() {
     let launcher = FakeLauncher::default();
