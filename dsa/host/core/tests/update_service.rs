@@ -1380,7 +1380,9 @@ fn fr14_a_new_image_without_its_initrd_is_undone_although_no_vm_was_made() {
     .unwrap();
     let starts = Arc::new(AtomicU32::new(0));
     let (listener, _connector) = memory::pair();
-    let session = Arc::new(Session::new(
+    // Watched, so the wait for the trial's end wakes on this test's own session, notices,
+    // rollback and restart, not on another test happening to ring the shared bell.
+    let session = Arc::new(watched(Session::new(
         ImageWithoutInitrd {
             starts: Arc::clone(&starts),
         },
@@ -1391,15 +1393,15 @@ fn fr14_a_new_image_without_its_initrd_is_undone_although_no_vm_was_made() {
             stop_timeout: WAIT,
             ..SessionConfig::default()
         },
-    ));
+    )));
     let android = UpdatingAndroid {
         session,
         store: Arc::clone(&store),
-        notices: Arc::new(UpdateNotices::default()),
+        notices: watched_notices(),
         boot_timeout: Duration::from_secs(5),
         trial_running: Arc::new(AtomicBool::new(false)),
-        rollback: Default::default(),
-        image_restart: Default::default(),
+        rollback: watched_rollback(),
+        image_restart: watched_restart(),
         check_now: Default::default(),
     };
     let notice = trial_over(&android);
