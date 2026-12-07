@@ -1106,7 +1106,7 @@ pub fn root_record_notice(unrecorded: bool) -> Option<(String, String)> {
         (
             tr("polkit does not record the approving administrator"),
             trf(
-                "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}",
+                "This PC's polkit does not record which administrator approved a root request.\nTo record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}",
                 &[dsa_host_core::ui_text::root_approval::POLKIT_INFO_COMMAND],
             ),
         )
