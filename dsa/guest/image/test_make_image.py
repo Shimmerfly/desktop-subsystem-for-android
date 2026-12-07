@@ -409,6 +409,13 @@ class ImageLayoutTests(unittest.TestCase):
             ("sysfs_zram", "file"),
             ("sysfs_zram", "file", "write"),
         ],
+        # /data's free space watch: the ext4 folder named after /data's block device, whose
+        # free_watch the daemon writes a level to, reads and polls (data_disk.rs).
+        "/sys/fs/ext4": [
+            ("dsa_sysfs_ext4", "dir"),
+            ("dsa_sysfs_ext4", "file"),
+            ("dsa_sysfs_ext4", "file", "write"),
+        ],
         # The kernel's su guard on securityfs, which only the elevation helper writes.
         "/sys/kernel/security/dsa_su/control": [
             ("securityfs", "dir"),
@@ -461,6 +468,15 @@ class ImageLayoutTests(unittest.TestCase):
                 ("sysfs", "dir"),
                 ("sysfs", "file"),
                 ("sysfs", "lnk_file"),
+            ],
+            # Each persistent memory disk's read-only flag, through its link in /sys/block: plain
+            # sysfs on Hyper-V, sysfs_devices_block for a virtio-pmem disk.
+            "/sys/block": [
+                ("sysfs", "dir"),
+                ("sysfs", "lnk_file"),
+                ("sysfs", "file"),
+                ("sysfs_devices_block", "dir"),
+                ("sysfs_devices_block", "file"),
             ],
         },
     }
