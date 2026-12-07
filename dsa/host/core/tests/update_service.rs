@@ -1367,6 +1367,196 @@ fn fr14_a_new_image_without_its_initrd_is_undone_although_no_vm_was_made() {
     assert_eq!(host_problem_reason(&reason), None, "{reason}");
 }
 
+/// A launcher that checks each start's image with verified boot and a key, as a release build
+/// does before it makes a VM: the image's folder holds the kernel, the initrd and the system
+/// disk. It says the host failed, as the Windows launcher does for every start that made no VM.
+/// No image here is signed, so no start gets past the check.
+struct KeyedVerifiedBoot {
+    store: Arc<ImageStore>,
+    verifier: dsa_host_core::verified_boot::Verifier,
+    starts: Arc<AtomicU32>,
+}
+
+impl GuestLauncher for KeyedVerifiedBoot {
+    fn start(&mut self, _: &BootSecret) -> Result<(), String> {
+        use dsa_host_core::verified_boot::BootImage;
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        let version = self
+            .store
+            .state()
+            .map_err(|e| e.to_string())?
+            .current
+            .version;
+        let dir = self.store.image_dir(&version);
+        let (kernel, initrd, system) = (
+            dir.join("bzImage"),
+            dir.join("initrd.img"),
+            dir.join("system.vhdx"),
+        );
+        self.verifier.verify(&BootImage {
+            image_dir: &dir,
+            kernel: &kernel,
+            initrd: Some(&initrd),
+            system_disk: &system,
+            mapped_copy: None,
+        })?;
+        Err("verified boot passed an image no key signed".into())
+    }
+    fn stop(&mut self, _: Duration) -> Result<(), String> {
+        Ok(())
+    }
+    fn failure_side(&mut self) -> FailureSide {
+        FailureSide::Host
+    }
+}
+
+/// A user's Android over `store`, whose every start is checked by [`KeyedVerifiedBoot`], after
+/// a check that found 16.0.2: its folder holds a `system.vhdx` that is not a disk.
+fn keyed_trial(store: &Arc<ImageStore>) -> (UpdatingAndroid, Arc<AtomicU32>) {
+    use dsa_host_core::verified_boot::{TrustedKey, Verifier};
+    check(
+        store,
+        &server(&[16], &[("16.0.2", 16, 2)], &key()),
+        "mem://list.json",
+        &trusted(),
+    )
+    .unwrap();
+    // Any 2048-bit key does: the check fails before a signature is looked at.
+    let key = TrustedKey::from_modulus(&[0xff; 256]).unwrap();
+    let starts = Arc::new(AtomicU32::new(0));
+    let (listener, _connector) = memory::pair();
+    let session = Arc::new(Session::new(
+        KeyedVerifiedBoot {
+            store: Arc::clone(store),
+            verifier: Verifier::new(Ok(key), None),
+            starts: Arc::clone(&starts),
+        },
+        Box::new(listener),
+        ControlHandshake::new("test host", WAIT),
+        SessionConfig {
+            connect_timeout: WAIT,
+            stop_timeout: WAIT,
+            ..SessionConfig::default()
+        },
+    ));
+    let android = UpdatingAndroid {
+        session,
+        store: Arc::clone(store),
+        notices: Arc::new(UpdateNotices::default()),
+        boot_timeout: Duration::from_secs(5),
+        trial_running: Arc::new(AtomicBool::new(false)),
+        rollback: Default::default(),
+        image_restart: Default::default(),
+        check_now: Default::default(),
+    };
+    (android, starts)
+}
+
+/// Asserts that the trial of 16.0.2 ended with the image given up and 16.0.1 back, and that
+/// the status does not call it a problem with this computer.
+fn assert_rolled_back(android: &UpdatingAndroid, store: &ImageStore, notice: &str) {
+    assert!(notice.contains("16.0.2 did not start"), "{notice}");
+    assert!(notice.contains("16.0.1"), "{notice}");
+    assert!(!notice.contains("kept on trial"), "{notice}");
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.1");
+    assert_eq!(state.failed, ["16.0.2"]);
+    assert!(!state.on_trial);
+    let reason = android.last_reason().unwrap();
+    assert_eq!(host_problem_reason(&reason), None, "{reason}");
+}
+
+#[test]
+fn fr14_a_new_image_whose_system_disk_is_not_a_disk_is_undone_by_verified_boot() {
+    // A release build checks the image first. Its system disk is not a disk ("a read past the
+    // end of the disk" when its partitions are read): no host boots it, so the image is given
+    // up, not kept on trial as a problem with this computer.
+    let store = fresh_store();
+    let (android, starts) = keyed_trial(&store);
+    let notice = trial_over(&android);
+    assert_rolled_back(&android, &store, &notice);
+    // The new image, then the one gone back to.
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn fr14_a_new_image_without_its_system_disk_is_undone_by_verified_boot() {
+    let store = fresh_store();
+    let (android, starts) = keyed_trial(&store);
+    std::fs::remove_file(store.image_dir("16.0.2").join("system.vhdx")).unwrap();
+    let notice = trial_over(&android);
+    assert_rolled_back(&android, &store, &notice);
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn fr14_a_new_image_whose_system_disk_the_host_cannot_open_stays_on_trial() {
+    // Another program holds the disk without sharing (Windows), or the host lost its read
+    // permission (elsewhere): the host can fix that, and the same image boots then.
+    let store = fresh_store();
+    let (android, starts) = keyed_trial(&store);
+    let held = HeldFromHost::new(&store.image_dir("16.0.2").join("system.vhdx"));
+    let notice = trial_over(&android);
+    drop(held);
+    assert!(notice.contains("16.0.2 is kept on trial"), "{notice}");
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.2");
+    assert!(state.failed.is_empty());
+    assert!(state.on_trial);
+    let reason = android.last_reason().unwrap();
+    assert!(host_problem_reason(&reason).is_some(), "{reason}");
+}
+
+/// Keeps the host from opening a file while it lives, for a cause the host can fix: on Windows
+/// another program holds it open without sharing, elsewhere it has lost its read permission.
+struct HeldFromHost {
+    #[cfg(unix)]
+    path: PathBuf,
+    #[cfg(windows)]
+    _held: std::fs::File,
+}
+
+impl HeldFromHost {
+    fn new(path: &std::path::Path) -> HeldFromHost {
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap()
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        assert!(
+            std::fs::File::open(path).is_err(),
+            "the test cannot keep {} from the host (a test run as root reads every file)",
+            path.display()
+        );
+        HeldFromHost {
+            #[cfg(unix)]
+            path: path.to_path_buf(),
+            #[cfg(windows)]
+            _held: held,
+        }
+    }
+}
+
+impl Drop for HeldFromHost {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+}
+
 /// What the Windows host's start says when its hypervisor service refuses the VM on all three
 /// attempts (with the memory shared for graphics, without it, and without the memory for
 /// decoded video pictures) because no hypervisor runs, as the logs of #1065 show it.

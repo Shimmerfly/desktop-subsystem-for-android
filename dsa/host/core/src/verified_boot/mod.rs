@@ -67,9 +67,15 @@ pub fn is_not_verified(reason: &str) -> bool {
 }
 
 /// What the account of a boot starts with when the host could not read the image's files to
-/// check them (a disk it could not open, a file it could not read). Nothing of the image was
-/// checked or run, so the session reports it as a problem with the computer, not with the
-/// image, and an image on trial is not given up for it.
+/// check them, for a reason the host can fix (access denied, a file another program holds) or
+/// a file of the host's own that is not there. Nothing of the image was checked or run, so the
+/// session reports it as a problem with the computer, not with the image, and an image on
+/// trial is not given up for it.
+///
+/// A file the image brings that is not there, or one whose contents are not what the boot
+/// needs (a system disk that is not a disk), is the image's instead: its account is
+/// [`crate::start_failure::image_read_error`]'s, which the session counts against the image.
+/// The error's kind decides which ([`crate::start_failure::read_error_side`]).
 pub const NOT_CHECKED_PREFIX: &str =
     "the host could not read Android's image to check it, so it was not started: ";
 
@@ -87,10 +93,48 @@ pub fn is_not_checked(reason: &str) -> bool {
         .is_some_and(|first| first.contains(NOT_CHECKED_PREFIX))
 }
 
-/// Whether the check failed because a file could not be opened or read, rather than because
-/// what it read is wrong. Every such account of the check starts so.
-fn unreadable(why: &str) -> bool {
-    why.starts_with("cannot open ") || why.starts_with("cannot read ")
+/// Why a check did not let the boot go ahead.
+#[derive(Debug)]
+enum Failure {
+    /// What was read is not what DSA's key vouches for.
+    NotVerified(String),
+    /// The file `path` could not be read: `why` says what was being read, `error` what went
+    /// wrong. Whether the image or the host is to blame is decided from `error` and from
+    /// whether the image brings the file, where the image's folder is known ([`Verifier::verify`]).
+    Unread {
+        why: String,
+        error: io::Error,
+        path: PathBuf,
+    },
+}
+
+impl Failure {
+    fn why(&self) -> &str {
+        match self {
+            Failure::NotVerified(why) | Failure::Unread { why, .. } => why,
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(why: String) -> Failure {
+        Failure::NotVerified(why)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(why: &str) -> Failure {
+        Failure::NotVerified(why.to_string())
+    }
+}
+
+/// The failure of reading `path`, which `why` describes, with `error`.
+fn unread(path: &Path, why: String, error: io::Error) -> Failure {
+    Failure::Unread {
+        why,
+        error,
+        path: path.to_path_buf(),
+    }
 }
 
 /// The file beside `image.json` that holds its signature: PKCS #1 v1.5 with SHA-256, by the
@@ -415,8 +459,8 @@ impl HashCache {
     fn get_or(
         &mut self,
         key: String,
-        make: impl FnOnce() -> Result<String, String>,
-    ) -> Result<String, String> {
+        make: impl FnOnce() -> Result<String, Failure>,
+    ) -> Result<String, Failure> {
         self.load();
         self.used.insert(key.clone());
         if let Some(hash) = self.entries.get(&key) {
@@ -444,9 +488,9 @@ impl HashCache {
 }
 
 /// A file's identity, as far as the cache knows it: its path, size and modification time.
-fn identity(path: &Path) -> Result<String, String> {
-    let meta =
-        std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+fn identity(path: &Path) -> Result<String, Failure> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| unread(path, format!("cannot read {}: {e}", path.display()), e))?;
     let modified = meta
         .modified()
         .ok()
@@ -456,9 +500,9 @@ fn identity(path: &Path) -> Result<String, String> {
 }
 
 /// The SHA-256 of the first `len` bytes of `path` (all of it with `None`), in hexadecimal.
-fn hash_file(path: &Path, len: Option<u64>) -> Result<String, String> {
-    let mut file =
-        std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+fn hash_file(path: &Path, len: Option<u64>) -> Result<String, Failure> {
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| unread(path, format!("cannot open {}: {e}", path.display()), e))?;
     let mut hash = Sha256::new();
     let mut buffer = vec![0u8; 4 << 20];
     let mut left = len;
@@ -469,10 +513,10 @@ fn hash_file(path: &Path, len: Option<u64>) -> Result<String, String> {
         }
         let read = file
             .read(&mut buffer[..want])
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            .map_err(|e| unread(path, format!("cannot read {}: {e}", path.display()), e))?;
         if read == 0 {
             if left.is_some() {
-                return Err(format!("{} is shorter than its image says", path.display()));
+                return Err(format!("{} is shorter than its image says", path.display()).into());
             }
             break;
         }
@@ -519,15 +563,26 @@ struct Disk {
 }
 
 impl Disk {
-    fn open(path: &Path) -> Result<Disk, String> {
+    fn open(path: &Path) -> Result<Disk, Failure> {
         let identity = identity(path)?;
-        let mut reader = crate::vhdx::open_disk(path)
-            .map_err(|e| format!("cannot open the system disk {}: {e}", path.display()))?;
+        let mut reader = crate::vhdx::open_disk(path).map_err(|e| {
+            unread(
+                path,
+                format!("cannot open the system disk {}: {e}", path.display()),
+                e,
+            )
+        })?;
         let partitions = crate::disk::gpt::partitions(&mut Stream {
             disk: reader.as_mut(),
             at: 0,
         })
-        .map_err(|e| format!("cannot read the system disk's partitions: {e}"))?;
+        .map_err(|e| {
+            unread(
+                path,
+                format!("cannot read the system disk's partitions: {e}"),
+                e,
+            )
+        })?;
         Ok(Disk {
             path: path.to_path_buf(),
             identity,
@@ -552,17 +607,18 @@ impl Disk {
             .ok_or_else(|| format!("the system disk has no {name} partition"))
     }
 
-    fn read(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+    fn read(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, Failure> {
         let mut buf = vec![0u8; len];
-        self.reader
-            .read_exact_at(offset, &mut buf)
-            .map_err(|e| format!("cannot read the system disk {}: {e}", self.path.display()))?;
+        self.reader.read_exact_at(offset, &mut buf).map_err(|e| {
+            let why = format!("cannot read the system disk {}: {e}", self.path.display());
+            unread(&self.path, why, e)
+        })?;
         Ok(buf)
     }
 
     /// The vbmeta image of the partition `name`: at its start for the top-level vbmeta, else
     /// where its footer says, or at its start when it has none, as libavb finds it.
-    fn vbmeta(&mut self, name: &str, top_level: bool, no_slot: bool) -> Result<Vbmeta, String> {
+    fn vbmeta(&mut self, name: &str, top_level: bool, no_slot: bool) -> Result<Vbmeta, Failure> {
         let part = self.partition(name, no_slot)?;
         let (offset, size) = if top_level || part.len < avb::FOOTER_SIZE as u64 {
             (0, (avb::VBMETA_MAX_SIZE as u64).min(part.len))
@@ -576,7 +632,7 @@ impl Disk {
                     if offset.checked_add(size).is_none_or(|end| end > part.len)
                         || size > avb::VBMETA_MAX_SIZE as u64
                     {
-                        return Err(format!("{name}'s footer points outside it"));
+                        return Err(format!("{name}'s footer points outside it").into());
                     }
                     (offset, size)
                 }
@@ -584,7 +640,7 @@ impl Disk {
             }
         };
         let data = self.read(part.start + offset, size as usize)?;
-        Vbmeta::parse(&data).map_err(|why| format!("{name}'s vbmeta: {why}"))
+        Ok(Vbmeta::parse(&data).map_err(|why| format!("{name}'s vbmeta: {why}"))?)
     }
 
     /// The hash `algorithm` of `salt` and the first `size` bytes of the partition `name`, kept
@@ -597,12 +653,12 @@ impl Disk {
         algorithm: &str,
         salt: &[u8],
         cache: &mut HashCache,
-    ) -> Result<String, String> {
+    ) -> Result<String, Failure> {
         let part = self.partition(name, no_slot)?;
         if size > part.len {
-            return Err(format!(
-                "{name}'s image is {size} bytes, more than its partition holds"
-            ));
+            return Err(
+                format!("{name}'s image is {size} bytes, more than its partition holds").into(),
+            );
         }
         let key = format!(
             "{}#{}@{}+{size}/{algorithm}/{}",
@@ -616,9 +672,9 @@ impl Disk {
                 "sha256" => false,
                 "sha512" => true,
                 other => {
-                    return Err(format!(
-                        "{name} is hashed with {other}, which AVB does not use"
-                    ))
+                    return Err(
+                        format!("{name} is hashed with {other}, which AVB does not use").into(),
+                    )
                 }
             };
             let mut sha256 = Sha256::new();
@@ -656,7 +712,7 @@ struct Chain {
 
 /// Reads the vbmeta images of `disk` and checks each one's signature, the keys of the chain and,
 /// with `hashes`, the hash of every partition a hash descriptor covers.
-fn read_chain(disk: &mut Disk, hashes: Option<&mut HashCache>) -> Result<Chain, String> {
+fn read_chain(disk: &mut Disk, hashes: Option<&mut HashCache>) -> Result<Chain, Failure> {
     // libavb reads the top-level vbmeta with the suffix of the slot it boots, and so does the
     // guest's first-stage init (its fstab marks vbmeta `slotselect`): on DSA's disks that is
     // `vbmeta_a`. Only a chain descriptor can name a partition that takes no suffix.
@@ -678,7 +734,8 @@ fn read_chain(disk: &mut Disk, hashes: Option<&mut HashCache>) -> Result<Chain, 
                 if chained.public_key() != public_key.as_slice() {
                     return Err(format!(
                         "{partition}'s vbmeta is signed by another key than the one vbmeta names for it"
-                    ));
+                    )
+                    .into());
                 }
                 for inner in chained
                     .descriptors()
@@ -688,7 +745,8 @@ fn read_chain(disk: &mut Disk, hashes: Option<&mut HashCache>) -> Result<Chain, 
                         Descriptor::Chain { .. } => {
                             return Err(format!(
                                 "{partition}'s vbmeta chains further, which AVB does not allow"
-                            ))
+                            )
+                            .into())
                         }
                         hash @ Descriptor::Hash { .. } => checks.push(hash),
                         Descriptor::Other(_) => {}
@@ -722,9 +780,9 @@ fn read_chain(disk: &mut Disk, hashes: Option<&mut HashCache>) -> Result<Chain, 
                 cache,
             )?;
             if actual != crate::hex::encode(&digest) {
-                return Err(format!(
-                    "{partition} does not have the hash its vbmeta records"
-                ));
+                return Err(
+                    format!("{partition} does not have the hash its vbmeta records").into(),
+                );
             }
         }
     }
@@ -784,7 +842,9 @@ impl Verifier {
 
     /// Checks `image` before it boots. `Ok` says how the boot is reported; `Err` is the account
     /// of a boot that must not happen: [`not_verified`] when the image is not what DSA's key
-    /// vouches for, [`not_checked`] when the host could not read it to tell.
+    /// vouches for; for a file that could not be read, the image's account
+    /// ([`crate::start_failure::image_read_error`]) when the image brings it and it is not
+    /// there or its contents are not what the boot needs, else [`not_checked`], the host's.
     pub fn verify(&self, image: &BootImage<'_>) -> Result<VerifiedBoot, String> {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let result = self.check(image, &mut cache);
@@ -793,16 +853,19 @@ impl Verifier {
         } else {
             cache.used.clear();
         }
-        result.map_err(|why| {
-            if unreadable(&why) {
-                not_checked(&why)
-            } else {
-                not_verified(&why)
+        result.map_err(|failure| match failure {
+            Failure::NotVerified(why) => not_verified(&why),
+            Failure::Unread { why, error, path } => {
+                let image_brings = path
+                    .parent()
+                    .is_some_and(|folder| same_folder(folder, image.image_dir));
+                crate::start_failure::image_read_error(&why, &error, image_brings)
+                    .unwrap_or_else(|| not_checked(&why))
             }
         })
     }
 
-    fn check(&self, image: &BootImage<'_>, cache: &mut HashCache) -> Result<VerifiedBoot, String> {
+    fn check(&self, image: &BootImage<'_>, cache: &mut HashCache) -> Result<VerifiedBoot, Failure> {
         let attached = image
             .mapped_copy
             .map_or(image.system_disk, |copy| copy.path);
@@ -818,7 +881,7 @@ impl Verifier {
                         Ok(chain) => (Some(chain.facts), why.clone()),
                         Err(unread) => (
                             None,
-                            format!("{why}, and no vbmeta digest is given: {unread}"),
+                            format!("{why}, and no vbmeta digest is given: {}", unread.why()),
                         ),
                     };
                 return Ok(VerifiedBoot {
@@ -835,14 +898,17 @@ impl Verifier {
             let other = crate::hex::encode(&chain.facts.public_key_digest);
             return Err(format!(
                 "its vbmeta is signed by a key that is not DSA's (key SHA-256 {other})"
-            ));
+            )
+            .into());
         }
         if chain.top.flags & (avb::FLAG_HASHTREE_DISABLED | avb::FLAG_VERIFICATION_DISABLED) != 0 {
             return Err("its vbmeta turns verification off, which a locked device refuses".into());
         }
         let manifest_path = image.image_dir.join("image.json");
-        let manifest_bytes = std::fs::read(&manifest_path)
-            .map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))?;
+        let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| {
+            let why = format!("cannot read {}: {e}", manifest_path.display());
+            unread(&manifest_path, why, e)
+        })?;
         let signature_path = image.image_dir.join(SIGNATURE_FILE);
         let signature = match std::fs::read(&signature_path) {
             Ok(signature) => signature,
@@ -858,7 +924,10 @@ impl Verifier {
                     before_signing: true,
                 });
             }
-            Err(e) => return Err(format!("cannot read {}: {e}", signature_path.display())),
+            Err(e) => {
+                let why = format!("cannot read {}: {e}", signature_path.display());
+                return Err(unread(&signature_path, why, e));
+            }
         };
         if !key.signed(&manifest_bytes, &signature) {
             return Err("its image.json is not signed by DSA's key".into());
@@ -870,7 +939,7 @@ impl Verifier {
                 .as_str()
                 .map(str::to_ascii_lowercase)
         };
-        let mut check_file = |what: &str, path: &Path| -> Result<(), String> {
+        let mut check_file = |what: &str, path: &Path| -> Result<(), Failure> {
             let in_image = path
                 .parent()
                 .is_some_and(|parent| same_folder(parent, image.image_dir));
@@ -889,7 +958,8 @@ impl Verifier {
             if actual != expected {
                 return Err(format!(
                     "its {what} {name} does not have the SHA-256 image.json records"
-                ));
+                )
+                .into());
             }
             Ok(())
         };

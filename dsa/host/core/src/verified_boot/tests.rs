@@ -771,11 +771,144 @@ fn fr14_an_image_the_host_cannot_read_is_not_refused_as_unverified() {
     // trial is not given up for it. A file that reads but is wrong is still refused.
     let good = fixture();
     let dir = write("unreadable", good);
-    std::fs::remove_file(dir.join("system.img")).unwrap();
+    let held = HeldFromHost::new(&dir.join("system.img"));
     let why = verifier(key_a())
         .verify(&boot(&dir))
         .expect_err("an image whose disk cannot be read does not boot");
     assert!(is_not_checked(&why), "{why}");
     assert!(!is_not_verified(&why), "{why}");
+    drop(held);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Keeps the host from opening a file while it lives, for a cause the host can fix: on Windows
+/// another program holds it open without sharing, elsewhere it has lost its read permission.
+struct HeldFromHost {
+    #[cfg(unix)]
+    path: PathBuf,
+    #[cfg(windows)]
+    _held: std::fs::File,
+}
+
+impl HeldFromHost {
+    fn new(path: &Path) -> HeldFromHost {
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap()
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        assert!(
+            std::fs::File::open(path).is_err(),
+            "the test cannot keep {} from the host (a test run as root reads every file)",
+            path.display()
+        );
+        HeldFromHost {
+            #[cfg(unix)]
+            path: path.to_path_buf(),
+            #[cfg(windows)]
+            _held: held,
+        }
+    }
+}
+
+impl Drop for HeldFromHost {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+}
+
+#[test]
+fn fr14_an_image_file_that_is_missing_or_not_what_it_should_be_is_the_images_failure() {
+    // A release build checks the image before it boots. A file the image brings that is not
+    // there, or whose contents are not what the boot needs, is not a problem with the computer:
+    // no host boots that image, so an update on trial is rolled back for it.
+    let good = fixture();
+    let images_failure = |dir: &Path, image: &BootImage<'_>, what: &str| {
+        let why = verifier(key_a())
+            .verify(image)
+            .expect_err(&format!("{what} does not boot"));
+        assert!(
+            crate::start_failure::is_image_problem(&why),
+            "{what}: {why}"
+        );
+        assert!(!is_not_checked(&why), "{what}: {why}");
+        let _ = std::fs::remove_dir_all(dir);
+        why
+    };
+
+    // A system disk that is not a disk: its partition table is past its end.
+    let dir = write("not-a-disk", good);
+    std::fs::write(dir.join("system.img"), b"image 16.0.2").unwrap();
+    let why = images_failure(&dir, &boot(&dir), "a system disk that is not a disk");
+    assert!(why.contains("past the end"), "{why}");
+
+    // A system disk cut short, after its partition table.
+    let dir = write("cut-short", good);
+    std::fs::write(dir.join("system.img"), &good.disk[..good.disk.len() / 2]).unwrap();
+    images_failure(&dir, &boot(&dir), "a system disk cut short");
+
+    // A VHDX whose header is not one.
+    let dir = write("bad-vhdx", good);
+    let mut header = b"vhdxfile".to_vec();
+    header.resize(4096, 0);
+    std::fs::write(dir.join("system.img"), &header).unwrap();
+    images_failure(&dir, &boot(&dir), "a VHDX without its headers");
+
+    // Files of the image's folder that are not there.
+    for name in ["system.img", "bzImage", "initrd.img", "image.json"] {
+        let dir = write("missing", good);
+        std::fs::remove_file(dir.join(name)).unwrap();
+        let why = images_failure(&dir, &boot(&dir), &format!("an image without {name}"));
+        assert!(why.contains(name), "{why}");
+    }
+}
+
+#[test]
+fn fr14_a_disk_of_the_hosts_that_is_missing_or_held_is_the_hosts_failure() {
+    // The disk the VM attaches is not always the image's: an image of one disk boots the
+    // user's disk, which the host made. That one missing is for the host to make again, and a
+    // disk of the image's that another program holds is for the host to free. Neither says
+    // anything about the image.
+    let good = fixture();
+    let dir = write("hosts-disk", good);
+    let users = scratch("users-disk");
+    let user_disk = users.join("userdata.vhdx");
+    let mut image = boot(&dir);
+    image.system_disk = user_disk.as_path();
+    let why = verifier(key_a())
+        .verify(&image)
+        .expect_err("a missing disk does not boot");
+    assert!(is_not_checked(&why), "{why}");
+    assert!(!crate::start_failure::is_image_problem(&why), "{why}");
+
+    for name in ["system.img", "bzImage", "image.json"] {
+        let held = HeldFromHost::new(&dir.join(name));
+        let why = verifier(key_a())
+            .verify(&boot(&dir))
+            .expect_err(&format!("an image whose {name} is held does not boot"));
+        assert!(is_not_checked(&why), "{name}: {why}");
+        assert!(
+            !crate::start_failure::is_image_problem(&why),
+            "{name}: {why}"
+        );
+        drop(held);
+    }
+    // Once the host can read them, the same image boots.
+    let verified = verifier(key_a()).verify(&boot(&dir)).unwrap();
+    assert_eq!(verified.state, BootState::Verified);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&users);
 }
