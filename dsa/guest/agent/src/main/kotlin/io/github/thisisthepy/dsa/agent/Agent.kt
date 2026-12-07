@@ -293,6 +293,7 @@ class Agent(
         onFrame = ::onFrame,
         onConnected = ::onConnected,
         intercept = ::interceptFrame,
+        onLost = ::onLost,
     )
     private val reporter = TaskReporter(ownPackage, apps) { frame -> channel.send(frame) }
     private val requests = HostRequests(
@@ -1091,6 +1092,12 @@ class Agent(
         appSound.connected()
         requestRefresh()
         requestAppsRefresh()
+    }
+
+    /** The control daemon is gone, until [onConnected] says it is back. */
+    private fun onLost() {
+        // What Android's Bluetooth stack holds is heard only from the daemon.
+        bluetoothUse.disconnected()
     }
 
     private fun onFrame(frame: ByteArray) {

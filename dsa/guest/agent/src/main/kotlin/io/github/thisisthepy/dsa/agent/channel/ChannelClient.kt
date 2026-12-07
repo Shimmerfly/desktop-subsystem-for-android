@@ -32,8 +32,9 @@ fun interface ChannelLocator {
  *
  * The daemon may start after the agent, and init restarts it when it exits. Until its
  * service is found the client looks again every [retryMillis]; once found it subscribes and
- * calls [onConnected]. When the daemon dies it starts looking again. Frames for the agent
- * reach [onFrame] on the scheduler's thread, unless [intercept] takes them first.
+ * calls [onConnected]. When the daemon dies it calls [onLost] and starts looking again.
+ * Frames for the agent reach [onFrame] on the scheduler's thread, unless [intercept] takes
+ * them first.
  *
  * Every method runs on the scheduler's thread.
  */
@@ -49,6 +50,8 @@ class ChannelClient(
      * not wait behind the scheduler's work need not. True when it took the frame.
      */
     private val intercept: (ByteArray) -> Boolean = { false },
+    /** Called once a connection [onConnected] reported is gone, before looking again. */
+    private val onLost: () -> Unit = {},
 ) {
     // Read from the input thread too ([touch]).
     @Volatile
@@ -128,6 +131,7 @@ class ChannelClient(
         endpoint = null
         generation++
         log.warn("the control daemon is gone; waiting for it to come back")
+        onLost()
         scheduler.postDelayed(retryMillis) { connect() }
     }
 

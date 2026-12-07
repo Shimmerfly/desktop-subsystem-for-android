@@ -115,6 +115,15 @@ class BluetoothUseTest {
         clock = { now },
     )
 
+    /**
+     * The agent starts and hears from dsa-channeld, as it connects, what Android's stack
+     * holds: here nothing.
+     */
+    private fun start() {
+        use.start()
+        stackHolds(false)
+    }
+
     private fun advance(millis: Long) {
         now += millis
         while (true) {
@@ -144,7 +153,7 @@ class BluetoothUseTest {
     @Test
     fun fr26_bluetooth_is_off_until_an_app_that_uses_it_opens() {
         port.on = true
-        use.start()
+        start()
         assertFalse("an adapter Android kept on goes off", port.on)
         assertTrue(port.scanningKeptOff)
         use.tasks(setOf("com.example.notes"))
@@ -154,7 +163,7 @@ class BluetoothUseTest {
 
     @Test
     fun fr26_an_app_that_uses_bluetooth_turns_the_adapter_on_when_the_host_radio_is_on() {
-        use.start()
+        start()
         use.tasks(setOf("com.example.scanner"))
         assertEquals(listOf(true), usesRadio())
         // Not before the host says its radio is on.
@@ -165,7 +174,7 @@ class BluetoothUseTest {
 
     @Test
     fun fr26_the_adapter_goes_off_a_while_after_the_last_app_closes() {
-        use.start()
+        start()
         use.tasks(setOf("com.example.scanner"))
         host(BluetoothRadio.BLUETOOTH_RADIO_ON)
         use.tasks(emptySet())
@@ -178,7 +187,7 @@ class BluetoothUseTest {
 
     @Test
     fun fr26_an_app_reopened_within_the_grace_keeps_the_adapter_on() {
-        use.start()
+        start()
         use.tasks(setOf("com.example.scanner"))
         host(BluetoothRadio.BLUETOOTH_RADIO_ON)
         use.tasks(emptySet())
@@ -190,7 +199,7 @@ class BluetoothUseTest {
 
     @Test
     fun fr26_a_host_radio_that_is_off_or_denied_shows_as_an_adapter_that_is_off() {
-        use.start()
+        start()
         use.tasks(setOf("com.example.scanner"))
         host(BluetoothRadio.BLUETOOTH_RADIO_ON)
         assertTrue(port.on)
@@ -205,7 +214,7 @@ class BluetoothUseTest {
 
     @Test
     fun fr26_the_hosts_paired_devices_become_androids_bonded_devices() {
-        use.start()
+        start()
         use.tasks(setOf("com.example.scanner"))
         host(BluetoothRadio.BLUETOOTH_RADIO_ON, headphones, sensor)
         // The next bond starts when Android says the last one changed, not on a timer.
@@ -223,7 +232,7 @@ class BluetoothUseTest {
     @Test
     fun fr26_an_app_granted_bluetooth_while_open_turns_it_on() {
         port.users.clear()
-        use.start()
+        start()
         use.tasks(setOf("com.example.scanner"))
         assertTrue(usesRadio().isEmpty())
         port.users += "com.example.scanner"
@@ -236,7 +245,7 @@ class BluetoothUseTest {
     fun fr4_following_the_open_apps_asks_android_about_each_app_once_until_its_permissions_change() {
         // The tasks are followed on every change, each new size of a window among them, on the
         // agent's thread, which the next size waits for.
-        use.start()
+        start()
         repeat(5) { use.tasks(setOf("com.example.scanner", "com.example.notes")) }
         assertEquals(mapOf("com.example.scanner" to 1, "com.example.notes" to 1), port.asked)
 
@@ -255,7 +264,7 @@ class BluetoothUseTest {
     @Test
     fun fr26_a_host_that_connects_again_hears_an_app_uses_bluetooth() {
         connected = false
-        use.start()
+        start()
         use.tasks(setOf("com.example.scanner"))
         assertTrue(sent.isEmpty())
         connected = true
@@ -267,7 +276,7 @@ class BluetoothUseTest {
     fun fr26_the_adapter_the_system_turns_on_after_start_goes_off_while_no_app_uses_it() {
         // At boot the system's enable is still in its low energy states, which read as off,
         // when the agent starts, so the first look finds nothing to turn off.
-        use.start()
+        start()
         assertFalse(port.on)
         port.systemTurnsOn()
         advance(0)
@@ -277,7 +286,7 @@ class BluetoothUseTest {
 
     @Test
     fun fr26_the_adapter_the_system_turns_on_while_an_app_uses_it_stays_on() {
-        use.start()
+        start()
         use.tasks(setOf("com.example.scanner"))
         port.systemTurnsOn()
         advance(0)
@@ -289,7 +298,7 @@ class BluetoothUseTest {
 
     @Test
     fun fr26_the_adapter_the_system_turns_on_within_the_grace_stays_on_until_it_ends() {
-        use.start()
+        start()
         use.tasks(setOf("com.example.scanner"))
         host(BluetoothRadio.BLUETOOTH_RADIO_ON)
         use.tasks(emptySet())
@@ -304,7 +313,7 @@ class BluetoothUseTest {
 
     @Test
     fun fr26_an_adapter_turned_on_while_the_host_radio_is_off_goes_off() {
-        use.start()
+        start()
         use.tasks(setOf("com.example.scanner"))
         host(BluetoothRadio.BLUETOOTH_RADIO_OFF)
         port.systemTurnsOn()
@@ -329,7 +338,7 @@ class BluetoothUseTest {
 
     @Test
     fun fr26_a_background_app_keeps_using_bluetooth() {
-        use.start()
+        start()
         // A fitness app's foreground service of the connected device type starts with no
         // window open, in its process 501.
         port.servicesChanged!!(501, 10_123, connectedDevice or dataSync)
@@ -363,8 +372,60 @@ class BluetoothUseTest {
     }
 
     @Test
-    fun fr26_a_background_app_keeps_using_bluetooth_through_a_companion_device() {
+    fun fr26_an_agent_that_starts_again_leaves_bluetooth_on_under_a_scan_the_stack_holds() {
+        // The agent's process ended and a new one starts while Android's stack holds an app's
+        // background scan: the adapter is on, and no app of the agent's uses Bluetooth.
+        port.on = true
         use.start()
+        assertTrue("the adapter stays on before dsa-channeld says what the stack holds", port.on)
+        // The system turning the adapter on is no reason to turn it off either.
+        port.systemTurnsOn()
+        advance(0)
+        assertTrue(port.on)
+
+        // dsa-channeld says, as the agent connects, that the stack holds the scan.
+        stackHolds(true)
+        assertTrue(port.on)
+        assertEquals(listOf(true), usesRadio())
+        host(BluetoothRadio.BLUETOOTH_RADIO_ON)
+        advance(BluetoothUse.GRACE_MS * 2)
+        assertTrue("the scan goes on", port.on)
+    }
+
+    @Test
+    fun fr26_an_agent_that_starts_again_turns_bluetooth_off_once_the_stack_holds_nothing() {
+        port.on = true
+        use.start()
+        assertTrue(port.on)
+        // dsa-channeld says, as the agent connects, that the stack holds nothing.
+        stackHolds(false)
+        assertFalse("an adapter nothing uses goes off", port.on)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun fr26_bluetooth_stays_on_while_dsa_channeld_is_gone() {
+        start()
+        use.tasks(setOf("com.example.scanner"))
+        host(BluetoothRadio.BLUETOOTH_RADIO_ON)
+        // dsa-channeld dies, and with it the word on what the stack holds; the app closes.
+        connected = false
+        use.disconnected()
+        use.tasks(emptySet())
+        advance(BluetoothUse.GRACE_MS)
+        assertTrue("the stack may hold a scan nobody hears of now", port.on)
+
+        // It is back, and says the stack holds nothing: the adapter goes off.
+        connected = true
+        use.connected()
+        assertTrue(port.on)
+        stackHolds(false)
+        assertFalse(port.on)
+    }
+
+    @Test
+    fun fr26_a_background_app_keeps_using_bluetooth_through_a_companion_device() {
+        start()
         port.companionsChanged!!(setOf("com.example.watch"))
         advance(0)
         host(BluetoothRadio.BLUETOOTH_RADIO_ON)
@@ -380,7 +441,7 @@ class BluetoothUseTest {
     @Test
     fun fr26_an_app_working_when_the_agent_starts_turns_bluetooth_on() {
         port.servicesAtStart[501] = 10_123 to connectedDevice
-        use.start()
+        start()
         assertEquals(listOf(true), usesRadio())
     }
 
@@ -390,7 +451,7 @@ class BluetoothUseTest {
         // the media playback type: Android does not count that as using Bluetooth, nor does
         // the agent, so Bluetooth and its memory stay off.
         port.servicesAtStart[601] = 10_300 to mediaPlayback
-        use.start()
+        start()
         port.servicesChanged!!(602, 10_300, mediaPlayback or dataSync)
         advance(0)
         assertTrue(usesRadio().isEmpty())
@@ -410,7 +471,7 @@ class BluetoothUseTest {
 
     @Test
     fun fr26_a_device_service_that_ends_at_once_leaves_bluetooth_off() {
-        use.start()
+        start()
         advance(0)
         // The service starts and its process ends before the agent's thread hears of either.
         port.servicesChanged!!(801, 10_123, connectedDevice)
@@ -422,7 +483,7 @@ class BluetoothUseTest {
 
     @Test
     fun nfr3_other_processes_foreground_services_wake_nothing() {
-        use.start()
+        start()
         advance(0)
         // Services of other types, and processes that never ran a device service ending, are
         // not even handed to the agent's thread.
