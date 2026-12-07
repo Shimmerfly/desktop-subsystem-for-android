@@ -778,8 +778,9 @@ fn nfr1_the_idle_reclaim_repeats_after_the_last_app_closes_once_memory_grows_bac
         anon_pages_kb: anon * MIB,
         ..memory(free, cached)
     };
+    // FLO in use, with less page cache than the floor plus a trim's worth: nothing is trimmed.
     assert_eq!(
-        reclaimer.decide_under(secs(0), 1, &with(2000, 200, 300), false),
+        reclaimer.decide_under(secs(0), 1, &with(2000, 100, 300), false),
         None
     );
     assert_eq!(
