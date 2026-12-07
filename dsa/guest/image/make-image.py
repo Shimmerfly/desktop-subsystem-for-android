@@ -5511,7 +5511,9 @@ MEMORY_REPORT_PROPERTY_CONTEXT = f"{MEMORY_REPORT_PROPERTY} u:object_r:dsa_memor
 # androidboot values or the defaults, and the daemon reads them. The daemon keeps what it wrote
 # today in the persistent property, so a restart of Android does not start a new day's budget.
 WRITEBACK_PROPERTY_CONTEXTS = {
-    "vendor.dsa.memory.writeback": "vendor.dsa.memory.writeback u:object_r:dsa_memory_prop:s0 exact bool",
+    # The run itself has a type of its own, which the run's helper may set back to 0; it may set
+    # no other memory property.
+    "vendor.dsa.memory.writeback": "vendor.dsa.memory.writeback u:object_r:dsa_memory_writeback_prop:s0 exact bool",
     "vendor.dsa.memory.writeback_pages":
         "vendor.dsa.memory.writeback_pages u:object_r:dsa_memory_prop:s0 exact int",
     "vendor.dsa.memory.writeback_run_age":
@@ -5740,7 +5742,8 @@ ZRAM_BACKING_ACCESS = [
      "/dev/block/dm-N, the mapping, once ueventd made it"),
     # A writeback run: its budget and age, and the end of the run.
     ("dsa_zram_backing", "dsa_memory_prop", "file", "read open getattr map", "the run's properties"),
-    ("dsa_zram_backing", "dsa_memory_prop", "property_service", "set", "vendor.dsa.memory.writeback=0"),
+    ("dsa_zram_backing", "dsa_memory_writeback_prop", "file", "read open getattr map", "vendor.dsa.memory.writeback"),
+    ("dsa_zram_backing", "dsa_memory_writeback_prop", "property_service", "set", "vendor.dsa.memory.writeback=0"),
     ("dsa_zram_backing", "property_socket", "sock_file", "write", "setting a property"),
     ("dsa_zram_backing", "init", "unix_stream_socket", "connectto", "setting a property"),
     # Google Play services' swapped pages stay in zram: the processes, their command lines,
@@ -5762,7 +5765,8 @@ ZRAM_BACKING_ACCESS = [
     # The daemon decides when a run is due: it reads zram's state and starts the run.
     ("dsa_channeld", "sysfs_zram", "dir", "search", "/sys/devices/virtual/block/zram0"),
     ("dsa_channeld", "sysfs_zram", "file", "read open getattr", "zram0's backing_dev, mm_stat and bd_stat"),
-    ("dsa_channeld", "dsa_memory_prop", "property_service", "set", "the run's budget and age, and its start"),
+    ("dsa_channeld", "dsa_memory_prop", "property_service", "set", "the run's budget and age"),
+    ("dsa_channeld", "dsa_memory_writeback_prop", "property_service", "set", "the run's start"),
 ]
 
 # What Android's policy forbids the helper (domain.te's neverallow rules), and the one grant
@@ -5780,6 +5784,9 @@ ZRAM_BACKING_FORBIDDEN = [
      "mknod; ueventd makes the mapping's node"),
     ("dsa_zram_backing", "dm_device", "blk_file", "open read write",
      "dm_device is every mapping, /data's among them; the helper's own has dsa_zram_backing_device"),
+    ("dsa_zram_backing", "dsa_memory_prop", "property_service", "set",
+     "the helper only ends its own run (dsa_memory_writeback_prop); the reclaim, the trim and the "
+     "memory report are the daemon's and init's to ask for"),
 ]
 
 

@@ -3653,9 +3653,11 @@ class GuestMemoryTests(unittest.TestCase):
             "(allow dsa_zram_backing swap_block_device (blk_file (read open getattr)))",
             "(allow dsa_zram_backing ram_device (blk_file (read open getattr)))",
             "(allow dsa_zram_backing domain (file (read open getattr)))",
-            "(allow dsa_zram_backing dsa_memory_prop (property_service (set)))",
+            # It ends its own run, and sets no other memory property.
+            "(allow dsa_zram_backing dsa_memory_writeback_prop (property_service (set)))",
         ]:
             self.assertIn(rule, policy)
+        self.assertNotIn("(allow dsa_zram_backing dsa_memory_prop (property_service", policy)
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing block_device \(blk_file")
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing dm_device \(blk_file")
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing ram_device \(blk_file \([^)]*write")

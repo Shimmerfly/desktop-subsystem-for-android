@@ -32,6 +32,14 @@
 (allow vendor_init dsa_memory_prop (property_service (set)))
 (allow vendor_init dsa_memory_prop (file (read open getattr map)))
 
+; vendor.dsa.memory.writeback: set to 1 by dsa-channeld to start a zram writeback run, and back
+; to 0 by the run's helper at its end. A type of its own, so the helper may end its run and set
+; none of the other memory properties (the reclaim, the trim, the report).
+(type dsa_memory_writeback_prop)
+(roletype object_r dsa_memory_writeback_prop)
+(typeattributeset property_type (dsa_memory_writeback_prop))
+(typeattributeset vendor_property_type (dsa_memory_writeback_prop))
+
 ; The reclaims write memory.reclaim in the unified cgroup hierarchy (labelled cgroup_v2).
 (allow vendor_init cgroup_v2 (dir (search getattr)))
 (allow vendor_init cgroup_v2 (file (write open getattr)))
@@ -345,7 +353,7 @@
 ; refused request is only noise in the log.
 (dontaudit dsa_zram_backing kernel (system (module_request)))
 ; A run reads its budget and age (dsa_memory_prop) and says it is over by setting
-; vendor.dsa.memory.writeback back to 0. Before it writes, it keeps the swapped pages of
+; vendor.dsa.memory.writeback (dsa_memory_writeback_prop) back to 0. Before it writes, it keeps the swapped pages of
 ; Google Play services in zram: it lists the processes and reads each one's
 ; command line, its maps and its pagemap (each labelled with the process's own domain, at the
 ; app's own MLS level for an app, hence mlstrustedsubject), which the kernel checks as a ptrace
@@ -367,7 +375,8 @@
 (allow dsa_zram_backing self (capability (sys_ptrace dac_read_search)))
 (allow dsa_zram_backing property_socket (sock_file (write)))
 (allow dsa_zram_backing init (unix_stream_socket (connectto)))
-(allow dsa_zram_backing dsa_memory_prop (property_service (set)))
+(allow dsa_zram_backing dsa_memory_writeback_prop (property_service (set)))
+(allow dsa_zram_backing dsa_memory_writeback_prop (file (read open getattr map)))
 (allow dsa_zram_backing dsa_memory_prop (file (read open getattr map)))
 (allow dsa_zram_backing proc (dir (search read open getattr)))
 (allow dsa_zram_backing domain (dir (search getattr)))
