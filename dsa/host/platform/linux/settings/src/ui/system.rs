@@ -510,7 +510,7 @@ pub fn advanced(ctx: &Shared) -> gtk::Widget {
             if let Some(s) = switches.borrow().as_ref() {
                 apply(s, now);
             }
-            let followers: Vec<Rc<dyn Fn(&Settings)>> = followers.borrow().clone();
+            let followers: Vec<Follower> = followers.borrow().clone();
             for follower in followers {
                 follower(now);
             }
@@ -518,7 +518,7 @@ pub fn advanced(ctx: &Shared) -> gtk::Widget {
     };
     // Shows what the service now keeps after a change, or says why the change was refused and
     // puts everything back where the service has it.
-    let show_with: Rc<dyn Fn(&str, Result<Settings, crate::api::Failure>)> = {
+    let show_with: ShowWith = {
         let (page, settings, follow) = (page.clone(), settings.clone(), follow.clone());
         Rc::new(
             move |failed: &str, r: Result<Settings, crate::api::Failure>| {
@@ -710,7 +710,7 @@ pub fn advanced(ctx: &Shared) -> gtk::Widget {
     // Google Play and the alternative stores. microG and Google Play take the same package
     // names, so each item reads where it stands again after the other changes. Both follow
     // the organization's policy, which is checked before the other's rivalry.
-    let reload_stores: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
+    let reload_stores: ReloadStores = Rc::default();
     let reload_gapps = google_play(ctx, &page, reload_stores.clone(), &followers);
     *reload_stores.borrow_mut() = Some(alt_stores(ctx, &page, reload_gapps, &followers));
 
@@ -921,18 +921,23 @@ pub fn advanced(ctx: &Shared) -> gtk::Widget {
     page.root.clone().upcast()
 }
 
-/// What an item of the Advanced page does with the settings each time they are read.
-type Followers = Rc<RefCell<Vec<Rc<dyn Fn(&Settings)>>>>;
+/// What one item of the Advanced page does with the settings each time they are read.
+type Follower = Rc<dyn Fn(&Settings)>;
+
+/// What every item of the Advanced page does with the settings each time they are read.
+type Followers = Rc<RefCell<Vec<Follower>>>;
+
+/// Shows what the service keeps after a change, or says why the change named by the text was
+/// refused and puts everything back where the service has it.
+type ShowWith = Rc<dyn Fn(&str, Result<Settings, crate::api::Failure>)>;
+
+/// What reads where the alternative stores stand again, once it is made.
+type ReloadStores = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
 /// The Management item: which installs Android lets through (each mode with what it lets
 /// through) and the install allowlist, with adding and removing entries. Both apply to every
 /// user of the computer. What the organization's policy decides is locked and says so.
-fn management(
-    ctx: &Shared,
-    page: &Rc<Page>,
-    show_with: &Rc<dyn Fn(&str, Result<Settings, crate::api::Failure>)>,
-    followers: &Followers,
-) {
+fn management(ctx: &Shared, page: &Rc<Page>, show_with: &ShowWith, followers: &Followers) {
     use crate::model::managed_names;
 
     let modes_group = group(
@@ -1274,7 +1279,7 @@ impl GoogleArm {
 fn google_play(
     ctx: &Shared,
     page: &Rc<Page>,
-    reload_stores: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+    reload_stores: ReloadStores,
     followers: &Followers,
 ) -> Rc<dyn Fn()> {
     let gapps_group = group(
