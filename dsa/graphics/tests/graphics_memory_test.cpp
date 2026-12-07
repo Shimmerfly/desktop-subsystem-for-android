@@ -14,6 +14,7 @@
 #include <cstring>
 #include <map>
 #include <optional>
+#include <random>
 #include <vector>
 
 static int failures = 0;
@@ -126,8 +127,10 @@ struct FakeVm {
     dsa::GuestGrantTable guest() { return dsa::GuestGrantTable(slots.data(), grants.data()); }
 };
 
+// `cap` is the cap the renderer is told of (0: none, as before it was told one).
 static bool attach(dsa::GraphicsMemory& memory, FakeVm& vm, FakeHost& host,
-                   const std::vector<std::pair<uint64_t, uint64_t>>& pieces = {}) {
+                   const std::vector<std::pair<uint64_t, uint64_t>>& pieces = {},
+                   uint64_t cap = 0) {
     std::vector<uint64_t> offsets;
     std::vector<uint64_t> lengths;
     for (const auto& piece : pieces) {
@@ -138,9 +141,17 @@ static bool attach(dsa::GraphicsMemory& memory, FakeVm& vm, FakeHost& host,
     host.grants = &vm.grants;
     host.slots = &vm.slots;
     return memory.attach(vm.grants.data(), vm.grants.size(), vm.slots.data(), vm.slots.size(),
-                         host.tableUnits, vm.window, vm.length, offsets.data(), lengths.data(),
-                         static_cast<uint32_t>(offsets.size()), fakeGrow, fakeShrink,
-                         fakeGrowTable, fakeShrinkTable, &host);
+                         host.tableUnits, vm.window, vm.length, cap, offsets.data(),
+                         lengths.data(), static_cast<uint32_t>(offsets.size()), fakeGrow,
+                         fakeShrink, fakeGrowTable, fakeShrinkTable, &host);
+}
+
+// The window the service makes for a cap: the cap's layout, as the power of two a bar is
+// (dsa-host-core's pr7 tests check the service's side gives the same).
+static uint64_t cappedWindow(uint64_t cap) {
+    uint64_t window = 1;
+    while (window < dsa::capLayoutBytes(cap)) window <<= 1;
+    return window;
 }
 
 // pr7: no fixed cap: a game's host-visible memory grows far past the 512 MiB the region once
@@ -601,6 +612,116 @@ static void pr7_a_fixed_region_never_grants_its_release_slots() {
     EXPECT(!attach(refused, odd, other));
 }
 
+// pr7: with a cap of 1023 MiB, once 1023 MiB is held, a grant past the cap is refused by the
+// cap, never as "no free range". The window the service made for this cap before was 1 GiB,
+// which left 1 MiB of free range once the cap was reached, so a 16 MiB grant was refused as
+// Full and the cap was never the reason given. In the window the service makes now (the cap's
+// layout, 32 GiB) and in that 1 GiB window both, the reason is the cap.
+static void pr7_a_1023_mib_cap_refuses_a_grant_past_it_for_the_cap_not_a_free_range() {
+    const uint64_t cap = 1023 * kMiB;
+    EXPECT(cappedWindow(cap) == 32 * kGiB);
+    for (uint64_t windowLength : {cappedWindow(cap), kGiB}) {
+        FakeVm vm(windowLength);
+        FakeHost host;
+        host.cap = cap;
+        dsa::GraphicsMemory memory;
+        EXPECT(attach(memory, vm, host, {}, cap));
+        for (int i = 0; i < 1023; ++i) EXPECT(memory.allocate(kMiB, 100).has_value());
+        EXPECT(host.backed == cap);
+        dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+        EXPECT(!memory.allocate(16 * kMiB, 100, &why).has_value());
+        EXPECT(why == dsa::GrantRefusal::CapReached);
+        why = dsa::GrantRefusal::NotRefused;
+        EXPECT(!memory.allocate(kGranule, 100, &why).has_value());
+        EXPECT(why == dsa::GrantRefusal::CapReached);
+        // Larger than the cap itself: never under it, whatever the window holds.
+        why = dsa::GrantRefusal::NotRefused;
+        EXPECT(!memory.allocate(cap + kGranule, 100, &why).has_value());
+        EXPECT(why == dsa::GrantRefusal::CapReached);
+        EXPECT(host.backed == cap);
+    }
+}
+
+// pr7: below the cap, a grant is never refused, nor sent down the copy path, for want of a free
+// range, however grants let go of in the middle cut the window up. With a 1023 MiB cap, 1023
+// grants of 1 MiB, then four of them let go of apart from each other: 4 MiB fits under the cap.
+// In the 1 GiB window the service made for this cap before, the free ranges were four of 1 MiB
+// and 1 MiB at the end, so the 4 MiB grant was refused as Full and copied.
+static void pr7_a_window_cut_up_below_a_1023_mib_cap_still_grants_what_fits_under_it() {
+    const uint64_t cap = 1023 * kMiB;
+    FakeVm vm(cappedWindow(cap));
+    FakeHost host;
+    host.cap = cap;
+    dsa::GraphicsMemory memory;
+    EXPECT(attach(memory, vm, host, {}, cap));
+    std::vector<dsa::GraphicsGrant> grants;
+    for (int i = 0; i < 1023; ++i) {
+        auto grant = memory.allocate(kMiB, 100);
+        EXPECT(grant.has_value());
+        if (grant) grants.push_back(*grant);
+    }
+    EXPECT(grants.size() == 1023);
+    if (grants.size() != 1023) return;
+    for (int i : {100, 300, 500, 700}) memory.release(grants[i].offset);
+    dsa::GrantRefusal why = dsa::GrantRefusal::Full;
+    auto four = memory.allocate(4 * kMiB, 100, &why);
+    EXPECT(four.has_value() && why == dsa::GrantRefusal::NotRefused);
+    EXPECT(host.backed == cap);
+    // The cap is reached again, and is what refuses the next grant.
+    EXPECT(!memory.allocate(kMiB, 100, &why).has_value() && why == dsa::GrantRefusal::CapReached);
+}
+
+// pr7: with the cap's layout, whatever grants of whatever sizes come and go, a grant is refused
+// only when it would take what is held past the cap, and then for the cap; one that fits under
+// the cap is always granted.
+static void pr7_with_a_cap_only_the_cap_refuses_a_grant_however_grants_come_and_go() {
+    const uint64_t cap = 16 * kMiB;
+    const uint64_t capGranules = cap / kGranule;
+    FakeVm vm(cappedWindow(cap));
+    EXPECT(vm.length == 512 * kMiB);
+    FakeHost host;
+    host.cap = cap;
+    dsa::GraphicsMemory memory;
+    EXPECT(attach(memory, vm, host, {}, cap));
+    std::mt19937_64 rng(11);
+    std::vector<dsa::GraphicsGrant> live;
+    int granted = 0;
+    int refused = 0;
+    for (int step = 0; step < 20000; ++step) {
+        if (!live.empty() && rng() % 3 == 0) {
+            const size_t at = static_cast<size_t>(rng() % live.size());
+            memory.release(live[at].offset);
+            live[at] = live.back();
+            live.pop_back();
+            continue;
+        }
+        // A size class at random, then a size in it, so grants of one granule and of the whole
+        // cap, and every size between, come and go together.
+        const uint64_t cls = rng() % dsa::capClassCount(capGranules);
+        const uint64_t top = uint64_t(1) << cls;
+        const uint64_t low = top / 2 + 1;
+        const uint64_t granules = low + rng() % (top - low + 1);
+        // What was let go of goes back first, as the allocation does before it looks.
+        memory.reclaim();
+        const bool fits = host.backed + granules * kGranule <= cap;
+        dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+        auto grant = memory.allocate(granules * kGranule, 100, &why);
+        if (fits) {
+            EXPECT(grant.has_value() && why == dsa::GrantRefusal::NotRefused);
+        } else {
+            EXPECT(!grant.has_value() && why == dsa::GrantRefusal::CapReached);
+        }
+        if (grant) {
+            live.push_back(*grant);
+            ++granted;
+        } else {
+            ++refused;
+        }
+    }
+    // Both happened many times: the cap was reached often, with the window cut up.
+    EXPECT(granted > 1000 && refused > 1000);
+}
+
 int main() {
     pr7_the_window_grows_past_512_mib_without_the_copy_path();
     pr7_a_grant_is_backed_before_the_guest_can_see_it();
@@ -624,6 +745,9 @@ int main() {
     nfr3_a_revoke_wakes_the_trim_and_a_grant_let_go_first_needs_no_note();
     nfr3_the_guest_kernel_tells_the_renderer_when_it_lets_go_of_a_revoked_grant();
     pr7_a_fixed_region_never_grants_its_release_slots();
+    pr7_a_1023_mib_cap_refuses_a_grant_past_it_for_the_cap_not_a_free_range();
+    pr7_a_window_cut_up_below_a_1023_mib_cap_still_grants_what_fits_under_it();
+    pr7_with_a_cap_only_the_cap_refuses_a_grant_however_grants_come_and_go();
     if (failures) {
         std::fprintf(stderr, "%d failures\n", failures);
         return 1;

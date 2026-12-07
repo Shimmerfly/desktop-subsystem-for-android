@@ -93,7 +93,7 @@ class HostPatchTests(unittest.TestCase):
 
 class BackendTests(unittest.TestCase):
     def test_pr7_the_embedder_hands_the_renderer_the_window_and_its_pieces(self):
-        self.assertIn("dsa_gfx_set_shared_graphics_memory3", read(HERE / "host" / "dsa_gfx_backend.h"))
+        self.assertIn("dsa_gfx_set_shared_graphics_memory4", read(HERE / "host" / "dsa_gfx_backend.h"))
         shared = read(SHARED)
         self.assertIn("memory.attach(grants, grants_length, slots, slots_length, table_units, window,", shared)
         self.assertIn("grow_table, shrink_table, context, &failure)", shared)

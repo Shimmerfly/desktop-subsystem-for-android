@@ -562,14 +562,15 @@ impl NativeBackend {
         }
     }
 
-    /// The units of the device's table backed now and the pieces of its window, as the service
-    /// lists them: those a renderer before this one granted, which this one takes back as the
+    /// The units of the device's table backed now, the pieces of its window, and the cap the
+    /// settings set on what the window holds (0 for none), as the service lists them: the
+    /// pieces are those a renderer before this one granted, which this one takes back as the
     /// guest lets go of them. The units past the first are mapped here as they are there; one
     /// that cannot be mapped ends the table before it, and the allocator lets go of the ones
     /// after.
     fn device_pieces(
         views: &crate::graphics_region::RendererGraphicsMemory,
-    ) -> (u64, Vec<(u64, u64)>) {
+    ) -> (u64, Vec<(u64, u64)>, u64) {
         let mut api = service_api();
         let list = dsa_host_core::host_api::HostApiClient::connect(
             &mut api,
@@ -594,7 +595,7 @@ impl NativeBackend {
             .iter()
             .map(|piece| (piece.offset, piece.length))
             .collect();
-        (table_units, pieces)
+        (table_units, pieces, list.cap)
     }
 
     /// Hands the renderer the graphics memory the VM shares, when the service made it and it is
@@ -634,10 +635,11 @@ impl NativeBackend {
         };
         let views = Arc::new(views);
         let region_id = views.region_id();
-        let (table_units, pieces) = match views.fixed_table_units() {
+        let (table_units, pieces, cap) = match views.fixed_table_units() {
             // Fixed regions: every unit is there, and the grants the table names are the ones
-            // a renderer before this one made, whose pages are committed.
-            Some(units) => (units, views.fixed_pieces()),
+            // a renderer before this one made, whose pages are committed. The data region is
+            // as large as the cap made it, and nothing else limits it.
+            Some(units) => (units, views.fixed_pieces(), 0),
             None => Self::device_pieces(&views),
         };
         let offsets: Vec<u64> = pieces.iter().map(|piece| piece.0).collect();
@@ -656,6 +658,7 @@ impl NativeBackend {
                 table_units,
                 window,
                 window_len,
+                cap,
                 offsets.as_ptr(),
                 lengths.as_ptr(),
                 offsets.len() as u32,

@@ -28,12 +28,14 @@
 // (`shrinkUnit`), whose pages and commit go back to the host. The table may grow to hold as
 // many grants as the window holds grants of one granule, so it is never what refuses a grant
 // while the window has room.
-// - the data window, a range of guest addresses as large as the host's memory (or, when the
-//   user set a cap, the power of two past it, so the cap is what refuses). Nothing backs it at
-//   first.
+// - the data window, a range of guest addresses as large as the host's memory. Nothing backs it
+//   at first. When the user set a cap, the window holds the cap's layout (capLayoutBytes):
+//   a region for each class of grant sizes, in which a grant that fits under the cap always
+//   finds a free slot, so the cap, never a lack of free range, is what refuses a grant.
 //
 // When a guest process allocates host-visible memory, the renderer takes a free range of the
-// window (first fit) and a free entry, asks the platform to back that range with new memory
+// window (the first free slot of the grant's class with a cap, first fit without) and a free
+// entry, asks the platform to back that range with new memory
 // (`grow`: on Windows the service makes a section committed whole and maps it into the VM, and
 // the renderer maps the same section at the same offset of its reservation of the window),
 // imports it into Vulkan (VK_EXT_external_memory_host) and writes the entry: a random 64-bit
@@ -81,6 +83,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <utility>
 #include <vector>
 
 namespace dsa {
@@ -135,6 +138,37 @@ inline constexpr uint64_t tableUnitOf(uint64_t slot) { return (slot + 1) / kUnit
 // the window holds when each is one granule.
 inline constexpr uint64_t tableUnitsMax(uint64_t windowLength) {
     return windowLength / kGraphicsGranule / kUnitSlots + 1;
+}
+
+// A capped window's layout, as the service sizes the window for it
+// (dsa_host_core::graphics_memory::cap_layout_bytes). Class k holds the grants of more than
+// 2^(k-1) and at most 2^k granules, each at the start of a slot of 2^k granules of the class's
+// region, which has room for twice the cap. A grant is more than half its slot (one granule
+// fills its slot), so the slots in use cover at most twice what the class's grants hold; while
+// what the window holds and a new grant of l granules stay within the cap, that is at most
+// 2 * (cap - l) granules, less than the region less one slot (a slot is less than 2 * l). So a
+// grant that fits under the cap always finds a free slot, however grants came and went, and a
+// grant that finds none would take what the window holds past the cap.
+inline constexpr uint64_t capClassOf(uint64_t granules) {
+    uint64_t cls = 0;
+    while ((uint64_t(1) << cls) < granules) ++cls;
+    return cls;
+}
+inline constexpr uint64_t capClassCount(uint64_t capGranules) {
+    return capGranules ? capClassOf(capGranules) + 1 : 0;
+}
+inline constexpr uint64_t capClassGranules(uint64_t capGranules, uint64_t cls) {
+    const uint64_t slot = uint64_t(1) << cls;
+    return (2 * capGranules + slot - 1) / slot * slot;
+}
+// The bytes the layout of a cap of `cap` bytes takes, its classes one after another.
+inline constexpr uint64_t capLayoutBytes(uint64_t cap) {
+    const uint64_t capGranules = cap / kGraphicsGranule;
+    uint64_t total = 0;
+    for (uint64_t cls = 0; cls < capClassCount(capGranules); ++cls) {
+        total += capClassGranules(capGranules, cls);
+    }
+    return total * kGraphicsGranule;
 }
 
 // A release slot holds (seq << 2) | state, written by the guest kernel.
@@ -254,7 +288,9 @@ class GraphicsMemory {
     // Takes over the window: this process's reservations of the grants table (`grants`,
     // `grantsLength` bytes) and the release slots (`slots`, `slotsLength`), of which the first
     // `tableUnits` units are backed and mapped, and of the window (`window`, `windowLength`
-    // bytes). `pieces` offsets and lengths are the pieces the platform backs now, from a
+    // bytes). `cap` is the cap the user's settings set on what the window holds, in bytes, or
+    // 0 for none; a window that holds the cap's layout (capLayoutBytes) is handed out by it.
+    // `pieces` offsets and lengths are the pieces the platform backs now, from a
     // renderer before this one. Every grant that renderer wrote is revoked; the pieces the
     // guest no longer holds are dropped at once, and the others once it lets them go, and so
     // are the table's last units none of whose entries the guest holds. A window taken over
@@ -263,7 +299,7 @@ class GraphicsMemory {
     // or the reservations are too short for the table to grow; `failure`, when given, then says
     // which.
     bool attach(uint8_t* grants, uint64_t grantsLength, uint8_t* slots, uint64_t slotsLength,
-                uint64_t tableUnits, uint8_t* window, uint64_t windowLength,
+                uint64_t tableUnits, uint8_t* window, uint64_t windowLength, uint64_t cap,
                 const uint64_t* pieceOffsets, const uint64_t* pieceLengths, uint32_t pieces,
                 Grow grow, Shrink shrink, GrowTable growUnit, ShrinkTable shrinkUnit,
                 void* context, const char** failure = nullptr) {
@@ -290,6 +326,8 @@ class GraphicsMemory {
             mSlots = slots;
             mWindow = window;
             mWindowLength = windowLength;
+            mCap = cap;
+            layOutLocked(ackBytes);
             mMaxUnits = maxUnits;
             mGrow = grow;
             mShrink = shrink;
@@ -329,6 +367,9 @@ class GraphicsMemory {
             mSlots = nullptr;
             mWindow = nullptr;
             mWindowLength = 0;
+            mCap = 0;
+            mClassStart.clear();
+            mTaken = 0;
             mGrantsByOffset.clear();
             mFree.clear();
             mFreeBits.clear();
@@ -387,13 +428,21 @@ class GraphicsMemory {
                 std::lock_guard<std::mutex> lock(mMutex);
                 if (!mWindow) {
                     refusal = GrantRefusal::NoRegion;
+                } else if (mCap && length > mCap) {
+                    // Never under the cap, whatever else the window holds.
+                    refusal = GrantRefusal::CapReached;
                 } else if (size > mWindowLength || length > mWindowLength) {
                     refusal = GrantRefusal::TooLarge;
                 } else if (mFreeCount == 0) {
                     // Every entry is in use: the table grows by a unit, then this tries again.
                     unit = mUnits;
                 } else if (!takeRangeLocked(length, &offset)) {
-                    refusal = GrantRefusal::Full;
+                    // With the cap's layout, a grant that fits under the cap always finds a
+                    // range, so none means it would take what the window holds past the cap.
+                    // In a window too small for the layout, a range can also be missing below
+                    // the cap, and that is said as it is.
+                    refusal = mCap && mTaken + length > mCap ? GrantRefusal::CapReached
+                                                             : GrantRefusal::Full;
                 } else {
                     slot = takeSlotLocked();
                 }
@@ -700,18 +749,70 @@ class GraphicsMemory {
         sharedStore(at + kGrantOwnerAt, 0);
     }
 
-    // Takes `length` bytes of the window, first fit. False when no free range is long enough.
+    // Lays the window out for the cap (capLayoutBytes) from `start`, where the granted part of
+    // the window begins, when the window holds the layout: mClassStart then has each class's
+    // start and, last, the layout's end. Without a cap, or in a window too small for the layout
+    // (one the service made before it laid capped windows out), it stays empty and the window
+    // is handed out first fit.
+    void layOutLocked(uint64_t start) {
+        mClassStart.clear();
+        const uint64_t capGranules = mCap / kGraphicsGranule;
+        // In granules, so no sum overflows: the cap is less than the window, so each class is
+        // less than four times the window and there are fewer than 64 classes.
+        const uint64_t windowGranules = mWindowLength / kGraphicsGranule;
+        if (capGranules == 0 || capGranules >= windowGranules) return;
+        uint64_t at = start / kGraphicsGranule;
+        std::vector<uint64_t> starts;
+        for (uint64_t cls = 0; cls < capClassCount(capGranules); ++cls) {
+            starts.push_back(at * kGraphicsGranule);
+            at += capClassGranules(capGranules, cls);
+            if (at > windowGranules) return;
+        }
+        starts.push_back(at * kGraphicsGranule);
+        mClassStart = std::move(starts);
+    }
+
+    // Takes [at, at + length) out of the free range `it`, which holds it.
+    void cutLocked(std::map<uint64_t, uint64_t>::iterator it, uint64_t at, uint64_t length) {
+        const uint64_t start = it->first;
+        const uint64_t end = start + it->second;
+        mFree.erase(it);
+        if (at > start) mFree.emplace(start, at - start);
+        if (at + length < end) mFree.emplace(at + length, end - at - length);
+        mTaken += length;
+    }
+
+    // Takes `length` bytes of the window: with the cap's layout, at the start of the first free
+    // slot of its class; without, first fit. False when there is no such range.
     bool takeRangeLocked(uint64_t length, uint64_t* offset) {
-        for (auto it = mFree.begin(); it != mFree.end(); ++it) {
-            if (it->second < length) continue;
-            *offset = it->first;
-            const uint64_t rest = it->second - length;
-            const uint64_t restAt = it->first + length;
-            mFree.erase(it);
-            if (rest) mFree.emplace(restAt, rest);
+        *offset = 0;
+        if (mClassStart.empty()) {
+            for (auto it = mFree.begin(); it != mFree.end(); ++it) {
+                if (it->second < length) continue;
+                *offset = it->first;
+                cutLocked(it, it->first, length);
+                return true;
+            }
+            return false;
+        }
+        const uint64_t granules = length / kGraphicsGranule;
+        const uint64_t cls = capClassOf(granules);
+        if (cls + 1 >= mClassStart.size()) return false;
+        const uint64_t slot = (uint64_t(1) << cls) * kGraphicsGranule;
+        const uint64_t start = mClassStart[cls];
+        const uint64_t end = mClassStart[cls + 1];
+        // A free range that starts before the class may reach into it.
+        auto it = mFree.upper_bound(start);
+        if (it != mFree.begin()) --it;
+        for (; it != mFree.end() && it->first < end; ++it) {
+            const uint64_t from = it->first > start ? it->first : start;
+            const uint64_t to = it->first + it->second < end ? it->first + it->second : end;
+            const uint64_t at = start + (from - start + slot - 1) / slot * slot;
+            if (at >= to || to - at < slot) continue;
+            *offset = at;
+            cutLocked(it, at, length);
             return true;
         }
-        *offset = 0;
         return false;
     }
 
@@ -719,6 +820,7 @@ class GraphicsMemory {
     // `taken` false when it was never taken (nothing to give back).
     void giveRangeLocked(uint64_t offset, uint64_t length, bool taken) {
         if (!taken || length == 0) return;
+        mTaken -= length;
         uint64_t start = offset;
         uint64_t end = offset + length;
         auto after = mFree.find(end);
@@ -767,6 +869,7 @@ class GraphicsMemory {
                         std::vector<std::pair<uint64_t, uint64_t>>* drops) {
         mGrantsByOffset.clear();
         mFree.clear();
+        mTaken = 0;
         mFreeBits.clear();
         mUnitUsed.clear();
         mFreeCount = 0;
@@ -832,9 +935,7 @@ class GraphicsMemory {
         const uint64_t start = it->first;
         const uint64_t end = start + it->second;
         if (offset + length > end) return;
-        mFree.erase(it);
-        if (offset > start) mFree.emplace(start, offset - start);
-        if (offset + length < end) mFree.emplace(offset + length, end - offset - length);
+        cutLocked(it, offset, length);
     }
 
     // True when it revoked a live grant.
@@ -887,6 +988,12 @@ class GraphicsMemory {
     uint8_t* mSlots = nullptr;
     uint8_t* mWindow = nullptr;
     uint64_t mWindowLength = 0;
+    // The cap on what the window holds, in bytes (0 for none); the start of each class of its
+    // layout and the layout's end, empty when the window is handed out first fit; and the bytes
+    // of the window taken now: granted, held by the guest, being backed or being dropped.
+    uint64_t mCap = 0;
+    std::vector<uint64_t> mClassStart;
+    uint64_t mTaken = 0;
     Grow mGrow = nullptr;
     Shrink mShrink = nullptr;
     GrowTable mGrowTable = nullptr;

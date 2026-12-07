@@ -25,9 +25,9 @@
 
 void dsa_gfx_log_line(char severity, const char* message);
 
-extern "C" DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory3(
+extern "C" DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory4(
     uint8_t* grants, uint64_t grants_length, uint8_t* slots, uint64_t slots_length,
-    uint64_t table_units, uint8_t* window, uint64_t window_length,
+    uint64_t table_units, uint8_t* window, uint64_t window_length, uint64_t cap,
     const uint64_t* piece_offsets, const uint64_t* piece_lengths, uint32_t piece_count,
     dsa_gfx_grow_piece_fn grow, dsa_gfx_shrink_piece_fn shrink,
     dsa_gfx_grow_table_fn grow_table, dsa_gfx_shrink_table_fn shrink_table, void* context) {
@@ -38,8 +38,8 @@ extern "C" DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory3(
     }
     const char* failure = nullptr;
     if (!memory.attach(grants, grants_length, slots, slots_length, table_units, window,
-                       window_length, piece_offsets, piece_lengths, piece_count, grow, shrink,
-                       grow_table, shrink_table, context, &failure)) {
+                       window_length, cap, piece_offsets, piece_lengths, piece_count, grow,
+                       shrink, grow_table, shrink_table, context, &failure)) {
         char line[240];
         std::snprintf(line, sizeof(line),
                       "graphics memory: %s; host-visible memory is copied through the stream",
