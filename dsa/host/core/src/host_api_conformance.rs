@@ -1318,7 +1318,7 @@ pub struct FakeAndroids {
     pub androids: Mutex<HashMap<String, Arc<FakeAndroid>>>,
     pub refused: Vec<String>,
     /// Rung after a user's Android is made ([`FakeAndroids::ring_when_made`]).
-    made: crate::queue::Bells,
+    pub made: crate::queue::Bells,
 }
 
 impl FakeAndroids {
