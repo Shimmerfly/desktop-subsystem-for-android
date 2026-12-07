@@ -303,6 +303,30 @@ quoted figures from before 1.0 as current, and made issues when asked for pull r
    session started reverting a merged change while the owner's question was still
    unanswered.
 
+## When something breaks
+
+Finding why a feature fails is half the answer. The other half is when it broke: which change
+added the code that breaks it. Without that, the same kind of change breaks the next feature,
+and nobody can tell a regression from something that never worked. On 2026-12-07 the owner had
+to ask "what was changed to cause this?" after an idle memory report and a hung app were
+explained without the commits that caused them.
+
+1. **Every investigation of a broken feature names the commit that broke it.** The commit, its
+   pull request, and the lines in it that cause the failure. A cause without that commit is not
+   a finished answer.
+2. **Find it from the history and the evidence, not by guessing.** Read the history of the code
+   involved (`git log -L`, `git log -S`, `git blame`), compare with the last release or
+   Development build where the feature worked (1.0.0 or later), and use the CI runs and builds
+   that already exist. A background agent never builds old versions to bisect on this machine
+   ("Background agents" 1).
+3. **Say which of three it is.** A regression (it worked, and this commit broke it), a fault
+   that was there from the start (the commit that added it, and why it did not show earlier,
+   such as another fix that let the app reach it), or a fault upstream (the upstream commit or
+   the pinned revision, and when DSA took it in). When the evidence cannot decide, say what is
+   missing instead of picking one.
+4. **Every brief for a bug asks for this, and every report gives it.** The fix's commit body
+   and pull request name the breaking commit.
+
 ## Writing
 
 The house style is `docs/style/writing.md` in `thisisthepy/pythonx-compose`, on its
