@@ -5426,21 +5426,15 @@ impl HostApiService {
     /// The placements the service keeps for `user`. A broken store is logged and read as
     /// empty, so widgets still show, at default places.
     fn placements_of(&self, user: &str) -> std::collections::BTreeMap<i32, Placement> {
-        let all = self.placements.all(user).unwrap_or_else(|why| {
-            eprintln!("widgets: {why}; placing the widgets of {user} afresh");
-            Default::default()
-        });
         // A stack that lost widgets while nothing watched (Android forgot them) is made whole
-        // again: one left alone is a plain widget, and a stack always shows one.
-        let fixed = widget_stacks::normalized(&all);
-        for (widget_id, placement) in &fixed {
-            if all.get(widget_id) != Some(placement) {
-                if let Err(why) = self.placements.set(user, *widget_id, *placement) {
-                    eprintln!("widgets: the place of widget {widget_id} is not kept: {why}");
-                }
-            }
-        }
-        fixed
+        // again: one left alone is a plain widget, and a stack always shows one. That is read
+        // and kept in one step, so it never undoes a change another request kept meanwhile.
+        self.placements
+            .update(user, &mut made_whole)
+            .unwrap_or_else(|why| {
+                eprintln!("widgets: {why}; placing the widgets of {user} afresh");
+                Default::default()
+            })
     }
 
     /// The widget with its placement: the one kept for it, brought up to date with what the
@@ -5456,7 +5450,9 @@ impl HostApiService {
         let placement = match kept.get(&widget_id) {
             Some(placement) => {
                 let refreshed = widgets::refreshed_placement(&provider, *placement);
-                if refreshed != *placement {
+                if refreshed == *placement {
+                    refreshed
+                } else {
                     eprintln!(
                         "widgets: widget {widget_id} ({}) goes from {}x{} dp to {}x{} dp, as \
                          it allows and needs now",
@@ -5466,12 +5462,28 @@ impl HostApiService {
                         refreshed.width_dp,
                         refreshed.height_dp
                     );
-                    if let Err(why) = self.placements.set(user, widget_id, refreshed) {
-                        eprintln!("widgets: the size of widget {widget_id} is not kept: {why}");
-                    }
+                    // Brought up to date from what is kept at that moment, so a stack change
+                    // kept since `kept` was read is not undone.
+                    let now = self.placements.update(user, &mut |all| {
+                        let mut changes = made_whole(all);
+                        if let Some(placement) = widget_stacks::normalized(all).get(&widget_id) {
+                            let refreshed = widgets::refreshed_placement(&provider, *placement);
+                            if refreshed != *placement {
+                                changes.insert(widget_id, Some(refreshed));
+                            }
+                        }
+                        changes
+                    });
+                    let refreshed = match now {
+                        Ok(now) => now.get(&widget_id).copied().unwrap_or(refreshed),
+                        Err(why) => {
+                            eprintln!("widgets: the size of widget {widget_id} is not kept: {why}");
+                            refreshed
+                        }
+                    };
                     kept.insert(widget_id, refreshed);
+                    refreshed
                 }
-                refreshed
             }
             None => {
                 let others: Vec<Placement> = kept.values().copied().collect();
@@ -5601,14 +5613,18 @@ impl HostApiService {
                     }
                     WidgetEvent::Frame(frame) => frame_to_wire(frame),
                     WidgetEvent::Removed { widget_id } => {
-                        if let Ok(android) = self.androids.android(&peer.user) {
-                            self.leave_stack_on_removal(&peer.user, android.as_ref(), widget_id);
-                        }
-                        if let Err(why) = self.placements.remove(&peer.user, widget_id) {
-                            eprintln!(
-                                "widgets: the place of removed widget {widget_id} stays kept: \
-                                 {why}"
-                            );
+                        match self.androids.android(&peer.user) {
+                            Ok(android) => {
+                                self.forget_widget(&peer.user, android.as_ref(), widget_id)
+                            }
+                            Err(_) => {
+                                if let Err(why) = self.placements.remove(&peer.user, widget_id) {
+                                    eprintln!(
+                                        "widgets: the place of removed widget {widget_id} stays \
+                                         kept: {why}"
+                                    );
+                                }
+                            }
                         }
                         Body::WidgetEvent(types::WidgetEvent {
                             body: Some(types::widget_event::Body::Removed(types::WidgetRemoved {
@@ -5617,10 +5633,22 @@ impl HostApiService {
                         })
                     }
                     WidgetEvent::Listed(ids) => {
-                        for widget_id in self.placements_of(&peer.user).into_keys() {
-                            if !ids.contains(&widget_id) {
-                                let _ = self.placements.remove(&peer.user, widget_id);
+                        // The places of the widgets Android no longer has are forgotten, and the
+                        // stacks they leave made whole, in one step.
+                        let kept = self.placements.update(&peer.user, &mut |all| {
+                            let mut left = all.clone();
+                            left.retain(|widget_id, _| ids.contains(widget_id));
+                            let mut keep = made_whole(&left);
+                            for widget_id in all.keys().filter(|id| !ids.contains(id)) {
+                                keep.insert(*widget_id, None);
                             }
+                            keep
+                        });
+                        if let Err(why) = kept {
+                            eprintln!(
+                                "widgets: the places of widgets Android no longer has stay \
+                                 kept: {why}"
+                            );
                         }
                         continue;
                     }
@@ -6205,8 +6233,9 @@ impl HostApiService {
         let mut providers: std::collections::BTreeMap<i32, WidgetProvider> =
             android.widgets().into_iter().collect();
         providers.entry(widget_id).or_insert(provider);
-        let joined = widget_stacks::arrange(
-            &kept,
+        let joined = self.change_stack(
+            &peer.user,
+            android.as_ref(),
             &providers,
             widget_id,
             widget_stacks::StackChange::Join {
@@ -6223,7 +6252,6 @@ impl HostApiService {
                     placement: changes.get(&widget_id).copied().unwrap_or(placed.placement),
                     ..placed
                 };
-                self.keep_stack_changes(&peer.user, android.as_ref(), changes);
                 response::Body::Widget(widget_to_wire(placed))
             }
             Err(why) => {
@@ -6252,10 +6280,7 @@ impl HostApiService {
                 format!("there is no widget {widget_id}"),
             );
         }
-        self.leave_stack_on_removal(&peer.user, android.as_ref(), widget_id);
-        if let Err(why) = self.placements.remove(&peer.user, widget_id) {
-            eprintln!("widgets: the place of removed widget {widget_id} stays kept: {why}");
-        }
+        self.forget_widget(&peer.user, android.as_ref(), widget_id);
         if !known {
             return response::Body::Done(types::Done {});
         }
@@ -6318,53 +6343,69 @@ impl HostApiService {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
-        let Some(provider) = android
-            .widgets()
-            .into_iter()
-            .find(|(id, _)| *id == place.widget_id)
-            .map(|(_, provider)| provider)
-        else {
+        let providers: std::collections::BTreeMap<i32, WidgetProvider> =
+            android.widgets().into_iter().collect();
+        let Some(provider) = providers.get(&place.widget_id) else {
             return error(
                 ErrorCode::UnknownRequest,
                 format!("there is no widget {}", place.widget_id),
             );
         };
         let asked = place.placement.unwrap_or_default();
-        let (width_dp, height_dp) = widgets::clamp_size(&provider, asked.width_dp, asked.height_dp);
-        let all = self.placements_of(&peer.user);
-        let kept = all.get(&place.widget_id).copied();
-        let stacked = kept.and_then(|kept| kept.stack);
-        let placement = widgets::reported_placement(
-            kept,
-            Placement {
-                x: asked.x,
-                y: asked.y,
-                width_dp,
-                height_dp,
-                resized: false,
-                stack: stacked,
-            },
-        );
+        let (width_dp, height_dp) = widgets::clamp_size(provider, asked.width_dp, asked.height_dp);
+        // Decided from the placements kept at that moment and kept in the same step, so no
+        // other request reads the stack half moved or keeps a placement in between.
+        let mut decided = (None, std::collections::BTreeMap::new(), Vec::new());
+        let kept = self.placements.update(&peer.user, &mut |stored| {
+            let all = widget_stacks::normalized(stored);
+            let kept = all.get(&place.widget_id).copied();
+            let stacked = kept.and_then(|kept| kept.stack);
+            let placement = widgets::reported_placement(
+                kept,
+                Placement {
+                    x: asked.x,
+                    y: asked.y,
+                    width_dp,
+                    height_dp,
+                    resized: false,
+                    stack: stacked,
+                },
+            );
+            let (changes, members) = match stacked {
+                // The widget a stack shows takes its stack with it; a hidden one keeps the
+                // stack's place and size, whatever its window says.
+                Some(slot) => (
+                    widget_stacks::follow(&all, &providers, place.widget_id, placement),
+                    widget_stacks::members(&all, slot.id),
+                ),
+                None => (
+                    std::collections::BTreeMap::from([(place.widget_id, placement)]),
+                    Vec::new(),
+                ),
+            };
+            let keep = made_whole_with(stored, &changes);
+            decided = (stacked, changes, members);
+            keep
+        });
+        if let Err(why) = kept {
+            eprintln!(
+                "widgets: the place of widget {} is not kept: {why}",
+                place.widget_id
+            );
+        }
+        let (stacked, changes, members) = decided;
         let mut drawn_at_this_size = vec![place.widget_id];
         if let Some(slot) = stacked {
-            // The widget a stack shows takes its stack with it; a hidden one keeps the stack's
-            // place and size, whatever its window says.
-            let providers: std::collections::BTreeMap<i32, WidgetProvider> =
-                android.widgets().into_iter().collect();
-            let changes = widget_stacks::follow(&all, &providers, place.widget_id, placement);
-            let mut announce = Vec::new();
-            for (widget_id, changed) in &changes {
-                if let Err(why) = self.placements.set(&peer.user, *widget_id, *changed) {
-                    eprintln!("widgets: the place of widget {widget_id} is not kept: {why}");
-                }
-                // The window that reported hears of its own placement only when the stack
-                // kept it to another size.
-                if *widget_id != place.widget_id
-                    || (changed.width_dp, changed.height_dp) != (width_dp, height_dp)
-                {
-                    announce.push(*widget_id);
-                }
-            }
+            // The window that reported hears of its own placement only when the stack kept it
+            // to another size.
+            let announce: Vec<i32> = changes
+                .iter()
+                .filter(|(widget_id, changed)| {
+                    **widget_id != place.widget_id
+                        || (changed.width_dp, changed.height_dp) != (width_dp, height_dp)
+                })
+                .map(|(widget_id, _)| *widget_id)
+                .collect();
             if !announce.is_empty() {
                 android.announce_widgets(&announce);
             }
@@ -6373,12 +6414,7 @@ impl HostApiService {
             }
             // Every widget of the stack is drawn at its size, the hidden ones too, so the one
             // the stack shows next is ready at once.
-            drawn_at_this_size = widget_stacks::members(&all, slot.id);
-        } else if let Err(why) = self.placements.set(&peer.user, place.widget_id, placement) {
-            eprintln!(
-                "widgets: the place of widget {} is not kept: {why}",
-                place.widget_id
-            );
+            drawn_at_this_size = members;
         }
         if place.width == 0 || place.height == 0 {
             return response::Body::Done(types::Done {});
@@ -6394,22 +6430,39 @@ impl HostApiService {
         response::Body::Done(types::Done {})
     }
 
-    /// Keeps the placements `changes` of `user`'s widgets and tells every watch of them.
-    fn keep_stack_changes(
+    /// Makes `change` to the stack of `widget_id` among `user`'s widgets, whose descriptions
+    /// `providers` holds, keeps the placements it changes and tells every watch of them. It
+    /// returns those placements, or why the change cannot be made.
+    ///
+    /// The change is decided from the placements kept at that moment and all of it is kept in
+    /// the same step. Kept a widget at a time, a request that read the placements in between
+    /// (a watch of the widgets placing one anew does) saw a widget alone in a new stack, made
+    /// it a plain widget again as a stack of one, and so took the stack apart.
+    fn change_stack(
         &self,
         user: &str,
         android: &dyn UserAndroid,
-        changes: std::collections::BTreeMap<i32, Placement>,
-    ) {
-        for (widget_id, placement) in &changes {
-            if let Err(why) = self.placements.set(user, *widget_id, *placement) {
-                eprintln!("widgets: the place of widget {widget_id} is not kept: {why}");
+        providers: &std::collections::BTreeMap<i32, WidgetProvider>,
+        widget_id: i32,
+        change: widget_stacks::StackChange,
+    ) -> Result<std::collections::BTreeMap<i32, Placement>, widget_stacks::StackRefusal> {
+        let mut decided = Ok(std::collections::BTreeMap::new());
+        let kept = self.placements.update(user, &mut |all| {
+            decided = widget_stacks::arrange(all, providers, widget_id, change);
+            match &decided {
+                Ok(changes) => made_whole_with(all, changes),
+                Err(_) => made_whole(all),
             }
+        });
+        if let Err(why) = kept {
+            eprintln!("widgets: the stack change of widget {widget_id} is not kept: {why}");
         }
-        let ids: Vec<i32> = changes.into_keys().collect();
+        let changes = decided?;
+        let ids: Vec<i32> = changes.keys().copied().collect();
         if !ids.is_empty() {
             android.announce_widgets(&ids);
         }
+        Ok(changes)
     }
 
     /// Makes a change to a widget stack: its widgets' placements change, are kept, and every
@@ -6443,27 +6496,41 @@ impl HostApiService {
         };
         let providers: std::collections::BTreeMap<i32, WidgetProvider> =
             android.widgets().into_iter().collect();
-        let all = self.placements_of(&peer.user);
-        match widget_stacks::arrange(&all, &providers, arrange.widget_id, change) {
-            Ok(changes) => {
+        match self.change_stack(
+            &peer.user,
+            android.as_ref(),
+            &providers,
+            arrange.widget_id,
+            change,
+        ) {
+            Ok(_) => {
                 eprintln!(
                     "widgets: {} changes the stack of widget {}: {change:?}",
                     peer.user, arrange.widget_id
                 );
-                self.keep_stack_changes(&peer.user, android.as_ref(), changes);
                 response::Body::Done(types::Done {})
             }
             Err(why) => error(ErrorCode::WidgetRefused, why.to_string()),
         }
     }
 
-    /// Takes the removed widget `widget_id` out of its stack: the stack shows another, or is a
-    /// plain widget once one is left.
-    fn leave_stack_on_removal(&self, user: &str, android: &dyn UserAndroid, widget_id: i32) {
-        let all = self.placements_of(user);
-        if all.get(&widget_id).is_some_and(|p| p.stack.is_some()) {
-            let changes = widget_stacks::after_removal(&all, widget_id);
-            self.keep_stack_changes(user, android, changes);
+    /// Forgets the place of the removed widget `widget_id` and takes it out of its stack, in
+    /// one step: the stack shows another, or is a plain widget once one is left. Every watch
+    /// hears the widgets that moved.
+    fn forget_widget(&self, user: &str, android: &dyn UserAndroid, widget_id: i32) {
+        let mut moved = std::collections::BTreeMap::new();
+        let kept = self.placements.update(user, &mut |all| {
+            moved = widget_stacks::after_removal(all, widget_id);
+            let mut keep = made_whole_with(all, &moved);
+            keep.insert(widget_id, None);
+            keep
+        });
+        if let Err(why) = kept {
+            eprintln!("widgets: the place of removed widget {widget_id} stays kept: {why}");
+        }
+        let ids: Vec<i32> = moved.into_keys().collect();
+        if !ids.is_empty() {
+            android.announce_widgets(&ids);
         }
     }
 
@@ -8790,11 +8857,9 @@ impl HostApiService {
             Ok(()) => {
                 // The widgets placed on the desktop were in the old data, so where their
                 // windows were is forgotten too.
-                if let Ok(placed) = self.placements.all(&peer.user) {
-                    for widget_id in placed.keys() {
-                        let _ = self.placements.remove(&peer.user, *widget_id);
-                    }
-                }
+                let _ = self.placements.update(&peer.user, &mut |all| {
+                    all.keys().map(|widget_id| (*widget_id, None)).collect()
+                });
                 eprintln!(
                     "local API: {} reset their Android data; the next start boots a new disk",
                     peer.user
@@ -12886,6 +12951,26 @@ fn stack_from_wire(placement: &types::WidgetPlacement) -> Option<widget_stacks::
         order: placement.stack_order,
         shown: placement.stack_shown,
     })
+}
+
+/// The changes that make the placements `all` consistent ([`widget_stacks::normalized`]).
+fn made_whole(all: &std::collections::BTreeMap<i32, Placement>) -> widgets::PlacementChanges {
+    widget_stacks::normalized(all)
+        .into_iter()
+        .filter(|(widget_id, placement)| all.get(widget_id) != Some(placement))
+        .map(|(widget_id, placement)| (widget_id, Some(placement)))
+        .collect()
+}
+
+/// [`made_whole`] with `changes` made after it: the changes a request keeps in one step with
+/// the placements it decided them from.
+fn made_whole_with(
+    all: &std::collections::BTreeMap<i32, Placement>,
+    changes: &std::collections::BTreeMap<i32, Placement>,
+) -> widgets::PlacementChanges {
+    let mut keep = made_whole(all);
+    keep.extend(changes.iter().map(|(widget_id, p)| (*widget_id, Some(*p))));
+    keep
 }
 
 fn widget_to_wire(widget: Widget) -> types::Widget {
