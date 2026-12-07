@@ -1025,6 +1025,10 @@ fn fr14_a_finished_boot_of_an_image_not_on_trial_changes_nothing() {
     assert!(alert_keys(&android).is_empty());
 
     download_new_image(&store, &android);
+    // The user is told the new image is ready; then nothing keeps it while it has not booted.
+    wait_until("the new image to be told ready", || {
+        alert_keys(&android) == ["dsa:update:android:ready:16.0.2"]
+    });
     thread::sleep(Duration::from_millis(500));
     let state = store.state().unwrap();
     assert_eq!(state.current.version, "16.0.2");
