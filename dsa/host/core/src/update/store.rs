@@ -308,6 +308,9 @@ pub struct ImageStore {
     /// A folder of images an installer put outside the store (`<installed>/<version>/`),
     /// which the store reads but never writes ([`ImageStore::reading_installed_images`]).
     installed: Option<PathBuf>,
+    /// The version of the image the package installed last brought with this DSA
+    /// ([`ImageStore::knowing_package_image`]).
+    package_image: Option<String>,
 }
 
 fn store_error(what: &str, path: &Path, error: impl std::fmt::Display) -> UpdateError {
@@ -348,6 +351,7 @@ impl ImageStore {
             root: root.to_path_buf(),
             build,
             installed: None,
+            package_image: None,
         };
         if !store.state_path().exists() {
             if !is_plain_name(&installed.version) {
@@ -386,6 +390,18 @@ impl ImageStore {
     /// which comes first when both hold the same version.
     pub fn reading_installed_images(mut self, dir: &Path) -> ImageStore {
         self.installed = Some(dir.to_path_buf());
+        self
+    }
+
+    /// Knows `image` as the one the package installed last brought with this DSA: the package
+    /// carries this DSA and that image together, built from the same protocol definition, so
+    /// this DSA can talk to its Android although it has not started here yet. A trial may then
+    /// go back to it ([`way_back_problem`](Self::way_back_problem)), which matters most on a
+    /// fresh installation whose first downloaded image does not start before Android ever
+    /// started from the installer's. What this computer saw stands above it: an image whose
+    /// Android talked here with another protocol is still not gone back to.
+    pub fn knowing_package_image(mut self, image: &InstalledImage) -> ImageStore {
+        self.package_image = Some(image.version.clone());
         self
     }
 
@@ -458,9 +474,11 @@ impl ImageStore {
     /// `None` when it would not, or when the previous image is only a name without files (the
     /// first image since an installation without a bundled one, which the rollback gives up
     /// for a download). An image goes back only to one whose Android has talked to such a
-    /// host here: one built from another protocol definition would be refused at every start,
-    /// and the user would be left with no Android at all. With no previous image at all there
-    /// is nothing to go back to either.
+    /// host here, or, when its Android has not started here yet, to the image the package
+    /// brought with this DSA ([`knowing_package_image`](Self::knowing_package_image)): one
+    /// built from another protocol definition would be refused at every start, and the user
+    /// would be left with no Android at all. With no previous image at all there is nothing to
+    /// go back to either.
     pub fn way_back_problem(&self, schema: &str) -> Result<Option<String>, UpdateError> {
         let state = self.state()?;
         let Some(previous) = state.previous else {
@@ -482,6 +500,7 @@ impl ImageStore {
                 short(talked),
                 short(schema)
             )),
+            None if self.package_image.as_deref() == Some(previous.version.as_str()) => None,
             None => Some(format!(
                 "Android {} has not started under this DSA's protocol definition (schema hash \
                  {}), so this DSA cannot tell that it could talk to it",
