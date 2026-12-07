@@ -5027,9 +5027,22 @@ D26의 부품 가운데 이 호스트가 그대로 쓰는 것: 게스트 커널 
 
 1. SELinux는 단방향 호출도 보내는 쪽에서 받는 쪽으로의 `binder call`로 검사한다. 콜백은 servicemanager가 클라이언트를 부르는 것이므로 `allow servicemanager <클라이언트> (binder (call))`가 있어야 한다.
 2. 그 규칙을 주는 것은 `binder_use(<도메인>)` 매크로뿐이다(`public/te_macros`, 세 브랜치 모두 "Allow servicemanager to send out callbacks"). `private/servicemanager.te`는 모든 도메인에 `transfer`만 준다. `binder_call(<도메인>, servicemanager)`는 그 도메인이 servicemanager를 부르는 규칙이고, 반대 방향으로는 `transfer`만 준다.
-3. 세 브랜치에서 `binder_use`가 이름 붙인 HAL 도메인 가운데 DSA의 HAL이 도는 것은 `hal_gnss_server`(`private/hal_gnss.te`)뿐이다. `hal_graphics_composer`(`private/hal_graphics_composer.te`), `hal_power`, `hal_health`, `hal_bluetooth`는 `binder_call(..._server, servicemanager)`만 있거나 그것도 없다. `halserverdomain`에는 `hwbinder_use`만 있다. Cuttlefish의 composer 정책은 `vndbinder_use(hal_graphics_composer_default)`만 더한다.
+3. 세 브랜치에서 `binder_use`를 직접 쓴 HAL 도메인 가운데 DSA의 HAL이 도는 것은 `hal_gnss_server`(`private/hal_gnss.te`)뿐이다. `hal_graphics_composer`(`private/hal_graphics_composer.te`), `hal_power`(`private/hal_power.te`)는 `binder_call(..._server, servicemanager)`만 있다. `halserverdomain`에는 `hwbinder_use`만 있다. Cuttlefish의 composer 정책은 `vndbinder_use(hal_graphics_composer_default)`만 더한다. health와 블루투스는 아래 6에서 바로잡는다(처음 판단은 직접 쓴 `binder_use`만 찾아서 둘을 빠뜨렸다).
 4. hwcomposer가 서비스를 찾는 규칙(`hal_graphics_composer_server dsa_channel_service (service_manager (find))`)과 데몬을 부르는 규칙은 이미 `channeld.cil`에 있다. servicemanager는 등록 알림을 `find`와 같은 판정으로 허락하므로 이것으로 충분하다.
 5. hwcomposer의 링크용 스텁(`dsa/guest/hwcomposer/binder_ndk_platform_stub.c`)에는 `AServiceManager_registerForServiceNotifications`와 `AServiceManager_NotificationRegistration_delete`가 이미 있다. GNSS와 전원 HAL의 CMake도 같은 파일을 쓴다.
+6. (추가 확인, 2026-12-07) `wakelock_use` 매크로(`public/te_macros`)는 세 브랜치 모두 안에서 `binder_use($1)`를 부른다. `private/hal_health.te`에 `wakelock_use(hal_health_server)`, `private/hal_bluetooth.te`에 `wakelock_use(hal_bluetooth)`가 있다. 그래서 health와 블루투스 HAL은 플랫폼에서 이미 콜백 규칙을 받는다. AOSP가 릴리스마다 둔 컴파일된 정책(`prebuilts/api/202504/202504_plat_sepolicy.cil`(16), `prebuilts/api/202604/202604_plat_sepolicy.cil`(17), `android17-release`에서 받음)에서 확인했다.
+
+   | servicemanager에서 HAL로 | 16 (202504) | 17 (202604) |
+   |---|---|---|
+   | `hal_gnss_server` | `call transfer` | `call transfer` |
+   | `hal_health_server` | `call transfer` | `call transfer` |
+   | `hal_bluetooth`(서버 도메인이 갖는 속성) | `call transfer` | `call transfer` |
+   | `hal_bluetooth_server` | `transfer`만 | `transfer`만 |
+   | `hal_power_server` | `transfer`만 | `transfer`만 |
+   | `hal_graphics_composer_server` | `transfer`만 | `transfer`만 |
+
+   콜백이 막히는 것은 전원 HAL(`dsa-power`)과 hwcomposer뿐이다. 같은 바이너리 묶음의 `dsa-health`는 같은 공유 클라이언트를 쓰지만 플랫폼 규칙으로 콜백을 받는다.
+7. (추가 확인) `frameworks/native`의 `android16-release`, `android17-release`에서 servicemanager(`cmds/servicemanager/ServiceManager.cpp`)는 등록 요청을 `canFindService`(SELinux `find`)로만 판정하고, 알림은 `dispatchRegistrationCallbacks`에서 `callback->onRegistration(...)`의 결과를 보지 않고 보낸다. 그래서 콜백이 SELinux에 거부되어도 servicemanager와 HAL 어느 쪽 로그에도 그 사실이 남지 않는다. 남는 것은 커널의 `avc: denied` 한 줄뿐이고, 데몬이 등록될 때마다 한 번이다. NDK 쪽(`libs/binder/ndk/service_manager.cpp`)의 콜백은 libbinder 안의 `RegistrationWaiter`(`BnServiceCallback`)이므로 HAL이 vendor 프로그램이어도 binder 안정성 검사(`BpBinder::transact`)에는 걸리지 않는다.
 
 ### 결정과 구현
 
@@ -5037,5 +5050,7 @@ D26의 부품 가운데 이 호스트가 그대로 쓰는 것: 게스트 커널 
 
 ### 남은 것
 
-- 전원(`hal_power_default`), health(`hal_health_default`), 블루투스(`hal_bluetooth_default`) HAL도 같은 공유 클라이언트로 등록 알림을 기다리지만, 위 3에 따라 Android 16과 17의 정책은 servicemanager가 그 도메인을 부르는 것을 허락하지 않는다. 이미지 정책(`power.cil`, `bluetooth.cil`)에도 그 규칙이 없다. 이 변경은 hwcomposer의 규칙만 더하므로 세 HAL의 규칙은 따로 더해야 한다. 실기에서는 `avc: denied { call } ... scontext=u:r:servicemanager:s0 tcontext=u:r:hal_power_default:s0` 같은 거부가 나는지로 확인할 수 있다.
+- (처음 판단, 위 6으로 바로잡음) 전원, health, 블루투스 HAL 모두 콜백 규칙이 없다고 보았다. 실제로 없는 것은 전원 HAL뿐이다.
+- 후속 결정(`feat/hal-callback-policy`): 이미지 정책이 공유 클라이언트를 빌드하는 모든 HAL의 도메인에 콜백 규칙을 직접 준다. `power.cil`에 `hal_power_server`(고침)와 `hal_health_server`, `bluetooth.cil`에 `hal_bluetooth_server`, `gnss.cil`에 `hal_gnss_server`. health, 블루투스, GNSS의 줄은 플랫폼 규칙과 겹치지만, 플랫폼 매크로가 어떻게 쓰였는지에 기대지 않으려는 것이다(이번에 매크로를 거쳐 주는 규칙을 놓쳐 판단이 틀렸다). 같은 allow 줄이 두 번 있어도 컴파일된 정책은 받아들인다(AOSP의 202504 정책에도 `(allow servicemanager audioserver (binder (call transfer)))`가 두 번 있다). `make-image.py`의 `CHANNEL_CALLBACK_HALS`가 프로그램, 도메인, 정책 파일을 적고, `test_fr3_fr26_pr4_servicemanager_may_tell_every_channel_hal_the_daemon_is_registered`가 `dsa/guest/*/CMakeLists.txt`에서 공유 클라이언트를 빌드하는 프로그램을 찾아 모두 규칙이 있는지 본다. `check-image.py`는 만든 이미지의 정책에 다섯 줄 중 하나라도 없으면 거절한다.
+- 실기 확인: 전원 HAL의 거부는 `avc: denied { call } ... scontext=u:r:servicemanager:s0 tcontext=u:r:hal_power_default:s0 tclass=binder`로, 데몬이 등록될 때 한 번만 남는다(위 7). Development build 83(Android 17)에서 `dsa-power`가 부팅부터 "the control channel daemon is not there"만 남겼고 logcat에서 그 줄은 찾지 못했다. 한 번뿐인 줄이 logcat 버퍼에서 밀려났는지, 다른 까닭인지는 확인하지 않았다.
 - 실기 확인: 설치한 빌드에서 `logcat -s dsa-hwcomposer`가 `waiting for the service manager to report ...` 뒤 `subscribed to the control channel`을 남기고, `dsa-channeld`를 죽였을 때 1초를 기다리지 않고 다시 구독하며, `avc: denied`에 `servicemanager`가 주체인 `call`이 없는지 본다.
