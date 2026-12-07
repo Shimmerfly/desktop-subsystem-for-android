@@ -228,10 +228,24 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
     *shared.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
 }
 
+/// Rung each time a body says its local API listens ([`report_listening`]), in a process the
+/// SCM started or not, for whoever asked ([`ring_when_listening`]); nobody does in a real run.
+static LISTENING: OnceLock<dsa_host_core::queue::Bells> = OnceLock::new();
+
+/// Rings `bell` each time a service body in this process says its local API listens, also
+/// where the SCM did not start it and so cannot tell: a client run beside it waits on the
+/// bell for the pipe to be there.
+pub fn ring_when_listening(bell: &dsa_host_core::queue::Bell) {
+    LISTENING.get_or_init(Default::default).add(bell.clone());
+}
+
 /// Tells the SCM the service runs: called by the body once its local API listens, so that
 /// running means a client can connect ([`ServiceStartWatch`]). Does nothing in a process the
 /// SCM did not start, or once the service has reported itself stopped.
 pub fn report_listening() {
+    if let Some(listening) = LISTENING.get() {
+        listening.ring();
+    }
     let Some(shared) = STATE.get() else { return };
     let _order = shared.reporting.lock().unwrap_or_else(|e| e.into_inner());
     if shared.stopped.load(Ordering::Relaxed) || shared.stop.is_stopped() {
