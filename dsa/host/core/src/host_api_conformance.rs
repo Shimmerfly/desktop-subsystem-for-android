@@ -1339,7 +1339,11 @@ impl RunningService {
         let stop = Stop::new();
         let service = Arc::new(service);
         let flag = stop.clone();
-        let thread = thread::spawn(move || service.serve(listener, flag));
+        let thread = thread::spawn(move || {
+            if let Err(error) = service.serve(listener, flag) {
+                panic!("the service stopped taking connections: {error}");
+            }
+        });
         RunningService {
             stop,
             thread: Some(thread),

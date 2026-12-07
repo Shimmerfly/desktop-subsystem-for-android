@@ -265,7 +265,11 @@ grep -Fq 'trusted-key: ${{ needs.list.outputs.public_key || needs.published.outp
 
 # fr1_a_failing_macos_or_linux_build_never_stops_the_windows_installers
 for windows in installer installer-arm64 dev-installer; do
-    needs="$(job "$windows" | grep -m1 '^    needs:')"
+    # Read from the job's whole text, not through a pipe: grep -m1 stops at the first match,
+    # and awk, still writing a job longer than its buffer, then dies of SIGPIPE, which
+    # pipefail turns into a silent end of this script.
+    windows_job="$(job "$windows")"
+    needs="$(grep -m1 '^    needs:' <<<"$windows_job" || true)"
     [[ -n "$needs" ]] || fail "the $windows job was not found"
     if grep -Eq 'macos-package|linux-packages|unix-publish' <<<"$needs"; then
         fail "the $windows job waits for the macOS or Linux packages: $needs"

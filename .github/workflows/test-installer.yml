@@ -1454,6 +1454,50 @@ jobs:
           if (-not $restarted) { throw "DsaHost was not restarted after process termination" }
           Write-Host "DsaHost restarted successfully with new process ID $($newProc.Id)"
 
+      # nfr5: a service that reports itself stopped with an error comes back too, as on Linux
+      # (Restart=on-failure) and macOS (KeepAlive), and a stop someone asked for stays a stop.
+      # Without the configuration the service ends with its own error exit code, the same way
+      # any failure of its own ends it.
+      - name: nfr5_the_service_is_restarted_when_it_ends_with_an_error
+        run: |
+          $flag = sc.exe qfailureflag DsaHost | Out-String
+          Write-Host $flag
+          if ($flag -notmatch 'FAILURE_ACTIONS_ON_NONCRASH_FAILURES\s*:\s*TRUE') {
+            throw "DsaHost is restarted only when its process dies, not when it ends with an error"
+          }
+          Stop-Service DsaHost
+          (Get-Service DsaHost).WaitForStatus('Stopped', '00:01:00')
+          # Longer than the 5 seconds the failure actions wait before a restart.
+          Start-Sleep -Seconds 10
+          if ((Get-Service DsaHost).Status -ne 'Stopped') { throw "DsaHost came back after a stop someone asked for" }
+          $config = "$env:DATA_DIR\dsa-hostd.json"
+          $aside = "$env:DATA_DIR\dsa-hostd.json.aside"
+          Move-Item $config $aside
+          try {
+            sc.exe start DsaHost | Out-Host
+            $deadline = (Get-Date).AddSeconds(30)
+            $failed = $false
+            while ((Get-Date) -lt $deadline) {
+              $query = sc.exe query DsaHost | Out-String
+              if ($query -match 'STOPPED' -and $query -match 'SERVICE_EXIT_CODE\s*:\s*1\s') { $failed = $true; break }
+              Start-Sleep -Milliseconds 250
+            }
+            Write-Host $query
+            if (-not $failed) { throw "DsaHost without its configuration did not end with its error exit code" }
+          } finally {
+            Move-Item -Force $aside $config
+          }
+          $deadline = (Get-Date).AddSeconds(60)
+          while ((Get-Service DsaHost).Status -ne 'Running') {
+            if ((Get-Date) -gt $deadline) {
+              Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager' } -MaxEvents 10 -ErrorAction SilentlyContinue |
+                Format-List TimeCreated, Id, Message
+              throw "DsaHost stayed $((Get-Service DsaHost).Status) after it ended with an error"
+            }
+            Start-Sleep -Seconds 1
+          }
+          Write-Host "DsaHost was restarted after it ended with an error"
+
       - name: nfr5_standard_user_can_start_service_but_cannot_stop_it
         run: |
           $sd = sc.exe sdshow DsaHost | Out-String
@@ -1596,6 +1640,10 @@ jobs:
           }
           function Invoke-Step([string] $what, [string] $log, [string[]] $arguments) {
             Write-Host "== $what"
+            # nfr5: as on a service an earlier package installed, which has no restart after
+            # an error exit; every one of these puts it back.
+            sc.exe failureflag DsaHost 0 | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "clearing the service's failure flag failed" }
             $p = Start-Process msiexec -Wait -PassThru -ArgumentList ($arguments + @('/qn', '/l*v', $log))
             if ($p.ExitCode -notin 0, 3010) {
               Select-String -Path $log -Pattern 'Error 27|Return value 3' | Select-Object -First 20 | ForEach-Object { $_.Line }
@@ -1619,6 +1667,11 @@ jobs:
             if ($entries.Count -ne 1) { throw "after $what $($entries.Count) entries are in the list of installed programs" }
             & "$env:PROGRAM_DIR\dsa.exe" status
             if ($LASTEXITCODE -ne 0) { throw "after $what dsa status failed" }
+            $flag = sc.exe qfailureflag DsaHost | Out-String
+            if ($flag -notmatch 'FAILURE_ACTIONS_ON_NONCRASH_FAILURES\s*:\s*TRUE') {
+              Write-Host $flag
+              throw "after $what the service is not restarted when it ends with an error"
+            }
             Write-Host "$what kept the service and the data"
           }
           function Build-Again {
@@ -1711,6 +1764,10 @@ jobs:
             New-Item -Force $key | Out-Null
             New-ItemProperty -Path $key -Name ElementName -Value 'Another Program' -Force | Out-Null
           }
+          # nfr5: the service as an earlier package installed it, without a restart after an
+          # error exit. The upgrade must add it.
+          sc.exe failureflag DsaHost 0 | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "clearing the service's failure flag failed" }
           Copy-Item .scratch\update-staged\program.json, .scratch\update-staged\program.json.sig $env:MIRROR
           $out = & "$env:PROGRAM_DIR\dsa.exe" update --wait --timeout 600 2>&1
           $code = $LASTEXITCODE
@@ -1739,6 +1796,11 @@ jobs:
           if ($service.Status -ne 'Running') { throw "DsaHost is $($service.Status) after the update" }
           $log = Get-Content "$env:DATA_DIR\logs\dsa-hostd.log"
           if (-not ($log -match '^dsa-hostd 0\.0\.10:')) { throw "the service did not restart as 0.0.10" }
+          $flag = sc.exe qfailureflag DsaHost | Out-String
+          Write-Host $flag
+          if ($flag -notmatch 'FAILURE_ACTIONS_ON_NONCRASH_FAILURES\s*:\s*TRUE') {
+            throw "after the upgrade the service is not restarted when it ends with an error"
+          }
           # The upgrade stayed in the folders chosen at installation.
           $path = (Get-CimInstance Win32_Service -Filter "Name='DsaHost'").PathName
           Write-Host $path

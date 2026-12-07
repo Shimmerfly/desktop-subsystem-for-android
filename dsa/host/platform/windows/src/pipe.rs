@@ -744,7 +744,16 @@ impl LocalListener for NamedPipeListener {
                 Ok(who) => who,
                 // Gone before it could be asked who it is: the next client is waited for.
                 Err(error) if is_closed_pipe(&error) => continue,
-                Err(error) => return Err(error.into()),
+                // Windows could not say who it is (its process ended between the connect and
+                // the question, say). That concerns this client alone: it is turned away, its
+                // instance closed with it, and the next client is waited for. The listener
+                // itself is fine, and its caller never hears of it.
+                Err(error) => {
+                    eprintln!(
+                        "a pipe client was turned away: who it is could not be read ({error})"
+                    );
+                    continue;
+                }
             };
             let stream = PipeStream::new(instance)?;
             return Ok((

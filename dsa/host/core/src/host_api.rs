@@ -3639,9 +3639,21 @@ impl HostApiService {
     }
 
     /// Accepts connections until `stop` is set, serving each on its own thread. The accept
-    /// waits with no time limit and the stop ends it at once. A failed accept is logged and
-    /// the loop goes on; only `stop`, or a listener that reports itself closed, ends it.
-    pub fn serve(self: Arc<Self>, mut listener: Box<dyn LocalListener>, stop: Stop) {
+    /// waits with no time limit and the stop ends it at once; so does a listener that reports
+    /// itself closed, and either ends with `Ok`.
+    ///
+    /// Any other failed accept is the listener's own (a client that left or could not be
+    /// identified never reaches here): it could not take the next connection at all, most
+    /// likely because the process ran out of handles or descriptors. The connection that came
+    /// waits in the listener, so trying again at once fails again. The loop instead sleeps
+    /// until one of the connections it serves ends and gives back what it held, then tries
+    /// again ([`crate::accept_wait`]). With none open, nothing it serves can give anything
+    /// back: it returns the error, and the service ends with that failure.
+    pub fn serve(
+        self: Arc<Self>,
+        mut listener: Box<dyn LocalListener>,
+        stop: Stop,
+    ) -> Result<(), TransportError> {
         // Nothing uses the Google Play folders yet: what a stopped run left there goes, and so do
         // the packages a DSA from before kept.
         if let Some(source) = &self.gapps {
@@ -3657,10 +3669,16 @@ impl HostApiService {
             }
         }
         let _closing = stop.close_on_stop(listener.closer());
+        let held = crate::accept_wait::Held::new();
+        let _waking = stop.close_on_stop(held.closer());
         while !stop.is_stopped() {
+            let mark = held.mark();
             match listener.accept(None) {
                 Ok((connection, peer)) => {
                     let service = Arc::clone(&self);
+                    // Counted until the connection is dropped, for a listener that fails
+                    // until one ends.
+                    let hold = held.hold();
                     // The stop ends the connection's waits too, so a stream it carries ends at
                     // once rather than with its client.
                     let closing = connection
@@ -3671,6 +3689,7 @@ impl HostApiService {
                         thread::Builder::new()
                             .name("dsa-host-api".into())
                             .spawn(move || {
+                                let _hold = hold;
                                 let _closing = closing;
                                 let _ =
                                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3682,16 +3701,30 @@ impl HostApiService {
                     }
                 }
                 Err(_) if stop.is_stopped() => break,
+                Err(TransportError::Closed) => {
+                    eprintln!(
+                        "local API: the listener has ended, so no connection is taken any more"
+                    );
+                    break;
+                }
                 Err(error) => {
+                    use crate::accept_wait::Release;
                     eprintln!("local API: accepting a connection failed: {error}");
-                    if error == TransportError::Closed
-                        || stop.wait_timeout(Duration::from_millis(200))
-                    {
-                        break;
+                    match held.wait_for_release(mark) {
+                        Release::Released => {}
+                        Release::Ended => break,
+                        Release::NothingHeld => {
+                            eprintln!(
+                                "local API: no connection is open whose end could give back what \
+                                 the listener lacks, so the service stops with the failure"
+                            );
+                            return Err(error);
+                        }
                     }
                 }
             }
         }
+        Ok(())
     }
 
     /// Serves one client until it disconnects or breaks the protocol.
