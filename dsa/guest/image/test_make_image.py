@@ -12470,7 +12470,9 @@ class SystemScreensTests(unittest.TestCase):
             # In place of the published app: nothing of it is taken out, and it is not a default app.
             self.assertEqual(app["replaces"], [])
             self.assertNotIn(app, make_image.default_apps())
-        self.assertTrue(make_image.replaced_by_default_apps("SYSTEM_EXT/priv-app/Settings/oat/x86_64/Settings.odex"))
+        # Its compiled code is not taken out with a replaced app's: the image compiles it again
+        # for the new APK's dex, as the published build compiled it.
+        self.assertFalse(make_image.replaced_by_default_apps("SYSTEM_EXT/priv-app/Settings/oat/x86_64/Settings.odex"))
 
     def test_fr34_the_image_check_refuses_a_published_system_screen(self):
         # No record: the image may carry the published AOSP app.
