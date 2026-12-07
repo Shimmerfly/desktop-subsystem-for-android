@@ -11,6 +11,7 @@ use dsa_host_core::accessibility::{
     ActionRequest, Collection, CollectionItem, Node, NodeAction, NodeRange, NodeStates, TreeUpdate,
 };
 use dsa_host_core::follower::ServiceStarts;
+use dsa_host_core::queue::Bell;
 use dsa_host_core::tasks::Bounds;
 use dsa_host_core::ui_language::UiLanguage;
 use dsa_host_core::ui_text::caption::back_name;
@@ -1102,12 +1103,14 @@ fn fr18_text_reads_by_character_word_and_line() {
     assert_eq!(Unit::from_boundary(5), Unit::Line);
 }
 
-/// A service that is never there, which counts how often it is dialled.
-struct Counting(Arc<AtomicUsize>);
+/// A service that is never there, which counts how often it is dialled and rings its bell
+/// after each.
+struct Counting(Arc<AtomicUsize>, Bell);
 
 impl Connector for Counting {
     fn connect(&mut self, _: Duration) -> Result<Box<dyn Connection>, TransportError> {
         self.0.fetch_add(1, Ordering::SeqCst);
+        self.1.ring();
         Err(TransportError::Closed)
     }
 }
@@ -1126,23 +1129,30 @@ impl ServiceStarts for StartsByHand {
     }
 }
 
-fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
+/// Waits up to `limit` for `done`, looking again each time `bell` rings.
+fn wait_until(limit: Duration, bell: &Bell, done: impl Fn() -> bool) -> bool {
     let until = Instant::now() + limit;
-    while Instant::now() < until {
-        if done() {
-            return true;
+    let mut seen = 0;
+    while !done() {
+        // The bell's wait returns at the deadline too, so the deadline is looked at here.
+        if Instant::now() >= until {
+            return false;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        bell.wait_until(&mut seen, Some(until));
     }
-    done()
+    true
 }
 
 #[test]
 fn fr18_no_client_no_requests() {
     let dials = Arc::new(AtomicUsize::new(0));
+    let dialled = Bell::new();
     let connect: ApiConnect = {
         let dials = Arc::clone(&dials);
-        Arc::new(move || Box::new(Counting(Arc::clone(&dials))) as Box<dyn Connector>)
+        let dialled = dialled.clone();
+        Arc::new(move || {
+            Box::new(Counting(Arc::clone(&dials), dialled.clone())) as Box<dyn Connector>
+        })
     };
     let shared = Shared::new(
         Access::new(UiLanguage::English, Duration::from_millis(300)),
@@ -1169,7 +1179,7 @@ fn fr18_no_client_no_requests() {
     // A client reads into the window: the service is asked for the task's tree.
     let task = Access::wants_tree(Object::Window(TASK), "GetChildren", None).unwrap();
     shared.asked(task);
-    assert!(wait_until(Duration::from_secs(3), || dials
+    assert!(wait_until(Duration::from_secs(3), &dialled, || dials
         .load(Ordering::SeqCst)
         >= 1));
     // Nobody asks again and nobody listens: after the grace the watch ends and stops
@@ -1192,9 +1202,13 @@ fn fr18_no_client_no_requests() {
 #[test]
 fn fr18_a_listening_client_keeps_the_tree() {
     let dials = Arc::new(AtomicUsize::new(0));
+    let dialled = Bell::new();
     let connect: ApiConnect = {
         let dials = Arc::clone(&dials);
-        Arc::new(move || Box::new(Counting(Arc::clone(&dials))) as Box<dyn Connector>)
+        let dialled = dialled.clone();
+        Arc::new(move || {
+            Box::new(Counting(Arc::clone(&dials), dialled.clone())) as Box<dyn Connector>
+        })
     };
     let shared = Shared::new(
         Access::new(UiLanguage::English, Duration::from_millis(200)),
@@ -1213,14 +1227,16 @@ fn fr18_a_listening_client_keeps_the_tree() {
     shared.set_listeners(true);
     assert!(shared.listening());
     shared.asked(TASK);
-    assert!(wait_until(Duration::from_secs(3), || dials
+    assert!(wait_until(Duration::from_secs(3), &dialled, || dials
         .load(Ordering::SeqCst)
         >= 1));
     // Past the grace the watch still runs, so it dials again once the service starts.
     std::thread::sleep(Duration::from_millis(500));
     start.send(()).unwrap();
     assert!(
-        wait_until(Duration::from_secs(3), || dials.load(Ordering::SeqCst) >= 2),
+        wait_until(Duration::from_secs(3), &dialled, || dials
+            .load(Ordering::SeqCst)
+            >= 2),
         "the watch kept trying"
     );
     // Accessibility goes off: every watch ends.

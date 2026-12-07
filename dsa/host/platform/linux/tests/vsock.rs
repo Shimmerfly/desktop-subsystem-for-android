@@ -47,7 +47,7 @@ fn pr1_a_connection_from_a_guest_no_session_runs_is_closed() {
     let mut other = hub.listener(0x0044_5341, false);
     let mut stream = VsockStream::connect(VMADDR_CID_LOCAL, port, Duration::from_secs(5)).unwrap();
     let mut byte = [0u8; 1];
-    std::thread::sleep(Duration::from_millis(200));
+    // The read waits for the hub to close the connection, and then reads its end.
     let _ = stream.write_all(b"x");
     assert_eq!(stream.read(&mut byte).unwrap_or(0), 0);
     assert!(matches!(

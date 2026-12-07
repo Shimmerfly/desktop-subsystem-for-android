@@ -130,7 +130,6 @@ use dsa_host_core::gapps::md5::{hex, Md5};
 use dsa_host_core::gapps::package::fixture as build;
 use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::HostApiClient;
-use dsa_host_unix::socket::UnixLocalConnector;
 
 /// The init scripts that put the images in the system, and the add-on disk they come from.
 const SCRIPTS: &[&str] = &["dsa-arm-translation.rc", "dsa-gapps.rc", "dsa-addons.rc"];
@@ -362,19 +361,11 @@ fn console_logs() -> String {
 }
 
 fn client(socket: &Path, wait: Duration) -> HostApiClient {
-    let mut connector = UnixLocalConnector {
-        path: socket.to_path_buf(),
-    };
-    let deadline = Instant::now() + wait;
-    loop {
-        match HostApiClient::connect(&mut connector, "overlays-test", Duration::from_secs(30)) {
-            Ok(client) => return client,
-            Err(why) if Instant::now() >= deadline => {
-                panic!("the service did not answer on {}: {why}", socket.display())
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(250)),
-        }
-    }
+    boot_check::client(socket, "overlays-test", wait)
+}
+
+fn wait_for_stop(socket: &Path, limit: Duration, or_up_again: bool) -> Result<(), String> {
+    boot_check::wait_for_stop(socket, "overlays-test", limit, or_up_again)
 }
 
 /// Keeps every line of the guest log in `log` while Android runs. A boot ends the watch, so
@@ -1616,16 +1607,16 @@ fn arm_app_run_problems(adb: &Adb, apk: &Path, dir: &Path, problems: &mut Vec<St
         .shell(&format!("am start -W -n {PROBE_ACTIVITY} 2>&1"))
         .unwrap_or_else(|why| why);
     let _ = std::fs::write(dir.join("arm-probe-start.txt"), &started);
-    let until = Instant::now() + PROBE_WAIT;
-    while Instant::now() < until {
-        let seen = adb
-            .shell(&format!("logcat -d -s {PROBE_TAG}"))
-            .unwrap_or_default();
-        if seen.contains(PROBE_LINE) {
-            break;
-        }
-        std::thread::sleep(Duration::from_secs(2));
-    }
+    // logcat prints what the log holds, then follows it, and ends at the first line that
+    // matches (-m 1 with -e): the probe's line, now or once it comes. Past the wait adb is
+    // stopped, and the log read below says what happened instead.
+    let _ = adb.run_for(
+        &[
+            "shell",
+            &format!("logcat -s {PROBE_TAG} -m 1 -e '{PROBE_LINE}'"),
+        ],
+        PROBE_WAIT,
+    );
     std::thread::sleep(PROBE_SETTLE);
     let log = adb
         .shell("logcat -d -b main -b system -b crash")
@@ -2394,24 +2385,8 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
         fail(format!("stopping Android: {why}"), &service, &log);
     }
     // Stopped, or on its way up again when something asked for it to start before this looked.
-    let stop_until = Instant::now() + Duration::from_secs(120);
-    let mut left = false;
-    loop {
-        use dsa_host_core::session::SessionState;
-        match api.status() {
-            Ok(status) if status.state == SessionState::Stopped => break,
-            Ok(status) if left && status.state == SessionState::Starting => break,
-            Ok(status) if Instant::now() < stop_until => {
-                left |= status.state == SessionState::Stopping;
-                std::thread::sleep(Duration::from_secs(1))
-            }
-            Ok(status) => fail(
-                format!("Android did not stop: it is {:?}", status.state),
-                &service,
-                &log,
-            ),
-            Err(why) => fail(format!("reading the status: {why}"), &service, &log),
-        }
+    if let Err(why) = wait_for_stop(&socket, Duration::from_secs(120), true) {
+        fail(why, &service, &log);
     }
     eprintln!("{} s: Android stopped", started.elapsed().as_secs());
     let boot = deadline
@@ -2821,24 +2796,8 @@ fn boot_with_google_play(
     if let Err(why) = api.stop() {
         fail(format!("stopping Android: {why}"), &service, &log);
     }
-    let stop_until = Instant::now() + Duration::from_secs(120);
-    let mut left = false;
-    loop {
-        use dsa_host_core::session::SessionState;
-        match api.status() {
-            Ok(status) if status.state == SessionState::Stopped => break,
-            Ok(status) if left && status.state == SessionState::Starting => break,
-            Ok(status) if Instant::now() < stop_until => {
-                left |= status.state == SessionState::Stopping;
-                std::thread::sleep(Duration::from_secs(1))
-            }
-            Ok(status) => fail(
-                format!("Android did not stop: it is {:?}", status.state),
-                &service,
-                &log,
-            ),
-            Err(why) => fail(format!("reading the status: {why}"), &service, &log),
-        }
+    if let Err(why) = wait_for_stop(&socket, Duration::from_secs(120), true) {
+        fail(why, &service, &log);
     }
     let boot = deadline
         .saturating_duration_since(Instant::now())
@@ -3046,27 +3005,27 @@ const KERNEL_REPORT_WAIT: Duration = Duration::from_secs(60);
 fn kernel_memory_report(adb: &Adb, dir: &Path) -> Result<Vec<String>, String> {
     let property = memory_check::KERNEL_REPORT_PROPERTY;
     adb.shell(&format!("setprop {property} 0; setprop {property} 1"))?;
-    let until = Instant::now() + KERNEL_REPORT_WAIT;
-    let mut log = String::new();
-    loop {
-        if let Ok(text) = adb.shell("logcat -d -b kernel") {
-            log = text;
-        }
-        if let Some(lines) = memory_check::kernel_report(&log) {
-            let _ = std::fs::write(dir.join("memory-kernel-log.txt"), &log);
+    // logcat prints what the kernel log holds, then follows it, and ends at the first line
+    // that closes a report (-m 1 with -e): now, or once the guest writes it. Past the wait adb
+    // is stopped, and the log read below says what happened instead.
+    let end = format!("{}end", memory_check::KERNEL_REPORT_MARK);
+    let _ = adb.run_for(
+        &["shell", &format!("logcat -b kernel -m 1 -e '{end}'")],
+        KERNEL_REPORT_WAIT,
+    );
+    let log = adb.shell("logcat -d -b kernel").unwrap_or_default();
+    let _ = std::fs::write(dir.join("memory-kernel-log.txt"), &log);
+    match memory_check::kernel_report(&log) {
+        Some(lines) => {
             let _ = std::fs::write(dir.join("memory-kernel.txt"), lines.join("\n"));
-            return Ok(lines);
+            Ok(lines)
         }
-        if Instant::now() >= until {
-            let _ = std::fs::write(dir.join("memory-kernel-log.txt"), &log);
-            return Err(format!(
-                "the guest wrote no whole report to the kernel log within {} s of {property} \
-                 set to 1 (dsa_memory_report in dsa-channeld.rc; look in memory-kernel-log.txt \
-                 for its lines and for an avc denial of dsa_memory_report)",
-                KERNEL_REPORT_WAIT.as_secs()
-            ));
-        }
-        std::thread::sleep(Duration::from_secs(2));
+        None => Err(format!(
+            "the guest wrote no whole report to the kernel log within {} s of {property} set \
+             to 1 (dsa_memory_report in dsa-channeld.rc; look in memory-kernel-log.txt for its \
+             lines and for an avc denial of dsa_memory_report)",
+            KERNEL_REPORT_WAIT.as_secs()
+        )),
     }
 }
 
@@ -3181,21 +3140,38 @@ fn one_window_readings(boot: &mut GooglePlayBoot, name: &str) -> Vec<memory_chec
         "{} s: opening {MEMORY_APP}",
         boot.started.elapsed().as_secs()
     );
+    // Watched before the launch, so the task's appearance is not missed.
+    let mut watch = match client(&boot.socket, Duration::from_secs(10)).watch_tasks() {
+        Ok(watch) => watch,
+        Err(why) => boot.fail(format!("listing the tasks: {why}")),
+    };
+    let mut open: std::collections::BTreeMap<i32, String> = watch
+        .current()
+        .tasks
+        .iter()
+        .map(|t| (t.task_id, t.package_name.clone()))
+        .collect();
     if let Err(why) = boot.api.launch_app(MEMORY_APP) {
         boot.fail(format!("opening {MEMORY_APP}: {why}"));
     }
     let until = Instant::now() + MEMORY_APP_WAIT;
-    loop {
-        match boot.api.tasks() {
-            Ok(list) if list.tasks.iter().any(|t| t.package_name == MEMORY_APP) => break,
-            Ok(_) if Instant::now() < until => std::thread::sleep(Duration::from_secs(1)),
-            Ok(list) => {
-                let open: Vec<String> = list.tasks.into_iter().map(|t| t.package_name).collect();
-                boot.fail(format!(
-                    "{MEMORY_APP}'s task did not appear within {} s; the tasks are {open:?}",
-                    MEMORY_APP_WAIT.as_secs()
-                ))
+    while !open.values().any(|package| package == MEMORY_APP) {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            let open: Vec<&String> = open.values().collect();
+            boot.fail(format!(
+                "{MEMORY_APP}'s task did not appear within {} s; the tasks are {open:?}",
+                MEMORY_APP_WAIT.as_secs()
+            ))
+        }
+        match watch.next(left) {
+            Ok(Some(dsa_host_core::tasks::TaskEvent::Updated(task))) => {
+                open.insert(task.task_id, task.package_name);
             }
+            Ok(Some(dsa_host_core::tasks::TaskEvent::Removed { task_id })) => {
+                open.remove(&task_id);
+            }
+            Ok(_) => {}
             Err(why) => boot.fail(format!("listing the tasks: {why}")),
         }
     }
@@ -3253,7 +3229,6 @@ const DIRECT_MAPPED_DISK_WAIT: Duration = Duration::from_secs(900);
 
 /// Stops Android and starts it again in the same service, and connects adb again.
 fn restart_android(boot: &mut GooglePlayBoot, within: Duration, why: &str) {
-    use dsa_host_core::session::SessionState;
     eprintln!(
         "{} s: starting Android again {why}",
         boot.started.elapsed().as_secs()
@@ -3261,14 +3236,8 @@ fn restart_android(boot: &mut GooglePlayBoot, within: Duration, why: &str) {
     if let Err(error) = boot.api.stop() {
         boot.fail(format!("stopping Android: {error}"));
     }
-    let stop_until = Instant::now() + Duration::from_secs(120);
-    loop {
-        match boot.api.status() {
-            Ok(status) if status.state == SessionState::Stopped => break,
-            Ok(_) if Instant::now() < stop_until => std::thread::sleep(Duration::from_secs(1)),
-            Ok(status) => boot.fail(format!("Android did not stop: it is {:?}", status.state)),
-            Err(error) => boot.fail(format!("reading the status: {error}")),
-        }
+    if let Err(error) = wait_for_stop(&boot.socket, Duration::from_secs(120), false) {
+        boot.fail(error);
     }
     let started = boot.started;
     if let Err(error) = boot.api.ensure_running(
@@ -3348,15 +3317,12 @@ fn nfr1_nfr2_the_direct_mapped_disks_are_measured_against_the_cached_ones_on_the
         .join(format!("{version}.img"));
     let record = copy.with_extension("img.json");
     let waited = Instant::now();
-    while !record.exists() {
-        if waited.elapsed() > DIRECT_MAPPED_DISK_WAIT {
-            boot.fail(format!(
-                "the service did not make and check the direct-mapped system disk {} within {} s",
-                copy.display(),
-                DIRECT_MAPPED_DISK_WAIT.as_secs()
-            ));
-        }
-        std::thread::sleep(Duration::from_secs(5));
+    if !boot_check::wait_for_path(&record, waited + DIRECT_MAPPED_DISK_WAIT) {
+        boot.fail(format!(
+            "the service did not make and check the direct-mapped system disk {} within {} s",
+            copy.display(),
+            DIRECT_MAPPED_DISK_WAIT.as_secs()
+        ));
     }
     let made_in = waited.elapsed();
     let (_, before) = dsa_host_core::direct_mapped_disk::file_sha256(&copy).unwrap();
@@ -3490,15 +3456,8 @@ fn nfr1_nfr2_the_direct_mapped_disks_are_measured_against_the_cached_ones_on_the
     if let Err(why) = boot.api.stop() {
         boot.fail(format!("stopping Android: {why}"));
     }
-    let stop_until = Instant::now() + Duration::from_secs(120);
-    loop {
-        use dsa_host_core::session::SessionState;
-        match boot.api.status() {
-            Ok(status) if status.state == SessionState::Stopped => break,
-            Ok(_) if Instant::now() < stop_until => std::thread::sleep(Duration::from_secs(1)),
-            Ok(status) => boot.fail(format!("Android did not stop: it is {:?}", status.state)),
-            Err(why) => boot.fail(format!("reading the status: {why}")),
-        }
+    if let Err(why) = wait_for_stop(&boot.socket, Duration::from_secs(120), false) {
+        boot.fail(why);
     }
     boot.settings["direct_mapped_images"] = serde_json::Value::Bool(false);
     std::fs::write(&boot.config, boot.settings.to_string()).unwrap();
@@ -3667,14 +3626,17 @@ fn nfr1_the_memory_with_google_play_and_one_app_window_is_measured_on_the_booted
             .shell("logcat -d -b kernel -b main -v monotonic")
             .unwrap_or_default()
     };
-    let mut log = guest_log();
-    while memory_check::writeback_runs(&log).is_empty()
-        && !memory_check::no_backing_file(&log)
-        && closed.elapsed() < MEMORY_WRITEBACK_WAIT
-    {
-        std::thread::sleep(Duration::from_secs(5));
-        log = guest_log();
-    }
+    // logcat prints what the logs hold, then follows them, and ends at the first line of a
+    // writeback or of zram having no backing device (-m 1 with -e): now, or once it comes.
+    // Past the wait adb is stopped, and the log read after the readings says what happened.
+    let _ = boot.adb.run_for(
+        &[
+            "shell",
+            "logcat -b kernel -b main -v monotonic -m 1 -e \
+             'zram writeback: wrote |zram has no backing |cannot read zram.s backing device'",
+        ],
+        MEMORY_WRITEBACK_WAIT.saturating_sub(closed.elapsed()),
+    );
     // The reclaim and the rereport after the writeback settle before the readings.
     std::thread::sleep(MEMORY_EVERY);
     let mut idle_readings = Vec::new();
