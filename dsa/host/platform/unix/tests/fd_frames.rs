@@ -75,11 +75,13 @@ fn nfr5_a_quiet_connection_times_out_and_a_closed_one_says_so() {
 fn fr3_a_connection_closed_after_its_end_was_read_ends_it_for_the_peer() {
     let (a, mut peer) = UnixStream::pair().unwrap();
     let mut window_manager = FdConnection::new(a).unwrap();
+    // The timeout goes on before either end is shut: macOS refuses socket options
+    // (`EINVAL`) on a socket shut in both directions, which `peer` is once the end arrives.
+    peer.set_read_timeout(Some(WAIT)).unwrap();
     peer.shutdown(std::net::Shutdown::Write)
         .expect("half close");
     assert_eq!(window_manager.recv(Some(WAIT)), Err(TransportError::Closed));
     window_manager.close();
-    peer.set_read_timeout(Some(WAIT)).unwrap();
     let mut byte = [0u8; 1];
     assert_eq!(
         peer.read(&mut byte).expect("the end, not a timeout"),

@@ -150,6 +150,11 @@ fn fr3_a_unix_connection_closed_after_its_end_was_read_ends_it_for_the_client() 
     let mut listener = UnixLocalListener::bind(&path, 0o600).unwrap();
     let mut client = std::os::unix::net::UnixStream::connect(&path).expect("connect");
     let (mut server, _) = listener.accept(Some(Duration::from_secs(5))).unwrap();
+    // The timeout goes on before either end is shut: macOS refuses socket options
+    // (`EINVAL`) on a socket shut in both directions, which `client` is once the end arrives.
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     client
         .shutdown(std::net::Shutdown::Write)
         .expect("half close");
@@ -158,9 +163,6 @@ fn fr3_a_unix_connection_closed_after_its_end_was_read_ends_it_for_the_client() 
         Err(dsa_transport::TransportError::Closed)
     );
     server.close();
-    client
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
     let mut byte = [0u8; 1];
     assert_eq!(
         client.read(&mut byte).expect("the end, not a timeout"),
