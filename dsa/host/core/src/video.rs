@@ -54,6 +54,7 @@ use dsa_protocol::handshake::{host_accept_open, local_hello};
 use dsa_protocol::{decode, encode};
 use dsa_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
+use crate::accept_wait;
 use crate::video_keyframe::{inline_parameter_sets, Admit, KeyframeGate, MAX_SKIPPED};
 use crate::video_layout::nv12_holds_no_picture;
 use crate::video_restore::Restore;
@@ -1521,9 +1522,10 @@ fn run_stream(
 
 /// Accepts connections on `listener` until `stop` is set, and runs each on a thread of its
 /// own, at most [`MAX_DECODERS`] at once. `log` takes a line for each connection that ends on
-/// an error. A listener that fails (the guest's VM went away) is tried again a second later.
-/// Each time the last running connection ends, its decoder already closed, `decoders` hears
-/// it ([`VideoDecoders::all_closed`]).
+/// an error. A listener that fails sleeps until it can accept again
+/// ([`accept_wait::accept_until_stopped`]): for the guest's VM, until the VM changes; otherwise
+/// until one of its decoders ends. Each time the last running connection ends, its decoder
+/// already closed, `decoders` hears it ([`VideoDecoders::all_closed`]).
 pub fn serve(
     mut listener: Box<dyn Listener>,
     decoders: Arc<dyn VideoDecoders>,
@@ -1532,56 +1534,56 @@ pub fn serve(
     log: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
     let running = Arc::new(AtomicUsize::new(0));
-    let _closing = stop.close_on_stop(listener.closer());
-    while !stop.is_stopped() {
-        let mut connection = match listener.accept(None) {
-            Ok(connection) => connection,
-            Err(error) => {
-                if stop.is_stopped() {
-                    break;
-                }
-                log(&format!(
-                    "video: the video port took no connection: {error}"
-                ));
-                if error == TransportError::Closed || stop.wait_timeout(Duration::from_secs(1)) {
-                    break;
-                }
-                continue;
-            }
-        };
-        if running.load(Ordering::SeqCst) >= MAX_DECODERS {
+    let ended = accept_wait::accept_until_stopped(
+        &mut *listener,
+        &stop,
+        |error| {
             log(&format!(
-                "video: refused a decoder; {MAX_DECODERS} are already running"
-            ));
-            connection.close();
-            continue;
-        }
-        running.fetch_add(1, Ordering::SeqCst);
-        let (decoders, build, counter, log) = (
-            Arc::clone(&decoders),
-            build.clone(),
-            Arc::clone(&running),
-            Arc::clone(&log),
-        );
-        let spawned = thread::Builder::new()
-            .name("dsa-video".into())
-            .spawn(move || {
-                let end = serve_connection_logged(
-                    connection,
-                    decoders.as_ref(),
-                    &build,
-                    &|line: &str| log(line),
-                );
-                if let VideoEnd::Failed(why) = end {
-                    log(&format!("video: a decoder ended: {why}"));
-                }
-                // The connection's decoder was dropped when serve_connection returned.
-                if counter.fetch_sub(1, Ordering::SeqCst) == 1 {
-                    decoders.all_closed();
-                }
-            });
-        if spawned.is_err() {
-            running.fetch_sub(1, Ordering::SeqCst);
-        }
+                "video: the video port took no connection: {error}"
+            ))
+        },
+        |mut connection, hold| {
+            if running.load(Ordering::SeqCst) >= MAX_DECODERS {
+                log(&format!(
+                    "video: refused a decoder; {MAX_DECODERS} are already running"
+                ));
+                connection.close();
+                return;
+            }
+            running.fetch_add(1, Ordering::SeqCst);
+            let (decoders, build, counter, log) = (
+                Arc::clone(&decoders),
+                build.clone(),
+                Arc::clone(&running),
+                Arc::clone(&log),
+            );
+            let spawned = thread::Builder::new()
+                .name("dsa-video".into())
+                .spawn(move || {
+                    let _hold = hold;
+                    let end = serve_connection_logged(
+                        connection,
+                        decoders.as_ref(),
+                        &build,
+                        &|line: &str| log(line),
+                    );
+                    if let VideoEnd::Failed(why) = end {
+                        log(&format!("video: a decoder ended: {why}"));
+                    }
+                    // The connection's decoder was dropped when serve_connection returned.
+                    if counter.fetch_sub(1, Ordering::SeqCst) == 1 {
+                        decoders.all_closed();
+                    }
+                });
+            if spawned.is_err() {
+                running.fetch_sub(1, Ordering::SeqCst);
+            }
+        },
+    );
+    if let Err(error) = ended {
+        log(&format!(
+            "video: the video port takes no more connections: no decoder is open whose end \
+             could give back what it lacks ({error})"
+        ));
     }
 }

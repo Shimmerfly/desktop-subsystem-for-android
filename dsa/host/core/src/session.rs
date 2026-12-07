@@ -5131,75 +5131,92 @@ impl Session {
 /// How long a connection on the log port may take to pass the handshake.
 const LOG_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Accepts on the log port until the session's port stop. A listener that fails sleeps until it
+/// can accept again ([`crate::accept_wait::accept_until_stopped`]): for the guest's VM, until
+/// the VM changes; otherwise until one of its connections ends.
 fn accept_log_connections(
     mut listener: Box<dyn Listener>,
     shared: Arc<Shared>,
     commands: Sender<Command>,
     hello: control::Hello,
 ) {
-    let mut reported = false;
+    // A failure is said once, until a connection comes again.
+    let reported = std::cell::Cell::new(false);
     let stop = shared.log_port_stop.clone();
-    let _closing = stop.close_on_stop(listener.closer());
-    while !stop.is_stopped() {
-        let mut connection = match listener.accept(None) {
-            Ok(connection) => connection,
-            Err(error) => {
-                if stop.is_stopped() {
-                    break;
-                }
-                if !reported {
-                    eprintln!("guest log: accepting on the log port failed: {error}");
-                    reported = true;
-                }
-                if error == TransportError::Closed || stop.wait_timeout(Duration::from_secs(1)) {
-                    break;
-                }
-                continue;
+    let ended = crate::accept_wait::accept_until_stopped(
+        &mut *listener,
+        &stop,
+        |error| {
+            if !reported.replace(true) {
+                eprintln!("guest log: accepting on the log port failed: {error}");
             }
-        };
-        reported = false;
-        let secret = shared
-            .boot_secret
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let Some(secret) = secret else {
-            connection.close();
-            continue;
-        };
-        let (shared, commands, hello) = (Arc::clone(&shared), commands.clone(), hello.clone());
-        let spawned = thread::Builder::new()
-            .name("dsa-guest-log-connection".into())
-            .spawn(move || {
-                let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if let Err(error) = dsa_protocol::handshake::host_accept(
-                        connection.as_mut(),
-                        &hello,
-                        &secret,
-                        LOG_HANDSHAKE_TIMEOUT,
-                    ) {
-                        connection.close();
-                        eprintln!("guest log: refused a connection on the log port: {error}");
-                        return;
-                    }
-                    let stop = || shared.log_port_stop.is_stopped();
-                    let ended = serve_log_connection(connection.as_mut(), &stop, &mut |message| {
-                        deliver_log(&shared, &commands, message)
-                    });
-                    if let Err(why) = ended {
-                        eprintln!(
-                            "guest log: closed the log connection, which sent {why}; the control \
-                             channel goes on"
-                        );
-                    }
-                }));
-                if served.is_err() {
-                    eprintln!("guest log: a log connection failed; the control channel goes on");
+        },
+        |connection, hold| {
+            reported.set(false);
+            serve_log_port_connection(connection, hold, &shared, &commands, &hello);
+        },
+    );
+    if let Err(error) = ended {
+        eprintln!(
+            "guest log: the log port takes no more connections: none is open whose end could \
+             give back what it lacks ({error})"
+        );
+    }
+}
+
+/// Serves one connection of the log port on a thread of its own, counted by `hold` until it
+/// ends.
+fn serve_log_port_connection(
+    mut connection: Box<dyn Connection>,
+    hold: crate::accept_wait::Hold,
+    shared: &Arc<Shared>,
+    commands: &Sender<Command>,
+    hello: &control::Hello,
+) {
+    let secret = shared
+        .boot_secret
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some(secret) = secret else {
+        connection.close();
+        return;
+    };
+    let (shared, commands, hello) = (Arc::clone(shared), commands.clone(), hello.clone());
+    let spawned = thread::Builder::new()
+        .name("dsa-guest-log-connection".into())
+        .spawn(move || {
+            // Dropped after the connection, which gives back what it held first.
+            let _hold = hold;
+            let mut connection = connection;
+            let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Err(error) = dsa_protocol::handshake::host_accept(
+                    connection.as_mut(),
+                    &hello,
+                    &secret,
+                    LOG_HANDSHAKE_TIMEOUT,
+                ) {
+                    connection.close();
+                    eprintln!("guest log: refused a connection on the log port: {error}");
+                    return;
                 }
-            });
-        if let Err(error) = spawned {
-            eprintln!("guest log: a log connection cannot be served: {error}");
-        }
+                let stop = || shared.log_port_stop.is_stopped();
+                let ended = serve_log_connection(connection.as_mut(), &stop, &mut |message| {
+                    deliver_log(&shared, &commands, message)
+                });
+                if let Err(why) = ended {
+                    eprintln!(
+                        "guest log: closed the log connection, which sent {why}; the control \
+                             channel goes on"
+                    );
+                }
+            }));
+            if served.is_err() {
+                eprintln!("guest log: a log connection failed; the control channel goes on");
+            }
+        });
+    if let Err(error) = spawned {
+        eprintln!("guest log: a log connection cannot be served: {error}");
     }
 }
 
