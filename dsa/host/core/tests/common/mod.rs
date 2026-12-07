@@ -6,8 +6,9 @@ use dsa_protocol::control::envelope::Body;
 use dsa_transport::{Closer, Connection, FrameSender, TransportError};
 
 /// The guest's side of the control channel, past the settings the session sends each time the
-/// guest connects: the host's root certificates and whether backup is on. Their own tests read
-/// them; these tests are about everything else, and would otherwise meet them first.
+/// guest connects: the host's root certificates, whether backup is on, and whether app installs
+/// are restricted. Their own tests read them; these tests are about everything else, and would
+/// otherwise meet them first.
 pub struct PastConnectSettings(pub Box<dyn Connection>);
 
 impl Connection for PastConnectSettings {
@@ -22,7 +23,11 @@ impl Connection for PastConnectSettings {
             let frame = self.0.recv(left)?;
             let setting = matches!(
                 dsa_protocol::decode(&frame).map(|envelope| envelope.body),
-                Ok(Some(Body::HostCertificates(_) | Body::BackupSetting(_)))
+                Ok(Some(
+                    Body::HostCertificates(_)
+                        | Body::BackupSetting(_)
+                        | Body::InstallPolicyState(_)
+                ))
             );
             if !setting {
                 return Ok(frame);

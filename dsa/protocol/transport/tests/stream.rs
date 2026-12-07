@@ -286,13 +286,15 @@ fn pr1_end_of_stream_inside_a_frame_is_reported_as_closed() {
 #[test]
 fn fr3_a_framed_connection_closed_after_its_end_was_read_ends_it_for_the_peer() {
     let (mut framed, mut raw) = framed_and_raw();
+    // The timeout goes on before either end is shut: macOS refuses socket options
+    // (`EINVAL`) on a socket shut in both directions, which `raw` is once the end arrives.
+    raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     raw.shutdown(Shutdown::Write).expect("half close");
     assert_eq!(
         framed.recv(Some(Duration::from_secs(10))),
         Err(TransportError::Closed)
     );
     framed.close();
-    raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let mut byte = [0u8; 1];
     assert_eq!(
         raw.read(&mut byte).expect("the end, not a timeout"),
@@ -309,13 +311,14 @@ fn pr1_a_raw_stream_closed_after_its_end_was_read_ends_it_for_the_peer() {
     let mut raw = TcpStream::connect(listener.local_addr().unwrap()).expect("connect");
     let (accepted, _) = listener.accept().expect("accept");
     let mut stream = RawStreamConnection::new(Tcp(accepted));
+    // Before the shutdowns, as above.
+    raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     raw.shutdown(Shutdown::Write).expect("half close");
     assert_eq!(
         stream.recv(Some(Duration::from_secs(10))),
         Err(TransportError::Closed)
     );
     stream.close();
-    raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let mut byte = [0u8; 1];
     assert_eq!(
         raw.read(&mut byte).expect("the end, not a timeout"),
