@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::queue::Bell;
 use dsa_host_core::sensors::{
     interval_for, proximity_cm, serve, serve_connection, to_screen, HostReading, HostSensorInfo,
     HostSensors, MagneticAccuracy, ReadingSink, RunningSensor, ScreenOrientation,
@@ -27,6 +28,13 @@ const WAIT: Duration = Duration::from_secs(5);
 
 type Log = Arc<Mutex<Vec<String>>>;
 type Sinks = Arc<Mutex<Vec<(SensorKind, ReadingSink)>>>;
+
+/// Rung after the fake sensors log a line or hand out a sink. Shared by the tests of this
+/// file, which only makes a wait look once more than it needs to.
+fn changed() -> &'static Bell {
+    static CHANGED: std::sync::OnceLock<Bell> = std::sync::OnceLock::new();
+    CHANGED.get_or_init(Bell::new)
+}
 
 /// What the fake platform did when asked to follow the screen: how many times it read the
 /// display system, and the cell it tells of turns.
@@ -58,6 +66,7 @@ impl RunningSensor for FakeRunning {
     fn set_interval(&mut self, interval: Duration) -> Result<(), String> {
         let line = format!("rate {} {}ms", self.kind.name(), interval.as_millis());
         self.log.lock().unwrap().push(line);
+        changed().ring();
         Ok(())
     }
 }
@@ -66,6 +75,7 @@ impl Drop for FakeRunning {
     fn drop(&mut self) {
         let line = format!("stop {}", self.kind.name());
         self.log.lock().unwrap().push(line);
+        changed().ring();
     }
 }
 
@@ -99,6 +109,7 @@ impl HostSensors for FakeSensors {
         let line = format!("start {} {}ms", kind.name(), interval.as_millis());
         self.log.lock().unwrap().push(line);
         self.sinks.lock().unwrap().push((kind, sink));
+        changed().ring();
         Ok(Box::new(FakeRunning {
             kind,
             log: Arc::clone(&self.log),
@@ -159,11 +170,12 @@ fn turn(guest: &mut dyn Connection, kind: ControlKind, enabled: bool, interval_u
 /// Waits until the log holds `line`.
 fn wait_for(log: &Log, line: &str) {
     let deadline = Instant::now() + WAIT;
+    let mut seen = 0;
     while Instant::now() < deadline {
         if log.lock().unwrap().iter().any(|l| l == line) {
             return;
         }
-        thread::sleep(Duration::from_millis(5));
+        changed().wait_until(&mut seen, Some(deadline));
     }
     panic!("never logged {line:?}; logged {:?}", log.lock().unwrap());
 }
@@ -171,13 +183,14 @@ fn wait_for(log: &Log, line: &str) {
 /// Waits until a sensor of `kind` has started, and returns where it hands its readings.
 fn sink_of(sinks: &Sinks, kind: SensorKind) -> ReadingSink {
     let deadline = Instant::now() + WAIT;
+    let mut seen = 0;
     while Instant::now() < deadline {
         let started = sinks.lock().unwrap();
         if let Some((_, sink)) = started.iter().rev().find(|(k, _)| *k == kind) {
             return Arc::clone(sink);
         }
         drop(started);
-        thread::sleep(Duration::from_millis(5));
+        changed().wait_until(&mut seen, Some(deadline));
     }
     panic!("the {} never started", kind.name());
 }

@@ -735,12 +735,17 @@ fn pr7_a_refused_device_still_runs_android_with_the_copy_path_and_records_no_fai
             Ok(android.clone() as Arc<dyn UserAndroid>)
         })),
     );
+    // The session rings at each change of its state, the VM's ID among them.
+    let changed = dsa_host_core::queue::Bell::new();
+    session.ring_on_change(&changed);
     session.start();
     let deadline = Instant::now() + WAIT;
+    let mut seen = 0;
     while session.vm_id().is_none() {
         assert!(Instant::now() < deadline, "the VM never ran");
-        std::thread::sleep(Duration::from_millis(5));
+        changed.wait_until(&mut seen, Some(deadline));
     }
+    changed.close();
 
     // The VM runs; no failed start is recorded.
     assert_ne!(session.state(), SessionState::Stopped);
@@ -831,12 +836,17 @@ fn listed_with_fixed_regions(window: DataWindow) -> dsa_host_core::host_api::Gra
             Ok(android.clone() as Arc<dyn UserAndroid>)
         })),
     );
+    // The session rings at each change of its state, the VM's ID among them.
+    let changed = dsa_host_core::queue::Bell::new();
+    session.ring_on_change(&changed);
     session.start();
     let deadline = Instant::now() + WAIT;
+    let mut seen = 0;
     while session.vm_id().is_none() {
         assert!(Instant::now() < deadline, "the VM never ran");
-        std::thread::sleep(Duration::from_millis(5));
+        changed.wait_until(&mut seen, Some(deadline));
     }
+    changed.close();
     assert!(session.graphics_memory().is_none());
     assert_eq!(session.fixed_graphics_memory(), Some(window));
     let mut client = HostApiClient::connect(&mut connector, "test", WAIT).unwrap();

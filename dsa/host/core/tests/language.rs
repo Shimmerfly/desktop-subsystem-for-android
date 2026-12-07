@@ -17,6 +17,7 @@ use dsa_host_core::language::{
     Heard, HeardSink, Listen, Listening, Mistake, Pcm, RecognitionFailure, SpeakError, Speech,
     SpeechRecognizer, SpeechStop, SpeechSynthesizer, SpellChecker, Voice, Voices,
 };
+use dsa_host_core::queue::Bell;
 use dsa_host_core::session::SessionState;
 use dsa_host_core::tasks::TaskRequestError;
 use dsa_protocol::control::{
@@ -161,10 +162,13 @@ impl SpellChecker for Host {
 struct Guest {
     relay: Mutex<Relay>,
     received: Mutex<Vec<Body>>,
+    /// Rung after something reached the guest, and after the host began or ended serving it.
+    told: Bell,
 }
 
 impl Guest {
-    /// The guest's agent sends `body`.
+    /// The guest's agent sends `body`. What the relay answers at once is there when this
+    /// returns, so it rings nothing: a test that asks looks right after.
     fn ask(&self, body: Body) {
         let replies = self.relay.lock().unwrap().from_guest(body);
         self.received.lock().unwrap().extend(replies);
@@ -174,6 +178,8 @@ impl Guest {
     /// reached it so far, which it then forgets.
     fn until(&self, wanted: impl Fn(&Body) -> bool) -> Vec<Body> {
         let deadline = Instant::now() + WAIT;
+        // A ring counted after the look makes the wait return at once, so nothing is missed.
+        let mut seen = 0;
         loop {
             {
                 let mut received = self.received.lock().unwrap();
@@ -185,7 +191,7 @@ impl Guest {
                 Instant::now() < deadline,
                 "the guest was not answered in time"
             );
-            thread::sleep(Duration::from_millis(5));
+            self.told.wait_until(&mut seen, Some(deadline));
         }
     }
 
@@ -224,7 +230,9 @@ impl UserAndroid for Guest {
         None
     }
     fn serve_language(&self) -> Option<Served> {
-        Some(self.relay.lock().unwrap().serve())
+        let served = self.relay.lock().unwrap().serve();
+        self.told.ring();
+        Some(served)
     }
     fn language_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
         let answer = self
@@ -233,11 +241,13 @@ impl UserAndroid for Guest {
             .unwrap()
             .answer(server, envelope.body.ok_or("empty")?)?;
         self.received.lock().unwrap().extend(answer);
+        self.told.ring();
         Ok(())
     }
     fn language_server_gone(&self, server: u64) {
         let failures = self.relay.lock().unwrap().server_gone(server);
         self.received.lock().unwrap().extend(failures);
+        self.told.ring();
     }
 }
 
@@ -288,12 +298,13 @@ fn serve(guest: &Arc<Guest>, host: Host) -> Serving {
         })
     };
     let deadline = Instant::now() + WAIT;
+    let mut seen = 0;
     while !guest.served() {
         assert!(
             Instant::now() < deadline,
             "the client did not start serving"
         );
-        thread::sleep(Duration::from_millis(5));
+        guest.told.wait_until(&mut seen, Some(deadline));
     }
     let announced = guest.until(|b| matches!(b, Body::SpeechVoices(_)));
     Serving {
@@ -523,6 +534,8 @@ fn nfr5_requests_fail_in_the_guest_when_the_host_session_goes_away() {
     let serving = serve(&guest, Host::default());
     drop(serving);
     let deadline = Instant::now() + WAIT;
+    // Asked again each time the host's side changes (its server going), not on a timer.
+    let mut seen = 0;
     loop {
         guest.received.lock().unwrap().clear();
         guest.ask(speak(8, "Hello.", ""));
@@ -532,7 +545,7 @@ fn nfr5_requests_fail_in_the_guest_when_the_host_session_goes_away() {
             break;
         }
         assert!(Instant::now() < deadline, "the guest was not told");
-        thread::sleep(Duration::from_millis(20));
+        guest.told.wait_until(&mut seen, Some(deadline));
     }
 }
 

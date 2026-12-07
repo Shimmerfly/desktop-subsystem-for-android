@@ -2,11 +2,11 @@
 //! its handshake, so the guest kernel can map it: through the session's public surface over
 //! the in-memory transport, with a fake launcher whose VM has a region.
 
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::handshake::ControlHandshake;
+use dsa_host_core::host_api_conformance::Waited;
 use dsa_host_core::session::{GuestLauncher, Session, SessionConfig};
 use dsa_host_core::video_slots::{DEFAULT_REGION_BYTES, REGION_NAME};
 use dsa_protocol::auth::BootSecret;
@@ -20,17 +20,17 @@ const WAIT: Duration = Duration::from_secs(10);
 /// A VM whose region of shared memory sits at `address`, as HCS reports it once the VM runs.
 #[derive(Clone)]
 struct SharingLauncher {
-    secret: Arc<Mutex<Option<BootSecret>>>,
+    secret: Arc<Waited<Option<BootSecret>>>,
     address: u64,
 }
 
 impl GuestLauncher for SharingLauncher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
-        *self.secret.lock().unwrap() = Some(secret.clone());
+        self.secret.set(Some(secret.clone()));
         Ok(())
     }
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
-        *self.secret.lock().unwrap() = None;
+        self.secret.set(None);
         Ok(())
     }
     fn shared_memory(&self) -> Vec<control::GuestSharedMemory> {
@@ -42,15 +42,12 @@ impl GuestLauncher for SharingLauncher {
     }
 }
 
+/// The secret of the boot, once the session has started the guest.
 fn secret_of(launcher: &SharingLauncher) -> BootSecret {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        if let Some(secret) = launcher.secret.lock().unwrap().clone() {
-            return secret;
-        }
-        assert!(Instant::now() < deadline, "the guest never started");
-        thread::sleep(Duration::from_millis(5));
-    }
+    launcher
+        .secret
+        .wait_for(WAIT, |secret| secret.clone())
+        .expect("the guest never started")
 }
 
 fn session_with(launcher: SharingLauncher) -> (Session, MemoryConnector) {

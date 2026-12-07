@@ -13,6 +13,7 @@ use dsa_host_core::print::{PrintEvent, PrintOutcome};
 use dsa_host_core::print_follower::{
     follow_print_jobs, PrintConnect, PrintFollowing, PrintLog, PrintRegions, PrintRun,
 };
+use dsa_host_core::queue::Bell;
 use dsa_transport::{local, Closer, Connection, Connector, FrameSender, Stop, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -27,10 +28,12 @@ const FOLLOWING: PrintFollowing = PrintFollowing {
     thread_name: "print-follower-test",
 };
 
-/// A connection that counts each wait for a frame.
+/// A connection that counts each wait for a frame, and rings `idle` as a wait with no time
+/// limit begins.
 struct Counted {
     inner: Box<dyn Connection>,
     waits: Arc<AtomicUsize>,
+    idle: Bell,
 }
 
 impl Connection for Counted {
@@ -39,6 +42,9 @@ impl Connection for Counted {
     }
     fn recv(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, TransportError> {
         self.waits.fetch_add(1, Ordering::SeqCst);
+        if timeout.is_none() {
+            self.idle.ring();
+        }
         self.inner.recv(timeout)
     }
     fn close(&mut self) {
@@ -56,6 +62,7 @@ impl Connection for Counted {
 struct Counting {
     inner: Box<dyn Connector>,
     waits: Arc<AtomicUsize>,
+    idle: Bell,
 }
 
 impl Connector for Counting {
@@ -64,22 +71,15 @@ impl Connector for Counting {
         Ok(Box::new(Counted {
             inner,
             waits: Arc::clone(&self.waits),
+            idle: self.idle.clone(),
         }))
     }
 }
 
 fn the_android(androids: &FakeAndroids) -> Arc<FakeAndroid> {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        if let Some(android) = androids.androids.lock().unwrap().values().next().cloned() {
-            return android;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the print jobs were never watched"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    androids
+        .wait_until(WAIT, |androids| androids.values().next().cloned())
+        .expect("the print jobs were never watched")
 }
 
 #[test]
@@ -88,14 +88,21 @@ fn fr26_the_print_follower_does_not_wake_while_no_job_comes() {
     let androids = Arc::new(FakeAndroids::default());
     let _service = RunningService::start(Box::new(listener), androids.clone());
     let waits = Arc::new(AtomicUsize::new(0));
+    let idle = Bell::new();
     let stop = Stop::new();
     let printed = Arc::new(AtomicUsize::new(0));
     let following = {
-        let (stop, waits, printed) = (stop.clone(), Arc::clone(&waits), Arc::clone(&printed));
+        let (stop, waits, printed, idle) = (
+            stop.clone(),
+            Arc::clone(&waits),
+            Arc::clone(&printed),
+            idle.clone(),
+        );
         thread::spawn(move || {
             let connect: PrintConnect = Arc::new(Mutex::new(Box::new(Counting {
                 inner: Box::new(connector),
                 waits,
+                idle,
             })));
             let run: PrintRun = Arc::new(move |_| {
                 printed.fetch_add(1, Ordering::SeqCst);
@@ -115,8 +122,11 @@ fn fr26_the_print_follower_does_not_wake_while_no_job_comes() {
     };
     let android = the_android(&androids);
 
-    // Watching, with nothing to print: the follower waits once and is not woken.
-    thread::sleep(QUIET);
+    // Watching, with nothing to print: the follower waits once, with no time limit, and is not
+    // woken.
+    let mut seen = 0;
+    idle.wait_until(&mut seen, Some(Instant::now() + WAIT));
+    assert_ne!(seen, 0, "the print follower never waited for a job");
     let idle = waits.load(Ordering::SeqCst);
     thread::sleep(QUIET);
     assert_eq!(
@@ -127,16 +137,18 @@ fn fr26_the_print_follower_does_not_wake_while_no_job_comes() {
 
     // A job is printed, and what became of it reaches Android without waiting for a timer.
     let job = sample_print_request(7);
-    let deadline = Instant::now() + WAIT;
-    while !android.print(PrintEvent::Job(job.clone())) {
-        assert!(Instant::now() < deadline, "nobody took the print job");
-        thread::sleep(Duration::from_millis(10));
-    }
-    let deadline = Instant::now() + WAIT;
-    while android.print_results.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "no outcome reached Android");
-        thread::sleep(Duration::from_millis(10));
-    }
+    // Handed over again only when the fake Android was told something, such as the watch
+    // of its print jobs beginning.
+    android
+        .wait_until(WAIT, |android| {
+            android.print(PrintEvent::Job(job.clone())).then_some(())
+        })
+        .expect("nobody took the print job");
+    android
+        .wait_until(WAIT, |android| {
+            (!android.print_results.lock().unwrap().is_empty()).then_some(())
+        })
+        .expect("no outcome reached Android");
     assert_eq!(
         android.print_results.lock().unwrap()[0],
         (7, PrintOutcome::Printed)
