@@ -1066,8 +1066,8 @@ pub const REFRESHED_ARGUMENT: &str = "--refreshed";
 /// The longest a launch of an outdated program waits for it to be made again.
 pub const HAND_OVER_WAIT: Duration = Duration::from_secs(2);
 
-/// How often a program held by the copy that handed over is tried again.
-const HAND_OVER_RETRY: Duration = Duration::from_millis(50);
+/// The most handles one Windows wait takes (`MAXIMUM_WAIT_OBJECTS`).
+const MAX_WAIT_OBJECTS: usize = 64;
 
 /// The installed window host, beside the installed window manager, for the app's program at
 /// `program`; `None` when DSA is not installed.
@@ -1090,9 +1090,15 @@ pub fn is_outdated(template: &Path, program: &Path) -> bool {
 }
 
 /// Waits for `wait_for_parent` (the copy that handed over ending), then makes the program at
-/// `program` again from `template` ([`refresh`]), trying again while the program is still held
-/// until `deadline`. A program still held then (another window of the app runs it) is left as
-/// it is: [`Refresh::Running`].
+/// `program` again from `template` ([`refresh`]).
+///
+/// The copy that handed over has let go of its program once it has ended: Windows signals a
+/// process only after it has unmapped its image and closed its handles. A program still held
+/// after that is held by another copy that runs it (another window of the app), whose end is
+/// what lets it go, so that end is waited for, until `deadline`, and the program is tried
+/// again. A program held by anything else (a process that only has it open) gives no notice
+/// when it is let go, so it is left as it is at once, as is one still held at `deadline`:
+/// [`Refresh::Running`]. It is made again when its windows close or at the next start.
 pub fn refresh_waiting(
     template: &Path,
     program: &Path,
@@ -1103,15 +1109,108 @@ pub fn refresh_waiting(
     loop {
         match refresh(template, program) {
             Ok(Refresh::Running(why)) => {
-                let now = Instant::now();
-                if now >= deadline {
+                if !wait_for_a_running_copy_to_end(&running_copies(program), deadline) {
                     return Ok(Refresh::Running(why));
                 }
-                std::thread::sleep(HAND_OVER_RETRY.min(deadline - now));
             }
             other => return other,
         }
     }
+}
+
+/// The processes other than this one that run the program at `program` now, each opened only
+/// to be waited on. A process that has ended already, though something still holds its
+/// handle, is not one: waiting on it would end at once, and it holds no file.
+fn running_copies(program: &Path) -> Vec<crate::pipe::OwnedHandle> {
+    use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+    let (Some(name), Ok(program)) = (program.file_name(), fs::canonicalize(program)) else {
+        return Vec::new();
+    };
+    let name = name.to_string_lossy();
+    // SAFETY: a snapshot of the processes, closed by OwnedHandle.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Vec::new();
+    }
+    let snapshot = crate::pipe::OwnedHandle(snapshot);
+    // SAFETY: PROCESSENTRY32W is plain data; dwSize says which version it is.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut copies = Vec::new();
+    // SAFETY: a valid snapshot and an entry whose size is set.
+    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0;
+    while more {
+        let exe_len = entry
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let exe = String::from_utf16_lossy(&entry.szExeFile[..exe_len]);
+        if entry.th32ProcessID != std::process::id() && exe.eq_ignore_ascii_case(&name) {
+            // SAFETY: opened to read its image's name and to wait on it, closed by OwnedHandle.
+            let process = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    0,
+                    entry.th32ProcessID,
+                )
+            };
+            if !process.is_null() {
+                let process = crate::pipe::OwnedHandle(process);
+                let mut image = vec![0u16; 32 * 1024];
+                let mut len = image.len() as u32;
+                // SAFETY: a buffer of `len` characters and a handle with query access.
+                let named = unsafe {
+                    QueryFullProcessImageNameW(
+                        process.0,
+                        PROCESS_NAME_WIN32,
+                        image.as_mut_ptr(),
+                        &mut len,
+                    )
+                } != 0;
+                // SAFETY: a handle with synchronize access; a zero wait only reads its state.
+                let runs = unsafe { WaitForSingleObject(process.0, 0) } == WAIT_TIMEOUT;
+                let image = PathBuf::from(String::from_utf16_lossy(&image[..len as usize]));
+                if named && runs && fs::canonicalize(&image).is_ok_and(|image| image == program) {
+                    copies.push(process);
+                }
+            }
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
+    }
+    copies
+}
+
+/// Waits until one of `copies` ends, or `deadline`. True when one ended, so what it held is
+/// free now; false when there is none, or `deadline` came first. Only the first
+/// [`MAX_WAIT_OBJECTS`] are waited on: more copies of one program than that never run.
+fn wait_for_a_running_copy_to_end(copies: &[crate::pipe::OwnedHandle], deadline: Instant) -> bool {
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
+    let handles: Vec<HANDLE> = copies
+        .iter()
+        .take(MAX_WAIT_OBJECTS)
+        .map(|copy| copy.0)
+        .collect();
+    if handles.is_empty() {
+        return false;
+    }
+    let woke = crate::stop_event::wait_until_deadline(Some(deadline), |millis| {
+        // SAFETY: valid process handles that outlive the wait.
+        unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, millis) }
+    });
+    // WAIT_OBJECT_0 (0) plus the index of the one that ended; a timeout or a failure is past
+    // the list.
+    (woke as usize) < handles.len()
 }
 
 /// Lets the program this process runs next take the foreground, as the user's click gave this
@@ -1624,6 +1723,65 @@ mod tests {
             "app window programs at start: 0 made again from the installed window host, 0 \
              current, 0 kept because they run, 0 failed"
         );
+    }
+
+    /// Not a check of its own: the copy of this test program that the test below runs, as
+    /// another window of an app runs the app's program. It runs until its input closes.
+    #[test]
+    #[ignore = "run by nfr3_a_held_program_waits_for_the_end_of_the_copy_that_runs_it"]
+    fn nfr3_a_copy_that_runs_until_its_input_closes() {
+        let _ = io::Read::read_to_end(&mut io::stdin(), &mut Vec::new());
+    }
+
+    #[test]
+    fn nfr3_a_held_program_waits_for_the_end_of_the_copy_that_runs_it() {
+        use windows_sys::Win32::System::Threading::GetProcessId;
+        let program = std::env::current_exe().unwrap();
+        let mut copy = std::process::Command::new(&program)
+            .args([
+                "app_exe::tests::nfr3_a_copy_that_runs_until_its_input_closes",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let ids = |copies: &[crate::pipe::OwnedHandle]| -> Vec<u32> {
+            // SAFETY: valid process handles.
+            copies
+                .iter()
+                .map(|c| unsafe { GetProcessId(c.0) })
+                .collect()
+        };
+
+        // The copy is found; this process, which runs the same program, is not one.
+        let copies = running_copies(&program);
+        assert!(ids(&copies).contains(&copy.id()), "{:?}", ids(&copies));
+        assert!(!ids(&copies).contains(&std::process::id()));
+
+        // While it runs, the wait lasts until its deadline and no longer.
+        let started = Instant::now();
+        let bound = Duration::from_millis(200);
+        assert!(!wait_for_a_running_copy_to_end(&copies, started + bound));
+        assert!(started.elapsed() >= bound);
+
+        // Its end is what wakes the wait, long before the deadline.
+        drop(copy.stdin.take());
+        let started = Instant::now();
+        let far = Duration::from_secs(60);
+        assert!(wait_for_a_running_copy_to_end(&copies, started + far));
+        assert!(started.elapsed() < far);
+        copy.wait().unwrap();
+
+        // Once it has ended it is not a running copy, though its handle is still open here.
+        assert!(!ids(&running_copies(&program)).contains(&copy.id()));
+        // With none, nothing is waited for.
+        let started = Instant::now();
+        assert!(!wait_for_a_running_copy_to_end(&[], started + far));
+        assert!(started.elapsed() < far);
     }
 
     #[test]
