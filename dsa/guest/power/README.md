@@ -41,7 +41,8 @@ the battery service through its callback.
 
 `make-image.py --power-hal <out>` installs them, with their init scripts, VINTF fragments and
 labels (`hal_power_default`, `hal_health_default`), and removes Cuttlefish's power and health
-APEXes. `sepolicy/power.cil` lets both reach the daemon.
+APEXes. `sepolicy/power.cil` lets both reach the daemon, and lets the service manager tell them
+it is registered.
 
 ## Checking on a running guest
 

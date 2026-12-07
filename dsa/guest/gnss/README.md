@@ -43,7 +43,7 @@ geofencing or batching, so those extensions are not offered; the framework does 
 
 `make-image.py --gnss-hal <out>` installs it, with its init script, VINTF fragment and label
 (`hal_gnss_default`), and removes Cuttlefish's GNSS HAL. `sepolicy/gnss.cil` lets it reach the
-daemon.
+daemon, and lets the service manager tell it the daemon is registered.
 
 ## Checking on a running guest
 
