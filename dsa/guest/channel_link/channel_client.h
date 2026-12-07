@@ -1,10 +1,12 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The Bluetooth HAL's end of the guest control channel: dsa-channeld's binder
-// service. It subscribes for the host's Bluetooth messages and sends the HAL's. The daemon
-// can start after it and can restart, so the client asks the service manager to tell it each
-// time the daemon's service is registered, and subscribes again then (channel_link.h).
+// A guest HAL's end of the guest control channel: dsa-channeld's binder service. The HAL
+// subscribes for the host's messages and sends its own. The daemon can start after it and can
+// restart, so the client asks the service manager to tell it each time the daemon's service is
+// registered, and subscribes again then (channel_link.h).
+//
+// The Bluetooth, GNSS, power and health HALs build this one file, each with its own LOG_TAG.
 
 #pragma once
 
@@ -18,7 +20,7 @@
 
 #include "channel_link.h"
 
-namespace dsa::bluetooth {
+namespace dsa::guest {
 
 class ChannelClient {
    public:
@@ -49,4 +51,4 @@ class ChannelClient {
     std::thread mThread;
 };
 
-}  // namespace dsa::bluetooth
+}  // namespace dsa::guest

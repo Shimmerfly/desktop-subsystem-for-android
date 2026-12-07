@@ -98,6 +98,7 @@ jobs:
       power: ${{ steps.find.outputs.power }}
       gnss: ${{ steps.find.outputs.gnss }}
       bluetooth: ${{ steps.find.outputs.bluetooth }}
+      channel_link: ${{ steps.find.outputs.channel_link }}
       sensors: ${{ steps.find.outputs.sensors }}
       camera: ${{ steps.find.outputs.camera }}
     permissions:
@@ -155,6 +156,7 @@ jobs:
           part 'dsa/(guest/power|protocol)/' power
           part 'dsa/(guest/gnss|protocol)/' gnss
           part 'dsa/(guest/bluetooth|protocol)/' bluetooth
+          part 'dsa/guest/(channel_link|bluetooth|gnss|power)/' channel_link
           part 'dsa/(guest/(sensors|device_ports)|protocol)/' sensors
           part 'dsa/(guest/(camera|device_ports)|protocol)/' camera
 
@@ -883,6 +885,10 @@ jobs:
       - name: Test the guest Bluetooth HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.bluetooth == 'true' }}
         run: dsa/guest/bluetooth/test.sh
+
+      - name: Test how the guest HALs reach the control channel daemon
+        if: ${{ !cancelled() && needs.changes.outputs.channel_link == 'true' }}
+        run: dsa/guest/channel_link/test.sh
 
       - name: Test the guest sensors HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.sensors == 'true' }}

@@ -36,6 +36,7 @@ on:
   #     - "dsa/guest/power/**"
   #     - "dsa/guest/gnss/**"
   #     - "dsa/guest/bluetooth/**"
+  #     - "dsa/guest/channel_link/**"
   #     - "dsa/guest/aidl/**"
   #     - "dsa/guest/transport/**"
   #     - "dsa/guest/agent/**"

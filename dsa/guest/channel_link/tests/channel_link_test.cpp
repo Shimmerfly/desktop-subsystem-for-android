@@ -16,7 +16,7 @@
 #include "channel_link.h"
 #include "test_main.h"
 
-using dsa::bluetooth::ChannelLink;
+using dsa::guest::ChannelLink;
 
 namespace {
 
@@ -185,3 +185,5 @@ TEST(fr26_bluetooth_a_daemon_that_dies_while_subscribed_to_waits_for_its_next_re
     EXPECT_TRUE(hal.link.send(kFrame) == ChannelLink::Sent::kTaken);
     EXPECT_EQ(next->sent.load(), 1);
 }
+
+int main() { return dsa::test::runAll(); }
