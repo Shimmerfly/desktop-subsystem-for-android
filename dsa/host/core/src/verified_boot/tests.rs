@@ -1,407 +1,12 @@
-//! Verified boot against images made here, laid out as avbtool lays them out: a disk with
-//! `vbmeta_a`, `boot_a` and `vendor_boot_a`, the top-level vbmeta chaining to boot (whose vbmeta
-//! is in its footer) and holding vendor_boot's hash, and an image folder whose `image.json` is
-//! signed.
-//!
-//! The keys are made in the test, so nothing secret is checked in and nothing is downloaded.
-//! Each is a 4096-bit modulus that is a product of Mersenne primes (multi-prime RSA): plainly
-//! not a key anyone keeps, and its private exponent follows from the primes without a prime
-//! search.
+//! Verified boot against images made here ([`super::test_image`]): a disk with `vbmeta_a`,
+//! `boot_a` and `vendor_boot_a`, the top-level vbmeta chaining to boot and holding
+//! vendor_boot's hash, and an image folder whose `image.json` is signed.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
 
-use sha2::{Digest, Sha256};
-
+use super::test_image::*;
 use super::*;
-
-const E: u64 = 65537;
-
-/// Little-endian limbs without leading zero limbs.
-fn trim(mut v: Vec<u32>) -> Vec<u32> {
-    while v.len() > 1 && v.last() == Some(&0) {
-        v.pop();
-    }
-    v
-}
-
-/// 2^p - 1.
-fn mersenne(p: u32) -> Vec<u32> {
-    let mut v = vec![u32::MAX; (p / 32) as usize];
-    if p % 32 != 0 {
-        v.push((1u32 << (p % 32)) - 1);
-    }
-    v
-}
-
-fn mul(a: &[u32], b: &[u32]) -> Vec<u32> {
-    let mut out = vec![0u32; a.len() + b.len() + 1];
-    for (i, &x) in a.iter().enumerate() {
-        let mut carry = 0u64;
-        for (j, &y) in b.iter().enumerate() {
-            let t = u64::from(out[i + j]) + u64::from(x) * u64::from(y) + carry;
-            out[i + j] = t as u32;
-            carry = t >> 32;
-        }
-        let mut k = i + b.len();
-        while carry != 0 {
-            let t = u64::from(out[k]) + carry;
-            out[k] = t as u32;
-            carry = t >> 32;
-            k += 1;
-        }
-    }
-    trim(out)
-}
-
-fn mul_add_small(a: &[u32], m: u64, add: u64) -> Vec<u32> {
-    let mut out = Vec::with_capacity(a.len() + 2);
-    let mut carry = add as u128;
-    for &x in a {
-        let t = u128::from(x) * u128::from(m) + carry;
-        out.push(t as u32);
-        carry = t >> 32;
-    }
-    while carry != 0 {
-        out.push(carry as u32);
-        carry >>= 32;
-    }
-    trim(out)
-}
-
-fn div_small(a: &[u32], d: u64) -> (Vec<u32>, u64) {
-    let mut out = vec![0u32; a.len()];
-    let mut rem = 0u64;
-    for i in (0..a.len()).rev() {
-        let cur = (rem << 32) | u64::from(a[i]);
-        out[i] = (cur / d) as u32;
-        rem = cur % d;
-    }
-    (trim(out), rem)
-}
-
-fn pow_small(mut base: u64, mut exp: u64, m: u64) -> u64 {
-    let mut acc = 1u64;
-    base %= m;
-    while exp > 0 {
-        if exp & 1 == 1 {
-            acc = acc * base % m;
-        }
-        base = base * base % m;
-        exp >>= 1;
-    }
-    acc
-}
-
-fn be(v: &[u32]) -> Vec<u8> {
-    rsa::trim_be(&rsa::limbs_to_be(v, v.len() * 4)).to_vec()
-}
-
-/// A test signing key.
-struct TestKey {
-    modulus: Vec<u8>,
-    d: Vec<u8>,
-}
-
-impl TestKey {
-    /// The key whose modulus is the product of the Mersenne primes 2^p - 1 for each of
-    /// `exponents` (which add up to 4096, so the modulus has 4096 bits). Each p - 1 is not a
-    /// multiple of 32, so 65537 (2 has order 32 modulo it) is prime to each prime less one.
-    fn of_mersenne_primes(exponents: &[u32]) -> TestKey {
-        assert_eq!(exponents.iter().sum::<u32>(), 4096);
-        let mut n = vec![1u32];
-        let mut phi = vec![1u32];
-        for &p in exponents {
-            let prime = mersenne(p);
-            let mut less_one = prime.clone();
-            less_one[0] -= 1;
-            n = mul(&n, &prime);
-            phi = mul(&phi, &trim(less_one));
-        }
-        // d = (1 + k * phi) / e with k * phi = -1 mod e.
-        let (_, phi_mod_e) = div_small(&phi, E);
-        let inverse = pow_small(phi_mod_e, E - 2, E);
-        let k = (E - inverse) % E;
-        let (d, rem) = div_small(&mul_add_small(&phi, k, 1), E);
-        assert_eq!(rem, 0, "the private exponent divides out");
-        let modulus = be(&n);
-        assert_eq!(modulus.len(), 512, "a 4096-bit modulus");
-        TestKey { modulus, d: be(&d) }
-    }
-
-    fn sign(&self, digest: &[u8]) -> Vec<u8> {
-        let em = rsa::pkcs1_encoding(512, &rsa::SHA256_DIGEST_INFO, digest).unwrap();
-        let key = rsa::Modulus::new(&self.modulus).unwrap();
-        let m = rsa::limbs_from_be(&em, key.limbs());
-        let signature = rsa::limbs_to_be(&key.pow(&m, &self.d), 512);
-        assert!(
-            rsa::verify(&self.modulus, &signature, &rsa::SHA256_DIGEST_INFO, digest),
-            "a test key's signature verifies"
-        );
-        signature
-    }
-
-    fn blob(&self) -> Vec<u8> {
-        avb::public_key_blob(&self.modulus).unwrap()
-    }
-
-    fn trusted(&self) -> TrustedKey {
-        TrustedKey::from_modulus(&self.modulus).unwrap()
-    }
-}
-
-fn key_a() -> &'static TestKey {
-    static KEY: OnceLock<TestKey> = OnceLock::new();
-    KEY.get_or_init(|| TestKey::of_mersenne_primes(&[3217, 607, 127, 107, 31, 7]))
-}
-
-fn key_b() -> &'static TestKey {
-    static KEY: OnceLock<TestKey> = OnceLock::new();
-    KEY.get_or_init(|| TestKey::of_mersenne_primes(&[2281, 1279, 521, 13, 2]))
-}
-
-fn pad(v: &mut Vec<u8>, to: usize) {
-    while v.len() % to != 0 {
-        v.push(0);
-    }
-}
-
-fn descriptor(tag: u64, mut body: Vec<u8>) -> Vec<u8> {
-    pad(&mut body, 8);
-    let mut out = Vec::new();
-    out.extend_from_slice(&tag.to_be_bytes());
-    out.extend_from_slice(&(body.len() as u64).to_be_bytes());
-    out.extend_from_slice(&body);
-    out
-}
-
-fn hash_descriptor(partition: &str, image: &[u8], salt: &[u8]) -> Vec<u8> {
-    let digest = Sha256::new()
-        .chain_update(salt)
-        .chain_update(image)
-        .finalize();
-    let mut body = Vec::new();
-    body.extend_from_slice(&(image.len() as u64).to_be_bytes());
-    let mut algorithm = [0u8; 32];
-    algorithm[..6].copy_from_slice(b"sha256");
-    body.extend_from_slice(&algorithm);
-    body.extend_from_slice(&(partition.len() as u32).to_be_bytes());
-    body.extend_from_slice(&(salt.len() as u32).to_be_bytes());
-    body.extend_from_slice(&(digest.len() as u32).to_be_bytes());
-    body.extend_from_slice(&0u32.to_be_bytes());
-    body.extend_from_slice(&[0u8; 60]);
-    body.extend_from_slice(partition.as_bytes());
-    body.extend_from_slice(salt);
-    body.extend_from_slice(&digest);
-    descriptor(2, body)
-}
-
-fn chain_descriptor(partition: &str, key: &[u8]) -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend_from_slice(&1u32.to_be_bytes());
-    body.extend_from_slice(&(partition.len() as u32).to_be_bytes());
-    body.extend_from_slice(&(key.len() as u32).to_be_bytes());
-    body.extend_from_slice(&0u32.to_be_bytes());
-    body.extend_from_slice(&[0u8; 60]);
-    body.extend_from_slice(partition.as_bytes());
-    body.extend_from_slice(key);
-    descriptor(4, body)
-}
-
-/// A vbmeta image as avbtool's `make_vbmeta_image` writes it: SHA256_RSA4096, the descriptors
-/// then the public key in the auxiliary block.
-fn vbmeta(key: &TestKey, descriptors: &[u8], flags: u32) -> Vec<u8> {
-    let blob = key.blob();
-    let mut aux = descriptors.to_vec();
-    let key_offset = aux.len();
-    aux.extend_from_slice(&blob);
-    pad(&mut aux, 64);
-    let auth_size = (32 + 512usize).div_ceil(64) * 64;
-    let mut header = vec![0u8; avb::HEADER_SIZE];
-    let mut put32 = |at: usize, v: u32| header[at..at + 4].copy_from_slice(&v.to_be_bytes());
-    put32(4, 1);
-    put32(8, 0);
-    put32(28, avb::Algorithm::Sha256Rsa(4096).type_number());
-    put32(120, flags);
-    let mut put64 = |at: usize, v: u64| header[at..at + 8].copy_from_slice(&v.to_be_bytes());
-    put64(12, auth_size as u64);
-    put64(20, aux.len() as u64);
-    put64(32, 0);
-    put64(40, 32);
-    put64(48, 32);
-    put64(56, 512);
-    put64(64, key_offset as u64);
-    put64(72, blob.len() as u64);
-    put64(80, (key_offset + blob.len()) as u64);
-    put64(88, 0);
-    put64(96, 0);
-    put64(104, descriptors.len() as u64);
-    header[0..4].copy_from_slice(b"AVB0");
-    header[128..141].copy_from_slice(b"avbtool 1.3.0");
-    let hash = Sha256::new()
-        .chain_update(&header)
-        .chain_update(&aux)
-        .finalize();
-    let mut auth = hash.to_vec();
-    auth.extend_from_slice(&key.sign(&hash));
-    auth.resize(auth_size, 0);
-    [header, auth, aux].concat()
-}
-
-fn footer(original: u64, offset: u64, size: u64) -> Vec<u8> {
-    let mut out = b"AVBf".to_vec();
-    out.extend_from_slice(&1u32.to_be_bytes());
-    out.extend_from_slice(&0u32.to_be_bytes());
-    out.extend_from_slice(&original.to_be_bytes());
-    out.extend_from_slice(&offset.to_be_bytes());
-    out.extend_from_slice(&size.to_be_bytes());
-    out.resize(avb::FOOTER_SIZE, 0);
-    out
-}
-
-const SECTOR: usize = 512;
-const PART: usize = 64 * 1024;
-const FIRST: usize = 34 * SECTOR;
-const PARTITIONS: [&str; 3] = ["vbmeta_a", "boot_a", "vendor_boot_a"];
-
-/// Where the partition `name` starts on the test disk.
-fn start_of(name: &str) -> usize {
-    start_in(&PARTITIONS, name)
-}
-
-/// Where the partition `name` starts on a disk of the partitions `names`, in that order.
-fn start_in(names: &[&str], name: &str) -> usize {
-    FIRST + names.iter().position(|p| *p == name).unwrap() * PART
-}
-
-/// A raw disk with a GUID partition table and the three partitions' contents, then 64 KiB that
-/// no partition holds.
-fn disk(contents: [&[u8]; 3]) -> Vec<u8> {
-    disk_of(&PARTITIONS, &contents)
-}
-
-/// A raw disk with a GUID partition table and the partitions `names` holding `contents`, then
-/// 64 KiB that no partition holds.
-fn disk_of(names: &[&str], contents: &[&[u8]]) -> Vec<u8> {
-    let mut disk = vec![0u8; FIRST + (names.len() + 1) * PART];
-    disk[SECTOR..SECTOR + 8].copy_from_slice(b"EFI PART");
-    disk[SECTOR + 72..SECTOR + 80].copy_from_slice(&2u64.to_le_bytes());
-    disk[SECTOR + 80..SECTOR + 84].copy_from_slice(&(names.len() as u32 + 1).to_le_bytes());
-    disk[SECTOR + 84..SECTOR + 88].copy_from_slice(&128u32.to_le_bytes());
-    for (i, name) in names.iter().enumerate() {
-        let start = start_in(names, name);
-        let entry = 2 * SECTOR + i * 128;
-        disk[entry..entry + 16].copy_from_slice(&[0x11; 16]);
-        let first = (start / SECTOR) as u64;
-        let last = first + (PART / SECTOR) as u64 - 1;
-        disk[entry + 32..entry + 40].copy_from_slice(&first.to_le_bytes());
-        disk[entry + 40..entry + 48].copy_from_slice(&last.to_le_bytes());
-        for (j, unit) in name.encode_utf16().enumerate() {
-            disk[entry + 56 + 2 * j..entry + 58 + 2 * j].copy_from_slice(&unit.to_le_bytes());
-        }
-        disk[start..start + contents[i].len()].copy_from_slice(contents[i]);
-    }
-    disk
-}
-
-/// An image whose files a test writes and changes.
-#[derive(Clone)]
-struct Fixture {
-    disk: Vec<u8>,
-    manifest: Vec<u8>,
-    signature: Vec<u8>,
-    kernel: Vec<u8>,
-    initrd: Vec<u8>,
-    /// The vbmeta digest the guest must be told: SHA-256 of vbmeta then boot's vbmeta.
-    digest: Vec<u8>,
-    vbmeta_size: usize,
-    /// Where the top-level vbmeta's own bytes are on the disk.
-    vbmeta_range: std::ops::Range<usize>,
-}
-
-fn boot_contents() -> Vec<u8> {
-    (0..4096u32).map(|i| (i * 7 + 3) as u8).collect()
-}
-
-fn vendor_boot_contents() -> Vec<u8> {
-    (0..4096u32).map(|i| (i * 13 + 1) as u8).collect()
-}
-
-/// The disk of an image whose top-level vbmeta is signed by `top_key`; boot's by key A.
-fn signed_disk(top_key: &TestKey) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    let boot = boot_contents();
-    let boot_vbmeta = vbmeta(key_a(), &hash_descriptor("boot", &boot, b"boot salt"), 0);
-    let mut boot_part = vec![0u8; PART];
-    boot_part[..boot.len()].copy_from_slice(&boot);
-    boot_part[4096..4096 + boot_vbmeta.len()].copy_from_slice(&boot_vbmeta);
-    boot_part[PART - avb::FOOTER_SIZE..].copy_from_slice(&footer(
-        4096,
-        4096,
-        boot_vbmeta.len() as u64,
-    ));
-    let vendor_boot = vendor_boot_contents();
-    let descriptors = [
-        chain_descriptor("boot", &key_a().blob()),
-        hash_descriptor("vendor_boot", &vendor_boot, b"vendor salt"),
-    ]
-    .concat();
-    let top = vbmeta(top_key, &descriptors, 0);
-    let disk = disk([&top, &boot_part, &vendor_boot]);
-    (disk, top, boot_vbmeta)
-}
-
-fn hex_sha256(data: &[u8]) -> String {
-    crate::hex::encode(&Sha256::digest(data))
-}
-
-/// What the image build records of the host's copy of `disk`, the direct-mapped mode's disk.
-fn mapped_description(disk: &[u8]) -> SystemDisk {
-    SystemDisk {
-        format: crate::direct_mapped_disk::FORMAT,
-        bytes: disk.len() as u64,
-        sha256: hex_sha256(disk),
-        super_bytes: PART as u64,
-    }
-}
-
-fn fixture() -> &'static Fixture {
-    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
-    FIXTURE.get_or_init(|| {
-        let (disk, top, boot_vbmeta) = signed_disk(key_a());
-        let kernel = b"a kernel".repeat(100);
-        let initrd = b"an initrd".repeat(100);
-        let manifest = serde_json::json!({
-            "version": "17.0.0-1",
-            "kernel_cmdline": "init=/init androidboot.slot_suffix=_a",
-            "files": {
-                "bzImage": {"size": kernel.len(), "sha256": hex_sha256(&kernel)},
-                "initrd.img": {"size": initrd.len(), "sha256": hex_sha256(&initrd)},
-            },
-            "direct_mapped": {
-                "fstab_suffix": "dsa_dax",
-                "system_disk": mapped_description(&disk),
-            },
-        });
-        let manifest = serde_json::to_vec_pretty(&manifest).unwrap();
-        let signature = key_a().sign(&Sha256::digest(&manifest));
-        let digest = Sha256::new()
-            .chain_update(&top)
-            .chain_update(&boot_vbmeta)
-            .finalize()
-            .to_vec();
-        Fixture {
-            vbmeta_size: top.len() + boot_vbmeta.len(),
-            vbmeta_range: 0..top.len(),
-            disk,
-            manifest,
-            signature,
-            kernel,
-            initrd,
-            digest,
-        }
-    })
-}
 
 fn scratch(name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -771,11 +376,348 @@ fn fr14_an_image_the_host_cannot_read_is_not_refused_as_unverified() {
     // trial is not given up for it. A file that reads but is wrong is still refused.
     let good = fixture();
     let dir = write("unreadable", good);
-    std::fs::remove_file(dir.join("system.img")).unwrap();
+    let held = HeldFromHost::new(&dir.join("system.img"));
     let why = verifier(key_a())
         .verify(&boot(&dir))
         .expect_err("an image whose disk cannot be read does not boot");
     assert!(is_not_checked(&why), "{why}");
     assert!(!is_not_verified(&why), "{why}");
+    drop(held);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Keeps the host from opening a file while it lives, for a cause the host can fix: on Windows
+/// another program holds it open without sharing, elsewhere it has lost its read permission.
+struct HeldFromHost {
+    #[cfg(unix)]
+    path: PathBuf,
+    #[cfg(windows)]
+    _held: std::fs::File,
+}
+
+impl HeldFromHost {
+    fn new(path: &Path) -> HeldFromHost {
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap()
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        assert!(
+            std::fs::File::open(path).is_err(),
+            "the test cannot keep {} from the host (a test run as root reads every file)",
+            path.display()
+        );
+        HeldFromHost {
+            #[cfg(unix)]
+            path: path.to_path_buf(),
+            #[cfg(windows)]
+            _held: held,
+        }
+    }
+}
+
+impl Drop for HeldFromHost {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+}
+
+#[test]
+fn fr14_an_image_file_that_is_missing_or_not_what_it_should_be_is_the_images_failure() {
+    // A release build checks the image before it boots. A file the image brings that is not
+    // there, or whose contents are not what the boot needs, is not a problem with the computer:
+    // no host boots that image, so an update on trial is rolled back for it.
+    let good = fixture();
+    let images_failure = |dir: &Path, image: &BootImage<'_>, what: &str| {
+        let why = verifier(key_a())
+            .verify(image)
+            .expect_err(&format!("{what} does not boot"));
+        assert!(
+            crate::start_failure::is_image_problem(&why),
+            "{what}: {why}"
+        );
+        assert!(!is_not_checked(&why), "{what}: {why}");
+        let _ = std::fs::remove_dir_all(dir);
+        why
+    };
+
+    // A system disk that is not a disk: its partition table is past its end.
+    let dir = write("not-a-disk", good);
+    std::fs::write(dir.join("system.img"), b"image 16.0.2").unwrap();
+    let why = images_failure(&dir, &boot(&dir), "a system disk that is not a disk");
+    assert!(why.contains("past the end"), "{why}");
+
+    // A system disk cut short, after its partition table.
+    let dir = write("cut-short", good);
+    std::fs::write(dir.join("system.img"), &good.disk[..good.disk.len() / 2]).unwrap();
+    images_failure(&dir, &boot(&dir), "a system disk cut short");
+
+    // A VHDX whose header is not one.
+    let dir = write("bad-vhdx", good);
+    let mut header = b"vhdxfile".to_vec();
+    header.resize(4096, 0);
+    std::fs::write(dir.join("system.img"), &header).unwrap();
+    images_failure(&dir, &boot(&dir), "a VHDX without its headers");
+
+    // Files of the image's folder that are not there.
+    for name in ["system.img", "bzImage", "initrd.img", "image.json"] {
+        let dir = write("missing", good);
+        std::fs::remove_file(dir.join(name)).unwrap();
+        let why = images_failure(&dir, &boot(&dir), &format!("an image without {name}"));
+        assert!(why.contains(name), "{why}");
+    }
+}
+
+#[test]
+fn fr14_a_disk_of_the_hosts_that_is_missing_or_held_is_the_hosts_failure() {
+    // The disk the VM attaches is not always the image's: an image of one disk boots the
+    // user's disk, which the host made. That one missing is for the host to make again, and a
+    // disk of the image's that another program holds is for the host to free. Neither says
+    // anything about the image.
+    let good = fixture();
+    let dir = write("hosts-disk", good);
+    let users = scratch("users-disk");
+    let user_disk = users.join("userdata.vhdx");
+    let mut image = boot(&dir);
+    image.system_disk = user_disk.as_path();
+    let why = verifier(key_a())
+        .verify(&image)
+        .expect_err("a missing disk does not boot");
+    assert!(is_not_checked(&why), "{why}");
+    assert!(!crate::start_failure::is_image_problem(&why), "{why}");
+
+    for name in ["system.img", "bzImage", "image.json"] {
+        let held = HeldFromHost::new(&dir.join(name));
+        let why = verifier(key_a())
+            .verify(&boot(&dir))
+            .expect_err(&format!("an image whose {name} is held does not boot"));
+        assert!(is_not_checked(&why), "{name}: {why}");
+        assert!(
+            !crate::start_failure::is_image_problem(&why),
+            "{name}: {why}"
+        );
+        drop(held);
+    }
+    // Once the host can read them, the same image boots.
+    let verified = verifier(key_a()).verify(&boot(&dir)).unwrap();
+    assert_eq!(verified.state, BootState::Verified);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&users);
+}
+
+/// Asserts that `why`, a start's error, is the host's, not the image's.
+fn hosts_failure(why: &str, what: &str) {
+    assert!(is_not_checked(why), "{what}: {why}");
+    assert!(!is_not_verified(why), "{what}: {why}");
+    assert!(
+        !crate::start_failure::is_image_problem(why),
+        "{what}: {why}"
+    );
+}
+
+#[test]
+fn fr14_a_broken_copy_the_host_made_of_a_sound_image_is_made_again_and_the_boot_goes_on() {
+    // The direct-mapped copy of the system disk is a file the host made from the image, in a
+    // folder of its own. Cut short by a crash or a full disk, or changed since it was checked,
+    // it says nothing about the image: the host checks the image's own disk, makes the copy
+    // again from it, and the same start goes on.
+    let good = fixture();
+    let dir = write("remade", good);
+    let host = scratch("remade-copy");
+    let copy = host.join("17.0.0-1.img");
+    let described = mapped_description(&good.disk);
+    let mut image = boot(&dir);
+    image.mapped_copy = Some(MappedCopy {
+        path: &copy,
+        disk: &described,
+    });
+    let checker = verifier(key_a());
+    let remakes = AtomicUsize::new(0);
+    let remake = || -> Result<(), String> {
+        remakes.fetch_add(1, Ordering::SeqCst);
+        std::fs::write(&copy, &good.disk).map_err(|e| e.to_string())
+    };
+    let half = good.disk[..good.disk.len() / 2].to_vec();
+    let mut changed = good.disk.clone();
+    let last = changed.len() - 10;
+    changed[last] ^= 1;
+    for (what, broken) in [
+        ("cut short", half.clone()),
+        ("cut short before its partition table", b"a copy".to_vec()),
+        ("changed where no partition is", changed),
+    ] {
+        std::fs::write(&copy, &broken).unwrap();
+        remakes.store(0, Ordering::SeqCst);
+        let checked = checker
+            .verify_remaking(&image, &remake)
+            .unwrap_or_else(|why| panic!("a copy {what} is made again and boots: {why}"));
+        let CheckedBoot::AsGiven(verified) = checked else {
+            panic!("a copy {what} made again is the one that boots: {checked:?}");
+        };
+        assert_eq!(verified.state, BootState::Verified, "{what}");
+        assert_eq!(remakes.load(Ordering::SeqCst), 1, "{what}: made again once");
+        assert_eq!(std::fs::read(&copy).unwrap(), good.disk, "{what}");
+    }
+
+    // A check that cannot make the copy again still does not blame the image for it.
+    std::fs::write(&copy, &half).unwrap();
+    let why = checker
+        .verify(&image)
+        .expect_err("a broken copy is not booted");
+    hosts_failure(&why, "a broken copy, not made again");
+
+    // A copy that cannot be made again, or still does not pass once it was, is the host's
+    // problem, made only once in a start. The image's own disk has just passed, so the same
+    // start goes on from it, without the copy, verified as that disk is.
+    let full = || -> Result<(), String> {
+        remakes.fetch_add(1, Ordering::SeqCst);
+        Err("there is not enough space on the disk".into())
+    };
+    let still_short = || -> Result<(), String> {
+        remakes.fetch_add(1, Ordering::SeqCst);
+        std::fs::write(&copy, &half).map_err(|e| e.to_string())
+    };
+    let own = checker
+        .verify(&boot(&dir))
+        .expect("the image's own disk passes");
+    type Remake<'a> = &'a dyn Fn() -> Result<(), String>;
+    let cases: [(&str, Remake, &str); 2] = [
+        (
+            "a copy that cannot be made again",
+            &full,
+            "not enough space",
+        ),
+        (
+            "a copy still broken once made again",
+            &still_short,
+            "still does not pass",
+        ),
+    ];
+    for (what, remake, said) in cases {
+        std::fs::write(&copy, &half).unwrap();
+        remakes.store(0, Ordering::SeqCst);
+        let checked = checker
+            .verify_remaking(&image, remake)
+            .unwrap_or_else(|why| panic!("{what}: the start goes on, not {why}"));
+        let CheckedBoot::OwnDisk {
+            verified,
+            copy_problem,
+        } = checked
+        else {
+            panic!("{what} is not attached: {checked:?}");
+        };
+        assert_eq!(verified, own, "{what}: as the image's own disk boots");
+        assert_eq!(verified.state, BootState::Verified, "{what}");
+        assert!(copy_problem.contains(said), "{what}: {copy_problem}");
+        assert!(
+            copy_problem.contains("the image's own disk"),
+            "{what}: {copy_problem}"
+        );
+        // A problem of the host's, not the account of a start that did not happen.
+        assert!(!is_not_checked(&copy_problem), "{what}: {copy_problem}");
+        assert!(!is_not_verified(&copy_problem), "{what}: {copy_problem}");
+        assert!(
+            !crate::start_failure::is_image_problem(&copy_problem),
+            "{what}: {copy_problem}"
+        );
+        assert_eq!(remakes.load(Ordering::SeqCst), 1, "{what}: no second try");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&host);
+}
+
+#[test]
+fn fr14_a_broken_copy_of_an_image_whose_own_disk_is_broken_still_blames_the_image() {
+    // When the image's own disk does not pass either, the image is to blame, as without the
+    // copy, and nothing is made from it.
+    let good = fixture();
+    let described = mapped_description(&good.disk);
+    let remakes = AtomicUsize::new(0);
+    let remake = || -> Result<(), String> {
+        remakes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    };
+
+    // vendor_boot changed on the image's own disk: verified boot refuses the image.
+    let mut changed = good.clone();
+    changed.disk[start_of("vendor_boot_a") + 7] ^= 0x80;
+    let dir = write("own-changed", &changed);
+    let host = scratch("own-changed-copy");
+    let copy = host.join("17.0.0-1.img");
+    std::fs::write(&copy, &good.disk[..good.disk.len() / 2]).unwrap();
+    let mut image = boot(&dir);
+    image.mapped_copy = Some(MappedCopy {
+        path: &copy,
+        disk: &described,
+    });
+    let why = verifier(key_a())
+        .verify_remaking(&image, &remake)
+        .expect_err("an image whose own disk is changed does not boot");
+    assert!(is_not_verified(&why), "{why}");
+    assert!(why.contains("vendor_boot does not have the hash"), "{why}");
+    assert_eq!(remakes.load(Ordering::SeqCst), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // The image's own disk cut short: a file the image brings that its boot cannot use.
+    let dir = write("own-cut-short", good);
+    std::fs::write(dir.join("system.img"), &good.disk[..good.disk.len() / 2]).unwrap();
+    let mut image = boot(&dir);
+    image.mapped_copy = Some(MappedCopy {
+        path: &copy,
+        disk: &described,
+    });
+    let why = verifier(key_a())
+        .verify_remaking(&image, &remake)
+        .expect_err("an image whose own disk is cut short does not boot");
+    assert!(crate::start_failure::is_image_problem(&why), "{why}");
+    assert!(!is_not_checked(&why), "{why}");
+    assert_eq!(remakes.load(Ordering::SeqCst), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&host);
+}
+
+#[test]
+fn fr14_a_users_disk_that_cannot_be_read_as_a_disk_is_the_hosts_and_never_made_again() {
+    // An image of one disk boots the user's disk, which holds the user's data. One that is not
+    // a disk, or is cut short, says nothing about the image, and the host never makes it again
+    // or replaces it: the start is the host's failure, and says whose disk it is.
+    let good = fixture();
+    let dir = write("users-disk-image", good);
+    let users = scratch("users-disk-contents");
+    let user_disk = users.join("userdata.vhdx");
+    let mut image = boot(&dir);
+    image.system_disk = user_disk.as_path();
+    let remakes = AtomicUsize::new(0);
+    let remake = || -> Result<(), String> {
+        remakes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    };
+    for (what, contents) in [
+        ("not a disk", b"the user's data".to_vec()),
+        ("cut short", good.disk[..good.disk.len() / 2].to_vec()),
+    ] {
+        std::fs::write(&user_disk, &contents).unwrap();
+        let why = verifier(key_a())
+            .verify_remaking(&image, &remake)
+            .expect_err("a user's disk that cannot be read does not boot");
+        hosts_failure(&why, what);
+        assert!(why.contains("this user's Android data"), "{what}: {why}");
+        assert_eq!(remakes.load(Ordering::SeqCst), 0, "{what}");
+        assert_eq!(std::fs::read(&user_disk).unwrap(), contents, "{what}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&users);
 }

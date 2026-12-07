@@ -195,6 +195,9 @@ pub struct LinuxVmLauncher {
     /// Checks each boot's image before it boots, as a bootloader does (see
     /// `dsa_host_core::verified_boot`).
     verifier: Arc<dsa_host_core::verified_boot::Verifier>,
+    /// The host's problem with the direct-mapped copy of the system disk that this start left
+    /// out, booting the image's own disk instead, for the status (`GuestLauncher::left_out`).
+    copy_left_out: Option<String>,
     /// The size in MiB of the memory shared for print documents; `None` for the default, 0 for
     /// none.
     print_shared_memory_mb: Option<u64>,
@@ -265,6 +268,7 @@ impl LinuxVmLauncher {
             report: None,
             direct_mapped: None,
             verifier: Arc::new(dsa_host_core::verified_boot::Verifier::built_in(None)),
+            copy_left_out: None,
             print_shared_memory_mb: setup.print_shared_memory_mb,
             print_this_start: true,
             print_region: None,
@@ -377,7 +381,7 @@ impl LinuxVmLauncher {
         &self,
         files: &ImageFiles,
         mapped: Option<&crate::crosvm::DirectMapped>,
-    ) -> Result<dsa_host_core::verified_boot::VerifiedBoot, String> {
+    ) -> Result<dsa_host_core::verified_boot::CheckedBoot, String> {
         use dsa_host_core::verified_boot::{BootImage, MappedCopy};
         let system = files
             .system_disk
@@ -399,10 +403,26 @@ impl LinuxVmLauncher {
                 disk: &mapped.support.system_disk,
             }),
         };
-        match self.verifier.verify(&image) {
-            Ok(verified) => {
-                eprintln!("{}: {}", self.name, verified.describe());
-                Ok(verified)
+        // The direct-mapped copy is the host's: one that does not pass while the image's own
+        // disk does is made again from the image, once, as part of this start.
+        let remake = || -> Result<(), String> {
+            let images = self
+                .direct_mapped
+                .as_ref()
+                .ok_or_else(|| "this host makes no direct-mapped copies".to_string())?;
+            let dir = files
+                .initrd
+                .as_deref()
+                .and_then(Path::parent)
+                .ok_or_else(|| "the image's folder cannot be named".to_string())?;
+            let version = dsa_host_core::direct_mapped_disk::worker::image_version(dir)
+                .ok_or_else(|| "the image's version cannot be named".to_string())?;
+            images.remake(&version, dir)
+        };
+        match self.verifier.verify_remaking(&image, &remake) {
+            Ok(checked) => {
+                eprintln!("{}: {}", self.name, checked.verified().describe());
+                Ok(checked)
             }
             Err(why) => {
                 eprintln!("{}: {why}", self.name);
@@ -617,7 +637,7 @@ impl LinuxVmLauncher {
             }
             None => None,
         };
-        let direct_mapped = self.direct_mapped_disks(&plan.files, addon_disk.as_deref());
+        let mut direct_mapped = self.direct_mapped_disks(&plan.files, addon_disk.as_deref());
         if direct_mapped.is_some() {
             // A disk written again in the mode's layout is a new file, which crosvm opens as
             // the user.
@@ -650,7 +670,28 @@ impl LinuxVmLauncher {
             None => None,
         };
         // The host is the guest's bootloader: an image that fails its check is not booted.
-        let verified = self.verify(&plan.files, direct_mapped.as_ref())?;
+        let verified = match self.verify(&plan.files, direct_mapped.as_ref())? {
+            dsa_host_core::verified_boot::CheckedBoot::AsGiven(verified) => verified,
+            // The direct-mapped copy does not pass and could not be made sound again, while the
+            // image's own disk has just passed: this start goes on from that disk, outside the
+            // direct-mapped mode, rather than stopping on a file of the host's. The copy is
+            // given up until the service restarts, and the status says so while Android runs.
+            dsa_host_core::verified_boot::CheckedBoot::OwnDisk {
+                verified,
+                copy_problem,
+            } => {
+                direct_mapped = None;
+                let dir = plan.files.initrd.as_deref().and_then(Path::parent);
+                let version =
+                    dir.and_then(dsa_host_core::direct_mapped_disk::worker::image_version);
+                match (&self.direct_mapped, version) {
+                    (Some(images), Some(version)) => images.give_up(&version, &copy_problem),
+                    _ => eprintln!("{}: direct-mapped: {copy_problem}", self.name),
+                }
+                self.copy_left_out = Some(copy_problem);
+                verified
+            }
+        };
         let initrd = self.boot_initrd(
             &plan.files,
             secret,
@@ -822,6 +863,7 @@ impl GuestLauncher for LinuxVmLauncher {
         }
         self.grow_this_start = self.grow;
         self.print_this_start = true;
+        self.copy_left_out = None;
         let mut started = self.start_vm(secret);
         if started.is_err() && self.grow_this_start && self.vmm_tail.contains("guest memory") {
             // A host that cannot map the VM's virtio-mem region: it keeps its starting size.
@@ -964,6 +1006,12 @@ impl GuestLauncher for LinuxVmLauncher {
 
     fn vm_id(&self) -> Option<String> {
         self.vm.as_ref().map(|_| self.guest_cid.to_string())
+    }
+
+    /// The direct-mapped copy of the system disk this start left out, booting the image's own
+    /// disk instead, and why.
+    fn left_out(&self) -> Option<String> {
+        self.copy_left_out.clone()
     }
 
     fn prerequisite(&mut self) -> Option<String> {

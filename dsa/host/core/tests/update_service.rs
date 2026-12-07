@@ -308,9 +308,32 @@ fn updating_android_on(
             ..SessionConfig::default()
         },
     )));
+    let done = agent_for(&session, connector, secret);
+    (
+        UpdatingAndroid {
+            session,
+            store: Arc::clone(store),
+            notices: watched_notices(),
+            boot_timeout: Duration::from_secs(5),
+            trial_running: Arc::new(AtomicBool::new(false)),
+            rollback: watched_rollback(),
+            image_restart: watched_restart(),
+            check_now: Default::default(),
+        },
+        done,
+    )
+}
+
+/// An agent that connects through `connector` with the boot's secret (set in `secret` by the
+/// launcher) whenever `session`'s guest is up, until the flag it returns is set.
+fn agent_for(
+    session: &Arc<Session>,
+    connector: impl Connector + 'static,
+    secret: Arc<Mutex<Option<BootSecret>>>,
+) -> Arc<AtomicBool> {
     let done = Arc::new(AtomicBool::new(false));
     let finished = Arc::clone(&done);
-    let watched = Arc::clone(&session);
+    let watched = Arc::clone(session);
     thread::spawn(move || {
         let mut connector = connector;
         // Looked at again each time the session's state changes or the launcher starts a boot.
@@ -349,19 +372,7 @@ fn updating_android_on(
             changed().wait(&mut seen);
         }
     });
-    (
-        UpdatingAndroid {
-            session,
-            store: Arc::clone(store),
-            notices: watched_notices(),
-            boot_timeout: Duration::from_secs(5),
-            trial_running: Arc::new(AtomicBool::new(false)),
-            rollback: watched_rollback(),
-            image_restart: watched_restart(),
-            check_now: Default::default(),
-        },
-        done,
-    )
+    done
 }
 
 fn wait_for_notice(android: &UpdatingAndroid) -> String {
@@ -1404,6 +1415,405 @@ fn fr14_a_new_image_without_its_initrd_is_undone_although_no_vm_was_made() {
     // The status does not call it a problem with this computer.
     let reason = android.last_reason().unwrap();
     assert_eq!(host_problem_reason(&reason), None, "{reason}");
+}
+
+/// A launcher that checks each start's image with verified boot and a key, as a release build
+/// does before it makes a VM: the image's folder holds the kernel, the initrd and the system
+/// disk. It says the host failed, as the Windows launcher does for every start that made no VM.
+/// Without `copy`, no image here is signed, so no start gets past the check. With it, the
+/// start of its version attaches the host's copy of the system disk, as the direct-mapped mode
+/// does, and goes on once the check passes: the guest is up and its agent can connect. When the
+/// check says the copy is to be left out, the start goes on with the image's own disk, as the
+/// platforms do, and says so in the status while it runs.
+struct KeyedVerifiedBoot {
+    store: Arc<ImageStore>,
+    verifier: dsa_host_core::verified_boot::Verifier,
+    starts: Arc<AtomicU32>,
+    copy: Option<HostCopy>,
+    /// The running boot's secret, which the agent answers the host's challenge with.
+    secret: Arc<Mutex<Option<BootSecret>>>,
+    /// The host's problem with the copy this start left out.
+    left_out: Option<String>,
+}
+
+/// The host's direct-mapped copy of the system disk of the image `version`, in a folder of the
+/// host's apart from the image's, which a start makes again from `made` when it asks to, unless
+/// the host's disk is `full`.
+struct HostCopy {
+    version: String,
+    path: PathBuf,
+    disk: dsa_host_core::direct_mapped_disk::SystemDisk,
+    made: Vec<u8>,
+    full: bool,
+    remakes: Arc<AtomicU32>,
+}
+
+impl GuestLauncher for KeyedVerifiedBoot {
+    fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
+        use dsa_host_core::verified_boot::{BootImage, CheckedBoot, MappedCopy};
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        self.left_out = None;
+        let version = self
+            .store
+            .state()
+            .map_err(|e| e.to_string())?
+            .current
+            .version;
+        let dir = self.store.image_dir(&version);
+        let (kernel, initrd, system) = (
+            dir.join("bzImage"),
+            dir.join("initrd.img"),
+            dir.join("system.vhdx"),
+        );
+        let copy = self.copy.as_ref().filter(|copy| copy.version == version);
+        let image = BootImage {
+            image_dir: &dir,
+            kernel: &kernel,
+            initrd: Some(&initrd),
+            system_disk: &system,
+            mapped_copy: copy.map(|copy| MappedCopy {
+                path: &copy.path,
+                disk: &copy.disk,
+            }),
+        };
+        let Some(copy) = copy else {
+            self.verifier.verify(&image)?;
+            return Err("verified boot passed an image no key signed".into());
+        };
+        let remake = || -> Result<(), String> {
+            copy.remakes.fetch_add(1, Ordering::SeqCst);
+            if copy.full {
+                return Err("there is not enough space on the disk".into());
+            }
+            std::fs::write(&copy.path, &copy.made).map_err(|e| e.to_string())
+        };
+        match self.verifier.verify_remaking(&image, &remake)? {
+            CheckedBoot::AsGiven(_) => {}
+            CheckedBoot::OwnDisk { copy_problem, .. } => self.left_out = Some(copy_problem),
+        }
+        *self.secret.lock().unwrap() = Some(secret.clone());
+        changed().ring();
+        Ok(())
+    }
+    fn stop(&mut self, _: Duration) -> Result<(), String> {
+        Ok(())
+    }
+    fn failure_side(&mut self) -> FailureSide {
+        FailureSide::Host
+    }
+    fn left_out(&self) -> Option<String> {
+        self.left_out.clone()
+    }
+}
+
+/// A user's Android over `store`, whose every start is checked by [`KeyedVerifiedBoot`], after
+/// a check that found 16.0.2: its folder holds a `system.vhdx` that is not a disk.
+fn keyed_trial(store: &Arc<ImageStore>) -> (UpdatingAndroid, Arc<AtomicU32>) {
+    use dsa_host_core::verified_boot::{TrustedKey, Verifier};
+    check(
+        store,
+        &server(&[16], &[("16.0.2", 16, 2)], &key()),
+        "mem://list.json",
+        &trusted(),
+    )
+    .unwrap();
+    // Any 2048-bit key does: the check fails before a signature is looked at.
+    let key = TrustedKey::from_modulus(&[0xff; 256]).unwrap();
+    let starts = Arc::new(AtomicU32::new(0));
+    let (listener, _connector) = memory::pair();
+    let session = Arc::new(watched(Session::new(
+        KeyedVerifiedBoot {
+            store: Arc::clone(store),
+            verifier: Verifier::new(Ok(key), None),
+            starts: Arc::clone(&starts),
+            copy: None,
+            secret: Default::default(),
+            left_out: None,
+        },
+        Box::new(listener),
+        ControlHandshake::new("test host", WAIT),
+        SessionConfig {
+            connect_timeout: WAIT,
+            stop_timeout: WAIT,
+            ..SessionConfig::default()
+        },
+    )));
+    let android = UpdatingAndroid {
+        session,
+        store: Arc::clone(store),
+        notices: watched_notices(),
+        boot_timeout: Duration::from_secs(5),
+        trial_running: Arc::new(AtomicBool::new(false)),
+        rollback: watched_rollback(),
+        image_restart: watched_restart(),
+        check_now: Default::default(),
+    };
+    (android, starts)
+}
+
+/// Asserts that the trial of 16.0.2 ended with the image given up and 16.0.1 back, and that
+/// the status does not call it a problem with this computer.
+fn assert_rolled_back(android: &UpdatingAndroid, store: &ImageStore, notice: &str) {
+    assert!(notice.contains("16.0.2 did not start"), "{notice}");
+    assert!(notice.contains("16.0.1"), "{notice}");
+    assert!(!notice.contains("kept on trial"), "{notice}");
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.1");
+    assert_eq!(state.failed, ["16.0.2"]);
+    assert!(!state.on_trial);
+    let reason = android.last_reason().unwrap();
+    assert_eq!(host_problem_reason(&reason), None, "{reason}");
+}
+
+#[test]
+fn fr14_a_new_image_whose_system_disk_is_not_a_disk_is_undone_by_verified_boot() {
+    // A release build checks the image first. Its system disk is not a disk ("a read past the
+    // end of the disk" when its partitions are read): no host boots it, so the image is given
+    // up, not kept on trial as a problem with this computer.
+    let store = fresh_store();
+    let (android, starts) = keyed_trial(&store);
+    let notice = trial_over(&android);
+    assert_rolled_back(&android, &store, &notice);
+    // The new image, then the one gone back to.
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn fr14_a_new_image_without_its_system_disk_is_undone_by_verified_boot() {
+    let store = fresh_store();
+    let (android, starts) = keyed_trial(&store);
+    std::fs::remove_file(store.image_dir("16.0.2").join("system.vhdx")).unwrap();
+    let notice = trial_over(&android);
+    assert_rolled_back(&android, &store, &notice);
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn fr14_a_new_image_whose_system_disk_the_host_cannot_open_stays_on_trial() {
+    // Another program holds the disk without sharing (Windows), or the host lost its read
+    // permission (elsewhere): the host can fix that, and the same image boots then.
+    let store = fresh_store();
+    let (android, starts) = keyed_trial(&store);
+    let held = HeldFromHost::new(&store.image_dir("16.0.2").join("system.vhdx"));
+    let notice = trial_over(&android);
+    drop(held);
+    assert!(notice.contains("16.0.2 is kept on trial"), "{notice}");
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.2");
+    assert!(state.failed.is_empty());
+    assert!(state.on_trial);
+    let reason = android.last_reason().unwrap();
+    assert!(host_problem_reason(&reason).is_some(), "{reason}");
+}
+
+/// A user's Android over `store` after a check that found 16.0.2, whose folder then holds the
+/// signed test image `image` with `own_disk` as its system disk. Its start attaches the host's
+/// copy of that disk, holding `copy_holds`, from a folder of the host's, and makes it again from
+/// `image`'s disk when asked. Every start is checked by [`KeyedVerifiedBoot`] with the test
+/// images' key, and an agent connects whenever the guest is up. Returns the Android, how often
+/// the copy was made again, where the copy is, and the flag that ends the agent.
+fn keyed_trial_with_copy(
+    store: &Arc<ImageStore>,
+    image: &dsa_host_core::verified_boot::test_image::Fixture,
+    own_disk: &[u8],
+    copy_holds: &[u8],
+) -> (UpdatingAndroid, Arc<AtomicU32>, PathBuf, Arc<AtomicBool>) {
+    keyed_trial_with_copy_on(store, image, own_disk, copy_holds, false)
+}
+
+/// [`keyed_trial_with_copy`] on a host whose disk is `full`, so the copy cannot be made again.
+fn keyed_trial_with_copy_on(
+    store: &Arc<ImageStore>,
+    image: &dsa_host_core::verified_boot::test_image::Fixture,
+    own_disk: &[u8],
+    copy_holds: &[u8],
+    full: bool,
+) -> (UpdatingAndroid, Arc<AtomicU32>, PathBuf, Arc<AtomicBool>) {
+    use dsa_host_core::verified_boot::{test_image, Verifier};
+    check(
+        store,
+        &server(&[16], &[("16.0.2", 16, 2)], &key()),
+        "mem://list.json",
+        &trusted(),
+    )
+    .unwrap();
+    let dir = store.image_dir("16.0.2");
+    image.write_into(&dir, "system.vhdx");
+    std::fs::write(dir.join("system.vhdx"), own_disk).unwrap();
+    let host = dir
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("direct-mapped");
+    std::fs::create_dir_all(&host).unwrap();
+    let path = host.join("16.0.2.img");
+    std::fs::write(&path, copy_holds).unwrap();
+    let remakes = Arc::new(AtomicU32::new(0));
+    let secret = Arc::new(Mutex::new(None));
+    let (listener, connector) = memory::pair();
+    let session = Arc::new(watched(Session::new(
+        KeyedVerifiedBoot {
+            store: Arc::clone(store),
+            verifier: Verifier::new(Ok(test_image::key_a().trusted()), None),
+            starts: Default::default(),
+            copy: Some(HostCopy {
+                version: "16.0.2".into(),
+                path: path.clone(),
+                disk: test_image::mapped_description(&image.disk),
+                made: image.disk.clone(),
+                full,
+                remakes: Arc::clone(&remakes),
+            }),
+            secret: Arc::clone(&secret),
+            left_out: None,
+        },
+        Box::new(listener),
+        ControlHandshake::new("test host", WAIT),
+        SessionConfig {
+            connect_timeout: WAIT,
+            stop_timeout: WAIT,
+            ..SessionConfig::default()
+        },
+    )));
+    let done = agent_for(&session, connector, secret);
+    let android = UpdatingAndroid {
+        session,
+        store: Arc::clone(store),
+        notices: watched_notices(),
+        boot_timeout: Duration::from_secs(5),
+        trial_running: Arc::new(AtomicBool::new(false)),
+        rollback: watched_rollback(),
+        image_restart: watched_restart(),
+        check_now: Default::default(),
+    };
+    (android, remakes, path, done)
+}
+
+#[test]
+fn fr14_a_cut_short_host_copy_of_a_sound_new_image_is_made_again_and_android_starts() {
+    // The host's direct-mapped copy of 16.0.2's system disk was cut short (a crash or a full
+    // disk while it was made). The copy is the host's file and the image's own disk is sound,
+    // so the copy is made again in the same start and Android starts: the new image is kept,
+    // not given up for a file of the host's.
+    let store = fresh_store();
+    let image = dsa_host_core::verified_boot::test_image::fixture_for("16.0.2");
+    let half = &image.disk[..image.disk.len() / 2];
+    let (android, remakes, copy, done) = keyed_trial_with_copy(&store, &image, &image.disk, half);
+    android.start();
+    assert_eq!(wait_for_notice(&android), "Android was updated to 16.0.2");
+    assert_eq!(android.state(), SessionState::Active);
+    assert_eq!(remakes.load(Ordering::SeqCst), 1);
+    assert_eq!(std::fs::read(&copy).unwrap(), image.disk);
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.2");
+    assert!(state.failed.is_empty(), "{:?}", state.failed);
+    assert!(!state.on_trial);
+    done.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn fr14_a_cut_short_host_copy_that_cannot_be_made_again_starts_android_from_the_images_own_disk() {
+    // The host's copy of 16.0.2's system disk was cut short, and the host's disk is full, so it
+    // cannot be made again. The image's own disk passes: the same start goes on from it, without
+    // the copy, and the user has nothing to do. The new image is kept, not given up for a file
+    // of the host's, and the status says what the host could not do while Android runs.
+    let store = fresh_store();
+    let image = dsa_host_core::verified_boot::test_image::fixture_for("16.0.2");
+    let half = &image.disk[..image.disk.len() / 2];
+    let (android, remakes, copy, done) =
+        keyed_trial_with_copy_on(&store, &image, &image.disk, half, true);
+    android.start();
+    assert_eq!(wait_for_notice(&android), "Android was updated to 16.0.2");
+    assert_eq!(android.state(), SessionState::Active);
+    assert_eq!(
+        remakes.load(Ordering::SeqCst),
+        1,
+        "made again once, not retried"
+    );
+    // Nothing was written over the copy.
+    assert_eq!(std::fs::read(&copy).unwrap(), half);
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.2");
+    assert!(state.failed.is_empty(), "{:?}", state.failed);
+    assert!(!state.on_trial);
+    let left_out = android
+        .session
+        .left_out()
+        .expect("the status says the copy was left out");
+    for part in ["direct-mapped", "not enough space", "the image's own disk"] {
+        assert!(left_out.contains(part), "{left_out}");
+    }
+    // It is not the account of a start that did not happen.
+    assert!(
+        !dsa_host_core::verified_boot::is_not_checked(&left_out),
+        "{left_out}"
+    );
+    done.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn fr14_a_host_copy_of_a_new_image_whose_own_disk_is_broken_still_undoes_the_image() {
+    // The copy is cut short, and so is the image's own system disk: the image is to blame, as
+    // without the copy, and nothing is made from it.
+    let store = fresh_store();
+    let image = dsa_host_core::verified_boot::test_image::fixture_for("16.0.2");
+    let half = &image.disk[..image.disk.len() / 2];
+    let (android, remakes, _copy, done) = keyed_trial_with_copy(&store, &image, half, half);
+    let notice = trial_over(&android);
+    assert_rolled_back(&android, &store, &notice);
+    assert_eq!(remakes.load(Ordering::SeqCst), 0);
+    done.store(true, Ordering::Relaxed);
+}
+
+/// Keeps the host from opening a file while it lives, for a cause the host can fix: on Windows
+/// another program holds it open without sharing, elsewhere it has lost its read permission.
+struct HeldFromHost {
+    #[cfg(unix)]
+    path: PathBuf,
+    #[cfg(windows)]
+    _held: std::fs::File,
+}
+
+impl HeldFromHost {
+    fn new(path: &std::path::Path) -> HeldFromHost {
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap()
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        assert!(
+            std::fs::File::open(path).is_err(),
+            "the test cannot keep {} from the host (a test run as root reads every file)",
+            path.display()
+        );
+        HeldFromHost {
+            #[cfg(unix)]
+            path: path.to_path_buf(),
+            #[cfg(windows)]
+            _held: held,
+        }
+    }
+}
+
+impl Drop for HeldFromHost {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644));
+        }
+    }
 }
 
 /// What the Windows host's start says when its hypervisor service refuses the VM on all three

@@ -119,6 +119,9 @@ pub struct AndroidVmLauncher {
     left_out: Option<String>,
     /// Whether the log has said so since the service started.
     left_out_logged: bool,
+    /// The host's problem with the direct-mapped copy of the system disk that this boot left
+    /// out, booting the image's own disk instead, for the status (`GuestLauncher::left_out`).
+    copy_left_out: Option<String>,
     /// The section the VM shares for print documents, with the service's view of it, held while
     /// the VM runs (see `crate::print_section`).
     print_section: Option<crate::print_section::PrintSection>,
@@ -364,6 +367,7 @@ impl AndroidVmLauncher {
             device_crash_record: None,
             left_out: None,
             left_out_logged: false,
+            copy_left_out: None,
             print_section: None,
             shared_memory: Vec::new(),
             data_partition_bytes: 0,
@@ -1044,6 +1048,7 @@ impl GuestLauncher for AndroidVmLauncher {
         // the pipe's name is free again.
         self.end_console(Duration::ZERO);
         self.console_report = None;
+        self.copy_left_out = None;
         *self.log_signs.lock().unwrap_or_else(|e| e.into_inner()) = BootSigns::default();
         let mut config = (self.config)()?;
         config.check_settings().map_err(|e| e.to_string())?;
@@ -1073,8 +1078,8 @@ impl GuestLauncher for AndroidVmLauncher {
         // The host is the guest's bootloader: it checks the image it is about to boot, the
         // disk it attaches, the kernel and the initrd, and tells the guest how it was booted.
         // An image that fails is not booted.
-        let verified = {
-            use dsa_host_core::verified_boot::{BootImage, MappedCopy};
+        let (verified, copy_problem) = {
+            use dsa_host_core::verified_boot::{BootImage, CheckedBoot, MappedCopy};
             let system = config
                 .system_image
                 .clone()
@@ -1095,17 +1100,52 @@ impl GuestLauncher for AndroidVmLauncher {
                     disk: &mapped.support.system_disk,
                 }),
             };
-            match self.verifier.verify(&image) {
-                Ok(verified) => {
-                    eprintln!("{}: {}", self.id, verified.describe());
-                    verified
-                }
+            // The direct-mapped copy is the host's: one that does not pass while the image's own
+            // disk does is made again from the image, once, as part of this start.
+            let remake = || -> Result<(), String> {
+                let images = self
+                    .direct_mapped
+                    .as_ref()
+                    .ok_or_else(|| "this host makes no direct-mapped copies".to_string())?;
+                let (version, dir) = config
+                    .system_image
+                    .as_deref()
+                    .and_then(crate::pmem_disk::image_of)
+                    .ok_or_else(|| "the image's folder cannot be named".to_string())?;
+                images.remake(&version, &dir)
+            };
+            let checked = match self.verifier.verify_remaking(&image, &remake) {
+                Ok(checked) => checked,
                 Err(why) => {
                     eprintln!("{}: {why}", self.id);
                     return Err(why);
                 }
+            };
+            eprintln!("{}: {}", self.id, checked.verified().describe());
+            match checked {
+                CheckedBoot::AsGiven(verified) => (verified, None),
+                CheckedBoot::OwnDisk {
+                    verified,
+                    copy_problem,
+                } => (verified, Some(copy_problem)),
             }
         };
+        // The direct-mapped copy does not pass and could not be made sound again, while the
+        // image's own disk has just passed: this start goes on from that disk, outside the
+        // direct-mapped mode, rather than stopping on a file of the host's. The copy is given up
+        // until the service restarts, and the status says so while Android runs.
+        if let Some(problem) = copy_problem {
+            config.direct_mapped = None;
+            let image = config
+                .system_image
+                .as_deref()
+                .and_then(crate::pmem_disk::image_of);
+            match (&self.direct_mapped, image) {
+                (Some(images), Some((version, _))) => images.give_up(&version, &problem),
+                _ => eprintln!("{}: direct-mapped: {problem}", self.id),
+            }
+            self.copy_left_out = Some(problem);
+        }
         config.kernel_cmdline = dsa_host_core::verified_boot::strip_cmdline(&config.kernel_cmdline);
         // zram's backing disk, made new for this boot and sized from the memory it starts with.
         // Android starts without it when it cannot be made: zram then keeps all it holds.
@@ -1507,9 +1547,13 @@ impl GuestLauncher for AndroidVmLauncher {
         self.graphics_device.as_ref().map(|device| device.host())
     }
 
-    /// What refused the graphics memory device this boot, while the VM runs without it.
+    /// What this boot left out and why: the graphics memory device a crash record holds out,
+    /// and the direct-mapped copy of the system disk that could not be made sound again.
     fn left_out(&self) -> Option<String> {
-        self.left_out.clone()
+        match (&self.left_out, &self.copy_left_out) {
+            (Some(device), Some(copy)) => Some(format!("{device}; {copy}")),
+            (device, copy) => device.clone().or_else(|| copy.clone()),
+        }
     }
 
     fn graphics_memory_unavailable(&self) -> Option<String> {
