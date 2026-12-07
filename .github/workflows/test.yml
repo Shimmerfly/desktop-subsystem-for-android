@@ -270,9 +270,14 @@ jobs:
       # the Windows tests ran the macOS stand-in of dsa-app-window, which has no name or
       # icon and opens no window. So this runner's own host is tested with the rest of the
       # workspace, and each other host in a target folder of its own.
+      #
+      # Every test binary runs even after one fails (--no-fail-fast), and every host's run
+      # goes ahead after a failure, so one run reports all the failing tests. Stopping at the
+      # first failure hid later failures for a run each.
       - name: Run the tests
         shell: bash
         run: |
+          failed=0
           case "$RUNNER_OS" in
             Windows) native=dsa-host-windows ;;
             Linux) native=dsa-host-linux ;;
@@ -284,10 +289,11 @@ jobs:
           done
           excluded=()
           for host in "${others[@]}"; do excluded+=(--exclude "$host"); done
-          cargo test --workspace "${excluded[@]}"
+          cargo test --no-fail-fast --workspace "${excluded[@]}" || failed=1
           for host in "${others[@]}"; do
-            cargo test -p "$host" --target-dir "target/other-hosts/$host"
+            cargo test --no-fail-fast -p "$host" --target-dir "target/other-hosts/$host" || failed=1
           done
+          exit "$failed"
 
       # Pictures of the top of a light and a dark app window as the task window draws its
       # title bar, kept with the run.
