@@ -5595,10 +5595,22 @@ impl HostApiService {
                         })
                     }
                     WidgetEvent::Listed(ids) => {
-                        for widget_id in self.placements_of(&peer.user).into_keys() {
-                            if !ids.contains(&widget_id) {
-                                let _ = self.placements.remove(&peer.user, widget_id);
+                        // The places of the widgets Android no longer has are forgotten, and the
+                        // stacks they leave made whole, in one step.
+                        let kept = self.placements.update(&peer.user, &mut |all| {
+                            let mut left = all.clone();
+                            left.retain(|widget_id, _| ids.contains(widget_id));
+                            let mut keep = made_whole(&left);
+                            for widget_id in all.keys().filter(|id| !ids.contains(id)) {
+                                keep.insert(*widget_id, None);
                             }
+                            keep
+                        });
+                        if let Err(why) = kept {
+                            eprintln!(
+                                "widgets: the places of widgets Android no longer has stay \
+                                 kept: {why}"
+                            );
                         }
                         continue;
                     }
@@ -8807,11 +8819,9 @@ impl HostApiService {
             Ok(()) => {
                 // The widgets placed on the desktop were in the old data, so where their
                 // windows were is forgotten too.
-                if let Ok(placed) = self.placements.all(&peer.user) {
-                    for widget_id in placed.keys() {
-                        let _ = self.placements.remove(&peer.user, *widget_id);
-                    }
-                }
+                let _ = self.placements.update(&peer.user, &mut |all| {
+                    all.keys().map(|widget_id| (*widget_id, None)).collect()
+                });
                 eprintln!(
                     "local API: {} reset their Android data; the next start boots a new disk",
                     peer.user
