@@ -28,8 +28,9 @@
 // (`shrinkUnit`), whose pages and commit go back to the host. The table may grow to hold as
 // many grants as the window holds grants of one granule, so it is never what refuses a grant
 // while the window has room.
-// - the data window, a range of guest addresses as large as the host's memory (or the cap the
-//   user set). Nothing backs it at first.
+// - the data window, a range of guest addresses as large as the host's memory (or, when the
+//   user set a cap, the power of two past it, so the cap is what refuses). Nothing backs it at
+//   first.
 //
 // When a guest process allocates host-visible memory, the renderer takes a free range of the
 // window (first fit) and a free entry, asks the platform to back that range with new memory

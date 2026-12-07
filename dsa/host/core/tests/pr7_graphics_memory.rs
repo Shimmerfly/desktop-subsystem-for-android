@@ -145,13 +145,21 @@ fn pr7_the_window_has_no_cap_but_the_hosts_memory_unless_one_is_set() {
     assert_eq!(data_window(None, 24 * GIB).unwrap().window_bytes, 32 * GIB);
     // A host that does not say its memory still gets a window far past the old 512 MiB.
     assert!(data_window(None, 0).unwrap().window_bytes >= 16 * GIB);
-    // A cap the user set: kept exactly, in whole granules; the window is the power of two
-    // that holds it.
+    // A cap the user set: kept exactly, in whole granules; the window is the smallest power of
+    // two past it, so the cap, not the window's end, is what refuses a piece.
     assert_eq!(
         data_window(Some(768), 32 * GIB),
         Some(DataWindow {
             window_bytes: GIB,
             cap_bytes: Some(768 * MIB)
+        })
+    );
+    // A cap that is itself a power of two still leaves room past it.
+    assert_eq!(
+        data_window(Some(512), 32 * GIB),
+        Some(DataWindow {
+            window_bytes: GIB,
+            cap_bytes: Some(512 * MIB)
         })
     );
     assert_eq!(data_window(Some(u64::MAX), 32 * GIB), None);
@@ -258,12 +266,15 @@ fn nfr2_nothing_grows_or_shrinks_without_an_allocation_or_a_release() {
 fn pr7_a_piece_outside_the_window_or_over_another_is_refused() {
     let host = FakeHost::default();
     let mut pieces = GraphicsPieces::new(data_window(Some(64), 0).unwrap(), host.clone());
+    let end = pieces.window().window_bytes;
     assert_eq!(pieces.grow(0, 0), Err(PieceRefusal::Outside));
     assert_eq!(
         pieces.grow(GRANULE / 2, GRANULE),
         Err(PieceRefusal::Outside)
     );
-    assert_eq!(pieces.grow(0, 128 * MIB), Err(PieceRefusal::Outside));
+    // Past the window's end, which lies past the cap.
+    assert_eq!(pieces.grow(0, end + GRANULE), Err(PieceRefusal::Outside));
+    assert_eq!(pieces.grow(end, GRANULE), Err(PieceRefusal::Outside));
     pieces.grow(GRANULE, 4 * GRANULE).unwrap();
     assert_eq!(pieces.grow(0, 2 * GRANULE), Err(PieceRefusal::Overlaps));
     assert_eq!(
