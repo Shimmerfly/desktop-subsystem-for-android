@@ -73,6 +73,8 @@ struct Guest {
     cannot_freeze: Option<String>,
     /// What the guest cannot run without and is missing now.
     missing: Option<String>,
+    /// How many times the session looked for what is missing.
+    prerequisite_looks: usize,
     /// The memory range the launcher offers, and each size the session set.
     memory_range: Option<(u64, u64)>,
     memory_sizes: Vec<u64>,
@@ -106,18 +108,28 @@ impl FakeLauncher {
 
     /// Waits for the running boot's secret, which the session hands the launcher as it starts.
     fn secret(&self) -> BootSecret {
-        let deadline = std::time::Instant::now() + WAIT;
-        loop {
-            if let Some(secret) = self.0.lock().unwrap().secret.clone() {
-                return secret;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the guest was never started"
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
+        let mut secret = None;
+        wait_until("the guest to be started", || {
+            secret = self.0.lock().unwrap().secret.clone();
+            secret.is_some()
+        });
+        secret.expect("the guest was never started")
     }
+}
+
+/// Rung after the fake launcher is asked anything that changes it, and at every change of the
+/// sessions' state and memory report ([`watched`]). Shared by the tests of this file, which
+/// only makes a wait look once more than it needs to.
+fn changed() -> &'static dsa_host_core::queue::Bell {
+    static CHANGED: std::sync::OnceLock<dsa_host_core::queue::Bell> = std::sync::OnceLock::new();
+    CHANGED.get_or_init(dsa_host_core::queue::Bell::new)
+}
+
+/// `session`, which rings [`changed`] at each change of its state (its problem and its VM's
+/// ID among them), of its guest's memory report, and of its tasks.
+fn watched(session: Session) -> Session {
+    session.ring_on_memory_change(changed());
+    session
 }
 
 impl GuestLauncher for FakeLauncher {
@@ -130,12 +142,17 @@ impl GuestLauncher for FakeLauncher {
         let mut guest = self.0.lock().unwrap();
         guest.starts += 1;
         guest.secrets.push(secret.clone());
-        if let Some(why) = guest.fail_start.clone() {
-            return Err(why);
+        let failed = guest.fail_start.clone();
+        if failed.is_none() {
+            guest.processes = 3;
+            guest.secret = Some(secret.clone());
         }
-        guest.processes = 3;
-        guest.secret = Some(secret.clone());
-        Ok(())
+        drop(guest);
+        changed().ring();
+        match failed {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
     }
 
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
@@ -148,10 +165,13 @@ impl GuestLauncher for FakeLauncher {
                 }
                 if guest.processes == 0 {
                     guest.secret = None;
+                    drop(guest);
+                    changed().ring();
                     return Ok(());
                 }
                 guest.processes -= 1;
             }
+            // How long a process takes to end, so a premature Stopped would see the others.
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -175,7 +195,10 @@ impl GuestLauncher for FakeLauncher {
         let mut guest = self.0.lock().unwrap();
         let stopped = guest.processes == 0;
         guest.diagnostics_asked.push(stopped);
-        guest.diagnostics.clone()
+        let diagnostics = guest.diagnostics.clone();
+        drop(guest);
+        changed().ring();
+        diagnostics
     }
 
     fn vm_id(&self) -> Option<String> {
@@ -183,7 +206,12 @@ impl GuestLauncher for FakeLauncher {
     }
 
     fn prerequisite(&mut self) -> Option<String> {
-        self.0.lock().unwrap().missing.clone()
+        let mut guest = self.0.lock().unwrap();
+        guest.prerequisite_looks += 1;
+        let missing = guest.missing.clone();
+        drop(guest);
+        changed().ring();
+        missing
     }
 
     fn memory_range_mb(&self) -> Option<(u64, u64)> {
@@ -193,17 +221,23 @@ impl GuestLauncher for FakeLauncher {
     fn set_memory_mb(&mut self, mb: u64) -> Result<(), String> {
         let mut guest = self.0.lock().unwrap();
         guest.memory_sizes.push(mb);
-        if let Some(at) = guest.refuse_memory.iter().position(|&size| size == mb) {
+        let refused = guest.refuse_memory.iter().position(|&size| size == mb);
+        if let Some(at) = refused {
             guest.refuse_memory.remove(at);
-            return Err(format!(
-                "HcsModifyComputeSystem failed (HRESULT 0x800705b4) setting {mb} MiB"
-            ));
         }
-        Ok(())
+        drop(guest);
+        changed().ring();
+        match refused {
+            Some(_) => Err(format!(
+                "HcsModifyComputeSystem failed (HRESULT 0x800705b4) setting {mb} MiB"
+            )),
+            None => Ok(()),
+        }
     }
 
     fn memory_growth_failed(&mut self, _why: &str) {
         self.0.lock().unwrap().growth_failed += 1;
+        changed().ring();
     }
 
     fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>> {
@@ -220,10 +254,12 @@ impl GuestLauncher for FakeLauncher {
 
     fn guest_disk_space(&mut self, space: &GuestSpace) {
         self.0.lock().unwrap().disk_reports.push(*space);
+        changed().ring();
     }
 
-    fn watch_disk_volume(&mut self, changed: VolumeChanged) {
-        self.0.lock().unwrap().volume_watch = Some(changed);
+    fn watch_disk_volume(&mut self, volume_changed: VolumeChanged) {
+        self.0.lock().unwrap().volume_watch = Some(volume_changed);
+        changed().ring();
     }
 
     fn explain_stall(&mut self, _stall: GuestStall) -> Option<String> {
@@ -237,6 +273,8 @@ impl GuestLauncher for FakeLauncher {
         }
         guest.frozen = true;
         guest.freezes += 1;
+        drop(guest);
+        changed().ring();
         Ok(())
     }
 
@@ -244,6 +282,8 @@ impl GuestLauncher for FakeLauncher {
         let mut guest = self.0.lock().unwrap();
         guest.frozen = false;
         guest.thaws += 1;
+        drop(guest);
+        changed().ring();
         Ok(())
     }
 }
@@ -276,7 +316,12 @@ fn session_with(launcher: FakeLauncher, connect_timeout: Duration) -> (Session, 
         ..SessionConfig::default()
     };
     (
-        Session::new(launcher, Box::new(listener), handshake, config),
+        watched(Session::new(
+            launcher,
+            Box::new(listener),
+            handshake,
+            config,
+        )),
         connector,
     )
 }
@@ -297,6 +342,23 @@ fn connect_agent(connector: &mut MemoryConnector, launcher: &FakeLauncher) -> Bo
     let mut agent = connect_daemon(connector, launcher);
     report_boot(&mut agent, true, true);
     agent
+}
+
+/// Reports that the guest has booted and its agent is connected or gone, as its channel daemon
+/// does, and waits until `session` has taken that word (it says so through
+/// [`Session::ring_when_agent_changed`]), so what the test does next comes after it.
+fn report_agent(session: &Session, daemon: &mut Box<dyn Connection>, agent_connected: bool) {
+    let taken = dsa_host_core::queue::Bell::new();
+    session.ring_when_agent_changed(&taken);
+    report_boot(daemon, true, agent_connected);
+    let mut seen = 0;
+    taken.wait_until(&mut seen, Some(std::time::Instant::now() + WAIT));
+    // The session lets a closed bell go.
+    taken.close();
+    assert_ne!(
+        seen, 0,
+        "the session never took the word that the agent is connected: {agent_connected}"
+    );
 }
 
 /// Reports how far the guest has got, as its channel daemon does.
@@ -338,10 +400,7 @@ fn fr3_the_vm_id_is_known_while_the_guest_boots() {
     let (session, _connector) = session_with(FakeLauncher::default(), WAIT);
     session.start();
     assert!(session.wait_for(SessionState::Starting, WAIT));
-    let deadline = std::time::Instant::now() + WAIT;
-    while session.vm_id().is_none() && std::time::Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_until("the VM's ID", || session.vm_id().is_some());
     assert_eq!(session.vm_id().as_deref(), Some("fake-vm"));
     assert_eq!(session.state(), SessionState::Starting);
 }
@@ -372,21 +431,25 @@ fn timed_session(launcher: FakeLauncher, config: SessionConfig) -> (Session, Mem
         ..config
     };
     (
-        Session::new(
+        watched(Session::new(
             launcher,
             Box::new(listener),
             ControlHandshake::new("dsa-host test", WAIT),
             config,
-        ),
+        )),
         connector,
     )
 }
 
+/// Waits until `done`, looking again each time [`changed`] rings; fails with `what` after
+/// [`WAIT`].
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = std::time::Instant::now() + WAIT;
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
     while !done() {
         assert!(std::time::Instant::now() < deadline, "never: {what}");
-        thread::sleep(Duration::from_millis(5));
+        changed().wait_until(&mut seen, Some(deadline));
     }
 }
 
@@ -418,7 +481,6 @@ fn fr2_requests_are_refused_until_the_guest_is_ready() {
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     session.start();
     let mut daemon = connect_daemon(&mut connector, &launcher);
-    thread::sleep(Duration::from_millis(50));
     assert_eq!(
         session.request(TaskRequest::Launch {
             package_name: "com.android.settings".into()
@@ -607,8 +669,7 @@ fn fr2_an_agent_that_connects_again_is_told_the_screen_and_the_power() {
         next_body(&mut daemon),
         Body::PowerState(on_battery(40).to_control())
     );
-    report_boot(&mut daemon, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut daemon, false);
     report_boot(&mut daemon, true, true);
     assert_eq!(
         next_body(&mut daemon),
@@ -2330,7 +2391,7 @@ fn fr5_pointer_input_does_not_wait_for_the_session_to_stop_reading_the_channel()
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let address = listener.local_addr().unwrap();
     let launcher = FakeLauncher::default();
-    let session = Session::new(
+    let session = watched(Session::new(
         launcher.clone(),
         Box::new(TcpListener::new(listener)),
         ControlHandshake::new("dsa-host test", WAIT),
@@ -2339,7 +2400,7 @@ fn fr5_pointer_input_does_not_wait_for_the_session_to_stop_reading_the_channel()
             stop_timeout: WAIT,
             ..SessionConfig::default()
         },
-    );
+    ));
     session.start();
     let secret = launcher.secret();
     let mut agent: Box<dyn Connection> = Box::new(FramedConnection::new(Tcp(
@@ -2385,7 +2446,7 @@ fn lifecycle_session(
 ) -> (Session, Box<dyn Connection>, FakeLauncher) {
     let launcher = FakeLauncher::default();
     let (listener, mut connector) = memory::pair();
-    let session = Session::new(
+    let session = watched(Session::new(
         launcher.clone(),
         Box::new(listener),
         ControlHandshake::new("dsa-host test", WAIT),
@@ -2396,7 +2457,7 @@ fn lifecycle_session(
             freeze_after,
             ..SessionConfig::default()
         },
-    );
+    ));
     session.start();
     let agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
@@ -2478,7 +2539,7 @@ fn fr10_a_shown_window_keeps_the_screen_on() {
 fn fr10_the_word_on_shown_windows_is_kept_while_the_guest_is_stopped() {
     let launcher = FakeLauncher::default();
     let (listener, mut connector) = memory::pair();
-    let session = Session::new(
+    let session = watched(Session::new(
         launcher.clone(),
         Box::new(listener),
         ControlHandshake::new("dsa-host test", WAIT),
@@ -2489,7 +2550,7 @@ fn fr10_the_word_on_shown_windows_is_kept_while_the_guest_is_stopped() {
             freeze_after: None,
             ..SessionConfig::default()
         },
-    );
+    ));
     session
         .request(TaskRequest::WindowsShown { shown: true })
         .expect("taken while stopped");
@@ -2958,8 +3019,7 @@ fn fr10_an_agent_that_reconnects_after_the_host_woke_is_told_the_clock() {
     assert_eq!(next_body(&mut daemon), screen(false));
     assert_eq!(next_body(&mut daemon), host_sleep(true, 0));
     // The agent went away while the host slept.
-    report_boot(&mut daemon, true, false);
-    thread::sleep(Duration::from_millis(200));
+    report_agent(&session, &mut daemon, false);
     let host_clock = std::time::SystemTime::now();
     session.host_woke(host_clock);
     // Nothing of the clock reaches a guest without its agent; the screen does.
@@ -3070,7 +3130,10 @@ fn nfr2_a_guest_memory_report_and_the_vms_stop_are_memory_moments() {
     let moments = Arc::new(Mutex::new(Vec::new()));
     {
         let moments = Arc::clone(&moments);
-        hub.on_memory_moment(move |moment| moments.lock().unwrap().push(moment));
+        hub.on_memory_moment(move |moment| {
+            moments.lock().unwrap().push(moment);
+            changed().ring();
+        });
     }
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
@@ -3126,8 +3189,7 @@ fn nfr2_a_host_short_of_memory_asks_nothing_while_the_agent_is_gone_and_tells_it
     let mut daemon = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
     // The agent goes, as when Android's framework restarts or the guest is dying.
-    report_boot(&mut daemon, true, false);
-    thread::sleep(Duration::from_millis(200));
+    report_agent(&session, &mut daemon, false);
     hub.update_memory(true);
     assert_eq!(
         host_memory_words(&mut daemon, Duration::from_millis(500)),
@@ -3472,8 +3534,7 @@ fn fr10_a_freeze_does_not_age_the_wait_for_an_agent_that_has_gone() {
     let mut agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
 
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(100));
+    report_agent(&session, &mut agent, false);
     session.freeze().expect("the guest is frozen");
     thread::sleep(agent_timeout + Duration::from_millis(200));
     session.windows_shown(true).unwrap();
@@ -3501,9 +3562,16 @@ fn fr10_a_freeze_does_not_age_the_wait_for_a_missing_prerequisite() {
     let _agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
 
-    launcher.0.lock().unwrap().missing = Some("the window manager has gone".into());
-    // Long enough for the session, which looks once a second, to have seen it.
-    thread::sleep(Duration::from_millis(1200));
+    let looks = {
+        let mut guest = launcher.0.lock().unwrap();
+        guest.missing = Some("the window manager has gone".into());
+        guest.prerequisite_looks
+    };
+    // The session, which looks once a second, has seen it once it looked again. It takes the
+    // freeze after the look, on the same thread.
+    wait_until("the session to look for what is missing", || {
+        launcher.0.lock().unwrap().prerequisite_looks > looks
+    });
     session.freeze().expect("the guest is frozen");
     thread::sleep(limit + Duration::from_millis(200));
     session.windows_shown(true).unwrap();
@@ -3654,8 +3722,7 @@ fn fr9_links_kept_in_android_are_not_sent_to_the_host_and_the_agent_is_told() {
     send_body(&mut agent, open_link("https://example.com/"));
     assert!(links.recv_timeout(Duration::from_millis(200)).is_err());
     // An agent that connects again takes links to go to the host, so it is told again.
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut agent, false);
     report_boot(&mut agent, true, true);
     assert_eq!(
         next_body(&mut agent),
@@ -3930,8 +3997,7 @@ fn fr29_the_guest_is_told_to_mount_the_shared_folders_and_to_take_them_away() {
         file_sharing(true, &["Documents", "Pictures"])
     );
     // A guest boots with nothing mounted, so an agent that connects again is told.
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut agent, false);
     report_boot(&mut agent, true, true);
     assert_eq!(
         next_body(&mut agent),
@@ -5414,7 +5480,7 @@ fn fr25_a_notice_left_from_before_is_withdrawn_and_shown_again_so_it_pops_up() {
     use dsa_host_core::native_abi::Notice;
     let launcher = FakeLauncher::default();
     let (listener, mut connector) = memory::pair();
-    let session = Session::new(
+    let session = watched(Session::new(
         launcher.clone(),
         Box::new(listener),
         ControlHandshake::new("dsa-host test", WAIT),
@@ -5424,7 +5490,7 @@ fn fr25_a_notice_left_from_before_is_withdrawn_and_shown_again_so_it_pops_up() {
             notice_burst: Duration::ZERO,
             ..SessionConfig::default()
         },
-    );
+    ));
     session.start();
     let mut agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
@@ -5902,8 +5968,7 @@ fn fr18_the_agent_hears_when_a_screen_reader_listens_for_a_task() {
     // A new agent hears it again for a task a screen reader listens for.
     first.set_listening(true);
     assert_eq!(next_body(&mut agent), accessibility_listening(7, true));
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut agent, false);
     report_boot(&mut agent, true, true);
     assert_eq!(next_body(&mut agent), accessibility_watch(7, true));
     assert_eq!(next_body(&mut agent), accessibility_listening(7, true));
@@ -5916,8 +5981,7 @@ fn fr18_a_new_agent_is_asked_again_for_every_watched_tree() {
     let (session, mut agent, _launcher) = active_session();
     let _watch = session.watch_accessibility(7);
     assert_eq!(next_body(&mut agent), accessibility_watch(7, true));
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut agent, false);
     report_boot(&mut agent, true, true);
     assert_eq!(next_body(&mut agent), accessibility_watch(7, true));
 }
@@ -6021,8 +6085,7 @@ fn fr18_widget_tree_watch_names_the_widget() {
         other => panic!("expected the result, got {other:?}"),
     }
     // A new agent is asked again; the last watch ending stops the reading.
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut agent, false);
     report_boot(&mut agent, true, true);
     assert_eq!(next_body(&mut agent), widget_accessibility_watch(12, true));
     drop(watch);
@@ -6074,6 +6137,9 @@ fn clock_widget() -> dsa_protocol::control::WidgetProvider {
 fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
     let (session, mut agent, _launcher) = active_session();
     let session = Arc::new(session);
+    // A watch of the widgets rings the file's bell for each change.
+    let widgets = session.watch_widgets();
+    widgets.events.ring(changed());
     let weather = dsa_protocol::control::WidgetProvider {
         provider: "com.example.weather/.WeatherWidget".into(),
         needs_configuration: true,
@@ -6088,14 +6154,8 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
         }),
     );
     send_body(&mut agent, widget_updated(12));
-    let deadline = std::time::Instant::now() + WAIT;
-    while session.widgets().len() < 2 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the widgets never came"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_until("the widgets to come", || session.widgets().len() >= 2);
+    drop(widgets);
     let settable = session
         .widgets()
         .into_iter()
@@ -6531,8 +6591,12 @@ fn fr12_a_widget_keeps_showing_while_dozing_and_a_press_wakes_the_guest_first() 
 #[test]
 fn fr12_widgets_stay_while_the_guest_is_stopped() {
     let (session, mut agent, _launcher) = active_session();
+    // A watch of the widgets rings the file's bell for each change.
+    let widgets = session.watch_widgets();
+    widgets.events.ring(changed());
     send_body(&mut agent, widget_updated(12));
     wait_until("the widget is placed", || session.widgets().len() == 1);
+    drop(widgets);
     session.stop();
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     assert_eq!(session.widgets().len(), 1);
@@ -6837,8 +6901,7 @@ fn fr20_developer_mode_starts_adbd_and_opens_a_loopback_port_that_reaches_it() {
     assert_eq!(*reached.lock().unwrap(), vec!["fake-vm".to_string()]);
 
     // An agent that connects again is told, since a guest boots with adbd stopped.
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut agent, false);
     report_boot(&mut agent, true, true);
     assert_eq!(next_body(&mut agent), developer_mode(true));
 
@@ -7659,8 +7722,7 @@ fn fr35_the_root_elevation_config_is_sent_once_the_agent_connects() {
     );
 
     // An agent that connects again (the framework restarted) has it sent again.
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut agent, false);
     report_boot(&mut agent, true, true);
     assert!(next_root_config(&mut agent).enabled);
 }
@@ -8199,13 +8261,15 @@ fn boundary_fixture() -> std::path::PathBuf {
 }
 
 /// Sends `request` until a watcher has it (one that comes before the watcher has connected is
-/// refused at once), and returns the result.
+/// refused at once), and returns the result. It is sent again only once a watch of the lookups
+/// began, which the session says ([`Session::ring_when_requests_watched`] rings [`changed`]).
 fn geocode_until_answered(
     agent: &mut Box<dyn Connection>,
     request: dsa_protocol::control::GeocodeRequest,
 ) -> dsa_protocol::control::GeocodeResult {
     use dsa_protocol::control::GeocodeStatus;
     let deadline = std::time::Instant::now() + WAIT;
+    let mut seen = 0;
     loop {
         send_body(agent, Body::GeocodeRequest(request.clone()));
         let result = next_matching(agent, |body| match body {
@@ -8216,7 +8280,7 @@ fn geocode_until_answered(
         if result.status != GeocodeStatus::Refused as i32 || std::time::Instant::now() > deadline {
             return result;
         }
-        thread::sleep(Duration::from_millis(50));
+        changed().wait_until(&mut seen, Some(deadline));
     }
 }
 
@@ -8251,6 +8315,7 @@ fn fr36_network_location_and_geocoder_come_from_the_host() {
 
     // Without Google Play the host's geocoder answers, through a watcher in the user's
     // session, from the boundary data the host keeps.
+    session.ring_when_requests_watched(changed());
     let (_service, connector) = service_over(&session);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let stop = dsa_transport::Stop::new();
@@ -8439,6 +8504,7 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
 
     let (session, mut agent, _launcher) = lifecycle_session(None);
     let session = Arc::new(session);
+    session.ring_when_requests_watched(changed());
     let (_service, connector) = service_over(&session);
     let spool = std::env::temp_dir().join(format!("dsa-share-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&spool);
@@ -8475,7 +8541,10 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
     };
 
     // A share that comes before the watcher has connected fails at once and gives the
-    // access back; the next one is taken.
+    // access back; the next one is taken. The next is sent once a watch of the shares began,
+    // which the session says.
+    let deadline = std::time::Instant::now() + WAIT;
+    let mut rings = 0;
     let mut share_id = 1;
     let read = loop {
         send_body(&mut agent, Body::ShareToHost(share(share_id)));
@@ -8495,7 +8564,11 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
                 });
                 assert_eq!(end.drag_id, share_id);
                 share_id += 1;
-                thread::sleep(Duration::from_millis(50));
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the share watcher never connected"
+                );
+                changed().wait_until(&mut rings, Some(deadline));
             }
         }
     };

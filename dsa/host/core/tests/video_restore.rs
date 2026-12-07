@@ -24,6 +24,13 @@ use dsa_transport::memory;
 use dsa_transport::{Connection, Connector, Listener};
 
 const WAIT: Duration = Duration::from_secs(5);
+
+/// Rung after the fake decoders record an event. Shared by the tests of this file, which only
+/// makes a wait look once more than it needs to.
+fn changed() -> &'static dsa_host_core::queue::Bell {
+    static CHANGED: std::sync::OnceLock<dsa_host_core::queue::Bell> = std::sync::OnceLock::new();
+    CHANGED.get_or_init(dsa_host_core::queue::Bell::new)
+}
 const IDLE: Duration = Duration::from_millis(100);
 
 /// What a delta frame decodes to on a decoder that holds no reference picture: blocks of
@@ -93,6 +100,7 @@ impl VideoDecoder for ReferenceDecoder {
 
     fn release(&mut self) -> Option<String> {
         self.events.lock().unwrap().push("released".into());
+        changed().ring();
         Some("its transform with its surfaces".into())
     }
 }
@@ -100,6 +108,7 @@ impl VideoDecoder for ReferenceDecoder {
 impl Drop for ReferenceDecoder {
     fn drop(&mut self) {
         self.events.lock().unwrap().push("dropped".into());
+        changed().ring();
     }
 }
 
@@ -125,9 +134,11 @@ impl VideoDecoders for ReferenceDecoders {
         if !first && *refused > 0 {
             *refused -= 1;
             self.events.lock().unwrap().push("refused".into());
+            changed().ring();
             return Err("the GPU was reset".into());
         }
         self.events.lock().unwrap().push("opened".into());
+        changed().ring();
         Ok(Box::new(ReferenceDecoder {
             configured: false,
             reference: None,
@@ -139,6 +150,7 @@ impl VideoDecoders for ReferenceDecoders {
 
     fn decoder_closed(&self) {
         self.events.lock().unwrap().push("decoder closed".into());
+        changed().ring();
     }
 }
 
@@ -251,12 +263,14 @@ fn delta(frame_index: u64, value: u8) -> Body {
 /// Waits until `events` holds `count` entries, or the wait runs out.
 fn wait_for(events: &Mutex<Vec<String>>, count: usize) -> Vec<String> {
     let deadline = std::time::Instant::now() + WAIT;
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
     loop {
         let now = events.lock().unwrap().clone();
         if now.len() >= count || std::time::Instant::now() > deadline {
             return now;
         }
-        thread::sleep(Duration::from_millis(10));
+        changed().wait_until(&mut seen, Some(deadline));
     }
 }
 
@@ -410,12 +424,19 @@ fn pr4_a_picture_the_released_decoder_still_held_reaches_the_guest_once() {
 
 #[test]
 fn pr4_the_end_of_a_paused_stream_still_brings_out_the_picture_its_decoder_held() {
-    let (mut guest, host, _events, _lines) = stream(true);
+    let (mut guest, host, events, _lines) = stream(true);
     send(guest.as_mut(), config(0));
     send(guest.as_mut(), key(1, 10));
     send(guest.as_mut(), delta(2, 1));
     assert_eq!(frame(guest.as_mut()).frame_index, 1);
-    thread::sleep(IDLE * 4);
+    // Paused until the host let its decoder go.
+    let deadline = std::time::Instant::now() + WAIT;
+    let mut seen = 0;
+    while !events.lock().unwrap().iter().any(|e| e == "decoder closed")
+        && std::time::Instant::now() < deadline
+    {
+        changed().wait_until(&mut seen, Some(deadline));
+    }
     send(
         guest.as_mut(),
         Body::VideoPacket(VideoPacket {

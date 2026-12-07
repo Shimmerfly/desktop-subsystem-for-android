@@ -21,6 +21,12 @@ use dsa_transport::{Connection, Connector, Listener};
 
 const WAIT: Duration = Duration::from_secs(5);
 
+/// Rung after the fake decoders record an event. Shared by the tests of this file, which only
+/// makes a wait look once more than it needs to.
+fn changed() -> &'static dsa_host_core::queue::Bell {
+    static CHANGED: std::sync::OnceLock<dsa_host_core::queue::Bell> = std::sync::OnceLock::new();
+    CHANGED.get_or_init(dsa_host_core::queue::Bell::new)
+}
 /// A decoder that turns each packet into a 2x2 picture holding the packet's first byte, and
 /// holds back one picture to show that output can lag input, as a real decoder's does.
 #[derive(Default)]
@@ -390,6 +396,7 @@ impl VideoDecoder for ReleasedDecoder {
 impl Drop for ReleasedDecoder {
     fn drop(&mut self) {
         self.events.lock().unwrap().push("dropped".into());
+        changed().ring();
     }
 }
 
@@ -402,24 +409,28 @@ impl VideoDecoders for ReleasedDecoders {
     }
     fn open(&self, _: Codec, _: u32, _: u32) -> Result<Box<dyn VideoDecoder>, String> {
         self.events.lock().unwrap().push("opened".into());
+        changed().ring();
         Ok(Box::new(ReleasedDecoder {
             events: Arc::clone(&self.events),
         }))
     }
     fn all_closed(&self) {
         self.events.lock().unwrap().push("all closed".into());
+        changed().ring();
     }
 }
 
 /// Waits until `events` holds `count` entries, or the wait runs out.
 fn wait_for(events: &Mutex<Vec<String>>, count: usize) -> Vec<String> {
     let deadline = std::time::Instant::now() + WAIT;
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
     loop {
         let now = events.lock().unwrap().clone();
         if now.len() >= count || std::time::Instant::now() > deadline {
             return now;
         }
-        thread::sleep(Duration::from_millis(10));
+        changed().wait_until(&mut seen, Some(deadline));
     }
 }
 
@@ -494,6 +505,7 @@ impl VideoDecoder for FreeingDecoder {
     fn flush(&mut self) {}
     fn release(&mut self) -> Option<String> {
         self.events.lock().unwrap().push("released".into());
+        changed().ring();
         Some("its 3840x2880 NV12 staging texture (15.8 MiB)".into())
     }
 }
@@ -501,6 +513,7 @@ impl VideoDecoder for FreeingDecoder {
 impl Drop for FreeingDecoder {
     fn drop(&mut self) {
         self.events.lock().unwrap().push("dropped".into());
+        changed().ring();
     }
 }
 
@@ -517,12 +530,14 @@ impl VideoDecoders for FreeingDecoders {
     }
     fn open(&self, _: Codec, _: u32, _: u32) -> Result<Box<dyn VideoDecoder>, String> {
         self.events.lock().unwrap().push("opened".into());
+        changed().ring();
         Ok(Box::new(FreeingDecoder {
             events: Arc::clone(&self.events),
         }))
     }
     fn decoder_closed(&self) {
         self.events.lock().unwrap().push("decoder closed".into());
+        changed().ring();
     }
 }
 
@@ -604,7 +619,8 @@ fn nfr1_an_idle_stream_gives_back_its_buffers_once_and_plays_on_after() {
     send(guest.as_mut(), packet(1, &[1]));
     frame(next(guest.as_mut()));
     // Paused: the whole decoder goes once, not again every interval while nothing comes.
-    thread::sleep(idle_after * 5);
+    wait_for(&events, 4);
+    thread::sleep(idle_after * 4);
     assert_eq!(
         *events.lock().unwrap(),
         ["opened", "released", "dropped", "decoder closed"]
@@ -624,7 +640,8 @@ fn nfr1_an_idle_stream_gives_back_its_buffers_once_and_plays_on_after() {
     // go again.
     send(guest.as_mut(), packet(2, &[7]));
     assert_eq!(frame(next(guest.as_mut())).nv12, vec![7; 6]);
-    thread::sleep(idle_after * 5);
+    wait_for(&events, 8);
+    thread::sleep(idle_after * 4);
     assert_eq!(
         *events.lock().unwrap(),
         [

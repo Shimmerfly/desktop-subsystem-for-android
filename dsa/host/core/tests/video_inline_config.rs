@@ -25,6 +25,13 @@ use dsa_transport::memory;
 use dsa_transport::{Connection, Connector, Listener};
 
 const WAIT: Duration = Duration::from_secs(5);
+
+/// Rung after the fake decoders record an event. Shared by the tests of this file, which only
+/// makes a wait look once more than it needs to.
+fn changed() -> &'static dsa_host_core::queue::Bell {
+    static CHANGED: std::sync::OnceLock<dsa_host_core::queue::Bell> = std::sync::OnceLock::new();
+    CHANGED.get_or_init(dsa_host_core::queue::Bell::new)
+}
 const IDLE: Duration = Duration::from_millis(100);
 
 /// What a delta frame decodes to on a decoder that holds no reference picture.
@@ -127,6 +134,7 @@ impl VideoDecoder for ParameterSetDecoder {
 
     fn release(&mut self) -> Option<String> {
         self.events.lock().unwrap().push("released".into());
+        changed().ring();
         None
     }
 }
@@ -146,6 +154,7 @@ impl VideoDecoders for ParameterSetDecoders {
 
     fn open(&self, _: Codec, _: u32, _: u32) -> Result<Box<dyn VideoDecoder>, String> {
         self.events.lock().unwrap().push("opened".into());
+        changed().ring();
         Ok(Box::new(ParameterSetDecoder {
             sps: false,
             pps: false,
@@ -254,6 +263,8 @@ fn delta(frame_index: u64, value: u8) -> Body {
 
 fn wait_for(events: &Mutex<Vec<String>>, entry: &str, count: usize) {
     let deadline = Instant::now() + WAIT;
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
     while events
         .lock()
         .unwrap()
@@ -263,7 +274,7 @@ fn wait_for(events: &Mutex<Vec<String>>, entry: &str, count: usize) {
         < count
     {
         assert!(Instant::now() < deadline, "{:?}", events.lock().unwrap());
-        thread::sleep(Duration::from_millis(10));
+        changed().wait_until(&mut seen, Some(deadline));
     }
 }
 
