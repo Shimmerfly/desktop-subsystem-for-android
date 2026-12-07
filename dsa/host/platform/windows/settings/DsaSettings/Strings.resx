@@ -1941,10 +1941,10 @@ An app's own choice on the Apps page wins.</value>
     <value>Whether this app's full screen shows the title bar when the pointer reaches the top of the screen. Alt always shows it, and Esc hides it.</value>
   </data>
   <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
-    <value>Follow the default (On)</value>
+    <value>Follow the default (on)</value>
   </data>
   <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
-    <value>Follow the default (Off)</value>
+    <value>Follow the default (off)</value>
   </data>
   <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
     <value>On</value>
