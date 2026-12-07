@@ -6295,14 +6295,35 @@ mod tests {
         let mut first = flo(false);
         first.forced_density_available = false;
         assert_eq!(windows.apply(&TaskEvent::Updated(first.clone())), vec![]);
+        // The guest first hears the app lists the user's settings make (they come with the
+        // first look after the settings are known), then the density, before the size.
         let requests = windows.reconfigures(Instant::now());
-        assert_eq!(
-            requests.first(),
-            Some(&TaskRequest::SetDensity {
-                task_id: 1,
-                density_dpi: 164,
-                forced: true,
-            }),
+        let density_at = requests.iter().position(|request| {
+            *request
+                == TaskRequest::SetDensity {
+                    task_id: 1,
+                    density_dpi: 164,
+                    forced: true,
+                }
+        });
+        let size_at = requests.iter().position(|request| {
+            matches!(
+                request,
+                TaskRequest::Resize {
+                    task_id: 1,
+                    live: false,
+                    ..
+                }
+            )
+        });
+        assert!(
+            matches!((density_at, size_at), (Some(d), Some(s)) if d < s),
+            "{requests:?}"
+        );
+        assert!(
+            !requests
+                .iter()
+                .any(|request| matches!(request, TaskRequest::SetDensity { forced: false, .. })),
             "{requests:?}"
         );
         let mut taken = first.clone();
