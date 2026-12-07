@@ -55,6 +55,20 @@ def removed(text, path=None):
     return lines(text, "-", path)
 
 
+def patched(text, path):
+    """The lines of `path` as the patch leaves them, in its hunks: context and added lines."""
+    found = []
+    current = None
+    for line in text.splitlines():
+        if line.startswith("+++ b/"):
+            current = line[len("+++ b/"):]
+        elif line.startswith("--- a/"):
+            continue
+        elif current == path and line.startswith((" ", "+")):
+            found.append(line[1:])
+    return "\n".join(found)
+
+
 def method(joined, signature):
     """The body of the method that starts with `signature` among the added lines."""
     start = joined.index(signature)
@@ -119,7 +133,8 @@ class KeepFocusPatchTests(unittest.TestCase):
 
     def test_fr44_a_kept_app_is_not_told_it_lost_the_top_while_it_stays_resumed(self):
         for android in VERSIONS:
-            thread = added(patch(android), THREAD)
+            # The report is Android's own line, so it is the hunk's context, not an added line.
+            thread = patched(patch(android), THREAD)
             guard = thread.index("            if (!onTop && r.mDsaKeepFocus) {")
             report = thread.index('            reportTopResumedActivityChanged(r, onTop, "topStateChangedWhenResumed");')
             self.assertLess(guard, report, android)
