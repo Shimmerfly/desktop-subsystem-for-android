@@ -68,8 +68,29 @@ def removed(text, path=None):
     return lines(text, "-", path)
 
 
+def patched(text, path):
+    """`path` as the patch leaves it, hunk by hunk: its context and added lines, in order. A
+    method the patch adds at the end of another can end on lines the diff shares with the code
+    before it (git matches its closing braces with the ones already there), so its whole body
+    is read from here; the added lines alone stop short of its end."""
+    found = []
+    current = None
+    in_hunk = False
+    for line in text.splitlines():
+        if line.startswith("diff --git"):
+            current = None
+            in_hunk = False
+        elif line.startswith("+++ b/"):
+            current = line[len("+++ b/"):]
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and current == path and line[:1] in (" ", "+"):
+            found.append(line[1:])
+    return "\n".join(found)
+
+
 def method(joined, signature):
-    """The body of the method that starts with `signature` among the added lines."""
+    """The body of the method that starts with `signature` in `joined`."""
     start = joined.index(signature)
     depth = 0
     for i in range(start, len(joined)):
@@ -203,7 +224,11 @@ class TaskDensityDisplayPatchTests(unittest.TestCase):
                         metrics.scaledDensity = metrics.noncompatScaledDensity;
                     }
                 }""")
-            self.assertEqual(squeeze(method(joined, "static void dsaApplyDensity(")), expected, android)
+            # The patch adds the method; its last two closing braces are lines the diff shares
+            # with the end of the method before it.
+            self.assertIn("    static void dsaApplyDensity(", joined, android)
+            self.assertEqual(squeeze(method(patched(patch(android), DISPLAY),
+                                            "static void dsaApplyDensity(")), expected, android)
             # Nothing else in Display changes: only lines are added.
             self.assertEqual(removed(patch(android), DISPLAY), [], android)
 
@@ -274,7 +299,9 @@ class TaskDensityDisplayPatchTests(unittest.TestCase):
                 self.assertIn(f"adjusted.{key} = dsaDpAt(config.{key}, from, densityDpi);",
                               density)
             self.assertIn("return dp <= 0 ? dp : (int) ((long) dp * from / to);", joined)
-            task = squeeze(method(added(patch(android), PROCESS), "int dsaTaskDensityDpi("))
+            # Added by the patch, and closed by a brace the diff shares with the method before.
+            self.assertIn("    int dsaTaskDensityDpi(", added(patch(android), PROCESS), android)
+            task = squeeze(method(patched(patch(android), PROCESS), "int dsaTaskDensityDpi("))
             self.assertIn("final ActivityRecord activity = mConfigActivityRecord; if (activity "
                           "== null || activity.mDisplayContent != dc) { return 0; }", task)
             self.assertIn("return mLastReportedConfiguration.densityDpi;", task, android)
