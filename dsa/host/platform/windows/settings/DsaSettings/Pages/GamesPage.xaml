@@ -63,7 +63,8 @@
                                                AutomationProperties.LiveSetting="Off" />
                                     <ui:Button Content="{l:Text GamesControllerRumbleButton.Content}" Tag="{Binding Key}"
                                                Icon="{ui:SymbolIcon PhoneVibrate24}" Click="OnRumble"
-                                               Visibility="{Binding Rumble, Converter={StaticResource Visible}}" />
+                                               Visibility="{Binding Rumble, Converter={StaticResource Visible}}"
+                                               AutomationProperties.Name="{l:ItemName GamesControllerRumbleButton.Content, Path=Name}" />
                                 </StackPanel>
                             </ui:CardExpander>
                         </DataTemplate>
@@ -81,7 +82,7 @@
                     <ui:Button Content="{l:Text GamesKeyMapImportButton.Content}" Click="OnImportKeyMap"
                                Icon="{ui:SymbolIcon ArrowImport24}" />
                 </ui:CardControl>
-                <ui:InfoBar Severity="Informational" IsClosable="False"
+                <ui:InfoBar Title="{l:Text GamesKeyMapCard.Header}" Severity="Informational" IsClosable="False"
                             IsOpen="{Binding HasKeyMapNotice, Mode=OneWay}" Message="{Binding KeyMapNotice, Mode=OneWay}" />
                 <TextBlock Text="{l:Text GamesKeyMapNone.Text}" Style="{StaticResource Note}"
                            Visibility="{Binding HasNoKeyMaps, Converter={StaticResource Visible}}" />
@@ -101,11 +102,13 @@
                                         </StackPanel>
                                     </StackPanel>
                                 </ui:CardControl.Header>
-                                <StackPanel Orientation="Horizontal">
+                                <StackPanel Style="{StaticResource CardControls}">
                                     <ui:Button Content="{l:Text GamesKeyMapExportButton.Content}" Tag="{Binding Package}"
-                                               Click="OnExportKeyMap" Margin="0,0,8,0" />
+                                               Click="OnExportKeyMap" Margin="0,0,8,0"
+                                               AutomationProperties.Name="{l:ItemName GamesKeyMapExportButton.Content}" />
                                     <ui:Button Content="{l:Text GamesKeyMapDeleteButton.Content}" Tag="{Binding Package}"
-                                               Click="OnDeleteKeyMap" Margin="0,0,8,0" />
+                                               Click="OnDeleteKeyMap" Margin="0,0,8,0"
+                                               AutomationProperties.Name="{l:ItemName GamesKeyMapDeleteButton.Content}" />
                                     <ui:ToggleSwitch IsChecked="{Binding On, Mode=OneWay}" Tag="{Binding Package}"
                                                      Click="OnKeyMapChanged"
                                                      AutomationProperties.Name="{l:ItemName GamesKeyMapCard.Header}" />
@@ -123,7 +126,7 @@
                             <TextBlock Text="{l:Text GamesKeepFocusCard.Description}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <StackPanel Orientation="Horizontal">
+                    <StackPanel Style="{StaticResource CardControls}">
                         <ui:Button Content="{l:Text GamesAddAppButton.Content}" Click="OnAddApp" Margin="0,0,8,0"
                                    Icon="{ui:SymbolIcon AppsAddIn24}"
                                    IsEnabled="{Binding IsIdle, Mode=OneWay}" />
@@ -190,7 +193,7 @@
                                         </StackPanel>
                                     </StackPanel>
                                 </ui:CardControl.Header>
-                                <StackPanel Orientation="Horizontal">
+                                <StackPanel Style="{StaticResource CardControls}">
                                     <ui:Button Content="{l:Text GamesRemoveButton.Content}" Tag="{Binding Package}"
                                                Click="OnRemove" Margin="0,0,8,0"
                                                Visibility="{Binding Removable, Converter={StaticResource Visible}}"
