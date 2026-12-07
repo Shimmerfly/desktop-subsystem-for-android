@@ -7292,6 +7292,19 @@ FILES_POLICY = HERE / "sepolicy/files.cil"
 POWER_POLICY = HERE / "sepolicy/power.cil"
 GNSS_POLICY = HERE / "sepolicy/gnss.cil"
 BLUETOOTH_POLICY = HERE / "sepolicy/bluetooth.cil"
+# The guest programs that reach dsa-channeld through the shared channel client
+# (dsa/guest/channel_link). Each subscribes when servicemanager calls it back with the daemon's
+# registration, a binder call SELinux refuses unless a rule lets servicemanager call the
+# program's domain; refused, the program never hears of the daemon. Each entry names the
+# program, the attribute its domain carries, the policy file in sepolicy/ that gives it the
+# rule, and what is lost without it.
+CHANNEL_CALLBACK_HALS = [
+    ("dsa-hwcomposer", "hal_graphics_composer_server", "channeld.cil", "no task gets a window"),
+    ("dsa-power", "hal_power_server", "power.cil", "the host never hears the guest's power hints"),
+    ("dsa-health", "hal_health_server", "power.cil", "the guest's battery never follows the host's power"),
+    ("dsa-gnss", "hal_gnss_server", "gnss.cil", "the guest's location never follows the host's"),
+    ("dsa-bluetooth", "hal_bluetooth_server", "bluetooth.cil", "apps never reach the host's Bluetooth"),
+]
 CODEC2_POLICY = HERE / "sepolicy/codec2.cil"
 SENSORS_POLICY = HERE / "sepolicy/sensors.cil"
 # The sensors HAL's wake lock for its wake-up sensors' events, added only where the platform

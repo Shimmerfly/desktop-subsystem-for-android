@@ -170,7 +170,8 @@ Compare readings of the same image and the same host only. `scripts/memory-scena
 
 `make-image.py --bluetooth-hal <out>` installs it, with its init script, VINTF fragment and
 label (`hal_bluetooth_default`), and declares the Bluetooth features again.
-`sepolicy/bluetooth.cil` lets it reach the daemon, and the daemon look it up.
+`sepolicy/bluetooth.cil` lets it reach the daemon, the service manager tell it the daemon is
+registered, and the daemon look it up.
 
 ## Checking on a running guest
 

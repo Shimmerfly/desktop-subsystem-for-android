@@ -1954,6 +1954,107 @@ class ImageLayoutTests(unittest.TestCase):
             self.assertIn(f"{call}(", client)
             self.assertIn(f"{call}(", stub)
 
+    # What each supported release's platform policy lets servicemanager call back, among the
+    # domains of the programs that build the shared channel client. Read in AOSP's system/sepolicy
+    # at android16-release, android16-qpr2-release and android17-release (private/hal_power.te,
+    # private/hal_health.te, private/hal_bluetooth.te, private/hal_gnss.te,
+    # private/hal_graphics_composer.te, public/te_macros), and in the compiled policy AOSP keeps
+    # for each release (prebuilts/api/202504 and 202604, *_plat_sepolicy.cil). The GNSS HAL has
+    # binder_use(hal_gnss_server). The health and Bluetooth HALs have wakelock_use(hal_health_server)
+    # and wakelock_use(hal_bluetooth), and wakelock_use calls binder_use, so the compiled policy
+    # lets servicemanager call hal_health_server and hal_bluetooth, the attribute every Bluetooth
+    # HAL server domain carries. The power and composer HALs have only
+    # binder_call(hal_power_server, servicemanager) and binder_call(hal_graphics_composer_server,
+    # servicemanager), their own calls to servicemanager, which give servicemanager transfer and
+    # no call.
+    CHANNEL_CALLBACK_BY_ANDROID = {
+        "16": {"platform_calls_back": {"hal_gnss_server", "hal_health_server", "hal_bluetooth_server"}},
+        "17": {"platform_calls_back": {"hal_gnss_server", "hal_health_server", "hal_bluetooth_server"}},
+    }
+
+    def test_fr3_fr26_pr4_servicemanager_may_tell_every_channel_hal_the_daemon_is_registered(self):
+        # Every program that builds the shared channel client subscribes only when servicemanager
+        # calls it back with dsa-channeld's registration. Refused, the program never hears of the
+        # daemon: on Development build 83 (Android 17) dsa-power logged "the control channel daemon
+        # is not there" from boot on and the host never got a power hint. The power and health
+        # HALs moved to the notice in 7c5eac4f2 (#1186) and the Bluetooth HAL in 44b561832 (#1290),
+        # and none of their tests looked at the policy that lets the notice in.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.CHANNEL_CALLBACK_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its case here")
+
+        # Each program that builds the client, found from the CMake files, so a HAL moved to it
+        # later fails here until it has an entry and a rule.
+        builders = {}
+        for cmake in sorted(here.parent.glob("*/CMakeLists.txt")):
+            text = cmake.read_text()
+            if "dsa/guest/channel_link/channel_client.cpp" in text:
+                for program in re.findall(r"add_executable\(\s*([\w-]+)", text):
+                    builders[program] = cmake.parent.name
+        entries = {program: (domain, policy_file) for program, domain, policy_file, _ in make_image.CHANNEL_CALLBACK_HALS}
+        self.assertEqual(sorted(builders), sorted(entries),
+                         "give every program that builds dsa/guest/channel_link an entry in CHANNEL_CALLBACK_HALS")
+
+        # The domain each program runs in, from the label make-image.py gives its binary.
+        labels = {}
+        def collect(value):
+            if isinstance(value, str):
+                match = re.fullmatch(r"/vendor/bin/hw/(\S+) u:object_r:(\S+)_default_exec:s0", value)
+                if match:
+                    labels[match.group(1)] = match.group(2) + "_server"
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    collect(item)
+        for value in vars(make_image).values():
+            collect(value)
+
+        for program, (domain, policy_file) in entries.items():
+            with self.subTest(program=program):
+                self.assertEqual(labels.get(program), domain,
+                                 f"{program} runs in another domain than its entry names")
+                policy = re.sub(r";[^\n]*", "", (here / "sepolicy" / policy_file).read_text())
+                callback = f"(allow servicemanager {domain} (binder (call transfer)))"
+                # The image names every one, so none depends on how the platform's macros grant it.
+                self.assertIn(callback, policy, f"{policy_file} does not let servicemanager call {program} back")
+                # servicemanager reports the service only to a process that may find it.
+                self.assertIn(f"(allow {domain} dsa_channel_service (service_manager (find)))", policy)
+                self.assertIn(f"(allow {domain} dsa_channeld (binder (call transfer)))", policy)
+                for android, case in self.CHANNEL_CALLBACK_BY_ANDROID.items():
+                    if domain not in case["platform_calls_back"]:
+                        self.assertIn(callback, policy, f"Android {android} refuses servicemanager's call back")
+
+    def test_fr3_fr26_pr4_check_image_rejects_a_policy_that_refuses_the_registration_notice(self):
+        # An image whose policy lets servicemanager call back the hwcomposer and nothing else.
+        check_script = Path(__file__).with_name("check-image.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img_dir = root / "image"
+            img_dir.mkdir()
+            keys_dir = root / "keys"
+            keys_dir.mkdir()
+            (keys_dir / "test.x509.pem").write_text("-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n")
+            (img_dir / "image.json").write_text(json.dumps({"files": {}, "kernel_cmdline": ""}))
+            (img_dir / "initrd.img").write_bytes(gzip.compress(b""))
+            with zipfile.ZipFile(img_dir / "signed-target_files.zip", "w") as archive:
+                archive.writestr("SYSTEM/build.prop", "ro.debuggable=0\n")
+                archive.writestr("META/apkcerts.txt", "")
+                archive.writestr(
+                    "SYSTEM/etc/selinux/plat_sepolicy.cil",
+                    "(allow servicemanager hal_graphics_composer_server (binder (call transfer)))\n"
+                    "(allow hal_power_server servicemanager (binder (call transfer)))\n"
+                    "(allow servicemanager hal_power_server (binder (transfer)))\n",
+                )
+            proc = subprocess.run(
+                [sys.executable, str(check_script), str(img_dir), str(keys_dir)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertNotIn("tell dsa-hwcomposer the daemon is registered", proc.stdout)
+            for program in ["dsa-power", "dsa-health", "dsa-gnss", "dsa-bluetooth"]:
+                self.assertIn(f"does not let servicemanager tell {program} the daemon is registered", proc.stdout)
+
     def test_fr3_the_channel_service_is_labelled_without_vendor_service_contexts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2661,6 +2762,9 @@ class ImageLayoutTests(unittest.TestCase):
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertIn("(allow hal_power_server dsa_channel_service (service_manager (find)))", policy)
                 self.assertIn("(allow dsa_channeld hal_health_server (binder (call transfer)))", policy)
+                # Both subscribe when servicemanager calls them back with the daemon's registration.
+                self.assertIn("(allow servicemanager hal_power_server (binder (call transfer)))", policy)
+                self.assertIn("(allow servicemanager hal_health_server (binder (call transfer)))", policy)
 
     def test_pr4_the_power_hals_need_the_channel_daemon(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2725,6 +2829,8 @@ class ImageLayoutTests(unittest.TestCase):
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertIn("(allow hal_gnss_server dsa_channel_service (service_manager (find)))", policy)
                 self.assertIn("(allow dsa_channeld hal_gnss_server (binder (call transfer)))", policy)
+                # It subscribes when servicemanager calls it back with the daemon's registration.
+                self.assertIn("(allow servicemanager hal_gnss_server (binder (call transfer)))", policy)
 
     def test_fr26_the_gnss_hal_needs_the_channel_daemon(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2793,6 +2899,9 @@ class ImageLayoutTests(unittest.TestCase):
                         self.assertIn("(allow hal_bluetooth_server dsa_channel_service (service_manager (find)))",
                                       policy)
                         self.assertIn("(allow dsa_channeld hal_bluetooth_server (binder (call transfer)))", policy)
+                        # It subscribes when servicemanager calls it back with the daemon's registration.
+                        self.assertIn("(allow servicemanager hal_bluetooth_server (binder (call transfer)))",
+                                      policy)
                         # A daemon that starts while the HAL runs looks it up, to wait for its word.
                         self.assertIn("(allow dsa_channeld hal_bluetooth_service (service_manager (find)))",
                                       policy)

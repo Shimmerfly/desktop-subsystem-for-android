@@ -25,10 +25,13 @@ nothing.
 
 The notice is the service manager calling the HAL back, so the HAL's SELinux domain needs, on
 top of `find`, the service manager's binder `call` to it. The platform's policy gives that only
-to the domains it names with `binder_use`, so a HAL whose domain it does not name gets the rule
-from the image's policy (`dsa/guest/image/sepolicy/`), as the composer HAL's does in
-`channeld.cil`. Without it the service manager's callback is refused and the HAL never hears of
-the daemon.
+to the domains `binder_use` names, directly or through another macro (`wakelock_use` calls it),
+and on Android 16 and 17 it names neither the composer's nor the power HAL's. So the image's
+policy (`dsa/guest/image/sepolicy/`) gives the rule to every HAL that builds this client, in the
+file that holds that HAL's other rules, and does not rely on the platform's macros for any of
+them. Without it the service manager's callback is refused and the HAL never hears of the
+daemon. A program that starts building this client needs an entry in `CHANNEL_CALLBACK_HALS`
+(`dsa/guest/image/make-image.py`) and its rule; the image tests fail until it has both.
 
 | File | What it is |
 |---|---|

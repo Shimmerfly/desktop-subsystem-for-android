@@ -8,6 +8,11 @@
 (allow hal_bluetooth_server dsa_channel_service (service_manager (find)))
 (allow hal_bluetooth_server dsa_channeld (binder (call transfer)))
 (allow dsa_channeld hal_bluetooth_server (binder (call transfer)))
+; It subscribes each time servicemanager tells it the daemon's service is registered, which is
+; servicemanager calling it back. On Android 16 and 17 the platform's policy already allows that
+; through wakelock_use(hal_bluetooth), which calls binder_use; this rule keeps the HAL from
+; depending on how that macro is written.
+(allow servicemanager hal_bluetooth_server (binder (call transfer)))
 
 ; A daemon that starts while the HAL runs looks the HAL's service up once
 ; (android.hardware.bluetooth.IBluetoothHci/default, which the platform's service_contexts labels

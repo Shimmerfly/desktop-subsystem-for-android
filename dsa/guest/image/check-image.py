@@ -446,11 +446,14 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         for client in ["system_app", "platform_app", "hal_graphics_composer_server"]:
             if f"(allow {client} dsa_channel_service (service_manager (find)))" not in plat_sepolicy:
                 problems.append(f"plat_sepolicy.cil does not let {client} find the daemon's binder service")
-        # The hwcomposer subscribes when servicemanager calls it back with the daemon's
-        # registration, which this release's own policy does not allow.
-        if "(allow servicemanager hal_graphics_composer_server (binder (call transfer)))" not in plat_sepolicy:
-            problems.append("plat_sepolicy.cil does not let servicemanager tell the hwcomposer the daemon is "
-                            "registered, so the hwcomposer never subscribes and no task gets a window")
+        # The hwcomposer and the power, health, GNSS and Bluetooth HALs subscribe when
+        # servicemanager calls them back with the daemon's registration. The image's own policy
+        # names each one's domain: the platform's names neither the composer's nor the power
+        # HAL's, and lets the others only through its macros.
+        for program, domain, _, loss in make_image.CHANNEL_CALLBACK_HALS:
+            if f"(allow servicemanager {domain} (binder (call transfer)))" not in plat_sepolicy:
+                problems.append(f"plat_sepolicy.cil does not let servicemanager tell {program} the daemon is "
+                                f"registered, so it never subscribes and {loss}")
     # The agent, which tells the host about each app task, so each gets its own window. It
     # uses framework interfaces only a platform app may, so it must carry our platform
     # certificate, and the framework refuses to boot without its privileged permission list.
