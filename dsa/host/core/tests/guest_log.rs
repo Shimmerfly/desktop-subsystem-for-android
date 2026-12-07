@@ -1,7 +1,7 @@
 //! The guest's log stream and the diagnostics, through the session's public API and the
 //! local API, over the in-memory transport.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -305,28 +305,24 @@ fn fr21_the_archive_is_a_zip_of_the_guest_and_host_files() {
 
 /// A guest whose only state is the secret its daemon would know.
 #[derive(Clone, Default)]
-struct Launcher(Arc<Mutex<Option<BootSecret>>>);
+struct Launcher(Arc<dsa_host_core::host_api_conformance::Waited<Option<BootSecret>>>);
 
 impl Launcher {
+    /// The secret of the boot, once the session has started the guest.
     fn secret(&self) -> BootSecret {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            if let Some(secret) = self.0.lock().unwrap().clone() {
-                return secret;
-            }
-            assert!(Instant::now() < deadline, "the guest was never started");
-            thread::sleep(Duration::from_millis(5));
-        }
+        self.0
+            .wait_for(WAIT, |secret| secret.clone())
+            .expect("the guest was never started")
     }
 }
 
 impl GuestLauncher for Launcher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
-        *self.0.lock().unwrap() = Some(secret.clone());
+        self.0.set(Some(secret.clone()));
         Ok(())
     }
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
-        *self.0.lock().unwrap() = None;
+        self.0.set(None);
         Ok(())
     }
 }
@@ -487,7 +483,7 @@ fn fr21_a_malformed_record_closes_only_the_log_connection() {
     // The host closes the log connection...
     let deadline = Instant::now() + WAIT;
     loop {
-        match log.recv(Some(Duration::from_millis(50))) {
+        match log.recv(Some(deadline.saturating_duration_since(Instant::now()))) {
             Err(TransportError::Timeout) => {
                 assert!(Instant::now() < deadline, "the log connection stayed open");
             }
@@ -675,7 +671,10 @@ fn fr21_the_local_api_gives_each_caller_only_their_own_androids_log() {
     let deadline = Instant::now() + WAIT;
     let got = loop {
         assert!(Instant::now() < deadline, "no record came");
-        if let Some(batch) = reader.next(Duration::from_millis(100)).unwrap() {
+        if let Some(batch) = reader
+            .next(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+        {
             if !batch.entries.is_empty() {
                 break batch.entries;
             }
@@ -852,7 +851,10 @@ fn pr2_a_log_reader_is_told_why_android_sends_nothing_when_the_guest_speaks_anot
     let deadline = Instant::now() + WAIT;
     let why = loop {
         assert!(Instant::now() < deadline, "the reader was never told why");
-        if let Some(batch) = reader.next(Duration::from_millis(100)).unwrap() {
+        if let Some(batch) = reader
+            .next(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+        {
             if let Some(why) = batch.error {
                 break why;
             }

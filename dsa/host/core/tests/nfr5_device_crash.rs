@@ -106,12 +106,17 @@ fn status_problem(launcher: Launcher) -> Option<String> {
             Ok(android.clone() as Arc<dyn UserAndroid>)
         })),
     );
+    // The session rings at each change of its state, the VM's ID among them.
+    let changed = dsa_host_core::queue::Bell::new();
+    session.ring_on_change(&changed);
     session.start();
     let deadline = Instant::now() + WAIT;
+    let mut seen = 0;
     while session.vm_id().is_none() {
         assert!(Instant::now() < deadline, "the VM never ran");
-        std::thread::sleep(Duration::from_millis(5));
+        changed.wait_until(&mut seen, Some(deadline));
     }
+    changed.close();
     let mut client = HostApiClient::connect(&mut connector, "test", WAIT).unwrap();
     let problem = client.status().unwrap().problem;
     session.stop();

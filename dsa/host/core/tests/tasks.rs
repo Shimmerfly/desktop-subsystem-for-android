@@ -4,8 +4,7 @@
 
 mod common;
 
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::handshake::ControlHandshake;
@@ -25,29 +24,25 @@ const WAIT: Duration = Duration::from_secs(10);
 
 /// A guest that only remembers the secret it was started with.
 #[derive(Clone, Default)]
-struct Guest(Arc<Mutex<Option<BootSecret>>>);
+struct Guest(Arc<dsa_host_core::host_api_conformance::Waited<Option<BootSecret>>>);
 
 impl GuestLauncher for Guest {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
-        *self.0.lock().unwrap() = Some(secret.clone());
+        self.0.set(Some(secret.clone()));
         Ok(())
     }
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
-        *self.0.lock().unwrap() = None;
+        self.0.set(None);
         Ok(())
     }
 }
 
 impl Guest {
+    /// The secret of the boot, once the session has started the guest.
     fn secret(&self) -> BootSecret {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            if let Some(secret) = self.0.lock().unwrap().clone() {
-                return secret;
-            }
-            assert!(Instant::now() < deadline, "the guest was never started");
-            thread::sleep(Duration::from_millis(5));
-        }
+        self.0
+            .wait_for(WAIT, |secret| secret.clone())
+            .expect("the guest was never started")
     }
 }
 
@@ -391,14 +386,20 @@ fn fr7_the_installed_apps_reach_a_client_that_lists_or_watches_them() {
 #[test]
 fn fr7_the_installed_apps_are_kept_while_android_is_stopped() {
     let mut setup = setup();
+    // A client's watch of the tasks hears the list once the session has it.
+    let mut stream = client(&mut setup.api).watch_tasks().expect("watching");
     let clock = installed_app("com.example.clock", "Clock");
     describe(&mut setup.agent, &clock);
     list(&mut setup.agent, &["com.example.clock"]);
     let deadline = Instant::now() + WAIT;
-    while client(&mut setup.api).installed_apps().unwrap().is_none() {
-        assert!(Instant::now() < deadline, "the list never arrived");
-        thread::sleep(Duration::from_millis(5));
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "the list never arrived");
+        if let Some(TaskEvent::Installed(_)) = stream.next(left).unwrap() {
+            break;
+        }
     }
+    assert!(client(&mut setup.api).installed_apps().unwrap().is_some());
 
     setup.agent.close();
     assert!(setup.session.wait_for(SessionState::Stopped, WAIT));

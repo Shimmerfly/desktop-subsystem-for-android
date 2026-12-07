@@ -61,15 +61,30 @@ fn nfr3_a_follower_whose_connection_ended_tries_again_at_once() {
     assert_eq!(*calls.lock().unwrap(), ["arm", "arm"]);
 }
 
+/// [`NoStarts`], which says when its wait for a start begins.
+struct SaysWhenWaiting(mpsc::Sender<()>);
+
+impl ServiceStarts for SaysWhenWaiting {
+    fn arm(&mut self) {
+        NoStarts.arm();
+    }
+    fn wait(&mut self, stop: &Stop) {
+        let _ = self.0.send(());
+        NoStarts.wait(stop);
+    }
+}
+
 #[test]
 fn nfr3_a_stop_ends_the_wait_for_the_service_at_once() {
     let stop = Stop::new();
     let stopping = stop.clone();
+    let (waiting, began) = mpsc::channel();
+    // The stop comes as the wait for a start begins.
     let stopper = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(100));
+        let _ = began.recv();
         stopping.stop();
     });
-    let mut starts = NoStarts;
+    let mut starts = SaysWhenWaiting(waiting);
     let mut reach = Reconnect::new(&mut starts);
     assert!(reach.next(&stop));
     let started = Instant::now();

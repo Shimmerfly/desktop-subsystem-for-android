@@ -33,10 +33,9 @@ use boot_check::{lock, Process as Service, Watchdog};
 use dsa_host_core::accessibility::{ActionRequest, GuestAccessibility, NodeAction, Tree};
 use dsa_host_core::apk_info::inflate::inflate;
 use dsa_host_core::guest_log::LogFilter;
-use dsa_host_core::host_api::HostApiClient;
+use dsa_host_core::host_api::{HostApiClient, UNTIL_CLOSED};
 use dsa_host_core::tasks::{Task, TaskEvent};
 use dsa_host_core::widgets::{Widget, WidgetEvent, WidgetFrame};
-use dsa_host_unix::socket::UnixLocalConnector;
 
 /// The widget placed: the digital clock of the clock app the image ships (LineageOS DeskClock),
 /// which redraws every minute. Its app declares a setup that asks whether the clock sits on a
@@ -92,19 +91,7 @@ fn fail(why: String, service: &Service, log: &Mutex<Vec<String>>) -> ! {
 }
 
 fn client(socket: &Path, wait: Duration) -> HostApiClient {
-    let mut connector = UnixLocalConnector {
-        path: socket.to_path_buf(),
-    };
-    let deadline = Instant::now() + wait;
-    loop {
-        match HostApiClient::connect(&mut connector, "widget-test", Duration::from_secs(30)) {
-            Ok(client) => return client,
-            Err(why) if Instant::now() >= deadline => {
-                panic!("the service did not answer on {}: {why}", socket.display())
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(250)),
-        }
-    }
+    boot_check::client(socket, "widget-test", wait)
 }
 
 /// The pixels of a PNG with 8 bits per sample, as `(width, height, channels, rows)`.
@@ -356,42 +343,77 @@ impl SetupWindow {
     }
 }
 
+/// What [`place_with_setup`] hears, in the order it comes: a change the tasks watch told, the
+/// end of that watch, or the placing's outcome.
+enum Heard {
+    Task(TaskEvent),
+    WatchEnded,
+    Placed(Result<Widget, String>),
+}
+
 /// Places a widget of `provider`, watching the tasks meanwhile for the window of its setup.
+/// The watch is read on a thread of its own and the widget placed on another, and both say
+/// what they have on one channel, so this waits for whichever comes first.
 fn place_with_setup(socket: &Path, provider: &str) -> (Result<Widget, String>, SetupWindow) {
     let mut tasks = client(socket, Duration::from_secs(10))
         .watch_tasks()
         .expect("watching the tasks");
-    let placing = {
-        let socket = socket.to_path_buf();
-        let provider = provider.to_string();
-        std::thread::spawn(move || {
-            client(&socket, Duration::from_secs(10))
-                .add_widget(&provider, SETUP_WINDOW * 2)
-                .map_err(|why| why.to_string())
-        })
-    };
     let mut window = SetupWindow {
         before: tasks.current().tasks.iter().map(|t| t.task_id).collect(),
         ..SetupWindow::default()
     };
-    let until = Instant::now() + SETUP_WINDOW * 2 + Duration::from_secs(10);
-    while !placing.is_finished() && Instant::now() < until {
-        match tasks.next(Duration::from_millis(250)) {
-            Ok(Some(event)) => window.saw(event),
-            Ok(None) => {}
-            Err(_) => break,
-        }
+    let (tell, heard) = std::sync::mpsc::channel();
+    {
+        let socket = socket.to_path_buf();
+        let provider = provider.to_string();
+        let tell = tell.clone();
+        std::thread::spawn(move || {
+            let placed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                client(&socket, Duration::from_secs(10))
+                    .add_widget(&provider, SETUP_WINDOW * 2)
+                    .map_err(|why| why.to_string())
+            }))
+            .unwrap_or_else(|_| Err("placing the widget panicked".into()));
+            let _ = tell.send(Heard::Placed(placed));
+        });
     }
-    let placed = placing
-        .join()
-        .unwrap_or_else(|_| Err("placing the widget panicked".into()));
-    // The window goes a moment after the setup answers.
-    let until = Instant::now() + Duration::from_secs(20);
-    while window.task.is_some() && !window.closed && Instant::now() < until {
-        match tasks.next(Duration::from_millis(250)) {
-            Ok(Some(event)) => window.saw(event),
+    // The reader ends with the watch (the service ends it as the check ends), or at the first
+    // change after nobody listens any more.
+    std::thread::spawn(move || loop {
+        match tasks.next(UNTIL_CLOSED) {
+            Ok(Some(event)) => {
+                if tell.send(Heard::Task(event)).is_err() {
+                    return;
+                }
+            }
             Ok(None) => {}
-            Err(_) => break,
+            Err(_) => {
+                let _ = tell.send(Heard::WatchEnded);
+                return;
+            }
+        }
+    });
+    let mut watching = true;
+    // Until the widget is placed (its own call has a time limit), the changes are taken in;
+    // then the window goes a moment after the setup answers.
+    let placed = loop {
+        match heard.recv() {
+            Ok(Heard::Task(event)) => window.saw(event),
+            Ok(Heard::WatchEnded) => watching = false,
+            Ok(Heard::Placed(placed)) => break placed,
+            Err(_) => break Err("placing the widget never said how it went".into()),
+        }
+    };
+    let until = Instant::now() + Duration::from_secs(20);
+    while watching && window.task.is_some() && !window.closed {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match heard.recv_timeout(left) {
+            Ok(Heard::Task(event)) => window.saw(event),
+            Ok(Heard::Placed(_)) => {}
+            Ok(Heard::WatchEnded) | Err(_) => watching = false,
         }
     }
     (placed, window)

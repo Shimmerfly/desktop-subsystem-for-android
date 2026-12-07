@@ -6,13 +6,12 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid};
-use dsa_host_core::host_api_conformance::RunningService;
+use dsa_host_core::host_api_conformance::{RunningService, Waited};
 use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::program_service::{ProgramStatus, WithProgramStatus};
@@ -31,28 +30,24 @@ const HEADPHONES: u64 = 0x00_1a_7d_da_71_13;
 
 /// A guest that only records the secret each boot was given.
 #[derive(Clone, Default)]
-struct FakeLauncher(Arc<Mutex<Option<BootSecret>>>);
+struct FakeLauncher(Arc<Waited<Option<BootSecret>>>);
 
 impl FakeLauncher {
+    /// The secret of the boot, once the session has started the guest.
     fn secret(&self) -> BootSecret {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            if let Some(secret) = self.0.lock().unwrap().clone() {
-                return secret;
-            }
-            assert!(Instant::now() < deadline, "the guest never started");
-            thread::sleep(Duration::from_millis(5));
-        }
+        self.0
+            .wait_for(WAIT, |secret| secret.clone())
+            .expect("the guest never started")
     }
 }
 
 impl GuestLauncher for FakeLauncher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
-        *self.0.lock().unwrap() = Some(secret.clone());
+        self.0.set(Some(secret.clone()));
         Ok(())
     }
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
-        *self.0.lock().unwrap() = None;
+        self.0.set(None);
         Ok(())
     }
 }
@@ -180,8 +175,9 @@ fn bluetooth_is_served_through(wrap: fn(Arc<Session>) -> Arc<dyn UserAndroid>) {
     let next = |stream: &mut dsa_host_core::host_api::BluetoothServiceStream| {
         let deadline = Instant::now() + WAIT;
         loop {
-            assert!(Instant::now() < deadline, "the client was never told");
-            if let Some(envelope) = stream.next(Duration::from_millis(100)).unwrap() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the client was never told");
+            if let Some(envelope) = stream.next(left).unwrap() {
                 return envelope.body.expect("a body");
             }
         }

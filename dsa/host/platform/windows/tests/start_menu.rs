@@ -481,12 +481,49 @@ impl Connector for AsUser {
     }
 }
 
-fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
+/// Waits until `check` holds of the files in `dir`, looking again each time Windows says a
+/// file in it was made, renamed or deleted (`FindFirstChangeNotificationW`).
+fn wait_for_files(dir: &std::path::Path, what: &str, mut check: impl FnMut() -> bool) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+        FILE_NOTIFY_CHANGE_FILE_NAME,
+    };
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    std::fs::create_dir_all(dir).unwrap();
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: a change notification on the folder, closed below; the name outlives the call.
+    let changes =
+        unsafe { FindFirstChangeNotificationW(wide.as_ptr(), 0, FILE_NOTIFY_CHANGE_FILE_NAME) };
+    assert!(
+        changes != INVALID_HANDLE_VALUE,
+        "the changes in {} cannot be followed: {}",
+        dir.display(),
+        std::io::Error::last_os_error()
+    );
     let deadline = Instant::now() + WAIT;
-    while !check() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        thread::sleep(Duration::from_millis(20));
-    }
+    // In place before the first look, so no change after it is missed.
+    let held = loop {
+        if check() {
+            break true;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break false;
+        }
+        // SAFETY: waits on the notification this function owns, and arms it again.
+        unsafe {
+            WaitForSingleObject(
+                changes,
+                left.as_millis().min(u128::from(u32::MAX - 1)) as u32,
+            );
+            FindNextChangeNotification(changes);
+        }
+    };
+    // SAFETY: closes the notification once.
+    unsafe { FindCloseChangeNotification(changes) };
+    assert!(held, "timed out waiting for {what}");
 }
 
 #[test]
@@ -520,21 +557,21 @@ fn fr7_the_window_manager_keeps_the_start_menu_in_step_with_androids_apps() {
     let flag = stop.clone();
     let thread = thread::spawn(move || compositor.run(flag));
 
-    wait_for("the window manager to watch the tasks", || {
-        androids.of(USER).is_some()
-    });
-    let android = androids.of(USER).expect("the user's Android");
+    // The fake Androids say when the window manager's watch made the user's.
+    let android = androids
+        .wait_until(WAIT, |androids| androids.get(USER).cloned())
+        .expect("timed out waiting for the window manager to watch the tasks");
     android.publish(TaskEvent::Installed(vec![
         app("com.example.clock", "Clock"),
         app("com.example.maps", "Maps"),
     ]));
-    wait_for("both shortcuts", || files(&menu_dir).len() == 2);
+    wait_for_files(&menu_dir, "both shortcuts", || files(&menu_dir).len() == 2);
 
     android.publish(TaskEvent::Installed(vec![app(
         "com.example.clock",
         "Clock",
     )]));
-    wait_for("the removed app's shortcut to go", || {
+    wait_for_files(&menu_dir, "the removed app's shortcut to go", || {
         files(&menu_dir) == vec!["Clock.lnk".to_string()]
     });
 

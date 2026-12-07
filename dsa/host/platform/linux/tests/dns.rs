@@ -21,7 +21,6 @@ use boot_check::adb::Adb;
 use boot_check::{lock, Process as Service, Watchdog};
 use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::HostApiClient;
-use dsa_host_unix::socket::UnixLocalConnector;
 
 /// The name only the runner's hosts file has, and its address (TEST-NET-2, never routed).
 const HOST_ONLY: &str = "dsa-host-only.dns-check.test";
@@ -54,19 +53,7 @@ fn fail(why: String, service: &Service, log: &Mutex<Vec<String>>) -> ! {
 }
 
 fn client(socket: &Path, wait: Duration) -> HostApiClient {
-    let mut connector = UnixLocalConnector {
-        path: socket.to_path_buf(),
-    };
-    let deadline = Instant::now() + wait;
-    loop {
-        match HostApiClient::connect(&mut connector, "dns-test", Duration::from_secs(30)) {
-            Ok(client) => return client,
-            Err(why) if Instant::now() >= deadline => {
-                panic!("the service did not answer on {}: {why}", socket.display())
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(250)),
-        }
-    }
+    boot_check::client(socket, "dns-test", wait)
 }
 
 /// The hosts file entry, added for the check and removed when it ends.

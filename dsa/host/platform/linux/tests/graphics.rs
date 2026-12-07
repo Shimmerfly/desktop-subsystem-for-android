@@ -51,9 +51,8 @@ use boot_check::{lock, run_bounded, Process as Service, Watchdog};
 
 use dsa_host_core::apk::ApkFile;
 use dsa_host_core::guest_log::LogFilter;
-use dsa_host_core::host_api::HostApiClient;
-use dsa_host_core::tasks::{Bounds, Task};
-use dsa_host_unix::socket::UnixLocalConnector;
+use dsa_host_core::host_api::{HostApiClient, TaskStream};
+use dsa_host_core::tasks::{Bounds, Task, TaskEvent};
 
 /// The whole test, boot included, stays under 25 minutes: a boot takes two or three, the apps
 /// one or two, and the CTS subset the rest on software Vulkan.
@@ -96,19 +95,7 @@ fn fail(why: String, service: &Service, log: &Mutex<Vec<String>>) -> ! {
 }
 
 fn client(socket: &Path, wait: Duration) -> HostApiClient {
-    let mut connector = UnixLocalConnector {
-        path: socket.to_path_buf(),
-    };
-    let deadline = Instant::now() + wait;
-    loop {
-        match HostApiClient::connect(&mut connector, "graphics-test", Duration::from_secs(30)) {
-            Ok(client) => return client,
-            Err(why) if Instant::now() >= deadline => {
-                panic!("the service did not answer on {}: {why}", socket.display())
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(250)),
-        }
-    }
+    boot_check::client(socket, "graphics-test", wait)
 }
 
 // ---------------------------------------------------------------- what a window must show
@@ -307,48 +294,65 @@ const APPS: [App; 2] = [
     },
 ];
 
-/// The task of `package` that was not among `before`, once it is listed.
-fn new_task(
-    api: &mut HostApiClient,
+/// The task of `package` that was not among `before`, and the display the host places its
+/// frames from, once the hwcomposer has said which: the frames of a task window, never the
+/// guest's whole screen. Both are followed on `watch`, from the tasks it began with.
+fn new_task_and_frames(
+    watch: &mut TaskStream,
     package: &str,
     before: &[i32],
     deadline: Instant,
-) -> Result<Task, String> {
+) -> Result<(Task, u32), String> {
+    let mut tasks: std::collections::BTreeMap<i32, Task> = watch
+        .current()
+        .tasks
+        .iter()
+        .map(|task| (task.task_id, task.clone()))
+        .collect();
+    let mut frames: Vec<(i32, u32)> = watch.current().frames.clone();
     loop {
-        let tasks = api.tasks().map_err(|why| format!("listing tasks: {why}"))?;
-        if let Some(task) = tasks
-            .tasks
-            .into_iter()
+        let task = tasks
+            .values()
             .find(|task| task.package_name == package && !before.contains(&task.task_id))
+            .cloned();
+        if let Some(task) = &task {
+            if let Some(&(_, display)) = frames
+                .iter()
+                .find(|(id, display)| *id == task.task_id && *display != WHOLE_SCREEN_DISPLAY)
+            {
+                return Ok((task.clone(), display));
+            }
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(match task {
+                None => format!("{package} never got a task"),
+                Some(task) => format!(
+                    "the host never placed frames of task {} in a window (frames {frames:?})",
+                    task.task_id
+                ),
+            });
+        }
+        match watch
+            .next(left)
+            .map_err(|why| format!("listing tasks: {why}"))?
         {
-            return Ok(task);
+            Some(TaskEvent::Updated(task)) => {
+                tasks.insert(task.task_id, task);
+            }
+            Some(TaskEvent::Removed { task_id }) => {
+                tasks.remove(&task_id);
+                frames.retain(|(id, _)| *id != task_id);
+            }
+            Some(TaskEvent::Frames {
+                task_id,
+                display_id,
+            }) => {
+                frames.retain(|(id, _)| *id != task_id);
+                frames.push((task_id, display_id));
+            }
+            _ => {}
         }
-        if Instant::now() >= deadline {
-            return Err(format!("{package} never got a task"));
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-}
-
-/// The display the host places `task_id`'s frames from, once the hwcomposer has said which:
-/// the frames of a task window, never the guest's whole screen.
-fn placed_frames(api: &mut HostApiClient, task_id: i32, deadline: Instant) -> Result<u32, String> {
-    loop {
-        let tasks = api.tasks().map_err(|why| format!("listing tasks: {why}"))?;
-        if let Some(&(_, display)) = tasks
-            .frames
-            .iter()
-            .find(|(task, display)| *task == task_id && *display != WHOLE_SCREEN_DISPLAY)
-        {
-            return Ok(display);
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "the host never placed frames of task {task_id} in a window (frames {:?})",
-                tasks.frames
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(500));
     }
 }
 
@@ -571,19 +575,22 @@ fn check_app(
     if !outcome.installed() {
         return Err(format!("{name} was not installed: {outcome}"));
     }
-    let before: Vec<i32> = api
-        .tasks()
-        .map_err(|why| format!("listing tasks: {why}"))?
+    // Watched before the launch, so the new task and its frames are not missed.
+    let mut watch = client(socket, Duration::from_secs(10))
+        .watch_tasks()
+        .map_err(|why| format!("listing tasks: {why}"))?;
+    let before: Vec<i32> = watch
+        .current()
         .tasks
-        .into_iter()
+        .iter()
         .filter(|task| task.package_name == app.package)
         .map(|task| task.task_id)
         .collect();
     api.launch_app(app.package)
         .map_err(|why| format!("opening {}: {why}", app.package))?;
     let deadline = Instant::now() + APP_WAIT;
-    let task = new_task(api, app.package, &before, deadline)?;
-    let display = placed_frames(api, task.task_id, deadline)?;
+    let (task, display) = new_task_and_frames(&mut watch, app.package, &before, deadline)?;
+    drop(watch);
     // The app sets up its surface and draws its first frames.
     std::thread::sleep(Duration::from_secs(5));
     let result = read_frames(api, adb, dir, app, task.task_id, display);

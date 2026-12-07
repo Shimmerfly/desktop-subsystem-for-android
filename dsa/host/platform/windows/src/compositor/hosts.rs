@@ -1105,6 +1105,10 @@ fn serve_host(
 /// that had windows.
 pub type Recovery = Box<dyn Fn(&Stall, Vec<String>) + Send>;
 
+/// Called on the manager's thread when a task window reported its client size: the task, the
+/// size, and the requests that size asks of the guest, before they go to the request thread.
+pub type WindowSized = Arc<dyn Fn(i32, (u32, u32), &[TaskRequest]) + Send + Sync>;
+
 /// What the manager thread is given.
 pub struct ManagerSetup {
     pub events: Receiver<ManagerEvent>,
@@ -1120,6 +1124,11 @@ pub struct ManagerSetup {
     pub listing: Arc<Mutex<Vec<i32>>>,
     /// Rung after each listing, once the frames' routes are set too, for tests that wait on it.
     pub listed: Arc<dsa_host_core::queue::Bells>,
+    /// Rung after the manager noted a GPU reset, for tests that act once it has.
+    pub gpu_resets_seen: Arc<dsa_host_core::queue::Bells>,
+    /// Told of each client size a task window reported, with the requests it asks of the
+    /// guest, for tests. None in real runs.
+    pub sized: Option<WindowSized>,
     /// Set when the window manager stops; it wakes the manager.
     pub stop: Stop,
     /// Wakes the manager when something its looks read changed: a GPU device, the renderer's
@@ -1616,6 +1625,9 @@ impl Manager {
                     "",
                 );
                 let requests = self.windows.window_resized(task_id, (width, height), now);
+                if let Some(sized) = &self.setup.sized {
+                    sized(task_id, (width, height), &requests);
+                }
                 self.request(requests);
             }
             FromHost::Dpi { task_id, dpi } => {
@@ -1837,6 +1849,7 @@ impl Manager {
         if reset {
             self.resets.gpu_reset(now);
             self.stall.gpu_reset(now, self.setup.router.frames_shown());
+            self.setup.gpu_resets_seen.ring();
         }
     }
 

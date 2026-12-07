@@ -20,6 +20,30 @@ const QUIET: Duration = Duration::from_millis(300);
 /// thread waiting on its listener.
 type Binds = Arc<Mutex<Vec<(Guid, MemoryConnector, Wakeups)>>>;
 
+/// Rung after each binding is recorded. Shared by the tests of this file, which only makes a
+/// wait look once more than it needs to.
+fn bound() -> &'static dsa_host_core::queue::Bell {
+    static BOUND: std::sync::OnceLock<dsa_host_core::queue::Bell> = std::sync::OnceLock::new();
+    BOUND.get_or_init(dsa_host_core::queue::Bell::new)
+}
+
+/// The connector of the first binding `pick` takes, once the listener has made it.
+fn connector_of(binds: &Binds, pick: impl Fn(&Guid) -> bool) -> MemoryConnector {
+    let deadline = std::time::Instant::now() + WAIT;
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
+    loop {
+        if let Some((_, connector, _)) = binds.lock().unwrap().iter().find(|(id, _, _)| pick(id)) {
+            return connector.clone();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the listener never bound"
+        );
+        bound().wait_until(&mut seen, Some(deadline));
+    }
+}
+
 /// A listener whose bind function records every ID it was asked for and hands out the
 /// connector for that binding.
 fn listener() -> (VmBoundListener, VmIdSlot, Binds) {
@@ -34,6 +58,7 @@ fn listener() -> (VmBoundListener, VmIdSlot, Binds) {
                 .lock()
                 .unwrap()
                 .push((id, connector, listener.wakeups()));
+            bound().ring();
             Ok(Box::new(listener))
         }),
     );
@@ -75,12 +100,7 @@ fn pr1_the_listener_binds_to_the_vm_once_its_id_is_published() {
             thread::sleep(Duration::from_millis(50));
             slot.set(Some(id(1)));
             // The guest connects once the host is listening.
-            loop {
-                if let Some((_, connector, _)) = binds.lock().unwrap().first_mut() {
-                    return connector.connect(WAIT).unwrap();
-                }
-                thread::yield_now();
-            }
+            connector_of(&binds, |_| true).connect(WAIT).unwrap()
         })
     };
     let mut accepted = listener
@@ -183,12 +203,7 @@ fn pr1_an_id_published_during_a_wait_without_a_limit_is_followed_at_once() {
     let finished = accept_in_background(listener);
     thread::sleep(QUIET);
     slot.set(Some(id(1)));
-    let mut connector = loop {
-        if let Some((_, connector, _)) = binds.lock().unwrap().first() {
-            break connector.clone();
-        }
-        thread::yield_now();
-    };
+    let mut connector = connector_of(&binds, |_| true);
     let _guest = connector.connect(WAIT).unwrap();
     assert_eq!(finished.recv_timeout(WAIT).expect("accepted"), Ok(()));
 }
@@ -202,14 +217,7 @@ fn pr1_a_new_vm_during_a_wait_without_a_limit_is_followed_at_once() {
     let finished = accept_in_background(listener);
     thread::sleep(QUIET);
     slot.set(Some(id(2)));
-    let mut connector = loop {
-        let binds = binds.lock().unwrap();
-        if let Some((_, connector, _)) = binds.iter().find(|(bound, _, _)| *bound == id(2)) {
-            break connector.clone();
-        }
-        drop(binds);
-        thread::yield_now();
-    };
+    let mut connector = connector_of(&binds, |bound| *bound == id(2));
     let _guest = connector.connect(WAIT).unwrap();
     assert_eq!(finished.recv_timeout(WAIT).expect("accepted"), Ok(()));
 }

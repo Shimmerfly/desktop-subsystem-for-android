@@ -71,13 +71,11 @@ use boot_check::{lock, run_bounded, Process as Service, Watchdog};
 
 use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::HostApiClient;
-use dsa_host_core::session::SessionState;
 use dsa_host_core::video::{
     Codec, CodecSupport, Packet, Picture, VideoDecoder, VideoDecoders, VIDEO_PORT,
 };
 use dsa_host_core::video_layout::SurfaceFormat;
 use dsa_host_linux::devices::relay::{device_socket, DeviceSocketListener};
-use dsa_host_unix::socket::UnixLocalConnector;
 
 const PROBE_PACKAGE: &str = "io.github.thisisthepy.dsa.mediaprobe";
 const PROBE_RUNNER: &str = "io.github.thisisthepy.dsa.mediaprobe/.MediaProbe";
@@ -159,19 +157,7 @@ fn fail(why: String, service: &Service, log: &Mutex<Vec<String>>) -> ! {
 }
 
 fn client(socket: &Path, wait: Duration) -> HostApiClient {
-    let mut connector = UnixLocalConnector {
-        path: socket.to_path_buf(),
-    };
-    let deadline = Instant::now() + wait;
-    loop {
-        match HostApiClient::connect(&mut connector, "media-test", Duration::from_secs(30)) {
-            Ok(client) => return client,
-            Err(why) if Instant::now() >= deadline => {
-                panic!("the service did not answer on {}: {why}", socket.display())
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(250)),
-        }
-    }
+    boot_check::client(socket, "media-test", wait)
 }
 
 /// adb, talking to the guest through the service's developer mode port.
@@ -426,16 +412,7 @@ fn restart_for_root(
     socket: &Path,
 ) -> Result<(), String> {
     api.stop().map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(90);
-    loop {
-        if api.status().map_err(|e| e.to_string())?.state == SessionState::Stopped {
-            break;
-        }
-        if Instant::now() >= deadline {
-            return Err("Android did not stop".into());
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
+    boot_check::wait_for_stop(socket, "media-test", Duration::from_secs(90), false)?;
     set_machine_switch(dir, enabled)?;
     if enabled {
         let result = api
@@ -1538,13 +1515,7 @@ fn fr37_the_drm_check_reads_what_the_probe_says() {
 /// Restarts Android and connects adb to it again.
 fn restart_android(api: &mut HostApiClient, adb: &Adb, socket: &Path) -> Result<(), String> {
     api.stop().map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while api.status().map_err(|e| e.to_string())?.state != SessionState::Stopped {
-        if Instant::now() >= deadline {
-            return Err("Android did not stop".into());
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
+    boot_check::wait_for_stop(socket, "media-test", Duration::from_secs(90), false)?;
     api.ensure_running(
         Duration::from_secs(360),
         || client(socket, Duration::from_secs(10)).watch_status(),
@@ -2317,6 +2288,8 @@ fn boot_check(check_media: bool, check_root: bool, check_certificates: bool) {
                 problems.extend(audio_problems(&results));
                 // How loud the tone reached the host, at Android's default media volume.
                 let waited = Instant::now();
+                // Watched before the first read, so a line written after it wakes the wait.
+                let writes = boot_check::FileWrites::new(&devices_log);
                 let level = loop {
                     let log = std::fs::read_to_string(&devices_log).unwrap_or_default();
                     let level = sound_level_problems(&log);
@@ -2324,7 +2297,13 @@ fn boot_check(check_media: bool, check_root: bool, check_certificates: bool) {
                         eprintln!("sound level on the host: {:?}", loudest_peak(&log));
                         break level;
                     }
-                    std::thread::sleep(Duration::from_millis(500));
+                    match &writes {
+                        // The service writes the level to its devices log: the kernel says
+                        // when it does.
+                        Some(writes) => writes.wait_until(waited + LEVEL_WAIT),
+                        // A log the kernel cannot watch is read once more at the end.
+                        None => std::thread::sleep(LEVEL_WAIT.saturating_sub(waited.elapsed())),
+                    }
                 };
                 problems.extend(level);
             }

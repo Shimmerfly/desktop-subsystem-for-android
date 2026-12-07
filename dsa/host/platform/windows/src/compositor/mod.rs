@@ -180,6 +180,10 @@ pub struct Compositor {
     windows: Arc<Mutex<Vec<i32>>>,
     /// Rung after `windows` and the frames' routes are set ([`Compositor::ring_when_listed`]).
     windows_listed: Arc<dsa_host_core::queue::Bells>,
+    /// Rung after the window manager noted a GPU reset ([`Compositor::ring_when_gpu_reset_seen`]).
+    gpu_resets_seen: Arc<dsa_host_core::queue::Bells>,
+    /// Told of each size a task window reported ([`Compositor::with_window_sized`]).
+    window_sized: Option<hosts::WindowSized>,
     /// Where the apps' Start menu shortcuts go, when they are kept.
     start_menu: Option<StartMenuSetup>,
     /// What opens the web links the user's Android opens, when they are followed.
@@ -369,6 +373,8 @@ impl Compositor {
             launcher: None,
             windows: Arc::new(Mutex::new(Vec::new())),
             windows_listed: Arc::new(dsa_host_core::queue::Bells::default()),
+            gpu_resets_seen: Arc::new(dsa_host_core::queue::Bells::default()),
+            window_sized: None,
             start_menu: crate::start_menu::StartMenuSetup::default_for_user(),
             link_opener: Some(Box::new(links::ShellOpener)),
             share_clipboard: true,
@@ -417,6 +423,8 @@ impl Compositor {
             launcher: None,
             windows: Arc::new(Mutex::new(Vec::new())),
             windows_listed: Arc::new(dsa_host_core::queue::Bells::default()),
+            gpu_resets_seen: Arc::new(dsa_host_core::queue::Bells::default()),
+            window_sized: None,
             start_menu: None,
             link_opener: None,
             share_clipboard: false,
@@ -525,6 +533,20 @@ impl Compositor {
     /// that wait for a display to reach a window or to reach none.
     pub fn ring_when_listed(&self, bell: &dsa_host_core::queue::Bell) {
         self.windows_listed.add(bell.clone());
+    }
+
+    /// Rings `bell` each time the window manager has noted a GPU reset (its own Direct3D
+    /// device or the renderer's Vulkan device made again), for tests that act once it has.
+    pub fn ring_when_gpu_reset_seen(&self, bell: &dsa_host_core::queue::Bell) {
+        self.gpu_resets_seen.add(bell.clone());
+    }
+
+    /// Calls `sized` on the window manager's thread each time it has taken a task window's
+    /// report of its client size, with the requests that size asks of the guest, before they
+    /// go to it: for tests that need the requests a window makes as it opens to have arrived.
+    pub fn with_window_sized(mut self, sized: hosts::WindowSized) -> Compositor {
+        self.window_sized = Some(sized);
+        self
     }
 
     /// Feeds `presence` with the session state the service reports, and lets go of the task
@@ -1658,6 +1680,8 @@ impl Compositor {
             logger: self.logger.clone(),
             listing: Arc::clone(&self.windows),
             listed: Arc::clone(&self.windows_listed),
+            gpu_resets_seen: Arc::clone(&self.gpu_resets_seen),
+            sized: self.window_sized.clone(),
             stop: manager_stop.clone(),
             look,
             covers: hosts::ManagerWake::covers(&events_tx),

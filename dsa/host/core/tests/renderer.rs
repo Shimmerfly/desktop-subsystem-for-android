@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::android_presence::SharedPresence;
+use dsa_host_core::queue::Bell;
 use dsa_host_core::renderer::vm_after_asking;
 use dsa_host_core::renderer::{
     adopted_line, adopted_started, adoption_refusal, adoption_wait, describe_exit_code,
@@ -21,15 +22,25 @@ use dsa_protocol::renderer::types::{
     envelope::Body, FrameDone, Start, Started, Target, TargetRequest,
 };
 use dsa_protocol::renderer::{decode_body, send};
-use dsa_transport::{memory, Connector, Listener, TransportError};
+use dsa_transport::{memory, Closer, Connector, Listener, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
 
+/// Rung after each change a test here waits for: a fake renderer started, ended or was given
+/// a texture, or the fake window manager heard something. Shared by the tests of this file,
+/// which only makes a wait look once more than it needs to.
+fn changed() -> &'static Bell {
+    static CHANGED: std::sync::OnceLock<Bell> = std::sync::OnceLock::new();
+    CHANGED.get_or_init(Bell::new)
+}
+
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + WAIT;
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        thread::sleep(Duration::from_millis(10));
+        changed().wait_until(&mut seen, Some(deadline));
     }
 }
 
@@ -40,6 +51,23 @@ struct Life {
     exited: AtomicBool,
     stopped_by_window_manager: AtomicBool,
     targets: Mutex<Vec<Target>>,
+    /// Ends its connection, as a process that is killed loses it.
+    connection: Mutex<Option<Closer>>,
+}
+
+impl Life {
+    /// Kills the renderer: its connection goes at once.
+    fn kill(&self) {
+        self.killed.store(true, Ordering::SeqCst);
+        if let Some(closer) = self.connection.lock().unwrap().as_ref() {
+            closer.close();
+        }
+    }
+
+    fn exit(&self) {
+        self.exited.store(true, Ordering::SeqCst);
+        changed().ring();
+    }
 }
 
 struct FakeChild {
@@ -59,7 +87,7 @@ impl RendererChild for FakeChild {
             .then(|| describe_signal(9))
     }
     fn kill(&mut self) {
-        self.life.killed.store(true, Ordering::SeqCst);
+        self.life.kill();
     }
     fn adopted(&self) -> bool {
         self.adopted
@@ -78,9 +106,10 @@ struct FakeLauncher {
 
 fn fake_renderer(connector: &mut dyn Connector, life: Arc<Life>, pid: u32) {
     let Ok(mut connection) = connector.connect(WAIT) else {
-        life.exited.store(true, Ordering::SeqCst);
+        life.exit();
         return;
     };
+    *life.connection.lock().unwrap() = connection.closer().ok();
     let start = open_renderer(&mut *connection, "fake dsa-gfx").expect("the start");
     assert_eq!(start.display_width, 1280);
     let link = WindowManagerLink::new(connection.try_clone_sender().expect("a sender"));
@@ -104,10 +133,12 @@ fn fake_renderer(connector: &mut dyn Connector, life: Arc<Life>, pid: u32) {
                 height: 480,
             }));
             asked_life.targets.lock().unwrap().push(target);
+            changed().ring();
         }
     });
+    // A kill closes the connection, which ends this wait.
     while !life.killed.load(Ordering::SeqCst) {
-        match connection.recv(Some(Duration::from_millis(20))) {
+        match connection.recv(None) {
             Ok(frame) => {
                 if let Some(Body::Stop(_)) = link.take(decode_body(&frame).unwrap()) {
                     life.stopped_by_window_manager.store(true, Ordering::SeqCst);
@@ -121,7 +152,7 @@ fn fake_renderer(connector: &mut dyn Connector, life: Arc<Life>, pid: u32) {
     link.close();
     let _ = presenter.join();
     connection.close();
-    life.exited.store(true, Ordering::SeqCst);
+    life.exit();
 }
 
 impl RendererLauncher for FakeLauncher {
@@ -129,6 +160,7 @@ impl RendererLauncher for FakeLauncher {
         let (mut listener, mut connector) = memory::pair();
         let life = Arc::new(Life::default());
         self.lives.lock().unwrap().push(Arc::clone(&life));
+        changed().ring();
         let pid = 100 + self.next_pid.fetch_add(1, Ordering::SeqCst);
         let running = Arc::clone(&life);
         thread::spawn(move || fake_renderer(&mut connector, running, pid));
@@ -165,6 +197,7 @@ impl RendererHandler for Window {
     fn connected(&self, _: &Started, _: &RendererLink) {
         self.book.lock().unwrap().clear();
         self.connected.fetch_add(1, Ordering::SeqCst);
+        changed().ring();
     }
     fn message(&self, body: Body, link: &RendererLink) {
         match body {
@@ -188,19 +221,23 @@ impl RendererHandler for Window {
                     height: request.height,
                 }));
             }
-            Body::FrameDone(done) => self
-                .frames
-                .lock()
-                .unwrap()
-                .push((done.display_id, done.texture_id)),
+            Body::FrameDone(done) => {
+                self.frames
+                    .lock()
+                    .unwrap()
+                    .push((done.display_id, done.texture_id));
+                changed().ring();
+            }
             _ => {}
         }
     }
     fn disconnected(&self) {
         self.disconnected.fetch_add(1, Ordering::SeqCst);
+        changed().ring();
     }
     fn log(&self, line: &str) {
         self.log.lock().unwrap().push(line.to_string());
+        changed().ring();
     }
 }
 
@@ -227,7 +264,7 @@ fn nfr5_a_renderer_that_ends_is_started_again_and_frames_resume() {
 
     // The renderer dies. The window manager notices, says why, and starts another, which
     // gets the texture over again and fills it.
-    first.killed.store(true, Ordering::SeqCst);
+    first.kill();
     wait_until("the renderer to start again", || {
         window.connected.load(Ordering::SeqCst) == 2
     });
@@ -318,6 +355,7 @@ struct Broken(Arc<AtomicUsize>);
 impl RendererLauncher for Broken {
     fn launch(&mut self) -> Result<Launched, String> {
         self.0.fetch_add(1, Ordering::SeqCst);
+        changed().ring();
         Err("dsa-gfx.exe is not installed beside dsa-wm.exe".into())
     }
 }
@@ -490,17 +528,18 @@ fn nfr2_a_renderer_ends_once_the_vm_it_served_is_gone() {
 }
 
 /// Plays a window manager on `connection`: answers every frame request for display 3 with a
-/// texture `handle` under `texture_id`, until `done`.
+/// texture `handle` under `texture_id`, until the connection ends (the returned closer ends
+/// it, as a window manager ended from outside loses it).
 fn answer_targets(
     mut connection: Box<dyn dsa_transport::Connection>,
     texture_id: u64,
     handle: u64,
-    done: Arc<AtomicBool>,
-) -> thread::JoinHandle<Vec<TargetRequest>> {
-    thread::spawn(move || {
+) -> (thread::JoinHandle<Vec<TargetRequest>>, Closer) {
+    let closer = connection.closer().expect("a closer");
+    let answering = thread::spawn(move || {
         let mut asked = Vec::new();
-        while !done.load(Ordering::SeqCst) {
-            match connection.recv(Some(Duration::from_millis(20))) {
+        loop {
+            match connection.recv(None) {
                 Ok(frame) => {
                     if let Ok(Body::TargetRequest(request)) = decode_body(&frame) {
                         send(
@@ -523,27 +562,28 @@ fn answer_targets(
             }
         }
         asked
-    })
+    });
+    (answering, closer)
 }
 
 /// Reads what the window manager sends the renderer on `connection` and hands it to `link`,
-/// as the renderer's main loop does, until the connection breaks or `done`.
+/// as the renderer's main loop does, until the connection breaks (the returned closer ends
+/// it).
 fn renderer_reads(
     mut connection: Box<dyn dsa_transport::Connection>,
     link: Arc<WindowManagerLink>,
-    done: Arc<AtomicBool>,
-) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        while !done.load(Ordering::SeqCst) {
-            match connection.recv(Some(Duration::from_millis(20))) {
-                Ok(frame) => {
-                    let _ = link.take(decode_body(&frame).unwrap());
-                }
-                Err(TransportError::Timeout) => {}
-                Err(_) => break,
+) -> (thread::JoinHandle<()>, Closer) {
+    let closer = connection.closer().expect("a closer");
+    let reading = thread::spawn(move || loop {
+        match connection.recv(None) {
+            Ok(frame) => {
+                let _ = link.take(decode_body(&frame).unwrap());
             }
+            Err(TransportError::Timeout) => {}
+            Err(_) => break,
         }
-    })
+    });
+    (reading, closer)
 }
 
 #[test]
@@ -553,16 +593,16 @@ fn nfr5_a_renderer_whose_window_manager_was_lost_serves_the_next_one_on_the_same
     let renderer_side = connector.connect(WAIT).unwrap();
     let window_manager = listener.accept(Some(WAIT)).unwrap();
     let link = WindowManagerLink::new(renderer_side.try_clone_sender().unwrap());
-    let done = Arc::new(AtomicBool::new(false));
-    let first = answer_targets(window_manager, 1, 0x40, Arc::clone(&done));
-    let reading = renderer_reads(renderer_side, Arc::clone(&link), Arc::clone(&done));
+    let (first, first_end) = answer_targets(window_manager, 1, 0x40);
+    let (reading, reading_end) = renderer_reads(renderer_side, Arc::clone(&link));
     let target = link
         .target(3, 640, 480, true, Vec::new())
         .expect("an answer");
     assert_eq!((target.texture_id, target.handle), (1, 0x40));
 
     // It is ended from outside: its connection breaks without a Stop.
-    done.store(true, Ordering::SeqCst);
+    first_end.close();
+    reading_end.close();
     first.join().unwrap();
     reading.join().unwrap();
     link.lost();
@@ -580,14 +620,14 @@ fn nfr5_a_renderer_whose_window_manager_was_lost_serves_the_next_one_on_the_same
     let window_manager = listener.accept(Some(WAIT)).unwrap();
     link.attach(renderer_side.try_clone_sender().unwrap());
     assert!(!link.is_gone());
-    let done = Arc::new(AtomicBool::new(false));
-    let second = answer_targets(window_manager, 1, 0x77, Arc::clone(&done));
-    let reading = renderer_reads(renderer_side, Arc::clone(&link), Arc::clone(&done));
+    let (second, second_end) = answer_targets(window_manager, 1, 0x77);
+    let (reading, reading_end) = renderer_reads(renderer_side, Arc::clone(&link));
     let target = link
         .target(3, 640, 480, true, Vec::new())
         .expect("the new window manager answers");
     assert_eq!((target.texture_id, target.handle), (1, 0x77));
-    done.store(true, Ordering::SeqCst);
+    second_end.close();
+    reading_end.close();
     assert_eq!(second.join().unwrap().len(), 1);
     reading.join().unwrap();
 

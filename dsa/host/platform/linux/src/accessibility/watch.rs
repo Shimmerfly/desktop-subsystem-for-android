@@ -87,6 +87,9 @@ pub struct Shared {
     /// Makes what tells a watch that the service listens again; until the compositor says, nothing
     /// does, and a watch that cannot reach the service waits for its window to go.
     starts: Mutex<StartsFactory>,
+    /// Rung when the provider comes onto the accessibility bus or leaves it, for whoever asked
+    /// ([`Shared::ring_on_connection_change`]); nobody does in a real run.
+    connection_changed: dsa_host_core::queue::Bells,
 }
 
 /// Makes what tells a watch that the service has begun listening
@@ -114,6 +117,7 @@ impl Shared {
             watch_stops: Mutex::new(HashMap::new()),
             watch_bells: Mutex::new(HashMap::new()),
             starts: Mutex::new(Arc::new(|| Box::new(NoStarts) as Box<dyn ServiceStarts>)),
+            connection_changed: Default::default(),
         })
     }
 
@@ -140,6 +144,13 @@ impl Shared {
     /// The provider came onto the accessibility bus (`Some`) or left it (`None`).
     pub fn set_sink(&self, sink: Option<Arc<dyn EventSink>>) {
         *self.sink.lock().unwrap_or_else(|e| e.into_inner()) = sink;
+        self.connection_changed.ring();
+    }
+
+    /// Rings `bell` each time the provider comes onto the accessibility bus or leaves it, so
+    /// what waits for [`Shared::connected`] sleeps until then.
+    pub fn ring_on_connection_change(&self, bell: &Bell) {
+        self.connection_changed.add(bell.clone());
     }
 
     /// Whether the provider is on the accessibility bus, where clients can read the windows.

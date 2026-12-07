@@ -4,10 +4,10 @@
 //! session's public surface over the in-memory transport.
 
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::handshake::ControlHandshake;
+use dsa_host_core::host_api_conformance::Waited;
 use dsa_host_core::session::{GuestLauncher, Session, SessionConfig};
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{envelope::Body, Role};
@@ -21,29 +21,26 @@ const AUDIO_PORT: u32 = dsa_host_core::audio::AUDIO_PORT;
 
 #[derive(Clone, Default)]
 struct Launcher {
-    secret: Arc<Mutex<Option<BootSecret>>>,
+    secret: Arc<Waited<Option<BootSecret>>>,
 }
 
 impl GuestLauncher for Launcher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
-        *self.secret.lock().unwrap() = Some(secret.clone());
+        self.secret.set(Some(secret.clone()));
         Ok(())
     }
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
-        *self.secret.lock().unwrap() = None;
+        self.secret.set(None);
         Ok(())
     }
 }
 
+/// The secret of the boot, once the session has started the guest.
 fn secret_of(launcher: &Launcher) -> BootSecret {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        if let Some(secret) = launcher.secret.lock().unwrap().clone() {
-            return secret;
-        }
-        assert!(Instant::now() < deadline, "the guest never started");
-        thread::sleep(Duration::from_millis(5));
-    }
+    launcher
+        .secret
+        .wait_for(WAIT, |secret| secret.clone())
+        .expect("the guest never started")
 }
 
 fn started() -> (Arc<Session>, MemoryConnector, Launcher) {

@@ -1177,6 +1177,8 @@ struct Reporting {
     bells: dsa_host_core::queue::Bells,
     reported: std::sync::Mutex<Option<std::time::Instant>>,
     asked: std::sync::atomic::AtomicU32,
+    /// Rung after each request for a report is counted.
+    asked_bell: dsa_host_core::queue::Bell,
 }
 
 impl Reporting {
@@ -1226,6 +1228,7 @@ impl UserAndroid for Reporting {
     }
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
         self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.asked_bell.ring();
         Ok(())
     }
     fn ring_on_memory_change(&self, bell: &dsa_host_core::queue::Bell) {
@@ -1279,9 +1282,14 @@ fn nfr3_a_read_of_the_memory_ends_as_the_new_report_comes() {
     let answering = {
         let android = Arc::clone(&android);
         std::thread::spawn(move || {
-            // The agent answers once it was asked.
-            while android.asked.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-                std::thread::yield_now();
+            // The agent answers once it was asked, a moment later, as a guest takes a moment to
+            // read its memory.
+            let deadline = std::time::Instant::now() + WAIT;
+            let mut seen = 0;
+            while android.asked.load(std::sync::atomic::Ordering::SeqCst) == 0
+                && std::time::Instant::now() < deadline
+            {
+                android.asked_bell.wait_until(&mut seen, Some(deadline));
             }
             std::thread::sleep(Duration::from_millis(100));
             android.report();
@@ -1320,8 +1328,15 @@ fn nfr3_a_tree_watch_wakes_for_what_rings_it_and_for_nothing_else() {
     let stop = dsa_transport::Stop::new();
     let bell = Bell::new();
     let turns = Arc::new(AtomicU32::new(0));
+    // Rung after each turn the watch takes.
+    let turned = Bell::new();
     let following = {
-        let (stop, bell, turns) = (stop.clone(), bell.clone(), Arc::clone(&turns));
+        let (stop, bell, turns, turned) = (
+            stop.clone(),
+            bell.clone(),
+            Arc::clone(&turns),
+            turned.clone(),
+        );
         std::thread::spawn(move || {
             stream.follow(
                 &stop,
@@ -1330,24 +1345,30 @@ fn nfr3_a_tree_watch_wakes_for_what_rings_it_and_for_nothing_else() {
                 |_, event| {
                     if event.is_none() {
                         turns.fetch_add(1, Ordering::SeqCst);
+                        turned.ring();
                     }
                     TreeTurn::Wait
                 },
             )
         })
     };
+    let turns_reach = |count: u32| {
+        let deadline = std::time::Instant::now() + WAIT;
+        let mut seen = 0;
+        while turns.load(Ordering::SeqCst) < count && std::time::Instant::now() < deadline {
+            turned.wait_until(&mut seen, Some(deadline));
+        }
+    };
     let quiet = Duration::from_millis(400);
     // Once as it begins, then nothing while nothing rings it.
+    turns_reach(1);
     std::thread::sleep(quiet);
     assert_eq!(turns.load(Ordering::SeqCst), 1);
     std::thread::sleep(quiet);
     assert_eq!(turns.load(Ordering::SeqCst), 1, "the watch woke on a timer");
     // An action queued, a screen reader come: one turn for the ring.
     bell.ring();
-    let deadline = std::time::Instant::now() + WAIT;
-    while turns.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
-        std::thread::yield_now();
-    }
+    turns_reach(2);
     assert_eq!(turns.load(Ordering::SeqCst), 2);
     // The stop ends it at once, whatever it waits for.
     stop.stop();

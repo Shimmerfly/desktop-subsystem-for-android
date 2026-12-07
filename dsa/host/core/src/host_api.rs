@@ -3086,6 +3086,7 @@ fn rebuild_gapps_apart(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(user.to_string(), GappsRebuildFailed::Retrying);
+                running.gapps_rebuild_told.ring();
                 drop(running);
                 if !wait_to_retry_gapps(service, user, package, retry) {
                     return GappsRebuildEnd::Left;
@@ -3371,6 +3372,10 @@ pub struct HostApiService {
     /// ([`start_gapps_rebuild`](Self::start_gapps_rebuild)), so a later boot does not start a
     /// second one.
     gapps_rebuilding: Mutex<std::collections::HashSet<String>>,
+    /// Rung once a try at making a user's Google apps image again is recorded (a download
+    /// that failed) and once the thread making it ends, for whoever asked
+    /// ([`ring_on_gapps_rebuild`](Self::ring_on_gapps_rebuild)); nobody does in a real run.
+    gapps_rebuild_told: crate::queue::Bells,
     /// The default ARM translation package of the image each user's Android starts from.
     default_arm_translation: Option<DefaultArmTranslationSource>,
     /// What each user's window manager last said about the host's touch gestures, by user.
@@ -3457,6 +3462,7 @@ impl HostApiService {
             gapps_rebuild_failed: Mutex::new(HashMap::new()),
             gapps_retry: GAPPS_RETRY,
             gapps_rebuilding: Mutex::new(std::collections::HashSet::new()),
+            gapps_rebuild_told: Default::default(),
             default_arm_translation: None,
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
@@ -3489,6 +3495,13 @@ impl HostApiService {
     pub fn with_gapps_retry(mut self, wait: Duration) -> HostApiService {
         self.gapps_retry = wait;
         self
+    }
+
+    /// Rings `bell` once a try at making a user's Google apps image again could not download
+    /// the builds and says so, and once the thread making it ends, with the image, the record
+    /// and the downloads as it left them. What waits for that sleeps until then.
+    pub fn ring_on_gapps_rebuild(&self, bell: &crate::queue::Bell) {
+        self.gapps_rebuild_told.add(bell.clone());
     }
 
     /// Keeps each user's add-ons (the Google apps, an ARM translation package) on the add-on
@@ -8353,6 +8366,7 @@ impl HostApiService {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&who);
+                    service.gapps_rebuild_told.ring();
                 }
             });
         if let Err(error) = spawned {

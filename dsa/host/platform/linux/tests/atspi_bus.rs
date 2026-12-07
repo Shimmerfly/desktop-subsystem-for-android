@@ -165,14 +165,19 @@ fn fr18_a_client_reads_the_settings_window_and_activates_its_nodes_and_buttons()
 
     let provider = Connection::session().unwrap();
     let name = provider.unique_name().unwrap().to_string();
+    // Followed before the provider starts, so its coming onto the bus is not missed.
+    let embedded = dsa_host_core::queue::Bell::new();
+    shared.ring_on_connection_change(&embedded);
     {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || serve_on(provider, shared));
     }
     let until = Instant::now() + Duration::from_secs(10);
+    let mut seen = 0;
     while !shared.connected() {
+        // The bell's wait returns at the deadline too, so the deadline is looked at here.
         assert!(Instant::now() < until, "the provider embedded itself");
-        std::thread::sleep(Duration::from_millis(20));
+        embedded.wait_until(&mut seen, Some(until));
     }
 
     let client = Connection::session().unwrap();

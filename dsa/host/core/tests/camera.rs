@@ -11,6 +11,7 @@ use dsa_host_core::camera::{
     scale_nv12, sensor_orientation, serve, serve_connection, Camera, CameraEnd, CameraNews,
     CameraStream, CameraWatch, Cameras, Facing, Frame, Mode, Panel,
 };
+use dsa_host_core::queue::Bell;
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     CameraFacing, CameraList, CameraOpen, CameraOpened, CameraStill, CameraStop, Envelope, Role,
@@ -62,6 +63,8 @@ struct Record {
     present: Mutex<Option<Vec<Camera>>>,
     /// The callback of the watch the camera port started, as the platform would call it.
     changed: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Rung after a camera is let go and after the camera port starts its watch.
+    looked: Bell,
 }
 
 impl Record {
@@ -90,14 +93,17 @@ impl Record {
     }
 }
 
-/// Waits up to `limit` for `done`, and says whether it came.
-fn within(limit: Duration, done: impl Fn() -> bool) -> bool {
+/// Waits up to `limit` for `done`, looking again each time `bell` rings, and says whether it
+/// came.
+fn within(bell: &Bell, limit: Duration, done: impl Fn() -> bool) -> bool {
     let deadline = std::time::Instant::now() + limit;
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
     while std::time::Instant::now() < deadline {
         if done() {
             return true;
         }
-        thread::sleep(Duration::from_millis(5));
+        bell.wait_until(&mut seen, Some(deadline));
     }
     done()
 }
@@ -119,6 +125,7 @@ fn let_go(released: &(Mutex<bool>, Condvar), record: &Record) {
         record.log.lock().unwrap().push("release".into());
     }
     changed.notify_all();
+    record.looked.ring();
 }
 
 impl CameraStream for WaitingStream {
@@ -227,6 +234,7 @@ impl Cameras for FakeCameras {
 
     fn watch(&self, changed: Box<dyn Fn() + Send + Sync>) -> Result<CameraWatch, String> {
         *self.record.changed.lock().unwrap() = Some(changed);
+        self.record.looked.ring();
         Ok(Box::new(()))
     }
 
@@ -447,7 +455,7 @@ fn fr26_a_stop_lets_the_camera_go_while_it_waits_for_a_picture() {
     send(guest.as_mut(), Body::CameraStop(CameraStop {}));
     // The camera sends nothing, so nothing but the stop can let it go.
     assert!(
-        within(Duration::from_secs(1), || record
+        within(&record.looked, Duration::from_secs(1), || record
             .held
             .load(Ordering::SeqCst)
             == 0),
@@ -812,7 +820,11 @@ fn fr26_the_camera_list_follows_the_platforms_changes_and_is_never_polled() {
     };
     let (mut guest, first) = follow_on(&mut connector);
     assert_eq!(first.cameras.len(), 3);
-    assert!(within(WAIT, || record.changed.lock().unwrap().is_some()));
+    assert!(within(&record.looked, WAIT, || record
+        .changed
+        .lock()
+        .unwrap()
+        .is_some()));
     let listed = record.listed.load(Ordering::SeqCst);
 
     // While nothing changes, the host lists nothing and sends nothing.

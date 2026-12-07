@@ -4,11 +4,12 @@
 
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::handshake::ControlHandshake;
+use dsa_host_core::host_api_conformance::Waited;
 use dsa_host_core::session::{
     GuestExit, GuestLauncher, Session, SessionConfig, SessionState, StopReason,
 };
@@ -37,24 +38,20 @@ struct Guest {
 
 /// A launcher that says when its guest ends, as Hyper-V and crosvm do.
 #[derive(Clone, Default)]
-struct TellingLauncher(Arc<Mutex<Guest>>);
+struct TellingLauncher(Arc<Waited<Guest>>);
 
 impl TellingLauncher {
+    /// The secret of the boot, once the session has started the guest.
     fn secret(&self) -> BootSecret {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            if let Some(secret) = self.0.lock().unwrap().secret.clone() {
-                return secret;
-            }
-            assert!(Instant::now() < deadline, "the guest was never started");
-            thread::sleep(Duration::from_millis(5));
-        }
+        self.0
+            .wait_for(WAIT, |guest| guest.secret.clone())
+            .expect("the guest was never started")
     }
 
     /// Ends the guest as a VM that crashes does, and tells the session.
     fn end(&self, why: &str) {
         let notice = {
-            let mut guest = self.0.lock().unwrap();
+            let mut guest = self.0.lock();
             guest.ended = Some(why.into());
             guest.notice.clone()
         };
@@ -64,40 +61,41 @@ impl TellingLauncher {
     }
 
     fn asks(&self) -> (usize, usize) {
-        let guest = self.0.lock().unwrap();
+        let guest = self.0.lock();
         (guest.exit_asks, guest.prerequisite_asks)
     }
 }
 
 impl GuestLauncher for TellingLauncher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
-        let mut guest = self.0.lock().unwrap();
-        guest.secret = Some(secret.clone());
-        guest.running = true;
-        guest.ended = None;
+        self.0.change(|guest| {
+            guest.secret = Some(secret.clone());
+            guest.running = true;
+            guest.ended = None;
+        });
         Ok(())
     }
 
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
-        let mut guest = self.0.lock().unwrap();
+        let mut guest = self.0.lock();
         guest.running = false;
         guest.secret = None;
         Ok(())
     }
 
     fn exited(&mut self) -> Option<String> {
-        let mut guest = self.0.lock().unwrap();
+        let mut guest = self.0.lock();
         guest.exit_asks += 1;
         guest.ended.clone()
     }
 
     fn notify_exit(&mut self, exit: GuestExit) -> bool {
-        self.0.lock().unwrap().notice = Some(exit);
+        self.0.lock().notice = Some(exit);
         true
     }
 
     fn prerequisite(&mut self) -> Option<String> {
-        self.0.lock().unwrap().prerequisite_asks += 1;
+        self.0.lock().prerequisite_asks += 1;
         None
     }
 }
