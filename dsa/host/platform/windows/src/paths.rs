@@ -168,6 +168,12 @@ impl MachineRoot {
     pub fn tmp(&self) -> PathBuf {
         join(&self.0, &["tmp"])
     }
+    /// The record of the graphics memory device having ended Hyper-V's VM worker, which leaves
+    /// the device out of every start until a new build is installed
+    /// (`dsa_host_core::device_crash`). One for the machine, since the worker is the machine's.
+    pub fn graphics_device_crash(&self) -> PathBuf {
+        join(&self.0, &["graphics-device-crash.json"])
+    }
     /// Where the direct-mapped mode's uncompressed copies of the system disk are kept.
     pub fn direct_mapped(&self) -> PathBuf {
         join(&self.0, &["direct-mapped"])

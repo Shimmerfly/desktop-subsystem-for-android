@@ -557,6 +557,13 @@ pub trait GuestLauncher: Send + 'static {
         None
     }
 
+    /// A device the launcher leaves out of every boot for now, and why, as a sentence the status
+    /// shows until a start no longer leaves it out (see `crate::device_crash`). The session asks
+    /// after each start. None by default, and while nothing is left out.
+    fn left_out(&self) -> Option<String> {
+        None
+    }
+
     /// What the guest cannot run without and is missing now, as a sentence saying so and what
     /// to do; `None` when nothing is. The launcher tries to provide it each time it is asked.
     /// The session asks before it starts the guest, and about once a second while the guest
@@ -920,6 +927,8 @@ struct Shared {
     /// counts runs: the time is worked out when it is read, so the session need not wake to
     /// keep it current.
     problem: Mutex<Option<(BootProblem, Instant)>>,
+    /// What the launcher left out of the last start, and why ([`GuestLauncher::left_out`]).
+    left_out: Mutex<Option<String>>,
     /// How many times the session's thread woke while the guest ran ([`Session::turns`]).
     turns: AtomicUsize,
     /// Who opens the web links the guest sends.
@@ -1387,6 +1396,17 @@ impl Shared {
         });
         // The problem is part of what a watch of the state is told.
         self.state_bells.ring();
+    }
+
+    /// Keeps what the launcher left out of the start just made; a watch of the state hears of a
+    /// change.
+    fn set_left_out(&self, left_out: Option<String>) {
+        let mut kept = self.left_out.lock().unwrap_or_else(|e| e.into_inner());
+        if *kept != left_out {
+            *kept = left_out;
+            drop(kept);
+            self.state_bells.ring();
+        }
     }
 
     fn problem(&self) -> Option<BootProblem> {
@@ -1908,6 +1928,7 @@ impl Session {
             guest_memory: Mutex::new(None),
             vm_memory_mb: Mutex::new(None),
             problem: Mutex::new(None),
+            left_out: Mutex::new(None),
             turns: AtomicUsize::new(0),
             link_watchers: Mutex::new(Vec::new()),
             transfers: Mutex::new(HashMap::new()),
@@ -2574,6 +2595,15 @@ impl Session {
     /// What keeps the guest from being ready, while something does.
     pub fn problem(&self) -> Option<BootProblem> {
         self.shared.problem()
+    }
+
+    /// What the launcher left out of the last start, and why ([`GuestLauncher::left_out`]).
+    pub fn left_out(&self) -> Option<String> {
+        self.shared
+            .left_out
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// How many times the session's thread has woken while the guest ran: once for each
@@ -7901,6 +7931,8 @@ impl Worker {
         // The boot takes the root elevation switch as it stands now.
         self.shared.root_elevation_boot(true);
         let started = self.launcher.start(&secret);
+        // What the launcher left out of this start shows in the status until the next one.
+        self.shared.set_left_out(self.launcher.left_out());
         *self
             .shared
             .boot_secret

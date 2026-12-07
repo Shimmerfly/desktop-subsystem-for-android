@@ -466,6 +466,7 @@ pub fn create_user_android(
     .with_memory_max(memory_max.clone())
     .with_direct_mapped(direct_mapped.cloned())
     .with_boot_dir(config.machine_root().tmp())
+    .with_device_crash_record(config.machine_root().graphics_device_crash())
     .with_bootconfig({
         // An ARM translator (the package the user installed, else the image's default one) is
         // used only while the user's setting is on, and only from a boot that is told so; so

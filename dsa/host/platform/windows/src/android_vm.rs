@@ -111,6 +111,14 @@ pub struct AndroidVmLauncher {
     /// it: what refused it, for the renderer and the user to read (see
     /// `GuestLauncher::graphics_memory_unavailable`).
     graphics_unavailable: Option<String>,
+    /// Where the record of the graphics memory device having ended Hyper-V's VM worker is kept
+    /// (`dsa_host_core::device_crash`); without it the device is tried at every start.
+    device_crash_record: Option<PathBuf>,
+    /// What this boot left out because of that record, for the status
+    /// (`GuestLauncher::left_out`).
+    left_out: Option<String>,
+    /// Whether the log has said so since the service started.
+    left_out_logged: bool,
     /// The section the VM shares for print documents, with the service's view of it, held while
     /// the VM runs (see `crate::print_section`).
     print_section: Option<crate::print_section::PrintSection>,
@@ -357,6 +365,9 @@ impl AndroidVmLauncher {
             graphics_device: None,
             fixed_graphics: None,
             graphics_unavailable: None,
+            device_crash_record: None,
+            left_out: None,
+            left_out_logged: false,
             print_section: None,
             shared_memory: Vec::new(),
             data_partition_bytes: 0,
@@ -449,6 +460,7 @@ impl AndroidVmLauncher {
     fn make_graphics_sections(&mut self, config: &mut AndroidVmConfig) {
         self.graphics_sections = None;
         self.fixed_graphics = None;
+        self.left_out = None;
         let Some(region) = config.graphics_region.clone() else {
             return;
         };
@@ -456,6 +468,27 @@ impl AndroidVmLauncher {
             config.graphics_region = None;
             return;
         };
+        // A device that ended Hyper-V's VM worker under this build is left out until a new build
+        // is installed: the memory goes through the regions of a fixed size instead, as when
+        // the device is refused. The log says so once, the status at every start it holds for.
+        let crashed = self
+            .device_crash_record
+            .as_deref()
+            .filter(|_| region.is_device())
+            .and_then(|path| {
+                dsa_host_core::device_crash::DeviceCrash::holding(path, crate::VERSION)
+            });
+        if let Some(record) = crashed {
+            let notice = record.notice();
+            if !self.left_out_logged {
+                eprintln!("{}: {notice}", self.id);
+                self.left_out_logged = true;
+            }
+            self.left_out = Some(notice.clone());
+            config.graphics_region = Some(region.in_fixed_regions());
+            self.make_fixed_graphics_sections(config, &notice);
+            return;
+        }
         // A build without the device virtualization API would refuse the VM that names the
         // device; the memory goes through shared memory regions of a fixed size instead, and
         // Android starts at once.
@@ -721,6 +754,14 @@ impl AndroidVmLauncher {
     }
 
     /// Says the Android disk is in the user's own folder `root`, which the user can change.
+    /// Keeps the record of the graphics memory device having ended Hyper-V's VM worker at
+    /// `path`: a worker that ends while the VM has the device writes it, and the starts after go
+    /// without the device until a new build is installed.
+    pub fn with_device_crash_record(mut self, path: PathBuf) -> AndroidVmLauncher {
+        self.device_crash_record = Some(path);
+        self
+    }
+
     pub fn with_user_root(mut self, root: Option<PathBuf>) -> AndroidVmLauncher {
         self.user_root = root;
         self
@@ -1356,9 +1397,15 @@ impl GuestLauncher for AndroidVmLauncher {
     }
 
     /// HCS reports the VM's exit as an event, which the session hears at once. An end nobody
-    /// asked for goes to the log once, with what HCS said.
+    /// asked for goes to the log once, with what HCS said. A worker that ended while the VM had
+    /// the graphics memory device, or a failure HCS lays on that device, is recorded, so the
+    /// starts after go without the device until a new build is installed.
     fn notify_exit(&mut self, exit: GuestExit) -> bool {
         let id = self.id.clone();
+        let crash_record = self
+            .device_crash_record
+            .clone()
+            .filter(|_| self.graphics_device.is_some());
         match self.system.as_ref() {
             Some(system) => {
                 system.on_exit(Box::new(move |document| {
@@ -1374,6 +1421,29 @@ impl GuestLauncher for AndroidVmLauncher {
                             "{id}: the Android VM ended by itself ({})",
                             ended.describe()
                         );
+                    }
+                    let device_ended_it = ended.worker_died()
+                        || ended.names_device(crate::graphics_region::INSTANCE_ID);
+                    if let Some(path) = crash_record.as_deref().filter(|_| device_ended_it) {
+                        let record = dsa_host_core::device_crash::DeviceCrash {
+                            build: crate::VERSION.to_string(),
+                            device: "the graphics memory device".into(),
+                            why: ended.describe(),
+                        };
+                        match record.write(path) {
+                            Ok(()) => eprintln!(
+                                "{id}: the VM had the graphics memory device when its worker \
+                                 ended; DSA {} leaves the device out of every start from now \
+                                 until a new build is installed",
+                                crate::VERSION
+                            ),
+                            Err(why) => eprintln!(
+                                "{id}: the VM had the graphics memory device when its worker \
+                                 ended, but {} could not be written ({why}); the next start \
+                                 tries the device again",
+                                path.display()
+                            ),
+                        }
                     }
                     exit.ended()
                 }));
@@ -1434,6 +1504,10 @@ impl GuestLauncher for AndroidVmLauncher {
     }
 
     /// What refused the graphics memory device this boot, while the VM runs without it.
+    fn left_out(&self) -> Option<String> {
+        self.left_out.clone()
+    }
+
     fn graphics_memory_unavailable(&self) -> Option<String> {
         if self.graphics_device.is_some() || self.system.is_none() {
             return None;
