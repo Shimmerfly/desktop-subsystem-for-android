@@ -221,8 +221,7 @@ pub fn write_boot_initrd(
     more: &str,
     path: &Path,
 ) -> Result<TransientFile, String> {
-    let mut image = std::fs::read(initrd)
-        .map_err(|e| format!("could not read the initrd {}: {e}", initrd.display()))?;
+    let mut image = dsa_host_core::start_failure::read_image_initrd(initrd)?;
     if let Some(properties) = properties {
         image = append_overlay(&image, &ramdisk_overlay(properties));
     }
@@ -289,12 +288,9 @@ pub fn prepare_boot(
     boot_dir: &Path,
     unique: &str,
 ) -> Result<BootFiles, String> {
+    // The initrd is the image's: one that is missing is the image's failure, not the host's.
     let Some(initrd) = config.initrd.clone() else {
-        return Err(
-            "the Android VM has no initrd, which is what carries the boot's secret to \
-             the guest"
-                .into(),
-        );
+        return Err(dsa_host_core::start_failure::no_initrd());
     };
     let mut folder = None;
     let mut kernel_copy = None;
@@ -1462,7 +1458,8 @@ impl GuestLauncher for AndroidVmLauncher {
     }
 
     /// A start that returned an error never ran the guest: HCS or HCN refused the VM, or its
-    /// files could not be prepared. A VM that ended during boot failed on the host when its
+    /// files could not be prepared. The session counts a file the image does not bring against
+    /// the image before it asks this. A VM that ended during boot failed on the host when its
     /// kernel printed nothing on the console, as when the VM worker process dies at start, and
     /// when no console could be kept for the boot, since then nothing shows the kernel ran.
     fn failure_side(&mut self) -> FailureSide {

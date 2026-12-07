@@ -186,7 +186,10 @@ impl Planner {
         let boot = self.boot.plan()?;
         let files = boot.files;
         // The image's own folder, which holds its initrd.img (the host's check made sure).
-        let initrd = files.initrd.clone().ok_or("the image has no initrd.img")?;
+        let initrd = files
+            .initrd
+            .clone()
+            .ok_or_else(dsa_host_core::start_failure::no_initrd)?;
         let dir = initrd.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut disks = Vec::new();
         if let Some(system) = &files.system_disk {

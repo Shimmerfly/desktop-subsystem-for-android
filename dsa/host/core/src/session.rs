@@ -7979,6 +7979,10 @@ impl Worker {
                 // The host refused the image before running it: the image is to blame, so an
                 // update on trial is rolled back, as for one that fails to boot.
                 (crate::start_failure::FailureSide::Guest, why)
+            } else if crate::start_failure::is_image_problem(&why) {
+                // The image does not bring a file its boot needs: no VM was made, but no host
+                // boots it, so an update on trial is rolled back.
+                (crate::start_failure::FailureSide::Guest, why)
             } else {
                 (self.launcher.failure_side(), why)
             };
