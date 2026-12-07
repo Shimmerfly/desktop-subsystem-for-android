@@ -305,18 +305,26 @@ class GraphicsMemory {
                 void* context, const char** failure = nullptr) {
         if (failure) *failure = "the memory the service shares is not a grants table this "
                                 "renderer knows";
-        const uint64_t maxUnits = windowLength ? tableUnitsMax(windowLength) : 0;
         if (!grants || !slots || !window || windowLength == 0 ||
-            windowLength % kGraphicsGranule != 0 || tableUnits == 0 || tableUnits > maxUnits ||
-            grantsLength < maxUnits * kUnitTableBytes || slotsLength < maxUnits * kUnitSlotBytes ||
+            windowLength % kGraphicsGranule != 0 || tableUnits == 0 ||
+            grantsLength < kGrantsHeaderBytes ||
             std::memcmp(grants, kGrantsMagic, sizeof(kGrantsMagic)) != 0 ||
             sharedLoad(grants + kGrantsDataLengthAt) != windowLength ||
             sharedLoad(grants + kGrantsGranuleAt) != kGraphicsGranule) {
             return false;
         }
         // A host that names fixed regions puts the release slots at the start of the data
-        // region: whole granules there, which are never granted.
+        // region: whole granules there, which are never granted. Its table has every unit those
+        // slots cover from the start, which is more than a region under 512 MiB needs (one), so
+        // there the table is as many units as it is handed; a window's table may grow only to
+        // what the window needs.
         const uint64_t ackBytes = sharedLoad(grants + kGrantsAckBytesAt);
+        const uint64_t windowUnits = tableUnitsMax(windowLength);
+        const uint64_t maxUnits = ackBytes && tableUnits > windowUnits ? tableUnits : windowUnits;
+        if (tableUnits > maxUnits || grantsLength < maxUnits * kUnitTableBytes ||
+            slotsLength < maxUnits * kUnitSlotBytes) {
+            return false;
+        }
         if (ackBytes % kGraphicsGranule != 0 || ackBytes >= windowLength) return false;
         detach();
         std::vector<std::pair<uint64_t, uint64_t>> drops;

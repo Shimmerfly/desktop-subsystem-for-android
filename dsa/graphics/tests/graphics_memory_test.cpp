@@ -722,6 +722,58 @@ static void pr7_with_a_cap_only_the_cap_refuses_a_grant_however_grants_come_and_
     EXPECT(granted > 1000 && refused > 1000);
 }
 
+// A fixed data region for a cap, as the service makes it when the device cannot start: the cap
+// in whole shared region units (2 MiB), starting with two units of release slots, no larger
+// than the 1022 MiB those slots cover (dsa-host-core's pr7 tests check the service gives 100
+// MiB for 100 and 102 MiB for 101). Its table has every unit the slots cover from the start,
+// two, in a grants region of 2 MiB, and the renderer is handed the slots as the data region's
+// first bytes.
+struct FixedRegion {
+    FakeVm vm;
+    FakeHost host;
+    static constexpr uint64_t kUnits = 2;
+    static constexpr uint64_t kSlots = kUnits * dsa::kUnitSlotBytes;
+
+    explicit FixedRegion(uint64_t cap) : vm(regionFor(cap)) {
+        vm.grants.assign(2 * kMiB, 0);
+        vm.slots.assign(kSlots, 0);
+        dsa::writeGrantsHeader(vm.grants.data(), 0x54, vm.length, kSlots);
+        host.tableUnits = kUnits;
+    }
+
+    static uint64_t regionFor(uint64_t cap) {
+        const uint64_t unit = 2 * kMiB;
+        const uint64_t most = 2 * dsa::kUnitSlots * kGranule - unit;
+        return std::min((cap + unit - 1) / unit * unit, most);
+    }
+};
+
+// pr7: a fixed region of any size the settings give is taken, not refused. Its table has the two
+// units its release slots cover from the start, while a region under 512 MiB needs only one, and
+// the renderer refused a table of more units than its window needs: with a cap under 512 MiB
+// every host-visible byte went through the stream (83a9ffcde, #1264, against the check of
+// 7ff50d5cd, #1236). A window's table is still held to what its window needs.
+static void pr7_a_fixed_region_under_512_mib_is_taken_not_refused() {
+    for (uint64_t cap : {16 * kMiB, 100 * kMiB, 101 * kMiB, 256 * kMiB, 510 * kMiB, 512 * kMiB,
+                         4 * kGiB}) {
+        FixedRegion region(cap);
+        dsa::GraphicsMemory memory;
+        EXPECT(attach(memory, region.vm, region.host, {}, cap));
+        auto grant = memory.allocate(kGranule, 100);
+        EXPECT(grant && grant->offset == FixedRegion::kSlots);
+        EXPECT(region.host.tableGrows == 0);
+    }
+    // A window of 102 MiB whose table claims two units is not the service's.
+    FakeVm vm(102 * kMiB);
+    vm.grants.assign(2 * kMiB, 0);
+    vm.slots.assign(2 * dsa::kUnitSlotBytes, 0);
+    dsa::writeGrantsHeader(vm.grants.data(), 0x55, vm.length);
+    FakeHost host;
+    host.tableUnits = 2;
+    dsa::GraphicsMemory memory;
+    EXPECT(!attach(memory, vm, host));
+}
+
 int main() {
     pr7_the_window_grows_past_512_mib_without_the_copy_path();
     pr7_a_grant_is_backed_before_the_guest_can_see_it();
@@ -748,6 +800,7 @@ int main() {
     pr7_a_1023_mib_cap_refuses_a_grant_past_it_for_the_cap_not_a_free_range();
     pr7_a_window_cut_up_below_a_1023_mib_cap_still_grants_what_fits_under_it();
     pr7_with_a_cap_only_the_cap_refuses_a_grant_however_grants_come_and_go();
+    pr7_a_fixed_region_under_512_mib_is_taken_not_refused();
     if (failures) {
         std::fprintf(stderr, "%d failures\n", failures);
         return 1;
