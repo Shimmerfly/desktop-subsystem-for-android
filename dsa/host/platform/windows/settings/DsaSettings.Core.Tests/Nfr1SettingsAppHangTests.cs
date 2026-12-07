@@ -206,7 +206,9 @@ public class Nfr1SettingsAppHangTests
             Assert.DoesNotContain("PollingTimers", code);
             Assert.DoesNotMatch(@"Interval = TimeSpan\.From(Milli)?Seconds", code);
         }
-        foreach (var page in new[] { "GeneralPage.xaml.cs", "MemoryPage.xaml.cs", "NetworkPage.xaml.cs", "UpdatesPage.xaml.cs" })
+        // The memory page follows its own report as it changes instead (LivePage, which
+        // LiveFollowTests checks).
+        foreach (var page in new[] { "GeneralPage.xaml.cs", "NetworkPage.xaml.cs", "UpdatesPage.xaml.cs" })
         {
             Assert.Contains("StatusFollow.Attach(this", File.ReadAllText(SettingsSources.File("DsaSettings", "Pages", page)));
         }
