@@ -730,8 +730,11 @@ pub enum News {
     Unreachable,
 }
 
+/// What a page does with each piece of news.
+type Told = Rc<dyn Fn(&News)>;
+
 /// A page's widget and what it does with the news, while the widget lives.
-type Follower = (glib::WeakRef<gtk::Widget>, Rc<dyn Fn(&News)>);
+type Follower = (glib::WeakRef<gtk::Widget>, Told);
 
 thread_local! {
     static FOLLOWERS: RefCell<Vec<Follower>> = RefCell::default();
@@ -783,7 +786,7 @@ fn tell_followers(line: &serde_json::Value) {
         Some("unreachable") => News::Unreachable,
         _ => return,
     };
-    let followers: Vec<Rc<dyn Fn(&News)>> = FOLLOWERS.with(|followers| {
+    let followers: Vec<Told> = FOLLOWERS.with(|followers| {
         let mut followers = followers.borrow_mut();
         followers.retain(|(widget, _)| widget.upgrade().is_some());
         followers.iter().map(|(_, told)| Rc::clone(told)).collect()
@@ -869,11 +872,15 @@ pub fn live(widget: &impl IsA<gtk::Widget>, start: Rc<dyn Fn() -> Option<std::pr
     });
 }
 
+/// What the main thread does with the lines a `dsa` watch queued since it last looked; it
+/// returns whether the watch should go on.
+type Batch = Box<dyn Fn(Vec<Result<String, crate::api::Failure>>) -> bool>;
+
 /// What the main thread does with the lines of one `dsa` watch ([`line_sink`]).
 struct LineHandler {
     items: std::sync::mpsc::Receiver<Result<String, crate::api::Failure>>,
     pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    batch: Box<dyn Fn(Vec<Result<String, crate::api::Failure>>) -> bool>,
+    batch: Batch,
     ended: Option<Box<dyn FnOnce()>>,
 }
 

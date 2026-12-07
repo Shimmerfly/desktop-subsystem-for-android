@@ -1,5 +1,6 @@
 //! What the user's disk file takes on its volume, which the compaction after a stop is decided
 //! by: a sparse file's allocated ranges, not its length. Checked on a real NTFS file.
+#![cfg(windows)]
 
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;

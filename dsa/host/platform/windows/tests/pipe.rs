@@ -76,6 +76,33 @@ fn fr17_the_service_learns_whether_the_client_is_an_administrator() {
     );
 }
 
+/// A client that gives up (a `dsa` whose answer did not come in time) and goes before the
+/// service accepts it must not end the service's listening: the next client is accepted.
+#[test]
+fn nfr5_a_client_that_left_before_it_was_accepted_leaves_the_pipe_listening() {
+    let name = fresh_name();
+    let mut listener = NamedPipeListener::bind(&name, TEST_SDDL).unwrap();
+    let left = NamedPipeConnector { name: name.clone() }
+        .connect(Duration::from_secs(5))
+        .unwrap();
+    drop(left);
+    let next = std::thread::spawn(move || {
+        let mut client = NamedPipeConnector { name }
+            .connect(Duration::from_secs(5))
+            .expect("the pipe is still there for the next client");
+        client.send(b"next").unwrap();
+        client
+    });
+    let (mut accepted, _) = listener
+        .accept(Some(Duration::from_secs(5)))
+        .expect("the listener goes on after a client that left");
+    assert_eq!(
+        accepted.recv(Some(Duration::from_secs(5))).unwrap(),
+        b"next"
+    );
+    drop(next.join().unwrap());
+}
+
 #[test]
 fn pr5_a_second_server_cannot_take_over_the_name() {
     let name = fresh_name();
