@@ -78,6 +78,8 @@ pub struct FakeAndroid {
     state: Mutex<SessionState>,
     /// Rung at each change of `state`.
     state_bells: crate::queue::Bells,
+    /// Rung after it takes something a test waits for ([`FakeAndroid::ring_when_told`]).
+    told_bells: crate::queue::Bells,
     /// How many times its state was read: a watch of the status reads it each time it wakes.
     pub state_looks: Mutex<usize>,
     tasks: Mutex<(TaskTable, Vec<Sender<TaskEvent>>)>,
@@ -292,10 +294,52 @@ impl FakeAndroid {
         self.state_bells.ring();
     }
 
+    /// Rings `bell` each time it has taken something a test waits for, once that is recorded:
+    /// a request about its tasks (including the words on which windows are shown), a pointer,
+    /// key, text or pointer capture event, the keys handed to its windows, a new watch of its
+    /// tasks or of its print jobs, a print layout asked for, a print document let go, and a
+    /// print job's outcome. A test waits on the bell instead of looking again on a timer.
+    pub fn ring_when_told(&self, bell: &crate::queue::Bell) {
+        self.told_bells.add(bell.clone());
+    }
+
+    /// Waits until `check` finds what it looks for, looking again each time it has taken
+    /// something ([`FakeAndroid::ring_when_told`]), for at most `limit`. None when `limit`
+    /// passed first.
+    pub fn wait_until<T>(
+        &self,
+        limit: Duration,
+        mut check: impl FnMut(&FakeAndroid) -> Option<T>,
+    ) -> Option<T> {
+        let bell = crate::queue::Bell::new();
+        self.ring_when_told(&bell);
+        // Closed bells are let go at the next ring.
+        let _done = Closed(&bell);
+        let deadline = Instant::now() + limit;
+        // A ring counted after the check ran makes the wait return at once, so nothing told
+        // between the check and the wait is missed.
+        let mut seen = 0;
+        loop {
+            if let Some(found) = check(self) {
+                return Some(found);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            bell.wait_until(&mut seen, Some(deadline));
+        }
+    }
+
+    /// Rings the bells of [`FakeAndroid::ring_when_told`].
+    fn told(&self) {
+        self.told_bells.ring();
+    }
+
     pub fn new() -> FakeAndroid {
         FakeAndroid {
             state: Mutex::new(SessionState::Stopped),
             state_bells: crate::queue::Bells::default(),
+            told_bells: crate::queue::Bells::default(),
             state_looks: Mutex::new(0),
             tasks: Mutex::new((TaskTable::new(), Vec::new())),
             update_alert_looks: Mutex::new(0),
@@ -499,6 +543,15 @@ impl Default for FakeAndroid {
     }
 }
 
+/// Closes a bell a wait made for itself once the wait is over, so whoever rings it lets it go.
+struct Closed<'a>(&'a crate::queue::Bell);
+
+impl Drop for Closed<'_> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 impl UserAndroid for FakeAndroid {
     fn state(&self) -> SessionState {
         *self.state_looks.lock().unwrap() += 1;
@@ -523,10 +576,13 @@ impl UserAndroid for FakeAndroid {
         let (tx, events) = crate::queue::channel();
         let mut tasks = self.tasks.lock().unwrap();
         tasks.1.push(tx);
-        Some(TaskWatch {
+        let watch = TaskWatch {
             current: tasks.0.snapshot(),
             events,
-        })
+        };
+        drop(tasks);
+        self.told();
+        Some(watch)
     }
     fn freeze_when_idle(&self, on: bool) {
         self.freeze_when_idle.lock().unwrap().push(on);
@@ -697,6 +753,7 @@ impl UserAndroid for FakeAndroid {
     fn watch_print_jobs(&self) -> Option<crate::queue::Receiver<PrintEvent>> {
         let (tx, rx) = crate::queue::channel();
         self.print_watchers.lock().unwrap().push(tx);
+        self.told();
         Some(rx)
     }
     fn lay_out_print_job(
@@ -709,6 +766,7 @@ impl UserAndroid for FakeAndroid {
             .lock()
             .unwrap()
             .push((job_id, layout_id, layout.clone()));
+        self.told();
         Ok(())
     }
     fn release_print_document(&self, job_id: u32, layout_id: u32) {
@@ -716,6 +774,7 @@ impl UserAndroid for FakeAndroid {
             .lock()
             .unwrap()
             .push((job_id, layout_id));
+        self.told();
     }
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         // As a session does, it takes an outcome in any state: one for a job it no longer has
@@ -724,6 +783,7 @@ impl UserAndroid for FakeAndroid {
             .lock()
             .unwrap()
             .push((job_id, outcome.clone()));
+        self.told();
         Ok(())
     }
     fn notification_action(&self, action: NotificationAction) -> Result<(), TaskRequestError> {
@@ -1169,10 +1229,12 @@ impl UserAndroid for FakeAndroid {
     fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
         if let TaskRequest::WindowsShown { shown } = request {
             self.shown.lock().unwrap().push(shown);
+            self.told();
             return Ok(());
         }
         if let TaskRequest::TasksShown { task_ids } = &request {
             self.tasks_shown.lock().unwrap().push(task_ids.clone());
+            self.told();
             return Ok(());
         }
         if self.state() != SessionState::Active {
@@ -1182,17 +1244,20 @@ impl UserAndroid for FakeAndroid {
             )));
         }
         self.requests.lock().unwrap().push(request);
+        self.told();
         Ok(())
     }
     fn pointer(&self, event: &PointerEvent) -> Result<(), TaskRequestError> {
         if self.state() != SessionState::Active {
             *self.pointers_refused.lock().unwrap() += 1;
+            self.told();
             return Err(TaskRequestError::NotRunning(format!(
                 "Android is {}, not running",
                 self.state()
             )));
         }
         self.pointers.lock().unwrap().push(*event);
+        self.told();
         Ok(())
     }
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError> {
@@ -1203,6 +1268,7 @@ impl UserAndroid for FakeAndroid {
             )));
         }
         self.keys.lock().unwrap().push(*event);
+        self.told();
         Ok(())
     }
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
@@ -1213,6 +1279,7 @@ impl UserAndroid for FakeAndroid {
             )));
         }
         self.text.lock().unwrap().push(event.clone());
+        self.told();
         Ok(())
     }
     fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError> {
@@ -1223,6 +1290,7 @@ impl UserAndroid for FakeAndroid {
             )));
         }
         self.captured.lock().unwrap().push(*event);
+        self.told();
         Ok(())
     }
     fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
@@ -1231,6 +1299,7 @@ impl UserAndroid for FakeAndroid {
             .lock()
             .unwrap()
             .push((keys.clone(), Instant::now()));
+        self.told();
         let event = TaskEvent::WindowKeys(keys.clone());
         let mut tasks = self.tasks.lock().unwrap();
         if !tasks.0.apply(&event) {
@@ -1248,12 +1317,44 @@ impl UserAndroid for FakeAndroid {
 pub struct FakeAndroids {
     pub androids: Mutex<HashMap<String, Arc<FakeAndroid>>>,
     pub refused: Vec<String>,
+    /// Rung after a user's Android is made ([`FakeAndroids::ring_when_made`]).
+    made: crate::queue::Bells,
 }
 
 impl FakeAndroids {
     /// The Android of `user`, if that user has asked for it.
     pub fn of(&self, user: &str) -> Option<Arc<FakeAndroid>> {
         self.androids.lock().unwrap().get(user).cloned()
+    }
+
+    /// Rings `bell` each time a user's Android is made, once it is in
+    /// [`FakeAndroids::androids`]: the service makes it when that user's first client asks for
+    /// it.
+    pub fn ring_when_made(&self, bell: &crate::queue::Bell) {
+        self.made.add(bell.clone());
+    }
+
+    /// Waits until `check` finds what it looks for among the Androids made so far, looking
+    /// again each time one is made, for at most `limit`. None when `limit` passed first.
+    pub fn wait_until<T>(
+        &self,
+        limit: Duration,
+        mut check: impl FnMut(&HashMap<String, Arc<FakeAndroid>>) -> Option<T>,
+    ) -> Option<T> {
+        let bell = crate::queue::Bell::new();
+        self.ring_when_made(&bell);
+        let _done = Closed(&bell);
+        let deadline = Instant::now() + limit;
+        let mut seen = 0;
+        loop {
+            if let Some(found) = check(&self.androids.lock().unwrap()) {
+                return Some(found);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            bell.wait_until(&mut seen, Some(deadline));
+        }
     }
 }
 
@@ -1262,13 +1363,13 @@ impl UserAndroids for FakeAndroids {
         if self.refused.iter().any(|refused| refused == user) {
             return Err(format!("{user} may not run Android on this machine"));
         }
-        let android: Arc<FakeAndroid> = Arc::clone(
-            self.androids
-                .lock()
-                .unwrap()
-                .entry(user.to_string())
-                .or_default(),
-        );
+        let mut androids = self.androids.lock().unwrap();
+        let made = !androids.contains_key(user);
+        let android: Arc<FakeAndroid> = Arc::clone(androids.entry(user.to_string()).or_default());
+        drop(androids);
+        if made {
+            self.made.ring();
+        }
         Ok(android)
     }
     fn running(&self) -> Vec<(String, SessionState)> {
