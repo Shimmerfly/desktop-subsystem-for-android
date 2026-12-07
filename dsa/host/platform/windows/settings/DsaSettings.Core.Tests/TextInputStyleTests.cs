@@ -218,7 +218,7 @@ public class TextInputStyleTests
             .ToList();
         Assert.Equal(new[]
         {
-            "NavGeneral", "NavMemory", "NavApps", "NavBackground", "NavWidgets", "NavDisplay",
+            "NavGeneral", "NavMemory", "NavApps", "NavBackground", "NavWidgets", "NavGames", "NavDisplay",
             "NavIdentity", "NavNetwork", "NavUpdates", "NavAdvanced",
         }, menu);
         // Logs is not in the main list: it sits at the foot of the pane, directly above About.
