@@ -25,7 +25,10 @@
 //! When the host says it is short of memory, the guest gives back what it can at once, as a
 //! phone's low memory killer would: the agent ends the cached app processes first, and the
 //! daemon's next look reclaims whatever that and the caches freed, whether tasks are open or
-//! not, and again while the host stays short each time memory has grown back since.
+//! not, and again while the host stays short each time memory has grown back since, no sooner
+//! than [`ReclaimPolicy::host_short_gap`] after the last reclaim and twice as long each time
+//! memory was back before that wait ended ([`Reclaimer::host_short_wait`]), for the same reason
+//! as the idle repeats.
 //!
 //! Between those, and whether or not the host is short, the guest keeps only its working set:
 //! all the page cache beyond a target goes back in one trim of the coldest pages, on the next
@@ -475,8 +478,19 @@ pub struct ReclaimPolicy {
     /// was in use: the target rises by `min_trim_kb` and that look trims nothing. A quarter of
     /// it or less lets the target fall back by `min_trim_kb`.
     pub refault_limit_kb: u64,
-    /// The least time between two reclaims while the host is short of memory. The second also
-    /// waits for [`ReclaimPolicy::idle_growth_kb`] to come back since the first.
+    /// The least time between two reclaims while the host is short of memory, the first time.
+    /// The second also waits for [`ReclaimPolicy::idle_growth_kb`] to come back since the first.
+    /// Each repeat that finds memory grown back before its wait ended (its saving did not
+    /// outlast the wait) doubles the wait for the next, up to
+    /// [`ReclaimPolicy::idle_repeat_max`]; one that does not, and the host no longer being
+    /// short, set it back to this.
+    ///
+    /// On the owner's PC (1.1.1-dev.82), with no app open and the host short, a reclaim ran
+    /// every 61 s: each dropped the page cache to 63-212 MiB, and within half a minute the
+    /// processes still running read their own files back (framework.jar, services.jar, Play
+    /// services' APK and odex), some 300 MiB, so the next minute found it grown back. The guest
+    /// read about 390 MiB from its disks in 52 s, against 10 MiB in 61 s when left alone, and
+    /// what each reclaim returned to the host lasted seconds.
     pub host_short_gap: Duration,
     /// How much the working set target may rise above `keep_cache_kb` for each task in use
     /// whose window is shown, in KiB, up to `keep_cache_max_kb`. With no task in use the target
@@ -622,6 +636,14 @@ pub struct Reclaimer {
     /// A reclaim for the host's shortage ran in this stretch of it: the next waits for memory
     /// to come back first ([`ReclaimPolicy::idle_growth_kb`]).
     host_short_reclaimed: bool,
+    /// How long the next repeat of the reclaim for the host's shortage waits after the last
+    /// reclaim ([`ReclaimPolicy::host_short_gap`]).
+    host_short_wait: Duration,
+    /// How long after the last reclaim a look first found memory grown back by
+    /// [`ReclaimPolicy::idle_growth_kb`], with tasks in use or none; `None` while none has.
+    host_short_regrown: Option<Duration>,
+    /// The same as it was at the last repeat of the reclaim for the host's shortage, for the log.
+    last_host_short_regrown_after: Option<Duration>,
     /// Whether Android is still booting or settling after it, when refaults are not counted.
     boot: Boot,
     /// Looks in a row in which little evicted cache came back, toward the next step down of the
@@ -770,6 +792,9 @@ impl Reclaimer {
             trim_mark: None,
             refault_settle: 0,
             host_short_reclaimed: false,
+            host_short_wait: policy.host_short_gap,
+            host_short_regrown: None,
+            last_host_short_regrown_after: None,
             boot: Boot::Settled,
             quiet_looks: 0,
             seen_tasks: None,
@@ -1336,18 +1361,36 @@ impl Reclaimer {
         }
         self.last_reclaim = Some(now);
         self.regrown_since_reclaim = None;
+        self.host_short_regrown = None;
         self.last_trim = Some(now);
         self.measure_floor = true;
         self.refault_settle = REFAULT_SETTLE_LOOKS;
         Some(Reason::AppClosed)
     }
 
-    /// Takes in whether the host is short of memory, for the decisions that follow.
+    /// Takes in whether the host is short of memory, for the decisions that follow. A host no
+    /// longer short sets the wait between its reclaims back to [`ReclaimPolicy::host_short_gap`].
     pub fn host_short(&mut self, short: bool) {
         if !short {
             self.host_short_reclaimed = false;
+            self.host_short_wait = self.policy.host_short_gap;
+            self.last_host_short_regrown_after = None;
         }
         self.host_short = short;
+    }
+
+    /// How long the next repeat of the reclaim for the host's shortage waits after the last
+    /// reclaim: from [`ReclaimPolicy::host_short_gap`], doubling up to
+    /// [`ReclaimPolicy::idle_repeat_max`] while memory keeps coming back before the wait ends.
+    pub fn host_short_wait(&self) -> Duration {
+        self.host_short_wait
+    }
+
+    /// For the log: how long after the reclaim before it the last repeat of
+    /// [`Reason::HostShort`] first found memory grown back. `None` before the first repeat of a
+    /// shortage.
+    pub fn host_short_regrown_after(&self) -> Option<Duration> {
+        self.last_host_short_regrown_after
     }
 
     /// Whether to reclaim at `now` (any monotonic clock), with `tasks` app tasks open and
@@ -1438,16 +1481,27 @@ impl Reclaimer {
         // since the last one. Dropping the caches again when nothing grew only drops the open
         // apps' working set, which they read straight back: on the owner's PC a drop every
         // minute found 580 to 870 MiB droppable each time, refilled within seconds.
-        let host_short_grew = !self.host_short_reclaimed
-            || self
-                .idle_floor_kb
-                .is_some_and(|floor| memory.reclaimable_kb() >= floor + self.policy.idle_growth_kb);
+        let regrown = self
+            .idle_floor_kb
+            .is_some_and(|floor| memory.reclaimable_kb() >= floor + self.policy.idle_growth_kb);
+        if regrown && self.host_short_regrown.is_none() {
+            self.host_short_regrown = since_reclaim;
+        }
+        // Growing back is not enough either: what the running processes read again within
+        // seconds of a drop (their own code and the framework's files, their pages in zram) is
+        // their working set, and dropping it again returns nothing that lasts. So, as with the
+        // idle reclaim's repeats, a repeat waits `host_short_wait` after the last reclaim,
+        // longer each time memory was back before that.
+        let host_short_grew = !self.host_short_reclaimed || regrown;
+        let host_short_wait = if self.host_short_reclaimed {
+            self.host_short_wait
+        } else {
+            self.policy.host_short_gap
+        };
         let host_short_due = self.host_short
             && idle_worth_it
             && host_short_grew
-            && self
-                .last_reclaim
-                .is_none_or(|last| now.saturating_sub(last) >= self.policy.host_short_gap);
+            && since_reclaim.is_none_or(|since| since >= host_short_wait);
         let trim_due = settled
             && (tasks > 0 || self.idle_reclaimed)
             && !pressure
@@ -1515,6 +1569,24 @@ impl Reclaimer {
             }
             Some(Reason::Idle)
         } else if host_short_due {
+            if self.host_short_reclaimed {
+                // A repeat: if memory was back before the wait ended, what the last reclaim
+                // returned did not outlast the wait, and the next waits twice as long.
+                let regrown = self.host_short_regrown;
+                self.last_host_short_regrown_after = regrown;
+                self.host_short_wait = if regrown.is_some_and(|after| after < self.host_short_wait)
+                {
+                    self.host_short_wait
+                        .saturating_mul(2)
+                        .min(self.policy.idle_repeat_max)
+                        .max(self.policy.host_short_gap)
+                } else {
+                    self.policy.host_short_gap
+                };
+            } else {
+                self.host_short_wait = self.policy.host_short_gap;
+                self.last_host_short_regrown_after = None;
+            }
             self.host_short_reclaimed = true;
             Some(Reason::HostShort)
         } else if settled && gap_passed && worth_it && mostly_cache {
@@ -1536,6 +1608,7 @@ impl Reclaimer {
         if reason.is_some() {
             self.last_reclaim = Some(now);
             self.regrown_since_reclaim = None;
+            self.host_short_regrown = None;
             // A full reclaim also counts as the latest trim: no second one right behind it.
             self.last_trim = Some(now);
             self.measure_floor = true;

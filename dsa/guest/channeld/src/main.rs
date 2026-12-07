@@ -829,6 +829,16 @@ mod daemon {
                             .map_or(0, |after| after.as_secs()),
                         reclaimer.idle_repeat_wait().as_secs()
                     ),
+                    // So does a repeat while the host stays short.
+                    (Reason::HostShort, _) => match reclaimer.host_short_regrown_after() {
+                        Some(after) => format!(
+                            "; again while the host is short, first found grown back {} s after \
+                             the last reclaim; the next repeat waits at least {} s",
+                            after.as_secs(),
+                            reclaimer.host_short_wait().as_secs()
+                        ),
+                        None => String::new(),
+                    },
                     _ => String::new(),
                 };
                 say!(
