@@ -5,7 +5,10 @@ a virtual controller: it answers Android's Bluetooth stack over HCI itself, and 
 stack asks of the radio into control messages, which the host does with its own Bluetooth.
 The host's adapter is never handed to the guest, so the host and its other Bluetooth devices
 keep it. It takes the place of Cuttlefish's Bluetooth HAL, which the image does not carry, and
-reaches the host through `dsa-channeld`'s binder service, as the GNSS HAL does.
+reaches the host through `dsa-channeld`'s binder service, as the GNSS HAL does. The service
+manager tells it each time that service is registered (`AServiceManager_registerForServiceNotifications`),
+at once if the daemon is up and again each time init starts the daemon, and it subscribes then.
+It hears the daemon's death through `linkToDeath`. Nothing looks for the daemon on a timer.
 
 ## What an app sees
 
@@ -160,7 +163,7 @@ Compare readings of the same image and the same host only. `scripts/memory-scena
   against the protocol vectors, the HCI it answers the stack's start with, LE scanning and
   connections, GATT through ATT, pairing, SDP and RFCOMM, the advertising sets and the
   database the stack serves, remote centrals' requests, and the connections the stack waits
-  for, against a fake host.
+  for, against a fake host; and when it subscribes to `dsa-channeld`, against fake daemons.
 
 `make-image.py --bluetooth-hal <out>` installs it, with its init script, VINTF fragment and
 label (`hal_bluetooth_default`), and declares the Bluetooth features again.
