@@ -960,6 +960,12 @@ fn fr26_bluetooth_stack_stop_lets_go_of_its_connections() {
 
 #[test]
 fn nfr5_bluetooth_bad_requests_fail_alone() {
+    fn gatt_result(id: u32) -> impl Fn(&Body) -> Option<control::BluetoothGattResult> {
+        move |body| match body {
+            Body::BluetoothGattResult(r) if r.request_id == id => Some(r.clone()),
+            _ => None,
+        }
+    }
     let fake = Fake::default();
     let (mut bridge, mut seen) = running(&fake);
     // A link the host never opened, a handle outside the table, a value too long.
@@ -970,6 +976,10 @@ fn nfr5_bluetooth_bad_requests_fail_alone() {
             handle: 3,
         })),
     );
+    // Its answer is taken before the connection is made: waiting for the connection passes
+    // over, and lets go of, every other message the bridge says.
+    let result = until(&mut bridge, &mut seen, gatt_result(1));
+    assert_ne!(result.outcome, control::BluetoothOutcome::Ok as i32);
     let connected = connect(
         &mut bridge,
         &mut seen,
@@ -1001,11 +1011,8 @@ fn nfr5_bluetooth_bad_requests_fail_alone() {
             wait: false,
         })),
     );
-    for id in 1..=3 {
-        let result = until(&mut bridge, &mut seen, |body| match body {
-            Body::BluetoothGattResult(r) if r.request_id == id => Some(r.clone()),
-            _ => None,
-        });
+    for id in 2..=3 {
+        let result = until(&mut bridge, &mut seen, gatt_result(id));
         assert_ne!(result.outcome, control::BluetoothOutcome::Ok as i32);
     }
     let no_transport = until(&mut bridge, &mut seen, |body| match body {
