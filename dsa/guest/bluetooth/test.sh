@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds and runs the Bluetooth HAL's tests on the build machine: its control messages against
-# the protocol vectors, what the virtual controller answers Android's stack as it starts, and
-# an app's scan, GATT, RFCOMM and pairing through it to a fake host.
+# the protocol vectors, what the virtual controller answers Android's stack as it starts, an
+# app's scan, GATT, RFCOMM and pairing through it to a fake host, and when it subscribes to the
+# control channel daemon.
 #
 #   dsa/guest/bluetooth/test.sh
 #
@@ -44,7 +45,7 @@ mkdir -p "$out"
     "$protocol/cpp/generated/control.pb.cc" -o "$out/control.pb.o"
 "$cxx" "${flags[@]}" -I"$here/tests" -I"$protocol/cpp/generated" "${protobuf[@]}" \
     "$here/src/controller.cpp" "$here/src/peer.cpp" "$here/src/peripheral.cpp" \
-    "$here/src/aes.cpp" "$here/src/secure_connections.cpp" \
-    "$here/tests/bluetooth_test.cpp" "$out/control.pb.o" \
+    "$here/src/aes.cpp" "$here/src/secure_connections.cpp" "$here/src/channel_link.cpp" \
+    "$here/tests/bluetooth_test.cpp" "$here/tests/channel_link_test.cpp" "$out/control.pb.o" \
     -lprotobuf-lite -lcrypto -pthread -o "$out/bluetooth_test"
 "$out/bluetooth_test" "$protocol" "$out"

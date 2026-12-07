@@ -82,6 +82,7 @@ add_executable(dsa-bluetooth
     src/main.cpp
     src/hci_service.cpp
     src/channel_client.cpp
+    src/channel_link.cpp
     src/controller.cpp
     src/peer.cpp
     src/peripheral.cpp

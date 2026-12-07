@@ -3,53 +3,49 @@
 //
 // The Bluetooth HAL's end of the guest control channel: dsa-channeld's binder
 // service. It subscribes for the host's Bluetooth messages and sends the HAL's. The daemon
-// can start after it and can restart, so the client waits for it and subscribes again
-// whenever it comes back.
+// can start after it and can restart, so the client asks the service manager to tell it each
+// time the daemon's service is registered, and subscribes again then (channel_link.h).
 
 #pragma once
 
 #include <android/binder_auto_utils.h>
+#include <android/binder_manager.h>
 
-#include <condition_variable>
 #include <cstdint>
-#include <functional>
-#include <memory>
-#include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
-#include <aidl/io/github/thisisthepy/dsa/channel/IChannel.h>
+#include "channel_link.h"
 
 namespace dsa::bluetooth {
 
 class ChannelClient {
    public:
-    using FrameHandler = std::function<void(const std::vector<uint8_t>&)>;
-    using ConnectHandler = std::function<void()>;
+    using FrameHandler = ChannelLink::FrameHandler;
+    using ConnectHandler = ChannelLink::ConnectHandler;
 
     // `onFrame` gets every frame the daemon forwards; `onConnected` runs after each
     // successful subscription.
     ChannelClient(FrameHandler onFrame, ConnectHandler onConnected);
     ~ChannelClient();
 
+    // Needs the process's binder thread pool running: the service manager's word that the
+    // daemon is registered comes in on it.
     void start();
     // Sends one encoded Envelope. Returns false, with the reason logged, when the daemon is
     // not there; what it carried is sent again on the next subscription.
     bool send(const std::vector<uint8_t>& frame);
 
    private:
-    void run();
+    static void onRegistered(const char* instance, AIBinder* binder, void* cookie);
     static void onBinderDied(void* cookie);
 
-    FrameHandler mOnFrame;
-    ConnectHandler mOnConnected;
-
-    std::mutex mMutex;
-    std::condition_variable mWake;
-    std::shared_ptr<aidl::io::github::thisisthepy::dsa::channel::IChannel> mChannel;
-    bool mLost = true;
-    bool mStopping = false;
+    // The service manager keeps a pointer to this name for as long as the registration lasts.
+    const std::string mName;
+    ChannelLink mLink;
     ndk::ScopedAIBinder_DeathRecipient mDeath;
+    AServiceManager_NotificationRegistration* mRegistration = nullptr;
     std::thread mThread;
 };
 
