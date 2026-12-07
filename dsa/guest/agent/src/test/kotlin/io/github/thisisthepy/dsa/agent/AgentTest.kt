@@ -726,7 +726,11 @@ class AgentTest {
         resize(1, 600, 450)
         scheduler.runDue()
 
-        assertEquals(400, daemon.sentMessages().last().taskUpdated.bounds.right)
+        // A refused size sends no report of its own: the host's last word on the task is still
+        // where it is, and it never heard of the size the framework refused.
+        val updates = taskUpdates()
+        assertEquals(400, updates.last().bounds.right)
+        assertTrue(updates.none { it.bounds.right == 600 })
         assertTrue(log.lines.any { it.startsWith("warn: the framework refused to give task 1") })
     }
 
