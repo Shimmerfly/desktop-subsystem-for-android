@@ -22,6 +22,29 @@ fn fr14_a_boot_whose_console_was_not_kept_does_not_blame_the_image() {
 }
 
 #[test]
+fn fr14_nfr5_a_vm_the_host_ended_is_the_hosts_failure_whatever_the_guest_printed() {
+    // Hyper-V's worker, crosvm or the Virtualization framework ended the VM under a guest that
+    // had already printed: the image is not to blame.
+    for printed in [None, Some(false), Some(true)] {
+        assert_eq!(
+            FailureSide::from_ended_vm(true, printed),
+            FailureSide::Host,
+            "{printed:?}"
+        );
+    }
+    // The host did not end it: the console decides, as for any boot.
+    assert_eq!(FailureSide::from_ended_vm(false, None), FailureSide::Host);
+    assert_eq!(
+        FailureSide::from_ended_vm(false, Some(false)),
+        FailureSide::Host
+    );
+    assert_eq!(
+        FailureSide::from_ended_vm(false, Some(true)),
+        FailureSide::Guest
+    );
+}
+
+#[test]
 fn fr14_a_host_problem_keeps_its_reason() {
     let reason = host_problem("HcsStartComputeSystem failed (HRESULT 0x8007042b)");
     assert_eq!(

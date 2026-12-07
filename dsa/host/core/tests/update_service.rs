@@ -397,6 +397,135 @@ fn fr14_a_host_side_start_failure_does_not_blame_the_image() {
     done.store(true, Ordering::Relaxed);
 }
 
+/// A guest whose VM ends while Android boots, as the platform reports it: `host_ended_it` when
+/// the host ended it (Hyper-V's VM worker died, crosvm was killed, the Virtualization framework
+/// stopped it with an error), the guest's own end otherwise.
+struct VmEndsDuringBoot {
+    store: Arc<ImageStore>,
+    host_ended_it: bool,
+    /// The images it started, in order.
+    boots: Arc<Mutex<Vec<String>>>,
+}
+
+impl GuestLauncher for VmEndsDuringBoot {
+    fn start(&mut self, _: &BootSecret) -> Result<(), String> {
+        let current = self.store.state().map_err(|e| e.to_string())?.current;
+        self.boots.lock().unwrap().push(current.version);
+        Ok(())
+    }
+    fn stop(&mut self, _: Duration) -> Result<(), String> {
+        Ok(())
+    }
+    fn exited(&mut self) -> Option<String> {
+        Some(if self.host_ended_it {
+            "Hyper-V's VM worker process ended unexpectedly, and the Android VM with it".into()
+        } else {
+            "the Android VM exited by itself".into()
+        })
+    }
+    fn failure_side(&mut self) -> FailureSide {
+        FailureSide::from_ended_vm(self.host_ended_it, Some(true))
+    }
+}
+
+/// A user's Android over `store` whose every boot ends as [`VmEndsDuringBoot`] says.
+fn android_whose_vm_ends(
+    store: &Arc<ImageStore>,
+    host_ended_it: bool,
+) -> (UpdatingAndroid, Arc<Mutex<Vec<String>>>) {
+    let boots = Arc::new(Mutex::new(Vec::new()));
+    let (listener, _connector) = memory::pair();
+    let session = Arc::new(Session::new(
+        VmEndsDuringBoot {
+            store: Arc::clone(store),
+            host_ended_it,
+            boots: Arc::clone(&boots),
+        },
+        Box::new(listener),
+        ControlHandshake::new("test host", WAIT),
+        SessionConfig {
+            connect_timeout: WAIT,
+            stop_timeout: WAIT,
+            ..SessionConfig::default()
+        },
+    ));
+    (
+        UpdatingAndroid {
+            session,
+            store: Arc::clone(store),
+            notices: Arc::new(UpdateNotices::default()),
+            boot_timeout: Duration::from_secs(5),
+            trial_running: Arc::new(AtomicBool::new(false)),
+            rollback: Default::default(),
+            image_restart: Default::default(),
+            check_now: Default::default(),
+        },
+        boots,
+    )
+}
+
+#[test]
+fn fr14_nfr5_a_trial_the_vm_worker_ended_stays_open_and_the_next_start_tries_the_same_image() {
+    let store = fresh_store();
+    check(
+        &store,
+        &server(&[16], &[("16.0.2", 16, 2)], &key()),
+        "mem://list.json",
+        &trusted(),
+    )
+    .unwrap();
+    let (android, boots) = android_whose_vm_ends(&store, true);
+    android.start();
+    let notice = wait_for_notice(&android);
+    assert!(notice.contains("16.0.2 is kept on trial"), "{notice}");
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.2", "not rolled back");
+    assert!(state.on_trial, "still on trial");
+    assert!(state.failed.is_empty(), "not marked as failed");
+    let reason = UserAndroid::last_reason(&android).unwrap();
+    assert!(
+        host_problem_reason(&reason).is_some_and(|why| why.contains("VM worker")),
+        "the status says it is a host problem, with its reason: {reason}"
+    );
+
+    // The next start tries the same image again, on trial.
+    let deadline = Instant::now() + WAIT;
+    while android.trial_running.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the trial did not end");
+        thread::sleep(Duration::from_millis(10));
+    }
+    android.start();
+    let deadline = Instant::now() + WAIT;
+    while boots.lock().unwrap().len() < 2 {
+        assert!(Instant::now() < deadline, "no second start");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(*boots.lock().unwrap(), ["16.0.2", "16.0.2"]);
+}
+
+#[test]
+fn fr14_a_trial_whose_guest_ended_by_itself_still_goes_back() {
+    let store = fresh_store();
+    check(
+        &store,
+        &server(&[16], &[("16.0.2", 16, 2)], &key()),
+        "mem://list.json",
+        &trusted(),
+    )
+    .unwrap();
+    let (android, _) = android_whose_vm_ends(&store, false);
+    android.start();
+    let notice = wait_for_notice(&android);
+    assert!(
+        notice.starts_with("Android 16.0.2 did not start")
+            && notice.contains("Android 16.0.1 is in use again"),
+        "{notice}"
+    );
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.1");
+    assert_eq!(state.failed, ["16.0.2"]);
+}
+
 #[test]
 fn fr14_a_stop_asked_for_during_the_rollback_does_not_cancel_it() {
     let store = fresh_store();
