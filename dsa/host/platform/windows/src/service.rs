@@ -1008,7 +1008,9 @@ fn give_back_mapped_pages(
                             trim.failed(now);
                             if failed.insert(key.clone()) {
                                 eprintln!(
-                                    "{build}: {user}: direct-mapped: the mapped disks' pages                                      cannot be taken out of the VM's working set ({why}); they                                      stay until Windows is short of memory"
+                                    "{build}: {user}: direct-mapped: the mapped disks' pages \
+                                     cannot be taken out of the VM's working set ({why}); they \
+                                     stay until Windows is short of memory"
                                 );
                             }
                         }

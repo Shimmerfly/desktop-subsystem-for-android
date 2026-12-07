@@ -831,7 +831,8 @@ impl GuestLauncher for LinuxVmLauncher {
             // A crosvm or KVM that refuses the file mapping where it was placed: Android starts
             // without it, and printed documents go through the control channel.
             eprintln!(
-                "{}: Android did not start with the memory shared for printed documents ({why});                  it starts without it",
+                "{}: Android did not start with the memory shared for printed documents ({why}); \
+                 it starts without it",
                 self.name
             );
             self.print_this_start = false;

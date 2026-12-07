@@ -434,7 +434,8 @@ fn renderer_linked() -> bool {
     let linked = linked().is_some();
     if !linked {
         eprintln!(
-            "skipping: gfxstream is not linked into this test (build it with the gfxstream              feature and DSA_GFX_BACKEND_DIR)"
+            "skipping: gfxstream is not linked into this test (build it with the gfxstream \
+             feature and DSA_GFX_BACKEND_DIR)"
         );
     }
     linked

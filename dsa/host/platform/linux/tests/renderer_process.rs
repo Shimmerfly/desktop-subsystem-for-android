@@ -72,7 +72,8 @@ fn linked_or_skip() -> Option<&'static EntryPoints> {
     let linked = linked();
     if linked.is_none() {
         eprintln!(
-            "skipping: gfxstream is not linked into this test (build it with the gfxstream              feature and DSA_GFX_BACKEND_DIR)"
+            "skipping: gfxstream is not linked into this test (build it with the gfxstream \
+             feature and DSA_GFX_BACKEND_DIR)"
         );
     }
     linked
