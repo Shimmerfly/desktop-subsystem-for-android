@@ -673,9 +673,10 @@ fn fr4_frames_of_a_resizing_task_reuse_one_texture_and_each_is_shown() {
     windows_of(&running, 0);
 }
 
-/// Drags the window one step to `outer` and returns the client size the step proposes, once
-/// the guest has been asked for it. The step itself does not wait for the guest: the window
-/// keeps the size of the frame it shows, so the step returns at once with the old size.
+/// Drags the window's edge one step to `outer`, in a drag [`start_edge_drag`] began, and
+/// returns the client size the step proposes, once the guest has been asked for it. The step
+/// itself does not wait for the guest: the window keeps the size of the frame it shows, so the
+/// step returns at once with the old size.
 fn drag_step(running: &Running, hwnd: isize, outer: (i32, i32)) -> (u32, u32) {
     let before = client_size(hwnd);
     let (window, _) = window_and_work_area(hwnd);
@@ -685,7 +686,7 @@ fn drag_step(running: &Running, hwnd: isize, outer: (i32, i32)) -> (u32, u32) {
     );
     let size = (client.0 as u32, client.1 as u32);
     let started = Instant::now();
-    resize_to(hwnd, outer.0, outer.1);
+    drag_edge_to(hwnd, outer.0, outer.1);
     let took = started.elapsed();
     assert!(
         took < Duration::from_millis(400),
@@ -738,7 +739,8 @@ fn fr4_a_dragged_window_keeps_a_new_size_back_until_the_frame_of_that_size_is_sh
     // The window has a frame of its size on the screen before the drag.
     let (width, height) = client_size(hwnd);
     sink.frame(3, (width as u32, height as u32));
-    unsafe { SendMessageW(hwnd as HWND, WM_ENTERSIZEMOVE, 0, 0) };
+    // The user takes hold of the window's corner.
+    start_edge_drag(hwnd);
 
     // Every size stays within the guest's 1280x720 buffers, the most a frame can be.
     // The guest is asked for the size while the window keeps its old one; the window takes
