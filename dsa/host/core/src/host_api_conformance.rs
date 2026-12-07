@@ -297,8 +297,10 @@ impl FakeAndroid {
     /// Rings `bell` each time it has taken something a test waits for, once that is recorded:
     /// a request about its tasks (including the words on which windows are shown), a pointer,
     /// key, text or pointer capture event, the keys handed to its windows, a new watch of its
-    /// tasks or of its print jobs, a print layout asked for, a print document let go, and a
-    /// print job's outcome. A test waits on the bell instead of looking again on a timer.
+    /// tasks, of its print jobs or of its clipboard, a print layout asked for, a print document
+    /// let go, a print job's outcome, an app's volume set from the host, the text or image
+    /// copied on the host, and each look for untold update news. A test waits on the bell
+    /// instead of looking again on a timer.
     pub fn ring_when_told(&self, bell: &crate::queue::Bell) {
         self.told_bells.add(bell.clone());
     }
@@ -504,6 +506,12 @@ impl FakeAndroid {
         self.publish_clip(crate::clipboard::Clip::Image(png.into()));
     }
 
+    /// How many watches of what is copied in this Android were taken
+    /// ([`FakeAndroid::ring_when_told`] rings for each).
+    pub fn clip_watches(&self) -> usize {
+        self.clip_watchers.lock().unwrap().len()
+    }
+
     fn publish_clip(&self, clip: crate::clipboard::Clip) {
         self.clip_watchers
             .lock()
@@ -519,6 +527,14 @@ impl FakeAndroid {
             .1
             .retain(|watcher| watcher.send(event.clone()).is_ok());
         tasks.1.len()
+    }
+
+    /// Waits until every watch of its tasks taken so far has ended (whoever read it let it
+    /// go), for at most `limit`. True when they all have.
+    pub fn wait_for_task_watches_to_end(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        let watchers: Vec<Sender<TaskEvent>> = self.tasks.lock().unwrap().1.clone();
+        watchers.iter().all(|watcher| watcher.wait_closed(deadline))
     }
 
     /// Ends every watch of its tasks, as a service that goes away does.
@@ -540,6 +556,66 @@ impl FakeAndroid {
 impl Default for FakeAndroid {
     fn default() -> Self {
         FakeAndroid::new()
+    }
+}
+
+/// A value a fake changes on one thread and a test waits for on another: each change through
+/// [`Waited::set`] or [`Waited::change`] wakes the waits, so a test never looks again on a
+/// timer.
+#[derive(Debug, Default)]
+pub struct Waited<T> {
+    value: Mutex<T>,
+    changed: std::sync::Condvar,
+}
+
+impl<T> Waited<T> {
+    pub fn new(value: T) -> Waited<T> {
+        Waited {
+            value: Mutex::new(value),
+            changed: std::sync::Condvar::new(),
+        }
+    }
+
+    /// The value now, to read. A change made through this guard wakes no one.
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+        self.value.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Replaces the value and wakes the waits.
+    pub fn set(&self, value: T) {
+        self.change(|now| *now = value);
+    }
+
+    /// Changes the value with `change` and wakes the waits.
+    pub fn change<R>(&self, change: impl FnOnce(&mut T) -> R) -> R {
+        let changed = change(&mut self.lock());
+        self.changed.notify_all();
+        changed
+    }
+
+    /// Waits until `check` finds what it looks for, looking again after each change, for at
+    /// most `limit`. None when `limit` passed first.
+    pub fn wait_for<R>(
+        &self,
+        limit: Duration,
+        mut check: impl FnMut(&T) -> Option<R>,
+    ) -> Option<R> {
+        let deadline = Instant::now() + limit;
+        let mut value = self.lock();
+        loop {
+            if let Some(found) = check(&value) {
+                return Some(found);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            value = self
+                .changed
+                .wait_timeout(value, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 }
 
@@ -727,22 +803,27 @@ impl UserAndroid for FakeAndroid {
     }
     fn host_clipboard(&self, text: String) {
         self.host_clipboard.lock().unwrap().push(text);
+        self.told();
     }
     fn watch_clipboard(&self) -> Option<crate::queue::Receiver<String>> {
         let (tx, rx) = crate::queue::channel();
         self.clipboard_watchers.lock().unwrap().push(tx);
+        self.told();
         Some(rx)
     }
     fn host_clipboard_image(&self, png: Vec<u8>) {
         self.host_clipboard_images.lock().unwrap().push(png);
+        self.told();
     }
     fn watch_clips(&self) -> Option<crate::queue::Receiver<crate::clipboard::Clip>> {
         let (tx, rx) = crate::queue::channel();
         self.clip_watchers.lock().unwrap().push(tx);
+        self.told();
         Some(rx)
     }
     fn untold_update_alerts(&self, _user: &str) -> Vec<crate::update::alerts::UpdateAlert> {
         *self.update_alert_looks.lock().unwrap() += 1;
+        self.told();
         Vec::new()
     }
     fn watch_notifications(&self) -> Option<crate::queue::Receiver<NotificationEvent>> {
@@ -817,6 +898,7 @@ impl UserAndroid for FakeAndroid {
     fn set_app_volume(&self, change: &VolumeChange) -> Result<(), TaskRequestError> {
         self.running_or().map_err(TaskRequestError::NotRunning)?;
         self.app_volumes.lock().unwrap().push(change.clone());
+        self.told();
         Ok(())
     }
     fn watch_widgets(&self) -> Option<crate::session::WidgetWatch> {

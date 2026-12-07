@@ -385,6 +385,14 @@ impl AutoConnect {
         self.bell.clone()
     }
 
+    /// Whether the server instance last watched has ended, as its tracking connection said
+    /// (its end rings [`bell`](Self::bell)). False while none is watched.
+    pub fn watched_server_ended(&self) -> bool {
+        self.instance
+            .as_ref()
+            .is_some_and(|instance| !instance.alive())
+    }
+
     /// Looks at the adb server once and does what `wanted` calls for.
     pub fn look(&mut self, wanted: Wanted) -> AutoConnectState {
         let state = self.decide(wanted);

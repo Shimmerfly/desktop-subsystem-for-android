@@ -1048,6 +1048,8 @@ struct Shared {
     /// The guest's connections on the DNS port that passed the handshake and are still open:
     /// while there is one, the host's resolver answers the guest's names.
     dns_connections: AtomicUsize,
+    /// Rung after `dns_connections` changes ([`Session::ring_when_dns_changed`]).
+    dns_changed: crate::queue::Bells,
     /// Whether the platform serves the DNS port, so the guest's names can be answered here.
     dns_port_served: AtomicBool,
     /// Which of the user's host folders their Android shows, which each agent that connects
@@ -1991,6 +1993,7 @@ impl Session {
             boot_secret: Mutex::new(None),
             log_port_stop: Stop::new(),
             dns_connections: AtomicUsize::new(0),
+            dns_changed: crate::queue::Bells::default(),
             dns_port_served: AtomicBool::new(false),
             file_sharing: Arc::new(Mutex::new(Sharing::default())),
             share_server: Mutex::new(None),
