@@ -967,12 +967,24 @@ fn fr44_controllers_a_host_hears_reach_android_and_the_carrier_ends_when_stopped
         GamepadState::default(),
         GamepadDetails::of(&pad()),
     )]);
-    assert_eq!(android.gamepads(1)[0], GamepadEvent::Connected(pad()));
+    // Its state follows the connection, as for every controller that comes: nothing held.
+    let idle = GamepadEvent::State(GamepadState {
+        pad_id: 0,
+        ..GamepadState::default()
+    });
+    assert_eq!(
+        android.gamepads(2),
+        vec![GamepadEvent::Connected(pad()), idle.clone()]
+    );
     // It is unplugged: Android hears it go.
     signals.pads(Vec::new());
     assert_eq!(
-        android.gamepads(2)[1],
-        GamepadEvent::Disconnected { pad_id: 0 }
+        android.gamepads(3),
+        vec![
+            GamepadEvent::Connected(pad()),
+            idle,
+            GamepadEvent::Disconnected { pad_id: 0 }
+        ]
     );
     // The owner stops the carrier: it ends at once, with nothing to wait for.
     stop.stop();
@@ -1284,7 +1296,13 @@ fn fr44_a_controller_that_comes_and_goes_reaches_the_games_page() {
         .unwrap()
         .push((pad(), GamepadState::default()));
     host.ear.arrived();
-    assert_eq!(watched(&mut changes, 1).controllers[0].info, pad());
+    // The page shows what it lists of a controller: its name, the pad Android knows it by and
+    // whether it rumbles. Its USB vendor and product IDs go only to Android's input device.
+    let (listed, plugged) = (watched(&mut changes, 1).controllers[0].info.clone(), pad());
+    assert_eq!(
+        (listed.pad_id, listed.name, listed.rumble),
+        (plugged.pad_id, plugged.name, plugged.rumble)
+    );
     // Unplugged: the page's list is empty again.
     pads.now.lock().unwrap().clear();
     host.ear.arrived();

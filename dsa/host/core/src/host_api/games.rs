@@ -15,7 +15,7 @@ use std::time::Duration;
 use dsa_protocol::host_api::types::{self, envelope::Body, request, response, Envelope, Response};
 use dsa_protocol::host_api::{decode, encode, send};
 use dsa_transport::local::Peer;
-use dsa_transport::{Connection, FrameSender, TransportError};
+use dsa_transport::{Closer, Connection, FrameSender, TransportError};
 
 use super::{error, ClientError, GamepadStream, HostApiClient, HostApiService, UserAndroid};
 use crate::gamepads::{FromService, GamepadReport, GamepadRumble, HubCommand, MAX_TEST_RUMBLE_MS};
@@ -1015,6 +1015,12 @@ impl GamepadStream {
         self.connection
             .try_clone_sender()
             .map(|sender| GamepadSender { sender })
+    }
+
+    /// Ends this connection from another thread: a [`GamepadStream::wait`] waiting now returns
+    /// an error at once, and the service hears the connection end.
+    pub fn closer(&self) -> Result<Closer, ClientError> {
+        self.connection.closer().map_err(ClientError::Transport)
     }
 
     /// The next thing the service sends, waiting as long as it takes. An error means the

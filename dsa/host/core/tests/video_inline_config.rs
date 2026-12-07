@@ -30,6 +30,9 @@ const IDLE: Duration = Duration::from_millis(100);
 /// What a delta frame decodes to on a decoder that holds no reference picture.
 const GARBAGE: u8 = 0xee;
 
+/// The Cb and Cr of a picture with no colour.
+const NEUTRAL_CHROMA: u8 = 128;
+
 const SPS: [u8; 3] = [0x67, 0x42, 0xc0];
 const PPS: [u8; 2] = [0x68, 0xce];
 
@@ -94,12 +97,17 @@ impl VideoDecoder for ParameterSetDecoder {
                     } else {
                         GARBAGE
                     };
+                    // The value is the luma; the chroma is neutral, as in any picture a
+                    // decoder writes. A luma of 0 over a chroma of 0 is what a surface holds
+                    // before anything is decoded into it, and the host drops it.
+                    let mut nv12 = vec![shown; 4];
+                    nv12.extend_from_slice(&[NEUTRAL_CHROMA; 2]);
                     out.push(Picture {
                         id: packet.id,
                         width: 2,
                         height: 2,
                         stride: 2,
-                        nv12: vec![shown; 6],
+                        nv12,
                         slot: None,
                     });
                 }

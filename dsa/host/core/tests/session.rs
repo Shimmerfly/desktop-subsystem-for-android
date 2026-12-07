@@ -7153,6 +7153,11 @@ fn fr26_a_document_in_a_slot_that_is_not_a_pdf_fails_the_job() {
         result.outcome,
         dsa_protocol::control::PrintOutcome::Failed as i32
     );
+    // The job failed on the host's side too: its dialog is told the job is gone.
+    assert_eq!(
+        watch.recv_timeout(WAIT).unwrap(),
+        PrintEvent::Withdrawn { job_id: job.job_id }
+    );
     // Larger than the slot it was lent.
     let job = print_from_guest(&mut agent, &watch, 9);
     session
@@ -7162,6 +7167,14 @@ fn fr26_a_document_in_a_slot_that_is_not_a_pdf_fails_the_job() {
     send_body(&mut agent, in_slot(9, 1, layout.slot_length + 1));
     let result = next_print_result(&mut agent);
     assert_eq!(result.job_id, 9);
+    assert_eq!(
+        result.outcome,
+        dsa_protocol::control::PrintOutcome::Failed as i32
+    );
+    assert_eq!(
+        watch.recv_timeout(WAIT).unwrap(),
+        PrintEvent::Withdrawn { job_id: job.job_id }
+    );
 }
 
 #[test]
