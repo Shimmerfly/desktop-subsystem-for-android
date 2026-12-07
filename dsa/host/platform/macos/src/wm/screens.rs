@@ -18,12 +18,16 @@ use objc2::runtime::AnyObject;
 use super::manager::ManagerEvent;
 use crate::objc::{class, ns_string};
 
-/// Where the bands go: the manager's events once it listens, and the bands measured before it
-/// did, which it is given when it starts listening.
-static SLOT: Mutex<(
+/// The manager's events once it listens, and the bands (each screen's density with its band)
+/// measured before it did.
+type Slot = (
     Option<Sender<ManagerEvent>>,
     Option<Vec<(u32, CaptionBand)>>,
-)> = Mutex::new((None, None));
+);
+
+/// Where the bands go: the manager's events once it listens, and the bands measured before it
+/// did, which it is given when it starts listening.
+static SLOT: Mutex<Slot> = Mutex::new((None, None));
 
 /// The manager thread listens: the bands measured so far go to it now, and those measured
 /// later at once.

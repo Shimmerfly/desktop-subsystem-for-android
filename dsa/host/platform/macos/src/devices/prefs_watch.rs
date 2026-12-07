@@ -15,11 +15,11 @@
 //! watched while one of the files is missing, so the writes of every other domain do not wake
 //! anything once all of them exist.
 
-use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+
+use dsa_host_unix::paths::c_path;
 
 /// The preference files in `home` whose writes may change the text size: the accessibility
 /// domain, where the Accessibility settings keep their values, and the global domain, which
@@ -45,11 +45,6 @@ pub struct PrefsWatch {
     /// Open for events while one of the files is missing.
     folder: Option<OwnedFd>,
     files: Vec<File>,
-}
-
-fn c_path(path: &Path) -> io::Result<CString> {
-    CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path with a NUL"))
 }
 
 /// Opens `path` for events only, which needs no right to read it.

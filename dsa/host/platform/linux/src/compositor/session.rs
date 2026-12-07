@@ -1779,7 +1779,8 @@ mod tests {
 
     #[test]
     fn nfr3_the_session_bus_is_waited_for_at_its_socket() {
-        use std::path::Path;
+        use super::session_bus_socket;
+        use std::path::{Path, PathBuf};
         assert_eq!(
             session_bus_socket(Some("unix:path=/run/user/1000/bus"), None),
             Some(PathBuf::from("/run/user/1000/bus"))

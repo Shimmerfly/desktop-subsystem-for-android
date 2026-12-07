@@ -29,7 +29,9 @@ fn nfr3_the_memory_page_is_kept_live_by_its_own_visibility_events() {
     let status = std::fs::read_to_string(root.join("status.rs")).unwrap();
     let memory = &status[status.find("pub fn memory(").unwrap()..];
     let memory = &memory[..memory.find("\nfn memory_row").unwrap()];
-    assert!(memory.contains("live(&page.root"));
+    // rustfmt may put the call's arguments on lines of their own.
+    let joined: String = memory.split_whitespace().collect();
+    assert!(joined.contains("live(&page.root"));
     // The page follows one `dsa memory --watch`, which says each change as it comes.
     assert!(memory.contains("\"--watch\""));
     let common = std::fs::read_to_string(root.join("common.rs")).unwrap();

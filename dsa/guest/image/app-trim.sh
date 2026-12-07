@@ -29,12 +29,13 @@ shown() {
 }
 
 # Why a command failed, in a few words: the message of its error or exception, or else its
-# first line, at most 64 characters so the answer fits in a property.
+# first line, at most 63 characters so the answer fits in a property: with the longest request
+# number (19 digits) and "refused ", 91 bytes, the most a property value holds.
 reason() {
     why=$(printf '%s\n' "$1" | sed -n -e 's/^Error: //p' -e 's/^[A-Za-z0-9_.$]*Exception: //p' | head -n 1)
     [ -n "$why" ] || why=$(printf '%s\n' "$1" | grep -v '^[[:space:]]*$' | head -n 1)
     [ -n "$why" ] || why="exit status $2"
-    printf '%s' "$why" | tr -c 'A-Za-z0-9 ._:,()/-' ' ' | cut -c1-64
+    printf '%s' "$why" | tr -c 'A-Za-z0-9 ._:,()/-' ' ' | cut -c1-63
 }
 
 # Whether a command's answer says it failed: some exit 0 all the same.

@@ -100,6 +100,10 @@
 ; (dsa_zram_backing, memory.cil).
 (allow dsa_channeld sysfs_zram (dir (search)))
 (allow dsa_channeld sysfs_zram (file (read open getattr)))
+; It starts a run by setting vendor.dsa.memory.writeback, whose type, dsa_memory_writeback_prop,
+; is in memory.cil, and reads it to know whether a run is still going.
+(allow dsa_channeld dsa_memory_writeback_prop (property_service (set)))
+(allow dsa_channeld dsa_memory_writeback_prop (file (read open getattr map)))
 
 ; The reclaim logs how much memory free page reporting has handed the host before and after
 ; (reported_kb, a read-only parameter whose type, dsa_sysfs_page_reporting_stats, is in

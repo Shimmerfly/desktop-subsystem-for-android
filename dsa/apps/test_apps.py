@@ -327,7 +327,9 @@ class SystemScreensTests(unittest.TestCase):
         order = apps.tree_order(apps=self.manifest)
         self.assertEqual(order[0], "settingslib")
         self.assertEqual(order.count("settingslib"), 1)
-        self.assertEqual(set(order[1:]), {"documentsui", *self.screens})
+        # The Bluetooth module's app is laid over the tree too, after SettingsLib like the rest
+        # (test_fr34_the_system_screens_build_on_a_runner_of_their_own).
+        self.assertEqual(set(order[1:]), {"documentsui", "bluetooth", *self.screens})
 
     def test_fr34_the_record_names_settingslib_too(self):
         record = apps.provenance(self.screens["settings"], "android17")

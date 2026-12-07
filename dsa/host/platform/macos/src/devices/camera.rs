@@ -132,7 +132,7 @@ mod avfoundation {
     use objc2::sel;
 
     use super::{facing, frame_due, nv12_to_rgb, pack_nv12, Plane};
-    use crate::objc::{bytes_of, class, ns_string, string_of};
+    use crate::objc::{bytes_of, class, dispatch_release, ns_string, string_of};
 
     #[link(name = "AVFoundation", kind = "framework")]
     extern "C" {
@@ -245,7 +245,6 @@ mod avfoundation {
 
     extern "C" {
         fn dispatch_queue_create(label: *const i8, attributes: *const c_void) -> *mut AnyObject;
-        fn dispatch_release(object: *mut AnyObject);
     }
 
     /// A `CMFormatDescriptionRef`, as the Objective-C runtime describes it.
@@ -576,7 +575,7 @@ mod avfoundation {
         let _: () = msg_send![&*output, setSampleBufferDelegate: &*delegate, queue: queue];
         let can_add: bool = msg_send![&*session, canAddOutput: &*output];
         if !can_add {
-            dispatch_release(queue);
+            dispatch_release(queue.cast());
             return Err("the camera's pictures cannot be read".into());
         }
         let _: () = msg_send![&*session, addOutput: &*output];
@@ -648,7 +647,7 @@ mod avfoundation {
                         sinks.remove(&(Retained::as_ptr(&self.delegate) as usize));
                     }
                 }
-                dispatch_release(self.queue);
+                dispatch_release(self.queue.cast());
             }
         }
     }

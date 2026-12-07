@@ -129,8 +129,19 @@ public static class FrameworkGaps
     {
         var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         EventHandler onExit = (_, _) => exited.TrySetResult(true);
-        process.EnableRaisingEvents = true;
         process.Exited += onExit;
+        try
+        {
+            process.EnableRaisingEvents = true;
+        }
+        catch (InvalidOperationException) when (process.HasExited)
+        {
+            // The .NET Framework cannot watch a process that ended before it was asked to (one
+            // found by its ID, such as a child of a process tree that was ended): it opens the
+            // process to watch it and refuses one that is gone. It has ended, which is all this
+            // waits for.
+            exited.TrySetResult(true);
+        }
         // It may have ended before the handler was attached, when no event comes any more.
         if (process.HasExited)
         {

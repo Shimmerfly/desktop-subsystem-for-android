@@ -76,22 +76,38 @@
     <value>DSA を更新しています。更新が終わったら Android を再び開始してください。</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>仮想化がオフになっているため、このコンピューターで Android を実行できません。使用中の Android のバージョンはそのまま保たれます。次の 3 つを確認してから、コンピューターを再起動してください。1. コンピューターの UEFI/BIOS 設定で仮想化 (Intel VT-x または AMD-V) をオンにします。オンのときは、タスク マネージャーの [パフォーマンス] の CPU に「仮想化: 有効」と表示されます。2. Windows の機能「仮想マシン プラットフォーム」をオンにします ([Windows の機能の有効化または無効化])。3. ブート構成でハイパーバイザーがオフになっていてはいけません。bcdedit に「hypervisorlaunchtype Off」と表示される場合は、管理者として「bcdedit /set hypervisorlaunchtype auto」を実行します。</value>
+    <value>仮想化がオフになっているため、このコンピューターで Android を実行できません。
+使用中の Android のバージョンはそのまま保たれます。
+次の 3 つを確認してから、コンピューターを再起動してください。
+1. コンピューターの UEFI/BIOS 設定で仮想化 (Intel VT-x または AMD-V) をオンにします。
+オンのときは、タスク マネージャーの [パフォーマンス] の CPU に「仮想化: 有効」と表示されます。
+2. Windows の機能「仮想マシン プラットフォーム」をオンにします ([Windows の機能の有効化または無効化])。
+3. ブート構成でハイパーバイザーがオフになっていてはいけません。
+bcdedit に「hypervisorlaunchtype Off」と表示される場合は、管理者として「bcdedit /set hypervisorlaunchtype auto」を実行します。</value>
   </data>
   <data name="LastReason_VirtualizationOne" xml:space="preserve">
-    <value>仮想化がオフになっているため、このコンピューターで Android を実行できません。使用中の Android のバージョンはそのまま保たれます。{0}その後、コンピューターを再起動してください。</value>
+    <value>仮想化がオフになっているため、このコンピューターで Android を実行できません。
+使用中の Android のバージョンはそのまま保たれます。
+{0}その後、コンピューターを再起動してください。</value>
   </data>
   <data name="LastReason_VirtualizationTwo" xml:space="preserve">
-    <value>仮想化がオフになっているため、このコンピューターで Android を実行できません。使用中の Android のバージョンはそのまま保たれます。次の点を直してから、コンピューターを再起動してください。1. {0}2. {1}</value>
+    <value>仮想化がオフになっているため、このコンピューターで Android を実行できません。
+使用中の Android のバージョンはそのまま保たれます。
+次の点を直してから、コンピューターを再起動してください。
+1. {0}
+2. {1}</value>
   </data>
   <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
-    <value>コンピューターの UEFI/BIOS 設定で仮想化 (Intel VT-x または AMD-V) がオフになっています。そこでオンにしてください。オンのときは、タスク マネージャーの [パフォーマンス] の CPU に「仮想化: 有効」と表示されます。</value>
+    <value>コンピューターの UEFI/BIOS 設定で仮想化 (Intel VT-x または AMD-V) がオフになっています。そこでオンにしてください。
+オンのときは、タスク マネージャーの [パフォーマンス] の CPU に「仮想化: 有効」と表示されます。</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>Windows の機能「仮想マシン プラットフォーム」がオフになっています。[Windows の機能の有効化または無効化] でオンにしてください。</value>
+    <value>Windows の機能「仮想マシン プラットフォーム」がオフになっています。
+[Windows の機能の有効化または無効化] でオンにしてください。</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
-    <value>ブート構成でハイパーバイザーが起動しないようになっています (「hypervisorlaunchtype Off」)。管理者として「bcdedit /set hypervisorlaunchtype auto」を実行してください。</value>
+    <value>ブート構成でハイパーバイザーが起動しないようになっています (「hypervisorlaunchtype Off」)。
+管理者として「bcdedit /set hypervisorlaunchtype auto」を実行してください。</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows が Android の仮想マシンの設定を拒否しました。DSA を更新するか、再インストールしてください。</value>
@@ -112,7 +128,8 @@
     <value>Android を開始できませんでした。もう一度お試しください。失敗が続く場合は詳細を確認してください。</value>
   </data>
   <data name="LastReason_Host" xml:space="preserve">
-    <value>このコンピューターで Android を実行できませんでした。Android ではなくコンピューター側の問題で、使用中の Android のバージョンはそのまま保たれます。理由は詳細を確認してください。</value>
+    <value>Android ではなくこのコンピューター側の問題で、Android を実行できませんでした。
+使用中のバージョンはそのまま保たれます。理由は詳細を確認してください。</value>
   </data>
   <data name="LastReason_NotVerified" xml:space="preserve">
     <value>Android のイメージが確認付きブートに合格しなかったため、DSA は起動しませんでした。理由は詳細を確認してください。</value>
@@ -137,7 +154,9 @@
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} が起動しなかったため ({1})、Android {2} を再び使っています。
-Android {0} はこのコンピューターに残してあり、DSA の新しいバージョンが起動したとき、またはそのバージョンをもう一度選ぶか [今すぐ確認] を選んだときにもう一度試します。その新しいビルドが出たときは、代わりにそれを試します。</value>
+Android {0} はこのコンピューターに残してあります。
+DSA の新しいバージョンが起動したとき、またはそのバージョンをもう一度選ぶか [今すぐ確認] を選んだときにもう一度試します。
+その新しいビルドが出たときは、代わりにそれを試します。</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} が起動しなかったため ({1})、Android {2} を再び使っています。
@@ -145,37 +164,50 @@ Android {2} はまだ起動を完了していません ({3})。Android を再び
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} が起動せず ({1})、ほかのイメージはインストールされていません。
-ほかのイメージがあれば DSA がダウンロードします。このイメージをもう一度試すには、そのバージョンを選ぶか [今すぐ確認] を選んでください。次の DSA のバージョンでももう一度試します。</value>
+ほかのイメージがあれば DSA がダウンロードします。
+このイメージをもう一度試すには、そのバージョンを選ぶか [今すぐ確認] を選んでください。
+次の DSA のバージョンでももう一度試します。</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} は試用中のままで、問題の原因ではありません: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
     <value>このコンピューターで使えるイメージが起動しなかったため、Android のイメージがインストールされていません: {0}
-もう一度試すには、バージョンを選ぶか [今すぐ確認] を選んでください (または dsa android use {1} を実行します)。再び失敗したら、dsa logs collect -o dsa-logs.zip でログを集め、そのファイルを報告に添付してください。</value>
+もう一度試すには、バージョンを選ぶか [今すぐ確認] を選んでください (または dsa android use {1} を実行します)。
+再び失敗したら、dsa logs collect -o dsa-logs.zip でログを集め、そのファイルを報告に添付してください。</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
-    <value>Android のイメージがインストールされておらず、インストールできるイメージもまだありません (対応: Android {0})。DSA は確認を続けます。</value>
+    <value>Android のイメージがインストールされておらず、インストールできるイメージもまだありません (対応: Android {0})。
+DSA は確認を続けます。</value>
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
-    <value>Android {0} は以前このコンピューターで起動しなかったため、もう一度試します。DSA が今すぐダウンロードし、次に Android を開始するときに使います。再び失敗した場合は元に戻します。</value>
+    <value>Android {0} は以前このコンピューターで起動しなかったため、もう一度試します。
+DSA が今すぐダウンロードし、次に Android を開始するときに使います。
+再び失敗した場合は元に戻します。</value>
   </data>
   <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
-    <value>Android {0} は以前このコンピューターで起動しなかったため、もう一度試します。このコンピューターに残っているので、次に Android を開始するときに使います。再び失敗した場合は元に戻します。</value>
+    <value>Android {0} は以前このコンピューターで起動しなかったため、もう一度試します。
+このコンピューターに残っているので、次に Android を開始するときに使います。
+再び失敗した場合は元に戻します。</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
     <value>Android {0} が起動しなかったため ({1})、Android {2} を再び使っています。
-Android {0} はこのコンピューターから削除しました。もう一度試すのは、それかその新しいビルドが再びインストールされたときだけです。イメージ一覧にある間は、DSA の新しいバージョンが起動したときやそのバージョンをもう一度選んだときに DSA が再びダウンロードします。</value>
+Android {0} はこのコンピューターから削除しました。
+もう一度試すのは、それかその新しいビルドが再びインストールされたときだけです。
+イメージ一覧にある間は、DSA の新しいバージョンが起動したときやそのバージョンをもう一度選んだときに DSA が再びダウンロードします。</value>
   </data>
   <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
     <value>Android {0} が起動せず ({1})、ほかのイメージはインストールされていません。
-ほかのイメージがあれば DSA がダウンロードします。Android {0} はこのコンピューターから削除したため、それかその新しいビルドが再びインストールされたときだけもう一度試します。</value>
+ほかのイメージがあれば DSA がダウンロードします。
+Android {0} はこのコンピューターから削除したため、それかその新しいビルドが再びインストールされたときだけもう一度試します。</value>
   </data>
   <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
-    <value>Android {0} を試用中です。Android がこのイメージで起動を終えると使い続け、起動しなければ元に戻します。</value>
+    <value>Android {0} を試用中です。
+Android がこのイメージで起動を終えると使い続け、起動しなければ元に戻します。</value>
   </data>
   <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
-    <value>試用中の Android {0} が起動しませんでした ({1})。次に Android を開始するときにもう一度試し、新しいイメージが出ればそれに置き換えます。</value>
+    <value>試用中の Android {0} が起動しませんでした ({1})。
+次に Android を開始するときにもう一度試し、新しいイメージが出ればそれに置き換えます。</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA を {0} に更新しました。</value>
@@ -328,7 +360,8 @@ Android {0} はこのコンピューターから削除しました。もう一�
     <value>共有メモリ</value>
   </data>
   <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>複数のプロセスが共有するメモリです。ウィンドウの画像やグラフィックスのバッファが含まれます。使っているアプリを閉じると解放されます。</value>
+    <value>複数のプロセスが共有するメモリです。ウィンドウの画像やグラフィックスのバッファが含まれます。
+使っているアプリを閉じると解放されます。</value>
   </data>
   <data name="Memory_Zram" xml:space="preserve">
     <value>圧縮メモリ</value>
@@ -820,7 +853,8 @@ DSA はイメージを作るパッケージを再ダウンロードできませ�
   </data>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>このパッケージの Google Play 開発者サービスはこの Android では動作しないため、Google へのログインに失敗します。
-次に Android が起動するとき、DSA はこの Android 用と次の Android バージョン用のパッケージを再ダウンロードし、後者からサービスを取り込みます。今すぐ行うには Google Play を再インストールしてください。
+次に Android が起動するとき、DSA はこの Android 用と次の Android バージョン用のパッケージを再ダウンロードします。
+サービスは後者から取り込みます。今すぐ行うには Google Play を再インストールしてください。
 それまでは今のイメージを使い続け、ダウンロードできない場合は DSA が後でもう一度試します。
 DSA はダウンロードしたパッケージを保持しません。イメージを作るとすぐに削除します。</value>
   </data>
@@ -1938,7 +1972,8 @@ Windows の [設定] &gt; [アプリ] &gt; [インストールされているア
     <value>上端のタイトル バー</value>
   </data>
   <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>このアプリの全画面表示で、ポインターが画面の上端に触れたときにタイトル バーを表示するかどうかを決めます。Alt キーでいつでも現れ、Esc キーで消えます。</value>
+    <value>このアプリの全画面表示で、ポインターが画面の上端に触れたときにタイトル バーを表示するかどうかを決めます。
+Alt キーでいつでも現れ、Esc キーで消えます。</value>
   </data>
   <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
     <value>既定に従う (オン)</value>
@@ -2590,7 +2625,8 @@ Android イメージ、そのビルド プロパティ、SELinux はそのまま
     <value>root 要求を承認する人</value>
   </data>
   <data name="RootApprovalCard.Description" xml:space="preserve">
-    <value>このアカウントだけの設定です。本人のみに切り替えるには管理者の承認が 1 回必要で、元に戻すときは不要です。</value>
+    <value>このアカウントだけの設定です。
+本人のみに切り替えるには管理者の承認が 1 回必要で、元に戻すときは不要です。</value>
   </data>
   <data name="RootApproval_Admin" xml:space="preserve">
     <value>管理者 (既定)</value>
@@ -2605,10 +2641,12 @@ Android イメージ、そのビルド プロパティ、SELinux はそのまま
     <value>Android アプリの root 要求を誰が承認するかを選んでください。後でこのページで変更できます。</value>
   </data>
   <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
-    <value>要求のたびにユーザー アカウント制御が管理者に確認します。別のアカウントが承認した場合は、続けて Windows Hello で本人であることを確認します。</value>
+    <value>要求のたびにユーザー アカウント制御が管理者に確認します。
+別のアカウントが承認した場合は、続けて Windows Hello で本人であることを確認します。</value>
   </data>
   <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
-    <value>要求のたびに Windows Hello (または Windows のパスワード) で本人であることだけを確認します。この選択は管理者が 1 回承認します。</value>
+    <value>要求のたびに Windows Hello (または Windows のパスワード) で本人であることだけを確認します。
+この選択は管理者が 1 回承認します。</value>
   </data>
   <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
     <value>オンにする</value>
@@ -2800,7 +2838,9 @@ Android はこれを拒否します。</value>
     <value>代替ストア</value>
   </data>
   <data name="AltStoresCard.Description" xml:space="preserve">
-    <value>DSA はストアを公式サイトからダウンロードし、署名者を確認してから、ほかのアプリと同じようにインストールします。DSA にはこれらのストアは含まれておらず、各名称はその所有者の商標です。インストールしたストアは他のアプリと同じようにアプリの一覧に表示され、削除もアプリの一覧から行います。</value>
+    <value>DSA はストアを公式サイトからダウンロードし、署名者を確認してから、ほかのアプリと同じようにインストールします。
+DSA にはこれらのストアは含まれておらず、各名称はその所有者の商標です。
+インストールしたストアは他のアプリと同じようにアプリの一覧に表示され、削除もアプリの一覧から行います。</value>
   </data>
   <data name="AltStore_NotInstalled" xml:space="preserve">
     <value>未インストール</value>
@@ -2945,8 +2985,10 @@ Android はこれを拒否します。</value>
     <value>キー割り当て</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
-    <value>タッチだけのゲームをキーボードとマウスで遊べます。ゲームを開いて Ctrl+Shift+E を押すか、ウィンドウ メニューの
-キー割り当てを選びます。プレイ中は Ctrl+Shift+K でオン/オフ、Ctrl+Shift+H でキー表示の表示/非表示を切り替えます。マウス視点は Ctrl+Shift+M でオン・オフします。</value>
+    <value>タッチだけのゲームをキーボードとマウスで遊べます。
+ゲームを開いて Ctrl+Shift+E を押すか、ウィンドウ メニューのキー割り当てを選びます。
+プレイ中は Ctrl+Shift+K でオン/オフ、Ctrl+Shift+H でキー表示の表示/非表示を切り替えます。
+マウス視点は Ctrl+Shift+M でオン・オフします。</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>インポート</value>

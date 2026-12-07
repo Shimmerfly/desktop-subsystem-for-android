@@ -468,14 +468,23 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         problems.append(f"{make_image.AGENT_SYSCONFIG} is missing, so Android's backup manager does not use "
                         "the agent's backup transport and app data never reaches the host's backup")
 
-    # The default apps: each under the AOSP package name it takes, built from the pin and the
-    # patches dsa/apps has now, and none of the AOSP apps they replace (nor Calendar) beside them.
-    problems.extend(make_image.default_apps_problems(
-        names, z.read, manifest.get("default_apps"), f"android{manifest['android_major']}"))
-    # The system screens (Settings, PermissionController, PackageInstaller, the share sheet): each
-    # the one dsa/apps builds with DSA's design, not the published AOSP app.
-    problems.extend(make_image.system_screens_problems(
-        names, z.read, manifest.get("default_apps"), f"android{manifest['android_major']}"))
+    # The default apps and the system screens are pinned per Android release, which image.json
+    # names. Without it neither can be checked, which is a problem of its own, not the end of
+    # the check.
+    android_major = manifest.get("android_major")
+    if android_major is None:
+        problems.append("image.json does not say which Android release the image is, so its default "
+                        "apps and system screens cannot be checked against their pins")
+    else:
+        # The default apps: each under the AOSP package name it takes, built from the pin and the
+        # patches dsa/apps has now, and none of the AOSP apps they replace (nor Calendar) beside
+        # them.
+        problems.extend(make_image.default_apps_problems(
+            names, z.read, manifest.get("default_apps"), f"android{android_major}"))
+        # The system screens (Settings, PermissionController, PackageInstaller, the share sheet):
+        # each the one dsa/apps builds with DSA's design, not the published AOSP app.
+        problems.extend(make_image.system_screens_problems(
+            names, z.read, manifest.get("default_apps"), f"android{android_major}"))
     # Nothing the image lays over them puts the published cards, spacing or titles back.
     problems.extend(make_image.system_screen_override_problems())
 

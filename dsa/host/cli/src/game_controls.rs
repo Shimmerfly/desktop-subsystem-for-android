@@ -684,7 +684,8 @@ mod tests {
         };
         assert_eq!(
             gamepads_text(&list, false),
-            "Wireless Controller (bluetooth:aa:bb:cc:dd:ee:ff, evdev bluetooth, battery 70%):              in Android [A]"
+            "Wireless Controller (bluetooth:aa:bb:cc:dd:ee:ff, evdev bluetooth, battery 70%): \
+             in Android [A]"
         );
         let json: Value = serde_json::from_str(&gamepads_text(&list, true)).unwrap();
         assert_eq!(json["watched"], true);

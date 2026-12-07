@@ -156,6 +156,7 @@ mod mac {
     use dsa_host_core::power::{PowerHub, PowerState};
 
     use super::{from_power_sources, memory_low_at, needs_answer, sleep_event, PowerSource};
+    use crate::objc::{dispatch_get_global_queue, dispatch_release};
 
     type CFTypeRef = *const c_void;
     type IONotificationPortRef = *mut c_void;
@@ -196,7 +197,6 @@ mod mac {
 
     extern "C" {
         static _dispatch_source_type_memorypressure: c_void;
-        fn dispatch_get_global_queue(identifier: isize, flags: usize) -> Dispatch;
         fn dispatch_source_create(
             kind: *const c_void,
             handle: usize,
@@ -210,7 +210,6 @@ mod mac {
         );
         fn dispatch_resume(object: Dispatch);
         fn dispatch_source_cancel(source: Dispatch);
-        fn dispatch_release(object: Dispatch);
     }
 
     /// `DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN |

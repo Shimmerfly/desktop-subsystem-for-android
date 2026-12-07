@@ -94,8 +94,8 @@ class ImageLayoutTests(unittest.TestCase):
         # and df shows /data's whole size, the host volume's, on Android 16 and 17 alike (one
         # mount table, one kernel).
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
-        data = next(line.split() for line in fstab.splitlines() if " /data " in line)
-        metadata = next(line.split() for line in fstab.splitlines() if " /metadata " in line)
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
+        metadata = next(line.split() for line in fstab.splitlines() if " /metadata " in line and not line.startswith("#"))
         self.assertIn("discard", data[3].split(","))
         self.assertIn("minixdf", data[3].split(","))
         self.assertIn("discard", metadata[3].split(","))
@@ -165,7 +165,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertEqual(sorted(self.ITABLE_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
                          "give every supported Android release its types here")
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
-        data = next(line.split() for line in fstab.splitlines() if " /data " in line)
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
         self.assertIn("noinit_itable", data[3].split(","))
         self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
         rc = (here / "dsa-channeld.rc").read_text()
@@ -409,6 +409,13 @@ class ImageLayoutTests(unittest.TestCase):
             ("sysfs_zram", "file"),
             ("sysfs_zram", "file", "write"),
         ],
+        # /data's free space watch: the ext4 folder named after /data's block device, whose
+        # free_watch the daemon writes a level to, reads and polls (data_disk.rs).
+        "/sys/fs/ext4": [
+            ("dsa_sysfs_ext4", "dir"),
+            ("dsa_sysfs_ext4", "file"),
+            ("dsa_sysfs_ext4", "file", "write"),
+        ],
         # The kernel's su guard on securityfs, which only the elevation helper writes.
         "/sys/kernel/security/dsa_su/control": [
             ("securityfs", "dir"),
@@ -461,6 +468,15 @@ class ImageLayoutTests(unittest.TestCase):
                 ("sysfs", "dir"),
                 ("sysfs", "file"),
                 ("sysfs", "lnk_file"),
+            ],
+            # Each persistent memory disk's read-only flag, through its link in /sys/block: plain
+            # sysfs on Hyper-V, sysfs_devices_block for a virtio-pmem disk.
+            "/sys/block": [
+                ("sysfs", "dir"),
+                ("sysfs", "lnk_file"),
+                ("sysfs", "file"),
+                ("sysfs_devices_block", "dir"),
+                ("sysfs_devices_block", "file"),
             ],
         },
     }
@@ -888,7 +904,7 @@ class ImageLayoutTests(unittest.TestCase):
 
     def test_fr1_userdata_keeps_fbe_without_metadata_encryption(self):
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
-        userdata = next(line for line in fstab.splitlines() if " /data " in line)
+        userdata = next(line for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
         self.assertIn("fileencryption=aes-256-xts:aes-256-hctr2", userdata)
         self.assertNotIn("keydirectory=", userdata)
 
@@ -3590,7 +3606,9 @@ class GuestMemoryTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp), extra=contexts) as archive:
             for directory in make_image.FSTAB_DIRS:
-                self.assertNotIn(b"zram_backingdev_size", archive.read(directory + "fstab.dsa"))
+                # The option, as check-image.py looks for it; the table's comments name it to say
+                # why it is gone.
+                self.assertNotIn(b"zram_backingdev_size=", archive.read(directory + "fstab.dsa"))
             self.assertNotIn("SYSTEM/etc/init/dsa-zram-backing.rc", archive.namelist())
             self.assertNotIn(
                 "dsa-zram-backing.rc", archive.read("META/filesystem_config.txt").decode())
@@ -3653,9 +3671,11 @@ class GuestMemoryTests(unittest.TestCase):
             "(allow dsa_zram_backing swap_block_device (blk_file (read open getattr)))",
             "(allow dsa_zram_backing ram_device (blk_file (read open getattr)))",
             "(allow dsa_zram_backing domain (file (read open getattr)))",
-            "(allow dsa_zram_backing dsa_memory_prop (property_service (set)))",
+            # It ends its own run, and sets no other memory property.
+            "(allow dsa_zram_backing dsa_memory_writeback_prop (property_service (set)))",
         ]:
             self.assertIn(rule, policy)
+        self.assertNotIn("(allow dsa_zram_backing dsa_memory_prop (property_service", policy)
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing block_device \(blk_file")
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing dm_device \(blk_file")
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing ram_device \(blk_file \([^)]*write")
@@ -4497,6 +4517,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.TRIM_PROPERTY_CONTEXT + "\n"
             + make_image.TRIM_SIZE_PROPERTY_CONTEXT + "\n"
             + make_image.TRIM_SWAPPINESS_PROPERTY_CONTEXT + "\n"
+            + make_image.MEMORY_REPORT_PROPERTY_CONTEXT + "\n"
             + "".join(context + "\n" for context in make_image.WRITEBACK_PROPERTY_CONTEXTS.values())
             + make_image.BOOT_PROPERTY_CONTEXT + "\n"
             + make_image.ADB_PROPERTY_CONTEXT + "\n"
@@ -4510,6 +4531,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.HOST_MEMORY_REAL_PROPERTY_CONTEXT + "\n"
             + make_image.VIDEO_PICTURES_PROPERTY_CONTEXT + "\n"
             + make_image.GRAPHICS_MEMORY_PROPERTY_CONTEXT + "\n"
+            + make_image.PRINT_DOCUMENTS_PROPERTY_CONTEXT + "\n"
             + "".join(context + "\n" for context in make_image.GAPPS_COMPILE_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.APP_MEMORY_PROPERTY_CONTEXTS.values())
         )
@@ -7260,9 +7282,9 @@ class SystemScreenDesignTests(unittest.TestCase):
         named = {name for apk in make_image.SYSTEM_OVERLAY_FILES
                  for name, _ in overlay_framework_references(apk).values()}
         overlaid = make_image.overlaid_resources("DsaFrameworkOverlay.apk")
-        # The cards' highlight is gone and the primary text colour is private.
+        # The search bar's press highlight is gone and the primary text colour is private.
         tables["DsaFrameworkOverlay.apk"] = table_of(
-            sorted((named | set(overlaid)) - {"attr/colorControlHighlight"}),
+            sorted((named | set(overlaid)) - {"attr/selectableItemBackground"}),
             public=named - {"attr/textColorPrimary"})
         with tempfile.TemporaryDirectory() as tmp, patch.object(make_image, "run") as run:
             with self.assertRaises(ValueError) as raised:
@@ -7270,8 +7292,8 @@ class SystemScreenDesignTests(unittest.TestCase):
                                                  Path(tmp), tables)
             run.assert_not_called()
         message = str(raised.exception)
-        self.assertIn("DsaSettingsOverlay.apk: ?android:attr/colorControlHighlight names "
-                      "attr/colorControlHighlight, which this image's framework-res does not have", message)
+        self.assertIn("DsaSettingsOverlay.apk: ?android:attr/selectableItemBackground names "
+                      "attr/selectableItemBackground, which this image's framework-res does not have", message)
         self.assertIn("DsaPackageInstallerOverlay.apk: ?android:attr/textColorPrimary", message)
         self.assertIn("DsaSettingsOverlay.apk: ?android:attr/textColorPrimary", message)
         self.assertIn("keeps private", message)
@@ -7786,13 +7808,15 @@ class SystemScreenDesignTests(unittest.TestCase):
         framework = ET.fromstring(overlays["DsaFrameworkOverlay.apk"]["res/values/dsa_design.xml"])
         styles = {s.get("name"): s for s in framework.findall("style")}
         self.assertEqual(set(styles), set(make_image.DESIGN_FRAMEWORK_TITLES))
-        settings = ET.fromstring(overlays["DsaSettingsOverlay.apk"]["res/values-v36/dsa_design.xml"])
+        # Settings' titles are the patched SettingsLib's own, which dsa/apps' tests check; its
+        # overlay sets none.
+        self.assertNotIn("res/values-v36/dsa_design.xml", overlays["DsaSettingsOverlay.apk"])
         installer = ET.fromstring(overlays["DsaPackageInstallerOverlay.apk"]["res/values/dsa.xml"])
         permission = [ET.fromstring(overlays["DsaPermissionControllerOverlay.apk"][f"res/{folder}/dsa.xml"])
                       for folder in ("values-v36", "values-night-v36")]
-        every = [*styles.values(), *settings.findall("style"), *installer.findall("style"),
+        every = [*styles.values(), *installer.findall("style"),
                  *(style for values in permission for style in values.findall("style"))]
-        self.assertGreaterEqual(len(every), 9)
+        self.assertGreaterEqual(len(every), 7)
         for style in every:
             items = {item.get("name"): item.text for item in style.findall("item")}
             self.assertEqual(items["android:textStyle"], "bold", style.get("name"))
@@ -9529,7 +9553,7 @@ class AppMemoryTests(unittest.TestCase):
         done = (state / "prop.vendor.dsa.app.trim.done").read_text()
         self.assertEqual(done, "8 refused The host has not hidden the tasks of com.android.deskclock")
         # Android keeps a property's value under 92 bytes.
-        self.assertLess(len(f"{2**63} refused " + "x" * 64), 92)
+        self.assertLess(len(f"{2**63} refused " + "x" * 63), 92)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
     def test_nfr1_hidden_trim_reports_a_failed_compaction(self):
@@ -12293,7 +12317,7 @@ class DxgDriverTests(unittest.TestCase):
         self.assertIn("ro.boot.dsa.egl", make_image.DXG_IMPORTS[1])
 
 
-def fake_apk(package):
+def package_apk(package):
     """An APK whose compiled manifest names `package`."""
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as z:
@@ -12306,7 +12330,7 @@ class DefaultAppsTests(unittest.TestCase):
 
     def setUp(self):
         self.apps = make_image.default_apps()
-        self.files = {app["image"]: fake_apk(app["package"]) for app in self.apps}
+        self.files = {app["image"]: package_apk(app["package"]) for app in self.apps}
         self.records = [{**make_image.default_app_provenance(app, self.ANDROID), "image": app["image"]}
                         for app in self.apps]
 
@@ -12333,7 +12357,7 @@ class DefaultAppsTests(unittest.TestCase):
         missing = {k: v for k, v in self.files.items() if "DsaClock" not in k}
         self.assertTrue(any("no Clock app" in p for p in self.problems(missing)))
         renamed = dict(self.files)
-        renamed["SYSTEM/app/DsaCamera/DsaCamera.apk"] = fake_apk("org.lineageos.aperture")
+        renamed["SYSTEM/app/DsaCamera/DsaCamera.apk"] = package_apk("org.lineageos.aperture")
         self.assertTrue(any("org.lineageos.aperture, not com.android.camera2" in p for p in self.problems(renamed)))
 
         # An app built without dsa/apps' patches, or with no record at all, is refused.
@@ -12344,8 +12368,8 @@ class DefaultAppsTests(unittest.TestCase):
 
         # The AOSP apps they replace, and Calendar, are not left beside them.
         left = dict(self.files)
-        left["PRODUCT/app/DeskClock/DeskClock.apk"] = fake_apk("com.android.deskclock")
-        left["SYSTEM/app/BasicDreams/BasicDreams.apk"] = fake_apk("com.android.calendar")
+        left["PRODUCT/app/DeskClock/DeskClock.apk"] = package_apk("com.android.deskclock")
+        left["SYSTEM/app/Calendar/Calendar.apk"] = package_apk("com.android.calendar")
         problems = self.problems(left)
         self.assertTrue(any("DeskClock/DeskClock.apk is still in the image" in p for p in problems))
         self.assertTrue(any("Calendar/Calendar.apk is still in the image" in p for p in problems))
@@ -12401,7 +12425,7 @@ class DefaultAppsTests(unittest.TestCase):
             every = make_image.image_apps()
             for app in every:
                 apk = Path(tmp) / f"{app['name']}.apk"
-                apk.write_bytes(fake_apk(app["package"]))
+                apk.write_bytes(package_apk(app["package"]))
                 apps_script.write_record(app, apk, folder, self.ANDROID)
             payloads, records = make_image.load_default_apps(folder, self.ANDROID)
             self.assertEqual(set(payloads), {app["image"] for app in every})
@@ -12424,7 +12448,7 @@ class SystemScreensTests(unittest.TestCase):
 
     def setUp(self):
         self.apps = make_image.system_screen_apps()
-        self.files = {app["image"]: fake_apk(app["package"]) for app in self.apps if not make_image.in_apex(app)}
+        self.files = {app["image"]: package_apk(app["package"]) for app in self.apps if not make_image.in_apex(app)}
         self.files["SYSTEM/apex/com.android.permission.apex"] = b"apex"
         # The module apps are checked the same way: the Bluetooth app is in the Bluetooth APEX.
         self.files["SYSTEM/apex/com.android.bt.capex"] = b"apex"
@@ -12448,7 +12472,9 @@ class SystemScreensTests(unittest.TestCase):
             # In place of the published app: nothing of it is taken out, and it is not a default app.
             self.assertEqual(app["replaces"], [])
             self.assertNotIn(app, make_image.default_apps())
-        self.assertTrue(make_image.replaced_by_default_apps("SYSTEM_EXT/priv-app/Settings/oat/x86_64/Settings.odex"))
+        # Its compiled code is not taken out with a replaced app's: the image compiles it again
+        # for the new APK's dex, as the published build compiled it.
+        self.assertFalse(make_image.replaced_by_default_apps("SYSTEM_EXT/priv-app/Settings/oat/x86_64/Settings.odex"))
 
     def test_fr34_the_image_check_refuses_a_published_system_screen(self):
         # No record: the image may carry the published AOSP app.
@@ -12469,7 +12495,7 @@ class SystemScreensTests(unittest.TestCase):
         missing = {k: v for k, v in self.files.items() if "IntentResolver" not in k}
         self.assertTrue(any("no Share sheet screens" in p for p in self.problems(missing)))
         renamed = dict(self.files)
-        renamed["SYSTEM/priv-app/PackageInstaller/PackageInstaller.apk"] = fake_apk("com.example")
+        renamed["SYSTEM/priv-app/PackageInstaller/PackageInstaller.apk"] = package_apk("com.example")
         self.assertTrue(any("is com.example, not com.android.packageinstaller" in p for p in self.problems(renamed)))
         no_apex = {k: v for k, v in self.files.items() if "apex" not in k}
         self.assertTrue(any("no permission APEX" in p for p in self.problems(no_apex)))

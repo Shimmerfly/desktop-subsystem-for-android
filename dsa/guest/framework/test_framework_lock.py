@@ -832,11 +832,15 @@ class ServicesTests(unittest.TestCase):
         return next(p["commit"] for p in version["projects"] if p["path"] == "frameworks/base")
 
     def test_fr22_the_native_build_leaves_the_java_patches_to_the_services_build(self):
+        java_names = {}
         for android in ("android16", "android17"):
             java = [p for _, p in framework_lock.patch_files(android) if framework_lock.java_only(p)]
-            self.assertEqual(len(java), 7, android)
+            self.assertEqual(len(java), 23, android)
+            java_names[android] = [p.name for p in java]
             native = [p for _, p in framework_lock.patch_files(android) if not framework_lock.java_only(p)]
             self.assertTrue(native, android)
+        # Both versions take the same Java changes.
+        self.assertEqual(java_names["android16"], java_names["android17"])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             folder = root / "patches/frameworks/base/android17"
@@ -1006,11 +1010,15 @@ class ServicesTests(unittest.TestCase):
         with self.assertRaisesRegex(framework_lock.LockError, "not of one jar"):
             framework_lock.install_source(query)
         script = (REPO / ".github/scripts/framework/build-services.sh").read_text()
-        patched = script.index('apps.py" patch-tree documentsui')
+        # Every app built in the tree, DocumentsUI among them (the services part's one app, as
+        # test_fr34_the_system_screens_build_on_a_runner_of_their_own in dsa/apps checks), is
+        # patched before the analysis, built after services.jar and recorded.
+        patched = script.index('apps.py" patch-tree "$part"')
         self.assertLess(patched, script.index('build "the analysis of the tree" nothing'))
         self.assertIn('install-source --apk', script)
-        self.assertLess(script.index('build "the services.jar build"'), script.index('build "the DocumentsUI build"'))
-        self.assertIn('apps.py" record documentsui', script)
+        self.assertLess(script.index('build "the services.jar build"'),
+                        script.index('build "the ${tree_apps[$i]} build"'))
+        self.assertIn('apps.py" record "${tree_apps[$i]}"', script)
         workflow = (REPO / ".github/workflows/framework.yml").read_text()
         self.assertIn("name: default-app-documentsui-${{ matrix.android }}-${{ steps.pins.outputs.version }}", workflow)
 
@@ -1022,7 +1030,9 @@ class ServicesTests(unittest.TestCase):
         self.assertIn('minutes="${DSA_BUILD_MINUTES:-280}"', script)
         workflow = (REPO / ".github/workflows/framework.yml").read_text()
         job = workflow[workflow.index("  services:\n"):workflow.index("  framework:\n")]
-        step = job[job.index("- name: Build services.jar"):job.index("- name: Keep services.jar")]
+        # The job builds one part of the tree on each runner: services.jar and DocumentsUI, or
+        # the system screens.
+        step = job[job.index("- name: Build ${{ matrix.part"):job.index("- name: Keep services.jar")]
         step_limit = int(re.search(r"timeout-minutes: (\d+)", step).group(1))
         budget = int(re.search(r"DSA_BUILD_MINUTES: (\d+)", step).group(1))
         job_limit = int(re.search(r"timeout-minutes: (\d+)", job).group(1))
@@ -1064,7 +1074,7 @@ class ServicesTests(unittest.TestCase):
         self.assertIn("/sys/module/zswap/parameters", guard)
         self.assertIn('echo -1000 | sudo tee "/proc/$pid/oom_score_adj"', guard)
         # Before the fetch and the build, which it protects the runner from.
-        self.assertLess(job.index("Keep the runner responsive"), job.index("- name: Build services.jar"))
+        self.assertLess(job.index("Keep the runner responsive"), job.index("- name: Build ${{ matrix.part"))
 
     def test_fr22_the_services_build_runs_in_a_memory_cgroup_of_its_own(self):
         # android17 lost its runner 58 to 62 minutes into the build in about half its attempts
@@ -1417,7 +1427,8 @@ class KeyMintLockTests(unittest.TestCase):
                          "+                Ok(KeyBlobDecryptionResult { keyblob, slot, kek_context_is_outdated: true })\n",
                          "+            Err(_) => Err(error),\n"):
                 self.assertIn(text, patch, android)
-            bodies.add(patch[patch.index("\n---\n"):].replace("@@ -443,18 +443,59", "@@ -418,18 +418,59"))
+            # Android 17's file has the change 25 lines further down; the hunk is the same.
+            bodies.add(re.sub(r"@@ -443,18 \+443,(\d+) ", r"@@ -418,18 +418,\1 ", patch[patch.index("\n---\n"):]))
         # One change for both versions.
         self.assertEqual(len(bodies), 1)
         # Android 16's comes after the hook its first patch brings.

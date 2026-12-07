@@ -72,9 +72,13 @@ class DeviceCostTests(unittest.TestCase):
         self.assertIn("dsa_gfx_compact_heaps();", given)
 
     def test_nfr1_the_renderer_process_uses_both(self):
+        # dsa-gfx links the renderer and hands the adapter its entry points as a table.
+        entries = read(HERE / "host" / "sys" / "src" / "lib.rs")
+        self.assertIn("describe_device_costs: dsa_gfx_describe_device_costs,", entries)
+        self.assertIn("give_back_spare: dsa_gfx_give_back_spare,", entries)
         adapter = read(WINDOWS / "compositor" / "adapter.rs")
-        self.assertIn('b"dsa_gfx_describe_device_costs\\0"', adapter)
-        self.assertIn('b"dsa_gfx_give_back_spare\\0"', adapter)
+        self.assertIn("self.entry.device_costs()", adapter)
+        self.assertIn("(self.entry.give_back_spare)(&mut before, &mut after)", adapter)
         process = read(WINDOWS / "renderer" / "process.rs")
         self.assertIn("adapter.give_back_spare()", process)
         self.assertIn("dsa_host_core::renderer::device_costs_line(", process)

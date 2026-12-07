@@ -41,7 +41,10 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 
 use super::pointer::{raw_motion_start, HidMotion, InputMonitoring, RawMotionStart};
-use crate::objc::{class, ns_string, CGPoint, CGRect};
+use crate::objc::{
+    _dispatch_main_q, class, dispatch_async_f, dispatch_get_global_queue, ns_string, CGPoint,
+    CGRect,
+};
 
 type CFTypeRef = *const c_void;
 
@@ -91,24 +94,6 @@ extern "C" {
 
 /// `kIOHIDRequestTypeListenEvent`: reading input devices, which Input Monitoring grants.
 const LISTEN_EVENT: u32 = 1;
-
-/// A dispatch queue, which only the system's calls look into.
-#[repr(C)]
-struct DispatchQueue {
-    _private: [u8; 0],
-}
-
-// libdispatch, in libSystem.
-extern "C" {
-    /// The main queue, which `dispatch_get_main_queue()` returns.
-    static _dispatch_main_q: DispatchQueue;
-    fn dispatch_get_global_queue(identifier: isize, flags: usize) -> *const DispatchQueue;
-    fn dispatch_async_f(
-        queue: *const DispatchQueue,
-        context: *mut c_void,
-        work: unsafe extern "C" fn(*mut c_void),
-    );
-}
 
 /// `QOS_CLASS_USER_INITIATED`: the user is waiting for the answer.
 const QOS_USER_INITIATED: isize = 0x19;
@@ -310,10 +295,7 @@ unsafe fn open_mice() {
         return;
     }
     let matching = mice_matching();
-    IOHIDManagerSetDeviceMatchingMultiple(
-        manager,
-        Retained::as_ptr(&matching) as *const AnyObject as CFTypeRef,
-    );
+    IOHIDManagerSetDeviceMatchingMultiple(manager, Retained::as_ptr(&matching) as CFTypeRef);
     IOHIDManagerRegisterDeviceMatchingCallback(manager, Some(device_matched), std::ptr::null_mut());
     IOHIDManagerRegisterDeviceRemovalCallback(manager, Some(device_removed), std::ptr::null_mut());
     IOHIDManagerRegisterInputValueCallback(manager, Some(input_value), std::ptr::null_mut());

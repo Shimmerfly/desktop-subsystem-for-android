@@ -40,6 +40,7 @@ use dsa_protocol::control::{BluetoothGattValue, BluetoothRfcommData, BluetoothUs
 use dsa_protocol::control::{
     CameraDevice, CameraFacing, CameraFrame, CameraList, CameraMode, CameraOpen, CameraStill,
 };
+use dsa_protocol::control::{CapturedPointer, PointerCapture};
 use dsa_protocol::control::{
     CollectDiagnostics, DiagnosticsDone, DiagnosticsFile, LocationAccess, LocationFix,
     LocationRequest, LocationStatus, LogBuffer, LogDump, LogRecord, LogRecords, LogStream,
@@ -49,7 +50,6 @@ use dsa_protocol::control::{
 use dsa_protocol::control::{
     DevicePortListening, GuestDiskReserve, GuestDiskSpace, GuestDiskSpaceQuery,
 };
-use dsa_protocol::control::{CapturedPointer, PointerCapture};
 use dsa_protocol::control::{GuestSharedMemory, VideoSlotReturned};
 use dsa_protocol::control::{NotificationButton, NotificationButtonClicked};
 use dsa_protocol::control::{

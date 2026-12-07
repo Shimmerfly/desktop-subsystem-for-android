@@ -2695,7 +2695,12 @@ pub fn watcher_receives_pointer_capture(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let androids = Arc::new(FakeAndroids::default());
     let _service = RunningService::start(listener, androids.clone());
-    let android = androids.of(&user).unwrap();
+    // The service makes the caller's Android when a request first asks for it: a first watch
+    // does, and ends before the capture.
+    drop(connect(&mut *connector).watch_tasks().expect("watching"));
+    let android = androids
+        .of(&user)
+        .expect("the watch asked for the caller's Android");
     android.publish(TaskEvent::Updated(sample_task(4, "Game")));
     android.publish(TaskEvent::PointerCapture {
         task_id: 4,
@@ -4665,7 +4670,8 @@ impl FakeLiteGapps {
 
 /// Where the fake file host serves LiteGapps' Android 17 build, which Google Play services for
 /// Android 16 come from.
-const FAKE_SERVICES_DOWNLOAD: &str = "https://litegapps.test/projects/litegapps/files/litegapps/     x86_64/37/core/2026-10-01/LiteGapps-core-x86_64-17.0-20261001-official.zip/download";
+const FAKE_SERVICES_DOWNLOAD: &str = "https://litegapps.test/projects/litegapps/files/litegapps/\
+     x86_64/37/core/2026-10-01/LiteGapps-core-x86_64-17.0-20261001-official.zip/download";
 
 /// How many times the Android 17 build was downloaded, of the URLs in `asked`.
 fn services_downloads(asked: &Mutex<Vec<String>>) -> usize {

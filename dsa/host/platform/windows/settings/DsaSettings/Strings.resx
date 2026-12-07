@@ -76,22 +76,38 @@ Its app windows close. Open the apps again once it has started.</value>
     <value>DSA is being updated. Start Android again when the update finishes.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>This computer cannot run Android because virtualization is off. The Android version in use is kept. Check these three, then restart the computer: 1. Turn on virtualization (Intel VT-x or AMD-V) in the computer's UEFI/BIOS settings; when it is on, Task Manager shows "Virtualization: Enabled" under Performance, CPU. 2. Turn on the Windows feature "Virtual Machine Platform" (Turn Windows features on or off). 3. The hypervisor must not be turned off in the boot configuration: if bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlaunchtype auto" as an administrator.</value>
+    <value>This computer cannot run Android because virtualization is off.
+The Android version in use is kept.
+Check these three, then restart the computer:
+1. Turn on virtualization (Intel VT-x or AMD-V) in the computer's UEFI/BIOS settings.
+When it is on, Task Manager shows "Virtualization: Enabled" under Performance, CPU.
+2. Turn on the Windows feature "Virtual Machine Platform" (Turn Windows features on or off).
+3. The hypervisor must not be turned off in the boot configuration.
+If bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlaunchtype auto" as an administrator.</value>
   </data>
   <data name="LastReason_VirtualizationOne" xml:space="preserve">
-    <value>This computer cannot run Android because virtualization is off. The Android version in use is kept. {0} Then restart the computer.</value>
+    <value>This computer cannot run Android because virtualization is off.
+The Android version in use is kept.
+{0} Then restart the computer.</value>
   </data>
   <data name="LastReason_VirtualizationTwo" xml:space="preserve">
-    <value>This computer cannot run Android because virtualization is off. The Android version in use is kept. Fix these, then restart the computer: 1. {0} 2. {1}</value>
+    <value>This computer cannot run Android because virtualization is off.
+The Android version in use is kept.
+Fix these, then restart the computer:
+1. {0}
+2. {1}</value>
   </data>
   <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
-    <value>Virtualization (Intel VT-x or AMD-V) is off in the computer's UEFI/BIOS settings: turn it on there; when it is on, Task Manager shows "Virtualization: Enabled" under Performance, CPU.</value>
+    <value>Virtualization (Intel VT-x or AMD-V) is off in the computer's UEFI/BIOS settings: turn it on there.
+When it is on, Task Manager shows "Virtualization: Enabled" under Performance, CPU.</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>The Windows feature "Virtual Machine Platform" is off: turn it on (Turn Windows features on or off).</value>
+    <value>The Windows feature "Virtual Machine Platform" is off.
+Turn it on (Turn Windows features on or off).</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
-    <value>The boot configuration keeps the hypervisor from starting ("hypervisorlaunchtype Off"): run "bcdedit /set hypervisorlaunchtype auto" as an administrator.</value>
+    <value>The boot configuration keeps the hypervisor from starting ("hypervisorlaunchtype Off").
+Run "bcdedit /set hypervisorlaunchtype auto" as an administrator.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows refused the settings for Android's virtual machine. Update or reinstall DSA.</value>
@@ -112,7 +128,8 @@ Its app windows close. Open the apps again once it has started.</value>
     <value>Android could not start. Try again, and check the details if it keeps failing.</value>
   </data>
   <data name="LastReason_Host" xml:space="preserve">
-    <value>This computer could not run Android. This is a problem with the computer, not with Android; the Android version in use is kept. See the details for the reason.</value>
+    <value>A problem with this computer, not Android, kept Android from running.
+The version in use is kept; the details say why.</value>
   </data>
   <data name="LastReason_NotVerified" xml:space="preserve">
     <value>Android's image did not pass verified boot, so DSA did not start it. See the details for the reason.</value>
@@ -137,7 +154,9 @@ Its app windows close. Open the apps again once it has started.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} did not start ({1}), so Android {2} is in use again.
-Android {0} is kept on this computer and tried again once a new DSA version starts, or when you choose its version again or select Check now. A newer build of it is tried in its place once one arrives.</value>
+Android {0} is kept on this computer.
+It is tried again once a new DSA version starts, or when you choose its version again or select Check now.
+A newer build of it is tried in its place once one arrives.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} did not start ({1}), so Android {2} is in use again.
@@ -145,37 +164,50 @@ Android {2} has not finished starting yet ({3}). Start Android again to boot it.
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} did not start ({1}), and no other image is installed.
-DSA downloads another image if there is one. To try this one again, choose its version or select Check now. The next DSA version also tries it again.</value>
+DSA downloads another image if there is one.
+To try this one again, choose its version or select Check now.
+The next DSA version also tries it again.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} is kept on trial and is not to blame: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
     <value>No Android image is installed, because the images available for this computer failed to start on it: {0}
-To try again, choose a version or select Check now (or run dsa android use {1}). If it fails again, collect the logs with dsa logs collect -o dsa-logs.zip and attach the file to your report.</value>
+To try again, choose a version or select Check now (or run dsa android use {1}).
+If it fails again, collect the logs with dsa logs collect -o dsa-logs.zip and attach the file to your report.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
-    <value>No Android image is installed, and no image to install is available yet (supported: Android {0}). DSA keeps checking.</value>
+    <value>No Android image is installed, and no image to install is available yet (supported: Android {0}).
+DSA keeps checking.</value>
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
-    <value>Android {0} did not start on this computer before and is tried again. DSA downloads it now, and it is used the next time Android starts; DSA goes back if it fails again.</value>
+    <value>Android {0} did not start on this computer before and is tried again.
+DSA downloads it now, and it is used the next time Android starts.
+DSA goes back if it fails again.</value>
   </data>
   <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
-    <value>Android {0} did not start on this computer before and is tried again. It is still on this computer, so it is used the next time Android starts; DSA goes back if it fails again.</value>
+    <value>Android {0} did not start on this computer before and is tried again.
+It is still on this computer, so it is used the next time Android starts.
+DSA goes back if it fails again.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
     <value>Android {0} did not start ({1}), so Android {2} is in use again.
-Android {0} was removed from this computer. It is tried again only once it or a newer build of it is installed again: while the image list offers it, DSA downloads it again once a new DSA version starts or when you choose its version again.</value>
+Android {0} was removed from this computer.
+It is tried again only once it or a newer build of it is installed again.
+While the image list offers it, DSA downloads it again once a new DSA version starts or when you choose its version again.</value>
   </data>
   <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
     <value>Android {0} did not start ({1}), and no other image is installed.
-DSA downloads another image if there is one. Android {0} was removed from this computer and is tried again only once it or a newer build of it is installed again.</value>
+DSA downloads another image if there is one.
+Android {0} was removed from this computer and is tried again only once it or a newer build of it is installed again.</value>
   </data>
   <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
-    <value>Android {0} is on trial: it is kept once Android has finished starting from it, and undone if it does not start.</value>
+    <value>Android {0} is on trial.
+It is kept once Android has finished starting from it, and undone if it does not start.</value>
   </data>
   <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
-    <value>Android {0} is on trial and did not start ({1}). The next start of Android tries it again, and a newer image replaces it once one arrives.</value>
+    <value>Android {0} is on trial and did not start ({1}).
+The next start of Android tries it again, and a newer image replaces it once one arrives.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA was updated to {0}.</value>
@@ -328,7 +360,8 @@ DSA downloads another image if there is one. Android {0} was removed from this c
     <value>Shared memory</value>
   </data>
   <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close.</value>
+    <value>Memory that several processes use together, such as window images and graphics buffers.
+It is freed when the apps using it close.</value>
   </data>
   <data name="Memory_Zram" xml:space="preserve">
     <value>Compressed memory</value>
@@ -820,7 +853,8 @@ Install Google Play again to do it now.</value>
   </data>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>The Google Play services in this package do not work on this Android, so Google sign-in fails.
-The next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.
+The next time Android starts, DSA downloads the packages for this Android and the next Android version again.
+It takes the services from the latter. Install Google Play again to do it now.
 Until then the image stays in use, and if DSA cannot download, it tries again later.
 DSA keeps no downloaded package: it deletes them once the image is made.</value>
   </data>
@@ -1938,13 +1972,14 @@ An app's own choice on the Apps page wins.</value>
     <value>Title bar at the top edge</value>
   </data>
   <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>Whether this app's full screen shows the title bar when the pointer reaches the top of the screen. Alt always shows it, and Esc hides it.</value>
+    <value>Whether this app's full screen shows the title bar when the pointer reaches the top of the screen.
+Alt always shows it, and Esc hides it.</value>
   </data>
   <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
-    <value>Follow the default (On)</value>
+    <value>Follow the default (on)</value>
   </data>
   <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
-    <value>Follow the default (Off)</value>
+    <value>Follow the default (off)</value>
   </data>
   <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
     <value>On</value>
@@ -2590,7 +2625,8 @@ Use Change as administrator, and Windows asks for permission.</value>
     <value>Who approves root requests</value>
   </data>
   <data name="RootApprovalCard.Description" xml:space="preserve">
-    <value>Your own setting. Switching to Only you needs an administrator's approval once; switching back needs none.</value>
+    <value>Your own setting.
+Switching to Only you needs an administrator's approval once; switching back needs none.</value>
   </data>
   <data name="RootApproval_Admin" xml:space="preserve">
     <value>An administrator (default)</value>
@@ -2605,10 +2641,12 @@ Use Change as administrator, and Windows asks for permission.</value>
     <value>Choose who approves the root requests of your Android apps. You can change it later on this page.</value>
   </data>
   <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
-    <value>User Account Control asks an administrator each time. When another account approves, Windows Hello then checks that it is you.</value>
+    <value>User Account Control asks an administrator each time.
+When another account approves, Windows Hello then checks that it is you.</value>
   </data>
   <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
-    <value>Windows Hello (or your Windows password) only checks that it is you each time. An administrator approves this choice once.</value>
+    <value>Windows Hello (or your Windows password) only checks that it is you each time.
+An administrator approves this choice once.</value>
   </data>
   <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
     <value>Turn on</value>
@@ -2801,7 +2839,9 @@ Get the app's x86_64 or arm64-v8a build.</value>
     <value>Alternative stores</value>
   </data>
   <data name="AltStoresCard.Description" xml:space="preserve">
-    <value>DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there.</value>
+    <value>DSA downloads a store from its official site, checks who signed it, and installs it like any other app.
+DSA does not ship these stores, and each name is a trademark of its owner.
+Installed stores appear in the app list like any other app, and you uninstall them there.</value>
   </data>
   <data name="AltStore_NotInstalled" xml:space="preserve">
     <value>Not installed</value>
@@ -2946,8 +2986,10 @@ Triggers {5}, {6}</value>
     <value>Key maps</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
-    <value>Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.
-While you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints. Ctrl+Shift+M turns the mouse view on or off.</value>
+    <value>Play games that only take touch with the keyboard and mouse.
+Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.
+While you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints.
+Ctrl+Shift+M turns the mouse view on or off.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Import</value>

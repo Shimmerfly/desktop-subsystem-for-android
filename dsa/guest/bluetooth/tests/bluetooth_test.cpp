@@ -496,15 +496,16 @@ TEST(fr26_bluetooth_pairing_asks_the_host_first) {
     putAddress(params, kHeadphones);
     putBytes(params, Bytes{0x18, 0xCC, 0x01, 0x00, 0x00, 0x00, 0x01});
     controller.command(command(op::CREATE_CONNECTION, params), 0);
-    const v1::Envelope* connect = hostOf(take(controller), v1::Envelope::kBluetoothConnect);
-    Sent sent;
-    if (connect) {
-        v1::Envelope answer;
-        answer.mutable_bluetooth_connected()->set_request_id(connect->bluetooth_connect().request_id());
-        answer.mutable_bluetooth_connected()->set_outcome(v1::BLUETOOTH_OUTCOME_OK);
-        answer.mutable_bluetooth_connected()->set_link(9);
-        controller.hostMessage(answer, 0);
-    }
+    // The request is read from what was sent while that is still held.
+    Sent sent = take(controller);
+    const v1::Envelope* connect = hostOf(sent, v1::Envelope::kBluetoothConnect);
+    EXPECT_TRUE(connect != nullptr);
+    if (!connect) return;
+    v1::Envelope answer;
+    answer.mutable_bluetooth_connected()->set_request_id(connect->bluetooth_connect().request_id());
+    answer.mutable_bluetooth_connected()->set_outcome(v1::BLUETOOTH_OUTCOME_OK);
+    answer.mutable_bluetooth_connected()->set_link(9);
+    controller.hostMessage(answer, 0);
     sent = take(controller);
     const auto complete = eventOf(sent, 0x03);
     EXPECT_TRUE(complete.has_value());

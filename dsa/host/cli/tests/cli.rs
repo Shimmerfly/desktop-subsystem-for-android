@@ -4430,6 +4430,10 @@ fn fr44_games_parses_add_remove_addable_and_watch() {
 fn fr44_dsa_games_lists_only_games_and_the_apps_added_until_removed() {
     let ((listener, _, _), endpoint) = local_pair();
     let _service = settings_service(listener);
+    // The service knows the installed apps once Android has said which; dsa apps list starts
+    // the fake Android, which then reports them.
+    let apps = dsa(&endpoint, "apps list --json");
+    assert!(apps.status.success(), "{}", stderr(&apps));
     // No installed app of the fake Android is a game, so the list starts empty, and Add app
     // offers every installed app.
     let list = json_of(&dsa(&endpoint, "games --json"));

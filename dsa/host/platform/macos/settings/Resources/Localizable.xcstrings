@@ -19325,85 +19325,85 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Die Google Play-Dienste dieses Pakets funktionieren auf diesem Android nicht, daher schlägt die Google-Anmeldung fehl.\nBeim nächsten Start von Android lädt DSA die Pakete für dieses Android und die nächste Android-Version erneut herunter und nimmt die Dienste aus dem zweiten. Installieren Sie Google Play erneut, um es jetzt zu tun.\nBis dahin bleibt das Image in Gebrauch; kann DSA nichts herunterladen, versucht es das später erneut.\nDSA behält keine heruntergeladenen Pakete: Sie werden gelöscht, sobald das Image erstellt ist."
+            "value": "Die Google Play-Dienste dieses Pakets funktionieren auf diesem Android nicht, daher schlägt die Google-Anmeldung fehl.\nBeim nächsten Start von Android lädt DSA die Pakete für dieses Android und die nächste Android-Version erneut herunter.\nDie Dienste nimmt es aus dem zweiten. Installieren Sie Google Play erneut, um es jetzt zu tun.\nBis dahin bleibt das Image in Gebrauch; kann DSA nichts herunterladen, versucht es das später erneut.\nDSA behält keine heruntergeladenen Pakete: Sie werden gelöscht, sobald das Image erstellt ist."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+            "value": "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again.\nIt takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Los servicios de Google Play de este paquete no funcionan en este Android, por lo que el inicio de sesión de Google falla.\nLa próxima vez que se inicie Android, DSA volverá a descargar los paquetes para este Android y para la siguiente versión de Android, y tomará los servicios del segundo. Vuelve a instalar Google Play para hacerlo ahora.\nHasta entonces se sigue usando la imagen, y si DSA no puede descargarlos, lo intentará de nuevo más tarde.\nDSA no guarda ningún paquete descargado: los elimina en cuanto crea la imagen."
+            "value": "Los servicios de Google Play de este paquete no funcionan en este Android, por lo que el inicio de sesión de Google falla.\nLa próxima vez que se inicie Android, DSA volverá a descargar los paquetes para este Android y para la siguiente versión de Android.\nTomará los servicios del segundo. Vuelve a instalar Google Play para hacerlo ahora.\nHasta entonces se sigue usando la imagen, y si DSA no puede descargarlos, lo intentará de nuevo más tarde.\nDSA no guarda ningún paquete descargado: los elimina en cuanto crea la imagen."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Les services Google Play de ce paquet ne fonctionnent pas sur cet Android, donc la connexion à Google échoue.\nAu prochain démarrage d'Android, DSA retélécharge les paquets pour cet Android et pour la version suivante d'Android, et prend les services dans le second. Réinstallez Google Play pour le faire maintenant.\nJusque-là, l'image reste utilisée ; si DSA ne peut pas télécharger, il réessaie plus tard.\nDSA ne conserve aucun paquet téléchargé : il les supprime dès que l'image est créée."
+            "value": "Les services Google Play de ce paquet ne fonctionnent pas sur cet Android, donc la connexion à Google échoue.\nAu prochain démarrage d'Android, DSA retélécharge les paquets pour cet Android et pour la version suivante d'Android.\nIl prend les services dans le second. Réinstallez Google Play pour le faire maintenant.\nJusque-là, l'image reste utilisée ; si DSA ne peut pas télécharger, il réessaie plus tard.\nDSA ne conserve aucun paquet téléchargé : il les supprime dès que l'image est créée."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Layanan Google Play dalam paket ini tidak berfungsi di Android ini, sehingga masuk ke Google gagal.\nSaat Android dimulai berikutnya, DSA mengunduh ulang paket untuk Android ini dan versi Android berikutnya, lalu mengambil layanan dari yang kedua. Instal ulang Google Play untuk melakukannya sekarang.\nSampai saat itu image tetap digunakan, dan jika DSA tidak dapat mengunduh, DSA mencoba lagi nanti.\nDSA tidak menyimpan paket yang diunduh: paket dihapus begitu image dibuat."
+            "value": "Layanan Google Play dalam paket ini tidak berfungsi di Android ini, sehingga masuk ke Google gagal.\nSaat Android dimulai berikutnya, DSA mengunduh ulang paket untuk Android ini dan versi Android berikutnya.\nLayanan diambil dari yang kedua. Instal ulang Google Play untuk melakukannya sekarang.\nSampai saat itu image tetap digunakan, dan jika DSA tidak dapat mengunduh, DSA mencoba lagi nanti.\nDSA tidak menyimpan paket yang diunduh: paket dihapus begitu image dibuat."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "I servizi Google Play di questo pacchetto non funzionano su questo Android, quindi l'accesso a Google non riesce.\nAl prossimo avvio di Android, DSA scarica di nuovo i pacchetti per questo Android e per la versione successiva di Android e prende i servizi dal secondo. Reinstalla Google Play per farlo ora.\nFino ad allora l'immagine resta in uso e, se DSA non riesce a scaricare, riprova più tardi.\nDSA non conserva alcun pacchetto scaricato: li elimina appena l'immagine è creata."
+            "value": "I servizi Google Play di questo pacchetto non funzionano su questo Android, quindi l'accesso a Google non riesce.\nAl prossimo avvio di Android, DSA scarica di nuovo i pacchetti per questo Android e per la versione successiva di Android.\nPrende i servizi dal secondo. Reinstalla Google Play per farlo ora.\nFino ad allora l'immagine resta in uso e, se DSA non riesce a scaricare, riprova più tardi.\nDSA non conserva alcun pacchetto scaricato: li elimina appena l'immagine è creata."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このパッケージの Google Play 開発者サービスはこの Android では動作しないため、Google へのログインに失敗します。\n次に Android が起動するとき、DSA はこの Android 用と次の Android バージョン用のパッケージを再ダウンロードし、後者からサービスを取り込みます。今すぐ行うには Google Play を再インストールしてください。\nそれまでは今のイメージを使い続け、ダウンロードできない場合は DSA が後でもう一度試します。\nDSA はダウンロードしたパッケージを保持しません。イメージを作るとすぐに削除します。"
+            "value": "このパッケージの Google Play 開発者サービスはこの Android では動作しないため、Google へのログインに失敗します。\n次に Android が起動するとき、DSA はこの Android 用と次の Android バージョン用のパッケージを再ダウンロードします。\nサービスは後者から取り込みます。今すぐ行うには Google Play を再インストールしてください。\nそれまでは今のイメージを使い続け、ダウンロードできない場合は DSA が後でもう一度試します。\nDSA はダウンロードしたパッケージを保持しません。イメージを作るとすぐに削除します。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 패키지의 Google Play 서비스는 이 Android에서 동작하지 않아 Google 로그인이 실패합니다.\n다음에 Android가 시작할 때 DSA가 이 Android용과 다음 Android 버전용 패키지를 다시 내려받아 뒤의 것에서 서비스를 가져옵니다. 지금 하려면 Google Play를 다시 설치하세요.\n그때까지는 지금 이미지를 계속 쓰며, 내려받지 못하면 DSA가 나중에 다시 시도합니다.\nDSA는 내려받은 패키지를 보관하지 않습니다. 이미지를 만들면 바로 지웁니다."
+            "value": "이 패키지의 Google Play 서비스는 이 Android에서 동작하지 않아 Google 로그인이 실패합니다.\n다음에 Android가 시작할 때 DSA가 이 Android용과 다음 Android 버전용 패키지를 다시 내려받습니다.\n서비스는 뒤의 것에서 가져옵니다. 지금 하려면 Google Play를 다시 설치하세요.\n그때까지는 지금 이미지를 계속 쓰며, 내려받지 못하면 DSA가 나중에 다시 시도합니다.\nDSA는 내려받은 패키지를 보관하지 않습니다. 이미지를 만들면 바로 지웁니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Os serviços do Google Play deste pacote não funcionam neste Android, então o login do Google falha.\nNa próxima vez que o Android iniciar, o DSA baixa de novo os pacotes para este Android e para a próxima versão do Android e pega os serviços do segundo. Instale o Google Play de novo para fazer isso agora.\nAté lá, a imagem continua em uso e, se o DSA não conseguir baixar, tentará novamente mais tarde.\nO DSA não guarda nenhum pacote baixado: ele os exclui assim que a imagem é criada."
+            "value": "Os serviços do Google Play deste pacote não funcionam neste Android, então o login do Google falha.\nNa próxima vez que o Android iniciar, o DSA baixa de novo os pacotes para este Android e para a próxima versão do Android.\nEle pega os serviços do segundo. Instale o Google Play de novo para fazer isso agora.\nAté lá, a imagem continua em uso e, se o DSA não conseguir baixar, tentará novamente mais tarde.\nO DSA não guarda nenhum pacote baixado: ele os exclui assim que a imagem é criada."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сервисы Google Play из этого пакета не работают на этом Android, поэтому вход в Google не удаётся.\nПри следующем запуске Android DSA заново скачает пакеты для этого Android и для следующей версии Android и возьмёт сервисы из второго. Чтобы сделать это сейчас, установите Google Play заново.\nДо тех пор образ продолжает использоваться, а если DSA не сможет скачать пакеты, он попробует ещё раз позже.\nDSA не хранит скачанные пакеты: он удаляет их, как только образ создан."
+            "value": "Сервисы Google Play из этого пакета не работают на этом Android, поэтому вход в Google не удаётся.\nПри следующем запуске Android DSA заново скачает пакеты для этого Android и для следующей версии Android.\nСервисы он возьмёт из второго. Чтобы сделать это сейчас, установите Google Play заново.\nДо тех пор образ продолжает использоваться, а если DSA не сможет скачать пакеты, он попробует ещё раз позже.\nDSA не хранит скачанные пакеты: он удаляет их, как только образ создан."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bu paketteki Google Play hizmetleri bu Android'de çalışmadığı için Google ile oturum açma başarısız oluyor.\nAndroid bir sonraki başlatılışında DSA, bu Android ve sonraki Android sürümü için paketleri yeniden indirir ve hizmetleri ikincisinden alır. Bunu şimdi yapmak için Google Play'i yeniden yükleyin.\nO zamana kadar görüntü kullanılmaya devam eder; DSA indiremezse daha sonra tekrar dener.\nDSA indirilen hiçbir paketi saklamaz: görüntü oluşturulur oluşturulmaz onları siler."
+            "value": "Bu paketteki Google Play hizmetleri bu Android'de çalışmadığı için Google ile oturum açma başarısız oluyor.\nAndroid bir sonraki başlatılışında DSA, bu Android ve sonraki Android sürümü için paketleri yeniden indirir.\nHizmetleri ikincisinden alır. Bunu şimdi yapmak için Google Play'i yeniden yükleyin.\nO zamana kadar görüntü kullanılmaya devam eder; DSA indiremezse daha sonra tekrar dener.\nDSA indirilen hiçbir paketi saklamaz: görüntü oluşturulur oluşturulmaz onları siler."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.\nLần tới khi Android khởi động, DSA tải lại các gói cho Android này và cho phiên bản Android tiếp theo, rồi lấy dịch vụ từ gói sau. Hãy cài lại Google Play để làm việc này ngay.\nTrong lúc đó ảnh hiện tại vẫn được dùng, và nếu DSA không tải được, nó sẽ thử lại sau.\nDSA không giữ gói nào đã tải: nó xóa chúng ngay khi tạo xong ảnh."
+            "value": "Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.\nLần tới khi Android khởi động, DSA tải lại các gói cho Android này và cho phiên bản Android tiếp theo.\nNó lấy dịch vụ từ gói sau. Hãy cài lại Google Play để làm việc này ngay.\nTrong lúc đó ảnh hiện tại vẫn được dùng, và nếu DSA không tải được, nó sẽ thử lại sau.\nDSA không giữ gói nào đã tải: nó xóa chúng ngay khi tạo xong ảnh."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此软件包中的 Google Play 服务无法在此 Android 上运行，因此 Google 登录会失败。\n下次 Android 启动时，DSA 会重新下载适用于此 Android 和下一个 Android 版本的软件包，并从后者获取服务。要立即完成，请重新安装 Google Play。\n在此之前仍使用现有映像；如果 DSA 无法下载，会稍后再试。\nDSA 不保留任何已下载的软件包：映像制作完成后立即删除。"
+            "value": "此软件包中的 Google Play 服务无法在此 Android 上运行，因此 Google 登录会失败。\n下次 Android 启动时，DSA 会重新下载适用于此 Android 和下一个 Android 版本的软件包。\n服务从后者获取。要立即完成，请重新安装 Google Play。\n在此之前仍使用现有映像；如果 DSA 无法下载，会稍后再试。\nDSA 不保留任何已下载的软件包：映像制作完成后立即删除。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此套件中的 Google Play 服務無法在這個 Android 上運作，因此 Google 登入會失敗。\n下次 Android 啟動時，DSA 會重新下載適用於此 Android 與下一個 Android 版本的套件，並從後者取得服務。若要立即完成，請重新安裝 Google Play。\n在此之前仍使用現有映像；如果 DSA 無法下載，會稍後再試。\nDSA 不保留任何已下載的套件：映像製作完成後立即刪除。"
+            "value": "此套件中的 Google Play 服務無法在這個 Android 上運作，因此 Google 登入會失敗。\n下次 Android 啟動時，DSA 會重新下載適用於此 Android 與下一個 Android 版本的套件。\n服務從後者取得。若要立即完成，請重新安裝 Google Play。\n在此之前仍使用現有映像；如果 DSA 無法下載，會稍後再試。\nDSA 不保留任何已下載的套件：映像製作完成後立即刪除。"
           }
         }
       }
@@ -19563,7 +19563,7 @@
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Android {1} ({2}) için LiteGapps Core {0} görüntüsünün yeniden oluşturulması gerekiyor, bu nedenle Android Google uygulamaları olmadan başlıyor.\nDSA bunun için paketleri yeniden indiremedi ve daha sonra tekrar deneyecek.\nBunu şimdi yapmak için Google Play'i yeniden yükleyin."
+            "value": "Android {1} ({2}) için LiteGapps Core {0} görüntüsü yeniden oluşturulmalı, bu nedenle Android Google uygulamaları olmadan başlıyor.\nDSA bunun için paketleri yeniden indiremedi ve daha sonra tekrar deneyecek.\nBunu şimdi yapmak için Google Play'i yeniden yükleyin."
           }
         },
         "vi": {
@@ -39795,85 +39795,85 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Speicher, den mehrere Prozesse gemeinsam nutzen, etwa Fensterbilder und Grafikpuffer. Er wird frei, wenn die Apps, die ihn nutzen, geschlossen werden."
+            "value": "Speicher, den mehrere Prozesse gemeinsam nutzen, etwa Fensterbilder und Grafikpuffer.\nEr wird frei, wenn die Apps, die ihn nutzen, geschlossen werden."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
+            "value": "Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Memoria que comparten varios procesos, como las imágenes de las ventanas y los búferes gráficos. Se libera al cerrar las apps que la usan."
+            "value": "Memoria que comparten varios procesos, como las imágenes de las ventanas y los búferes gráficos.\nSe libera al cerrar las apps que la usan."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mémoire partagée par plusieurs processus, comme les images des fenêtres et les tampons graphiques. Elle est libérée quand les applis qui l'utilisent se ferment."
+            "value": "Mémoire partagée par plusieurs processus, comme les images des fenêtres et les tampons graphiques.\nElle est libérée quand les applis qui l'utilisent se ferment."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Memori yang dipakai bersama oleh beberapa proses, seperti gambar jendela dan buffer grafis. Dilepas saat aplikasi yang memakainya ditutup."
+            "value": "Memori yang dipakai bersama oleh beberapa proses, seperti gambar jendela dan buffer grafis.\nDilepas saat aplikasi yang memakainya ditutup."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Memoria usata insieme da più processi, come le immagini delle finestre e i buffer grafici. Viene liberata quando le app che la usano si chiudono."
+            "value": "Memoria usata insieme da più processi, come le immagini delle finestre e i buffer grafici.\nViene liberata quando le app che la usano si chiudono."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "複数のプロセスが共有するメモリです。ウィンドウの画像やグラフィックスのバッファが含まれます。使っているアプリを閉じると解放されます。"
+            "value": "複数のプロセスが共有するメモリです。ウィンドウの画像やグラフィックスのバッファが含まれます。\n使っているアプリを閉じると解放されます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "여러 프로세스가 함께 쓰는 메모리입니다. 창 화면과 그래픽 버퍼가 여기에 들어갑니다. 쓰던 앱을 닫으면 풀립니다."
+            "value": "여러 프로세스가 함께 쓰는 메모리입니다. 창 화면과 그래픽 버퍼가 여기에 들어갑니다.\n쓰던 앱을 닫으면 풀립니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Memória que vários processos usam juntos, como imagens de janelas e buffers gráficos. É liberada quando os apps que a usam fecham."
+            "value": "Memória que vários processos usam juntos, como imagens de janelas e buffers gráficos.\nÉ liberada quando os apps que a usam fecham."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Память, которую используют сразу несколько процессов, например изображения окон и графические буферы. Освобождается, когда использующие её приложения закрываются."
+            "value": "Память, которую используют сразу несколько процессов, например изображения окон и графические буферы.\nОсвобождается, когда использующие её приложения закрываются."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pencere görüntüleri ve grafik arabellekleri gibi birkaç işlemin birlikte kullandığı bellek. Onu kullanan uygulamalar kapanınca serbest kalır."
+            "value": "Pencere görüntüleri ve grafik arabellekleri gibi birkaç işlemin birlikte kullandığı bellek.\nOnu kullanan uygulamalar kapanınca serbest kalır."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bộ nhớ nhiều tiến trình dùng chung, như hình ảnh cửa sổ và bộ đệm đồ họa. Được giải phóng khi các ứng dụng dùng nó đóng lại."
+            "value": "Bộ nhớ nhiều tiến trình dùng chung, như hình ảnh cửa sổ và bộ đệm đồ họa.\nĐược giải phóng khi các ứng dụng dùng nó đóng lại."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "多个进程共用的内存，例如窗口画面和图形缓冲区。使用它的应用关闭后即释放。"
+            "value": "多个进程共用的内存，例如窗口画面和图形缓冲区。\n使用它的应用关闭后即释放。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "多個程序共用的記憶體，例如視窗畫面和圖形緩衝區。使用它的應用程式關閉後即釋放。"
+            "value": "多個程序共用的記憶體，例如視窗畫面和圖形緩衝區。\n使用它的應用程式關閉後即釋放。"
           }
         }
       }
@@ -66156,85 +66156,85 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "DSA lädt einen Store von seiner offiziellen Website herunter, prüft, wer ihn signiert hat, und installiert ihn wie jede andere App. DSA liefert diese Stores nicht mit, und jeder Name ist eine Marke seines Inhabers. Installierte Stores erscheinen wie jede andere App in der App-Liste, und dort deinstallieren Sie sie auch."
+            "value": "DSA lädt einen Store von seiner offiziellen Website herunter, prüft, wer ihn signiert hat, und installiert ihn wie jede andere App.\nDSA liefert diese Stores nicht mit, und jeder Name ist eine Marke seines Inhabers.\nInstallierte Stores erscheinen wie jede andere App in der App-Liste, und dort deinstallieren Sie sie auch."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
+            "value": "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "DSA descarga una tienda desde su sitio oficial, comprueba quién la firmó y la instala como cualquier otra app. DSA no incluye estas tiendas y cada nombre es una marca de su propietario. Las tiendas instaladas aparecen en la lista de apps como cualquier otra app, y se desinstalan desde allí."
+            "value": "DSA descarga una tienda desde su sitio oficial, comprueba quién la firmó y la instala como cualquier otra app.\nDSA no incluye estas tiendas y cada nombre es una marca de su propietario.\nLas tiendas instaladas aparecen en la lista de apps como cualquier otra app, y se desinstalan desde allí."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "DSA télécharge un magasin depuis son site officiel, vérifie qui l'a signé et l'installe comme toute autre app. DSA ne fournit pas ces magasins, et chaque nom est une marque de son propriétaire. Les magasins installés apparaissent dans la liste des apps comme toute autre app, et vous les désinstallez depuis cette liste."
+            "value": "DSA télécharge un magasin depuis son site officiel, vérifie qui l'a signé et l'installe comme toute autre app.\nDSA ne fournit pas ces magasins, et chaque nom est une marque de son propriétaire.\nLes magasins installés apparaissent dans la liste des apps comme toute autre app, et vous les désinstallez depuis cette liste."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "DSA mengunduh toko dari situs resminya, memeriksa siapa yang menandatanganinya, lalu memasangnya seperti aplikasi lain. DSA tidak menyertakan toko-toko ini, dan setiap nama adalah merek dagang pemiliknya. Toko yang terpasang muncul di daftar aplikasi seperti aplikasi lain, dan Anda mencopotnya dari sana."
+            "value": "DSA mengunduh toko dari situs resminya, memeriksa siapa yang menandatanganinya, lalu memasangnya seperti aplikasi lain.\nDSA tidak menyertakan toko-toko ini, dan setiap nama adalah merek dagang pemiliknya.\nToko yang terpasang muncul di daftar aplikasi seperti aplikasi lain, dan Anda mencopotnya dari sana."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "DSA scarica uno store dal suo sito ufficiale, controlla chi lo ha firmato e lo installa come qualsiasi altra app. DSA non include questi store e ogni nome è un marchio del suo proprietario. Gli store installati compaiono nell'elenco delle app come qualsiasi altra app, e si disinstallano da lì."
+            "value": "DSA scarica uno store dal suo sito ufficiale, controlla chi lo ha firmato e lo installa come qualsiasi altra app.\nDSA non include questi store e ogni nome è un marchio del suo proprietario.\nGli store installati compaiono nell'elenco delle app come qualsiasi altra app, e si disinstallano da lì."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "DSA はストアを公式サイトからダウンロードし、署名者を確認してから、ほかのアプリと同じようにインストールします。DSA にはこれらのストアは含まれておらず、各名称はその所有者の商標です。インストールしたストアは他のアプリと同じようにアプリの一覧に表示され、削除もアプリの一覧から行います。"
+            "value": "DSA はストアを公式サイトからダウンロードし、署名者を確認してから、ほかのアプリと同じようにインストールします。\nDSA にはこれらのストアは含まれておらず、各名称はその所有者の商標です。\nインストールしたストアは他のアプリと同じようにアプリの一覧に表示され、削除もアプリの一覧から行います。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "DSA가 스토어를 공식 사이트에서 받아 서명한 곳을 확인한 뒤 다른 앱처럼 설치합니다. DSA에는 이 스토어들이 들어 있지 않으며, 각 이름은 그 소유자의 상표입니다. 설치한 스토어는 다른 앱처럼 앱 목록에 보이며, 지울 때도 앱 목록에서 지웁니다."
+            "value": "DSA가 스토어를 공식 사이트에서 받아 서명한 곳을 확인한 뒤 다른 앱처럼 설치합니다.\nDSA에는 이 스토어들이 들어 있지 않으며, 각 이름은 그 소유자의 상표입니다.\n설치한 스토어는 다른 앱처럼 앱 목록에 보이며, 지울 때도 앱 목록에서 지웁니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "O DSA baixa uma loja do site oficial dela, verifica quem a assinou e a instala como qualquer outro app. O DSA não inclui essas lojas, e cada nome é marca registrada de seu proprietário. As lojas instaladas aparecem na lista de apps como qualquer outro app, e você as desinstala por lá."
+            "value": "O DSA baixa uma loja do site oficial dela, verifica quem a assinou e a instala como qualquer outro app.\nO DSA não inclui essas lojas, e cada nome é marca registrada de seu proprietário.\nAs lojas instaladas aparecem na lista de apps como qualquer outro app, e você as desinstala por lá."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "DSA скачивает магазин с его официального сайта, проверяет, кем он подписан, и устанавливает его как любое другое приложение. DSA не поставляет эти магазины, и каждое название является товарным знаком своего владельца. Установленные магазины видны в списке приложений, как любые другие приложения, и удаляются там же."
+            "value": "DSA скачивает магазин с его официального сайта, проверяет, кем он подписан, и устанавливает его как любое другое приложение.\nDSA не поставляет эти магазины, и каждое название является товарным знаком своего владельца.\nУстановленные магазины видны в списке приложений, как любые другие приложения, и удаляются там же."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "DSA bir mağazayı resmi sitesinden indirir, kimin imzaladığını denetler ve diğer uygulamalar gibi yükler. DSA bu mağazaları içermez ve her ad kendi sahibinin ticari markasıdır. Yüklenen mağazalar diğer uygulamalar gibi uygulama listesinde görünür ve oradan kaldırılır."
+            "value": "DSA bir mağazayı resmi sitesinden indirir, kimin imzaladığını denetler ve diğer uygulamalar gibi yükler.\nDSA bu mağazaları içermez ve her ad kendi sahibinin ticari markasıdır.\nYüklenen mağazalar diğer uygulamalar gibi uygulama listesinde görünür ve oradan kaldırılır."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "DSA tải cửa hàng từ trang chính thức, kiểm tra ai đã ký và cài đặt như mọi ứng dụng khác. DSA không đi kèm các cửa hàng này, và mỗi tên là nhãn hiệu của chủ sở hữu. Các cửa hàng đã cài xuất hiện trong danh sách ứng dụng như mọi ứng dụng khác, và bạn gỡ chúng ngay tại đó."
+            "value": "DSA tải cửa hàng từ trang chính thức, kiểm tra ai đã ký và cài đặt như mọi ứng dụng khác.\nDSA không đi kèm các cửa hàng này, và mỗi tên là nhãn hiệu của chủ sở hữu.\nCác cửa hàng đã cài xuất hiện trong danh sách ứng dụng như mọi ứng dụng khác, và bạn gỡ chúng ngay tại đó."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "DSA 从官方网站下载应用商店，确认签名者后，像其他应用一样安装。DSA 不附带这些应用商店，各名称是其所有者的商标。已安装的应用商店会像其他应用一样显示在应用列表中，卸载也在应用列表中进行。"
+            "value": "DSA 从官方网站下载应用商店，确认签名者后，像其他应用一样安装。\nDSA 不附带这些应用商店，各名称是其所有者的商标。\n已安装的应用商店会像其他应用一样显示在应用列表中，卸载也在应用列表中进行。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "DSA 會從官方網站下載應用程式商店，確認簽署者後，像其他應用程式一樣安裝。DSA 不隨附這些商店，各名稱為其所有者的商標。已安裝的商店會像其他應用程式一樣顯示在應用程式清單中，解除安裝也在應用程式清單中進行。"
+            "value": "DSA 會從官方網站下載應用程式商店，確認簽署者後，像其他應用程式一樣安裝。\nDSA 不隨附這些商店，各名稱為其所有者的商標。\n已安裝的商店會像其他應用程式一樣顯示在應用程式清單中，解除安裝也在應用程式清單中進行。"
           }
         }
       }
@@ -70161,85 +70161,85 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Play games that only take touch with the keyboard and mouse. Open a game and press Command+Shift+E, or choose Window > Key Mapping.\nWhile you play, Command+Shift+K turns the map on or off and Command+Shift+H shows or hides the key hints. Command+Shift+M turns the mouse view on or off."
+            "value": "Play games that only take touch with the keyboard and mouse.\nOpen a game and press Command+Shift+E, or choose Window > Key Mapping.\nWhile you play, Command+Shift+K turns the map on or off and Command+Shift+H shows or hides the key hints.\nCommand+Shift+M turns the mouse view on or off."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Spielen Sie reine Touch-Spiele mit Tastatur und Maus. Öffnen Sie ein Spiel und drücken Sie Command+Umschalt+E, oder wählen Sie\nTastenbelegung im Fenstermenü. Im Spiel schaltet Command+Umschalt+K die Belegung um, Command+Umschalt+H zeigt oder verbirgt die Tasten. Command+Umschalt+M schaltet den Mausblick ein oder aus."
+            "value": "Spielen Sie reine Touch-Spiele mit Tastatur und Maus.\nÖffnen Sie ein Spiel und drücken Sie Command+Umschalt+E, oder wählen Sie Tastenbelegung im Fenstermenü.\nIm Spiel schaltet Command+Umschalt+K die Belegung um, Command+Umschalt+H zeigt oder verbirgt die Tasten.\nCommand+Umschalt+M schaltet den Mausblick ein oder aus."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Juega con teclado y ratón a juegos que solo aceptan toques. Abre un juego y pulsa Command+Shift+E, o elige Asignación de teclas\nen su menú de ventana. Mientras juegas, Command+Shift+K la activa o desactiva y Command+Shift+H muestra u oculta las teclas. Command+Shift+M activa o desactiva la vista con el ratón."
+            "value": "Juega con teclado y ratón a juegos que solo aceptan toques.\nAbre un juego y pulsa Command+Shift+E, o elige Asignación de teclas en su menú de ventana.\nMientras juegas, Command+Shift+K la activa o desactiva y Command+Shift+H muestra u oculta las teclas.\nCommand+Shift+M activa o desactiva la vista con el ratón."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Jouez au clavier et à la souris aux jeux uniquement tactiles. Ouvrez un jeu et appuyez sur Command+Maj+E, ou choisissez\nMappage des touches dans son menu. En jeu, Command+Maj+K active ou désactive le mappage et Command+Maj+H affiche ou masque les touches. Command+Maj+M active ou désactive la vue à la souris."
+            "value": "Jouez au clavier et à la souris aux jeux uniquement tactiles.\nOuvrez un jeu et appuyez sur Command+Maj+E, ou choisissez Mappage des touches dans son menu.\nEn jeu, Command+Maj+K active ou désactive le mappage et Command+Maj+H affiche ou masque les touches.\nCommand+Maj+M active ou désactive la vue à la souris."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Command+Shift+E, atau pilih\nPemetaan tombol di menu jendelanya. Saat bermain, Command+Shift+K menyalakan atau mematikan dan Command+Shift+H menampilkan petunjuk tombol. Command+Shift+M mengaktifkan atau menonaktifkan pandangan mouse."
+            "value": "Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse.\nBuka game lalu tekan Command+Shift+E, atau pilih Pemetaan tombol di menu jendelanya.\nSaat bermain, Command+Shift+K menyalakan atau mematikan dan Command+Shift+H menampilkan petunjuk tombol.\nCommand+Shift+M mengaktifkan atau menonaktifkan pandangan mouse."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gioca con tastiera e mouse ai giochi che accettano solo il tocco. Apri un gioco e premi Command+Maiusc+E, o scegli Mappatura dei tasti\nnel menu della finestra. Durante il gioco, Command+Maiusc+K attiva o disattiva la mappatura e Command+Maiusc+H mostra o nasconde i tasti. Command+Maiusc+M attiva o disattiva la visuale con il mouse."
+            "value": "Gioca con tastiera e mouse ai giochi che accettano solo il tocco.\nApri un gioco e premi Command+Maiusc+E, o scegli Mappatura dei tasti nel menu della finestra.\nDurante il gioco, Command+Maiusc+K attiva o disattiva la mappatura e Command+Maiusc+H mostra o nasconde i tasti.\nCommand+Maiusc+M attiva o disattiva la visuale con il mouse."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "タッチだけのゲームをキーボードとマウスで遊べます。ゲームを開いて Command+Shift+E を押すか、ウィンドウ メニューの\nキー割り当てを選びます。プレイ中は Command+Shift+K でオン/オフ、Command+Shift+H でキー表示の表示/非表示を切り替えます。マウス視点は Command+Shift+M でオン・オフします。"
+            "value": "タッチだけのゲームをキーボードとマウスで遊べます。\nゲームを開いて Command+Shift+E を押すか、ウィンドウ メニューのキー割り当てを選びます。\nプレイ中は Command+Shift+K でオン/オフ、Command+Shift+H でキー表示の表示/非表示を切り替えます。\nマウス視点は Command+Shift+M でオン・オフします。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "터치만 받는 게임을 키보드와 마우스로 합니다. 게임을 열고 Command+Shift+E를 누르거나 윈도우 메뉴에서 키 매핑을 고르십시오.\n게임 중에 Command+Shift+K로 매핑을 켜고 끄며, Command+Shift+H로 키 표시를 보이거나 감춥니다. 마우스 시점은 Command+Shift+M로 켜고 끕니다."
+            "value": "터치만 받는 게임을 키보드와 마우스로 합니다.\n게임을 열고 Command+Shift+E를 누르거나 윈도우 메뉴에서 키 매핑을 고르십시오.\n게임 중에 Command+Shift+K로 매핑을 켜고 끄며, Command+Shift+H로 키 표시를 보이거나 감춥니다.\n마우스 시점은 Command+Shift+M로 켜고 끕니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Jogue com teclado e mouse jogos que só aceitam toque. Abra um jogo e pressione Command+Shift+E, ou escolha Mapeamento de teclas\nno menu da janela. Durante o jogo, Command+Shift+K liga ou desliga o mapeamento e Command+Shift+H mostra ou oculta as teclas. Command+Shift+M ativa ou desativa a visão com o mouse."
+            "value": "Jogue com teclado e mouse jogos que só aceitam toque.\nAbra um jogo e pressione Command+Shift+E, ou escolha Mapeamento de teclas no menu da janela.\nDurante o jogo, Command+Shift+K liga ou desliga o mapeamento e Command+Shift+H mostra ou oculta as teclas.\nCommand+Shift+M ativa ou desativa a visão com o mouse."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Играйте с клавиатурой и мышью в игры, которые понимают только касания. Откройте игру и нажмите Command+Shift+E или выберите\nНазначение клавиш в меню окна. Во время игры Command+Shift+K включает и выключает назначение, Command+Shift+H показывает подсказки. Command+Shift+M включает и выключает обзор мышью."
+            "value": "Играйте с клавиатурой и мышью в игры, которые понимают только касания.\nОткройте игру и нажмите Command+Shift+E или выберите Назначение клавиш в меню окна.\nВо время игры Command+Shift+K включает и выключает назначение, Command+Shift+H показывает подсказки.\nCommand+Shift+M включает и выключает обзор мышью."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Yalnızca dokunma alan oyunları klavye ve fareyle oynayın. Bir oyun açıp Command+Shift+E'ye basın ya da pencere menüsünden\nTuş eşleme'yi seçin. Oyunda Command+Shift+K eşlemeyi açıp kapatır, Command+Shift+H tuş ipuçlarını gösterir veya gizler. Command+Shift+M fareyle bakışı açar veya kapatır."
+            "value": "Yalnızca dokunma alan oyunları klavye ve fareyle oynayın.\nBir oyun açıp Command+Shift+E'ye basın ya da pencere menüsünden Tuş eşleme'yi seçin.\nOyunda Command+Shift+K eşlemeyi açıp kapatır, Command+Shift+H tuş ipuçlarını gösterir veya gizler.\nCommand+Shift+M fareyle bakışı açar veya kapatır."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Chơi game chỉ nhận cảm ứng bằng bàn phím và chuột. Mở game rồi nhấn Command+Shift+E, hoặc chọn Gán phím trong menu cửa sổ.\nKhi chơi, Command+Shift+K bật hoặc tắt gán phím và Command+Shift+H hiện hoặc ẩn gợi ý phím. Command+Shift+M bật hoặc tắt góc nhìn bằng chuột."
+            "value": "Chơi game chỉ nhận cảm ứng bằng bàn phím và chuột.\nMở game rồi nhấn Command+Shift+E, hoặc chọn Gán phím trong menu cửa sổ.\nKhi chơi, Command+Shift+K bật hoặc tắt gán phím và Command+Shift+H hiện hoặc ẩn gợi ý phím.\nCommand+Shift+M bật hoặc tắt góc nhìn bằng chuột."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用键盘和鼠标玩只支持触控的游戏。打开游戏后按 Command+Shift+E，或在窗口菜单中选择按键映射。\n游戏时按 Command+Shift+K 开启或关闭映射，按 Command+Shift+H 显示或隐藏按键提示。鼠标视角用 Command+Shift+M 开启或关闭。"
+            "value": "用键盘和鼠标玩只支持触控的游戏。\n打开游戏后按 Command+Shift+E，或在窗口菜单中选择按键映射。\n游戏时按 Command+Shift+K 开启或关闭映射，按 Command+Shift+H 显示或隐藏按键提示。\n鼠标视角用 Command+Shift+M 开启或关闭。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "用鍵盤和滑鼠玩只支援觸控的遊戲。開啟遊戲後按 Command+Shift+E，或在視窗功能表中選擇按鍵對應。\n遊戲時按 Command+Shift+K 開啟或關閉對應，按 Command+Shift+H 顯示或隱藏按鍵提示。滑鼠視角用 Command+Shift+M 開啟或關閉。"
+            "value": "用鍵盤和滑鼠玩只支援觸控的遊戲。\n開啟遊戲後按 Command+Shift+E，或在視窗功能表中選擇按鍵對應。\n遊戲時按 Command+Shift+K 開啟或關閉對應，按 Command+Shift+H 顯示或隱藏按鍵提示。\n滑鼠視角用 Command+Shift+M 開啟或關閉。"
           }
         }
       }
@@ -71229,85 +71229,85 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eine Einstellung Ihres Kontos. Ein Administrator genehmigt jede Anfrage, und hat ein anderes Konto genehmigt, folgt Touch ID oder Ihr Anmeldepasswort. Mit Nur Sie prüft nur Touch ID oder Ihr Anmeldepasswort, dass Sie es sind. Der Wechsel zu Nur Sie braucht einmal die Genehmigung eines Administrators; der Wechsel zurück braucht keine."
+            "value": "Eine Einstellung Ihres Kontos.\nEin Administrator genehmigt jede Anfrage, und hat ein anderes Konto genehmigt, folgt Touch ID oder Ihr Anmeldepasswort.\nMit Nur Sie prüft nur Touch ID oder Ihr Anmeldepasswort, dass Sie es sind.\nDer Wechsel zu Nur Sie braucht einmal die Genehmigung eines Administrators; der Wechsel zurück braucht keine."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your own setting. An administrator approves each request, and Touch ID or your login password follows when another account approved. With Only you, Touch ID or your login password alone checks that it is you. Switching to Only you needs an administrator's approval once; switching back needs none."
+            "value": "Your own setting.\nAn administrator approves each request, and Touch ID or your login password follows when another account approved.\nWith Only you, Touch ID or your login password alone checks that it is you.\nSwitching to Only you needs an administrator's approval once; switching back needs none."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Es una opción de su cuenta. Un administrador aprueba cada solicitud y, si aprueba otra cuenta, después Touch ID o su contraseña de inicio de sesión. Con Solo usted, Touch ID o su contraseña de inicio de sesión solo comprueban que es usted. Cambiar a Solo usted requiere la aprobación de un administrador una vez; volver atrás no la requiere."
+            "value": "Es una opción de su cuenta.\nUn administrador aprueba cada solicitud y, si aprueba otra cuenta, después Touch ID o su contraseña de inicio de sesión.\nCon Solo usted, Touch ID o su contraseña de inicio de sesión solo comprueban que es usted.\nCambiar a Solo usted requiere la aprobación de un administrador una vez; volver atrás no la requiere."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Un réglage propre à votre compte. Un administrateur approuve chaque demande, puis Touch ID ou votre mot de passe de session si un autre compte a approuvé. Avec Vous seul, Touch ID ou votre mot de passe de session vérifie seulement qu'il s'agit bien de vous. Passer à Vous seul demande une fois l'approbation d'un administrateur ; revenir en arrière n'en demande aucune."
+            "value": "Un réglage propre à votre compte.\nUn administrateur approuve chaque demande, puis Touch ID ou votre mot de passe de session si un autre compte a approuvé.\nAvec Vous seul, Touch ID ou votre mot de passe de session vérifie seulement qu'il s'agit bien de vous.\nPasser à Vous seul demande une fois l'approbation d'un administrateur ; revenir en arrière n'en demande aucune."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pengaturan akun Anda sendiri. Administrator menyetujui setiap permintaan, lalu Touch ID atau kata sandi masuk jika akun lain yang menyetujui. Dengan Hanya Anda, Touch ID atau kata sandi masuk hanya memeriksa bahwa ini Anda. Beralih ke Hanya Anda memerlukan persetujuan administrator sekali; beralih kembali tidak memerlukannya."
+            "value": "Pengaturan akun Anda sendiri.\nAdministrator menyetujui setiap permintaan, lalu Touch ID atau kata sandi masuk jika akun lain yang menyetujui.\nDengan Hanya Anda, Touch ID atau kata sandi masuk hanya memeriksa bahwa ini Anda.\nBeralih ke Hanya Anda memerlukan persetujuan administrator sekali; beralih kembali tidak memerlukannya."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Un'impostazione del tuo account. Un amministratore approva ogni richiesta e, se approva un altro account, poi Touch ID o la password di login. Con Solo tu, Touch ID o la password di login verificano solo che sei tu. Passare a Solo tu richiede una volta l'approvazione di un amministratore; tornare indietro non la richiede."
+            "value": "Un'impostazione del tuo account.\nUn amministratore approva ogni richiesta e, se approva un altro account, poi Touch ID o la password di login.\nCon Solo tu, Touch ID o la password di login verificano solo che sei tu.\nPassare a Solo tu richiede una volta l'approvazione di un amministratore; tornare indietro non la richiede."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このアカウントだけの設定です。要求のたびに管理者が承認し、別のアカウントが承認した場合は続けて Touch ID かログインパスワードで確認します。本人のみでは、Touch ID かログインパスワードで本人であることだけを確認します。本人のみに切り替えるには管理者の承認が 1 回必要で、元に戻すときは不要です。"
+            "value": "このアカウントだけの設定です。\n要求のたびに管理者が承認し、別のアカウントが承認した場合は続けて Touch ID かログインパスワードで確認します。\n本人のみでは、Touch ID かログインパスワードで本人であることだけを確認します。\n本人のみに切り替えるには管理者の承認が 1 回必要で、元に戻すときは不要です。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 계정만의 설정입니다. 요청마다 관리자가 승인하고, 다른 계정이 승인했으면 이어서 Touch ID나 로그인 암호로 확인합니다. 본인만이면 Touch ID나 로그인 암호로 본인인지만 확인합니다. 본인만으로 바꾸려면 관리자 승인이 한 번 필요하고, 되돌릴 때는 필요하지 않습니다."
+            "value": "이 계정만의 설정입니다.\n요청마다 관리자가 승인하고, 다른 계정이 승인했으면 이어서 Touch ID나 로그인 암호로 확인합니다.\n본인만이면 Touch ID나 로그인 암호로 본인인지만 확인합니다.\n본인만으로 바꾸려면 관리자 승인이 한 번 필요하고, 되돌릴 때는 필요하지 않습니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Uma configuração da sua conta. Um administrador aprova cada solicitação e, se outra conta aprovar, depois o Touch ID ou sua senha de início de sessão. Com Só você, o Touch ID ou sua senha de início de sessão só confirmam que é você. Mudar para Só você precisa da aprovação de um administrador uma vez; voltar não precisa."
+            "value": "Uma configuração da sua conta.\nUm administrador aprova cada solicitação e, se outra conta aprovar, depois o Touch ID ou sua senha de início de sessão.\nCom Só você, o Touch ID ou sua senha de início de sessão só confirmam que é você.\nMudar para Só você precisa da aprovação de um administrador uma vez; voltar não precisa."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Настройка вашей учётной записи. Каждый запрос одобряет администратор, а если одобрила другая учётная запись, затем Touch ID или пароль входа. В режиме «Только вы» Touch ID или пароль входа только проверяют, что это вы. Для перехода на «Только вы» один раз нужно одобрение администратора; для возврата оно не нужно."
+            "value": "Настройка вашей учётной записи.\nКаждый запрос одобряет администратор, а если одобрила другая учётная запись, затем Touch ID или пароль входа.\nВ режиме «Только вы» Touch ID или пароль входа только проверяют, что это вы.\nДля перехода на «Только вы» один раз нужно одобрение администратора; для возврата оно не нужно."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hesabınıza ait bir ayar. Her isteği bir yönetici onaylar; başka bir hesap onayladıysa ardından Touch ID veya giriş parolanız gelir. Yalnızca siz seçeneğinde Touch ID veya giriş parolanız yalnızca siz olduğunuzu doğrular. Yalnızca siz seçeneğine geçmek için bir kez yönetici onayı gerekir; geri dönmek için gerekmez."
+            "value": "Hesabınıza ait bir ayar.\nHer isteği bir yönetici onaylar; başka bir hesap onayladıysa ardından Touch ID veya giriş parolanız gelir.\nYalnızca siz seçeneğinde Touch ID veya giriş parolanız yalnızca siz olduğunuzu doğrular.\nYalnızca siz seçeneğine geçmek için bir kez yönetici onayı gerekir; geri dönmek için gerekmez."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cài đặt riêng của tài khoản bạn. Quản trị viên phê duyệt mỗi yêu cầu, và nếu tài khoản khác phê duyệt thì tiếp theo là Touch ID hoặc mật khẩu đăng nhập. Với Chỉ bạn, Touch ID hoặc mật khẩu đăng nhập chỉ xác minh đó là bạn. Chuyển sang Chỉ bạn cần quản trị viên phê duyệt một lần; chuyển lại thì không cần."
+            "value": "Cài đặt riêng của tài khoản bạn.\nQuản trị viên phê duyệt mỗi yêu cầu, và nếu tài khoản khác phê duyệt thì tiếp theo là Touch ID hoặc mật khẩu đăng nhập.\nVới Chỉ bạn, Touch ID hoặc mật khẩu đăng nhập chỉ xác minh đó là bạn.\nChuyển sang Chỉ bạn cần quản trị viên phê duyệt một lần; chuyển lại thì không cần."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这是你自己的设置。每次请求都由管理员批准，如果是其他帐户批准，随后用触控 ID 或登录密码验证。选择仅限本人时，只用触控 ID 或登录密码验证是你本人。切换为仅限本人需要管理员批准一次，切换回来则不需要。"
+            "value": "这是你自己的设置。\n每次请求都由管理员批准，如果是其他帐户批准，随后用触控 ID 或登录密码验证。\n选择仅限本人时，只用触控 ID 或登录密码验证是你本人。\n切换为仅限本人需要管理员批准一次，切换回来则不需要。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "這是您自己的設定。每次要求都由系統管理員核准，如果是其他帳戶核准，接著用 Touch ID 或登入密碼驗證。選擇僅限本人時，只用 Touch ID 或登入密碼驗證是您本人。切換為僅限本人需要系統管理員核准一次，切換回來則不需要。"
+            "value": "這是您自己的設定。\n每次要求都由系統管理員核准，如果是其他帳戶核准，接著用 Touch ID 或登入密碼驗證。\n選擇僅限本人時，只用 Touch ID 或登入密碼驗證是您本人。\n切換為僅限本人需要系統管理員核准一次，切換回來則不需要。"
           }
         }
       }

@@ -120,7 +120,7 @@ class WorkWatchTest {
     @Test
     fun nfr1_every_scheduler_shares_one_watch_thread() {
         val source = File("src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/HandlerScheduler.kt").readText()
-        assertEquals("one HandlerThread, in the shared watch", 1, Regex("HandlerThread\(").findAll(source).count())
+        assertEquals("one HandlerThread, in the shared watch", 1, Regex("""HandlerThread\(""").findAll(source).count())
         assertTrue(source.contains("private object Watch : WatchTimer"))
     }
 }

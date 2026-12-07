@@ -76,22 +76,38 @@
     <value>DSA를 업데이트하고 있습니다. 업데이트가 끝나면 Android를 다시 시작하십시오.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>가상화가 꺼져 있어 이 컴퓨터에서 Android를 실행할 수 없습니다. 쓰던 Android 버전은 그대로 유지됩니다. 다음 세 가지를 확인한 뒤 컴퓨터를 다시 시작하십시오. 1. 컴퓨터의 UEFI/BIOS 설정에서 가상화(Intel VT-x 또는 AMD-V)를 켭니다. 켜져 있으면 작업 관리자의 성능, CPU에 "가상화: 사용"이라고 표시됩니다. 2. Windows 기능 "가상 머신 플랫폼"을 켭니다(Windows 기능 켜기/끄기). 3. 부팅 구성에서 하이퍼바이저가 꺼져 있으면 안 됩니다. bcdedit에 "hypervisorlaunchtype Off"가 보이면 관리자 권한으로 "bcdedit /set hypervisorlaunchtype auto"를 실행합니다.</value>
+    <value>가상화가 꺼져 있어 이 컴퓨터에서 Android를 실행할 수 없습니다.
+쓰던 Android 버전은 그대로 유지됩니다.
+다음 세 가지를 확인한 뒤 컴퓨터를 다시 시작하십시오.
+1. 컴퓨터의 UEFI/BIOS 설정에서 가상화(Intel VT-x 또는 AMD-V)를 켭니다.
+켜져 있으면 작업 관리자의 성능, CPU에 "가상화: 사용"이라고 표시됩니다.
+2. Windows 기능 "가상 머신 플랫폼"을 켭니다(Windows 기능 켜기/끄기).
+3. 부팅 구성에서 하이퍼바이저가 꺼져 있으면 안 됩니다.
+bcdedit에 "hypervisorlaunchtype Off"가 보이면 관리자 권한으로 "bcdedit /set hypervisorlaunchtype auto"를 실행합니다.</value>
   </data>
   <data name="LastReason_VirtualizationOne" xml:space="preserve">
-    <value>가상화가 꺼져 있어 이 컴퓨터에서 Android를 실행할 수 없습니다. 쓰던 Android 버전은 그대로 유지됩니다. {0} 그런 다음 컴퓨터를 다시 시작하십시오.</value>
+    <value>가상화가 꺼져 있어 이 컴퓨터에서 Android를 실행할 수 없습니다.
+쓰던 Android 버전은 그대로 유지됩니다.
+{0} 그런 다음 컴퓨터를 다시 시작하십시오.</value>
   </data>
   <data name="LastReason_VirtualizationTwo" xml:space="preserve">
-    <value>가상화가 꺼져 있어 이 컴퓨터에서 Android를 실행할 수 없습니다. 쓰던 Android 버전은 그대로 유지됩니다. 다음을 고친 뒤 컴퓨터를 다시 시작하십시오. 1. {0} 2. {1}</value>
+    <value>가상화가 꺼져 있어 이 컴퓨터에서 Android를 실행할 수 없습니다.
+쓰던 Android 버전은 그대로 유지됩니다.
+다음을 고친 뒤 컴퓨터를 다시 시작하십시오.
+1. {0}
+2. {1}</value>
   </data>
   <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
-    <value>컴퓨터의 UEFI/BIOS 설정에서 가상화(Intel VT-x 또는 AMD-V)가 꺼져 있습니다. 그곳에서 켜십시오. 켜져 있으면 작업 관리자의 성능, CPU에 "가상화: 사용"이라고 표시됩니다.</value>
+    <value>컴퓨터의 UEFI/BIOS 설정에서 가상화(Intel VT-x 또는 AMD-V)가 꺼져 있습니다. 그곳에서 켜십시오.
+켜져 있으면 작업 관리자의 성능, CPU에 "가상화: 사용"이라고 표시됩니다.</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>Windows 기능 "가상 머신 플랫폼"이 꺼져 있습니다. Windows 기능 켜기/끄기에서 켜십시오.</value>
+    <value>Windows 기능 "가상 머신 플랫폼"이 꺼져 있습니다.
+Windows 기능 켜기/끄기에서 켜십시오.</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
-    <value>부팅 구성이 하이퍼바이저가 시작되지 않게 막고 있습니다("hypervisorlaunchtype Off"). 관리자 권한으로 "bcdedit /set hypervisorlaunchtype auto"를 실행하십시오.</value>
+    <value>부팅 구성이 하이퍼바이저가 시작되지 않게 막고 있습니다("hypervisorlaunchtype Off").
+관리자 권한으로 "bcdedit /set hypervisorlaunchtype auto"를 실행하십시오.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows가 Android 가상 머신의 설정을 거부했습니다. DSA를 업데이트하거나 다시 설치하십시오.</value>
@@ -112,7 +128,8 @@
     <value>Android를 시작할 수 없습니다. 다시 시도하고, 계속 실패하면 자세히 보기를 확인하십시오.</value>
   </data>
   <data name="LastReason_Host" xml:space="preserve">
-    <value>이 컴퓨터에서 Android를 실행하지 못했습니다. Android가 아닌 컴퓨터 쪽 문제이며, 쓰던 Android 버전은 그대로 유지됩니다. 이유는 자세히 보기를 확인하십시오.</value>
+    <value>Android가 아니라 이 컴퓨터 쪽 문제로 Android를 실행하지 못했습니다.
+쓰던 버전은 그대로 유지되며, 이유는 자세히 보기에 있습니다.</value>
   </data>
   <data name="LastReason_NotVerified" xml:space="preserve">
     <value>Android 이미지가 검증 부팅을 통과하지 못해 DSA가 시작하지 않았습니다. 이유는 자세히 보기를 확인하십시오.</value>
@@ -137,7 +154,9 @@
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0}이(가) 시작하지 못해({1}) Android {2}을(를) 다시 씁니다.
-Android {0}은(는) 이 컴퓨터에 남겨 두며, 새 DSA 버전이 시작되거나 그 버전을 다시 고르거나 지금 확인을 누르면 다시 시도합니다. 더 새 빌드가 나오면 그것을 대신 시도합니다.</value>
+Android {0}은(는) 이 컴퓨터에 남겨 둡니다.
+새 DSA 버전이 시작되거나 그 버전을 다시 고르거나 지금 확인을 누르면 다시 시도합니다.
+더 새 빌드가 나오면 그것을 대신 시도합니다.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0}이(가) 시작하지 못해({1}) Android {2}을(를) 다시 씁니다.
@@ -145,37 +164,50 @@ Android {2}은(는) 아직 시작을 마치지 못했습니다({3}). Android를 
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0}이(가) 시작하지 못했고({1}) 설치된 다른 이미지가 없습니다.
-다른 이미지가 있으면 DSA가 내려받습니다. 이 이미지를 다시 시도하려면 그 버전을 고르거나 지금 확인을 누르십시오. 다음 DSA 버전도 이 이미지를 다시 시도합니다.</value>
+다른 이미지가 있으면 DSA가 내려받습니다.
+이 이미지를 다시 시도하려면 그 버전을 고르거나 지금 확인을 누르십시오.
+다음 DSA 버전도 이 이미지를 다시 시도합니다.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0}은(는) 시험 중으로 두며 문제의 원인이 아닙니다: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
     <value>이 컴퓨터에서 쓸 수 있는 이미지가 시작하지 못해 설치된 Android 이미지가 없습니다: {0}
-다시 시도하려면 버전을 고르거나 지금 확인을 누르십시오(또는 dsa android use {1} 실행). 다시 실패하면 dsa logs collect -o dsa-logs.zip으로 로그를 모아 그 파일을 보고에 첨부하십시오.</value>
+다시 시도하려면 버전을 고르거나 지금 확인을 누르십시오(또는 dsa android use {1} 실행).
+다시 실패하면 dsa logs collect -o dsa-logs.zip으로 로그를 모아 그 파일을 보고에 첨부하십시오.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
-    <value>설치된 Android 이미지가 없고 아직 설치할 이미지도 없습니다(지원: Android {0}). DSA가 계속 확인합니다.</value>
+    <value>설치된 Android 이미지가 없고 아직 설치할 이미지도 없습니다(지원: Android {0}).
+DSA가 계속 확인합니다.</value>
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
-    <value>Android {0}은(는) 전에 이 컴퓨터에서 시작하지 못했으며 다시 시도합니다. DSA가 지금 내려받아 다음에 Android를 시작할 때 쓰고, 다시 실패하면 되돌립니다.</value>
+    <value>Android {0}은(는) 전에 이 컴퓨터에서 시작하지 못했으며 다시 시도합니다.
+DSA가 지금 내려받아 다음에 Android를 시작할 때 씁니다.
+다시 실패하면 되돌립니다.</value>
   </data>
   <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
-    <value>Android {0}은(는) 전에 이 컴퓨터에서 시작하지 못했으며 다시 시도합니다. 이 컴퓨터에 남아 있어 다음에 Android를 시작할 때 쓰고, 다시 실패하면 되돌립니다.</value>
+    <value>Android {0}은(는) 전에 이 컴퓨터에서 시작하지 못했으며 다시 시도합니다.
+이 컴퓨터에 남아 있어 다음에 Android를 시작할 때 씁니다.
+다시 실패하면 되돌립니다.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
     <value>Android {0}이(가) 시작하지 못해({1}) Android {2}을(를) 다시 씁니다.
-Android {0}은(는) 이 컴퓨터에서 지웠습니다. 그 이미지나 더 새 빌드를 다시 설치해야 다시 시도합니다. 이미지 목록에 남아 있으면 새 DSA 버전이 시작되거나 그 버전을 다시 고를 때 DSA가 다시 내려받습니다.</value>
+Android {0}은(는) 이 컴퓨터에서 지웠습니다.
+그 이미지나 더 새 빌드를 다시 설치해야 다시 시도합니다.
+이미지 목록에 남아 있으면 새 DSA 버전이 시작되거나 그 버전을 다시 고를 때 DSA가 다시 내려받습니다.</value>
   </data>
   <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
     <value>Android {0}이(가) 시작하지 못했고({1}) 설치된 다른 이미지가 없습니다.
-다른 이미지가 있으면 DSA가 내려받습니다. Android {0}은(는) 이 컴퓨터에서 지웠으며, 그 이미지나 더 새 빌드를 다시 설치해야 다시 시도합니다.</value>
+다른 이미지가 있으면 DSA가 내려받습니다.
+Android {0}은(는) 이 컴퓨터에서 지웠으며, 그 이미지나 더 새 빌드를 다시 설치해야 다시 시도합니다.</value>
   </data>
   <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
-    <value>Android {0}을(를) 시험 중입니다. Android가 이 이미지로 시작을 마치면 계속 쓰고, 시작하지 못하면 되돌립니다.</value>
+    <value>Android {0}을(를) 시험 중입니다.
+Android가 이 이미지로 시작을 마치면 계속 쓰고, 시작하지 못하면 되돌립니다.</value>
   </data>
   <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
-    <value>시험 중인 Android {0}이(가) 시작하지 못했습니다({1}). 다음에 Android를 시작할 때 다시 시도하며, 더 새 이미지가 나오면 그것으로 바꿉니다.</value>
+    <value>시험 중인 Android {0}이(가) 시작하지 못했습니다({1}).
+다음에 Android를 시작할 때 다시 시도하며, 더 새 이미지가 나오면 그것으로 바꿉니다.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA를 {0}(으)로 업데이트했습니다.</value>
@@ -328,7 +360,8 @@ Android {0}은(는) 이 컴퓨터에서 지웠습니다. 그 이미지나 더 �
     <value>공유 메모리</value>
   </data>
   <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>여러 프로세스가 함께 쓰는 메모리입니다. 창 화면과 그래픽 버퍼가 여기에 들어갑니다. 쓰던 앱을 닫으면 풀립니다.</value>
+    <value>여러 프로세스가 함께 쓰는 메모리입니다. 창 화면과 그래픽 버퍼가 여기에 들어갑니다.
+쓰던 앱을 닫으면 풀립니다.</value>
   </data>
   <data name="Memory_Zram" xml:space="preserve">
     <value>압축 메모리</value>
@@ -820,7 +853,8 @@ DSA가 이미지를 만들 패키지를 다시 내려받지 못했으며, 나중
   </data>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>이 패키지의 Google Play 서비스는 이 Android에서 동작하지 않아 Google 로그인이 실패합니다.
-다음에 Android가 시작할 때 DSA가 이 Android용과 다음 Android 버전용 패키지를 다시 내려받아 뒤의 것에서 서비스를 가져옵니다. 지금 하려면 Google Play를 다시 설치하세요.
+다음에 Android가 시작할 때 DSA가 이 Android용과 다음 Android 버전용 패키지를 다시 내려받습니다.
+서비스는 뒤의 것에서 가져옵니다. 지금 하려면 Google Play를 다시 설치하세요.
 그때까지는 지금 이미지를 계속 쓰며, 내려받지 못하면 DSA가 나중에 다시 시도합니다.
 DSA는 내려받은 패키지를 보관하지 않습니다. 이미지를 만들면 바로 지웁니다.</value>
   </data>
@@ -1938,7 +1972,8 @@ Windows 설정의 앱 &gt; 설치된 앱에도 나옵니다.</value>
     <value>위쪽 끝의 제목 표시줄</value>
   </data>
   <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>전체 화면에서 포인터가 화면 위쪽 끝에 닿을 때 이 앱의 제목 표시줄을 보일지 정합니다. Alt를 누르면 언제나 나타나고, Esc를 누르면 사라집니다.</value>
+    <value>전체 화면에서 포인터가 화면 위쪽 끝에 닿을 때 이 앱의 제목 표시줄을 보일지 정합니다.
+Alt를 누르면 언제나 나타나고, Esc를 누르면 사라집니다.</value>
   </data>
   <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
     <value>기본값 따르기 (켜짐)</value>
@@ -2590,7 +2625,8 @@ Android 이미지, 빌드 속성, SELinux는 그대로입니다.</value>
     <value>루트 권한 요청을 승인하는 사람</value>
   </data>
   <data name="RootApprovalCard.Description" xml:space="preserve">
-    <value>이 계정만의 설정입니다. 본인만으로 바꾸려면 관리자 승인이 한 번 필요하고, 되돌릴 때는 필요하지 않습니다.</value>
+    <value>이 계정만의 설정입니다.
+본인만으로 바꾸려면 관리자 승인이 한 번 필요하고, 되돌릴 때는 필요하지 않습니다.</value>
   </data>
   <data name="RootApproval_Admin" xml:space="preserve">
     <value>관리자(기본)</value>
@@ -2605,10 +2641,12 @@ Android 이미지, 빌드 속성, SELinux는 그대로입니다.</value>
     <value>Android 앱의 루트 권한 요청을 누가 승인할지 고르세요. 나중에 이 페이지에서 바꿀 수 있습니다.</value>
   </data>
   <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
-    <value>요청마다 사용자 계정 컨트롤이 관리자에게 묻습니다. 다른 계정이 승인하면 이어서 Windows Hello로 본인인지 확인합니다.</value>
+    <value>요청마다 사용자 계정 컨트롤이 관리자에게 묻습니다.
+다른 계정이 승인하면 이어서 Windows Hello로 본인인지 확인합니다.</value>
   </data>
   <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
-    <value>요청마다 Windows Hello(또는 Windows 암호)로 본인인지만 확인합니다. 이 선택은 관리자가 한 번 승인합니다.</value>
+    <value>요청마다 Windows Hello(또는 Windows 암호)로 본인인지만 확인합니다.
+이 선택은 관리자가 한 번 승인합니다.</value>
   </data>
   <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
     <value>켜기</value>
@@ -2798,7 +2836,9 @@ Android가 설치를 거부합니다.</value>
     <value>대체 스토어</value>
   </data>
   <data name="AltStoresCard.Description" xml:space="preserve">
-    <value>DSA가 스토어를 공식 사이트에서 받아 서명한 곳을 확인한 뒤 다른 앱처럼 설치합니다. DSA에는 이 스토어들이 들어 있지 않으며, 각 이름은 그 소유자의 상표입니다. 설치한 스토어는 다른 앱처럼 앱 목록에 보이며, 지울 때도 앱 목록에서 지웁니다.</value>
+    <value>DSA가 스토어를 공식 사이트에서 받아 서명한 곳을 확인한 뒤 다른 앱처럼 설치합니다.
+DSA에는 이 스토어들이 들어 있지 않으며, 각 이름은 그 소유자의 상표입니다.
+설치한 스토어는 다른 앱처럼 앱 목록에 보이며, 지울 때도 앱 목록에서 지웁니다.</value>
   </data>
   <data name="AltStore_NotInstalled" xml:space="preserve">
     <value>설치되지 않음</value>
@@ -2943,8 +2983,10 @@ Android가 설치를 거부합니다.</value>
     <value>키 매핑</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
-    <value>터치만 받는 게임을 키보드와 마우스로 합니다. 게임을 열고 Ctrl+Shift+E를 누르거나 창 메뉴에서 키 매핑을 고르세요.
-게임 중에 Ctrl+Shift+K로 매핑을 켜고 끄며, Ctrl+Shift+H로 키 표시를 보이거나 감춥니다. 마우스 시점은 Ctrl+Shift+M로 켜고 끕니다.</value>
+    <value>터치만 받는 게임을 키보드와 마우스로 합니다.
+게임을 열고 Ctrl+Shift+E를 누르거나 창 메뉴에서 키 매핑을 고르세요.
+게임 중에 Ctrl+Shift+K로 매핑을 켜고 끄며, Ctrl+Shift+H로 키 표시를 보이거나 감춥니다.
+마우스 시점은 Ctrl+Shift+M로 켜고 끕니다.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>가져오기</value>

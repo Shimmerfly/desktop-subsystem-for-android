@@ -1650,7 +1650,8 @@ impl GuestLauncher for AndroidVmLauncher {
         match crate::disk_return::VolumeWatch::start(disk, changed) {
             Ok(watch) => self.volume_watch = Some(watch),
             Err(why) => eprintln!(
-                "{}: {why}; Android's free space follows the volume only when Android starts or                  reports",
+                "{}: {why}; Android's free space follows the volume only when Android starts or \
+                 reports",
                 self.id
             ),
         }

@@ -751,8 +751,7 @@ pub fn advanced(ctx: &Shared) -> gtk::Widget {
         let (ctx, show) = (ctx.clone(), show.clone());
         Combo::new(
             &tr("Who approves root requests"),
-            &tr("Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
-Switching to Only you needs an administrator's approval once; switching back needs none."),
+            &tr("Your own setting.\nAn administrator approves each request, and your own password follows when another account approved.\nWith Only you, your own password alone checks that it is you.\nSwitching to Only you needs an administrator's approval once; switching back needs none."),
             move |index| {
                 let Some(mode) = view::ROOT_APPROVALS.get(index as usize).copied() else {
                     return;

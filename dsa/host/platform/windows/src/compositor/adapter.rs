@@ -800,7 +800,8 @@ impl GfxBackend for NativeBackend {
         match (self.entry.set_display_callbacks)(target, frame, context) {
             0 => Ok(()),
             code => Err(format!(
-                "the graphics backend cannot present displays (dsa_gfx_set_display_callbacks2                  returned {code}); task windows stay empty"
+                "the graphics backend cannot present displays (dsa_gfx_set_display_callbacks2 \
+                 returned {code}); task windows stay empty"
             )),
         }
     }
