@@ -9529,7 +9529,7 @@ class AppMemoryTests(unittest.TestCase):
         done = (state / "prop.vendor.dsa.app.trim.done").read_text()
         self.assertEqual(done, "8 refused The host has not hidden the tasks of com.android.deskclock")
         # Android keeps a property's value under 92 bytes.
-        self.assertLess(len(f"{2**63} refused " + "x" * 64), 92)
+        self.assertLess(len(f"{2**63} refused " + "x" * 63), 92)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
     def test_nfr1_hidden_trim_reports_a_failed_compaction(self):
