@@ -1359,9 +1359,12 @@ fn nfr1_with_one_app_shown_a_trim_brings_the_cache_down_to_160_mib() {
         reclaimer.refaults(step * 20 * MIB);
     }
     assert_eq!(reclaimer.working_set_target_kb(), 160 * MIB);
-    // Settled, nothing read back: the cache above the allowance goes back at once.
+    // Settled, reading back only a little (8 MiB in the look, the app's background reading,
+    // which neither raises the target nor lets it fall): the cache above the allowance goes back
+    // at once. A look that reads nothing back would let the target fall a step below it first.
     reclaimer.tasks_seen(secs(120), 1, 1);
-    reclaimer.refaults(200 * MIB);
+    reclaimer.refaults(208 * MIB);
+    assert_eq!(reclaimer.working_set_target_kb(), 160 * MIB);
     assert_eq!(
         reclaimer.decide_under(secs(120), 1, &memory(2600, 448), false),
         Some(Reason::Gradual)
