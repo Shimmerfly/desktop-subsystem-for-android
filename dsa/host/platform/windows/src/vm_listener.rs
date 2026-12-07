@@ -481,6 +481,36 @@ mod tests {
         assert_eq!(steps.recv_timeout(WAIT), Ok(Step::Ended));
     }
 
+    /// The compositor's graphics listeners start before the window manager has heard which VM
+    /// runs, so their first accept waits for the VM and only then fails for it. That failure is
+    /// counted against the VM the bind was for. Counted against the VM the slot held when the
+    /// accept began (none), it was tried again at once: each listener bound twice for the same
+    /// VM at every start.
+    #[test]
+    fn nfr3_a_listener_that_waited_for_the_vm_and_cannot_bind_for_it_does_not_bind_again() {
+        let slot = VmIdSlot::default();
+        let binds = Binds::default();
+        let listener = VmBoundListener::new(slot.clone(), binds.bind());
+        let closer = listener.closer();
+        let (steps, _kept) = serve(listener);
+
+        assert!(
+            steps.recv_timeout(QUIET).is_err(),
+            "nothing to bind for yet"
+        );
+        slot.set(Some(id(1)));
+        assert_eq!(steps.recv_timeout(WAIT), Ok(Step::Failed));
+        assert!(steps.recv_timeout(QUIET).is_err());
+        assert_eq!(
+            binds.failed.load(Ordering::SeqCst),
+            1,
+            "the listener bound again for the VM it had just failed for"
+        );
+        closer.close();
+        assert_eq!(steps.recv_timeout(WAIT), Ok(Step::Closed));
+        assert_eq!(steps.recv_timeout(WAIT), Ok(Step::Ended));
+    }
+
     #[test]
     fn nfr3_a_listener_waiting_after_a_failure_ends_on_its_closer() {
         let slot = VmIdSlot::with(Some(id(1)));
