@@ -1125,9 +1125,12 @@ mod tests {
             let title = dsa_host_core::ui_text::caption::starting_android_title(language);
             assert!(text.contains(&format!("={title}\n")), "{language:?}");
         }
-        // The robot head, drawn from core's geometry.
+        // The robot head, drawn from core's geometry. The entry holds the path as a desktop
+        // entry string, with a backslash written as two (a Windows temporary folder has them),
+        // so it is compared as a desktop reads it back.
         let icon = boot_splash_icon_path(&folders.icons);
-        assert!(text.contains(&format!("\nIcon={}\n", icon.display())));
+        let named = name_and_icon(&text).1;
+        assert_eq!(named.as_deref(), Some(&*icon.to_string_lossy()));
         assert_eq!(
             fs::read_to_string(&icon).unwrap(),
             dsa_host_core::compositor::robot_head::svg()
