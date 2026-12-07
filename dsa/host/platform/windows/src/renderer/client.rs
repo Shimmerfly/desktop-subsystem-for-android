@@ -234,8 +234,11 @@ impl Drop for AdoptedChild {
         // is ended.
         if self.exited().is_none() {
             self.kill();
-            // SAFETY: a process handle of ours with SYNCHRONIZE.
-            unsafe { WaitForSingleObject(self.process.0, 5000) };
+            let deadline = crate::stop_event::deadline_after(Some(Duration::from_secs(5)));
+            crate::stop_event::wait_until_deadline(deadline, |millis| {
+                // SAFETY: a process handle of ours with SYNCHRONIZE.
+                unsafe { WaitForSingleObject(self.process.0, millis) }
+            });
         }
     }
 }

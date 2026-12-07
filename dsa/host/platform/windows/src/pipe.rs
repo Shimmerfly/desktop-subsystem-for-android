@@ -636,19 +636,12 @@ impl PipeStarts {
             return false;
         };
         let _closing = stop.close_on_stop(stopped.closer());
-        loop {
-            let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-            match stopped.wait_with(event.0, left) {
-                Ok(Woken::Signalled) => return true,
-                // Windows ends a timed wait on its clock tick, counted from the tick before the
-                // wait began, so it can end up to a tick before `deadline` on the clock the
-                // caller set it by. Until the deadline the pipe may still come: the rest is
-                // waited for on the same event.
-                Ok(Woken::TimedOut)
-                    if deadline.is_some_and(|deadline| Instant::now() < deadline) => {}
-                _ => return false,
-            }
-        }
+        // It times out only once the deadline has passed, though Windows ends a timed wait on
+        // its clock tick, which can come before it.
+        matches!(
+            stopped.wait_with_until(event.0, deadline),
+            Ok(Woken::Signalled)
+        )
     }
 }
 
@@ -700,11 +693,9 @@ impl LocalListener for NamedPipeListener {
                     // A client connected between creation and this call.
                     Some(code) if code == ERROR_PIPE_CONNECTED as i32 => {}
                     Some(code) if code == ERROR_IO_PENDING as i32 => {
-                        // Sleeps until a client connects, the time passes or the closer is
-                        // used.
-                        let left = deadline
-                            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
-                        let woken = self.stop.wait_with(event.0, left)?;
+                        // Sleeps until a client connects, the deadline passes or the closer
+                        // is used.
+                        let woken = self.stop.wait_with_until(event.0, deadline)?;
                         if woken != Woken::Signalled {
                             let mut ignored = 0u32;
                             // SAFETY: cancel and wait for this operation before reusing

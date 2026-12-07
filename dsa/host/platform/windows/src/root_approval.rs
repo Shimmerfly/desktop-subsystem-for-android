@@ -707,9 +707,12 @@ mod os {
                 return false;
             }
         };
-        let wait = SCREEN_READER_WAIT.as_millis() as u32;
-        // SAFETY: a process handle the call above returned and `process` owns.
-        if unsafe { WaitForSingleObject(process.0, wait) } != WAIT_OBJECT_0 {
+        let deadline = crate::stop_event::deadline_after(Some(SCREEN_READER_WAIT));
+        let ended = crate::stop_event::wait_until_deadline(deadline, |millis| {
+            // SAFETY: a process handle the call above returned and `process` owns.
+            unsafe { WaitForSingleObject(process.0, millis) }
+        });
+        if ended != WAIT_OBJECT_0 {
             // SAFETY: the same handle; ending an ended process does nothing.
             unsafe { TerminateProcess(process.0, exit::FAILED) };
             eprintln!(

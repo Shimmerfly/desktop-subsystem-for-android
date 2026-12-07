@@ -31,6 +31,9 @@ const HCS_E_ACCESS_DENIED: HRESULT = 0x8037_011B_u32 as HRESULT;
 /// `HCS_E_SYSTEM_NOT_FOUND`: HCS has no compute system by that name.
 const HCS_E_SYSTEM_NOT_FOUND: HRESULT = 0xC037_010E_u32 as HRESULT;
 
+/// `HCS_E_OPERATION_TIMEOUT`: a wait for an operation's result ran out of time first.
+const HCS_E_OPERATION_TIMEOUT: HRESULT = 0x8037_0118_u32 as HRESULT;
+
 /// `GENERIC_ALL`: what the service asks for when it opens a VM it made before.
 const GENERIC_ALL: u32 = 0x1000_0000;
 
@@ -204,11 +207,8 @@ fn take_string(text: PWSTR) -> String {
     result
 }
 
-fn millis(timeout: Duration) -> u32 {
-    timeout.as_millis().min(u32::MAX as u128 - 1) as u32
-}
-
-/// Runs one HCS call that completes through an operation, and waits for its result.
+/// Runs one HCS call that completes through an operation, and waits at most `timeout` for its
+/// result.
 fn run_operation(
     api: &Api,
     what: &'static str,
@@ -233,9 +233,19 @@ fn run_operation(
         })
     } else {
         let mut document: PWSTR = std::ptr::null_mut();
-        // SAFETY: a live operation and an out pointer for the result document.
-        let hresult =
-            unsafe { (api.wait_for_operation_result)(operation, millis(timeout), &mut document) };
+        // The operation runs on while a wait for it times out, so a wait that Windows ends on
+        // its clock tick before the deadline is followed by one for the rest.
+        let deadline = crate::stop_event::deadline_after(Some(timeout));
+        let hresult = crate::stop_event::wait_until_deadline_for(
+            deadline,
+            |millis| {
+                // What an earlier wait that timed out left is freed before the next.
+                take_string(std::mem::replace(&mut document, std::ptr::null_mut()));
+                // SAFETY: a live operation and an out pointer for the result document.
+                unsafe { (api.wait_for_operation_result)(operation, millis, &mut document) }
+            },
+            |hresult| *hresult == HCS_E_OPERATION_TIMEOUT,
+        );
         let detail = take_string(document);
         if hresult < 0 {
             Err(HcsError::Call {
