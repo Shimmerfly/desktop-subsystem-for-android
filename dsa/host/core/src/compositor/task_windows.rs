@@ -3519,15 +3519,20 @@ mod tests {
             windows.window_resized(1, (900, 1000), now),
             vec![resize(true)]
         );
-        assert_eq!(windows.reconfigures(now), vec![]);
+        // The window does not hold its size here, so its task also hears the size it turns to
+        // for an activity of the other orientation, which this test does not look at.
+        assert_eq!(but_turn_sizes(windows.reconfigures(now)), vec![]);
         windows.apply(&TaskEvent::Updated(task(1, "Clock", 900, 1000)));
-        assert_eq!(windows.reconfigures(now), vec![resize(false)]);
-        assert_eq!(windows.reconfigures(now), vec![]);
+        assert_eq!(
+            but_turn_sizes(windows.reconfigures(now)),
+            vec![resize(false)]
+        );
+        assert_eq!(but_turn_sizes(windows.reconfigures(now)), vec![]);
         // Nothing is asked for a window the user closed.
         windows.window_resized(1, (700, 1000), now);
         windows.apply(&TaskEvent::Updated(task(1, "Clock", 700, 1000)));
         windows.user_closed(1);
-        assert_eq!(windows.reconfigures(now), vec![]);
+        assert_eq!(but_turn_sizes(windows.reconfigures(now)), vec![]);
     }
 
     #[test]
@@ -3592,7 +3597,9 @@ mod tests {
         assert_eq!(windows.tick(again + SETTLE * 2), vec![]);
         assert_eq!(windows.reconfigures(again + SETTLE * 2), vec![]);
 
-        // A window that does not keep its size takes its task's at once, as before.
+        // A window that does not keep its size takes its task's at once, as before. Such a
+        // window may turn, so its task also hears the size it turns to, which a held one above
+        // never does; that size is not what this test looks at.
         let mut windows = TaskWindows::new();
         windows.apply(&TaskEvent::Updated(task(1, "Clock", 1270, 1009)));
         windows.window_held(1, true);
@@ -3604,7 +3611,7 @@ mod tests {
             height: 1009
         }));
         assert_eq!(
-            windows.reconfigures(again),
+            but_turn_sizes(windows.reconfigures(again)),
             vec![resize((1270, 1009), false)]
         );
     }
@@ -4195,7 +4202,9 @@ mod tests {
                 end_width: 172,
             }]
         );
-        assert_eq!(windows.reconfigures(now), vec![]);
+        // The size the task turns to for an activity of the other orientation goes out with
+        // the window's size; this test looks at the inset alone.
+        assert_eq!(but_turn_sizes(windows.reconfigures(now)), vec![]);
         // Then the move: the window shows the task at 164 per 130, and the same band is fewer
         // of the task's pixels. The inset is given again without the band changing.
         let (_, requests) = windows.window_dpi(1, 120);
@@ -4210,7 +4219,7 @@ mod tests {
             }]
         );
         // Once.
-        assert_eq!(windows.reconfigures(now), vec![]);
+        assert_eq!(but_turn_sizes(windows.reconfigures(now)), vec![]);
         // A band reported at the new scale is converted at it, and not given again.
         assert_eq!(
             windows.window_caption(1, band),
@@ -4221,7 +4230,7 @@ mod tests {
                 end_width: 136,
             }]
         );
-        assert_eq!(windows.reconfigures(now), vec![]);
+        assert_eq!(but_turn_sizes(windows.reconfigures(now)), vec![]);
         // A closed window's band is forgotten: the task's next window has its own.
         windows.apply(&TaskEvent::Removed { task_id: 1 });
         windows.apply(&TaskEvent::Updated(notes));
@@ -4233,7 +4242,7 @@ mod tests {
                 .any(|request| matches!(request, TaskRequest::SetCaption { .. })),
             "{requests:?}"
         );
-        assert_eq!(windows.reconfigures(now), vec![]);
+        assert_eq!(but_turn_sizes(windows.reconfigures(now)), vec![]);
     }
 
     #[test]
@@ -4485,7 +4494,9 @@ mod tests {
         let mut windows = TaskWindows::new();
         let changes = windows.apply(&TaskEvent::Updated(portrait_app(1, 600, 1000)));
         assert!(matches!(changes[0], WindowChange::Open { .. }));
-        assert!(windows.reconfigures(Instant::now()).is_empty());
+        // Nothing but the size it turns to for an activity of the other orientation, which
+        // every window that may turn tells its task when it opens.
+        assert!(but_turn_sizes(windows.reconfigures(Instant::now())).is_empty());
     }
 
     #[test]
@@ -4645,9 +4656,10 @@ mod tests {
             windows.window_caption(1, band),
             vec![given(CaptionBand::default())]
         );
-        // The band comes back when the app shows its bars again.
+        // The band comes back when the app shows its bars again. The window may turn again
+        // then, and its task hears the size it turns to, which this test does not look at.
         windows.apply(&updated(1, "Shorts"));
-        assert_eq!(windows.reconfigures(now), vec![given(band)]);
+        assert_eq!(but_turn_sizes(windows.reconfigures(now)), vec![given(band)]);
         // Set to the whole screen, the same request fills the monitor.
         windows.apply(&TaskEvent::Updated(immersive));
         windows.reconfigures(now);
@@ -4704,8 +4716,9 @@ mod tests {
         let now = Instant::now();
         let mut windows = TaskWindows::new();
         windows.apply(&updated(1, "Player"));
-        // The default fills the screen, which the guest does without being told.
-        assert!(windows.reconfigures(now).is_empty());
+        // The default fills the screen, which the guest does without being told. The size the
+        // task turns to for an activity of the other orientation is told as the window opens.
+        assert!(but_turn_sizes(windows.reconfigures(now)).is_empty());
         let package = windows.package_of(1).unwrap().to_string();
         windows.set_app_windows(&[AppWindowSettings {
             package_name: package.clone(),
@@ -4936,6 +4949,16 @@ mod tests {
             .iter()
             .filter(|request| matches!(request, TaskRequest::SetTurnSize { .. }))
             .cloned()
+            .collect()
+    }
+
+    /// `requests` without the sizes each task is told to take when an activity of the other
+    /// orientation starts on it. Every window that may turn hears one when it opens and when
+    /// its size changes; the tests of other requests leave them to the tests of the turn.
+    fn but_turn_sizes(requests: Vec<TaskRequest>) -> Vec<TaskRequest> {
+        requests
+            .into_iter()
+            .filter(|request| !matches!(request, TaskRequest::SetTurnSize { .. }))
             .collect()
     }
 
@@ -6272,14 +6295,35 @@ mod tests {
         let mut first = flo(false);
         first.forced_density_available = false;
         assert_eq!(windows.apply(&TaskEvent::Updated(first.clone())), vec![]);
+        // The guest first hears the app lists the user's settings make (they come with the
+        // first look after the settings are known), then the density, before the size.
         let requests = windows.reconfigures(Instant::now());
-        assert_eq!(
-            requests.first(),
-            Some(&TaskRequest::SetDensity {
-                task_id: 1,
-                density_dpi: 164,
-                forced: true,
-            }),
+        let density_at = requests.iter().position(|request| {
+            *request
+                == TaskRequest::SetDensity {
+                    task_id: 1,
+                    density_dpi: 164,
+                    forced: true,
+                }
+        });
+        let size_at = requests.iter().position(|request| {
+            matches!(
+                request,
+                TaskRequest::Resize {
+                    task_id: 1,
+                    live: false,
+                    ..
+                }
+            )
+        });
+        assert!(
+            matches!((density_at, size_at), (Some(d), Some(s)) if d < s),
+            "{requests:?}"
+        );
+        assert!(
+            !requests
+                .iter()
+                .any(|request| matches!(request, TaskRequest::SetDensity { forced: false, .. })),
             "{requests:?}"
         );
         let mut taken = first.clone();

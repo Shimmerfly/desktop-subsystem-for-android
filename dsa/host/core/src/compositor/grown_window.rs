@@ -657,9 +657,9 @@ mod tests {
     #[test]
     fn fr4_a_size_limited_maximise_shows_the_limited_frame_as_before_once_it_comes() {
         // The secondary monitor's 2560x1380 work area is beyond the 2400 pixels the guest can
-        // draw: while the answer is pending the last frame stays in place with the rest filled;
-        // the guest's answer at its limit is then shown as before, in the middle, the strips
-        // beside it filled.
+        // draw: while the answer is pending the last frame is at the window's top left with the
+        // rest filled, as for any maximise; the guest's answer at its limit is then shown as
+        // before, in the middle, the strips beside it filled.
         let old = rect(-2000, 300, 1140, 836);
         let new = rect(-2560, 0, 2560, 1380);
         let mut follow = FrameFollow::new(old.size);
@@ -669,7 +669,8 @@ mod tests {
         follow.view_taken(new.size);
         follow.grew(old, new, top_left(old.size));
         let in_place = follow.in_place().unwrap();
-        assert_eq!(in_place.placement.origin, (560, 300));
+        assert_eq!(in_place.placement.origin, (0, 0));
+        assert!(covers_the_window_once(&in_place));
         follow.frame_arrived((2400, 1380));
         assert_eq!(follow.in_place(), None);
         let placed = shown_frame_placement((2400, 1380), new.size, (1, 1), true, false);
