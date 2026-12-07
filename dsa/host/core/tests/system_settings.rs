@@ -1296,7 +1296,13 @@ fn fr44_a_controller_that_comes_and_goes_reaches_the_games_page() {
         .unwrap()
         .push((pad(), GamepadState::default()));
     host.ear.arrived();
-    assert_eq!(watched(&mut changes, 1).controllers[0].info, pad());
+    // The page shows what it lists of a controller: its name, the pad Android knows it by and
+    // whether it rumbles. Its USB vendor and product IDs go only to Android's input device.
+    let (listed, plugged) = (watched(&mut changes, 1).controllers[0].info.clone(), pad());
+    assert_eq!(
+        (listed.pad_id, listed.name, listed.rumble),
+        (plugged.pad_id, plugged.name, plugged.rumble)
+    );
     // Unplugged: the page's list is empty again.
     pads.now.lock().unwrap().clear();
     host.ear.arrived();
