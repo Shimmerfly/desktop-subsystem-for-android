@@ -1585,10 +1585,12 @@ fn fr26_bluetooth_advertising_data_reads_as_scanners_read_it() {
     let wide = Uuid::parse("6e400001-b5a3-f393-e0a9-e50e24dcca9e").unwrap();
     let mut data = vec![2, 0x01, 0x06, 5, 0x03, 0x0f, 0x18, 0x0d, 0x18, 17, 0x07];
     data.extend(wide.0.iter().rev());
-    data.extend([3, 0xff, 0x4c]);
+    // Manufacturer data that is whole: the type and a company identifier of two bytes.
+    data.extend([3, 0xff, 0x4c, 0x00]);
     let sections = ad_sections(&data);
     assert_eq!(sections.len(), 4);
     assert_eq!(sections[0], (0x01, vec![0x06]));
+    assert_eq!(sections[3], (0xff, vec![0x4c, 0x00]));
     assert_eq!(
         advertised_services(&sections),
         vec![Uuid::from_short(0x180f), Uuid::from_short(0x180d), wide]
