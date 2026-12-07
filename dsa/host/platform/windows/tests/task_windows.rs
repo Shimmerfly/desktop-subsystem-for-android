@@ -96,6 +96,10 @@ type Started = Arc<Mutex<Vec<(String, Option<AppInfo>)>>>;
 /// thread it said so on.
 type FirstWindows = Arc<Mutex<Vec<(String, u32)>>>;
 
+/// Each client size a task window reported that the window manager took, in order: the task,
+/// the size, and the requests that size asked of the guest.
+type Sizes = Arc<Mutex<Vec<(i32, (u32, u32), Vec<TaskRequest>)>>>;
+
 /// Starts each app's window host on a thread of this process.
 struct InProcessHosts {
     connector: MemoryConnector,
@@ -169,6 +173,10 @@ struct Running {
     bell: Bell,
     /// Rung after a window host listed its windows, and by nothing a test does itself.
     listed: Bell,
+    /// The sizes the window manager took from the task windows ([`Running::bell`] rings).
+    sizes: Sizes,
+    /// Rung after the window manager noted a GPU reset, and by nothing else.
+    gpu_reset_seen: Bell,
     stop: Stop,
     thread: Option<thread::JoinHandle<()>>,
     service: Option<RunningService>,
@@ -204,6 +212,47 @@ impl Running {
     /// rings. `check` must not change what rings the bell, or it wakes its own wait.
     fn wait_for<T>(&self, what: &str, check: impl FnMut() -> Option<T>) -> T {
         wait_on(&self.bell, what, check)
+    }
+
+    /// Waits until every request the task window `hwnd` of `task_id` made as it opened has
+    /// reached the guest: the window manager has taken the client size the window opened at,
+    /// and the guest has each request that size asked for. A request the window makes after
+    /// this is one a test caused.
+    fn wait_for_opening(&self, task_id: i32, hwnd: isize) {
+        let (width, height) = client_size(hwnd);
+        let opened = (width as u32, height as u32);
+        let asked = self.wait_for(
+            "the window manager to take the size the window opened at",
+            || {
+                self.sizes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(id, size, _)| *id == task_id && *size == opened)
+                    .map(|(_, _, asked)| asked.clone())
+            },
+        );
+        self.wait_for(
+            "the requests the window made opening to reach the guest",
+            || {
+                let requests = self.android.requests.lock().unwrap();
+                asked
+                    .iter()
+                    .all(|request| requests.contains(request))
+                    .then_some(())
+            },
+        );
+    }
+
+    /// Waits until the window manager has noted a GPU reset since the test began.
+    fn wait_for_gpu_reset_seen(&self) {
+        let mut seen = 0;
+        self.gpu_reset_seen
+            .wait_until(&mut seen, Some(Instant::now() + WAIT));
+        assert_ne!(
+            seen, 0,
+            "timed out waiting for the window manager to note the GPU reset"
+        );
     }
 }
 
@@ -355,6 +404,15 @@ fn start_with(
         compositor = compositor.with_touch_gestures(setup);
     }
     compositor.ring_when_listed(&bell);
+    let sizes: Sizes = Arc::default();
+    let sized = (Arc::clone(&sizes), bell.clone());
+    compositor = compositor.with_window_sized(Arc::new(move |task_id, size, asked| {
+        let (sizes, bell) = &sized;
+        sizes.lock().unwrap().push((task_id, size, asked.to_vec()));
+        bell.ring();
+    }));
+    let gpu_reset_seen = Bell::new();
+    compositor.ring_when_gpu_reset_seen(&gpu_reset_seen);
     let stop = Stop::new();
     let flag = stop.clone();
     let thread = thread::spawn(move || compositor.run(flag));
@@ -370,6 +428,8 @@ fn start_with(
         first_windows,
         bell,
         listed,
+        sizes,
+        gpu_reset_seen,
         stop,
         thread: Some(thread),
         service: Some(service),
@@ -1105,7 +1165,7 @@ fn fr4_a_live_resize_ends_with_the_guest_asked_for_the_last_size() {
     let open = windows_of(&running, 1);
 
     // Only the requests the drag makes count, not the ones the window made opening.
-    thread::sleep(Duration::from_millis(200));
+    running.wait_for_opening(1, open[0].hwnd);
     let before = resizes(&running);
     let started = Instant::now();
     for step in 0..60 {
@@ -1156,7 +1216,7 @@ fn fr4_a_dragged_window_resizes_its_task_live_and_reconfigures_it_when_let_go() 
     let hwnd = open[0].hwnd as HWND;
 
     // Only the requests the drag makes count, not the ones the window made opening.
-    thread::sleep(Duration::from_millis(200));
+    running.wait_for_opening(1, open[0].hwnd);
     let before = running.android.requests.lock().unwrap().len();
     // Windows' sizing loop starts as the user takes hold of the window's edge, and each step
     // of the drag says which edge moves (WM_SIZING): that is when the drag begins.
@@ -1281,7 +1341,7 @@ fn fr4_a_maximised_task_window_shows_its_task_1_to_1_without_a_new_texture_or_a_
     });
 
     // Only the requests the maximise makes count, not the ones the window made opening.
-    thread::sleep(Duration::from_millis(200));
+    running.wait_for_opening(1, hwnd);
     let before = running.android.requests.lock().unwrap().len();
     let normal = client_size(hwnd);
     unsafe { ShowWindow(hwnd as HWND, SW_MAXIMIZE) };
@@ -1381,7 +1441,8 @@ fn fr4_a_window_maximised_with_a_guest_larger_than_its_monitor_fills_the_work_ar
         sink.frame(3, (width as u32, height as u32));
     }
 
-    thread::sleep(Duration::from_millis(200));
+    // Only the requests the maximise makes count, not the ones the window made opening.
+    running.wait_for_opening(1, hwnd);
     let before = running.android.requests.lock().unwrap().len();
     let normal = client_size(hwnd);
     unsafe { ShowWindow(hwnd as HWND, SW_MAXIMIZE) };
@@ -1593,7 +1654,7 @@ fn nfr5_every_input_of_a_window_taken_over_after_a_gpu_reset_reaches_the_new_tas
     // A GPU reset, which the renderer tells and the window manager looks at; then the app's
     // task ends because of it, and the window stays for the app's next task.
     presenter.lose_device();
-    thread::sleep(Duration::from_secs(2));
+    running.wait_for_gpu_reset_seen();
     running.android.publish(TaskEvent::Removed { task_id: 9 });
     running.wait_for("the app to be started again", || {
         running
@@ -2496,6 +2557,209 @@ mod real_input {
         }
     }
 
+    /// The desktop's events that say what the real input tests wait for may have changed: a
+    /// new foreground window, a window shown, hidden, cloaked, uncloaked, moved, reordered,
+    /// minimized or gone (`SetWinEventHook`, as the window manager hears covers), and a
+    /// changed system setting (`WM_SETTINGCHANGE`, which Windows broadcasts when the touch
+    /// gestures are written with `SPIF_SENDCHANGE`). They are heard on a thread of their own,
+    /// whose message loop the hooks and its hidden window need, and set an event the test
+    /// waits on.
+    struct DesktopEvents {
+        /// Set (auto-reset) on each of those events.
+        changed: windows_sys::Win32::Foundation::HANDLE,
+        thread_id: u32,
+        thread: Option<thread::JoinHandle<()>>,
+    }
+
+    /// The events [`DesktopEvents`] hears, as `SetWinEventHook` ranges.
+    const DESKTOP_EVENTS: [(u32, u32); 6] = {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
+            EVENT_OBJECT_REORDER, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_DESKTOPSWITCH,
+            EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+        };
+        [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            (EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH),
+            // Destroyed, shown, hidden and reordered are four numbers in a row.
+            (EVENT_OBJECT_DESTROY, EVENT_OBJECT_REORDER),
+            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ]
+    };
+
+    thread_local! {
+        /// The event the hook thread's callbacks set.
+        static DESKTOP_CHANGED: std::cell::Cell<windows_sys::Win32::Foundation::HANDLE> =
+            const { std::cell::Cell::new(std::ptr::null_mut()) };
+    }
+
+    unsafe extern "system" fn desktop_event(
+        _hook: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK,
+        _event: u32,
+        hwnd: HWND,
+        id_object: i32,
+        id_child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_WINDOW};
+        // A window's own events, not those of its caret, cursor or controls' parts.
+        if id_object != OBJID_WINDOW || id_child != CHILDID_SELF as i32 || hwnd.is_null() {
+            return;
+        }
+        windows_sys::Win32::System::Threading::SetEvent(DESKTOP_CHANGED.with(|c| c.get()));
+    }
+
+    unsafe extern "system" fn settings_window(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_SETTINGCHANGE};
+        if message == WM_SETTINGCHANGE {
+            windows_sys::Win32::System::Threading::SetEvent(DESKTOP_CHANGED.with(|c| c.get()));
+        }
+        DefWindowProcW(hwnd, message, wparam, lparam)
+    }
+
+    impl DesktopEvents {
+        /// Starts hearing the events; returns once they are heard, so nothing after this call
+        /// is missed.
+        fn start() -> DesktopEvents {
+            use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentThreadId};
+            use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, PeekMessageW,
+                RegisterClassW, TranslateMessage, MSG, PM_NOREMOVE, WINEVENT_OUTOFCONTEXT,
+                WNDCLASSW, WS_POPUP,
+            };
+            // SAFETY: an unnamed auto-reset event, closed when this is dropped.
+            let changed = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+            assert!(!changed.is_null(), "{}", std::io::Error::last_os_error());
+            let event = changed as usize;
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let thread = thread::spawn(move || {
+                let changed = event as windows_sys::Win32::Foundation::HANDLE;
+                DESKTOP_CHANGED.with(|c| c.set(changed));
+                let class: Vec<u16> = "DsaTestDesktopEvents\0".encode_utf16().collect();
+                // SAFETY: hooks and a hidden top-level window of this thread (only a top-level
+                // window hears a broadcast), undone before the thread ends. Its class is
+                // registered once per process; a second registration fails harmlessly.
+                unsafe {
+                    let mut message: MSG = std::mem::zeroed();
+                    // Makes this thread's message queue, so the quit can be posted at once.
+                    PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+                    let mut window_class: WNDCLASSW = std::mem::zeroed();
+                    window_class.lpfnWndProc = Some(settings_window);
+                    window_class.lpszClassName = class.as_ptr();
+                    RegisterClassW(&window_class);
+                    let window = CreateWindowExW(
+                        0,
+                        class.as_ptr(),
+                        class.as_ptr(),
+                        WS_POPUP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                    );
+                    let hooks: Vec<_> = DESKTOP_EVENTS
+                        .iter()
+                        .map(|(first, last)| {
+                            SetWinEventHook(
+                                *first,
+                                *last,
+                                std::ptr::null_mut(),
+                                Some(desktop_event),
+                                0,
+                                0,
+                                WINEVENT_OUTOFCONTEXT,
+                            )
+                        })
+                        .collect();
+                    let heard = !window.is_null() && hooks.iter().all(|hook| !hook.is_null());
+                    let _ = ready_tx.send((GetCurrentThreadId(), heard));
+                    if heard {
+                        while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                            TranslateMessage(&message);
+                            DispatchMessageW(&message);
+                        }
+                    }
+                    for hook in hooks.into_iter().filter(|hook| !hook.is_null()) {
+                        UnhookWinEvent(hook);
+                    }
+                    if !window.is_null() {
+                        DestroyWindow(window);
+                    }
+                }
+            });
+            let (thread_id, heard) = ready_rx
+                .recv()
+                .expect("the desktop events' thread ended before it said it was ready");
+            let events = DesktopEvents {
+                changed,
+                thread_id,
+                thread: Some(thread),
+            };
+            assert!(
+                heard,
+                "the desktop's events cannot be heard on this machine: {}",
+                std::io::Error::last_os_error()
+            );
+            events
+        }
+
+        /// Waits until the desktop's next event or `until`, whichever comes first, handling
+        /// this thread's own window messages meanwhile (a window the test made answers the
+        /// setting's broadcast too). True when an event came.
+        fn wait(&self, until: Instant) -> bool {
+            use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                MsgWaitForMultipleObjects, QS_ALLINPUT,
+            };
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                let millis = left.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+                // SAFETY: waits on an event this owns, or on this thread's messages.
+                let woke =
+                    unsafe { MsgWaitForMultipleObjects(1, &self.changed, 0, millis, QS_ALLINPUT) };
+                pump_messages();
+                if woke == WAIT_OBJECT_0 {
+                    return true;
+                }
+                // A message of this thread's own was handled; the desktop has not spoken yet.
+                if woke != WAIT_OBJECT_0 + 1 || Instant::now() >= until {
+                    return false;
+                }
+            }
+        }
+    }
+
+    impl Drop for DesktopEvents {
+        fn drop(&mut self) {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+            // SAFETY: ends the thread's message loop, then closes the event it no longer sets.
+            unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+            unsafe { CloseHandle(self.changed) };
+        }
+    }
+
+    /// How long a try to bring a window to the front ([`bring_to_front`]) is given before the
+    /// next, stronger one (which in the end ends a shell program). The window is looked at
+    /// again on each of the desktop's events meanwhile; this only says when a try that has not
+    /// worked yet counts as failed, which no event can say.
+    const TRY_ANSWER: Duration = Duration::from_millis(500);
+
     /// A task window on top of every other window, at the top left of its monitor's work
     /// area so the whole window is on the screen, and where its client area begins on the
     /// screen, once the window is the one under `points` (client points). A point counts as
@@ -2511,6 +2775,8 @@ mod real_input {
         let open = windows_of(running, 1);
         let hwnd = open[0].hwnd as HWND;
         let (_, work) = window_and_work_area(open[0].hwnd);
+        // Heard from before the move, so no change after it is missed.
+        let desktop = DesktopEvents::start();
         unsafe { SetWindowPos(hwnd, HWND_TOPMOST, work.left, work.top, 0, 0, SWP_NOSIZE) };
         let under = |origin: POINT, point: (i32, i32)| -> HWND {
             unsafe { WindowFromPoint(on_screen(origin, point)) }
@@ -2532,7 +2798,7 @@ mod real_input {
             }
             if Instant::now() >= next_try {
                 tries += 1;
-                next_try = Instant::now() + Duration::from_millis(500);
+                next_try = Instant::now() + TRY_ANSWER;
                 bring_to_front(hwnd, covers.first().copied(), tries);
             }
             if Instant::now() >= deadline {
@@ -2567,7 +2833,8 @@ mod real_input {
                     work.bottom,
                 );
             }
-            thread::sleep(Duration::from_millis(20));
+            // Looked at again when the desktop changes, or when the next try is due.
+            desktop.wait(next_try.min(deadline));
         }
     }
 
@@ -2578,9 +2845,11 @@ mod real_input {
     /// foreground without covering the contacts. A shell window that keeps the foreground is
     /// closed with Escape and then ended, as in [`bring_to_front`].
     fn window_in_front(running: &Running, points: &[(i32, i32)]) -> (HWND, POINT) {
+        let desktop = DesktopEvents::start();
         let (hwnd, origin) = window_on_top(running, points);
         let deadline = Instant::now() + WAIT;
         let mut tries = 0u32;
+        let mut next_try = Instant::now();
         loop {
             let foreground = unsafe { GetForegroundWindow() };
             let root = if foreground.is_null() {
@@ -2597,12 +2866,17 @@ mod real_input {
                 describe_window(hwnd),
                 describe_window(foreground)
             );
-            tries += 1;
-            // window_on_top has tried three times already, so a shell window that holds the
-            // foreground now is ended unless Escape closes it.
-            let holder = (!root.is_null()).then_some(root);
-            bring_to_front(hwnd, holder, tries + 2);
-            thread::sleep(Duration::from_millis(500));
+            if Instant::now() >= next_try {
+                tries += 1;
+                next_try = Instant::now() + TRY_ANSWER;
+                // window_on_top has tried three times already, so a shell window that holds
+                // the foreground now is ended unless Escape closes it.
+                let holder = (!root.is_null()).then_some(root);
+                bring_to_front(hwnd, holder, tries + 2);
+            }
+            // Looked at again when the foreground or another window changes, or when the
+            // next try is due.
+            desktop.wait(next_try.min(deadline));
         }
     }
 
@@ -3089,7 +3363,12 @@ mod real_input {
         }
     }
 
+    /// Waits until the touch gesture setting reads as `wanted` says, reading it again each
+    /// time Windows says a system setting changed: the window manager writes it with
+    /// `SPIF_SENDCHANGE`, which broadcasts `WM_SETTINGCHANGE`.
     fn wait_for_gestures(what: &str, wanted: impl Fn(u32) -> bool) -> u32 {
+        // Heard from before the first read, so no change after it is missed.
+        let desktop = DesktopEvents::start();
         let deadline = Instant::now() + WAIT;
         loop {
             // This thread's own window gets its messages.
@@ -3106,7 +3385,7 @@ mod real_input {
                  foreground window is {}",
                 describe_window(unsafe { GetForegroundWindow() })
             );
-            thread::sleep(Duration::from_millis(20));
+            desktop.wait(deadline);
         }
     }
 
@@ -3122,6 +3401,62 @@ mod real_input {
                 DispatchMessageW(&message);
             }
         }
+    }
+
+    /// Waits until `file` is gone, looking again each time Windows says a file in its folder
+    /// was made, renamed or deleted (`FindFirstChangeNotificationW`), for at most `limit`.
+    fn wait_for_file_gone(file: &std::path::Path, limit: Duration) {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+            FILE_NOTIFY_CHANGE_FILE_NAME,
+        };
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let folder: Vec<u16> = file
+            .parent()
+            .expect("the file is in a folder")
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        // SAFETY: a change notification on the folder, closed below; the name outlives the
+        // call.
+        let changes = unsafe {
+            FindFirstChangeNotificationW(folder.as_ptr(), 0, FILE_NOTIFY_CHANGE_FILE_NAME)
+        };
+        assert!(
+            changes != INVALID_HANDLE_VALUE,
+            "the changes in {} cannot be followed: {}",
+            file.display(),
+            std::io::Error::last_os_error()
+        );
+        let deadline = Instant::now() + limit;
+        // The notification is in place before the first look, so no change after it is missed.
+        let gone = loop {
+            if !file.exists() {
+                break true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break false;
+            }
+            // SAFETY: waits on the notification this function owns, and arms it again.
+            unsafe {
+                WaitForSingleObject(
+                    changes,
+                    left.as_millis().min(u128::from(u32::MAX - 1)) as u32,
+                );
+                FindNextChangeNotification(changes);
+            }
+        };
+        // SAFETY: closes the notification once.
+        unsafe { FindCloseChangeNotification(changes) };
+        assert!(
+            gone,
+            "nothing is kept once the value is back, yet {} still exists",
+            file.display()
+        );
     }
 
     /// A plain window of this test, the other program a user switches to.
@@ -3212,23 +3547,29 @@ mod real_input {
             describe_window(task_window)
         );
 
+        let desktop = DesktopEvents::start();
         let other = other_window();
         let deadline = Instant::now() + WAIT;
+        let mut next_try = Instant::now();
         while unsafe { GetForegroundWindow() } != other {
             assert!(
                 Instant::now() < deadline,
                 "timed out bringing another window to the front; the foreground window is {}",
                 describe_window(unsafe { GetForegroundWindow() })
             );
-            // An Alt tap lets this process move the foreground.
-            unsafe {
-                keybd_event(VK_MENU as u8, 0, 0, 0);
-                keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
-                SetForegroundWindow(other);
+            if Instant::now() >= next_try {
+                next_try = Instant::now() + TRY_ANSWER;
+                // An Alt tap lets this process move the foreground.
+                unsafe {
+                    keybd_event(VK_MENU as u8, 0, 0, 0);
+                    keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
+                    SetForegroundWindow(other);
+                }
             }
-            pump_messages();
-            thread::sleep(Duration::from_millis(50));
+            // Looked at again when the foreground changes, or when the next try is due.
+            desktop.wait(next_try.min(deadline));
         }
+        drop(desktop);
         let back = wait_for_gestures(
             "the user's value to be back with another window in front",
             |now| now == original,
@@ -3236,16 +3577,9 @@ mod real_input {
         eprintln!("touch gestures: back to {back} with another window in front");
         // The window manager puts the value back first and removes the record after it, so
         // a crash in between leaves a record that the next start puts back again. The
-        // record may still be there for a moment after the value reads back.
-        let deadline = Instant::now() + WAIT;
-        while record.exists() {
-            assert!(
-                Instant::now() < deadline,
-                "nothing is kept once the value is back, yet {} still exists",
-                record.display()
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
+        // record may still be there for a moment after the value reads back: it is looked at
+        // again each time Windows says a file in its folder was made, renamed or deleted.
+        wait_for_file_gone(&record, WAIT);
 
         // In front again, then the window manager stops: the value is back.
         unsafe { DestroyWindow(other) };
