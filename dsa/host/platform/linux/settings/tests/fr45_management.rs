@@ -270,9 +270,15 @@ fn fr45_managed_settings_are_locked_and_say_managed_by_your_organization() {
             "allowed.set(settings.google_play_allowed)",
             "install_lock.set(!settings.google_play_allowed)",
         ),
+        // The policy blocks a store's install through the store itself (under_policy, whose
+        // lock the test below checks), so its Install button follows can_install.
         (
             "allowed.set(settings.alternative_stores_allowed)",
-            "install.set_sensitive(allowed.get() && store.can_install(busy))",
+            "let store = &store.under_policy(allowed.get());",
+        ),
+        (
+            "allowed.set(settings.alternative_stores_allowed)",
+            "install.set_sensitive(store.can_install(busy))",
         ),
     ] {
         assert!(
