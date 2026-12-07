@@ -12367,7 +12367,7 @@ class DefaultAppsTests(unittest.TestCase):
         # The AOSP apps they replace, and Calendar, are not left beside them.
         left = dict(self.files)
         left["PRODUCT/app/DeskClock/DeskClock.apk"] = package_apk("com.android.deskclock")
-        left["SYSTEM/app/BasicDreams/BasicDreams.apk"] = package_apk("com.android.calendar")
+        left["SYSTEM/app/Calendar/Calendar.apk"] = package_apk("com.android.calendar")
         problems = self.problems(left)
         self.assertTrue(any("DeskClock/DeskClock.apk is still in the image" in p for p in problems))
         self.assertTrue(any("Calendar/Calendar.apk is still in the image" in p for p in problems))
