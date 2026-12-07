@@ -1383,7 +1383,9 @@ fn fr14_a_new_image_without_its_initrd_is_undone_although_no_vm_was_made() {
 /// disk. It says the host failed, as the Windows launcher does for every start that made no VM.
 /// Without `copy`, no image here is signed, so no start gets past the check. With it, the
 /// start of its version attaches the host's copy of the system disk, as the direct-mapped mode
-/// does, and goes on once the check passes: the guest is up and its agent can connect.
+/// does, and goes on once the check passes: the guest is up and its agent can connect. When the
+/// check says the copy is to be left out, the start goes on with the image's own disk, as the
+/// platforms do, and says so in the status while it runs.
 struct KeyedVerifiedBoot {
     store: Arc<ImageStore>,
     verifier: dsa_host_core::verified_boot::Verifier,
@@ -1391,22 +1393,27 @@ struct KeyedVerifiedBoot {
     copy: Option<HostCopy>,
     /// The running boot's secret, which the agent answers the host's challenge with.
     secret: Arc<Mutex<Option<BootSecret>>>,
+    /// The host's problem with the copy this start left out.
+    left_out: Option<String>,
 }
 
 /// The host's direct-mapped copy of the system disk of the image `version`, in a folder of the
-/// host's apart from the image's, which a start makes again from `made` when it asks to.
+/// host's apart from the image's, which a start makes again from `made` when it asks to, unless
+/// the host's disk is `full`.
 struct HostCopy {
     version: String,
     path: PathBuf,
     disk: dsa_host_core::direct_mapped_disk::SystemDisk,
     made: Vec<u8>,
+    full: bool,
     remakes: Arc<AtomicU32>,
 }
 
 impl GuestLauncher for KeyedVerifiedBoot {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
-        use dsa_host_core::verified_boot::{BootImage, MappedCopy};
+        use dsa_host_core::verified_boot::{BootImage, CheckedBoot, MappedCopy};
         self.starts.fetch_add(1, Ordering::SeqCst);
+        self.left_out = None;
         let version = self
             .store
             .state()
@@ -1436,9 +1443,15 @@ impl GuestLauncher for KeyedVerifiedBoot {
         };
         let remake = || -> Result<(), String> {
             copy.remakes.fetch_add(1, Ordering::SeqCst);
+            if copy.full {
+                return Err("there is not enough space on the disk".into());
+            }
             std::fs::write(&copy.path, &copy.made).map_err(|e| e.to_string())
         };
-        self.verifier.verify_remaking(&image, &remake)?;
+        match self.verifier.verify_remaking(&image, &remake)? {
+            CheckedBoot::AsGiven(_) => {}
+            CheckedBoot::OwnDisk { copy_problem, .. } => self.left_out = Some(copy_problem),
+        }
         *self.secret.lock().unwrap() = Some(secret.clone());
         Ok(())
     }
@@ -1447,6 +1460,9 @@ impl GuestLauncher for KeyedVerifiedBoot {
     }
     fn failure_side(&mut self) -> FailureSide {
         FailureSide::Host
+    }
+    fn left_out(&self) -> Option<String> {
+        self.left_out.clone()
     }
 }
 
@@ -1472,6 +1488,7 @@ fn keyed_trial(store: &Arc<ImageStore>) -> (UpdatingAndroid, Arc<AtomicU32>) {
             starts: Arc::clone(&starts),
             copy: None,
             secret: Default::default(),
+            left_out: None,
         },
         Box::new(listener),
         ControlHandshake::new("test host", WAIT),
@@ -1562,6 +1579,17 @@ fn keyed_trial_with_copy(
     own_disk: &[u8],
     copy_holds: &[u8],
 ) -> (UpdatingAndroid, Arc<AtomicU32>, PathBuf, Arc<AtomicBool>) {
+    keyed_trial_with_copy_on(store, image, own_disk, copy_holds, false)
+}
+
+/// [`keyed_trial_with_copy`] on a host whose disk is `full`, so the copy cannot be made again.
+fn keyed_trial_with_copy_on(
+    store: &Arc<ImageStore>,
+    image: &dsa_host_core::verified_boot::test_image::Fixture,
+    own_disk: &[u8],
+    copy_holds: &[u8],
+    full: bool,
+) -> (UpdatingAndroid, Arc<AtomicU32>, PathBuf, Arc<AtomicBool>) {
     use dsa_host_core::verified_boot::{test_image, Verifier};
     check(
         store,
@@ -1595,9 +1623,11 @@ fn keyed_trial_with_copy(
                 path: path.clone(),
                 disk: test_image::mapped_description(&image.disk),
                 made: image.disk.clone(),
+                full,
                 remakes: Arc::clone(&remakes),
             }),
             secret: Arc::clone(&secret),
+            left_out: None,
         },
         Box::new(listener),
         ControlHandshake::new("test host", WAIT),
@@ -1640,6 +1670,46 @@ fn fr14_a_cut_short_host_copy_of_a_sound_new_image_is_made_again_and_android_sta
     assert_eq!(state.current.version, "16.0.2");
     assert!(state.failed.is_empty(), "{:?}", state.failed);
     assert!(!state.on_trial);
+    done.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn fr14_a_cut_short_host_copy_that_cannot_be_made_again_starts_android_from_the_images_own_disk() {
+    // The host's copy of 16.0.2's system disk was cut short, and the host's disk is full, so it
+    // cannot be made again. The image's own disk passes: the same start goes on from it, without
+    // the copy, and the user has nothing to do. The new image is kept, not given up for a file
+    // of the host's, and the status says what the host could not do while Android runs.
+    let store = fresh_store();
+    let image = dsa_host_core::verified_boot::test_image::fixture_for("16.0.2");
+    let half = &image.disk[..image.disk.len() / 2];
+    let (android, remakes, copy, done) =
+        keyed_trial_with_copy_on(&store, &image, &image.disk, half, true);
+    android.start();
+    assert_eq!(wait_for_notice(&android), "Android was updated to 16.0.2");
+    assert_eq!(android.state(), SessionState::Active);
+    assert_eq!(
+        remakes.load(Ordering::SeqCst),
+        1,
+        "made again once, not retried"
+    );
+    // Nothing was written over the copy.
+    assert_eq!(std::fs::read(&copy).unwrap(), half);
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.2");
+    assert!(state.failed.is_empty(), "{:?}", state.failed);
+    assert!(!state.on_trial);
+    let left_out = android
+        .session
+        .left_out()
+        .expect("the status says the copy was left out");
+    for part in ["direct-mapped", "not enough space", "the image's own disk"] {
+        assert!(left_out.contains(part), "{left_out}");
+    }
+    // It is not the account of a start that did not happen.
+    assert!(
+        !dsa_host_core::verified_boot::is_not_checked(&left_out),
+        "{left_out}"
+    );
     done.store(true, Ordering::Relaxed);
 }
 

@@ -566,9 +566,12 @@ pub trait GuestLauncher: Send + 'static {
         None
     }
 
-    /// A device the launcher leaves out of every boot for now, and why, as a sentence the status
-    /// shows until a start no longer leaves it out (see `crate::device_crash`). The session asks
-    /// after each start. None by default, and while nothing is left out.
+    /// What the launcher left out of the last start while Android still started, and why, as a
+    /// sentence the status shows until a start no longer leaves it out: a device a crash record
+    /// holds out of every boot (see `crate::device_crash`), or a direct-mapped copy of the system
+    /// disk that could not be made sound again, so the boot attached the image's own disk (see
+    /// `crate::verified_boot::CheckedBoot::OwnDisk`). The session asks after each start. None by
+    /// default, and while nothing is left out.
     fn left_out(&self) -> Option<String> {
         None
     }

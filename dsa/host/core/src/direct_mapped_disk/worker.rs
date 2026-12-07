@@ -181,8 +181,8 @@ impl DirectMappedImages {
     /// the copy does not pass while the image's own disk does
     /// ([`crate::verified_boot::Verifier::verify_remaking`]). It runs on the caller's thread,
     /// as part of that start, after whatever the background thread is doing with the store.
-    /// A copy that cannot be made is not tried again until the service restarts, so later boots
-    /// start with the image's own disk.
+    /// A copy that cannot be made is not tried again until the service restarts, so that start
+    /// and later ones boot the image's own disk.
     pub fn remake(&self, version: &str, dir: &Path) -> Result<(), String> {
         let log = &self.log;
         let support = ImageSupport::from_image_dir(dir).ok_or_else(|| {
@@ -227,11 +227,24 @@ impl DirectMappedImages {
             Err(why) => {
                 self.mark_failed(version);
                 Err(format!(
-                    "the system disk copy of {version} cannot be made again: {why}; later starts \
-                     use the image's own disk"
+                    "the system disk copy of {version} cannot be made again: {why}; this start \
+                     and later ones use the image's own disk"
                 ))
             }
         }
+    }
+
+    /// Gives up the copy of the image `version` for this run of the service: a start found it
+    /// does not pass and could not make it sound again
+    /// ([`crate::verified_boot::CheckedBoot::OwnDisk`]), and boots the image's own disk. Later
+    /// starts do the same at once, without making the copy again, until the service restarts.
+    /// `why` goes to the log.
+    pub fn give_up(&self, version: &str, why: &str) {
+        (self.log)(&format!(
+            "direct-mapped: {why}; the copy of {version} is not used again until the service \
+             restarts"
+        ));
+        self.mark_failed(version);
     }
 
     fn run(&self, current: &CurrentImage) {

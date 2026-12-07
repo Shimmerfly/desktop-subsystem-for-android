@@ -28,7 +28,9 @@
 //! Only what the image brings can count against the image. The direct-mapped copy of the
 //! system disk is a file the host made: when it does not pass, the host checks the image's own
 //! disk, and makes the copy again from it and checks once more when that passes
-//! ([`Verifier::verify_remaking`]). A user's disk, which an image of one disk boots, holds the
+//! ([`Verifier::verify_remaking`]). A copy that cannot be made sound again does not stop the
+//! start: it goes on from the image's own disk, which has just passed, outside the
+//! direct-mapped mode ([`CheckedBoot::OwnDisk`]). A user's disk, which an image of one disk boots, holds the
 //! user's data: one that cannot be read is the host's to report, and is never made again.
 //!
 //! Hashing costs time, so it is paid once: each hash is kept with the identity of the file it
@@ -452,6 +454,34 @@ pub struct BootImage<'a> {
     pub system_disk: &'a Path,
     /// In the direct-mapped mode, the copy attached instead of `system_disk`.
     pub mapped_copy: Option<MappedCopy<'a>>,
+}
+
+/// What [`Verifier::verify_remaking`] lets boot. An enum, so a start cannot miss that the copy
+/// it meant to attach is not to be attached: the direct-mapped mode mounts the copy without
+/// dm-verity, so a copy that did not pass must never reach the guest.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckedBoot {
+    /// The boot attaches the disks it was checked with: the direct-mapped copy, when it had
+    /// one.
+    AsGiven(VerifiedBoot),
+    /// The direct-mapped copy does not pass and could not be made again (or still does not pass
+    /// once it was), while the image's own disk passes. This boot attaches the image's own disk,
+    /// outside the direct-mapped mode, and goes ahead as `verified` says. `copy_problem` is the
+    /// host's problem with the copy, for the log and the status: it does not stop the start.
+    OwnDisk {
+        verified: VerifiedBoot,
+        copy_problem: String,
+    },
+}
+
+impl CheckedBoot {
+    /// How the boot is reported, whichever disk it attaches.
+    pub fn verified(&self) -> &VerifiedBoot {
+        match self {
+            CheckedBoot::AsGiven(verified) | CheckedBoot::OwnDisk { verified, .. } => verified,
+        }
+    }
 }
 
 /// Hashes kept with the identity of the file each was made from.
@@ -881,7 +911,11 @@ impl Verifier {
     /// [`not_checked`]: this call has no way to make it again ([`Verifier::verify_remaking`]
     /// has).
     pub fn verify(&self, image: &BootImage<'_>) -> Result<VerifiedBoot, String> {
-        self.verify_with(image, None)
+        match self.verify_with(image, None)? {
+            CheckedBoot::AsGiven(verified) => Ok(verified),
+            // Only a check that can make the copy again boots without it; this one cannot.
+            CheckedBoot::OwnDisk { copy_problem, .. } => Err(not_checked(&copy_problem)),
+        }
     }
 
     /// [`Verifier::verify`], for a boot whose direct-mapped copy of the system disk the host
@@ -893,12 +927,14 @@ impl Verifier {
     /// account of its own check, and the copy is not made again. When it passes, `remake` makes
     /// the copy again from the image, and the boot is checked once more, as part of the same
     /// start: the user's Android starts without anything for them to do. A copy that still does
-    /// not pass, or cannot be made, is the host's ([`not_checked`]), and the image is kept.
+    /// not pass, or cannot be made, is the host's problem, not the image's and not the start's:
+    /// the same start goes on from the image's own disk, which has just passed
+    /// ([`CheckedBoot::OwnDisk`]), and the image is kept.
     pub fn verify_remaking(
         &self,
         image: &BootImage<'_>,
         remake: &dyn Fn() -> Result<(), String>,
-    ) -> Result<VerifiedBoot, String> {
+    ) -> Result<CheckedBoot, String> {
         self.verify_with(image, Some(remake))
     }
 
@@ -906,7 +942,7 @@ impl Verifier {
         &self,
         image: &BootImage<'_>,
         remake: Option<&dyn Fn() -> Result<(), String>>,
-    ) -> Result<VerifiedBoot, String> {
+    ) -> Result<CheckedBoot, String> {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let result = self.decide(image, remake, &mut cache);
         if result.is_ok() {
@@ -924,9 +960,9 @@ impl Verifier {
         image: &BootImage<'_>,
         remake: Option<&dyn Fn() -> Result<(), String>>,
         cache: &mut HashCache,
-    ) -> Result<VerifiedBoot, String> {
+    ) -> Result<CheckedBoot, String> {
         let failure = match self.check(image, cache) {
-            Ok(verified) => return Ok(verified),
+            Ok(verified) => return Ok(CheckedBoot::AsGiven(verified)),
             Err(failure) => failure,
         };
         let copy = match image.mapped_copy {
@@ -943,36 +979,53 @@ impl Verifier {
             mapped_copy: None,
             ..*image
         };
-        if let Err(own_failure) = self.check(&own, cache) {
-            return Err(account(&own, own_failure));
-        }
+        let own_verified = match self.check(&own, cache) {
+            Ok(verified) => verified,
+            Err(own_failure) => return Err(account(&own, own_failure)),
+        };
         let hosts = |what: &str, why: &str| {
-            not_checked(&format!(
+            format!(
                 "the host's copy of the system disk for the direct-mapped mode, {}, {what}, \
                  while the image's own disk passes: {why}",
                 copy.path.display()
-            ))
+            )
         };
         let Some(remake) = remake else {
-            return Err(hosts(
+            return Err(not_checked(&hosts(
                 "does not pass and this start cannot make it again",
                 failure.why(),
-            ));
+            )));
         };
-        remake().map_err(|why| {
-            hosts(
+        // The image's own disk has just passed, so a copy the host cannot make sound again
+        // does not stop this start: it goes on from that disk, outside the direct-mapped mode.
+        let own_disk = |problem: String| CheckedBoot::OwnDisk {
+            verified: own_verified.clone(),
+            copy_problem: format!(
+                "{problem}; Android starts from the image's own disk, outside the \
+                 direct-mapped mode"
+            ),
+        };
+        if let Err(why) = remake() {
+            // The copy is not this boot's: its hashes are not kept.
+            cache.forget(copy.path);
+            return Ok(own_disk(hosts(
                 "does not pass and could not be made again from the image",
                 &format!("{}; making it again: {why}", failure.why()),
-            )
-        })?;
+            )));
+        }
         // What was kept of the copy before it was made again is not what it holds now.
         cache.forget(copy.path);
-        self.check(image, cache).map_err(|again| {
-            hosts(
-                "still does not pass after it was made again from the image",
-                again.why(),
-            )
-        })
+        match self.check(image, cache) {
+            Ok(verified) => Ok(CheckedBoot::AsGiven(verified)),
+            Err(again) => {
+                // The copy that still fails is not this boot's: its hashes are not kept.
+                cache.forget(copy.path);
+                Ok(own_disk(hosts(
+                    "still does not pass after it was made again from the image",
+                    again.why(),
+                )))
+            }
+        }
     }
 
     fn check(&self, image: &BootImage<'_>, cache: &mut HashCache) -> Result<VerifiedBoot, Failure> {
