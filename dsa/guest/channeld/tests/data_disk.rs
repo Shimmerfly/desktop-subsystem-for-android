@@ -40,6 +40,9 @@ struct Volume {
     done: Vec<String>,
     /// Every level the free space watch was set to.
     armed: Vec<u64>,
+    /// What Android writes while the next answer is made, after its statfs: it lands as the
+    /// answer reads /metadata.
+    write_while_answering: u64,
 }
 
 #[derive(Clone, Default)]
@@ -82,10 +85,9 @@ impl DataVolume for Fake {
     }
 
     fn metadata_used_bytes(&mut self) -> std::io::Result<u64> {
-        self.0
-            .lock()
-            .unwrap()
-            .metadata_used
+        let mut v = self.0.lock().unwrap();
+        v.used += std::mem::take(&mut v.write_while_answering);
+        v.metadata_used
             .ok_or_else(|| std::io::Error::other("Permission denied"))
     }
 
@@ -461,14 +463,16 @@ fn nfr9_the_daemon_answers_the_host_and_reports_again_after_a_growth() {
     assert_eq!(after.total_bytes, 512 * GIB);
     assert_eq!(after.free_bytes, first.free_bytes);
     assert_eq!(after.reserve_bytes, 448 * GIB);
-    // A reserve alone gets no answer.
+    // A reserve alone gets no answer: the next frame is the answer to the query sent after it,
+    // which the daemon takes in order, so it already holds the reserve.
     assert!(disk.handle(&Body::GuestDiskReserve(GuestDiskReserve {
         reserve_bytes: 100 * GIB,
         data_partition_bytes: 512 * GIB,
     })));
-    assert!(from_daemon
-        .recv_timeout(Duration::from_millis(300))
-        .is_err());
+    assert!(disk.handle(&Body::GuestDiskSpaceQuery(GuestDiskSpaceQuery {})));
+    let next = guest_disk_space(&from_daemon.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert_eq!(next.reserve_bytes, 100 * GIB);
+    assert!(from_daemon.try_recv().is_err());
     assert_eq!(volume.0.lock().unwrap().reserve, 100 * GIB);
     assert_eq!(volume.0.lock().unwrap().done.len(), 3);
     // Other messages are not the disk's.
@@ -523,11 +527,7 @@ fn nfr9_the_guest_asks_the_host_once_its_own_writes_took_a_step() {
     disk.tell_host();
     let told = guest_disk_space(&from_daemon.recv_timeout(Duration::from_secs(5)).unwrap());
     assert_eq!(told.free_bytes, 303 * GIB - 300 * MIB);
-    // The watch is armed after the report too, so it holds the level for the free space now.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while volume.0.lock().unwrap().armed.len() < 2 && std::time::Instant::now() < deadline {
-        std::thread::yield_now();
-    }
+    // The watch is armed before each answer goes, so it holds the level for the free space told.
     assert_eq!(
         volume.0.lock().unwrap().armed,
         [303 * GIB - 256 * MIB, 303 * GIB - 300 * MIB - 256 * MIB]
@@ -537,6 +537,8 @@ fn nfr9_the_guest_asks_the_host_once_its_own_writes_took_a_step() {
         reserve_bytes: 601 * GIB,
         data_partition_bytes: 0,
     })));
+    // A reserve alone gets no answer, so the watch is waited for.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while volume.0.lock().unwrap().armed.len() < 3 && std::time::Instant::now() < deadline {
         std::thread::yield_now();
     }
@@ -544,6 +546,21 @@ fn nfr9_the_guest_asks_the_host_once_its_own_writes_took_a_step() {
         volume.0.lock().unwrap().armed[2],
         302 * GIB - 300 * MIB - 256 * MIB
     );
+}
+
+#[test]
+fn nfr9_the_free_space_watch_counts_its_step_from_the_free_space_the_host_was_told() {
+    // Android keeps writing while the daemon makes its answer. What it wrote after the answer's
+    // statfs takes from the step too: the watch sits a step below what the host was told, not a
+    // step below a second look, which would let Android write past the step on an old word.
+    let volume = fake(933 * GIB, 30 * GIB, 600 * GIB);
+    volume.0.lock().unwrap().write_while_answering = 100 * MIB;
+    let (to_host, from_daemon) = dsa_guest_channeld::to_host::channel();
+    let disk = DataDisk::new(Box::new(volume.clone()), String::new(), to_host, |_| {});
+    assert!(disk.handle(&Body::GuestDiskSpaceQuery(GuestDiskSpaceQuery {})));
+    let told = guest_disk_space(&from_daemon.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert_eq!(told.free_bytes, 303 * GIB);
+    assert_eq!(volume.0.lock().unwrap().armed, [303 * GIB - 256 * MIB]);
 }
 
 /// The reserve file on a real file system: allocated without writing, and given back.

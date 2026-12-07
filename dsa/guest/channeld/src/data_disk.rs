@@ -32,7 +32,8 @@
 //!   that keeps a file open while it grows is seen late by the host's volume watch, so the
 //!   guest asks before its own writes go far on an old word: after each message it arms the
 //!   kernel's free space watch on `/data` ([`FREE_WATCH`]) at [`free_watch_level`], a step
-//!   ([`FREE_STEP`]) below the free space it has then, and when the kernel says an allocation
+//!   ([`FREE_STEP`]) below the free space it told the host of (or has then, when it sent no
+//!   answer), and when the kernel says an allocation
 //!   went below it, the daemon tells the host how `/data` stands ([`DataDisk::tell_host`]); the
 //!   host answers with the reserve for its volume as it is then. Nothing wakes until Android's
 //!   writes have taken that step, so a guest that dozes and writes nothing wakes nothing.
@@ -138,7 +139,14 @@ pub fn free_watch_level(free_bytes: u64) -> u64 {
 
 /// Arms the free space watch for `/data` as it stands now, and returns the level.
 pub fn arm_free_watch(volume: &mut dyn DataVolume) -> io::Result<u64> {
-    let level = free_watch_level(volume.stat()?.free_bytes);
+    let free_bytes = volume.stat()?.free_bytes;
+    arm_free_watch_for(volume, free_bytes)
+}
+
+/// Arms the free space watch for `/data` with `free_bytes` free, the free space the host was
+/// last told of, and returns the level.
+pub fn arm_free_watch_for(volume: &mut dyn DataVolume, free_bytes: u64) -> io::Result<u64> {
+    let level = free_watch_level(free_bytes);
     volume.arm_free_watch(level)?;
     Ok(level)
 }
@@ -369,18 +377,29 @@ impl DataDisk {
                     if let Some(build) = trim.take() {
                         trim_once(volume.as_mut(), &build, &log);
                     }
-                    match body {
-                        Body::GuestDiskSpaceQuery(_) => send(report(volume.as_mut())),
+                    let told = match body {
+                        Body::GuestDiskSpaceQuery(_) => Some(report(volume.as_mut())),
                         Body::GuestDiskReserve(wanted)
                             if apply(volume.as_mut(), &wanted, &mut failed_growth, &log) =>
                         {
-                            send(report(volume.as_mut()))
+                            Some(report(volume.as_mut()))
                         }
-                        _ => {}
-                    }
+                        _ => None,
+                    };
                     // The host's word is fresh: Android's writes may take a step of the free
-                    // space it leaves before the host is asked again.
-                    match arm_free_watch(volume.as_mut()) {
+                    // space it leaves before the host is asked again. The step counts from the
+                    // free space the host is told of, so what Android writes while the answer
+                    // is made counts toward it; a second statfs would start the step after
+                    // those writes. The watch is set before the answer goes, so it is in place
+                    // by the time the host acts on it.
+                    let armed = match told.as_ref().filter(|space| space.error.is_empty()) {
+                        Some(space) => arm_free_watch_for(volume.as_mut(), space.free_bytes),
+                        None => arm_free_watch(volume.as_mut()),
+                    };
+                    if let Some(space) = told {
+                        send(space);
+                    }
+                    match armed {
                         Ok(_) => watch_failed = false,
                         Err(e) => {
                             if !std::mem::replace(&mut watch_failed, true) {
