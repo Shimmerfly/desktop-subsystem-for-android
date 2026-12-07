@@ -25,6 +25,10 @@ set(PROTOCOL_CPP "${REPO_DIR}/dsa/protocol/cpp/generated")
 # The platform calls a HAL service makes, which the NDK's libbinder_ndk.so leaves out; the
 # hwcomposer's stand-in lists them.
 set(PLATFORM_STUB "${REPO_DIR}/dsa/guest/hwcomposer/binder_ndk_platform_stub.c")
+# How the guest HALs reach dsa-channeld, shared with the Bluetooth and GNSS HALs.
+set(CHANNEL_LINK_DIR "${REPO_DIR}/dsa/guest/channel_link")
+set(CHANNEL_LINK "${REPO_DIR}/dsa/guest/channel_link/channel_link.cpp")
+set(CHANNEL_CLIENT "${REPO_DIR}/dsa/guest/channel_link/channel_client.cpp")
 
 # protobuf-lite 3.21.12, for the generated control channel codec.
 set(protobuf_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -76,24 +80,26 @@ add_library(dsa_power_common STATIC
     src/power_messages.cpp
     src/battery.cpp
     src/power_modes.cpp
+    ${CHANNEL_LINK}
     ${CHANNEL_AIDL_SOURCES}
     ${PROTOCOL_CPP}/control.pb.cc
 )
 
 # The channel client logs, so each program builds it with its own log tag.
-add_executable(dsa-power src/power_main.cpp src/power_service.cpp src/channel_client.cpp
+add_executable(dsa-power src/power_main.cpp src/power_service.cpp ${CHANNEL_CLIENT}
     ${POWER_AIDL_SOURCES} ${COMMON_AIDL_SOURCES})
-add_executable(dsa-health src/health_main.cpp src/health_service.cpp src/channel_client.cpp
+add_executable(dsa-health src/health_main.cpp src/health_service.cpp ${CHANNEL_CLIENT}
     ${HEALTH_AIDL_SOURCES})
 target_compile_definitions(dsa-power PRIVATE LOG_TAG="dsa-power")
 target_compile_definitions(dsa-health PRIVATE LOG_TAG="dsa-health")
 
 # DSA's own sources build without warnings; the fetched and generated ones are not ours to fix.
 file(GLOB DSA_POWER_SOURCES CONFIGURE_DEPENDS src/*.cpp)
+list(APPEND DSA_POWER_SOURCES ${CHANNEL_LINK} ${CHANNEL_CLIENT})
 set_source_files_properties(${DSA_POWER_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
 foreach(target dsa_power_common dsa-power dsa-health)
-    target_include_directories(${target} PRIVATE src)
+    target_include_directories(${target} PRIVATE src ${CHANNEL_LINK_DIR})
     target_include_directories(${target} SYSTEM PRIVATE
         ${AIDL_GEN_DIR}/include
         ${BINDER_NDK}/include_cpp

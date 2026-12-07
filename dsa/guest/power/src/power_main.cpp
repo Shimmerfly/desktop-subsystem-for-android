@@ -16,6 +16,7 @@
 #include "power_service.h"
 
 using namespace dsa::power;
+using dsa::guest::ChannelClient;
 
 int main() {
     signal(SIGPIPE, SIG_IGN);
