@@ -526,6 +526,26 @@ impl RendererClient {
         }
     }
 
+    /// Waits up to `timeout` until `count` renderers have started in all, on the word each
+    /// start gives (as [`RendererClient::wait_started`] does for the first). True when they
+    /// have.
+    pub fn wait_for_starts(&self, count: u64, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.lock();
+        while state.starts < count {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        true
+    }
+
     /// How many renderers have started so far.
     pub fn starts(&self) -> u64 {
         self.lock().starts

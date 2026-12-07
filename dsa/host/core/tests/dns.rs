@@ -460,37 +460,38 @@ fn fr28_the_dns_port_answers_each_query_with_its_id() {
 
 /// A guest that only records the secret each boot was given.
 #[derive(Clone, Default)]
-struct SecretLauncher(Arc<Mutex<Option<dsa_protocol::auth::BootSecret>>>);
+struct SecretLauncher(
+    Arc<dsa_host_core::host_api_conformance::Waited<Option<dsa_protocol::auth::BootSecret>>>,
+);
 
 impl SecretLauncher {
+    /// The secret of the boot, once the session has started the guest.
     fn secret(&self) -> dsa_protocol::auth::BootSecret {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Some(secret) = self.0.lock().unwrap().clone() {
-                return secret;
-            }
-            assert!(Instant::now() < deadline, "the guest never started");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        self.0
+            .wait_for(Duration::from_secs(10), |secret| secret.clone())
+            .expect("the guest never started")
     }
 }
 
 impl dsa_host_core::session::GuestLauncher for SecretLauncher {
     fn start(&mut self, secret: &dsa_protocol::auth::BootSecret) -> Result<(), String> {
-        *self.0.lock().unwrap() = Some(secret.clone());
+        self.0.set(Some(secret.clone()));
         Ok(())
     }
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
-        *self.0.lock().unwrap() = None;
+        self.0.set(None);
         Ok(())
     }
 }
 
-fn wait_until(what: &str, done: impl Fn() -> bool) {
+/// Waits until `done`, looking again each time `bell` rings; fails with `what` after 10 s.
+fn wait_until(bell: &dsa_host_core::queue::Bell, what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
     while !done() {
         assert!(Instant::now() < deadline, "{what} did not happen");
-        std::thread::sleep(Duration::from_millis(10));
+        bell.wait_until(&mut seen, Some(deadline));
     }
 }
 
@@ -525,6 +526,8 @@ fn fr28_the_session_says_whether_the_hosts_resolver_answers_the_guest() {
     );
     // Android is not running.
     assert_eq!(session.dns_answered_by_host(), None);
+    let dns_changed = dsa_host_core::queue::Bell::new();
+    session.ring_when_dns_changed(&dns_changed);
 
     session.start();
     let secret = launcher.secret();
@@ -557,16 +560,18 @@ fn fr28_the_session_says_whether_the_hosts_resolver_answers_the_guest() {
         wait,
     )
     .expect("the host accepts the daemon");
-    wait_until("the host counting the DNS connection", || {
+    wait_until(&dns_changed, "the host counting the DNS connection", || {
         session.dns_answered_by_host() == Some(true)
     });
 
     // The connection ends (the host is away for the guest): its names go to the network again.
     daemon.close();
     drop(daemon);
-    wait_until("the host noticing the DNS connection ended", || {
-        session.dns_answered_by_host() == Some(false)
-    });
+    wait_until(
+        &dns_changed,
+        "the host noticing the DNS connection ended",
+        || session.dns_answered_by_host() == Some(false),
+    );
     drop(agent);
     session.stop();
     assert!(session.wait_for(SessionState::Stopped, wait));

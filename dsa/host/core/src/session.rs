@@ -969,6 +969,9 @@ struct Shared {
     prints: Mutex<print::Assembler>,
     /// Who answers the address lookups of the guest's apps.
     geocode_watchers: Mutex<Vec<crate::queue::Sender<GeocodeQuery>>>,
+    /// Rung as a watch of the address lookups or of the shares begins
+    /// ([`Session::ring_when_requests_watched`]).
+    requests_watched: crate::queue::Bells,
     /// Who shows what the guest's apps share with the host.
     share_watchers: Mutex<Vec<crate::queue::Sender<ShareRequest>>>,
     /// The shares a watcher has and has not answered yet, by their ID.
@@ -1048,6 +1051,11 @@ struct Shared {
     /// The guest's connections on the DNS port that passed the handshake and are still open:
     /// while there is one, the host's resolver answers the guest's names.
     dns_connections: AtomicUsize,
+    /// Rung after `dns_connections` changes ([`Session::ring_when_dns_changed`]).
+    dns_changed: crate::queue::Bells,
+    /// Rung after the session took the guest's word that its agent came or went
+    /// ([`Session::ring_when_agent_changed`]).
+    agent_changed: crate::queue::Bells,
     /// Whether the platform serves the DNS port, so the guest's names can be answered here.
     dns_port_served: AtomicBool,
     /// Which of the user's host folders their Android shows, which each agent that connects
@@ -1954,6 +1962,7 @@ impl Session {
             print_owners: Mutex::new(HashMap::new()),
             prints: Mutex::new(print::Assembler::new()),
             geocode_watchers: Mutex::new(Vec::new()),
+            requests_watched: crate::queue::Bells::default(),
             share_watchers: Mutex::new(Vec::new()),
             open_shares: Mutex::new(HashSet::new()),
             background: Mutex::new(BackgroundHub::default()),
@@ -1991,6 +2000,8 @@ impl Session {
             boot_secret: Mutex::new(None),
             log_port_stop: Stop::new(),
             dns_connections: AtomicUsize::new(0),
+            dns_changed: crate::queue::Bells::default(),
+            agent_changed: crate::queue::Bells::default(),
             dns_port_served: AtomicBool::new(false),
             file_sharing: Arc::new(Mutex::new(Sharing::default())),
             share_server: Mutex::new(None),
@@ -2659,6 +2670,13 @@ impl Session {
             .wait_timeout_while(status, timeout, |status| status.0 != state)
             .unwrap_or_else(|e| e.into_inner());
         status.0 == state
+    }
+
+    /// Rings `bell` each time the session has taken the guest's word that its agent came or
+    /// went (and sent what a new agent is told), for tests that act once it has. A closed bell
+    /// is let go.
+    pub fn ring_when_agent_changed(&self, bell: &crate::queue::Bell) {
+        self.shared.agent_changed.add(bell.clone());
     }
 
     /// Rings `bell` at every change of state from now on, for a thread that waits for this
@@ -3635,7 +3653,15 @@ impl Session {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(tx);
+        self.shared.requests_watched.ring();
         rx
+    }
+
+    /// Rings `bell` each time a watch of the address lookups or of the shares begins
+    /// ([`Session::watch_geocoding`], [`Session::watch_shares`]), for tests that ask once a
+    /// watcher has it.
+    pub fn ring_when_requests_watched(&self, bell: &crate::queue::Bell) {
+        self.shared.requests_watched.add(bell.clone());
     }
 
     /// Gives the guest what lookup `query_id` found. An answer for a guest that has stopped is
@@ -3662,6 +3688,7 @@ impl Session {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(tx);
+        self.shared.requests_watched.ring();
         rx
     }
 
@@ -7743,6 +7770,7 @@ impl Worker {
             self.shared.clear_reported_tasks();
             eprintln!("lifecycle: the agent is gone; the tasks it reported have ended");
         }
+        self.shared.agent_changed.ring();
     }
 
     /// Asks the launcher, every so often, for what the guest cannot run without.

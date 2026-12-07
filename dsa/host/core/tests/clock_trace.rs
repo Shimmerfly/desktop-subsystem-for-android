@@ -2,12 +2,12 @@
 //! probes the guest's daemon while the input trace is on, and logs each answer.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::clock_trace::{ClockTrace, HostClock};
 use dsa_host_core::handshake::ControlHandshake;
+use dsa_host_core::host_api_conformance::Waited;
 use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
@@ -18,15 +18,15 @@ use dsa_transport::{Connection, Connector, TransportError};
 const WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Default)]
-struct Guest(Arc<Mutex<Option<BootSecret>>>);
+struct Guest(Arc<Waited<Option<BootSecret>>>);
 
 impl GuestLauncher for Guest {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
-        *self.0.lock().unwrap() = Some(secret.clone());
+        self.0.set(Some(secret.clone()));
         Ok(())
     }
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
-        *self.0.lock().unwrap() = None;
+        self.0.set(None);
         Ok(())
     }
 }
@@ -43,7 +43,7 @@ impl HostClock for SteppingClock {
 struct Setup {
     session: Session,
     guest: Box<dyn Connection>,
-    lines: Arc<Mutex<Vec<String>>>,
+    lines: Arc<Waited<Vec<String>>>,
 }
 
 fn setup(trace_on: bool) -> Setup {
@@ -59,24 +59,20 @@ fn setup(trace_on: bool) -> Setup {
             ..SessionConfig::default()
         },
     );
-    let lines = Arc::new(Mutex::new(Vec::new()));
+    let lines = Arc::new(Waited::new(Vec::new()));
     let sink = Arc::clone(&lines);
     let mut trace = ClockTrace::new(
         Arc::new(AtomicBool::new(trace_on)),
         Arc::new(SteppingClock(AtomicU64::new(1000))),
-        Arc::new(move |line: &str| sink.lock().unwrap().push(line.to_string())),
+        Arc::new(move |line: &str| sink.change(|lines| lines.push(line.to_string()))),
     );
     trace.interval = Duration::from_millis(50);
     session.set_clock_trace(Some(trace));
     session.start();
-    let deadline = Instant::now() + WAIT;
-    let secret = loop {
-        if let Some(secret) = launcher.0.lock().unwrap().clone() {
-            break secret;
-        }
-        assert!(Instant::now() < deadline, "the guest was never started");
-        thread::sleep(Duration::from_millis(5));
-    };
+    let secret = launcher
+        .0
+        .wait_for(WAIT, |secret| secret.clone())
+        .expect("the guest was never started");
     let mut guest = control.connect(WAIT).expect("the daemon connects");
     guest_connect(
         guest.as_mut(),
@@ -105,7 +101,7 @@ fn setup(trace_on: bool) -> Setup {
 fn next_probe(guest: &mut Box<dyn Connection>, within: Duration) -> Option<control::ClockProbe> {
     let deadline = Instant::now() + within;
     while Instant::now() < deadline {
-        match guest.recv(Some(Duration::from_millis(20))) {
+        match guest.recv(Some(deadline.saturating_duration_since(Instant::now()))) {
             Ok(frame) => {
                 if let Some(Body::ClockProbe(probe)) = dsa_protocol::decode(&frame).unwrap().body {
                     return Some(probe);
@@ -132,14 +128,10 @@ fn fr5_while_the_trace_is_on_the_session_probes_the_guests_clock_and_logs_each_a
             })),
         }))
         .unwrap();
-    let deadline = Instant::now() + WAIT;
-    let line = loop {
-        if let Some(line) = setup.lines.lock().unwrap().first().cloned() {
-            break line;
-        }
-        assert!(Instant::now() < deadline, "no clock line was logged");
-        thread::sleep(Duration::from_millis(5));
-    };
+    let line = setup
+        .lines
+        .wait_for(WAIT, |lines| lines.first().cloned())
+        .expect("no clock line was logged");
     let sent = probe.host_sent_ns as f64 / 1e6;
     assert!(
         line.starts_with("input-trace stage=clock task=0 "),
@@ -178,6 +170,6 @@ fn fr5_while_the_trace_is_off_the_session_sends_no_probe() {
         next_probe(&mut setup.guest, Duration::from_millis(500)),
         None
     );
-    assert!(setup.lines.lock().unwrap().is_empty());
+    assert!(setup.lines.lock().is_empty());
     setup.session.stop();
 }

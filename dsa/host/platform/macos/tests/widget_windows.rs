@@ -34,6 +34,8 @@ struct DeskWindows {
     desk: Arc<Mutex<Desk>>,
     effects: Arc<Mutex<Vec<Effect>>>,
     bell: Arc<Mutex<Option<dsa_host_core::queue::Bell>>>,
+    /// Rung after each command the widgets' watch gives the desk.
+    commanded: dsa_host_core::queue::Bell,
 }
 
 impl DeskWindows {
@@ -51,6 +53,7 @@ impl DeskWindows {
             ))),
             effects: Arc::default(),
             bell: Arc::default(),
+            commanded: dsa_host_core::queue::Bell::new(),
         }
     }
 
@@ -79,6 +82,7 @@ impl WidgetWindows for DeskWindows {
 
     fn command(&mut self, command: WindowCommand) {
         self.with(|desk| desk.command(command, Instant::now()));
+        self.commanded.ring();
     }
 
     fn reports(&mut self) -> Vec<WindowReport> {
@@ -86,12 +90,24 @@ impl WidgetWindows for DeskWindows {
     }
 }
 
-fn until(what: &str, mut done: impl FnMut() -> bool) {
+/// Waits for `done` about the desk, looking again after each command the widgets' watch gives
+/// it.
+fn until(windows: &DeskWindows, what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + WAIT;
+    let mut seen = 0;
     while !done() {
+        // The bell's wait returns at the deadline too, so the deadline is looked at here.
         assert!(Instant::now() < deadline, "{what} never happened");
-        thread::sleep(Duration::from_millis(10));
+        windows.commanded.wait_until(&mut seen, Some(deadline));
     }
+}
+
+/// Waits for `done` about what the fake Android was given, looking again each time it was
+/// given something.
+fn until_told(android: &FakeAndroid, what: &str, done: impl Fn(&FakeAndroid) -> bool) {
+    android
+        .wait_until(WAIT, |android| done(android).then_some(()))
+        .unwrap_or_else(|| panic!("{what} never happened"));
 }
 
 fn weather() -> WidgetProvider {
@@ -161,7 +177,7 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
 
     // The widget's panel opens on the desktop at its place, 180 x 110 dp on a Retina screen,
     // where Android draws at 262 dpi: 295 x 180 pixels, 147.5 x 90 points.
-    until("the widget's window opening", || {
+    until(&windows, "the widget's window opening", || {
         windows.with(|desk| desk.window(widget_id).is_some())
     });
     let opened = windows.take_effects();
@@ -192,9 +208,8 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
     windows.with(|desk| desk.down(widget_id, (60, 60), Button::Primary, false, now));
     windows.with(|desk| desk.tick(now + Duration::from_millis(500)));
     assert!(windows.with(|desk| desk.window(widget_id).unwrap().editing()));
-    until("Android's press being cancelled", || {
-        let pointers = android.widget_pointers.lock().unwrap();
-        pointers.len() >= 2
+    until_told(&android, "Android's press being cancelled", |android| {
+        android.widget_pointers.lock().unwrap().len() >= 2
     });
     let actions: Vec<i32> = android
         .widget_pointers
@@ -236,9 +251,11 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
     // Widget settings opens its setup in Android again.
     let command = *tag as u32;
     windows.with(|desk| desk.menu_closed(widget_id, Some(command), false, false));
-    until("the widget's settings reaching Android", || {
-        !android.widget_reconfigures.lock().unwrap().is_empty()
-    });
+    until_told(
+        &android,
+        "the widget's settings reaching Android",
+        |android| !android.widget_reconfigures.lock().unwrap().is_empty(),
+    );
     assert_eq!(
         *android.widget_reconfigures.lock().unwrap(),
         vec![widget_id]
@@ -262,7 +279,7 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
         windows.with(|desk| desk.window(widget_id).unwrap().origin),
         (104, 84)
     );
-    until("the new place reaching Android", || {
+    until_told(&android, "the new place reaching Android", |android| {
         android.widget_sizes.lock().unwrap().len() > sizes_before
     });
     let (id, told) = *android.widget_sizes.lock().unwrap().last().unwrap();
@@ -319,7 +336,7 @@ fn fr12_right_clicking_a_widget_resizes_or_removes_it() {
             )
         })
     };
-    until("the widget's window opening", || {
+    until(&windows, "the widget's window opening", || {
         windows.with(|desk| desk.window(widget_id).is_some())
     });
     windows.take_effects();
@@ -359,7 +376,7 @@ fn fr12_right_clicking_a_widget_resizes_or_removes_it() {
         .expect("a Large size");
     let before = android.widget_sizes.lock().unwrap().len();
     windows.with(|desk| desk.menu_closed(widget_id, Some(large), false, false));
-    until("the new size reaching Android", || {
+    until_told(&android, "the new size reaching Android", |android| {
         android.widget_sizes.lock().unwrap().len() > before
     });
     let (_, told) = *android.widget_sizes.lock().unwrap().last().unwrap();
@@ -387,7 +404,7 @@ fn fr12_right_clicking_a_widget_resizes_or_removes_it() {
             false,
         )
     });
-    until("the window closing", || {
+    until(&windows, "the window closing", || {
         windows.with(|desk| desk.window(widget_id).is_none())
     });
     assert!(windows

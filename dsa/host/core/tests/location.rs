@@ -2,7 +2,7 @@
 //! location service, with a fake service, and the local API that carries both between the
 //! service and the user's session, over the in-memory transport.
 
-use dsa_host_core::queue::Sender;
+use dsa_host_core::queue::{Bell, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -37,11 +37,22 @@ struct Service {
     access: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
-/// The host's location service as a test drives it.
+/// The host's location service as a test drives it, and a bell it rings after each start,
+/// stop, and beginning or end of its watch of the permission.
 #[derive(Clone, Default)]
-struct FakeProvider(Arc<Mutex<Service>>);
+struct FakeProvider(Arc<Mutex<Service>>, Bell);
 
 impl FakeProvider {
+    /// Waits until `check` holds of the service, looking again each time it rings, for at most
+    /// [`WAIT`]. Whether it held is for the test's own assertion to say.
+    fn wait_until(&self, check: impl Fn(&Service) -> bool) {
+        let deadline = Instant::now() + WAIT;
+        let mut seen = 0;
+        while !check(&self.0.lock().unwrap()) && Instant::now() < deadline {
+            self.1.wait_until(&mut seen, Some(deadline));
+        }
+    }
+
     fn calls(&self) -> Vec<Option<Duration>> {
         self.0.lock().unwrap().calls.clone()
     }
@@ -67,18 +78,25 @@ impl LocationProvider for FakeProvider {
     ) -> Result<(), (Access, String)> {
         let mut service = self.0.lock().unwrap();
         service.tried += 1;
-        if let Some(refusal) = service.refuse.clone() {
-            return Err(refusal);
+        let refused = service.refuse.clone();
+        if refused.is_none() {
+            service.calls.push(Some(interval));
+            service.events = Some(events);
         }
-        service.calls.push(Some(interval));
-        service.events = Some(events);
-        Ok(())
+        drop(service);
+        self.1.ring();
+        match refused {
+            Some(refusal) => Err(refusal),
+            None => Ok(()),
+        }
     }
 
     fn stop(&mut self) {
         let mut service = self.0.lock().unwrap();
         service.calls.push(None);
         service.events = None;
+        drop(service);
+        self.1.ring();
     }
 
     fn watch_access(
@@ -86,6 +104,7 @@ impl LocationProvider for FakeProvider {
         changed: Box<dyn Fn() + Send + Sync>,
     ) -> Result<location::AccessWatch, String> {
         self.0.lock().unwrap().access = Some(Arc::from(changed));
+        self.1.ring();
         Ok(Box::new(Unwatch(self.clone())))
     }
 }
@@ -96,6 +115,7 @@ struct Unwatch(FakeProvider);
 impl Drop for Unwatch {
     fn drop(&mut self) {
         (self.0).0.lock().unwrap().access = None;
+        (self.0).1.ring();
     }
 }
 
@@ -329,6 +349,8 @@ fn fr26_a_watcher_hears_what_android_wants_now_and_each_change() {
 struct Locating {
     hub: Mutex<LocationHub>,
     received: Mutex<Vec<LocationEvent>>,
+    /// Rung after each event it receives.
+    told: Bell,
 }
 
 impl Locating {
@@ -339,12 +361,13 @@ impl Locating {
     /// Waits until it has received `count` events, and returns them.
     fn received(&self, count: usize) -> Vec<LocationEvent> {
         let deadline = Instant::now() + WAIT;
+        let mut seen = 0;
         loop {
             let received = self.received.lock().unwrap().clone();
             if received.len() >= count || Instant::now() > deadline {
                 return received;
             }
-            thread::sleep(Duration::from_millis(10));
+            self.told.wait_until(&mut seen, Some(deadline));
         }
     }
 }
@@ -383,6 +406,7 @@ impl UserAndroid for Locating {
     }
     fn host_location(&self, event: LocationEvent) {
         self.received.lock().unwrap().push(event);
+        self.told.ring();
     }
 }
 
@@ -443,10 +467,7 @@ fn fr26_the_session_watcher_runs_the_location_service_while_android_wants_it() {
     };
 
     android.want(Wanted::every(Duration::from_secs(1)));
-    let deadline = Instant::now() + WAIT;
-    while !fake.running() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
+    fake.wait_until(|service| service.events.is_some());
     assert!(
         fake.running(),
         "the service runs once Android wants a location"
@@ -458,10 +479,7 @@ fn fr26_the_session_watcher_runs_the_location_service_while_android_wants_it() {
     );
 
     android.want(Wanted::NONE);
-    let deadline = Instant::now() + WAIT;
-    while fake.running() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
+    fake.wait_until(|service| service.events.is_none());
     assert!(
         !fake.running(),
         "the service stops once Android wants no location"
@@ -494,20 +512,14 @@ fn fr26_a_refused_location_is_tried_again_when_the_permission_changes_and_never_
     };
 
     android.want(Wanted::every(Duration::from_secs(1)));
-    let deadline = Instant::now() + WAIT;
-    while fake.0.lock().unwrap().access.is_none() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
+    fake.wait_until(|service| service.access.is_some());
     assert!(
         fake.0.lock().unwrap().access.is_some(),
         "a refused service watches the permission"
     );
     // The first start was refused, and it is tried once more as the watch begins, for a
     // switch turned in between.
-    let deadline = Instant::now() + WAIT;
-    while fake.0.lock().unwrap().tried < 2 && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
+    fake.wait_until(|service| service.tried >= 2);
     let tried = fake.0.lock().unwrap().tried;
     assert_eq!(tried, 2);
 
@@ -523,19 +535,13 @@ fn fr26_a_refused_location_is_tried_again_when_the_permission_changes_and_never_
         service.access.clone().expect("still watching")
     };
     changed();
-    let deadline = Instant::now() + WAIT;
-    while !fake.running() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
+    fake.wait_until(|service| service.events.is_some());
     assert!(
         fake.running(),
         "the service starts once the permission allows it"
     );
     // Running, the permission is no longer watched.
-    let deadline = Instant::now() + WAIT;
-    while fake.0.lock().unwrap().access.is_some() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
+    fake.wait_until(|service| service.access.is_none());
     assert!(fake.0.lock().unwrap().access.is_none());
 
     stop.stop();

@@ -14,6 +14,7 @@ use dsa_host_core::host_api_conformance::RunningService;
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
+use dsa_host_core::queue::Bell;
 use dsa_host_core::session::SessionState;
 use dsa_host_core::settings::MemorySettings;
 use dsa_host_core::system_settings::SystemSettings;
@@ -28,15 +29,17 @@ struct Following {
     settings: Mutex<Vec<SystemSettings>>,
     gamepads: Mutex<Vec<GamepadEvent>>,
     rumble: Mutex<Vec<dsa_host_core::queue::Sender<GamepadRumble>>>,
+    /// Rung after each of the above is recorded.
+    told: Bell,
 }
 
 impl Following {
     fn settings(&self, count: usize) -> Vec<SystemSettings> {
-        wait_for(|| self.settings.lock().unwrap().clone(), count)
+        wait_for(&self.told, || self.settings.lock().unwrap().clone(), count)
     }
 
     fn gamepads(&self, count: usize) -> Vec<GamepadEvent> {
-        wait_for(|| self.gamepads.lock().unwrap().clone(), count)
+        wait_for(&self.told, || self.gamepads.lock().unwrap().clone(), count)
     }
 
     fn rumble(&self, effect: GamepadRumble) {
@@ -47,14 +50,28 @@ impl Following {
     }
 }
 
-fn wait_for<T>(read: impl Fn() -> Vec<T>, count: usize) -> Vec<T> {
+/// What `read` gives once it holds `count` things, or at [`WAIT`] what it holds then; it is
+/// read again each time `bell` rings.
+fn wait_for<T>(bell: &Bell, read: impl Fn() -> Vec<T>, count: usize) -> Vec<T> {
     let deadline = Instant::now() + WAIT;
+    // A ring counted after the read makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
     loop {
         let got = read();
         if got.len() >= count || Instant::now() > deadline {
             return got;
         }
-        thread::sleep(Duration::from_millis(10));
+        bell.wait_until(&mut seen, Some(deadline));
+    }
+}
+
+/// Waits until `check` holds, looking again each time `bell` rings, for at most [`WAIT`].
+/// Whether it held is for the test's own assertion to say.
+fn wait_until(bell: &Bell, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    let mut seen = 0;
+    while !check() && Instant::now() < deadline {
+        bell.wait_until(&mut seen, Some(deadline));
     }
 }
 
@@ -89,13 +106,16 @@ impl UserAndroid for Following {
     }
     fn set_system_settings(&self, settings: SystemSettings) {
         self.settings.lock().unwrap().push(settings);
+        self.told.ring();
     }
     fn gamepad(&self, event: GamepadEvent) {
         self.gamepads.lock().unwrap().push(event);
+        self.told.ring();
     }
     fn watch_gamepad_rumble(&self) -> Option<dsa_host_core::queue::Receiver<GamepadRumble>> {
         let (tx, rx) = dsa_host_core::queue::channel();
         self.rumble.lock().unwrap().push(tx);
+        self.told.ring();
         Some(rx)
     }
 }
@@ -361,6 +381,8 @@ struct FakeHostSettings {
     now: Arc<Mutex<SystemSettings>>,
     word: Arc<(Mutex<Word>, std::sync::Condvar)>,
     reads: Arc<std::sync::atomic::AtomicUsize>,
+    /// Rung after each read and as each wait begins.
+    looked: Bell,
 }
 
 #[derive(Default)]
@@ -390,12 +412,15 @@ impl FakeHostSettings {
 impl dsa_host_core::system_settings::SystemSettingsSource for FakeHostSettings {
     fn read(&mut self) -> SystemSettings {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.now.lock().unwrap().clone()
+        let now = self.now.lock().unwrap().clone();
+        self.looked.ring();
+        now
     }
     fn wait_for_change(&mut self) -> bool {
         let (word, heard) = &*self.word;
         let mut word = word.lock().unwrap();
         word.waits += 1;
+        self.looked.ring();
         while !word.changed && !word.woken {
             word = heard.wait(word).unwrap();
         }
@@ -465,11 +490,8 @@ fn nfr3_the_settings_follower_waits_on_the_sources_word_and_nothing_else() {
     let follower = follow(&host, connector, &stop, Arc::clone(&lines));
     assert_eq!(android.settings(1)[0], seoul());
     // Settled: the follower waits on the source, and nothing wakes it while nothing changes.
-    let deadline = Instant::now() + WAIT;
-    while host.waits() == 0 {
-        assert!(Instant::now() < deadline, "the source was never waited on");
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_until(&host.looked, || host.waits() > 0);
+    assert!(host.waits() > 0, "the source was never waited on");
     let (reads, waits) = (host.reads(), host.waits());
     thread::sleep(Duration::from_millis(600));
     assert_eq!(host.reads(), reads, "read again without word of a change");
@@ -478,14 +500,8 @@ fn nfr3_the_settings_follower_waits_on_the_sources_word_and_nothing_else() {
 
     // Word of a change that changed nothing is read, and neither sent nor logged.
     host.change(seoul());
-    let deadline = Instant::now() + WAIT;
-    while host.reads() == reads {
-        assert!(
-            Instant::now() < deadline,
-            "the word of a change was not read"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_until(&host.looked, || host.reads() != reads);
+    assert_ne!(host.reads(), reads, "the word of a change was not read");
     thread::sleep(Duration::from_millis(100));
     assert_eq!(
         android.settings(1).len(),
@@ -517,14 +533,11 @@ fn fr26_the_settings_source_is_waited_on_while_the_service_is_out_of_reach() {
     let follower = follow(&host, connector, &stop, Arc::default());
     // The source (on Windows, the window that hears display changes) is waited on, and so
     // answered, while the service is away.
-    let deadline = Instant::now() + WAIT;
-    while host.waits() == 0 {
-        assert!(
-            Instant::now() < deadline,
-            "the source was not waited on while the service was out of reach"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_until(&host.looked, || host.waits() > 0);
+    assert!(
+        host.waits() > 0,
+        "the source was not waited on while the service was out of reach"
+    );
     stop.stop();
     follower.join().unwrap();
 }
@@ -544,7 +557,7 @@ struct FakePads {
     /// What was asked of the controllers, in order: a word that a battery may have changed,
     /// and each read.
     looks: Arc<Mutex<Vec<Look>>>,
-    /// Rung after each of `looks`.
+    /// Rung after each of `looks`, and after the motors are run.
     looked: dsa_host_core::queue::Bell,
 }
 
@@ -601,6 +614,7 @@ impl dsa_host_core::gamepads::GamepadSource for FakePads {
     }
     fn rumble(&mut self, pad_id: u32, strong: u16, weak: u16) {
         self.motors.lock().unwrap().push((pad_id, strong, weak));
+        self.looked.ring();
     }
     fn details(&mut self, info: &GamepadInfo) -> dsa_host_core::gamepads::GamepadDetails {
         if self.battery_due || self.battery_read.is_none() {
@@ -640,8 +654,12 @@ impl HeardPads {
             thread::spawn(move || hear(&mut source, heard, input_heard, &signals, &stop))
         };
         let carrier = {
-            let (motors, stop, connector) =
-                (Arc::clone(&pads.motors), stop.clone(), connector.clone());
+            let (motors, ran, stop, connector) = (
+                Arc::clone(&pads.motors),
+                pads.looked.clone(),
+                stop.clone(),
+                connector.clone(),
+            );
             thread::spawn(move || {
                 let mut connect =
                     move || -> Box<dyn dsa_transport::Connector> { Box::new(connector.clone()) };
@@ -651,7 +669,10 @@ impl HeardPads {
                     "test",
                     waits,
                     &stop,
-                    &mut |pad_id, strong, weak| motors.lock().unwrap().push((pad_id, strong, weak)),
+                    &mut |pad_id, strong, weak| {
+                        motors.lock().unwrap().push((pad_id, strong, weak));
+                        ran.ring();
+                    },
                     &|_: &str| {},
                 );
             })
@@ -705,14 +726,14 @@ fn fr30_a_controllers_state_reaches_android_with_the_same_values_while_a_window_
     assert_eq!(android.gamepads(3)[2], GamepadEvent::State(pressed));
 
     // A game rumbles the controller for a moment; the motors stop when it is over.
-    wait_for(|| android.rumble.lock().unwrap().clone(), 1);
+    wait_for(&android.told, || android.rumble.lock().unwrap().clone(), 1);
     android.rumble(GamepadRumble {
         pad_id: 0,
         strong: 50000,
         weak: 3000,
         duration_ms: 50,
     });
-    let motors = wait_for(|| pads.motors.lock().unwrap().clone(), 2);
+    let motors = wait_for(&pads.looked, || pads.motors.lock().unwrap().clone(), 2);
     assert_eq!(motors, vec![(0, 50000, 3000), (0, 0, 0)]);
 
     // The controller is unplugged.
@@ -746,18 +767,20 @@ fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_
     host.ear.arrived();
     assert_eq!(android.gamepads(1)[0], GamepadEvent::Connected(pad()));
 
-    // The Games page lists it, with its live state as the controller reports it.
+    // The Games page lists it, with its live state as the controller reports it: the page's
+    // watch of the list says when the window manager's report reaches the service.
     let mut page = connector.clone();
-    let list = wait_for(
-        || {
+    let list = {
+        let (mut list, mut changes) =
             HostApiClient::connect(&mut connector.clone(), "settings", WAIT)
                 .unwrap()
-                .gamepads()
-                .unwrap()
-                .controllers
-        },
-        1,
-    );
+                .watch_gamepad_list()
+                .unwrap();
+        while list.controllers.is_empty() {
+            list = changes.changed().unwrap();
+        }
+        list.controllers
+    };
     assert!(list[0].android);
     assert_eq!(list[0].details.key, "pad:0");
     assert_eq!(list[0].state, held);
@@ -767,6 +790,7 @@ fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_
     let after = client.set_gamepad_android("pad:0", false).unwrap();
     assert!(!after.controllers[0].android);
     let events = wait_for(
+        &android.told,
         || {
             let events = android.gamepads.lock().unwrap().clone();
             if events.contains(&GamepadEvent::Disconnected { pad_id: 0 }) {
@@ -784,6 +808,7 @@ fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_
     client.set_gamepad_android("pad:0", true).unwrap();
     let count = events.len();
     let again = wait_for(
+        &android.told,
         || {
             let events = android.gamepads.lock().unwrap().clone();
             if events[count..].contains(&GamepadEvent::Connected(pad())) {
@@ -800,26 +825,20 @@ fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_
     client
         .test_gamepad_rumble("pad:0", 40000, 9000, 50)
         .unwrap();
-    let motors = wait_for(|| pads.motors.lock().unwrap().clone(), 2);
+    let motors = wait_for(&pads.looked, || pads.motors.lock().unwrap().clone(), 2);
     assert_eq!(motors, vec![(0, 40000, 9000), (0, 0, 0)]);
 
+    // With no window manager, the page lists nothing and says so: its watch of the list
+    // hears the window manager go.
+    let (mut gone, mut changes) = HostApiClient::connect(&mut connector.clone(), "settings", WAIT)
+        .unwrap()
+        .watch_gamepad_list()
+        .unwrap();
     host.end();
-    // With no window manager, the page lists nothing and says so.
-    let gone = wait_for(
-        || {
-            let list = HostApiClient::connect(&mut connector.clone(), "settings", WAIT)
-                .unwrap()
-                .gamepads()
-                .unwrap();
-            if list.watched {
-                Vec::new()
-            } else {
-                vec![list]
-            }
-        },
-        1,
-    );
-    assert!(gone[0].controllers.is_empty());
+    while gone.watched {
+        gone = changes.changed().unwrap();
+    }
+    assert!(gone.controllers.is_empty());
     assert!(client.test_gamepad_rumble("pad:0", 1, 1, 10).is_err());
 }
 
@@ -1047,6 +1066,8 @@ struct AwayWhile {
     connector: MemoryLocalConnector,
     away: Arc<std::sync::atomic::AtomicBool>,
     tries: Arc<std::sync::atomic::AtomicUsize>,
+    /// Rung after each try is counted.
+    tried: Bell,
 }
 
 impl dsa_transport::Connector for AwayWhile {
@@ -1056,6 +1077,7 @@ impl dsa_transport::Connector for AwayWhile {
     ) -> Result<Box<dyn dsa_transport::Connection>, dsa_transport::TransportError> {
         use std::sync::atomic::Ordering;
         self.tries.fetch_add(1, Ordering::SeqCst);
+        self.tried.ring();
         if self.away.load(Ordering::SeqCst) {
             return Err(dsa_transport::TransportError::Closed);
         }
@@ -1088,6 +1110,7 @@ fn fr44_nfr3_a_controller_carrier_that_cannot_reach_the_service_tries_again_only
         connector,
         away: Arc::new(AtomicBool::new(true)),
         tries: Arc::new(AtomicUsize::new(0)),
+        tried: Bell::new(),
     };
     let (start, started) = std::sync::mpsc::channel();
     let (signals, waits) = pad_signals();
@@ -1148,6 +1171,7 @@ fn fr44_nfr3_a_window_that_cannot_reach_the_service_watches_the_maps_again_only_
         connector,
         away: Arc::new(AtomicBool::new(true)),
         tries: Arc::new(AtomicUsize::new(0)),
+        tried: Bell::new(),
     };
     let connect: Connect = {
         let away = away.clone();
@@ -1188,10 +1212,7 @@ fn fr44_nfr3_a_window_that_cannot_reach_the_service_watches_the_maps_again_only_
         }],
     };
     saver.save(map.clone());
-    let deadline = Instant::now() + WAIT;
-    while away.tries.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
-        thread::yield_now();
-    }
+    wait_until(&away.tried, || away.tries.load(Ordering::SeqCst) >= 2);
     thread::sleep(QUIET);
     assert_eq!(
         away.tries.load(Ordering::SeqCst),
@@ -1223,10 +1244,7 @@ fn fr44_nfr3_no_controller_is_read_while_none_is_connected() {
         );
         // The host begins to listen and finds none: one read, and none after it.
         host.ear.arrived();
-        let deadline = Instant::now() + WAIT;
-        while pads.reads() == 0 && Instant::now() < deadline {
-            thread::yield_now();
-        }
+        wait_until(&pads.looked, || pads.reads() > 0);
         thread::sleep(QUIET);
         assert_eq!(
             pads.reads(),
@@ -1266,6 +1284,7 @@ fn fr44_nfr3_a_connected_controller_left_alone_is_not_read() {
     pads.now.lock().unwrap()[0].1 = pressed;
     host.ear.input();
     let events = wait_for(
+        &android.told,
         || {
             let events = android.gamepads.lock().unwrap().clone();
             if events.contains(&GamepadEvent::State(pressed)) {
@@ -1295,7 +1314,7 @@ fn fr44_where_input_is_not_heard_a_connected_controller_is_read_until_it_leaves(
     assert_eq!(android.gamepads(1)[0], GamepadEvent::Connected(pad()));
     // Its input has no word of its own here, so it is read while it is connected.
     let read = pads.reads();
-    thread::sleep(QUIET);
+    wait_until(&pads.looked, || pads.reads() > read + 1);
     assert!(
         pads.reads() > read + 1,
         "a connected controller was not read"
@@ -1306,6 +1325,7 @@ fn fr44_where_input_is_not_heard_a_connected_controller_is_read_until_it_leaves(
     host.ear.arrived();
     let gone = GamepadEvent::Disconnected { pad_id: 0 };
     let events = wait_for(
+        &android.told,
         || {
             let events = android.gamepads.lock().unwrap().clone();
             if events.contains(&gone) {
@@ -1317,7 +1337,8 @@ fn fr44_where_input_is_not_heard_a_connected_controller_is_read_until_it_leaves(
         1,
     );
     assert!(events.contains(&gone));
-    thread::sleep(QUIET);
+    // The host reads on one thread, and said the controller left after the read that found
+    // none: no read is under way now.
     let read = pads.reads();
     thread::sleep(QUIET);
     assert_eq!(pads.reads(), read, "read with none connected");

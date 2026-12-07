@@ -22,11 +22,12 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use dsa_gfx_sys::EntryPoints;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::queue::Bell;
 use dsa_host_core::renderer::{
     spawn_supervisor, DeviceWatch, RendererHandler, RendererLink, ADDRESS_VARIABLE,
 };
@@ -79,23 +80,28 @@ fn linked_or_skip() -> Option<&'static EntryPoints> {
     linked
 }
 
-fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + limit;
-    while !done() {
-        if Instant::now() >= deadline {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    true
-}
-
-struct Wakes(AtomicUsize);
+/// The compositor's main loop as the test stands in for it: each wake, for a frame the
+/// renderer delivered, rings the test's bell.
+struct Wakes(Bell);
 
 impl Wake for Wakes {
     fn wake(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.0.ring();
     }
+}
+
+/// Waits up to `limit` for `done`, looking again each time `bell` rings.
+fn wait_on(bell: &Bell, limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    let mut seen = 0;
+    while !done() {
+        // The bell's wait returns at the deadline too, so the deadline is looked at here.
+        if Instant::now() >= deadline {
+            return false;
+        }
+        bell.wait_until(&mut seen, Some(deadline));
+    }
+    true
 }
 
 /// The compositor under test.
@@ -104,6 +110,8 @@ struct Compositor {
     frames: Arc<Mutex<LatestFrames>>,
     images: GpuImages,
     log: Arc<Mutex<Vec<String>>>,
+    /// Rung at each renderer start and each frame delivered.
+    changed: Bell,
     stop: Arc<AtomicBool>,
     supervisor: Option<thread::JoinHandle<()>>,
     sockets: PathBuf,
@@ -116,9 +124,10 @@ impl Compositor {
         std::fs::create_dir_all(&sockets).unwrap();
         let frames = Arc::new(Mutex::new(LatestFrames::new()));
         let images: GpuImages = Arc::default();
+        let changed = Bell::new();
         let sink = FrameSink {
             frames: Arc::clone(&frames),
-            waker: Arc::new(Wakes(AtomicUsize::new(0))),
+            waker: Arc::new(Wakes(changed.clone())),
             images: Some(Arc::clone(&images)),
         };
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -130,6 +139,7 @@ impl Compositor {
             String::new(),
             Box::new(move |line: &str| lines.lock().unwrap().push(line.to_string())),
         );
+        client.ring_on_start(&changed);
         let mut launcher = UnixLauncher::new(std::env::current_exe().unwrap(), fds);
         launcher.args = Some(vec![
             "nfr5_renderer_child_process".into(),
@@ -158,6 +168,7 @@ impl Compositor {
             frames,
             images,
             log,
+            changed,
             stop,
             supervisor: Some(supervisor),
             sockets,
@@ -191,7 +202,10 @@ fn kill(pid: u32) {
 #[test]
 fn nfr5_the_compositor_starts_a_killed_renderer_again_and_says_why() {
     let compositor = Compositor::start("restart", false);
-    assert!(wait_until(WAIT, || compositor.client.starts() == 1));
+    assert!(wait_on(&compositor.changed, WAIT, || compositor
+        .client
+        .starts()
+        == 1));
     let first = compositor.renderer();
     assert_ne!(
         first,
@@ -206,7 +220,8 @@ fn nfr5_the_compositor_starts_a_killed_renderer_again_and_says_why() {
 
     kill(first);
     assert!(
-        wait_until(WAIT, || compositor.client.starts() == 2),
+        wait_on(&compositor.changed, WAIT, || compositor.client.starts()
+            == 2),
         "the renderer comes back: {}",
         compositor.log()
     );
@@ -241,8 +256,13 @@ impl Guest {
     const BUFFER: u32 = 0x8000_0007;
 
     fn open(socket: &Path) -> UnixStream {
+        use dsa_host_core::follower::ServiceStarts;
         let deadline = Instant::now() + WAIT;
+        let mut made = dsa_host_unix::socket_starts::SocketStarts::new(socket.to_path_buf());
+        let stop = dsa_transport::Stop::new();
         loop {
+            // Armed before the try, so a socket made during it is not missed.
+            made.arm();
             match UnixStream::connect(socket) {
                 Ok(stream) => return stream,
                 Err(error) => {
@@ -251,7 +271,10 @@ impl Guest {
                         "the renderer takes no stream on {}: {error}",
                         socket.display()
                     );
-                    thread::sleep(Duration::from_millis(250));
+                    // The renderer removes the socket a killed one left and binds and listens
+                    // in one call, so a socket that takes no stream is made anew when the
+                    // renderer starts, and the kernel says when.
+                    made.wait_until(&stop, deadline);
                 }
             }
         }
@@ -332,13 +355,19 @@ fn nfr5_killing_the_renderer_keeps_the_window_and_its_frame_and_frames_resume() 
         return;
     }
     let compositor = Compositor::start("frames", true);
-    assert!(wait_until(WAIT, || compositor.client.starts() == 1));
+    assert!(wait_on(&compositor.changed, WAIT, || compositor
+        .client
+        .starts()
+        == 1));
 
     let mut last = None;
     let mut guest = Guest::connect(&compositor.sockets);
     guest.post_frame();
     assert!(
-        wait_until(WAIT, || take_frame(&compositor, &mut last)),
+        wait_on(&compositor.changed, WAIT, || take_frame(
+            &compositor,
+            &mut last
+        )),
         "the guest's frame reaches the window: {}",
         compositor.log()
     );
@@ -353,7 +382,8 @@ fn nfr5_killing_the_renderer_keeps_the_window_and_its_frame_and_frames_resume() 
     let first = compositor.renderer();
     kill(first);
     assert!(
-        wait_until(WAIT, || compositor.client.starts() == 2),
+        wait_on(&compositor.changed, WAIT, || compositor.client.starts()
+            == 2),
         "the renderer comes back: {}",
         compositor.log()
     );
@@ -372,7 +402,10 @@ fn nfr5_killing_the_renderer_keeps_the_window_and_its_frame_and_frames_resume() 
     let mut guest = Guest::connect(&compositor.sockets);
     guest.post_frame();
     assert!(
-        wait_until(WAIT, || take_frame(&compositor, &mut last)),
+        wait_on(&compositor.changed, WAIT, || take_frame(
+            &compositor,
+            &mut last
+        )),
         "frames resume after the restart: {}",
         compositor.log()
     );
@@ -414,10 +447,11 @@ fn renderer_here(
     sockets: &Path,
     frames: &Arc<Mutex<LatestFrames>>,
     images: &GpuImages,
+    delivered: &Bell,
 ) -> Here {
     let sink = Arc::new(FrameSink {
         frames: Arc::clone(frames),
-        waker: Arc::new(Wakes(AtomicUsize::new(0))),
+        waker: Arc::new(Wakes(delivered.clone())),
         images: Some(Arc::clone(images)),
     });
     let renderer = Arc::new(Renderer::start(entry, None, sink).expect("the renderer starts"));
@@ -444,7 +478,8 @@ fn nfr5_a_lost_device_reaches_the_compositor_at_once_guest_calls_fail_fast_and_f
     std::fs::create_dir_all(&sockets).unwrap();
     let frames = Arc::new(Mutex::new(LatestFrames::new()));
     let images: GpuImages = Arc::default();
-    let renderer = renderer_here(entry, &sockets, &frames, &images);
+    let delivered = Bell::new();
+    let renderer = renderer_here(entry, &sockets, &frames, &images, &delivered);
     let taken = |last: &mut Option<Shown>| {
         let mut latest = frames.lock().unwrap().take();
         match latest.remove(&DISPLAY) {
@@ -459,7 +494,7 @@ fn nfr5_a_lost_device_reaches_the_compositor_at_once_guest_calls_fail_fast_and_f
     let mut guest = Guest::connect(&sockets);
     guest.post_frame();
     assert!(
-        wait_until(WAIT, || taken(&mut last)),
+        wait_on(&delivered, WAIT, || taken(&mut last)),
         "the first frame shows"
     );
 
@@ -469,6 +504,25 @@ fn nfr5_a_lost_device_reaches_the_compositor_at_once_guest_calls_fail_fast_and_f
     let (losses, generation) = counts();
     assert_eq!(watch.look(losses, generation), None);
     let before = generation;
+
+    // The renderer says each time it finds its device lost and once it has made it again,
+    // after the new device is usable: the word that sees the new generation marks it usable.
+    let device = Bell::new();
+    let usable = Arc::new(AtomicBool::new(false));
+    {
+        let device = device.clone();
+        let usable = Arc::clone(&usable);
+        let weak = Arc::downgrade(&renderer.0);
+        renderer.on_device_state(Box::new(move || {
+            if weak
+                .upgrade()
+                .is_some_and(|renderer| renderer.device_generation() > before)
+            {
+                usable.store(true, Ordering::SeqCst);
+            }
+            device.ring();
+        }));
+    }
 
     // What a GPU reset does to every device on the GPU: their queue and fence calls fail.
     assert!(
@@ -485,18 +539,19 @@ fn nfr5_a_lost_device_reaches_the_compositor_at_once_guest_calls_fail_fast_and_f
         asked.elapsed()
     );
     // The compositor is told: the loss, then the new device. A frame posted meanwhile has the
-    // renderer's own copy find the loss too.
+    // renderer's own copy find the loss too. The counts are read at each word of the
+    // renderer, as the renderer process reads them.
     let mut told = Vec::new();
-    let remade = wait_until(WAIT, || {
-        guest.call(
-            Guest::RC_SET_DISPLAY_COLOR_BUFFER,
-            &[DISPLAY, Guest::BUFFER],
-        );
+    guest.call(
+        Guest::RC_SET_DISPLAY_COLOR_BUFFER,
+        &[DISPLAY, Guest::BUFFER],
+    );
+    let remade = wait_on(&device, WAIT, || {
         let (losses, generation) = counts();
         if let Some(state) = watch.look(losses, generation) {
             told.push(state);
         }
-        generation > before
+        usable.load(Ordering::SeqCst)
     });
     assert!(remade, "the renderer makes its device again");
     let (losses, generation) = counts();
@@ -508,7 +563,7 @@ fn nfr5_a_lost_device_reaches_the_compositor_at_once_guest_calls_fail_fast_and_f
     let client = RendererClient::new(
         FrameSink {
             frames: Arc::new(Mutex::new(LatestFrames::new())),
-            waker: Arc::new(Wakes(AtomicUsize::new(0))),
+            waker: Arc::new(Wakes(Bell::new())),
             images: None,
         },
         CurrentFds::default(),
@@ -527,20 +582,15 @@ fn nfr5_a_lost_device_reaches_the_compositor_at_once_guest_calls_fail_fast_and_f
 
     // A buffer asked for during the remake is made now if it was not then (the same stream
     // answers: the failed call did not end it), and the guest's next frame reaches the window
-    // on the new device. The generation counts the new device a moment before it is usable,
-    // so the call is asked again until then.
+    // on the new device, which the renderer said is usable.
     if made == 0 {
         assert!(
-            wait_until(WAIT, || {
-                guest.call(Guest::RC_CREATE_COLOR_BUFFER, &[64, 64, Guest::GL_RGBA]) != 0
-            }),
+            guest.call(Guest::RC_CREATE_COLOR_BUFFER, &[64, 64, Guest::GL_RGBA]) != 0,
             "a ColorBuffer is made on the new device"
         );
     }
-    let resumed = wait_until(WAIT, || {
-        guest.post_frame();
-        taken(&mut last)
-    });
+    guest.post_frame();
+    let resumed = wait_on(&delivered, WAIT, || taken(&mut last));
     assert!(resumed, "frames resume after the GPU reset");
 
     // The renderer stops before the process ends, with the guest still connected: its streams

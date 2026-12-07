@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::adb_discovery::fake::FakeAdbServer;
 use dsa_host_core::adb_discovery::{AutoConnect, AutoConnectState, AutoConnectWatcher, Wanted};
+use dsa_host_core::queue::Bell;
 
 const PORT: u16 = 58526;
 const SERIAL: &str = "127.0.0.1:58526";
@@ -27,9 +28,19 @@ fn developer_mode_off() -> Wanted {
     }
 }
 
-/// Gives the end of a server instance time to reach the host's tracking connection.
-fn settle() {
-    thread::sleep(Duration::from_millis(200));
+/// Waits until the end of the server instance `auto` watches has reached its tracking
+/// connection, which rings `auto`'s bell.
+fn settle(auto: &AutoConnect) {
+    let bell = auto.bell();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen = 0;
+    while !auto.watched_server_ended() {
+        assert!(
+            Instant::now() < deadline,
+            "the end of the adb server never reached its tracking connection"
+        );
+        bell.wait_until(&mut seen, Some(deadline));
+    }
 }
 
 #[test]
@@ -80,7 +91,7 @@ fn fr20_auto_connect_attaches_again_after_the_adb_server_restarts() {
 
     // Stopped and seen stopped.
     server.stop();
-    settle();
+    settle(&auto);
     assert_eq!(auto.look(on()), AutoConnectState::WaitingForServer);
     server.restart();
     auto.look(on());
@@ -89,7 +100,7 @@ fn fr20_auto_connect_attaches_again_after_the_adb_server_restarts() {
 
     // Restarted between two looks: the new server lists nothing, and is a new instance.
     server.restart();
-    settle();
+    settle(&auto);
     auto.look(on());
     assert_eq!(auto.look(on()), AutoConnectState::Attached);
     assert_eq!(server.requests_starting("host:connect:").len(), 3);
@@ -114,7 +125,7 @@ fn fr20_auto_connect_stays_away_after_the_users_disconnect_until_the_server_rest
     );
 
     server.restart();
-    settle();
+    settle(&auto);
     assert_eq!(auto.look(on()), AutoConnectState::WaitingForAndroid);
     assert_eq!(server.requests_starting("host:connect:").len(), 2);
     assert_eq!(auto.look(on()), AutoConnectState::Attached);
@@ -224,15 +235,22 @@ fn fr20_nothing_is_sent_when_auto_connect_is_off() {
     assert!(server.requests().is_empty());
 }
 
+/// Whether `watcher` comes to `state` within 10 s, looking again each time its state changes
+/// ([`AutoConnectWatcher::on_change`]).
 fn wait_for(watcher: &AutoConnectWatcher, state: AutoConnectState) -> bool {
+    let changed = Bell::new();
+    let told = changed.clone();
+    watcher.on_change(Box::new(move || told.ring()));
     let deadline = Instant::now() + Duration::from_secs(10);
+    // Told from now on, so a change after the first look is not missed.
+    let mut seen = 0;
     while Instant::now() < deadline {
         if watcher.state() == state {
             return true;
         }
-        thread::sleep(Duration::from_millis(10));
+        changed.wait_until(&mut seen, Some(deadline));
     }
-    false
+    watcher.state() == state
 }
 
 #[test]

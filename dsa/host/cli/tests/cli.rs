@@ -1102,10 +1102,10 @@ fn fr5_dsa_tap_presses_and_releases_in_the_apps_task_through_the_local_api() {
         "{}",
         stdout(&output)
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while android.pointers.lock().unwrap().len() < 2 && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    // The fake Android rings its bell as it takes each pointer event.
+    android.wait_until(Duration::from_secs(10), |android| {
+        (android.pointers.lock().unwrap().len() >= 2).then_some(())
+    });
     let pointers = android.pointers.lock().unwrap().clone();
     assert_eq!(pointers.len(), 2, "{pointers:?}");
     assert_eq!(pointers[0].task_id, 5);

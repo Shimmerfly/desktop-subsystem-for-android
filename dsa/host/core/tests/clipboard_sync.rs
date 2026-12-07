@@ -12,11 +12,12 @@ use dsa_transport::local;
 
 const WAIT: Duration = Duration::from_secs(10);
 
-/// A clipboard in memory that records what was put on it.
+/// A clipboard in memory that records what was put on it, and rings `written` after each.
 #[derive(Default)]
 struct FakeClipboard {
     clip: Option<Clip>,
     set: Arc<Mutex<Vec<Clip>>>,
+    written: queue::Bell,
 }
 
 impl HostClipboard for FakeClipboard {
@@ -26,15 +27,8 @@ impl HostClipboard for FakeClipboard {
     fn write(&mut self, clip: &Clip) -> Result<(), String> {
         self.clip = Some(clip.clone());
         self.set.lock().unwrap().push(clip.clone());
+        self.written.ring();
         Ok(())
-    }
-}
-
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + WAIT;
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -58,6 +52,11 @@ struct Running {
     androids: Arc<FakeAndroids>,
     changes: queue::Sender<Clip>,
     set: Arc<Mutex<Vec<Clip>>>,
+    /// Rung when the user's Android is made, when it takes something from the host or a watch,
+    /// and when the host's clipboard is written.
+    bell: queue::Bell,
+    /// Whether the user's Android rings `bell` yet.
+    heard: std::sync::atomic::AtomicBool,
     stop: dsa_transport::Stop,
     syncing: Option<thread::JoinHandle<()>>,
     _service: RunningService,
@@ -67,12 +66,15 @@ impl Running {
     fn start(first: Option<Clip>) -> Running {
         let (listener, connector) = local::pair();
         let androids = Arc::new(FakeAndroids::default());
+        let bell = queue::Bell::new();
+        androids.ring_when_made(&bell);
         let service = RunningService::start(Box::new(listener), androids.clone());
         let (changes, receiver) = queue::channel();
         let set = Arc::new(Mutex::new(Vec::new()));
         let mut host = FakeClipboard {
             clip: first,
             set: Arc::clone(&set),
+            written: bell.clone(),
         };
         let stop = dsa_transport::Stop::new();
         let flag = stop.clone();
@@ -91,9 +93,33 @@ impl Running {
             androids,
             changes,
             set,
+            bell,
+            heard: std::sync::atomic::AtomicBool::new(false),
             stop,
             syncing: Some(syncing),
             _service: service,
+        }
+    }
+
+    /// Waits until `done`, looking again each time [`Running::bell`] rings; fails with `what`
+    /// after [`WAIT`].
+    fn wait_until(&self, what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + WAIT;
+        // A ring counted after the look makes the wait return at once, so nothing is missed.
+        let mut seen = 0;
+        loop {
+            // The user's Android rings the bell from when it is made.
+            if !self.heard.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Some(android) = self.androids.of("test") {
+                    android.ring_when_told(&self.bell);
+                    self.heard.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            if done() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            self.bell.wait_until(&mut seen, Some(deadline));
         }
     }
 
@@ -123,22 +149,22 @@ impl Drop for Running {
 fn fr13_the_host_carries_text_both_ways_without_echo() {
     let running = Running::start(Some(text("on the clipboard at the start")));
     // The clipboard's text at the start goes to the service.
-    wait_until("the first text", || running.texts() == 1);
+    running.wait_until("the first text", || running.texts() == 1);
     let android = running.androids.of("test").unwrap();
 
     // Text copied on the host goes to the service.
     running.changes.send(text("copied on the host")).unwrap();
-    wait_until("the copied text", || running.texts() == 2);
+    running.wait_until("the copied text", || running.texts() == 2);
 
     // Text Android copied goes on the clipboard, and is not sent back when the clipboard says
     // it changed.
     android.copy_in_android("copied in Android");
-    wait_until("the clipboard to be set", || {
+    running.wait_until("the clipboard to be set", || {
         running.set.lock().unwrap().len() == 1
     });
     running.changes.send(text("copied in Android")).unwrap();
     running.changes.send(text("then the host again")).unwrap();
-    wait_until("the next text", || running.texts() == 3);
+    running.wait_until("the next text", || running.texts() == 3);
     assert_eq!(
         *android.host_clipboard.lock().unwrap(),
         vec![
@@ -161,7 +187,7 @@ fn fr13_text_longer_than_the_limit_is_not_passed_on() {
         .send(Clip::Text("x".repeat(clipboard::MAX_CLIPBOARD_BYTES + 1)))
         .unwrap();
     running.changes.send(text("short")).unwrap();
-    wait_until("the short text", || running.texts() == 1);
+    running.wait_until("the short text", || running.texts() == 1);
     assert_eq!(
         *running
             .androids
@@ -178,13 +204,13 @@ fn fr13_text_longer_than_the_limit_is_not_passed_on() {
 fn fr13_an_image_copied_on_the_host_pastes_in_android() {
     let first = png(1);
     let running = Running::start(Some(Clip::Image(first.clone().into())));
-    wait_until("the image at the start", || running.images() == 1);
+    running.wait_until("the image at the start", || running.images() == 1);
     let copied = png(2);
     running
         .changes
         .send(Clip::Image(copied.clone().into()))
         .unwrap();
-    wait_until("the copied image", || running.images() == 2);
+    running.wait_until("the copied image", || running.images() == 2);
     assert_eq!(
         *running
             .androids
@@ -200,13 +226,15 @@ fn fr13_an_image_copied_on_the_host_pastes_in_android() {
 #[test]
 fn fr13_an_image_copied_in_android_pastes_on_the_host() {
     let running = Running::start(None);
-    wait_until("the connection", || running.androids.of("test").is_some());
+    running.wait_until("the connection", || running.androids.of("test").is_some());
     let android = running.androids.of("test").unwrap();
     let image = png(3);
-    // The service may not have taken the watch yet: copy until the clipboard is set.
-    wait_until("the clipboard to hold the image", || {
-        android.copy_image_in_android(&image);
-        thread::sleep(Duration::from_millis(20));
+    // Copied once the service has taken the watch of what Android copies, so it is heard.
+    running.wait_until("the service to watch what Android copies", || {
+        android.clip_watches() > 0
+    });
+    android.copy_image_in_android(&image);
+    running.wait_until("the clipboard to hold the image", || {
         !running.set.lock().unwrap().is_empty()
     });
     assert_eq!(
@@ -216,7 +244,7 @@ fn fr13_an_image_copied_in_android_pastes_on_the_host() {
     // The clipboard says it changed: the image is not sent back.
     running.changes.send(Clip::Image(image.into())).unwrap();
     running.changes.send(text("then text")).unwrap();
-    wait_until("the text after it", || running.texts() == 1);
+    running.wait_until("the text after it", || running.texts() == 1);
     assert_eq!(running.images(), 0);
 }
 
@@ -227,7 +255,7 @@ fn fr13_an_image_larger_than_the_cap_does_not_cross() {
     huge.resize(clipboard::MAX_IMAGE_BYTES + 1, 0);
     running.changes.send(Clip::Image(huge.into())).unwrap();
     running.changes.send(text("after the image")).unwrap();
-    wait_until("the text after it", || running.texts() == 1);
+    running.wait_until("the text after it", || running.texts() == 1);
     assert_eq!(running.images(), 0);
 }
 

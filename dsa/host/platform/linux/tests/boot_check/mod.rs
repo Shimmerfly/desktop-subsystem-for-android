@@ -62,18 +62,41 @@ impl Drop for Process {
         unsafe {
             libc::kill(group, libc::SIGTERM);
         }
-        let deadline = Instant::now() + GRACE;
-        while Instant::now() < deadline {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
+        let (ended, heard) = mpsc::channel();
+        tell_end(self.child.id(), ended);
+        let _ = heard.recv_timeout(GRACE);
         kill_group(group);
         let _ = self.child.kill();
         let _ = self.child.wait();
         groups().retain(|&g| g != group);
     }
+}
+
+/// Sends on `ended` once the child `pid` has ended, heard from the kernel on a thread of its
+/// own (`waitid` with `WNOWAIT`, which leaves the child to be reaped by its `Child`). The
+/// thread ends with the child, however it ends.
+fn tell_end(pid: u32, ended: mpsc::Sender<()>) {
+    std::thread::spawn(move || {
+        loop {
+            // SAFETY: a zeroed siginfo_t is valid for waitid to fill.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: waits on this process's own child without reaping it.
+            let waited = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if waited == 0
+                || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+            {
+                break;
+            }
+        }
+        let _ = ended.send(());
+    });
 }
 
 fn groups() -> MutexGuard<'static, Vec<libc::pid_t>> {
@@ -148,6 +171,139 @@ pub fn lock(log: &Mutex<Vec<String>>) -> MutexGuard<'_, Vec<String>> {
     log.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A client of the service's local API on `socket`, calling itself `name`, once the service
+/// answers there, within `wait`.
+pub fn client(
+    socket: &std::path::Path,
+    name: &str,
+    wait: Duration,
+) -> dsa_host_core::host_api::HostApiClient {
+    use dsa_host_core::follower::ServiceStarts;
+    use dsa_host_core::host_api::HostApiClient;
+    let mut connector = dsa_host_unix::socket::UnixLocalConnector {
+        path: socket.to_path_buf(),
+    };
+    let deadline = Instant::now() + wait;
+    let mut made = dsa_host_unix::socket_starts::SocketStarts::new(socket.to_path_buf());
+    let stop = dsa_transport::Stop::new();
+    loop {
+        // Armed before the try, so a socket made during it is not missed.
+        made.arm();
+        match HostApiClient::connect(&mut connector, name, Duration::from_secs(30)) {
+            Ok(client) => return client,
+            Err(why) if Instant::now() >= deadline => {
+                panic!("the service did not answer on {}: {why}", socket.display())
+            }
+            // The service binds and listens in one call, after removing a socket an earlier
+            // run left, so a socket that does not answer is made anew when the service
+            // starts, and the kernel says when (as the service's own followers wait).
+            Err(_) => {
+                made.wait_until(&stop, deadline);
+            }
+        }
+    }
+}
+
+/// The writes to a file another program writes (a log), as the kernel reports them
+/// (inotify), so a check that waits for a line in it sleeps until the file is written.
+pub struct FileWrites(std::os::fd::OwnedFd);
+
+impl FileWrites {
+    /// Watches `path`, which must exist. `None` when the kernel cannot watch it.
+    pub fn new(path: &std::path::Path) -> Option<FileWrites> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: plain flags.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+        if fd < 0 {
+            return None;
+        }
+        // SAFETY: a descriptor just made and owned by nobody else.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: a NUL-terminated path and plain flags.
+        let watch =
+            unsafe { libc::inotify_add_watch(fd.as_raw_fd(), path.as_ptr(), libc::IN_MODIFY) };
+        (watch >= 0).then_some(FileWrites(fd))
+    }
+
+    /// Waits until the file is written after the watch began or the last wait returned, or
+    /// until `deadline`.
+    pub fn wait_until(&self, deadline: Instant) {
+        use std::os::fd::AsRawFd;
+        let left = deadline.saturating_duration_since(Instant::now());
+        let mut ready = libc::pollfd {
+            fd: self.0.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let millis = left.as_millis().min(i32::MAX as u128) as i32;
+        // SAFETY: one pollfd, owned here.
+        if unsafe { libc::poll(&mut ready, 1, millis) } > 0 {
+            let mut events = [0u8; 4096];
+            // SAFETY: a buffer of the length given; poll said there is something to read, so
+            // the read does not block.
+            unsafe { libc::read(self.0.as_raw_fd(), events.as_mut_ptr().cast(), events.len()) };
+        }
+    }
+}
+
+/// Waits until `path` exists, on the kernel's word of each name made in its folder (the
+/// watch the service's followers keep for its socket), until `deadline`. True when it does.
+pub fn wait_for_path(path: &std::path::Path, deadline: Instant) -> bool {
+    use dsa_host_core::follower::ServiceStarts;
+    let mut made = dsa_host_unix::socket_starts::SocketStarts::new(path.to_path_buf());
+    let stop = dsa_transport::Stop::new();
+    loop {
+        made.arm();
+        if path.exists() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        made.wait_until(&stop, deadline);
+    }
+}
+
+/// Waits on the service's watch of the status (reached through `socket` as `name`) until
+/// Android is stopped, or, with `or_up_again`, on its way up again after it was seen stopping
+/// (something asked for a start before this looked), for at most `limit`. An error says what
+/// was told instead.
+pub fn wait_for_stop(
+    socket: &std::path::Path,
+    name: &str,
+    limit: Duration,
+    or_up_again: bool,
+) -> Result<(), String> {
+    use dsa_host_core::session::SessionState;
+    let until = Instant::now() + limit;
+    let mut watch = client(socket, name, Duration::from_secs(10))
+        .watch_status()
+        .map_err(|why| format!("reading the status: {why}"))?;
+    let mut left = false;
+    let mut last = None;
+    loop {
+        match watch.next_status(until) {
+            Ok(status) if status.state == SessionState::Stopped => return Ok(()),
+            Ok(status) if or_up_again && left && status.state == SessionState::Starting => {
+                return Ok(())
+            }
+            Ok(status) => {
+                left |= status.state == SessionState::Stopping;
+                last = Some(status.state);
+            }
+            Err(_) if Instant::now() >= until => {
+                return Err(match last {
+                    Some(state) => format!("Android did not stop: it is {state:?}"),
+                    None => "Android did not stop: the service told no state".into(),
+                })
+            }
+            Err(why) => return Err(format!("reading the status: {why}")),
+        }
+    }
+}
+
 /// What a command run with [run_bounded] gave.
 pub struct Bounded {
     pub stdout: Vec<u8>,
@@ -179,6 +335,8 @@ pub fn run_bounded(
     // Each reader holds a sender and drops it when its pipe closes: the receiver then hears
     // that both are done.
     let (closed, pipes_closed) = mpsc::channel::<()>();
+    // Each read, and the command's end, is told here, so the loop below looks again then.
+    let (tell, heard) = mpsc::channel::<()>();
     let readers = [
         (
             child
@@ -199,20 +357,24 @@ pub fn run_bounded(
     ];
     for (pipe, into, closed) in readers {
         let Some(mut pipe) = pipe else { continue };
+        let tell = tell.clone();
         std::thread::spawn(move || {
             let mut chunk = [0u8; 64 * 1024];
             loop {
                 match pipe.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
-                    Ok(n) => into
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .extend_from_slice(&chunk[..n]),
+                    Ok(n) => {
+                        into.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .extend_from_slice(&chunk[..n]);
+                        let _ = tell.send(());
+                    }
                 }
             }
             drop(closed);
         });
     }
+    tell_end(child.id(), tell);
     let deadline = started + limit;
     let (status, timed_out) = loop {
         if let Ok(Some(status)) = child.try_wait() {
@@ -223,10 +385,16 @@ pub fn run_bounded(
         if stdout.lock().unwrap_or_else(PoisonError::into_inner).len() >= enough {
             break (None, false);
         }
-        if Instant::now() >= deadline {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
             break (None, true);
         }
-        std::thread::sleep(Duration::from_millis(50));
+        if let Err(mpsc::RecvTimeoutError::Disconnected) = heard.recv_timeout(left) {
+            // Both pipes closed and the command ended: nothing more can come.
+            let status = child.wait().ok();
+            let _ = pipes_closed.recv_timeout(Duration::from_secs(5));
+            break (status, false);
+        }
     };
     if status.is_none() {
         let _ = child.kill();

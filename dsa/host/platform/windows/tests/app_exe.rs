@@ -829,6 +829,113 @@ fn nfr5_a_package_that_is_not_one_never_becomes_a_file() {
     assert!(!dir.exists());
 }
 
+/// Rings a bell at each window event of one process (a window made, shown, hidden or
+/// renamed), heard through `SetWinEventHook` on a thread of its own, whose message loop the
+/// out-of-context hook needs. The hook is in place when [`WindowEvents::of`] returns, and is
+/// removed when this is dropped.
+struct WindowEvents {
+    thread_id: u32,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WindowEvents {
+    fn of(pid: u32, bell: dsa_host_core::queue::Bell) -> WindowEvents {
+        use std::cell::RefCell;
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::UI::Accessibility::{
+            SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, GetMessageW, PeekMessageW, EVENT_OBJECT_CREATE,
+            EVENT_OBJECT_NAMECHANGE, MSG, PM_NOREMOVE, WINEVENT_OUTOFCONTEXT,
+        };
+
+        thread_local! {
+            static RINGS: RefCell<Option<dsa_host_core::queue::Bell>> = const { RefCell::new(None) };
+        }
+        unsafe extern "system" fn heard(
+            _hook: HWINEVENTHOOK,
+            _event: u32,
+            _hwnd: HWND,
+            _object: i32,
+            _child: i32,
+            _thread: u32,
+            _time: u32,
+        ) {
+            RINGS.with(|bell| {
+                if let Some(bell) = &*bell.borrow() {
+                    bell.ring();
+                }
+            });
+        }
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            RINGS.with(|rings| *rings.borrow_mut() = Some(bell));
+            // SAFETY: this thread's own hook and message queue; the hook is removed before
+            // the thread ends.
+            unsafe {
+                let mut message: MSG = std::mem::zeroed();
+                // Makes the queue, so the quit posted on drop is not lost.
+                PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+                // Made, destroyed, shown, hidden, ... renamed: a run of event numbers.
+                let hook = SetWinEventHook(
+                    EVENT_OBJECT_CREATE,
+                    EVENT_OBJECT_NAMECHANGE,
+                    std::ptr::null_mut(),
+                    Some(heard),
+                    pid,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                );
+                let _ = ready_tx.send((GetCurrentThreadId(), !hook.is_null()));
+                if hook.is_null() {
+                    return;
+                }
+                while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                    DispatchMessageW(&message);
+                }
+                UnhookWinEvent(hook);
+            }
+        });
+        let (thread_id, hooked) = ready_rx.recv().expect("the window event thread started");
+        assert!(
+            hooked,
+            "no window event hook: {}",
+            std::io::Error::last_os_error()
+        );
+        WindowEvents {
+            thread_id,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for WindowEvents {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+        // SAFETY: ends the hook thread's message loop.
+        unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Waits at most `limit` for `child` to end, on its process handle, and returns how it ended.
+fn wait_for_exit(
+    child: &mut std::process::Child,
+    limit: std::time::Duration,
+) -> Option<std::process::ExitStatus> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    let millis = limit.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+    // SAFETY: the child's own process handle, which `child` keeps open.
+    unsafe { WaitForSingleObject(child.as_raw_handle() as _, millis) };
+    child.try_wait().unwrap()
+}
+
 /// The windows of process `pid` titled `title`.
 fn windows_titled(pid: u32, title: &str) -> Vec<isize> {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
@@ -906,6 +1013,9 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
     assert_eq!(attach.process_id, child.id());
     assert!(!attach.launch);
     answer_attached(&mut *connection, None).unwrap();
+    // Heard from before the window is asked for, so its opening is not missed.
+    let opened = dsa_host_core::queue::Bell::new();
+    let window_events = WindowEvents::of(child.id(), opened.clone());
     send(
         &mut *connection,
         Body::ShowWindow(ShowWindow {
@@ -918,10 +1028,13 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
     )
     .unwrap();
     let deadline = Instant::now() + WAIT;
+    let mut seen = 0;
     while windows_titled(child.id(), "Alarm").is_empty() {
+        // The bell's wait returns at the deadline too, so the deadline is looked at here.
         assert!(Instant::now() < deadline, "the window did not open");
-        std::thread::sleep(Duration::from_millis(20));
+        opened.wait_until(&mut seen, Some(deadline));
     }
+    drop(window_events);
 
     match Gpu::new(None) {
         Err(why) => eprintln!("skipping the frame: no Direct3D 11 device here ({why})"),
@@ -1010,13 +1123,6 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
     .unwrap();
     connection.close();
     drop(connection);
-    let deadline = Instant::now() + WAIT;
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        assert!(Instant::now() < deadline, "the window host did not end");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let status = wait_for_exit(&mut child, WAIT).expect("the window host did not end");
     assert!(status.success(), "{status}");
 }

@@ -9,12 +9,15 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::follower::ServiceStarts;
 use dsa_host_core::host_api::HostApiClient;
+use dsa_host_core::queue::Bell;
 use dsa_host_core::session::SessionState;
 use dsa_host_windows::pipe::{current_user_sid, NamedPipeConnector};
+use dsa_host_windows::scm::ServiceStartWatch;
+use dsa_transport::Stop;
 
 fn sc(args: &[&str]) -> String {
     let output = Command::new("sc.exe")
@@ -39,30 +42,129 @@ fn create_service(name: &str, bin_path: &str) -> Installed {
     Installed(name.to_string())
 }
 
-fn wait_until(what: &str, timeout: Duration, mut done: impl FnMut() -> bool) {
+/// Connects to the service's named pipe once it is there, within `timeout`. Windows gives no
+/// word when a named pipe is created, and a connection to one that is not there yet fails at
+/// once, so after a refusal the next try waits on `starts`: the SCM's word that the service
+/// runs, which it says only once its pipe listens ([`ServiceStartWatch`]), or, for a service
+/// body run in this process, the body's own word ([`BodyListens`]).
+fn connect_when_there(
+    connector: &mut NamedPipeConnector,
+    starts: &mut dyn ServiceStarts,
+    what: &str,
+    timeout: Duration,
+    answer: Duration,
+) -> HostApiClient {
     let deadline = Instant::now() + timeout;
-    while !done() {
+    let stop = Stop::new();
+    loop {
+        // Armed before the try, so a start during it is not missed.
+        starts.arm();
+        if let Ok(client) = HostApiClient::connect(connector, "service test", answer) {
+            return client;
+        }
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        thread::sleep(Duration::from_millis(200));
+        starts.wait_until(&stop, deadline);
     }
+}
+
+/// What tells this test that a service body run in this process listens: the body's own word
+/// ([`dsa_host_windows::scm::ring_when_listening`]), since no SCM started it to say so. Made
+/// before the body starts, so its word is not missed.
+struct BodyListens {
+    bell: Bell,
+    seen: u64,
+}
+
+impl BodyListens {
+    fn new() -> BodyListens {
+        let bell = Bell::new();
+        dsa_host_windows::scm::ring_when_listening(&bell);
+        BodyListens { bell, seen: 0 }
+    }
+}
+
+impl ServiceStarts for BodyListens {
+    fn arm(&mut self) {
+        // Counts what rang so far, so only a later word ends the next wait.
+        self.bell.wait_until(&mut self.seen, Some(Instant::now()));
+    }
+
+    fn wait(&mut self, _stop: &Stop) {
+        self.bell.wait(&mut self.seen);
+    }
+
+    fn wait_until(&mut self, _stop: &Stop, deadline: Instant) -> bool {
+        self.bell.wait_until(&mut self.seen, Some(deadline));
+        Instant::now() < deadline
+    }
+}
+
+/// Waits up to `limit` for the service `name` to be stopped, on the Service Control Manager's
+/// word (`NotifyServiceStatusChangeW`, whose callback runs in this thread's alertable wait),
+/// and says whether it was.
+fn wait_stopped(name: &str, limit: Duration) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::System::Services::{
+        CloseServiceHandle, NotifyServiceStatusChangeW, OpenSCManagerW, OpenServiceW,
+        SC_MANAGER_CONNECT, SERVICE_NOTIFY_2W, SERVICE_NOTIFY_STATUS_CHANGE,
+        SERVICE_NOTIFY_STOPPED, SERVICE_QUERY_STATUS,
+    };
+    use windows_sys::Win32::System::Threading::SleepEx;
+
+    #[allow(unused_unsafe)]
+    unsafe extern "system" fn told(notify: *const std::ffi::c_void) {
+        // SAFETY: the Service Control Manager passes the buffer given below, whose context is
+        // the flag that outlives the wait.
+        unsafe {
+            let notify = &*(notify as *const SERVICE_NOTIFY_2W);
+            (*(notify.pContext as *const AtomicBool)).store(true, Ordering::SeqCst);
+        }
+    }
+
+    let stopped = AtomicBool::new(false);
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: handles of this function's own, closed below; `notify` and `stopped` outlive
+    // the notification, which closing the service's handle ends, and any callback still
+    // queued runs in the last alertable wait, before they go.
+    unsafe {
+        let manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if manager.is_null() {
+            return false;
+        }
+        let service = OpenServiceW(manager, wide.as_ptr(), SERVICE_QUERY_STATUS);
+        if service.is_null() {
+            CloseServiceHandle(manager);
+            return false;
+        }
+        let mut notify: SERVICE_NOTIFY_2W = std::mem::zeroed();
+        notify.dwVersion = SERVICE_NOTIFY_STATUS_CHANGE;
+        notify.pfnNotifyCallback = Some(told);
+        notify.pContext = (&stopped as *const AtomicBool).cast_mut().cast();
+        // A service that is stopped already is told at once.
+        if NotifyServiceStatusChangeW(service, SERVICE_NOTIFY_STOPPED, &notify) == 0 {
+            let deadline = Instant::now() + limit;
+            while !stopped.load(Ordering::SeqCst) {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                SleepEx(left.as_millis().min(u128::from(u32::MAX - 1)) as u32, 1);
+            }
+        }
+        CloseServiceHandle(service);
+        CloseServiceHandle(manager);
+        SleepEx(0, 1);
+    }
+    stopped.load(Ordering::SeqCst)
 }
 
 /// The registered service, stopped and deleted on drop even when the test fails.
 struct Installed(String);
 
-impl Installed {
-    fn state(&self) -> String {
-        sc(&["query", &self.0])
-    }
-}
-
 impl Drop for Installed {
     fn drop(&mut self) {
         sc(&["stop", &self.0]);
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while !self.state().contains("STOPPED") && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(200));
-        }
+        wait_stopped(&self.0, Duration::from_secs(60));
         sc(&["delete", &self.0]);
     }
 }
@@ -106,7 +208,7 @@ fn pr5_the_installed_service_serves_each_caller_their_own_android() {
         config.display()
     );
 
-    let service = create_service(&name, &bin_path);
+    let _service = create_service(&name, &bin_path);
     let started = sc(&["start", &name]);
     assert!(
         started.contains("RUNNING") || started.contains("START_PENDING"),
@@ -114,30 +216,40 @@ fn pr5_the_installed_service_serves_each_caller_their_own_android() {
     );
 
     let mut connector = NamedPipeConnector { name: pipe };
-    let mut client = None;
-    wait_until("the service's pipe", Duration::from_secs(20), || {
-        client =
-            HostApiClient::connect(&mut connector, "service test", Duration::from_secs(5)).ok();
-        client.is_some()
-    });
-    let mut client = client.unwrap();
+    let mut starts = ServiceStartWatch::new(&name);
+    let mut client = connect_when_there(
+        &mut connector,
+        &mut starts,
+        "the service's pipe",
+        Duration::from_secs(20),
+        Duration::from_secs(5),
+    );
 
     let status = client.status().expect("status");
     assert_eq!(status.state, SessionState::Stopped);
 
+    // Watched before the start, so the service's word of the failure is not missed.
+    let mut statuses = connect_when_there(
+        &mut connector,
+        &mut starts,
+        "the service's pipe",
+        Duration::from_secs(20),
+        Duration::from_secs(5),
+    )
+    .watch_status()
+    .expect("watch the status");
     client.start().expect("start is accepted");
-    let mut last = None;
-    wait_until(
-        "the failed start to be reported",
-        Duration::from_secs(60),
-        || {
-            let status = client.status().expect("status");
-            let done = status.state == SessionState::Stopped && status.last_reason.is_some();
-            last = Some(status);
-            done
-        },
-    );
-    let reason = last.unwrap().last_reason.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let reason = loop {
+        let status = statuses
+            .next_status(deadline)
+            .expect("the failed start to be reported");
+        if status.state == SessionState::Stopped {
+            if let Some(reason) = status.last_reason {
+                break reason;
+            }
+        }
+    };
     eprintln!("the service reported: {reason}");
 
     let sid = current_user_sid().unwrap();
@@ -156,9 +268,10 @@ fn pr5_the_installed_service_serves_each_caller_their_own_android() {
         stopped.contains("STOP_PENDING") || stopped.contains("STOPPED"),
         "sc stop: {stopped}"
     );
-    wait_until("the service to stop", Duration::from_secs(60), || {
-        service.state().contains("STOPPED")
-    });
+    assert!(
+        wait_stopped(&name, Duration::from_secs(60)),
+        "timed out waiting for the service to stop"
+    );
     let log = std::fs::read_to_string(dir.join("dsa-hostd.log")).unwrap();
     assert!(log.contains("serving the local API"), "log: {log}");
     assert!(log.contains("stopping every user's Android"), "log: {log}");
@@ -228,9 +341,13 @@ fn fr14_a_new_image_that_does_not_boot_is_undone_by_the_service() {
         .to_string(),
     )
     .unwrap();
+    // The notice of the trial's end is waited for on the notices' own bell.
+    let notices: Arc<dsa_host_core::update::service::UpdateNotices> = Default::default();
+    let told = dsa_host_core::queue::Bell::new();
+    notices.ring_on_change(&told);
     let updates = Updates {
         store: Arc::clone(&store),
-        notices: Default::default(),
+        notices,
         boot_timeout: Duration::from_secs(10),
         trial_running: Arc::new(AtomicBool::new(false)),
         check_now: Default::default(),
@@ -239,12 +356,19 @@ fn fr14_a_new_image_that_does_not_boot_is_undone_by_the_service() {
     let android =
         create_user_android(&config, "service test", &sid, Some(&updates), None, None).unwrap();
     android.start();
-    let mut notice = None;
-    wait_until("the trial to end", Duration::from_secs(60), || {
-        notice = android.update_notice();
-        notice.is_some()
-    });
-    let notice = notice.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut seen = 0;
+    let notice = loop {
+        if let Some(notice) = android.update_notice() {
+            break notice;
+        }
+        // The bell's wait returns at the deadline too, so the deadline is looked at here.
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the trial to end"
+        );
+        told.wait_until(&mut seen, Some(deadline));
+    };
     eprintln!("the service told the user: {notice}");
     assert!(
         notice.contains("16.0.2") && notice.contains("16.0.1"),
@@ -261,6 +385,8 @@ fn fr14_a_new_image_that_does_not_boot_is_undone_by_the_service() {
 
 #[test]
 fn fr15_the_installed_service_runs_a_signed_setup_and_reports_when_it_fails() {
+    use dsa_host_core::notifications::NotificationEvent;
+    use dsa_host_core::update::alerts::{AlertKind, Subject, UpdateAlert};
     use dsa_host_core::update::program::{ProgramManifest, SetupFile, FORMAT};
     use ed25519_dalek::{Signer, SigningKey};
     use sha2::{Digest, Sha256};
@@ -330,13 +456,26 @@ fn fr15_the_installed_service_runs_a_signed_setup_and_reports_when_it_fails() {
     sc(&["start", &name]);
 
     let mut connector = NamedPipeConnector { name: pipe };
-    let mut client = None;
-    wait_until("the service's pipe", Duration::from_secs(20), || {
-        client =
-            HostApiClient::connect(&mut connector, "service test", Duration::from_secs(5)).ok();
-        client.is_some()
-    });
-    let mut client = client.unwrap();
+    let mut starts = ServiceStartWatch::new(&name);
+    let mut client = connect_when_there(
+        &mut connector,
+        &mut starts,
+        "the service's pipe",
+        Duration::from_secs(20),
+        Duration::from_secs(5),
+    );
+    // The failure comes to the user's desktop as an alert, raised after its notice is set.
+    // Nothing else watches this user's notifications: their Android never starts here, so
+    // no window manager is started for them.
+    let mut alerts = connect_when_there(
+        &mut connector,
+        &mut starts,
+        "the service's pipe",
+        Duration::from_secs(20),
+        Duration::from_secs(5),
+    )
+    .watch_notifications()
+    .expect("watch the notifications");
 
     let update = client
         .update_program(Duration::from_secs(120))
@@ -363,15 +502,22 @@ fn fr15_the_installed_service_runs_a_signed_setup_and_reports_when_it_fails() {
     );
 
     // The service waits a minute after setup ends before it counts the update as failed.
-    let mut notice = String::new();
-    wait_until(
-        "the failure to be reported",
-        Duration::from_secs(180),
-        || {
-            notice = client.status().unwrap().update_notice.unwrap_or_default();
-            notice.contains("failed")
-        },
-    );
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out waiting for the failure alert");
+        if let Some(NotificationEvent::Posted(posted)) =
+            alerts.next(left).expect("the watch of the notifications")
+        {
+            if matches!(
+                UpdateAlert::parse_key(&posted.key),
+                Some((Subject::Program, AlertKind::Failed, "9.9.9"))
+            ) {
+                break;
+            }
+        }
+    }
+    let notice = client.status().unwrap().update_notice.unwrap_or_default();
     eprintln!("the service told the user: {notice}");
     assert!(notice.contains("updating DSA to 9.9.9 failed"), "{notice}");
     assert!(notice.contains("exit code 1"), "{notice}");
@@ -424,17 +570,19 @@ fn nfr5_service_keeps_running_when_update_store_has_bad_file() {
 
     let stop = dsa_transport::Stop::new();
     let stop_serve = stop.clone();
+    let mut listens = BodyListens::new();
     let server =
         std::thread::spawn(move || dsa_host_windows::service::serve(config, "test", stop_serve));
 
     let mut connector = NamedPipeConnector { name: pipe };
-    let mut client = None;
-    wait_until("the pipe to appear", Duration::from_secs(10), || {
-        client = HostApiClient::connect(&mut connector, "test", Duration::from_secs(1)).ok();
-        client.is_some()
-    });
+    let mut client = connect_when_there(
+        &mut connector,
+        &mut listens,
+        "the pipe to appear",
+        Duration::from_secs(10),
+        Duration::from_secs(1),
+    );
     use dsa_host_core::host_api::ClientError;
-    let mut client = client.unwrap();
     match client.status() {
         Ok(status) => assert_eq!(status.state, SessionState::Stopped),
         Err(ClientError::Service { .. }) => {}

@@ -427,15 +427,15 @@ const WAIT: Duration = Duration::from_secs(10);
 const MIB: u64 = 1024;
 
 #[derive(Clone, Default)]
-struct Guest(Arc<Mutex<Option<BootSecret>>>);
+struct Guest(Arc<dsa_host_core::host_api_conformance::Waited<Option<BootSecret>>>);
 
 impl GuestLauncher for Guest {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
-        *self.0.lock().unwrap() = Some(secret.clone());
+        self.0.set(Some(secret.clone()));
         Ok(())
     }
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
-        *self.0.lock().unwrap() = None;
+        self.0.set(None);
         Ok(())
     }
     fn vm_id(&self) -> Option<String> {
@@ -551,14 +551,10 @@ fn setup() -> Setup {
         .with_memory_wait(WAIT);
     let service = RunningService::start_service(Box::new(api_listener), service);
     session.start();
-    let deadline = Instant::now() + WAIT;
-    let secret = loop {
-        if let Some(secret) = guest.0.lock().unwrap().clone() {
-            break secret;
-        }
-        assert!(Instant::now() < deadline, "the guest was never started");
-        thread::sleep(Duration::from_millis(5));
-    };
+    let secret = guest
+        .0
+        .wait_for(WAIT, |secret| secret.clone())
+        .expect("the guest was never started");
     let mut agent = control.connect(WAIT).expect("the agent connects");
     guest_connect(
         agent.as_mut(),
@@ -595,14 +591,31 @@ fn send(agent: &mut Box<dyn Connection>, body: Body) {
 }
 
 fn wait_for_report(session: &Session) -> GuestMemoryReport {
+    wait_for_report_that(session, "the report never arrived", |_| true)
+}
+
+/// The guest's memory report once one that `wanted` takes has arrived, looking again at each
+/// change the session says its memory report shows.
+fn wait_for_report_that(
+    session: &Session,
+    what: &str,
+    wanted: impl Fn(&GuestMemoryReport) -> bool,
+) -> GuestMemoryReport {
+    let changed = dsa_host_core::queue::Bell::new();
+    session.ring_on_memory_change(&changed);
     let deadline = Instant::now() + WAIT;
-    loop {
-        if let Some(report) = session.guest_memory() {
-            return report;
+    // Rung from before the first look, so a report after it is not missed.
+    let mut seen = 0;
+    let report = loop {
+        if let Some(report) = session.guest_memory().filter(|report| wanted(report)) {
+            break report;
         }
-        assert!(Instant::now() < deadline, "the report never arrived");
-        thread::sleep(Duration::from_millis(5));
-    }
+        assert!(Instant::now() < deadline, "{what}");
+        changed.wait_until(&mut seen, Some(deadline));
+    };
+    // The session lets a closed bell go.
+    changed.close();
+    report
 }
 
 #[test]
@@ -633,15 +646,23 @@ fn nfr2_the_session_works_out_how_fast_memory_goes_back_from_two_reports() {
     let mut next = report();
     next.reported_total_kb += 60 * MIB;
     send(&mut setup.agent, Body::GuestMemory(next));
-    let deadline = Instant::now() + WAIT;
-    let rate = loop {
-        let report = wait_for_report(&setup.session);
-        if let Some(rate) = report.memory.page_reporting.unwrap().reported_kb_per_minute {
-            break rate;
-        }
-        assert!(Instant::now() < deadline, "the second report never arrived");
-        thread::sleep(Duration::from_millis(5));
-    };
+    let report = wait_for_report_that(
+        &setup.session,
+        "the second report never arrived",
+        |report| {
+            report
+                .memory
+                .page_reporting
+                .as_ref()
+                .is_some_and(|reporting| reporting.reported_kb_per_minute.is_some())
+        },
+    );
+    let rate = report
+        .memory
+        .page_reporting
+        .unwrap()
+        .reported_kb_per_minute
+        .unwrap();
     // 60 MiB in a bit over a second: at most 60 MiB a second, well above 0.
     assert!(rate > 0 && rate <= 3600 * MIB, "{rate}");
 }

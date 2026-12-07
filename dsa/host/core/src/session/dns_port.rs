@@ -55,6 +55,12 @@ impl Session {
             SessionState::Stopped | SessionState::Starting | SessionState::Stopping => None,
         }
     }
+
+    /// Rings `bell` each time a connection on the DNS port is counted or ends, so what
+    /// [`Session::dns_answered_by_host`] says may have changed: for tests that wait for it.
+    pub fn ring_when_dns_changed(&self, bell: &crate::queue::Bell) {
+        self.shared.dns_changed.add(bell.clone());
+    }
 }
 
 /// Counts one open DNS connection for as long as it lives, a failed one included.
@@ -63,6 +69,7 @@ struct OpenConnection<'a>(&'a Shared);
 impl<'a> OpenConnection<'a> {
     fn count(shared: &'a Shared) -> OpenConnection<'a> {
         shared.dns_connections.fetch_add(1, Ordering::Relaxed);
+        shared.dns_changed.ring();
         OpenConnection(shared)
     }
 }
@@ -70,6 +77,7 @@ impl<'a> OpenConnection<'a> {
 impl Drop for OpenConnection<'_> {
     fn drop(&mut self) {
         self.0.dns_connections.fetch_sub(1, Ordering::Relaxed);
+        self.0.dns_changed.ring();
     }
 }
 

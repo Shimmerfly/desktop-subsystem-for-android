@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::queue::Bell;
 use dsa_host_core::renderer::{
     spawn_supervisor, Given, RendererHandler, RendererLink, TextureBook, ADDRESS_VARIABLE,
 };
@@ -59,13 +60,16 @@ fn linked() -> Option<&'static dsa_gfx_sys::EntryPoints> {
     None
 }
 
-fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+/// Waits up to `limit` for `done`, looking again each time `bell` rings.
+fn wait_on(bell: &Bell, limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + limit;
+    let mut seen = 0;
     while !done() {
+        // The bell's wait returns at the deadline too, so the deadline is looked at here.
         if Instant::now() >= deadline {
             return false;
         }
-        thread::sleep(Duration::from_millis(20));
+        bell.wait_until(&mut seen, Some(deadline));
     }
     true
 }
@@ -81,6 +85,8 @@ struct Window {
     starts: AtomicU64,
     pid: Mutex<Option<u32>>,
     log: Mutex<Vec<String>>,
+    /// Rung at each renderer start and each frame shown.
+    changed: Bell,
 }
 
 impl Window {
@@ -108,6 +114,7 @@ impl RendererHandler for Window {
         self.book.lock().unwrap().clear();
         *self.pid.lock().unwrap() = Some(link.process_id());
         self.starts.fetch_add(1, Ordering::SeqCst);
+        self.changed.ring();
     }
 
     fn message(&self, body: Body, link: &RendererLink) {
@@ -152,6 +159,7 @@ impl RendererHandler for Window {
             }
             Body::FrameDone(done) if done.display_id == DISPLAY => {
                 self.shown.fetch_add(1, Ordering::SeqCst);
+                self.changed.ring();
             }
             Body::Note(note) => self.log(&note.text),
             _ => {}
@@ -188,6 +196,7 @@ impl WindowManager {
             starts: AtomicU64::new(0),
             pid: Mutex::new(None),
             log: Mutex::new(Vec::new()),
+            changed: Bell::new(),
         });
         let fds: CurrentFds = Arc::default();
         let mut launcher = UnixLauncher::new(std::env::current_exe().unwrap(), fds);
@@ -247,11 +256,19 @@ fn kill(pid: u32) {
 #[test]
 fn nfr5_the_window_manager_starts_a_killed_renderer_again_and_says_why() {
     let wm = WindowManager::start("restart", false);
-    assert!(wait_until(WAIT, || wm.starts() == 1), "{}", wm.log());
+    assert!(
+        wait_on(&wm.window.changed, WAIT, || wm.starts() == 1),
+        "{}",
+        wm.log()
+    );
     let first = wm.renderer();
     assert_ne!(first, std::process::id());
     kill(first);
-    assert!(wait_until(WAIT, || wm.starts() == 2), "{}", wm.log());
+    assert!(
+        wait_on(&wm.window.changed, WAIT, || wm.starts() == 2),
+        "{}",
+        wm.log()
+    );
     assert_ne!(wm.renderer(), first);
     let log = wm.log();
     assert!(
@@ -280,8 +297,13 @@ impl Guest {
     const BUFFER: u32 = 0x8000_0007;
 
     fn open(socket: &Path) -> UnixStream {
+        use dsa_host_core::follower::ServiceStarts;
         let deadline = Instant::now() + WAIT;
+        let mut made = dsa_host_unix::socket_starts::SocketStarts::new(socket.to_path_buf());
+        let stop = dsa_transport::Stop::new();
         loop {
+            // Armed before the try, so a socket made during it is not missed.
+            made.arm();
             match UnixStream::connect(socket) {
                 Ok(stream) => return stream,
                 Err(error) => {
@@ -290,7 +312,10 @@ impl Guest {
                         "the renderer takes no stream on {}: {error}",
                         socket.display()
                     );
-                    thread::sleep(Duration::from_millis(250));
+                    // The renderer removes the socket a killed one left and binds and listens
+                    // in one call, so a socket that takes no stream is made anew when the
+                    // renderer starts, and the kernel says when.
+                    made.wait_until(&stop, deadline);
                 }
             }
         }
@@ -362,13 +387,20 @@ fn nfr5_killing_the_renderer_keeps_the_window_and_its_frame_and_frames_resume() 
         return;
     }
     let wm = WindowManager::start("frames", true);
-    assert!(wait_until(WAIT, || wm.starts() == 1), "{}", wm.log());
+    assert!(
+        wait_on(&wm.window.changed, WAIT, || wm.starts() == 1),
+        "{}",
+        wm.log()
+    );
     let window = Arc::clone(&wm.window);
 
     let mut guest = Guest::connect(&window);
     guest.post_frame();
     assert!(
-        wait_until(WAIT, || window.shown.load(Ordering::SeqCst) >= 1),
+        wait_on(&window.changed, WAIT, || window
+            .shown
+            .load(Ordering::SeqCst)
+            >= 1),
         "the guest's frame reaches the window: {}",
         wm.log()
     );
@@ -376,7 +408,11 @@ fn nfr5_killing_the_renderer_keeps_the_window_and_its_frame_and_frames_resume() 
 
     let first = wm.renderer();
     kill(first);
-    assert!(wait_until(WAIT, || wm.starts() == 2), "{}", wm.log());
+    assert!(
+        wait_on(&wm.window.changed, WAIT, || wm.starts() == 2),
+        "{}",
+        wm.log()
+    );
     // The window keeps its surface, with the last frame in it.
     assert_eq!(
         window.surface.lock().unwrap().as_ref().map(Surface::id),
@@ -389,7 +425,10 @@ fn nfr5_killing_the_renderer_keeps_the_window_and_its_frame_and_frames_resume() 
     let mut guest = Guest::connect(&window);
     guest.post_frame();
     assert!(
-        wait_until(WAIT, || window.shown.load(Ordering::SeqCst) > shown),
+        wait_on(&window.changed, WAIT, || window
+            .shown
+            .load(Ordering::SeqCst)
+            > shown),
         "frames resume after the restart: {}",
         wm.log()
     );

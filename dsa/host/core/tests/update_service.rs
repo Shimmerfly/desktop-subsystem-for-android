@@ -177,6 +177,56 @@ fn fr14_the_user_is_told_when_their_version_lost_support() {
     assert!(notice.contains("no longer supported"), "{notice}");
 }
 
+/// Rung after a fake launcher starts a guest, at each change of the sessions' state
+/// ([`watched`]), and after each update notice and the end of each trial and rollback
+/// ([`watched_notices`], [`watched_rollback`]). Shared by the tests of this file, which only
+/// makes a wait look once more than it needs to.
+fn changed() -> &'static dsa_host_core::queue::Bell {
+    static CHANGED: std::sync::OnceLock<dsa_host_core::queue::Bell> = std::sync::OnceLock::new();
+    CHANGED.get_or_init(dsa_host_core::queue::Bell::new)
+}
+
+/// `session`, which rings [`changed`] at each change of its state.
+fn watched(session: Session) -> Session {
+    session.ring_on_change(changed());
+    session
+}
+
+/// Update notices that ring [`changed`] when one is set, when an alert is raised and when a
+/// trial is over.
+fn watched_notices() -> Arc<UpdateNotices> {
+    let notices = Arc::new(UpdateNotices::default());
+    notices.ring_on_change(changed());
+    notices.alerts().ring_on(changed());
+    notices
+}
+
+/// An image restart that rings [`changed`] when its question or news changes.
+fn watched_restart() -> Arc<dsa_host_core::update::restart::ImageRestart> {
+    let restart = Arc::new(dsa_host_core::update::restart::ImageRestart::default());
+    restart.ring_on(changed());
+    restart
+}
+
+/// A rollback that rings [`changed`] as it begins and ends.
+fn watched_rollback() -> Arc<dsa_host_core::update::service::Rollback> {
+    let rollback = Arc::new(dsa_host_core::update::service::Rollback::default());
+    rollback.ring_on(changed());
+    rollback
+}
+
+/// Waits until `done`, looking again each time [`changed`] rings; fails with `what` after
+/// `limit`.
+fn wait_on_changes(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + limit;
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        changed().wait_until(&mut seen, Some(deadline));
+    }
+}
+
 /// Starts whatever image the store calls current; images in `broken` do not start.
 struct StoreLauncher {
     store: Arc<ImageStore>,
@@ -197,6 +247,7 @@ impl GuestLauncher for StoreLauncher {
         if let Ok(state) = self.store.state() {
             self.boots.lock().unwrap().push(state.current.version);
         }
+        changed().ring();
         let current = self.store.state().map_err(|e| e.to_string())?.current;
         if !self.store.image_dir(&current.version).is_dir() {
             return Err(format!(
@@ -240,7 +291,7 @@ fn updating_android_on(
 ) -> (UpdatingAndroid, Arc<AtomicBool>) {
     let (listener, connector) = memory::pair();
     let secret = Arc::new(Mutex::new(None));
-    let session = Arc::new(Session::new(
+    let session = Arc::new(watched(Session::new(
         StoreLauncher {
             store: Arc::clone(store),
             broken: broken.iter().map(|b| b.to_string()).collect(),
@@ -256,12 +307,14 @@ fn updating_android_on(
             stop_timeout: WAIT,
             ..SessionConfig::default()
         },
-    ));
+    )));
     let done = Arc::new(AtomicBool::new(false));
     let finished = Arc::clone(&done);
     let watched = Arc::clone(&session);
     thread::spawn(move || {
         let mut connector = connector;
+        // Looked at again each time the session's state changes or the launcher starts a boot.
+        let mut seen = 0;
         while !finished.load(Ordering::Relaxed) {
             let boot_secret = secret.lock().unwrap().clone();
             if let (SessionState::Starting, Some(boot_secret)) = (watched.state(), boot_secret) {
@@ -287,22 +340,24 @@ fn updating_android_on(
                     while watched.state() == SessionState::Active
                         && !finished.load(Ordering::Relaxed)
                     {
-                        thread::sleep(Duration::from_millis(20));
+                        changed().wait(&mut seen);
                     }
+                    // The next boot may have begun meanwhile: looked at at once.
+                    continue;
                 }
             }
-            thread::sleep(Duration::from_millis(20));
+            changed().wait(&mut seen);
         }
     });
     (
         UpdatingAndroid {
             session,
             store: Arc::clone(store),
-            notices: Arc::new(UpdateNotices::default()),
+            notices: watched_notices(),
             boot_timeout: Duration::from_secs(5),
             trial_running: Arc::new(AtomicBool::new(false)),
-            rollback: Default::default(),
-            image_restart: Default::default(),
+            rollback: watched_rollback(),
+            image_restart: watched_restart(),
             check_now: Default::default(),
         },
         done,
@@ -310,14 +365,12 @@ fn updating_android_on(
 }
 
 fn wait_for_notice(android: &UpdatingAndroid) -> String {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(notice) = android.update_notice() {
-            return notice;
-        }
-        assert!(Instant::now() < deadline, "no notice");
-        thread::sleep(Duration::from_millis(50));
-    }
+    let mut notice = None;
+    wait_on_changes("no notice", Duration::from_secs(30), || {
+        notice = android.update_notice();
+        notice.is_some()
+    });
+    notice.expect("no notice")
 }
 
 #[test]
@@ -435,7 +488,7 @@ fn android_whose_vm_ends(
 ) -> (UpdatingAndroid, Arc<Mutex<Vec<String>>>) {
     let boots = Arc::new(Mutex::new(Vec::new()));
     let (listener, _connector) = memory::pair();
-    let session = Arc::new(Session::new(
+    let session = Arc::new(watched(Session::new(
         VmEndsDuringBoot {
             store: Arc::clone(store),
             host_ended_it,
@@ -448,16 +501,16 @@ fn android_whose_vm_ends(
             stop_timeout: WAIT,
             ..SessionConfig::default()
         },
-    ));
+    )));
     (
         UpdatingAndroid {
             session,
             store: Arc::clone(store),
-            notices: Arc::new(UpdateNotices::default()),
+            notices: watched_notices(),
             boot_timeout: Duration::from_secs(5),
             trial_running: Arc::new(AtomicBool::new(false)),
-            rollback: Default::default(),
-            image_restart: Default::default(),
+            rollback: watched_rollback(),
+            image_restart: watched_restart(),
             check_now: Default::default(),
         },
         boots,
@@ -489,17 +542,11 @@ fn fr14_nfr5_a_trial_the_vm_worker_ended_stays_open_and_the_next_start_tries_the
     );
 
     // The next start tries the same image again, on trial.
-    let deadline = Instant::now() + WAIT;
-    while android.trial_running.load(Ordering::SeqCst) {
-        assert!(Instant::now() < deadline, "the trial did not end");
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_on_changes("the trial did not end", WAIT, || {
+        !android.trial_running.load(Ordering::SeqCst)
+    });
     android.start();
-    let deadline = Instant::now() + WAIT;
-    while boots.lock().unwrap().len() < 2 {
-        assert!(Instant::now() < deadline, "no second start");
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_on_changes("no second start", WAIT, || boots.lock().unwrap().len() >= 2);
     assert_eq!(*boots.lock().unwrap(), ["16.0.2", "16.0.2"]);
 }
 
@@ -538,11 +585,7 @@ fn fr14_a_stop_asked_for_during_the_rollback_does_not_cancel_it() {
     .unwrap();
     let (android, done) = updating_android(&store, &["16.0.2"]);
     android.start();
-    let deadline = Instant::now() + WAIT;
-    while !android.rollback.running() {
-        assert!(Instant::now() < deadline, "no rollback began");
-        thread::sleep(Duration::from_millis(1));
-    }
+    wait_on_changes("no rollback began", WAIT, || android.rollback.running());
     // What `dsa start --wait` reads meanwhile: Android is still starting, and why.
     assert_eq!(android.state(), SessionState::Starting);
     let problem = android.problem().unwrap_or_default();
@@ -585,7 +628,7 @@ fn fr14_a_new_image_whose_agent_never_connects_is_given_up_within_bounded_time()
     .unwrap();
     let (listener, mut connector) = memory::pair();
     let secret = Arc::new(Mutex::new(None));
-    let session = Arc::new(Session::new(
+    let session = Arc::new(watched(Session::new(
         StoreLauncher {
             store: Arc::clone(&store),
             broken: Vec::new(),
@@ -602,16 +645,16 @@ fn fr14_a_new_image_whose_agent_never_connects_is_given_up_within_bounded_time()
             agent_timeout: Duration::from_millis(100),
             ..SessionConfig::default()
         },
-    ));
+    )));
     let android = UpdatingAndroid {
         session,
         store: Arc::clone(&store),
-        notices: Arc::new(UpdateNotices::default()),
+        notices: watched_notices(),
         // Far longer than the test waits: the agent's own deadline is what ends the trial.
         boot_timeout: Duration::from_secs(600),
         trial_running: Arc::new(AtomicBool::new(false)),
-        rollback: Default::default(),
-        image_restart: Default::default(),
+        rollback: watched_rollback(),
+        image_restart: watched_restart(),
         check_now: Default::default(),
     };
     let began = Instant::now();
@@ -620,17 +663,16 @@ fn fr14_a_new_image_whose_agent_never_connects_is_given_up_within_bounded_time()
     // Each boot's daemon reports Android booted; only the previous image's agent connects.
     let mut last = None;
     for agent_connected in [false, true] {
-        let deadline = Instant::now() + WAIT;
-        let boot_secret = loop {
-            let current = secret.lock().unwrap().clone();
-            if let Some(boot_secret) = current {
-                if last.as_ref() != Some(&boot_secret) {
-                    break boot_secret;
-                }
-            }
-            assert!(Instant::now() < deadline, "the guest was not started");
-            thread::sleep(Duration::from_millis(5));
-        };
+        let mut started = None;
+        wait_on_changes("the guest was not started", WAIT, || {
+            started = secret
+                .lock()
+                .unwrap()
+                .clone()
+                .filter(|current| last.as_ref() != Some(current));
+            started.is_some()
+        });
+        let boot_secret = started.expect("the guest was not started");
         last = Some(boot_secret.clone());
         let mut daemon = connector.connect(WAIT).unwrap();
         guest_connect(
@@ -685,7 +727,7 @@ fn fr14_a_new_image_on_a_disk_from_other_keys_is_neither_blamed_nor_kept() {
     .unwrap();
     let (listener, mut connector) = memory::pair();
     let secret = Arc::new(Mutex::new(None));
-    let session = Arc::new(Session::new(
+    let session = Arc::new(watched(Session::new(
         StoreLauncher {
             store: Arc::clone(&store),
             broken: Vec::new(),
@@ -702,27 +744,25 @@ fn fr14_a_new_image_on_a_disk_from_other_keys_is_neither_blamed_nor_kept() {
             agent_timeout: Duration::from_millis(100),
             ..SessionConfig::default()
         },
-    ));
+    )));
     let android = UpdatingAndroid {
         session,
         store: Arc::clone(&store),
-        notices: Arc::new(UpdateNotices::default()),
+        notices: watched_notices(),
         boot_timeout: WAIT,
         trial_running: Arc::new(AtomicBool::new(false)),
-        rollback: Default::default(),
-        image_restart: Default::default(),
+        rollback: watched_rollback(),
+        image_restart: watched_restart(),
         check_now: Default::default(),
     };
     android.start();
 
-    let deadline = Instant::now() + WAIT;
-    let boot_secret = loop {
-        if let Some(boot_secret) = secret.lock().unwrap().clone() {
-            break boot_secret;
-        }
-        assert!(Instant::now() < deadline, "the guest was never started");
-        thread::sleep(Duration::from_millis(5));
-    };
+    let mut started = None;
+    wait_on_changes("the guest was never started", WAIT, || {
+        started = secret.lock().unwrap().clone();
+        started.is_some()
+    });
+    let boot_secret = started.expect("the guest was never started");
     let mut daemon = connector.connect(WAIT).unwrap();
     guest_connect(
         &mut *daemon,
@@ -767,7 +807,7 @@ fn undecided_android(
 ) {
     let (listener, connector) = memory::pair();
     let secret = Arc::new(Mutex::new(None));
-    let session = Arc::new(Session::new(
+    let session = Arc::new(watched(Session::new(
         StoreLauncher {
             store: Arc::clone(store),
             broken: Vec::new(),
@@ -784,15 +824,15 @@ fn undecided_android(
             agent_timeout: Duration::from_millis(100),
             ..SessionConfig::default()
         },
-    ));
+    )));
     let android = Arc::new(UpdatingAndroid {
         session,
         store: Arc::clone(store),
-        notices: Arc::new(UpdateNotices::default()),
+        notices: watched_notices(),
         boot_timeout: WAIT,
         trial_running: Arc::new(AtomicBool::new(false)),
-        rollback: Default::default(),
-        image_restart: Default::default(),
+        rollback: watched_rollback(),
+        image_restart: watched_restart(),
         check_now: Default::default(),
     });
     dsa_host_core::update::service::follow_waiting_image(&android, Duration::from_millis(50));
@@ -808,16 +848,16 @@ fn daemon_of_next_boot(
     last: Option<&BootSecret>,
     agent_connected: bool,
 ) -> (Box<dyn dsa_transport::Connection>, BootSecret) {
-    let deadline = Instant::now() + WAIT;
-    let boot_secret = loop {
-        if let Some(boot_secret) = secret.lock().unwrap().clone() {
-            if last != Some(&boot_secret) {
-                break boot_secret;
-            }
-        }
-        assert!(Instant::now() < deadline, "the guest was not started");
-        thread::sleep(Duration::from_millis(5));
-    };
+    let mut started = None;
+    wait_on_changes("the guest was not started", WAIT, || {
+        started = secret
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|current| last != Some(current));
+        started.is_some()
+    });
+    let boot_secret = started.expect("the guest was not started");
     let mut daemon = connector.connect(WAIT).unwrap();
     guest_connect(
         &mut *daemon,
@@ -851,14 +891,12 @@ fn fr14_a_refusal_of_the_image_from_before_an_update_reads_as_a_step_of_the_upda
 
     // The image from before the update boots against the updated host, which refuses its
     // daemon for another protocol definition.
-    let deadline = Instant::now() + WAIT;
-    let boot_secret = loop {
-        if let Some(boot_secret) = secret.lock().unwrap().clone() {
-            break boot_secret;
-        }
-        assert!(Instant::now() < deadline, "the guest was never started");
-        thread::sleep(Duration::from_millis(5));
-    };
+    let mut started = None;
+    wait_on_changes("the guest was never started", WAIT, || {
+        started = secret.lock().unwrap().clone();
+        started.is_some()
+    });
+    let boot_secret = started.expect("the guest was never started");
     let mut daemon = connector.connect(WAIT).unwrap();
     let mut hello = local_hello(Role::Guest, "dsa-channeld old");
     hello.schema_hash = vec![0x5a; 32];
@@ -987,6 +1025,10 @@ fn fr14_a_finished_boot_of_an_image_not_on_trial_changes_nothing() {
     assert!(alert_keys(&android).is_empty());
 
     download_new_image(&store, &android);
+    // The user is told the new image is ready; then nothing keeps it while it has not booted.
+    wait_until("the new image to be told ready", || {
+        alert_keys(&android) == ["dsa:update:android:ready:16.0.2"]
+    });
     thread::sleep(Duration::from_millis(500));
     let state = store.state().unwrap();
     assert_eq!(state.current.version, "16.0.2");
@@ -1242,7 +1284,7 @@ fn fr14_a_host_failure_of_an_earlier_start_does_not_excuse_the_next_trial() {
     .unwrap();
     let refuse_next = Arc::new(AtomicBool::new(true));
     let (listener, _connector) = memory::pair();
-    let session = Arc::new(Session::new(
+    let session = Arc::new(watched(Session::new(
         HostThenSilentGuest {
             refuse_next: Arc::clone(&refuse_next),
             refused: false,
@@ -1254,27 +1296,24 @@ fn fr14_a_host_failure_of_an_earlier_start_does_not_excuse_the_next_trial() {
             stop_timeout: WAIT,
             ..SessionConfig::default()
         },
-    ));
+    )));
     let android = UpdatingAndroid {
         session,
         store: Arc::clone(&store),
-        notices: Arc::new(UpdateNotices::default()),
+        notices: watched_notices(),
         boot_timeout: Duration::from_secs(2),
         trial_running: Arc::new(AtomicBool::new(false)),
-        rollback: Default::default(),
-        image_restart: Default::default(),
+        rollback: watched_rollback(),
+        image_restart: watched_restart(),
         check_now: Default::default(),
     };
     let wait_for = |what: &str| {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            let notice = android.update_notice().unwrap_or_default();
-            if notice.contains(what) && !android.trial_running.load(Ordering::SeqCst) {
-                return notice;
-            }
-            assert!(Instant::now() < deadline, "no {what:?}: {notice}");
-            thread::sleep(Duration::from_millis(20));
-        }
+        let mut notice = String::new();
+        wait_on_changes(&format!("no {what:?}"), Duration::from_secs(30), || {
+            notice = android.update_notice().unwrap_or_default();
+            notice.contains(what) && !android.trial_running.load(Ordering::SeqCst)
+        });
+        notice
     };
 
     // The host refuses the first start: the image is not to blame.
@@ -1425,7 +1464,7 @@ fn android_without_virtualization_reading(
 ) -> (UpdatingAndroid, Arc<AtomicU32>) {
     let starts = Arc::new(AtomicU32::new(0));
     let (listener, _connector) = memory::pair();
-    let session = Arc::new(Session::new(
+    let session = Arc::new(watched(Session::new(
         VirtualizationOff {
             side,
             starts: Arc::clone(&starts),
@@ -1438,16 +1477,16 @@ fn android_without_virtualization_reading(
             stop_timeout: WAIT,
             ..SessionConfig::default()
         },
-    ));
+    )));
     (
         UpdatingAndroid {
             session,
             store: Arc::clone(store),
-            notices: Arc::new(UpdateNotices::default()),
+            notices: watched_notices(),
             boot_timeout: Duration::from_secs(5),
             trial_running: Arc::new(AtomicBool::new(false)),
-            rollback: Default::default(),
-            image_restart: Default::default(),
+            rollback: watched_rollback(),
+            image_restart: watched_restart(),
             check_now: Default::default(),
         },
         starts,
@@ -1457,15 +1496,12 @@ fn android_without_virtualization_reading(
 /// Starts `android` and waits until its trial is over; returns the trial's notice.
 fn trial_over(android: &UpdatingAndroid) -> String {
     android.start();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let notice = android.update_notice().unwrap_or_default();
-        if !notice.is_empty() && !android.trial_running.load(Ordering::SeqCst) {
-            return notice;
-        }
-        assert!(Instant::now() < deadline, "the trial did not end: {notice}");
-        thread::sleep(Duration::from_millis(20));
-    }
+    let mut notice = String::new();
+    wait_on_changes("the trial did not end", Duration::from_secs(30), || {
+        notice = android.update_notice().unwrap_or_default();
+        !notice.is_empty() && !android.trial_running.load(Ordering::SeqCst)
+    });
+    notice
 }
 
 #[test]
@@ -1703,11 +1739,9 @@ fn run_trial(store: &Arc<ImageStore>, broken: &[&str]) -> String {
     let (android, done) = updating_android(store, broken);
     android.start();
     let notice = wait_for_notice(&android);
-    let deadline = Instant::now() + WAIT;
-    while android.trial_running.load(Ordering::SeqCst) {
-        assert!(Instant::now() < deadline, "the trial did not end");
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_on_changes("the trial did not end", WAIT, || {
+        !android.trial_running.load(Ordering::SeqCst)
+    });
     done.store(true, Ordering::Relaxed);
     notice
 }
@@ -1797,7 +1831,7 @@ fn store_where_every_image_failed() -> Arc<ImageStore> {
 fn versions_of(store: &Arc<ImageStore>, check_now: &Arc<CheckNow>) -> StoreVersions {
     StoreVersions {
         store: Arc::clone(store),
-        notices: Arc::new(UpdateNotices::default()),
+        notices: watched_notices(),
         check_now: Arc::clone(check_now),
         shared_by_users: true,
     }
@@ -2049,7 +2083,7 @@ fn dozing_android(
     let (listener, connector) = memory::pair();
     let secret = Arc::new(Mutex::new(None));
     let boots = Arc::new(Mutex::new(Vec::new()));
-    let session = Arc::new(Session::new(
+    let session = Arc::new(watched(Session::new(
         StoreLauncher {
             store: Arc::clone(store),
             broken: Vec::new(),
@@ -2066,7 +2100,7 @@ fn dozing_android(
             doze_delay: Duration::from_millis(200),
             ..SessionConfig::default()
         },
-    ));
+    )));
     let done = Arc::new(AtomicBool::new(false));
     let finished = Arc::clone(&done);
     let watched = Arc::clone(&session);
@@ -2078,9 +2112,12 @@ fn dozing_android(
                 SessionState::Active | SessionState::Dozing | SessionState::Frozen
             )
         };
+        // Looked at again each time the session's state changes or the launcher starts a boot.
+        let mut seen = 0;
         while !finished.load(Ordering::Relaxed) {
             let boot_secret = secret.lock().unwrap().clone();
             if let (SessionState::Starting, Some(boot_secret)) = (watched.state(), boot_secret) {
+                // A real agent takes a moment to come up.
                 thread::sleep(Duration::from_millis(100));
                 if let Ok(mut agent) = connector.connect(WAIT) {
                     let _ = guest_connect(
@@ -2096,41 +2133,53 @@ fn dozing_android(
                         })),
                     }));
                     watched.wait_for(SessionState::Active, Duration::from_secs(1));
-                    // Idle whenever its screen is off, until this boot ends.
+                    // Idle whenever its screen is off, as the session tells it, until this
+                    // boot ends and its channel with it.
                     while up(watched.state()) && !finished.load(Ordering::Relaxed) {
+                        let Ok(frame) = agent.recv(None) else {
+                            break;
+                        };
+                        let screen_off = matches!(
+                            dsa_protocol::decode(&frame)
+                                .ok()
+                                .and_then(|envelope| envelope.body),
+                            Some(Body::ScreenState(dsa_protocol::control::ScreenState {
+                                on: false
+                            }))
+                        );
+                        if !screen_off {
+                            continue;
+                        }
                         let idle = Envelope {
                             body: Some(Body::DeviceIdle(DeviceIdle { idle: true })),
                         };
                         if agent.send(&dsa_protocol::encode(&idle)).is_err() {
                             break;
                         }
-                        thread::sleep(Duration::from_millis(50));
                     }
+                    // The next boot may have begun meanwhile: looked at at once.
+                    continue;
                 }
             }
-            thread::sleep(Duration::from_millis(20));
+            changed().wait(&mut seen);
         }
     });
     let android = Arc::new(UpdatingAndroid {
         session,
         store: Arc::clone(store),
-        notices: Arc::new(UpdateNotices::default()),
+        notices: watched_notices(),
         boot_timeout: Duration::from_secs(5),
         trial_running: Arc::new(AtomicBool::new(false)),
-        rollback: Default::default(),
-        image_restart: Default::default(),
+        rollback: watched_rollback(),
+        image_restart: watched_restart(),
         check_now: Default::default(),
     });
     dsa_host_core::update::service::follow_waiting_image(&android, Duration::from_millis(50));
     (android, boots, done)
 }
 
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !done() {
-        assert!(Instant::now() < deadline, "{what}");
-        thread::sleep(Duration::from_millis(20));
-    }
+fn wait_until(what: &str, done: impl FnMut() -> bool) {
+    wait_on_changes(what, Duration::from_secs(30), done);
 }
 
 /// The service's check finds 16.0.2 and downloads it.
@@ -2367,13 +2416,15 @@ fn fr14_a_default_install_writes_no_pin() {
 /// Waits until the user's news satisfies `wanted`, and returns it.
 fn wait_for_notice_that(android: &UpdatingAndroid, wanted: impl Fn(&str) -> bool) -> String {
     let deadline = Instant::now() + Duration::from_secs(30);
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
     loop {
         let notice = android.update_notice().unwrap_or_default();
         if wanted(&notice) {
             return notice;
         }
         assert!(Instant::now() < deadline, "the last news was: {notice}");
-        thread::sleep(Duration::from_millis(50));
+        changed().wait_until(&mut seen, Some(deadline));
     }
 }
 
@@ -2399,7 +2450,7 @@ fn fr14_a_newer_downloaded_image_replaces_a_stalled_trial_image_and_android_rest
 
     let (listener, mut connector) = memory::pair();
     let secret = Arc::new(Mutex::new(None));
-    let session = Arc::new(Session::new(
+    let session = Arc::new(watched(Session::new(
         StoreLauncher {
             store: Arc::clone(&store),
             broken: Vec::new(),
@@ -2416,16 +2467,16 @@ fn fr14_a_newer_downloaded_image_replaces_a_stalled_trial_image_and_android_rest
             agent_timeout: Duration::from_millis(100),
             ..SessionConfig::default()
         },
-    ));
+    )));
     let check_now = Arc::new(CheckNow::default());
     let android = Arc::new(UpdatingAndroid {
         session,
         store: Arc::clone(&store),
-        notices: Arc::new(UpdateNotices::default()),
+        notices: watched_notices(),
         boot_timeout: WAIT,
         trial_running: Arc::new(AtomicBool::new(false)),
-        rollback: Default::default(),
-        image_restart: Default::default(),
+        rollback: watched_rollback(),
+        image_restart: watched_restart(),
         check_now: Arc::clone(&check_now),
     });
     dsa_host_core::update::service::follow_waiting_image(&android, Duration::from_millis(50));
