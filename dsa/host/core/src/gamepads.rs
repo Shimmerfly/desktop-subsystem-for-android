@@ -1102,9 +1102,9 @@ pub fn pad_ear() -> (PadEar, PadEarWaits) {
 /// A controller that comes or goes is read when the platform says so ([`PadEar::arrived`]).
 /// Where the platform hears each change of a controller's input (`input_heard`), it is read
 /// on that word ([`PadEar::input`]), or with every battery read again on the word that a
-/// battery may have changed or the user looks ([`PadEar::battery`]), and on nothing else:
-/// with no controller connected, or one
-/// connected and left alone, nothing is read. Where it cannot, a connected controller is
+/// battery may have changed or the user looks ([`PadEar::battery`]) while one is connected,
+/// and on nothing else: with no controller connected, or one connected and left alone,
+/// nothing is read. Where it cannot, a connected controller is
 /// read every [`POLL`] while one is connected (by what was read, or by the platform's own
 /// word, [`GamepadSource::connected`]), and nothing is read while none is. Words that come
 /// while a read runs make one read after it.
@@ -1137,11 +1137,13 @@ pub fn hear(
                 Err(_) => return,
             }
         };
-        let (mut arrived, mut battery) = (false, false);
+        // A wait that ran out is a poll's turn: a controller is connected.
+        let polled = first.is_none();
+        let (mut arrived, mut input, mut battery) = (false, false, false);
         for heard in first.into_iter().chain(waits.receiver.try_iter()) {
             match heard {
                 Heard::Arrived => arrived = true,
-                Heard::Input => {}
+                Heard::Input => input = true,
                 Heard::Battery => battery = true,
                 Heard::Stopped => return,
             }
@@ -1154,6 +1156,16 @@ pub fn hear(
         }
         if battery {
             source.battery();
+        }
+        // A word about batteries alone reads nothing while no controller is connected (none
+        // read yet, or none in the last read, and the platform does not say one is): there is
+        // no battery to read. The carrier passes such a word on each time it connects to the
+        // service, before the platform may even have begun to listen.
+        if !(polled || arrived || input)
+            && !(told.as_ref().is_some_and(|told| !told.is_empty())
+                || source.connected() == Some(true))
+        {
+            continue;
         }
         let read = source_read(source);
         polling = !input_heard && (!read.is_empty() || source.connected() == Some(true));
