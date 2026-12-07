@@ -24,7 +24,7 @@ fn pr7_the_service_admits_every_vm_worker_and_itself() {
         system,
         format!(
             "O:S-1-5-18G:S-1-5-18D:(A;;0x3;;;S-1-5-18)(A;;0x3;;;{VIRTUAL_MACHINES_SID})\
-             (A;;0x3;;;{VM_WORKER_CAPABILITY_SID})"
+             (A;;0x3;;;{VM_WORKER_CAPABILITY_SID}){COM_LABEL_SDDL}"
         )
     );
     let admin = device_host_sddl("S-1-5-21-1-2-3-1001");

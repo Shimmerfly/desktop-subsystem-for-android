@@ -111,7 +111,9 @@ pub struct VolumeWatch {
 }
 
 impl VolumeWatch {
-    /// Starts watching the volume that holds `file`.
+    /// Starts watching the volume that holds `file`. When it returns, the watch has read the
+    /// volume's free space and the OS records every change to the volume's files for it, so a
+    /// change made after it returns is measured against the free space at the start.
     pub fn start(file: &Path, changed: space::VolumeChanged) -> Result<VolumeWatch, String> {
         use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
         use windows_sys::Win32::Storage::FileSystem::{
@@ -171,14 +173,27 @@ impl VolumeWatch {
         let done = Owned(done);
         let stop_raw = Owned(duplicate(stop.0)?);
         let file = file.to_path_buf();
+        let (ready, started) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("dsa-volume-watch".into())
-            .spawn(move || watch(directory, done, stop_raw, &file, &root_name, changed))
+            .spawn(move || watch(directory, done, stop_raw, &file, &root_name, changed, ready))
             .map_err(|e| format!("starting the volume watch: {e}"))?;
-        Ok(VolumeWatch {
-            stop,
-            thread: Some(thread),
-        })
+        // The thread says when the OS records the volume's changes for it and it has read the
+        // free space they are measured from, so a change made once this returns is never missed.
+        match started.recv() {
+            Ok(Ok(())) => Ok(VolumeWatch {
+                stop,
+                thread: Some(thread),
+            }),
+            Ok(Err(why)) => {
+                let _ = thread.join();
+                Err(why)
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err("the volume watch ended before it started".into())
+            }
+        }
     }
 }
 
@@ -220,7 +235,9 @@ fn duplicate(handle: HANDLE) -> Result<HANDLE, String> {
 }
 
 /// The watch thread: one `ReadDirectoryChangesW` at a time over the whole volume, waited for
-/// together with the stop event.
+/// together with the stop event. It answers `ready` once the first one is issued (from then on
+/// the OS records every change for the directory handle, also between calls) and the free space
+/// is read, or with why the volume cannot be watched.
 fn watch(
     directory: Owned,
     done: Owned,
@@ -228,6 +245,7 @@ fn watch(
     file: &Path,
     root: &str,
     changed: space::VolumeChanged,
+    ready: std::sync::mpsc::Sender<Result<(), String>>,
 ) {
     use windows_sys::Win32::Foundation::{ERROR_NOTIFY_ENUM_DIR, WAIT_OBJECT_0};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -238,7 +256,8 @@ fn watch(
     // What the records say is not read, only that there were some: a small buffer, which
     // overflows into "something changed" (zero bytes) rather than growing.
     let mut buffer = vec![0u32; 1024];
-    let mut last = volume(file).map(|v| v.free_bytes).unwrap_or(0);
+    let mut ready = Some(ready);
+    let mut last = 0;
     loop {
         // SAFETY: OVERLAPPED is plain data; zero is its initial state.
         let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
@@ -258,12 +277,23 @@ fn watch(
             )
         };
         if issued == 0 {
-            eprintln!(
-                "disk: the volume {root} cannot be watched, so Android's free space follows it \
-                 only when Android starts or reports: {}",
-                io::Error::last_os_error()
-            );
+            let error = io::Error::last_os_error();
+            match ready.take() {
+                Some(ready) => {
+                    let _ = ready.send(Err(format!("watching the volume {root}: {error}")));
+                }
+                None => eprintln!(
+                    "disk: the volume {root} cannot be watched, so Android's free space follows \
+                     it only when Android starts or reports: {error}"
+                ),
+            }
             return;
+        }
+        // The first read is issued: a change from now on is recorded, so the free space it is
+        // measured from is read now, after the issue, and the start is told.
+        if let Some(ready) = ready.take() {
+            last = volume(file).map(|v| v.free_bytes).unwrap_or(0);
+            let _ = ready.send(Ok(()));
         }
         let events = [done.0, stop.0];
         // SAFETY: two valid events.
