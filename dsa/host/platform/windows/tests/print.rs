@@ -21,12 +21,12 @@ use dsa_host_windows::compositor::print::vector::{load_pdf, Renderer};
 use dsa_host_windows::compositor::print::{layout_for_page, serve, Printer};
 use dsa_host_windows::start_menu::ComApartment;
 use dsa_transport::{local, Stop};
-use windows::core::{implement, Ref, Result};
+use windows::core::{implement, Interface, Ref, Result};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D1_COMPOSITE_MODE, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap, ID2D1Brush, ID2D1CommandSink, ID2D1CommandSink_Impl, ID2D1GdiMetafile,
-    ID2D1Geometry, ID2D1Image, ID2D1Layer, ID2D1Mesh, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE,
-    D2D1_INTERPOLATION_MODE, D2D1_LAYER_PARAMETERS1, D2D1_PRIMITIVE_BLEND,
+    ID2D1Bitmap, ID2D1Brush, ID2D1CommandList, ID2D1CommandSink, ID2D1CommandSink_Impl,
+    ID2D1GdiMetafile, ID2D1Geometry, ID2D1Image, ID2D1Layer, ID2D1Mesh, ID2D1StrokeStyle,
+    D2D1_ANTIALIAS_MODE, D2D1_INTERPOLATION_MODE, D2D1_LAYER_PARAMETERS1, D2D1_PRIMITIVE_BLEND,
     D2D1_TEXT_ANTIALIAS_MODE, D2D1_UNIT_MODE,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -79,6 +79,10 @@ struct Drawn {
     glyph_runs: AtomicUsize,
     geometry: AtomicUsize,
     bitmaps: AtomicUsize,
+    /// Images that are an effect's output, which the print control rasterises.
+    effects: AtomicUsize,
+    /// Command lists drawn as images; what they hold is counted above.
+    nested_lists: AtomicUsize,
 }
 
 /// A fake printer's input: it takes the drawing commands of a page, as Direct2D's print
@@ -173,13 +177,27 @@ impl ID2D1CommandSink_Impl for FakePrinterInput_Impl {
     }
     fn DrawImage(
         &self,
-        _: Ref<ID2D1Image>,
+        image: Ref<ID2D1Image>,
         _: *const windows_numerics::Vector2,
         _: *const D2D_RECT_F,
         _: D2D1_INTERPOLATION_MODE,
         _: D2D1_COMPOSITE_MODE,
     ) -> Result<()> {
-        self.0.bitmaps.fetch_add(1, Ordering::Relaxed);
+        let image = image.ok()?;
+        // A command list drawn as an image is more drawing commands, not pixels: what reaches
+        // the printer is what the list holds, so that is what is counted. A bitmap is a bitmap,
+        // and an effect's output is rasterised by the print control.
+        if let Ok(nested) = image.cast::<ID2D1CommandList>() {
+            self.0.nested_lists.fetch_add(1, Ordering::Relaxed);
+            let input: ID2D1CommandSink = FakePrinterInput(Arc::clone(&self.0)).into();
+            // SAFETY: streams a closed command list the page drew into this fake printer.
+            return unsafe { nested.Stream(&input) };
+        }
+        if image.cast::<ID2D1Bitmap>().is_ok() {
+            self.0.bitmaps.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.0.effects.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(())
     }
     fn DrawGdiMetafile(
@@ -430,7 +448,7 @@ fn fr26_printing_opens_one_host_dialog_and_stays_vector() {
         "the page's text reached the printer: {drawn:?}"
     );
     assert_eq!(
-        drawn.bitmaps.load(Ordering::Relaxed),
+        drawn.bitmaps.load(Ordering::Relaxed) + drawn.effects.load(Ordering::Relaxed),
         0,
         "no bitmap: {drawn:?}"
     );

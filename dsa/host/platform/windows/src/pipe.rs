@@ -619,8 +619,8 @@ impl PipeStarts {
         })
     }
 
-    /// Waits for the listening event, the stop, or `deadline` (never, when `None`). True when
-    /// the pipe may listen now.
+    /// Waits for the listening event, the stop, or `deadline` (never, when `None`), and does not
+    /// return false before the deadline. True when the pipe may listen now.
     fn wait_for(&mut self, stop: &dsa_transport::Stop, deadline: Option<Instant>) -> bool {
         let wait_out = |stop: &dsa_transport::Stop| match deadline {
             Some(deadline) => {
@@ -636,8 +636,19 @@ impl PipeStarts {
             return false;
         };
         let _closing = stop.close_on_stop(stopped.closer());
-        let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        matches!(stopped.wait_with(event.0, left), Ok(Woken::Signalled))
+        loop {
+            let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            match stopped.wait_with(event.0, left) {
+                Ok(Woken::Signalled) => return true,
+                // Windows ends a timed wait on its clock tick, counted from the tick before the
+                // wait began, so it can end up to a tick before `deadline` on the clock the
+                // caller set it by. Until the deadline the pipe may still come: the rest is
+                // waited for on the same event.
+                Ok(Woken::TimedOut)
+                    if deadline.is_some_and(|deadline| Instant::now() < deadline) => {}
+                _ => return false,
+            }
+        }
     }
 }
 
