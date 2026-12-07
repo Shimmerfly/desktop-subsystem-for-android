@@ -35,13 +35,14 @@ fn fr9_the_window_manager_accepts_only_http_and_https_links() {
     }
 }
 
-/// Remembers the links it was asked to open.
+/// Remembers the links it was asked to open, and rings its bell after each.
 #[derive(Clone, Default)]
-struct Recorded(Arc<Mutex<Vec<String>>>);
+struct Recorded(Arc<Mutex<Vec<String>>>, dsa_host_core::queue::Bell);
 
 impl LinkOpener for Recorded {
     fn open(&mut self, url: &str) -> Result<(), String> {
         self.0.lock().unwrap().push(url.to_string());
+        self.1.ring();
         Ok(())
     }
 }
@@ -58,22 +59,22 @@ fn fr9_links_from_the_service_open_and_others_are_dropped() {
         let stop = stop.clone();
         thread::spawn(move || follow(Box::new(connector), &mut opener, stop, None))
     };
-    // The watch is up once the service has made the caller's Android for it.
-    let deadline = Instant::now() + WAIT;
-    let android = loop {
-        if let Some(android) = androids.androids.lock().unwrap().values().next().cloned() {
-            break android;
-        }
-        assert!(Instant::now() < deadline, "the links were never watched");
-        thread::sleep(Duration::from_millis(10));
-    };
-    thread::sleep(Duration::from_millis(100));
+    // The watch is up once the service has made the caller's Android for it and taken the
+    // watch of its links; the fake Androids say both.
+    let android = androids
+        .wait_until(WAIT, |androids| androids.values().next().cloned())
+        .expect("the links were never watched");
+    android
+        .wait_until(WAIT, |android| (android.link_watches() > 0).then_some(()))
+        .expect("the links were never watched");
     android.open_link_in_android("file:///C:/Windows/System32/calc.exe");
     android.open_link_in_android("https://example.com/page");
     let deadline = Instant::now() + WAIT;
+    let mut seen = 0;
     while opened.0.lock().unwrap().is_empty() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
+        opened.1.wait_until(&mut seen, Some(deadline));
     }
+    // Nothing more is opened: the file link was dropped.
     thread::sleep(Duration::from_millis(100));
     stop.stop();
     following.join().unwrap();

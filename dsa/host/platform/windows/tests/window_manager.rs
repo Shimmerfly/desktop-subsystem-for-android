@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::{FakeRenderer, GraphicsRenderer, GraphicsStreamKind};
 use dsa_host_core::host_api::{HostApiService, PerUser, UserAndroid};
+use dsa_host_core::queue::Bell;
 use dsa_host_core::session::SessionState;
 use dsa_host_windows::compositor::adapter::{DisplayPresenter, DisplaySink, GfxstreamAdapter};
 use dsa_host_windows::compositor::log::CompositorLogger;
@@ -29,6 +30,17 @@ static NEXT_TEST_ID: AtomicU32 = AtomicU32::new(1);
 
 fn unique_id() -> u32 {
     NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Waits until `check` holds, looking again each time `bell` rings, for at most [`WAIT`].
+/// Whether it held is for the test's own assertion to say.
+fn wait_on(bell: &Bell, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
+    while !check() && Instant::now() < deadline {
+        bell.wait_until(&mut seen, Some(deadline));
+    }
 }
 
 struct MockAndroid {
@@ -168,6 +180,9 @@ fn accepts_graphics_streams_while(state: SessionState) {
     let p_holder = Arc::clone(&pipe_listener_holder);
 
     let renderer = Arc::new(FakeRenderer::new());
+    // Rung as the renderer serves each stream.
+    let served = Bell::new();
+    renderer.ring_when_served(&served);
     let config = CompositorConfig {
         ..Default::default()
     };
@@ -224,8 +239,8 @@ fn accepts_graphics_streams_while(state: SessionState) {
         .expect("send on process pipe");
     pipe_client.close();
 
-    // Give worker threads time to process streams.
-    thread::sleep(Duration::from_millis(200));
+    // The renderer says as it has served each stream, once it is counted and recorded.
+    wait_on(&served, || renderer.recorded_streams().len() >= 2);
 
     assert_eq!(renderer.command_stream_count(), 1);
     assert_eq!(renderer.process_pipe_stream_count(), 1);
@@ -327,6 +342,14 @@ fn fr3_compositor_reconnects_when_vm_restarts() {
         bind_command,
         bind_pipe,
     );
+    // Rung as the window manager follows the VM's ID, and as the renderer serves a stream.
+    let changed = Bell::new();
+    let followed = compositor.vm_id_slot();
+    {
+        let changed = changed.clone();
+        followed.watch(move || changed.ring());
+    }
+    renderer.ring_when_served(&changed);
 
     let stop_compositor = dsa_transport::Stop::new();
     let comp_flag = stop_compositor.clone();
@@ -336,32 +359,32 @@ fn fr3_compositor_reconnects_when_vm_restarts() {
     thread::sleep(Duration::from_millis(50));
     assert_eq!(renderer.command_stream_count(), 0);
 
-    // Boot VM1.
+    // Boot VM1: the window manager follows its ID.
     android.set(SessionState::Active, Some(vm1_guid.to_string()));
-    thread::sleep(Duration::from_millis(100));
+    wait_on(&changed, || followed.get() == Some(vm1_guid));
 
     let mut client1 = cmd1_connector
         .connect(WAIT)
         .expect("connect to VM1 command stream");
     client1.send(b"stream-vm-1").expect("send to VM1");
     client1.close();
-    thread::sleep(Duration::from_millis(100));
+    wait_on(&changed, || renderer.command_stream_count() >= 1);
     assert_eq!(renderer.command_stream_count(), 1);
 
-    // Stop VM1 (VM restart event).
+    // Stop VM1 (VM restart event): the window manager lets its ID go.
     android.set(SessionState::Stopped, None);
-    thread::sleep(Duration::from_millis(100));
+    wait_on(&changed, || followed.get().is_none());
 
     // Boot VM2 with new ID.
     android.set(SessionState::Active, Some(vm2_guid.to_string()));
-    thread::sleep(Duration::from_millis(100));
+    wait_on(&changed, || followed.get() == Some(vm2_guid));
 
     let mut client2 = cmd2_connector
         .connect(WAIT)
         .expect("connect to VM2 command stream");
     client2.send(b"stream-vm-2").expect("send to VM2");
     client2.close();
-    thread::sleep(Duration::from_millis(100));
+    wait_on(&changed, || renderer.command_stream_count() >= 2);
     assert_eq!(renderer.command_stream_count(), 2);
 
     stop_compositor.stop();
@@ -1073,6 +1096,12 @@ fn nfr5_a_lost_device_is_reported_to_the_guest_and_made_again() {
     let before = adapter.device_generation();
 
     // What a GPU reset does to every device on the GPU: their queue and fence calls fail.
+    let remade = Bell::new();
+    {
+        let remade = remade.clone();
+        // The renderer tells of its device's state as it changes.
+        adapter.on_device_state(Box::new(move || remade.ring()));
+    }
     assert!(
         adapter.simulate_device_loss(),
         "the renderer can lose its devices"
@@ -1104,9 +1133,11 @@ fn nfr5_a_lost_device_is_reported_to_the_guest_and_made_again() {
         "a call during the remake is answered at once, not after it ({:?})",
         asked.elapsed()
     );
-    let made = Instant::now();
-    while adapter.device_generation() == before && made.elapsed() < Duration::from_secs(30) {
-        thread::sleep(Duration::from_millis(20));
+    // The renderer says when it has made its device again.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut seen = 0;
+    while adapter.device_generation() == before && Instant::now() < deadline {
+        remade.wait_until(&mut seen, Some(deadline));
     }
     assert_eq!(
         adapter.device_generation(),
@@ -1222,6 +1253,12 @@ fn nfr1_the_renderer_counts_every_device_after_a_lost_device() {
     // A GPU reset: the renderer makes its device again, and the color buffer on it. On the
     // owner's PC the count read 0 ever after, while the renderer's private memory grew.
     let before = adapter.device_generation();
+    let remade = Bell::new();
+    {
+        let remade = remade.clone();
+        // The renderer tells of its device's state as it changes.
+        adapter.on_device_state(Box::new(move || remade.ring()));
+    }
     assert!(
         adapter.simulate_device_loss(),
         "the renderer can lose its devices"
@@ -1229,9 +1266,11 @@ fn nfr1_the_renderer_counts_every_device_after_a_lost_device() {
     // The call that finds the loss starts the remake.
     wire.render_control(GfxstreamWire::RC_CREATE_COLOR_BUFFER, &args);
     wire.read_u32();
-    let made = Instant::now();
-    while adapter.device_generation() == before && made.elapsed() < Duration::from_secs(30) {
-        thread::sleep(Duration::from_millis(20));
+    // The renderer says when it has made its device again.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut seen = 0;
+    while adapter.device_generation() == before && Instant::now() < deadline {
+        remade.wait_until(&mut seen, Some(deadline));
     }
     assert_eq!(
         adapter.device_generation(),

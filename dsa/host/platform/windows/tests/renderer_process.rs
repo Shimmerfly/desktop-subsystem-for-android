@@ -113,14 +113,24 @@ fn watchdog(limit: Duration, stage: Arc<Mutex<&'static str>>, log: PathBuf) -> m
     done
 }
 
+/// Rung after the test's window is asked for a texture or shown a frame. Shared by the tests
+/// of this file, which only makes a wait look once more than it needs to.
+fn changed() -> &'static dsa_host_core::queue::Bell {
+    static CHANGED: OnceLock<dsa_host_core::queue::Bell> = OnceLock::new();
+    CHANGED.get_or_init(dsa_host_core::queue::Bell::new)
+}
+
+/// Waits until `done`, looking again each time [`changed`] rings, for at most `limit`.
 fn wait_until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + limit;
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
     while !done() {
         if Instant::now() >= deadline {
             eprintln!("timed out waiting for {what}");
             return false;
         }
-        thread::sleep(Duration::from_millis(20));
+        changed().wait_until(&mut seen, Some(deadline));
     }
     true
 }
@@ -251,8 +261,7 @@ fn nfr5_the_window_manager_starts_a_killed_renderer_again_and_says_why() {
 
     kill(first);
     assert!(
-        wait_until("the renderer to start again", WAIT, || wm.client.starts()
-            == 2),
+        wm.client.wait_for_starts(2, WAIT),
         "the renderer comes back"
     );
     let second = wm.renderer();
@@ -297,6 +306,7 @@ impl DisplaySink for Window {
             return None;
         }
         self.asked.fetch_add(1, Ordering::SeqCst);
+        changed().ring();
         let mut texture = self.texture.lock().unwrap();
         if texture.as_ref().map(SharedTexture::size) != Some((width, height)) {
             *texture = Some(self.gpu.shared_texture(width, height).ok()?);
@@ -308,6 +318,7 @@ impl DisplaySink for Window {
     fn frame(&self, display_id: u32, _content: (u32, u32)) {
         if display_id == DISPLAY {
             self.shown.fetch_add(1, Ordering::SeqCst);
+            changed().ring();
         }
     }
 }
@@ -496,8 +507,7 @@ fn nfr5_killing_the_renderer_keeps_the_window_and_its_frame_and_frames_resume() 
     let first = wm.renderer();
     kill(first);
     assert!(
-        wait_until("the renderer to start again", WAIT, || wm.client.starts()
-            == 2),
+        wm.client.wait_for_starts(2, WAIT),
         "the renderer comes back"
     );
     assert_eq!(
