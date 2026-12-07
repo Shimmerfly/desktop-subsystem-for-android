@@ -1116,6 +1116,8 @@ pub struct ManagerSetup {
     pub logger: Option<Arc<CompositorLogger>>,
     /// Where the manager lists the tasks that have a window, in task ID order.
     pub listing: Arc<Mutex<Vec<i32>>>,
+    /// Rung after each listing, once the frames' routes are set too, for tests that wait on it.
+    pub listed: Arc<dsa_host_core::queue::Bells>,
     /// Set when the window manager stops; it wakes the manager.
     pub stop: Stop,
     /// Wakes the manager when something its looks read changed: a GPU device, the renderer's
@@ -2165,6 +2167,7 @@ impl Manager {
             .collect();
         self.setup.router.set_routes(routes);
         *self.setup.listing.lock().unwrap_or_else(|e| e.into_inner()) = windows;
+        self.setup.listed.ring();
     }
 }
 

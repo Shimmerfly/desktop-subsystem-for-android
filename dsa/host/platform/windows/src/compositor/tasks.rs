@@ -28,8 +28,9 @@ const BUILD: &str = "dsa-wm";
 const ANSWER: Duration = Duration::from_secs(2);
 
 /// How long the input waits before trying the service again. Input that arrives meanwhile
-/// is dropped rather than held, so a press is never delivered long after it happened.
-const INPUT_RETRY: Duration = Duration::from_millis(500);
+/// is dropped rather than held, so a press is never delivered long after it happened. Public
+/// so a test can send its input once this wait is over, rather than again and again.
+pub const INPUT_RETRY: Duration = Duration::from_millis(500);
 
 /// Watches the guest's tasks until `stop` comes, handing every change to `deliver`.
 ///

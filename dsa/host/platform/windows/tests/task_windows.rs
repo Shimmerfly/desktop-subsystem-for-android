@@ -8,6 +8,7 @@
 //! handles the window manager places in the window host's process (here, this one).
 #![cfg(windows)]
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,13 +22,14 @@ use dsa_host_core::host_api_conformance::{FakeAndroid, FakeAndroids, RunningServ
 use dsa_host_core::ime::{ImeCursor, ImeEditor, ImeEvent, InputKind};
 use dsa_host_core::input::{buttons, PointerAction, PointerEvent, PointerTool};
 use dsa_host_core::keys::{keycode, meta, KeyAction, KeyEvent};
+use dsa_host_core::queue::Bell;
 use dsa_host_core::settings::MemorySettings;
 use dsa_host_core::tasks::{AppInfo, Bounds, Task, TaskEvent, TaskRequest};
 use dsa_host_windows::app_window::window::OpenWindow;
 use dsa_host_windows::app_window::{self, HostSetup};
 use dsa_host_windows::compositor::adapter::{DisplayPresenter, DisplaySink};
 use dsa_host_windows::compositor::hosts::HostLauncher;
-use dsa_host_windows::compositor::tasks::serve_input;
+use dsa_host_windows::compositor::tasks::{serve_input, INPUT_RETRY};
 use dsa_host_windows::compositor::touch_gestures::TouchGestureSetup;
 use dsa_host_windows::compositor::{Compositor, CompositorConfig};
 use dsa_transport::local::{self, MemoryLocalConnector, Peer};
@@ -37,6 +39,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM}
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_A, VK_BACK, VK_CONTROL, VK_MENU, VK_OEM_1, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB,
@@ -44,11 +47,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetClientRect, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
     IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SendMessageW, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, HCBT_SYSCOMMAND, SC_SIZE, SWP_NOMOVE,
-    SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WH_CBT, WMSZ_BOTTOMRIGHT, WM_CHAR,
-    WM_CLOSE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SIZING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, CWPRETSTRUCT, HCBT_SYSCOMMAND, HHOOK,
+    SC_SIZE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WH_CALLWNDPROCRET,
+    WH_CBT, WMSZ_BOTTOMRIGHT, WM_CHAR, WM_CLOSE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_KEYDOWN,
+    WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETICON, WM_SETTEXT,
+    WM_SIZE, WM_SIZING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -100,6 +104,10 @@ struct InProcessHosts {
     hosts: Hosts,
     started: Started,
     first_windows: FirstWindows,
+    /// Rung by each window host after it lists its windows, and by its windows' messages.
+    bell: Bell,
+    /// Rung by each window host after it lists its windows, and by nothing else.
+    listed: Bell,
 }
 
 impl HostLauncher for InProcessHosts {
@@ -115,6 +123,7 @@ impl HostLauncher for InProcessHosts {
             .insert(package.to_string(), Arc::clone(&listing));
         let first_windows = Arc::clone(&self.first_windows);
         let first_package = package.to_string();
+        let (bell, listed) = (self.bell.clone(), self.listed.clone());
         let setup = HostSetup {
             package: package.to_string(),
             launch: false,
@@ -124,6 +133,13 @@ impl HostLauncher for InProcessHosts {
             process_id: std::process::id(),
             logger: None,
             listing,
+            // On the windows' thread, after each listing: the first one hooks the thread's
+            // window messages, before any test waits on a window's size.
+            listed: Some(Box::new(move || {
+                hook_window_messages(&bell);
+                bell.ring();
+                listed.ring();
+            })),
             first_window: Some(Box::new(move || {
                 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
                 first_windows
@@ -147,6 +163,12 @@ struct Running {
     hosts: Hosts,
     started: Started,
     first_windows: FirstWindows,
+    /// Rung after anything a test waits for: the fake Android took a request or input, the
+    /// window manager listed its windows and routed the frames, a window host listed its
+    /// windows, or a task window took a new size, title or icon, or went.
+    bell: Bell,
+    /// Rung after a window host listed its windows, and by nothing a test does itself.
+    listed: Bell,
     stop: Stop,
     thread: Option<thread::JoinHandle<()>>,
     service: Option<RunningService>,
@@ -177,6 +199,96 @@ impl Running {
         all.sort_by_key(|window| window.task_id);
         all
     }
+
+    /// Waits until `check` finds what it looks for, looking again each time [`Running::bell`]
+    /// rings. `check` must not change what rings the bell, or it wakes its own wait.
+    fn wait_for<T>(&self, what: &str, check: impl FnMut() -> Option<T>) -> T {
+        wait_on(&self.bell, what, check)
+    }
+}
+
+/// Waits until `check` finds what it looks for, looking again each time `bell` rings, for at
+/// most [`WAIT`], which is only a limit for a test that fails.
+fn wait_on<T>(bell: &Bell, what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + WAIT;
+    // A ring counted after the check ran makes the wait return at once, so nothing between the
+    // check and the wait is missed. The first wait only counts the rings so far.
+    let mut seen = 0;
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        bell.wait_until(&mut seen, Some(deadline));
+    }
+}
+
+thread_local! {
+    /// The hook on a window host's thread that rings the test's bell after its windows' own
+    /// messages ([`hook_window_messages`]).
+    static WINDOW_MESSAGES: RefCell<Option<WindowMessages>> = const { RefCell::new(None) };
+}
+
+/// A hook on this thread's window messages, with the bell it rings; unhooked when dropped.
+struct WindowMessages {
+    bell: Bell,
+    hook: HHOOK,
+}
+
+impl Drop for WindowMessages {
+    fn drop(&mut self) {
+        // SAFETY: the hook was set on this thread and is removed once.
+        unsafe { UnhookWindowsHookEx(self.hook) };
+    }
+}
+
+/// Rings `bell` after each message that changes a window of the thread this is called on, as
+/// the tests look at it: its size (`WM_SIZE`, which maximizing, restoring and minimizing send
+/// too), its title (`WM_SETTEXT`), its icon (`WM_SETICON`) and its end (`WM_NCDESTROY`). The
+/// messages a test's own look sends, such as `WM_GETTEXT` and `WM_GETICON`, ring nothing, so a
+/// look never wakes its own wait. Called on a window host's thread; the first call hooks it.
+fn hook_window_messages(bell: &Bell) {
+    WINDOW_MESSAGES.with(|hooked| {
+        let mut hooked = hooked.borrow_mut();
+        if hooked.is_some() {
+            return;
+        }
+        // SAFETY: a hook on this thread's own messages, removed when the thread ends.
+        let hook = unsafe {
+            SetWindowsHookExW(
+                WH_CALLWNDPROCRET,
+                Some(ring_after_message),
+                std::ptr::null_mut(),
+                GetCurrentThreadId(),
+            )
+        };
+        assert!(
+            !hook.is_null(),
+            "no message hook on the window host's thread"
+        );
+        *hooked = Some(WindowMessages {
+            bell: bell.clone(),
+            hook,
+        });
+    });
+}
+
+/// Called after a window procedure of the hooked thread returned (`WH_CALLWNDPROCRET`).
+unsafe extern "system" fn ring_after_message(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // HC_ACTION: `lparam` is the message that was handled.
+    if code == 0 {
+        let message = (*(lparam as *const CWPRETSTRUCT)).message;
+        if matches!(message, WM_SIZE | WM_SETTEXT | WM_SETICON | WM_NCDESTROY) {
+            let _ = WINDOW_MESSAGES.try_with(|hooked| {
+                if let Ok(hooked) = hooked.try_borrow() {
+                    if let Some(hooked) = hooked.as_ref() {
+                        hooked.bell.ring();
+                    }
+                }
+            });
+        }
+    }
+    CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
 }
 
 fn start(presenter: Option<Arc<CapturingPresenter>>) -> Running {
@@ -194,6 +306,9 @@ fn start_with(
 ) -> Running {
     let (api_listener, api_connector) = local::pair();
     let androids = Arc::new(FakeAndroids::default());
+    let bell = Bell::new();
+    let listed = Bell::new();
+    androids.ring_when_made(&bell);
     // The touch gestures follow the user's setting, which the service keeps.
     let service = if touch_gestures.is_some() {
         let service = HostApiService::new(androids.clone(), "test service")
@@ -218,6 +333,8 @@ fn start_with(
         hosts: Arc::clone(&hosts),
         started: Arc::clone(&started),
         first_windows: Arc::clone(&first_windows),
+        bell: bell.clone(),
+        listed: listed.clone(),
     };
     let kept_api = api_connector.clone();
     let mut compositor = Compositor::with_custom_transport(
@@ -237,32 +354,26 @@ fn start_with(
     if let Some(setup) = touch_gestures {
         compositor = compositor.with_touch_gestures(setup);
     }
+    compositor.ring_when_listed(&bell);
     let stop = Stop::new();
     let flag = stop.clone();
     let thread = thread::spawn(move || compositor.run(flag));
-    let android = wait_for("the window manager to watch the tasks", || {
+    let android = wait_on(&bell, "the window manager to watch the tasks", || {
         androids.of(USER)
     });
+    // Whatever it took before this is there for the first look of every wait.
+    android.ring_when_told(&bell);
     Running {
         android,
         hosts,
         started,
         first_windows,
+        bell,
+        listed,
         stop,
         thread: Some(thread),
         service: Some(service),
         _api: kept_api,
-    }
-}
-
-fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        if let Some(value) = check() {
-            return value;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -282,7 +393,7 @@ fn task(task_id: i32, label: &str, width: i32, height: i32) -> Task {
 }
 
 fn windows_of(running: &Running, count: usize) -> Vec<OpenWindow> {
-    wait_for(&format!("{count} task windows"), || {
+    running.wait_for(&format!("{count} task windows"), || {
         let open = running.windows();
         (open.len() == count).then_some(open)
     })
@@ -349,7 +460,7 @@ fn fr3_two_apps_open_two_native_windows_each_in_its_own_window_host() {
     running
         .android
         .publish(TaskEvent::Updated(task(1, "Alarm", 400, 300)));
-    wait_for("the window to be retitled", || {
+    running.wait_for("the window to be retitled", || {
         (title(open[0].hwnd) == "Alarm").then_some(())
     });
 }
@@ -432,7 +543,7 @@ fn fr7_an_open_window_takes_its_apps_new_icon_at_once() {
     // It can now: the open window shows it at once, at the sizes of its monitor's scale.
     clock.icon_png = logo_png();
     running.android.publish(TaskEvent::App(clock));
-    let big = wait_for("the window to show the app's new icon", || {
+    let big = running.wait_for("the window to show the app's new icon", || {
         let icon = window_icon(hwnd, ICON_BIG);
         (icon != 0).then_some(icon)
     });
@@ -499,7 +610,7 @@ fn fr3_a_task_that_ends_in_the_guest_closes_its_window() {
     running.android.publish(TaskEvent::Removed { task_id: 1 });
     let left = windows_of(&running, 1);
     assert_eq!(left[0].task_id, 2);
-    wait_for("the window to be destroyed", || {
+    running.wait_for("the window to be destroyed", || {
         (unsafe { IsWindow(open[0].hwnd as HWND) } == 0).then_some(())
     });
 }
@@ -514,7 +625,7 @@ fn fr3_closing_a_task_window_asks_the_guest_to_end_the_task() {
     let open = windows_of(&running, 1);
 
     unsafe { PostMessageW(open[0].hwnd as HWND, WM_CLOSE, 0, 0) };
-    wait_for("the close to reach the guest", || {
+    running.wait_for("the close to reach the guest", || {
         // The window also asked for its monitor's density when it opened.
         let requests = running.android.requests.lock().unwrap().clone();
         let closes: Vec<_> = requests
@@ -539,7 +650,7 @@ fn fr3_a_close_the_guest_cannot_take_opens_the_window_again() {
         .publish(TaskEvent::Updated(task(7, "Clock", 400, 300)));
     let open = windows_of(&running, 1);
     unsafe { PostMessageW(open[0].hwnd as HWND, WM_CLOSE, 0, 0) };
-    let reopened = wait_for("the window to open again", || {
+    let reopened = running.wait_for("the window to open again", || {
         let now = running.windows();
         (now.len() == 1 && now[0].hwnd != open[0].hwnd).then_some(now)
     });
@@ -580,7 +691,7 @@ fn fr3_only_a_tasks_own_display_reaches_its_window_and_the_whole_screen_never_do
 
     // The window manager makes the texture, places its handle in the window host's process,
     // and the window host opens it there.
-    let handle = wait_for("display 3 to reach task 1's window", || {
+    let handle = running.wait_for("display 3 to reach task 1's window", || {
         sink.target(3, 400, 300)
     });
     assert_ne!(handle, 0);
@@ -619,7 +730,7 @@ fn fr3_only_a_tasks_own_display_reaches_its_window_and_the_whole_screen_never_do
     // The task ends: its display reaches nothing.
     running.android.publish(TaskEvent::Removed { task_id: 1 });
     windows_of(&running, 0);
-    wait_for("display 3 to reach nothing", || {
+    running.wait_for("display 3 to reach nothing", || {
         sink.target(3, 640, 480).is_none().then_some(())
     });
 }
@@ -643,7 +754,7 @@ fn fr4_frames_of_a_resizing_task_reuse_one_texture_and_each_is_shown() {
 
     // The guest keeps the task's buffers at its display's size and draws each frame into
     // their top-left region, so every frame of the resize comes in the same texture.
-    let handle = wait_for("display 3 to reach task 1's window", || {
+    let handle = running.wait_for("display 3 to reach task 1's window", || {
         sink.target(3, 1280, 720)
     });
     for step in 0..12u32 {
@@ -697,7 +808,7 @@ fn drag_step(running: &Running, hwnd: isize, outer: (i32, i32)) -> (u32, u32) {
         before,
         "the window took the size {size:?} before a frame of that size was shown"
     );
-    wait_for(&format!("the guest to be asked for {size:?}"), || {
+    running.wait_for(&format!("the guest to be asked for {size:?}"), || {
         running
             .android
             .requests
@@ -733,7 +844,7 @@ fn fr4_a_dragged_window_keeps_a_new_size_back_until_the_frame_of_that_size_is_sh
     });
     let open = windows_of(&running, 1);
     let hwnd = open[0].hwnd;
-    wait_for("display 3 to reach task 1's window", || {
+    running.wait_for("display 3 to reach task 1's window", || {
         sink.target(3, 1280, 720)
     });
     // The window has a frame of its size on the screen before the drag.
@@ -747,7 +858,7 @@ fn fr4_a_dragged_window_keeps_a_new_size_back_until_the_frame_of_that_size_is_sh
     // the size together with the frame of that size.
     let size = drag_step(&running, hwnd, (760, 640));
     sink.frame(3, size);
-    wait_for("the window to take the size of its frame", || {
+    running.wait_for("the window to take the size of its frame", || {
         (client_size(hwnd) == (size.0 as i32, size.1 as i32)).then_some(())
     });
 
@@ -764,7 +875,7 @@ fn fr4_a_dragged_window_keeps_a_new_size_back_until_the_frame_of_that_size_is_sh
 
     // A late frame of an earlier step is still a frame of a size the window can take.
     sink.frame(3, late);
-    wait_for("the window to take the size of the late frame", || {
+    running.wait_for("the window to take the size of the late frame", || {
         (client_size(hwnd) == (late.0 as i32, late.1 as i32)).then_some(())
     });
 
@@ -803,11 +914,18 @@ fn fr4_a_window_cannot_be_dragged_below_the_minimum_its_app_declares() {
     let hwnd = open[0].hwnd;
 
     // The window stops at the minimum during the drag; nothing has to correct it afterwards.
+    // The look drags the window itself, which rings the window's own bell, so it waits on the
+    // window host's listing alone: the window hears its task's minimum from the window
+    // manager, and the window host lists its windows after each word from there.
     unsafe { SendMessageW(hwnd as HWND, WM_ENTERSIZEMOVE, 0, 0) };
-    wait_for("the window to hear its task's minimum", || {
-        resize_to(hwnd, 10, 10);
-        (client_size(hwnd).0 >= 700).then_some(())
-    });
+    wait_on(
+        &running.listed,
+        "the window to hear its task's minimum",
+        || {
+            resize_to(hwnd, 10, 10);
+            (client_size(hwnd).0 >= 700).then_some(())
+        },
+    );
     let expected = min_client_size(dpi_of_new_windows(), Some((1920, 1080)), Some((700, 500)));
     assert_eq!(client_size(hwnd), (expected.0 as i32, expected.1 as i32));
     unsafe { SendMessageW(hwnd as HWND, WM_EXITSIZEMOVE, 0, 0) };
@@ -962,14 +1080,9 @@ fn fr4_resizing_a_task_window_asks_the_guest_for_its_new_client_size() {
         let resized = asked.elapsed();
         let (width, height) = client_size(open[0].hwnd);
         let size = (width as u32, height as u32);
-        let deadline = Instant::now() + WAIT;
-        while last_resize(&running, 1) != Some(size) {
-            assert!(
-                Instant::now() < deadline,
-                "the new size never reached the guest"
-            );
-            thread::yield_now();
-        }
+        running.wait_for("the new size to reach the guest", || {
+            (last_resize(&running, 1) == Some(size)).then_some(())
+        });
         waits.push((resized, asked.elapsed()));
     }
     waits.sort_by_key(|(_, total)| *total);
@@ -1000,7 +1113,7 @@ fn fr4_a_live_resize_ends_with_the_guest_asked_for_the_last_size() {
     }
     let (width, height) = client_size(open[0].hwnd);
     let size = (width as u32, height as u32);
-    wait_for("the last size to reach the guest", || {
+    running.wait_for("the last size to reach the guest", || {
         (last_resize(&running, 1) == Some(size)).then_some(())
     });
     let sent = resizes(&running) - before;
@@ -1049,7 +1162,7 @@ fn fr4_a_dragged_window_resizes_its_task_live_and_reconfigures_it_when_let_go() 
     // of the drag says which edge moves (WM_SIZING): that is when the drag begins.
     start_edge_drag(open[0].hwnd);
     drag_edge_to(open[0].hwnd, 520, 430);
-    wait_for("a live size to reach the guest", || {
+    running.wait_for("a live size to reach the guest", || {
         resizes_since(&running, before, 1)
             .iter()
             .any(|(_, live)| *live)
@@ -1062,7 +1175,7 @@ fn fr4_a_dragged_window_resizes_its_task_live_and_reconfigures_it_when_let_go() 
     let size = (width as u32, height as u32);
     // The user lets go.
     unsafe { SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0) };
-    let asked = wait_for("the drag's end to reach the guest", || {
+    let asked = running.wait_for("the drag's end to reach the guest", || {
         let asked = resizes_since(&running, before, 1);
         (asked.last() == Some(&(size, false))).then_some(asked)
     });
@@ -1081,13 +1194,13 @@ fn fr4_a_dragged_window_resizes_its_task_live_and_reconfigures_it_when_let_go() 
     resize_to(open[0].hwnd, 700, 500);
     let (width, height) = client_size(open[0].hwnd);
     let size = (width as u32, height as u32);
-    wait_for("the resize to reach the guest", || {
+    running.wait_for("the resize to reach the guest", || {
         (resizes_since(&running, after_move, 1) == vec![(size, true)]).then_some(())
     });
     let taken = task_at_monitor_density(1, width, height);
     running.android.publish(TaskEvent::Updated(taken));
     let reconfigured = vec![(size, true), (size, false)];
-    wait_for("the task to be reconfigured", || {
+    running.wait_for("the task to be reconfigured", || {
         (resizes_since(&running, after_move, 1) == reconfigured).then_some(())
     });
 }
@@ -1157,7 +1270,7 @@ fn fr4_a_maximised_task_window_shows_its_task_1_to_1_without_a_new_texture_or_a_
     let hwnd = open[0].hwnd;
     let sink = presenter.sink.lock().unwrap().clone();
     let texture = sink.as_ref().map(|sink| {
-        let handle = wait_for("display 3 to reach task 1's window", || {
+        let handle = running.wait_for("display 3 to reach task 1's window", || {
             sink.target(3, 1280, 720)
         });
         // A frame of the window's size, which may be larger than the task's on a monitor
@@ -1175,7 +1288,7 @@ fn fr4_a_maximised_task_window_shows_its_task_1_to_1_without_a_new_texture_or_a_
     assert_ne!(unsafe { IsZoomed(hwnd as HWND) }, 0);
     // The task is given the size live, so its app lays itself out again instead of being
     // recreated at a size it has not drawn at.
-    wait_for("the maximised size to reach the guest", || {
+    running.wait_for("the maximised size to reach the guest", || {
         (resizes_since(&running, before, 1) == vec![(max, true)]).then_some(())
     });
     // A maximised window holds the size the desktop gives it, its own monitor's work area,
@@ -1195,7 +1308,7 @@ fn fr4_a_maximised_task_window_shows_its_task_1_to_1_without_a_new_texture_or_a_
     maximised.bounds.bottom = maximised.bounds.top + max.1 as i32;
     running.android.publish(TaskEvent::Updated(maximised));
     let reconfigured = vec![(max, true), (max, false)];
-    wait_for("the task to be reconfigured", || {
+    running.wait_for("the task to be reconfigured", || {
         (resizes_since(&running, before, 1) == reconfigured).then_some(())
     });
     if let (Some(sink), Some(texture)) = (&sink, texture) {
@@ -1223,13 +1336,13 @@ fn fr4_a_maximised_task_window_shows_its_task_1_to_1_without_a_new_texture_or_a_
     assert_eq!(unsafe { IsZoomed(hwnd as HWND) }, 0);
     let restored = (normal.0 as u32, normal.1 as u32);
     assert_ne!(restored, max);
-    wait_for("the restored size to reach the guest", || {
+    running.wait_for("the restored size to reach the guest", || {
         (resizes_since(&running, restored_from, 1) == vec![(restored, true)]).then_some(())
     });
     if let Some(sink) = &sink {
         sink.frame(3, restored);
     }
-    wait_for("the window to take its restored size", || {
+    running.wait_for("the window to take its restored size", || {
         (client_size(hwnd) == normal).then_some(())
     });
 
@@ -1261,7 +1374,7 @@ fn fr4_a_window_maximised_with_a_guest_larger_than_its_monitor_fills_the_work_ar
     );
     let sink = presenter.sink.lock().unwrap().clone();
     if let Some(sink) = &sink {
-        wait_for("display 3 to reach task 1's window", || {
+        running.wait_for("display 3 to reach task 1's window", || {
             sink.target(3, filled.0.max(1280), filled.1.max(720))
         });
         let (width, height) = client_size(hwnd);
@@ -1274,12 +1387,12 @@ fn fr4_a_window_maximised_with_a_guest_larger_than_its_monitor_fills_the_work_ar
     unsafe { ShowWindow(hwnd as HWND, SW_MAXIMIZE) };
     assert_ne!(unsafe { IsZoomed(hwnd as HWND) }, 0);
     // The guest is asked for the work area of the window's own monitor, never more.
-    wait_for("the maximised size to reach the guest", || {
+    running.wait_for("the maximised size to reach the guest", || {
         (resizes_since(&running, before, 1) == vec![(filled, true)]).then_some(())
     });
     if let Some(sink) = &sink {
         sink.frame(3, filled);
-        wait_for("the window to take the size of its frame", || {
+        running.wait_for("the window to take the size of its frame", || {
             (client_size(hwnd) == (filled.0 as i32, filled.1 as i32)).then_some(())
         });
     }
@@ -1307,14 +1420,14 @@ fn fr4_a_window_maximised_with_a_guest_larger_than_its_monitor_fills_the_work_ar
     unsafe { ShowWindow(hwnd as HWND, SW_RESTORE) };
     assert_eq!(unsafe { IsZoomed(hwnd as HWND) }, 0);
     let restored = (normal.0 as u32, normal.1 as u32);
-    wait_for("the restored size to reach the guest", || {
+    running.wait_for("the restored size to reach the guest", || {
         resizes_since(&running, restored_from, 1)
             .contains(&(restored, true))
             .then_some(())
     });
     if let Some(sink) = &sink {
         sink.frame(3, restored);
-        wait_for("the window to take its restored size", || {
+        running.wait_for("the window to take its restored size", || {
             (client_size(hwnd) == normal).then_some(())
         });
     }
@@ -1343,7 +1456,7 @@ fn fr4_a_task_window_cannot_grow_past_what_the_guest_can_draw() {
     });
     let open = windows_of(&running, 1);
     let hwnd = open[0].hwnd;
-    wait_for("display 3 to reach task 1's window", || {
+    running.wait_for("display 3 to reach task 1's window", || {
         sink.target(3, 1280, 720)
     });
     let (width, height) = client_size(hwnd);
@@ -1358,13 +1471,13 @@ fn fr4_a_task_window_cannot_grow_past_what_the_guest_can_draw() {
         width <= 500 && height <= 420,
         "the client area grew to {width}x{height}"
     );
-    wait_for("the guest to be asked for the most it can draw", || {
+    running.wait_for("the guest to be asked for the most it can draw", || {
         (last_resize(&running, 1) == Some((500, 420))).then_some(())
     });
 
     // The window stops at the largest frame the guest draws, and stays there when let go.
     sink.frame(3, (500, 420));
-    wait_for("the window to take the size of the largest frame", || {
+    running.wait_for("the window to take the size of the largest frame", || {
         (client_size(hwnd) == (500, 420)).then_some(())
     });
     unsafe { SendMessageW(hwnd as HWND, WM_EXITSIZEMOVE, 0, 0) };
@@ -1394,7 +1507,7 @@ fn fr4_a_task_window_opens_at_its_monitors_scale() {
     let (width, height) = rescale((400, 300), 130, wanted);
     assert_eq!(client_size(open[0].hwnd), (width as i32, height as i32));
     if wanted != 130 {
-        wait_for("the density to reach the guest", || {
+        running.wait_for("the density to reach the guest", || {
             let requests = running.android.requests.lock().unwrap().clone();
             (requests.first()
                 == Some(&TaskRequest::SetDensity {
@@ -1404,7 +1517,7 @@ fn fr4_a_task_window_opens_at_its_monitors_scale() {
                 }))
             .then_some(())
         });
-        wait_for("the size that goes with it", || {
+        running.wait_for("the size that goes with it", || {
             (last_resize(&running, 1) == Some((width, height))).then_some(())
         });
     }
@@ -1482,7 +1595,7 @@ fn nfr5_every_input_of_a_window_taken_over_after_a_gpu_reset_reaches_the_new_tas
     presenter.lose_device();
     thread::sleep(Duration::from_secs(2));
     running.android.publish(TaskEvent::Removed { task_id: 9 });
-    wait_for("the app to be started again", || {
+    running.wait_for("the app to be started again", || {
         running
             .android
             .requests
@@ -1503,7 +1616,7 @@ fn nfr5_every_input_of_a_window_taken_over_after_a_gpu_reset_reaches_the_new_tas
     again.label = "Notes again".into();
     again.can_go_back = true;
     running.android.publish(TaskEvent::Updated(again));
-    wait_for("the window to show the new task's title", || {
+    running.wait_for("the window to show the new task's title", || {
         (title(hwnd) == "Notes again").then_some(())
     });
     let open = running.windows();
@@ -1587,19 +1700,19 @@ fn nfr5_every_input_of_a_window_taken_over_after_a_gpu_reset_reaches_the_new_tas
     // A resize, a maximise and a close are asked of the new task.
     resize_to(hwnd, 640, 520);
     let (width, height) = client_size(hwnd);
-    wait_for("the new size to reach the new task", || {
+    running.wait_for("the new size to reach the new task", || {
         (last_resize(&running, 14) == Some((width as u32, height as u32))).then_some(())
     });
     let before = running.android.requests.lock().unwrap().len();
     unsafe { ShowWindow(window, SW_MAXIMIZE) };
-    wait_for("the maximised size to reach Android", || {
+    running.wait_for("the maximised size to reach Android", || {
         requests_since(&running, before)
             .iter()
             .any(|request| matches!(request, TaskRequest::Resize { .. }))
             .then_some(())
     });
     unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
-    wait_for("the close to reach Android", || {
+    running.wait_for("the close to reach Android", || {
         requests_since(&running, before)
             .contains(&TaskRequest::Close { task_id: 14 })
             .then_some(())
@@ -1697,7 +1810,7 @@ fn lparam(x: i32, y: i32) -> isize {
 /// events, and returns those. The tests post only button and wheel messages; a hover can
 /// still arrive when the machine's real cursor happens to rest over the test window.
 fn pointers(running: &Running, count: usize) -> Vec<PointerEvent> {
-    wait_for(&format!("{count} pointer events in Android"), || {
+    running.wait_for(&format!("{count} pointer events in Android"), || {
         let given: Vec<PointerEvent> = running
             .android
             .pointers
@@ -1820,14 +1933,17 @@ fn fr5_the_wheel_in_a_task_window_scrolls_its_task() {
     assert!((scroll.y - 20.0).abs() <= 2.0, "{scroll:?}");
 }
 
-/// Reaches the in-memory local API only once `up` is set, as a service that is starting.
+/// Reaches the in-memory local API only once `up` is set, as a service that is starting, and
+/// tells `tried` when each attempt to reach it was made.
 struct Starting {
     up: Arc<AtomicBool>,
     inner: AsUser,
+    tried: std::sync::mpsc::Sender<Instant>,
 }
 
 impl Connector for Starting {
     fn connect(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
+        let _ = self.tried.send(Instant::now());
         if !self.up.load(Ordering::SeqCst) {
             return Err(TransportError::Closed);
         }
@@ -1842,22 +1958,31 @@ fn fr5_input_while_the_service_is_away_is_dropped_and_input_after_it_returns_arr
     let _service = RunningService::start(Box::new(api_listener), androids.clone());
     let up = Arc::new(AtomicBool::new(false));
     let (events, received) = std::sync::mpsc::channel();
+    let (tried, tries) = std::sync::mpsc::channel();
     let connector = Starting {
         up: Arc::clone(&up),
         inner: AsUser(api_connector),
+        tried,
     };
     let thread = thread::spawn(move || serve_input(Box::new(connector), received, None));
     let event =
         |x: f32| PointerEvent::new(7, PointerAction::HoverMove, PointerTool::Mouse, (x, 1.0));
     events.send(event(1.0).into()).unwrap();
-    thread::sleep(Duration::from_millis(100));
+    // The input thread tries the service for it, and the service is away.
+    let refused = tries
+        .recv_timeout(WAIT)
+        .expect("the input thread never tried the service");
     up.store(true, Ordering::SeqCst);
     androids.android(USER).unwrap().start();
     let android = androids.of(USER).unwrap();
-    // The thread tries the service again after a short wait; input from then on arrives.
-    let delivered = wait_for("input to arrive once the service is back", || {
-        events.send(event(2.0).into()).unwrap();
-        thread::sleep(Duration::from_millis(50));
+    let told = Bell::new();
+    android.ring_when_told(&told);
+    // The thread tries the service again only for input that comes once its wait after the
+    // refusal is over; input from then on arrives. Nothing tells when that wait ends (the
+    // thread looks at the time when input comes), so the input is sent once it has.
+    thread::sleep((refused + INPUT_RETRY).saturating_duration_since(Instant::now()));
+    events.send(event(2.0).into()).unwrap();
+    let delivered = wait_on(&told, "input to arrive once the service is back", || {
         let given = android.pointers.lock().unwrap().clone();
         (!given.is_empty()).then_some(given)
     });
@@ -1891,7 +2016,7 @@ fn send_key(hwnd: HWND, message: u32, vk: u16, scan: u32, extended: bool) {
 /// Waits until the fake Android has been given `count` key events, and returns them with
 /// the lock bits cleared, since those follow the locks of the machine the test runs on.
 fn keys(running: &Running, count: usize) -> Vec<KeyEvent> {
-    wait_for(&format!("{count} key events in Android"), || {
+    running.wait_for(&format!("{count} key events in Android"), || {
         let given: Vec<KeyEvent> = running
             .android
             .keys
@@ -2020,7 +2145,7 @@ fn fr16_losing_the_focus_releases_every_key_still_held() {
 /// Waits until the fake Android has been given `count` pieces of text input, and returns
 /// them.
 fn text(running: &Running, count: usize) -> Vec<ImeEvent> {
-    wait_for(&format!("{count} pieces of text in Android"), || {
+    running.wait_for(&format!("{count} pieces of text in Android"), || {
         let given = running.android.text.lock().unwrap().clone();
         (given.len() >= count).then_some(given)
     })
@@ -2116,7 +2241,7 @@ fn fr6_the_window_reads_the_editor_the_guest_describes_and_types_into_it() {
         task_id: 7,
         editor: editor.clone(),
     });
-    wait_for("the window to read the editor", || {
+    running.wait_for("the window to read the editor", || {
         (running.windows().first()?.ime_editor.as_ref() == Some(&editor)).then_some(())
     });
     // A character typed without an input method goes at the cursor, once.
@@ -2136,7 +2261,7 @@ fn fr6_a_character_typed_where_no_editor_takes_text_still_reaches_the_task() {
         task_id: 7,
         editor: ImeEditor::none(),
     });
-    wait_for("the window to read that no editor takes text", || {
+    running.wait_for("the window to read that no editor takes text", || {
         let window = running.windows().first()?.clone();
         (window.ime_editor?.kind == InputKind::None).then_some(())
     });
@@ -2160,7 +2285,7 @@ fn fr6_the_window_places_the_input_method_at_the_cursor_the_guest_reports() {
     running
         .android
         .publish(TaskEvent::ImeCursor { task_id: 7, cursor });
-    wait_for("the window to place the input method at the cursor", || {
+    running.wait_for("the window to place the input method at the cursor", || {
         (running.windows().first()?.ime_cursor == Some(cursor)).then_some(())
     });
 }
@@ -2171,7 +2296,7 @@ fn shown_words(running: &Running) -> Vec<bool> {
 }
 
 fn wait_for_shown(running: &Running, shown: bool) {
-    wait_for(
+    running.wait_for(
         &format!("the guest to hear whether a window is shown ({shown})"),
         || (shown_words(running).last() == Some(&shown)).then_some(()),
     );
@@ -2604,6 +2729,7 @@ mod real_input {
         done: impl Fn(&[PointerEvent]) -> bool,
     ) -> Vec<PointerEvent> {
         let deadline = Instant::now() + WAIT;
+        let mut seen = 0;
         loop {
             let all: Vec<PointerEvent> = running.android.pointers.lock().unwrap().clone();
             let events: Vec<PointerEvent> = all
@@ -2620,7 +2746,7 @@ mod real_input {
                 Instant::now() < deadline,
                 "timed out waiting for {what}; the task was given: {all:?}"
             );
-            thread::sleep(Duration::from_millis(20));
+            running.bell.wait_until(&mut seen, Some(deadline));
         }
     }
 
@@ -2643,7 +2769,9 @@ mod real_input {
                 finger_device.inject(&[finger(0, LIFTED, at)]);
             }
             taps += 1;
+            // A tap Windows holds back never comes: after this long the finger taps again.
             let tap_deadline = (Instant::now() + Duration::from_secs(2)).min(deadline);
+            let mut seen = 0;
             while Instant::now() < tap_deadline {
                 let all: Vec<PointerEvent> = running.android.pointers.lock().unwrap().clone();
                 if all[start..].iter().any(|event| {
@@ -2652,7 +2780,7 @@ mod real_input {
                     eprintln!("one finger reached the task after {taps} taps");
                     return all.len();
                 }
-                thread::sleep(Duration::from_millis(20));
+                running.bell.wait_until(&mut seen, Some(tap_deadline));
             }
             let all: Vec<PointerEvent> = running.android.pointers.lock().unwrap().clone();
             assert!(
@@ -2875,6 +3003,7 @@ mod real_input {
         // holds a pen in range it can ignore touch ("Ignore touch input when I'm using my
         // pen"), so a pen left in range would keep every finger after it from every window.
         let deadline = Instant::now() + WAIT;
+        let mut seen = 0;
         loop {
             let all: Vec<PointerEvent> = running.android.pointers.lock().unwrap().clone();
             let pen_like =
@@ -2896,7 +3025,7 @@ mod real_input {
                 Instant::now() < deadline,
                 "timed out waiting for the pen to leave range; the task was given: {all:?}"
             );
-            thread::sleep(Duration::from_millis(20));
+            running.bell.wait_until(&mut seen, Some(deadline));
         }
     }
 
@@ -2930,7 +3059,7 @@ mod real_input {
         fingers.inject(&[finger(0, DOWN, at)]);
         fingers.inject(&[finger(0, LIFTED, at)]);
 
-        wait_for(
+        running.wait_for(
             "a tap on the minimize button to minimize the window",
             || (unsafe { IsIconic(hwnd) } != 0).then_some(()),
         );

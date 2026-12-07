@@ -429,6 +429,10 @@ impl Drop for UiHandle {
 /// while Android started.
 pub type FirstWindow = Box<dyn FnOnce() + Send>;
 
+/// Told on the UI thread each time it has listed the windows that are open
+/// ([`UiSetup::listing`]), for tests that wait for a window to open, close or change.
+pub type Listed = Box<dyn Fn() + Send>;
+
 /// What the UI thread is given to start.
 pub struct UiSetup {
     /// Where reports about the windows go.
@@ -443,6 +447,9 @@ pub struct UiSetup {
     pub logger: Option<Arc<CompositorLogger>>,
     /// Where the UI thread lists the windows that are open, in task ID order.
     pub listing: Arc<Mutex<Vec<OpenWindow>>>,
+    /// Called on the UI thread after each listing, once the window manager's word that came
+    /// before it is carried out. It must not block.
+    pub listed: Option<Listed>,
     /// Called once, on the UI thread, when the app's first window has opened. It must not
     /// block: the window's messages wait for it.
     pub first_window: Option<FirstWindow>,
@@ -3099,6 +3106,9 @@ impl Ui {
             .collect();
         listing.sort_by_key(|window| window.task_id);
         *self.setup.listing.lock().unwrap_or_else(|e| e.into_inner()) = listing;
+        if let Some(listed) = &self.setup.listed {
+            listed();
+        }
     }
 
     fn close(&mut self, task_id: i32) {
