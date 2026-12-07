@@ -26,6 +26,10 @@ set(PROTOCOL_CPP "${REPO_DIR}/dsa/protocol/cpp/generated")
 # The platform calls a HAL service makes, which the NDK's libbinder_ndk.so leaves out; the
 # hwcomposer's stand-in lists them.
 set(PLATFORM_STUB "${REPO_DIR}/dsa/guest/hwcomposer/binder_ndk_platform_stub.c")
+# How the guest HALs reach dsa-channeld, shared with the GNSS, power and health HALs.
+set(CHANNEL_LINK_SOURCES
+    ${REPO_DIR}/dsa/guest/channel_link/channel_client.cpp
+    ${REPO_DIR}/dsa/guest/channel_link/channel_link.cpp)
 
 # protobuf-lite 3.21.12, for the generated control channel codec.
 set(protobuf_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -81,8 +85,7 @@ file(GLOB_RECURSE CHANNEL_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/io
 add_executable(dsa-bluetooth
     src/main.cpp
     src/hci_service.cpp
-    src/channel_client.cpp
-    src/channel_link.cpp
+    ${CHANNEL_LINK_SOURCES}
     src/controller.cpp
     src/peer.cpp
     src/peripheral.cpp
@@ -96,10 +99,11 @@ target_compile_definitions(dsa-bluetooth PRIVATE LOG_TAG="dsa-bluetooth")
 
 # DSA's own sources build without warnings; the fetched and generated ones are not ours to fix.
 file(GLOB DSA_BLUETOOTH_SOURCES CONFIGURE_DEPENDS src/*.cpp)
+list(APPEND DSA_BLUETOOTH_SOURCES ${CHANNEL_LINK_SOURCES})
 set_source_files_properties(${DSA_BLUETOOTH_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
 foreach(target dsa-bluetooth)
-    target_include_directories(${target} PRIVATE src)
+    target_include_directories(${target} PRIVATE src ${REPO_DIR}/dsa/guest/channel_link)
     target_include_directories(${target} SYSTEM PRIVATE
         ${AIDL_GEN_DIR}/include
         ${BINDER_NDK}/include_cpp

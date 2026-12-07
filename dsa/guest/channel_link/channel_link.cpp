@@ -5,7 +5,7 @@
 
 #include <utility>
 
-namespace dsa::bluetooth {
+namespace dsa::guest {
 
 ChannelLink::ChannelLink(FrameHandler onFrame, ConnectHandler onConnected)
     : mOnFrame(std::move(onFrame)), mOnConnected(std::move(onConnected)) {}
@@ -81,4 +81,4 @@ ChannelLink::Sent ChannelLink::send(const std::vector<uint8_t>& frame) {
     return daemon->send(frame) ? Sent::kTaken : Sent::kRefused;
 }
 
-}  // namespace dsa::bluetooth
+}  // namespace dsa::guest
