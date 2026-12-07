@@ -15,11 +15,11 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
+use dsa_transport::Stop;
 
 use crate::host_api::UserAndroids;
 use crate::image_files::GuestArch;
@@ -1239,20 +1239,10 @@ pub fn summary_lines(androids: &dyn UserAndroids, host: &dyn HostMemory) -> Vec<
 /// Logs the memory of every running user's Android every [`LOG_INTERVAL`] until `stop` is set:
 /// on the host, the VM and window processes, and in the guest, what it last reported
 /// ([`summary_lines`]). Each line is written to the service's log (standard error) after
-/// `build`. It runs on a thread of its own; it looks at `stop` every second.
-pub fn log_memory(
-    androids: &dyn UserAndroids,
-    host: &dyn HostMemory,
-    build: &str,
-    stop: &AtomicBool,
-) {
-    let mut next = Instant::now() + LOG_INTERVAL;
-    while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_secs(1));
-        if Instant::now() < next {
-            continue;
-        }
-        next = Instant::now() + LOG_INTERVAL;
+/// `build`. It runs on a thread of its own and sleeps between lines until the next is due or
+/// the stop comes, which ends it at once.
+pub fn log_memory(androids: &dyn UserAndroids, host: &dyn HostMemory, build: &str, stop: &Stop) {
+    while !stop.wait_timeout(LOG_INTERVAL) {
         for line in summary_lines(androids, host) {
             eprintln!("{build}: {line}");
         }
@@ -2466,5 +2456,76 @@ impl IdleTrim {
     /// known for it.
     pub fn waits_for_a_frame(&self) -> bool {
         !self.open.is_empty() && !self.all_hidden && self.quiet_trimmed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The service's memory log once woke every second to look at its stop flag, so the
+    //! service's stop waited up to a second for it, and the thread woke 300 times between two
+    //! lines.
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::thread;
+
+    use super::*;
+    use crate::host_api::UserAndroid;
+
+    /// No Android runs; each look at which run is counted.
+    #[derive(Default)]
+    struct NoneRun {
+        looks: AtomicUsize,
+    }
+
+    impl UserAndroids for NoneRun {
+        fn android(&self, _: &str) -> Result<Arc<dyn UserAndroid>, String> {
+            Err("no Android here".into())
+        }
+        fn running(&self) -> Vec<(String, SessionState)> {
+            self.looks.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        }
+        fn stop_all(&self, _: Duration) -> Vec<(String, SessionState)> {
+            Vec::new()
+        }
+    }
+
+    struct NoProcesses;
+
+    impl HostMemory for NoProcesses {
+        fn processes(&self, _: &str, _: Option<&str>) -> Vec<HostProcessMemory> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn nfr3_the_memory_log_sleeps_until_its_next_line_or_the_stop() {
+        let androids = Arc::new(NoneRun::default());
+        let stop = Stop::new();
+        let (done, ended) = mpsc::channel();
+        let (logged, stopping) = (Arc::clone(&androids), stop.clone());
+        thread::spawn(move || {
+            log_memory(&*logged, &NoProcesses, "test", &stopping);
+            let _ = done.send(());
+        });
+
+        // Long enough for the thread to be asleep, shorter than the one-second look it took.
+        assert!(ended.recv_timeout(Duration::from_millis(100)).is_err());
+        let stopped = Instant::now();
+        stop.stop();
+        ended
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the memory log ends on the stop");
+        assert!(
+            stopped.elapsed() < Duration::from_millis(500),
+            "the memory log took {:?} to see the stop",
+            stopped.elapsed()
+        );
+        assert_eq!(
+            androids.looks.load(Ordering::SeqCst),
+            0,
+            "the memory log looked before its interval was up"
+        );
     }
 }
