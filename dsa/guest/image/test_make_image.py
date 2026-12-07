@@ -4499,6 +4499,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.TRIM_PROPERTY_CONTEXT + "\n"
             + make_image.TRIM_SIZE_PROPERTY_CONTEXT + "\n"
             + make_image.TRIM_SWAPPINESS_PROPERTY_CONTEXT + "\n"
+            + make_image.MEMORY_REPORT_PROPERTY_CONTEXT + "\n"
             + "".join(context + "\n" for context in make_image.WRITEBACK_PROPERTY_CONTEXTS.values())
             + make_image.BOOT_PROPERTY_CONTEXT + "\n"
             + make_image.ADB_PROPERTY_CONTEXT + "\n"
@@ -4512,6 +4513,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.HOST_MEMORY_REAL_PROPERTY_CONTEXT + "\n"
             + make_image.VIDEO_PICTURES_PROPERTY_CONTEXT + "\n"
             + make_image.GRAPHICS_MEMORY_PROPERTY_CONTEXT + "\n"
+            + make_image.PRINT_DOCUMENTS_PROPERTY_CONTEXT + "\n"
             + "".join(context + "\n" for context in make_image.GAPPS_COMPILE_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.APP_MEMORY_PROPERTY_CONTEXTS.values())
         )
