@@ -144,7 +144,7 @@ pub fn general(ctx: &Shared) -> gtk::Widget {
             News::Status(status) => show(Ok(status.clone())),
             News::Unreachable => show(Err(crate::api::Failure::new(
                 crate::api::Problem::ServiceUnreachable,
-                "cannot reach the DSA service",
+                "cannot reach the DSA service", // not translated: the detail is the client's English
             ))),
             _ => {}
         });
