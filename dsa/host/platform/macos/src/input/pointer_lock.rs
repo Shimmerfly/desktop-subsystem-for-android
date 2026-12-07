@@ -295,10 +295,7 @@ unsafe fn open_mice() {
         return;
     }
     let matching = mice_matching();
-    IOHIDManagerSetDeviceMatchingMultiple(
-        manager,
-        Retained::as_ptr(&matching) as *const AnyObject as CFTypeRef,
-    );
+    IOHIDManagerSetDeviceMatchingMultiple(manager, Retained::as_ptr(&matching) as CFTypeRef);
     IOHIDManagerRegisterDeviceMatchingCallback(manager, Some(device_matched), std::ptr::null_mut());
     IOHIDManagerRegisterDeviceRemovalCallback(manager, Some(device_removed), std::ptr::null_mut());
     IOHIDManagerRegisterInputValueCallback(manager, Some(input_value), std::ptr::null_mut());

@@ -297,7 +297,7 @@ mod source {
         if registry
             .pads
             .values()
-            .any(|pad| Retained::as_ptr(&pad.controller) as *mut AnyObject == controller)
+            .any(|pad| std::ptr::eq(Retained::as_ptr(&pad.controller), controller))
             || registry.pads.len() >= MAX_PADS
         {
             return;
@@ -348,7 +348,7 @@ mod source {
         let gone: Vec<u32> = registry
             .pads
             .iter()
-            .filter(|(_, pad)| Retained::as_ptr(&pad.controller) as *mut AnyObject == controller)
+            .filter(|(_, pad)| std::ptr::eq(Retained::as_ptr(&pad.controller), controller))
             .map(|(pad_id, _)| *pad_id)
             .collect();
         for pad_id in &gone {

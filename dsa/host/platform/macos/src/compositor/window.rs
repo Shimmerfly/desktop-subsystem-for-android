@@ -207,10 +207,14 @@ unsafe fn band_of(window: *mut AnyObject) -> CaptionBand {
     CaptionBand::from_items(width, height, &items, scale, ITEM_GAP_POINTS)
 }
 
+/// A title bar's measure in points: the content's width, the title bar's height, and the left
+/// and right edges of each item in it.
+type BandPoints = (f64, f64, Vec<(f64, f64)>);
+
 /// What `window`'s title bar takes over its content, in points: the content's width, the
 /// title bar's height, and the left and right edges of the window buttons. None with a
 /// standard title bar.
-unsafe fn band_points(window: *mut AnyObject) -> Option<(f64, f64, Vec<(f64, f64)>)> {
+unsafe fn band_points(window: *mut AnyObject) -> Option<BandPoints> {
     let mask: usize = msg_send![window, styleMask];
     if mask & STYLE_FULL_SIZE_CONTENT == 0 {
         return None;
