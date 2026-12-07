@@ -1178,7 +1178,8 @@ fn fr26_the_agent_hears_the_stack_is_busy_without_a_window_of_its_own() {
         hal: true,
         busy: true,
     }));
-    assert_eq!(first.frames(), vec![busy.clone()]);
+    let nothing = frame(Body::BluetoothUse(BluetoothUse::default()));
+    assert_eq!(first.frames(), vec![nothing, busy.clone()]);
 
     // The agent's process ends and a new one connects: it hears what the stack still holds.
     assert!(router.remove(first_agent));
@@ -1187,4 +1188,33 @@ fn fr26_the_agent_hears_the_stack_is_busy_without_a_window_of_its_own() {
     router.from_guest(AGENT, agent_connected()).unwrap();
     assert_eq!(again.frames(), vec![busy]);
     assert!(hal.frames().is_empty());
+}
+
+/// An agent that has just started leaves Android's adapter as it is until it hears what the
+/// stack holds, so it never turns the adapter off under an app's background scan. It hears
+/// that once it connects even when nothing uses Bluetooth: otherwise it would never hear, and
+/// an adapter the system left on would stay on.
+#[test]
+fn fr26_an_agent_that_connects_hears_the_stack_holds_nothing() {
+    let (router, _host) = router();
+    router.subscribe(BLUETOOTH_HAL, Arc::new(Recorder::default()));
+    let first = Arc::new(Recorder::default());
+    let first_agent = router.subscribe(AGENT, first.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    let nothing = frame(Body::BluetoothUse(BluetoothUse::default()));
+    assert_eq!(first.frames(), vec![nothing.clone()]);
+
+    // The HAL held a scan and let it go before the agent started again: the new agent hears
+    // that nothing is held now.
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(true, true))
+        .unwrap();
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(false, false))
+        .unwrap();
+    assert!(router.remove(first_agent));
+    let again = Arc::new(Recorder::default());
+    router.subscribe(AGENT, again.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    assert_eq!(again.frames(), vec![nothing]);
 }
