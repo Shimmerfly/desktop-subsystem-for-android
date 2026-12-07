@@ -248,6 +248,7 @@ INTENT D7의 네 단계를 구현한다.
 - 시작 실패는 어느 쪽에서 났는지에 따라 다르게 다룬다. 호스트 쪽 실패(하이퍼바이저나 네트워크 서비스가 VM을 만들거나 시작하기를 거부함, 게스트 커널이 아무것도 출력하기 전에 VM 프로세스가 끝남, 네트워크를 붙이지 못함)는 이미지 탓이 아니다. 이미지를 실패로 표시하지 않고 다른 이미지로 되돌리지도 않으며, 시험 중인 이미지는 시험 중으로 남는다. 사용자에게는 호스트 문제로, 이유와 함께 보인다. 게스트가 실행된 뒤의 실패(부팅을 마치지 못함, 부팅 중 게스트가 죽음)만 이미지 탓으로 센다. 호스트를 고쳐도 될 이미지를 버리면 사용자는 고칠 수 없는 다른 버전으로 밀려나기 때문이다.
 - 수용 기준: 새 이미지가 정해진 시간 안에 부팅을 마치지 못하면 이전 이미지로 되돌리고 세션을 다시 시작한다.
 - 수용 기준: 시험 중인 새 이미지의 시작이 호스트 쪽에서 실패하면 이미지를 실패로 표시하지 않고 되돌리지 않는다. 상태(트레이, 설정 앱, `dsa status`)는 호스트 문제라고 이유와 함께 알린다. (`fr14_a_host_side_start_failure_does_not_blame_the_image`)
+- 수용 기준: 시험에 실패해 되돌린 이미지는 어떻게 들어왔든(채널, `dsa android install-image`, 설치 프로그램) 새 DSA 버전의 서비스가 시작하거나 그 메이저를 다시 고르면 내려받기 없이 다시 시험에 오른다. 그때까지 이미지는 이 컴퓨터에 남고, 더 새 빌드가 유지되면 지운다. 상태(설정 앱, `dsa status`, `dsa android version`)는 시험 중인 이미지와, 실패 뒤 무엇이 다시 시험하게 하는지를 알린다. 알림이 약속한 재시도를 아무것도 하지 않으면 사용자는 쓸 수 있는 이미지를 다시 받을 길이 없기 때문이다. (`fr14_an_image_installed_from_a_folder_that_failed_under_one_build_is_on_trial_again_under_the_next`, `fr14_a_downloaded_image_that_failed_under_one_build_is_on_trial_again_under_the_next`, `fr14_the_installers_image_that_failed_under_one_build_is_on_trial_again_under_the_next`, `fr14_choosing_the_version_again_puts_a_kept_failed_image_on_trial_at_once`, `fr14_a_newer_build_of_a_failed_image_is_tried_in_its_place_and_the_failed_one_removed`)
 - 수용 기준: 직전 메이저 버전에서 최신 버전으로 업그레이드한 뒤 설치한 앱과 그 데이터가 남아 있다. (수동 확인)
 
 #### 안드로이드 버전 선택
