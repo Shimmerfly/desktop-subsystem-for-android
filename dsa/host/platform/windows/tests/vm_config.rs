@@ -176,10 +176,20 @@ fn pr7_the_hcs_document_gives_the_graphics_memory_as_a_device_with_a_window_that
         regions[0]["SectionName"],
         hcs_section_name(&vm.picture_region.unwrap().section_name)
     );
-    // A cap is kept as set; 0 turns it off; no user, none.
+    // A cap is kept as set; 0 turns it off; no user, none. The window holds the cap's layout,
+    // in which a grant that fits under the cap always finds a free range, so the cap is what
+    // refuses (768 MiB: 23 GiB, a 32 GiB window; the 1 GiB power of two past the cap it was ran
+    // out of free ranges before the cap). The VM's high MMIO room follows it.
     let capped = graphics_region(Some(USER_SID), Some(768), 32 * GIB).unwrap();
     assert_eq!(capped.window.cap_bytes, Some(768 << 20));
-    assert_eq!(capped.window.window_bytes, GIB);
+    assert_eq!(capped.window.window_bytes, 32 * GIB);
+    let mut capped_vm = config();
+    capped_vm.graphics_region = Some(capped.clone());
+    let capped_gap = document(&capped_vm)["VirtualMachine"]["ComputeTopology"]["Memory"]
+        ["HighMmioGapInMB"]
+        .as_u64()
+        .unwrap();
+    assert!(capped_gap * (1 << 20) >= 2 * 32 * GIB, "{capped_gap}");
     assert_eq!(graphics_region(Some(USER_SID), Some(0), 32 * GIB), None);
     assert_eq!(graphics_region(None, None, 32 * GIB), None);
 }

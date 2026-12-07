@@ -5,10 +5,11 @@
 use std::sync::{Arc, Mutex};
 
 use dsa_host_core::graphics_memory::{
-    data_window, grants_bar_bytes, high_mmio_gap_mb, kernel_parameter, slots_bar_bytes,
-    table_slots, table_unit_of, table_units_max, write_grants_header, BarRange, ConfigSpace,
-    DataWindow, GraphicsMemoryHost, GraphicsPieces, PieceMapper, PieceRefusal, BAR_DATA,
-    BAR_GRANTS, BAR_SLOTS, DATA_NAME, GRANTS_MAGIC, GRANTS_NAME, GRANT_ENTRY_BYTES, GRANULE,
+    cap_class_count, cap_class_granules, cap_layout_bytes, data_window, grants_bar_bytes,
+    high_mmio_gap_mb, kernel_parameter, slots_bar_bytes, table_slots, table_unit_of,
+    table_units_max, write_grants_header, BarRange, ConfigSpace, DataWindow, GraphicsMemoryHost,
+    GraphicsPieces, PieceMapper, PieceRefusal, BAR_DATA, BAR_GRANTS, BAR_SLOTS,
+    CAPPED_WINDOW_LIMIT_BYTES, DATA_NAME, GRANTS_MAGIC, GRANTS_NAME, GRANT_ENTRY_BYTES, GRANULE,
     PCI_DEVICE_ID, PCI_SUBSYSTEM_ID, PCI_SUBSYSTEM_VENDOR_ID, PCI_VENDOR_ID,
     RELEASE_SLOT_ENTRY_BYTES, TABLE_UNIT_BYTES, UNIT_SLOTS, UNIT_SLOT_BYTES, UNIT_TABLE_BYTES,
 };
@@ -145,22 +146,53 @@ fn pr7_the_window_has_no_cap_but_the_hosts_memory_unless_one_is_set() {
     assert_eq!(data_window(None, 24 * GIB).unwrap().window_bytes, 32 * GIB);
     // A host that does not say its memory still gets a window far past the old 512 MiB.
     assert!(data_window(None, 0).unwrap().window_bytes >= 16 * GIB);
-    // A cap the user set: kept exactly, in whole granules; the window is the smallest power of
-    // two past it, so the cap, not the window's end, is what refuses a piece.
+    // A cap the user set: kept exactly, in whole granules. The window holds the cap's layout,
+    // in which a grant that fits under the cap always finds a free range, so the cap, never
+    // the window's end or its free ranges, is what refuses a piece. 768 MiB: fifteen classes,
+    // 23 GiB, a 32 GiB window (it was the 1 GiB power of two past the cap, whose free ranges ran
+    // out before the cap once grants came and went).
+    assert_eq!(cap_layout_bytes(768 * MIB), Some(23 * GIB));
     assert_eq!(
         data_window(Some(768), 32 * GIB),
         Some(DataWindow {
-            window_bytes: GIB,
+            window_bytes: 32 * GIB,
             cap_bytes: Some(768 * MIB)
         })
     );
-    // A cap that is itself a power of two still leaves room past it.
+    // 512 MiB: fourteen classes of 1 GiB.
+    assert_eq!(cap_layout_bytes(512 * MIB), Some(14 * GIB));
     assert_eq!(
         data_window(Some(512), 32 * GIB),
         Some(DataWindow {
-            window_bytes: GIB,
+            window_bytes: 16 * GIB,
             cap_bytes: Some(512 * MIB)
         })
+    );
+    // The layout does not grow with the host's memory, and a small host gets it too.
+    assert_eq!(
+        data_window(Some(512), 8 * GIB).unwrap().window_bytes,
+        16 * GIB
+    );
+    assert_eq!(data_window(Some(512), 0).unwrap().window_bytes, 16 * GIB);
+    // A cap whose layout passes both the window with no cap and 64 GiB (4 GiB: 136 GiB) gets
+    // the larger of the two, past the cap still.
+    assert_eq!(
+        data_window(Some(4096), 32 * GIB),
+        Some(DataWindow {
+            window_bytes: 64 * GIB,
+            cap_bytes: Some(4 * GIB)
+        })
+    );
+    assert_eq!(
+        data_window(Some(4096), 256 * GIB).unwrap().window_bytes,
+        256 * GIB
+    );
+    // A cap past even that: the power of two past the cap.
+    assert_eq!(
+        data_window(Some(100 * 1024), 32 * GIB)
+            .unwrap()
+            .window_bytes,
+        128 * GIB
     );
     assert_eq!(data_window(Some(u64::MAX), 32 * GIB), None);
     // Too small to hold one 16 MiB block.
@@ -242,6 +274,88 @@ fn pr7_the_cap_setting_still_caps() {
     assert!(pieces.shrink(0));
     pieces.grow(512 * MIB, 16 * MIB).unwrap();
     assert_eq!(host.committed(), 272 * MIB);
+}
+
+#[test]
+fn pr7_a_1023_mib_cap_refuses_a_piece_past_it_for_the_cap_wherever_it_lies() {
+    // The window was the 1 GiB power of two past the cap, so once 1023 MiB was held the
+    // renderer had 1 MiB of range left and refused a 16 MiB grant as "no free range" without
+    // asking. Now the window holds the cap's layout, so the renderer finds a range for it and
+    // asks, and the cap is what refuses, wherever in the window the piece lies.
+    let cap = 1023 * MIB;
+    let window = data_window(Some(1023), 32 * GIB).unwrap();
+    assert_eq!(window.cap_bytes, Some(cap));
+    assert_eq!(window.window_bytes, 32 * GIB);
+    assert!(cap_layout_bytes(cap).unwrap() <= window.window_bytes);
+    let host = FakeHost::default();
+    let mut pieces = GraphicsPieces::new(window, host.clone());
+    for piece in 0..1023u64 {
+        pieces.grow(piece * MIB, MIB).unwrap();
+    }
+    assert_eq!(pieces.backed_bytes(), cap);
+    for offset in [GIB, 16 * GIB, window.window_bytes - 16 * MIB] {
+        assert_eq!(pieces.grow(offset, 16 * MIB), Err(PieceRefusal::CapReached));
+    }
+    assert_eq!(pieces.grow(GIB, GRANULE), Err(PieceRefusal::CapReached));
+    assert_eq!(host.committed(), cap);
+    // Pieces let go of in the middle: what fits under the cap again is backed, away from them.
+    for piece in [100u64, 300, 500, 700] {
+        assert!(pieces.shrink(piece * MIB));
+    }
+    pieces.grow(16 * GIB, 4 * MIB).unwrap();
+    assert_eq!(host.committed(), cap);
+}
+
+#[test]
+fn pr7_a_capped_window_holds_a_layout_in_which_only_the_cap_refuses_a_grant() {
+    // Every cap up to 2 GiB, on any host, gets a window that holds its layout; past the window
+    // with no cap only when that is under 64 GiB, so the guest's physical addresses stay where
+    // a 64 GiB host's do with no cap.
+    for host_memory in [0, 8 * GIB, 16 * GIB, 32 * GIB] {
+        for mb in 16..=2048u64 {
+            let window = data_window(Some(mb), host_memory).unwrap();
+            let cap = window.cap_bytes.unwrap();
+            assert!(window.window_bytes.is_power_of_two(), "{mb} MiB");
+            assert!(
+                cap_layout_bytes(cap).unwrap() <= window.window_bytes,
+                "{mb} MiB"
+            );
+            assert!(window.window_bytes > cap, "{mb} MiB");
+            assert!(window.window_bytes <= CAPPED_WINDOW_LIMIT_BYTES, "{mb} MiB");
+        }
+    }
+    // The layout: classes up to the one whose slot holds the whole cap, each with room for
+    // twice the cap in whole slots, so a grant that fits under the cap always finds a slot.
+    for granules in [1u64, 2, 3, 256, 12288, 16368, 16384, 32768] {
+        let classes = cap_class_count(granules);
+        assert!(1u64 << (classes - 1) >= granules, "{granules}");
+        assert!(
+            classes == 1 || 1u64 << (classes - 2) < granules,
+            "{granules}"
+        );
+        for class in 0..classes {
+            let region = cap_class_granules(granules, class);
+            assert!(region >= 2 * granules, "{granules} {class}");
+            assert_eq!(region % (1 << class), 0, "{granules} {class}");
+            assert!(region < 2 * granules + (1 << class), "{granules} {class}");
+        }
+    }
+    assert_eq!(cap_class_count(0), 0);
+    // A 1023 MiB cap: fifteen classes, the last of 16384 granules, 30 GiB in all.
+    assert_eq!(cap_class_count(16368), 15);
+    assert_eq!(cap_layout_bytes(1023 * MIB), Some(491_328 * GRANULE));
+    // The renderer lays a capped window out the same way.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let header =
+        std::fs::read_to_string(root.join("graphics/include/dsa_graphics_memory.h")).unwrap();
+    for line in [
+        "    while ((uint64_t(1) << cls) < granules) ++cls;",
+        "    return capGranules ? capClassOf(capGranules) + 1 : 0;",
+        "    return (2 * capGranules + slot - 1) / slot * slot;",
+        "        total += capClassGranules(capGranules, cls);",
+    ] {
+        assert!(header.contains(line), "{line}");
+    }
 }
 
 #[test]
