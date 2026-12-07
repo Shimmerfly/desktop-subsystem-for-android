@@ -256,6 +256,33 @@ fn pr6_a_vm_without_an_initrd_is_refused_because_the_secret_cannot_reach_it() {
     let mut launcher = AndroidVmLauncher::new("dsa-test-no-initrd", config);
     let error = launcher.start(&secret()).unwrap_err();
     assert!(error.contains("initrd"), "{error}");
+    // The initrd is the image's, so the start counts against the image although no VM was
+    // made: a new image without one is rolled back, not kept on trial as a host problem.
+    assert!(
+        dsa_host_core::start_failure::is_image_problem(&error),
+        "{error}"
+    );
+}
+
+#[test]
+fn fr14_an_initrd_missing_from_the_image_folder_is_the_images_failure() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("android-vm-initrd-missing");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The host's kernel is there (ARM64 copies it before it reads the initrd); only the
+    // image's initrd is missing.
+    std::fs::write(dir.join("kernel"), b"kernel").unwrap();
+    let mut config = missing_files();
+    config.kernel = dir.join("kernel");
+    config.initrd = Some(dir.join("initrd.img"));
+    let mut launcher =
+        AndroidVmLauncher::new("dsa-test-initrd-missing", config).with_boot_dir(dir.join("boot"));
+    let error = launcher.start(&secret()).unwrap_err();
+    assert!(error.contains("initrd.img"), "{error}");
+    assert!(
+        dsa_host_core::start_failure::is_image_problem(&error),
+        "{error}"
+    );
 }
 
 #[test]

@@ -1296,6 +1296,77 @@ fn fr14_a_host_failure_of_an_earlier_start_does_not_excuse_the_next_trial() {
     assert_eq!(state.failed, ["16.0.2"]);
 }
 
+/// A launcher whose every start finds that the image brings no initrd, before any VM is made.
+/// It says the host failed, as the Windows launcher does for every start that made no VM: the
+/// session must still count the missing file against the image.
+struct ImageWithoutInitrd {
+    starts: Arc<AtomicU32>,
+}
+
+impl GuestLauncher for ImageWithoutInitrd {
+    fn start(&mut self, _: &BootSecret) -> Result<(), String> {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        Err(dsa_host_core::start_failure::no_initrd())
+    }
+    fn stop(&mut self, _: Duration) -> Result<(), String> {
+        Ok(())
+    }
+    fn failure_side(&mut self) -> FailureSide {
+        FailureSide::Host
+    }
+}
+
+#[test]
+fn fr14_a_new_image_without_its_initrd_is_undone_although_no_vm_was_made() {
+    // A new image that does not bring its initrd never boots on any computer. Leaving it on
+    // trial as a host problem would leave the user with no Android and nothing to fix.
+    let store = fresh_store();
+    check(
+        &store,
+        &server(&[16], &[("16.0.2", 16, 2)], &key()),
+        "mem://list.json",
+        &trusted(),
+    )
+    .unwrap();
+    let starts = Arc::new(AtomicU32::new(0));
+    let (listener, _connector) = memory::pair();
+    let session = Arc::new(Session::new(
+        ImageWithoutInitrd {
+            starts: Arc::clone(&starts),
+        },
+        Box::new(listener),
+        ControlHandshake::new("test host", WAIT),
+        SessionConfig {
+            connect_timeout: WAIT,
+            stop_timeout: WAIT,
+            ..SessionConfig::default()
+        },
+    ));
+    let android = UpdatingAndroid {
+        session,
+        store: Arc::clone(&store),
+        notices: Arc::new(UpdateNotices::default()),
+        boot_timeout: Duration::from_secs(5),
+        trial_running: Arc::new(AtomicBool::new(false)),
+        rollback: Default::default(),
+        image_restart: Default::default(),
+        check_now: Default::default(),
+    };
+    let notice = trial_over(&android);
+    assert!(notice.contains("16.0.2 did not start"), "{notice}");
+    assert!(notice.contains("16.0.1"), "{notice}");
+    assert!(!notice.contains("kept on trial"), "{notice}");
+    // The new image, then the one gone back to.
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.1");
+    assert_eq!(state.failed, ["16.0.2"]);
+    assert!(!state.on_trial);
+    // The status does not call it a problem with this computer.
+    let reason = android.last_reason().unwrap();
+    assert_eq!(host_problem_reason(&reason), None, "{reason}");
+}
+
 /// What the Windows host's start says when its hypervisor service refuses the VM on all three
 /// attempts (with the memory shared for graphics, without it, and without the memory for
 /// decoded video pictures) because no hypervisor runs, as the logs of #1065 show it.
