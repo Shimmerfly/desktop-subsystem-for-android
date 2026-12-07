@@ -544,11 +544,14 @@ impl ProgramUpdates {
         )
     }
 
-    /// Tells the users that installing `version` failed, because of `detail`: in words, and
-    /// on every user's desktop.
+    /// Tells the users that installing `version` failed, because of `detail`: in words, in the
+    /// status's progress and on every user's desktop. The words come first: setting the
+    /// progress rings the watches of the status, and a watch that wakes then must read why.
+    /// Setting the words rings none of them, so set last they stayed unread until something
+    /// else changed.
     fn tell_failure(&self, version: &str, detail: &str) {
-        self.status.set_progress(ProgramPhase::Failed, version);
         self.tell(self.failure_notice(version, detail));
+        self.status.set_progress(ProgramPhase::Failed, version);
         self.status
             .notices
             .raise(UpdateAlert::failed(Subject::Program, version, detail));
@@ -1010,8 +1013,9 @@ impl ProgramUpdates {
         let version = pending.version.clone();
         let result = self.start_setup(pending);
         if let Err(error) = &result {
-            self.status.set_installing(None);
+            // Told before Android may start again, so whoever sees setup end reads why.
             self.tell_failure(&version, &error.to_string());
+            self.status.set_installing(None);
         }
         result
     }
@@ -1109,8 +1113,9 @@ impl ProgramUpdates {
         if let Err(error) = self.write_state(&state) {
             self.log(&error.to_string());
         }
-        self.status.set_installing(None);
+        // Told before Android may start again, so whoever sees setup end reads why.
         self.tell_failure(version, &detail);
+        self.status.set_installing(None);
     }
 
     /// Removes setup files no longer needed. The one setup ran from cannot be removed by

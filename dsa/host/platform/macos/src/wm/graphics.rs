@@ -35,18 +35,23 @@ pub fn serve(
         .name(format!("dsa-wm-graphics-{}", kind.port()))
         .spawn(move || {
             let mut refused_logged = false;
-            let taken = take_streams(&listener, &stop, |stream| {
-                let Some(renderer) = renderer.clone() else {
-                    if !refused_logged {
-                        log("graphics: no renderer is loaded; Android's frames are refused");
-                        refused_logged = true;
-                    }
-                    return;
-                };
-                let _ = thread::Builder::new()
-                    .name(format!("dsa-wm-stream-{}", kind.port()))
-                    .spawn(move || serve_one(stream, kind, &renderer));
-            });
+            let taken = take_streams(
+                &listener,
+                &stop,
+                || {},
+                |stream| {
+                    let Some(renderer) = renderer.clone() else {
+                        if !refused_logged {
+                            log("graphics: no renderer is loaded; Android's frames are refused");
+                            refused_logged = true;
+                        }
+                        return;
+                    };
+                    let _ = thread::Builder::new()
+                        .name(format!("dsa-wm-stream-{}", kind.port()))
+                        .spawn(move || serve_one(stream, kind, &renderer));
+                },
+            );
             if let Err(error) = taken {
                 log(&format!(
                     "graphics streams are no longer taken on {}: {error}",
@@ -60,14 +65,17 @@ pub fn serve(
 }
 
 /// Hands each stream the guest connects on `listener` to `serve`, until `stop` is set. The
-/// accept blocks until a guest connects, so nothing wakes between streams. An error when the
-/// socket itself fails.
+/// accept blocks until a guest connects, so nothing wakes between streams. `accepting` is
+/// called each time the stop was looked at and the accept is about to wait for the next
+/// stream. An error when the socket itself fails.
 fn take_streams(
     listener: &UnixListener,
     stop: &AtomicBool,
+    mut accepting: impl FnMut(),
     mut serve: impl FnMut(UnixStream),
 ) -> std::io::Result<()> {
     while !stop.load(Ordering::Relaxed) {
+        accepting();
         match listener.accept() {
             Ok((stream, _)) => serve(stream),
             Err(error) if is_one_guests_failure(error.kind()) => {}
@@ -148,35 +156,45 @@ mod tests {
         let listener = bind(&path).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let (served, streams) = std::sync::mpsc::channel();
+        let (accepting, accepts) = std::sync::mpsc::channel();
         let taker = {
             let stop = Arc::clone(&stop);
             thread::spawn(move || {
-                take_streams(&listener, &stop, |mut stream| {
-                    let mut byte = [0u8; 1];
-                    let _ = stream.read_exact(&mut byte);
-                    let _ = served.send(byte[0]);
-                })
+                take_streams(
+                    &listener,
+                    &stop,
+                    || {
+                        let _ = accepting.send(());
+                    },
+                    |mut stream| {
+                        let mut byte = [0u8; 1];
+                        let _ = stream.read_exact(&mut byte);
+                        let _ = served.send(byte[0]);
+                    },
+                )
             })
         };
+        let wait = std::time::Duration::from_secs(5);
         for byte in [1u8, 2] {
             UnixStream::connect(&path)
                 .unwrap()
                 .write_all(&[byte])
                 .unwrap();
-            assert_eq!(
-                streams.recv_timeout(std::time::Duration::from_secs(5)),
-                Ok(byte)
-            );
+            assert_eq!(streams.recv_timeout(wait), Ok(byte));
         }
         // The stop is seen when the accept returns: the next stream is served and the taking
-        // ends.
+        // ends. It is given once the taker has looked at the stop and gone into its accept
+        // after the two streams; given sooner, the taker sees it before that accept, ends, and
+        // the socket goes with it.
+        for _ in 0..3 {
+            assert_eq!(accepts.recv_timeout(wait), Ok(()));
+        }
         stop.store(true, Ordering::Relaxed);
         UnixStream::connect(&path).unwrap().write_all(&[3]).unwrap();
-        assert_eq!(
-            streams.recv_timeout(std::time::Duration::from_secs(5)),
-            Ok(3)
-        );
+        assert_eq!(streams.recv_timeout(wait), Ok(3));
         assert!(taker.join().unwrap().is_ok());
+        // The taking ended at the stop, with no other accept.
+        assert!(accepts.try_recv().is_err());
         let _ = std::fs::remove_file(&path);
     }
 

@@ -527,17 +527,17 @@ mod tests {
         assert_eq!(binds.failed.load(Ordering::SeqCst), 1);
     }
 
-    /// A bound listener whose accepts take their answers from the test, each counted. Its
-    /// closer answers [`TransportError::Closed`].
+    /// A bound listener whose accepts take their answers from the test, each told to the test
+    /// as it begins. Its closer answers [`TransportError::Closed`].
     struct Answered {
-        accepts: Arc<AtomicUsize>,
+        accepts: mpsc::Sender<()>,
         answers: mpsc::Receiver<Result<Box<dyn Connection>, TransportError>>,
         end: mpsc::Sender<Result<Box<dyn Connection>, TransportError>>,
     }
 
     impl Listener for Answered {
         fn accept(&mut self, _: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
-            self.accepts.fetch_add(1, Ordering::SeqCst);
+            let _ = self.accepts.send(());
             self.answers.recv().unwrap_or(Err(TransportError::Closed))
         }
         fn closer(&self) -> Closer {
@@ -557,10 +557,10 @@ mod tests {
     {
         let slot = VmIdSlot::with(Some(id(5)));
         let (answer, answers) = mpsc::channel();
-        let accepts = Arc::new(AtomicUsize::new(0));
+        let (accepting, accepts) = mpsc::channel();
         let binds = Arc::new(AtomicUsize::new(0));
         let bound = Arc::new(Mutex::new(Some(Answered {
-            accepts: Arc::clone(&accepts),
+            accepts: accepting,
             answers,
             end: answer.clone(),
         })));
@@ -576,9 +576,12 @@ mod tests {
         let closer = listener.closer();
         let (steps, kept) = serve(listener);
 
+        assert_eq!(accepts.recv_timeout(WAIT), Ok(()));
         let (_client, served) = memory::connection_pair();
         answer.send(Ok(Box::new(served))).unwrap();
         assert_eq!(steps.recv_timeout(WAIT), Ok(Step::Accepted));
+        // The loop goes straight on to the next accept, which fails for want of handles.
+        assert_eq!(accepts.recv_timeout(WAIT), Ok(()));
         answer
             .send(Err(TransportError::Io {
                 kind: std::io::ErrorKind::OutOfMemory,
@@ -590,15 +593,19 @@ mod tests {
             steps.recv_timeout(QUIET).is_err(),
             "the listener tried again while the VM stayed and every connection was open"
         );
-        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        assert!(
+            accepts.try_recv().is_err(),
+            "the listener accepted again while the VM stayed and every connection was open"
+        );
 
         // The connection ends and gives its handles back: the same listener, for the same VM,
-        // takes the next connection.
+        // accepts again and takes the next connection. The loop then goes on to the accept
+        // after it, which waits for the closer below.
         kept.lock().unwrap().clear();
+        assert_eq!(accepts.recv_timeout(WAIT), Ok(()));
         let (_second, served) = memory::connection_pair();
         answer.send(Ok(Box::new(served))).unwrap();
         assert_eq!(steps.recv_timeout(WAIT), Ok(Step::Accepted));
-        assert_eq!(accepts.load(Ordering::SeqCst), 3);
         assert_eq!(binds.load(Ordering::SeqCst), 1, "the VM was bound again");
 
         closer.close();

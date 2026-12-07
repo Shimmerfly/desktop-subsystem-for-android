@@ -993,6 +993,7 @@ fn fr15_a_service_started_while_setup_runs_reports_why_once_setup_fails() {
     drop(old);
     h.installer.service_stopped();
     let (_again, status) = h.service("0.1.0");
+    status.ring_on_installing(changed());
     h.installer.end(0, 1603);
     assert!(eventually(|| status.installing().is_none()));
     let told = status.notices.get().unwrap();
@@ -1762,11 +1763,51 @@ fn fr15_the_status_reports_a_failed_update_and_a_finished_download_reports_no_ph
     assert_eq!(status_on_desktop(&service.status), None);
 
     service.updates.install_now().unwrap();
+    service.status.ring_on_installing(changed());
     h.installer.end(0, 1603);
     assert!(eventually(|| service.status.installing().is_none()));
     let failed = status_on_desktop(&service.status).unwrap();
     assert_eq!(failed, ProgramProgress::new(ProgramPhase::Failed, "0.1.1"));
     assert!(!failed.phase.in_progress());
+}
+
+/// A desktop that watches the status reads why the update failed with the news that it
+/// failed. The failure's words were set after the progress, which is what wakes the watch, so
+/// a watch that woke on it kept saying setup was installing, and nothing woke it again.
+#[test]
+fn fr15_a_status_watch_reads_why_an_update_failed_with_the_failure() {
+    let h = Harness::new();
+    h.fetch
+        .publish(&list_of("0.1.1", b"setup"), b"setup", &project_key());
+    let (updates, status) = h.service("0.1.0");
+    let (_service, desktop) = desktops(&status);
+    let mut watch = dsa_host_core::host_api::HostApiClient::connect(
+        &mut DesktopOf(desktop, "alice"),
+        "settings",
+        Duration::from_secs(10),
+    )
+    .unwrap()
+    .watch_status()
+    .unwrap();
+    updates.install_now().unwrap();
+    h.installer.end(0, 1603);
+    let failed = loop {
+        match watch.next(Duration::from_secs(10)).unwrap() {
+            Some(dsa_host_core::host_api::StatusNews::Status(now))
+                if now
+                    .program_update
+                    .as_ref()
+                    .is_some_and(|progress| progress.phase == ProgramPhase::Failed) =>
+            {
+                break now
+            }
+            Some(_) => {}
+            None => panic!("the watch never heard that the update failed"),
+        }
+    };
+    let told = failed.update_notice.unwrap_or_default();
+    assert!(told.contains("updating DSA to 0.1.1 failed"), "{told}");
+    assert!(told.contains("exit code 1603"), "{told}");
 }
 
 #[test]
