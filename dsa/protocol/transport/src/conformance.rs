@@ -85,6 +85,12 @@ macro_rules! transport_conformance {
         fn pr1_an_accept_without_a_limit_takes_a_connection() {
             $crate::conformance::an_accept_without_a_limit_takes_a_connection(&mut || $make);
         }
+        #[test]
+        fn nfr5_a_client_that_left_before_it_was_accepted_leaves_the_listener_listening() {
+            $crate::conformance::a_client_that_left_before_it_was_accepted_leaves_the_listener_listening(
+                &mut || $make,
+            );
+        }
     };
 }
 
@@ -253,6 +259,44 @@ pub fn an_accept_without_a_limit_takes_a_connection(make: MakeTransport<'_>) {
     });
     let mut server = listener.accept(None).expect("accept");
     assert_eq!(server.recv(Some(WAIT)).expect("recv"), b"hello");
+    drop(dialler.join().expect("dialling thread"));
+}
+
+/// A client that connects and goes before the listener accepts it (a command that gave up
+/// waiting) never ends the listener: `accept` does not report `Closed` for it, and the next
+/// client is accepted. The client that left is dropped by the listener, or handed over as a
+/// connection that has already ended, when the transport cannot tell before a read.
+pub fn a_client_that_left_before_it_was_accepted_leaves_the_listener_listening(
+    make: MakeTransport<'_>,
+) {
+    let (mut listener, mut connector) = make();
+    drop(connector.connect(WAIT).expect("connect"));
+    // On another thread, since a transport may let the next client in only once the
+    // listener has let the last one go.
+    let dialler = thread::spawn(move || {
+        let mut client = connector
+            .connect(WAIT)
+            .expect("the listener is still there for the next client");
+        client.send(b"next").expect("send");
+        (client, connector)
+    });
+    let mut arrived = None;
+    for _ in 0..2 {
+        let mut server = match listener.accept(Some(WAIT)) {
+            Ok(server) => server,
+            Err(error) => panic!("the listener ended after a client that left: {error}"),
+        };
+        match server.recv(Some(WAIT)) {
+            Ok(frame) => {
+                arrived = Some(frame);
+                break;
+            }
+            // The client that left, handed over before the listener could tell.
+            Err(TransportError::Closed) => {}
+            Err(error) => panic!("expected the next client's frame, got {error}"),
+        }
+    }
+    assert_eq!(arrived.as_deref(), Some(&b"next"[..]));
     drop(dialler.join().expect("dialling thread"));
 }
 

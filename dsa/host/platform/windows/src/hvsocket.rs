@@ -386,12 +386,13 @@ impl HvSocketListener {
 
     fn accept_socket(&mut self, timeout: Option<Duration>) -> Result<HvSocket, TransportError> {
         let socket = &self.socket;
-        let accepted = accept_when_ready(
+        // The new socket's events are selected as part of taking it, so a client that left
+        // in between is dropped and the listener goes on waiting.
+        accept_when_ready(
             timeout,
-            || socket.try_accept(),
+            || socket.try_accept().and_then(HvSocket::into_connection),
             |timeout| socket.wait(timeout),
-        )?;
-        Ok(accepted.into_connection()?)
+        )
     }
 
     fn listener_closer(&self) -> Closer {

@@ -35,6 +35,10 @@ pub trait LocalListener: Send {
     /// Waits at most `timeout` (with no limit when `None`) for the next connection and says
     /// who made it. The thread sleeps until a connection comes, the time passes or the
     /// listener's [`Closer`] is used.
+    ///
+    /// As with [`Listener::accept`], [`TransportError::Closed`] means only that the listener
+    /// has ended. A client that left before it was accepted, or before the OS said who it
+    /// was, never ends it.
     fn accept(
         &mut self,
         timeout: Option<Duration>,

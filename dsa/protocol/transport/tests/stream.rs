@@ -156,6 +156,61 @@ fn pr1_a_closed_listener_is_reported_before_a_waiting_connection_is_taken() {
     assert_eq!(result, Err(TransportError::Closed));
 }
 
+/// A client that left before it was taken (the accept, or what the listener reads about the
+/// client once it has it, reports the connection gone) is dropped: the shared accept sleeps
+/// in the wait again and takes the next client, rather than reporting the listener closed.
+#[test]
+fn nfr5_a_client_that_left_before_it_was_accepted_does_not_end_the_accept() {
+    let tries = std::cell::RefCell::new(vec![
+        Err(io::Error::from(io::ErrorKind::ConnectionAborted)),
+        Err(io::Error::from(io::ErrorKind::NotConnected)),
+        Ok(7),
+    ]);
+    let waits = std::cell::RefCell::new(Vec::new());
+    let result = accept_when_ready(
+        None,
+        || tries.borrow_mut().remove(0),
+        |timeout| {
+            waits.borrow_mut().push(timeout);
+            Ok(if timeout == Some(Duration::ZERO) {
+                Readiness::TimedOut
+            } else {
+                Readiness::Ready
+            })
+        },
+    );
+    assert_eq!(result, Ok(7));
+    // Each client that left is followed by a wait, never by a spin of tries.
+    assert_eq!(*waits.borrow(), [Some(Duration::ZERO), None, None]);
+}
+
+/// Only the listener's closer ends an accept with `Closed`: a failed wait on the listening
+/// socket is reported as the failure it is, even when its kind would read as a closed
+/// connection.
+#[test]
+fn nfr5_a_failed_wait_is_not_read_as_a_closed_listener() {
+    let result: Result<(), TransportError> = accept_when_ready(
+        None,
+        || Err(io::ErrorKind::WouldBlock.into()),
+        |timeout| {
+            if timeout == Some(Duration::ZERO) {
+                return Ok(Readiness::TimedOut);
+            }
+            Err(io::ErrorKind::NotConnected.into())
+        },
+    );
+    assert!(
+        matches!(
+            result,
+            Err(TransportError::Io {
+                kind: io::ErrorKind::NotConnected,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn pr1_a_timed_accept_reports_the_timeout_its_wait_found() {
     let result: Result<(), TransportError> = accept_when_ready(
