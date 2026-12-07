@@ -54,6 +54,10 @@ pub struct FramedConnection<S: StreamSocket> {
     pending: Vec<u8>,
     /// Set once the stream position is unknown (an oversized length) or the socket closed.
     broken: bool,
+    /// Set once this end has shut its socket down. Apart from `broken`: a stream that ended
+    /// because the peer left or the closer woke its read still holds its socket, and the peer
+    /// sees the end only once this end lets the socket go.
+    shut: bool,
 }
 
 impl<S: StreamSocket> FramedConnection<S> {
@@ -62,14 +66,16 @@ impl<S: StreamSocket> FramedConnection<S> {
             socket,
             pending: Vec::new(),
             broken: false,
+            shut: false,
         }
     }
 
     fn shut_down(&mut self) {
-        if !self.broken {
+        if !self.shut {
             self.socket.shutdown();
-            self.broken = true;
+            self.shut = true;
         }
+        self.broken = true;
     }
 
     /// Returns a complete frame from `pending`, if there is one.
@@ -224,6 +230,9 @@ impl<S: StreamSocket> Drop for FramedConnection<S> {
 pub struct RawStreamConnection<S: StreamSocket> {
     socket: S,
     closed: bool,
+    /// Set once this end has shut its socket down, as in [`FramedConnection`]: a stream that
+    /// reached its end still lets its socket go when it is closed.
+    shut: bool,
     /// The read timeout the socket has now, once one was set: a read with the same timeout
     /// does not set it again, so a stream read in a loop makes one system call a read.
     read_timeout: Option<Option<Duration>>,
@@ -234,15 +243,17 @@ impl<S: StreamSocket> RawStreamConnection<S> {
         RawStreamConnection {
             socket,
             closed: false,
+            shut: false,
             read_timeout: None,
         }
     }
 
     fn shut_down(&mut self) {
-        if !self.closed {
+        if !self.shut {
             self.socket.shutdown();
-            self.closed = true;
+            self.shut = true;
         }
+        self.closed = true;
     }
 
     fn use_read_timeout(&mut self, timeout: Option<Duration>) -> Result<(), TransportError> {

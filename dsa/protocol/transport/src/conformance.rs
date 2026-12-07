@@ -39,6 +39,12 @@ macro_rules! transport_conformance {
         fn pr1_a_closer_ends_a_recv_that_waits_without_a_limit() {
             $crate::conformance::a_closer_ends_a_recv_that_waits_without_a_limit(&mut || $make);
         }
+        #[test]
+        fn fr3_closing_after_the_closer_woke_the_recv_ends_the_connection_for_the_peer() {
+            $crate::conformance::closing_after_the_closer_woke_the_recv_ends_the_connection_for_the_peer(
+                &mut || $make,
+            );
+        }
     };
     (framing_only: $make:expr) => {
         #[test]
@@ -325,4 +331,39 @@ pub fn a_closer_ends_a_recv_that_waits_without_a_limit(make: MakeTransport<'_>) 
         Err(_) => panic!("the closer did not wake the recv"),
     }
     waiter.join().expect("receiving thread");
+}
+
+/// How the window manager ends an app's window program once its last window closed: it drops
+/// the sender it shares with the reading thread and uses the connection's closer; the reading
+/// thread, woken with `Closed`, closes the connection and then keeps it while it waits for the
+/// program to exit. The peer's `recv` must report `Closed` then, with the connection not yet
+/// dropped: the program ends only when it sees the end, so an end that came only with the drop
+/// would never come.
+pub fn closing_after_the_closer_woke_the_recv_ends_the_connection_for_the_peer(
+    make: MakeTransport<'_>,
+) {
+    let (_listener, mut server, mut client) = connect(make);
+    let sender = server.try_clone_sender();
+    let closer = server.closer().expect("closer");
+    let (done, finished) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let woken = server.recv(None);
+        server.close();
+        let _ = done.send(woken);
+        // Kept, not dropped, until the test has looked at the peer.
+        server
+    });
+    thread::sleep(SETTLE);
+    drop(sender);
+    closer.close();
+    match finished.recv_timeout(WAIT) {
+        Ok(woken) => assert_eq!(woken, Err(TransportError::Closed)),
+        Err(_) => panic!("the closer did not wake the recv"),
+    }
+    assert_eq!(
+        client.recv(Some(WAIT)),
+        Err(TransportError::Closed),
+        "the peer did not see the end of a connection closed after its closer was used"
+    );
+    drop(reader.join().expect("reading thread"));
 }
