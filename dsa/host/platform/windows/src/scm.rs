@@ -475,7 +475,7 @@ fn wait_out(stop: &Stop, deadline: Option<Instant>) {
 /// waits alertably on the stop's event.
 fn wait_for_state(name: &str, mask: u32, stop: &Stop, deadline: Option<Instant>) -> bool {
     use windows_sys::Win32::Foundation::{WAIT_IO_COMPLETION, WAIT_OBJECT_0, WAIT_TIMEOUT};
-    use windows_sys::Win32::System::Threading::{SleepEx, WaitForSingleObjectEx, INFINITE};
+    use windows_sys::Win32::System::Threading::{SleepEx, WaitForSingleObjectEx};
     let Ok(stopped) = crate::stop_event::StopEvent::new() else {
         wait_out(stop, deadline);
         return false;
@@ -500,16 +500,12 @@ fn wait_for_state(name: &str, mask: u32, stop: &Stop, deadline: Option<Instant>)
             wait_out(stop, deadline);
             return false;
         }
-        let limit = match deadline {
-            Some(deadline) => {
-                let left = deadline.saturating_duration_since(Instant::now());
-                // Rounded up, so the wait never ends before the deadline.
-                u32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(INFINITE - 1)
-            }
-            None => INFINITE,
-        };
-        // SAFETY: an event this function owns; alertable, so the SCM's call runs here.
-        let woke = unsafe { WaitForSingleObjectEx(stopped.handle(), limit, 1) };
+        // Times out only once the deadline has passed, though Windows ends a timed wait on its
+        // clock tick, which can come before it; the request stays asked meanwhile.
+        let woke = crate::stop_event::wait_until_deadline(deadline, |millis| {
+            // SAFETY: an event this function owns; alertable, so the SCM's call runs here.
+            unsafe { WaitForSingleObjectEx(stopped.handle(), millis, 1) }
+        });
         if woke == WAIT_IO_COMPLETION {
             if notify.dwNotificationStatus == NO_ERROR
                 && state_bit(notify.ServiceStatus.dwCurrentState) & mask != 0

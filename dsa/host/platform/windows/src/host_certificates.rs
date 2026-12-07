@@ -466,13 +466,15 @@ fn wait_for_registry_change(stores: &[Store], timeout: Duration) {
         keys.push(key);
         events.push(event);
     }
-    let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
     if events.is_empty() {
         std::thread::sleep(timeout);
         return;
     }
-    // SAFETY: events this function made; a change to any key signals its event.
-    let result = unsafe { WaitForMultipleObjects(events.len() as u32, events.as_ptr(), 0, millis) };
+    let deadline = crate::stop_event::deadline_after(Some(timeout));
+    let result = crate::stop_event::wait_until_deadline(deadline, |millis| {
+        // SAFETY: events this function made; a change to any key signals its event.
+        unsafe { WaitForMultipleObjects(events.len() as u32, events.as_ptr(), 0, millis) }
+    });
     if result == WAIT_FAILED {
         std::thread::sleep(timeout.min(Duration::from_secs(5)));
     }

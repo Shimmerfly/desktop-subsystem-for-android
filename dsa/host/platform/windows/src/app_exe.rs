@@ -1162,12 +1162,12 @@ fn wait_for_exit(pid: u32, deadline: Instant) {
     if process.is_null() {
         return;
     }
-    let left = deadline.saturating_duration_since(Instant::now());
+    crate::stop_event::wait_until_deadline(Some(deadline), |millis| {
+        // SAFETY: the handle opened above, closed below.
+        unsafe { WaitForSingleObject(process, millis) }
+    });
     // SAFETY: the handle opened above.
-    unsafe {
-        WaitForSingleObject(process, left.as_millis().min(u32::MAX as u128) as u32);
-        CloseHandle(process);
-    }
+    unsafe { CloseHandle(process) };
 }
 
 /// In the installed window host at `template`, when `args` are [`REFRESH_ARGUMENT`]'s: waits

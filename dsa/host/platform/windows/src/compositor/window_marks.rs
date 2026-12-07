@@ -145,12 +145,10 @@ impl MarksChanged {
     /// Waits until a mark was set since the [`arm`](Self::arm), or until `deadline`. True when
     /// a mark was set.
     pub fn wait_until(&self, deadline: Instant) -> bool {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let millis = u32::try_from(left.as_millis())
-            .unwrap_or(u32::MAX - 1)
-            .min(u32::MAX - 1);
-        // SAFETY: this value's own event; INFINITE is never asked for.
-        unsafe { WaitForSingleObject(self.event, millis) == WAIT_OBJECT_0 }
+        crate::stop_event::wait_until_deadline(Some(deadline), |millis| {
+            // SAFETY: this value's own event; INFINITE is never asked for with a deadline.
+            unsafe { WaitForSingleObject(self.event, millis) }
+        }) == WAIT_OBJECT_0
     }
 }
 
