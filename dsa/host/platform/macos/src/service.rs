@@ -953,10 +953,12 @@ pub fn serve(
         service = service.with_android_versions(Arc::new(disabled));
     }
     let service = Arc::new(service);
-    service.serve(Box::new(listener), stop_signal);
+    let served = service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping Android");
     let grace = Duration::from_secs(config.stop_timeout_secs + 15);
     let not_stopped = dsa_host_core::host_api::UserAndroids::stop_all(&*androids, grace);
+    served
+        .map_err(|error| format!("the local API could not take connections any more: {error}"))?;
     if not_stopped.is_empty() {
         Ok(())
     } else {

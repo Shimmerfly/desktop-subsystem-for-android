@@ -1491,9 +1491,11 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         }
     }
     let service = Arc::new(service);
-    service.serve(Box::new(listener), stop_signal);
+    let served = service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping every user's Android");
     let not_stopped = androids.stop_all(grace);
+    served
+        .map_err(|error| format!("the local API could not take connections any more: {error}"))?;
     if not_stopped.is_empty() {
         Ok(())
     } else {

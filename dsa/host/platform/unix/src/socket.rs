@@ -133,14 +133,26 @@ impl LocalListener for UnixLocalListener {
         let fd = self.listener.as_raw_fd();
         // Who the client is is read as part of taking it: a client that left before the
         // kernel said (a system may answer ENOTCONN then) is dropped like one that left
-        // before the accept, and the listener goes on waiting.
+        // before the accept, and the listener goes on waiting. So is one the kernel could not
+        // describe for any other reason: that concerns the client alone, which is already
+        // taken off the queue, so the accept's caller never hears of it as the listener's.
         let (stream, uid) = accept_when_ready(
             timeout,
             || {
                 let (stream, _) = self.listener.accept()?;
-                stream.set_nonblocking(false)?;
-                let uid = peer_uid(&stream)?;
-                Ok((stream, uid))
+                let described = stream
+                    .set_nonblocking(false)
+                    .and_then(|()| peer_uid(&stream));
+                match described {
+                    Ok(uid) => Ok((stream, uid)),
+                    Err(error) if error.kind() == io::ErrorKind::NotConnected => Err(error),
+                    Err(error) => {
+                        eprintln!(
+                            "a local client was turned away: who it is could not be read ({error})"
+                        );
+                        Err(io::Error::from(io::ErrorKind::ConnectionAborted))
+                    }
+                }
             },
             |timeout| self.wake.wait(fd, timeout),
         )?;

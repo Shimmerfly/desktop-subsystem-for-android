@@ -38,7 +38,11 @@ pub trait LocalListener: Send {
     ///
     /// As with [`Listener::accept`], [`TransportError::Closed`] means only that the listener
     /// has ended. A client that left before it was accepted, or before the OS said who it
-    /// was, never ends it.
+    /// was, never ends it, and nor does any other failure that concerns one client (the OS
+    /// could not say who it is): that client is turned away and the wait goes on. Any other
+    /// error is the listener's own: it could not take a connection at all (the process ran
+    /// out of handles or descriptors, say), and the next call may fail the same way until
+    /// something is given back.
     fn accept(
         &mut self,
         timeout: Option<Duration>,
