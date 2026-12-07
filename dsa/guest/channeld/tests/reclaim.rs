@@ -168,6 +168,74 @@ fn nfr2_a_host_short_of_memory_gets_it_back_with_tasks_open_and_again_while_shor
 }
 
 #[test]
+fn nfr1_a_host_short_of_memory_waits_longer_while_the_idle_guest_reads_its_files_straight_back() {
+    // The owner's PC, 1.1.1-dev.82, no app open, the host short of memory: a HostShort reclaim
+    // every 61 s. Each dropped the page cache to 63-212 MiB, and within half a minute the
+    // processes still running (system_server, Play services, the agent) had read their own
+    // files back (framework.jar, services.jar, Play services' APK and odex), some 300 MiB, so
+    // the next minute found it grown back and dropped it again: about 390 MiB read from the
+    // disks in 52 s, where an idle guest left alone read 10 MiB in 61 s.
+    let policy = ReclaimPolicy::default();
+    assert_eq!(policy.host_short_gap, secs(60));
+    let mut reclaimer = Reclaimer::new(policy);
+    // The last app closed: its full reclaim starts the idle stretch.
+    assert_eq!(
+        reclaimer.app_closed(secs(0), 0, &memory(1800, 500)),
+        Some(Reason::AppClosed)
+    );
+    reclaimer.host_short(true);
+    let mut host_short = Vec::new();
+    let mut idle = Vec::new();
+    let mut last = 0;
+    for t in (5..3600).step_by(5) {
+        // Back near 300 MiB of page cache within 30 s of each full reclaim.
+        let cached = if t - last >= 30 { 300 } else { 80 };
+        match reclaimer.decide_under(secs(t), 0, &memory(2000, cached), false) {
+            Some(Reason::HostShort) => {
+                host_short.push(t);
+                last = t;
+            }
+            Some(Reason::Idle) => {
+                idle.push(t);
+                last = t;
+            }
+            _ => {}
+        }
+    }
+    // A minute after the closed app's reclaim, then twice as long each time the memory was back
+    // before the wait ended, up to 24 minutes, as the idle reclaim's own repeats do: 9 full
+    // reclaims in the hour, where the rule before ran 59, one a minute.
+    assert_eq!(host_short, [60, 120, 240, 660, 1500, 3180]);
+    assert_eq!(idle, [420, 1020, 2220]);
+    assert_eq!(reclaimer.host_short_regrown_after(), Some(secs(30)));
+    assert_eq!(reclaimer.host_short_wait(), secs(24 * 60));
+
+    // A reclaim whose saving outlasts the wait keeps the wait at a minute, and so does a new
+    // shortage. (Under pressure, so no working set trim runs between them.)
+    let mut lasting = Reclaimer::new(policy);
+    lasting.host_short(true);
+    assert_eq!(
+        lasting.decide_under(secs(0), 2, &memory(2000, 600), true),
+        Some(Reason::HostShort)
+    );
+    for t in (5..120).step_by(5) {
+        assert_eq!(
+            lasting.decide_under(secs(t), 2, &memory(2000, 600), true),
+            None,
+            "{t} s"
+        );
+    }
+    assert_eq!(
+        lasting.decide_under(secs(120), 2, &memory(2000, 700), true),
+        Some(Reason::HostShort)
+    );
+    assert_eq!(lasting.host_short_regrown_after(), Some(secs(120)));
+    assert_eq!(lasting.host_short_wait(), secs(60));
+    reclaimer.host_short(false);
+    assert_eq!(reclaimer.host_short_wait(), secs(60));
+}
+
+#[test]
 fn nfr1_what_the_apps_read_back_right_after_a_full_reclaim_does_not_raise_the_target() {
     // The owner's PC, v0.2.3: each cache drop for a host short of memory was followed by some
     // 400 MiB read back within seconds, which raised the target toward 1 GiB.
