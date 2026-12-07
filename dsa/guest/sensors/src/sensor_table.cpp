@@ -183,7 +183,18 @@ std::vector<Request> Activations::clear() {
     return off;
 }
 
-std::array<float, 3> legacyOrientation(float x, float y, float z, float w) {
+std::array<float, 3> legacyOrientation(float xf, float yf, float zf, float wf) {
+    // A rotation vector in floats is a unit quaternion only to a float's precision, and the
+    // arcsine of the roll moves fast near a quarter turn: 1 - 6e-8 is 0.02 degrees from it.
+    // So the quaternion is made unit in doubles first, as the angles of a true rotation.
+    double x = xf, y = yf, z = zf, w = wf;
+    const double length = std::sqrt(x * x + y * y + z * z + w * w);
+    if (length > 0.0) {
+        x /= length;
+        y /= length;
+        z /= length;
+        w /= length;
+    }
     // The entries of quatToMatrix that OrientationSensor reads, under the same names.
     const double r00 = 1.0 - 2.0 * y * y - 2.0 * z * z;
     const double r10 = 2.0 * x * y + 2.0 * z * w;
