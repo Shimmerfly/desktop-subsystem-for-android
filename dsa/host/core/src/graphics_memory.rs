@@ -134,6 +134,12 @@ pub struct DataWindow {
 /// memory (0 when unknown). `None` when the setting turns it off (0) or is too small to hold
 /// one block. `None` for `mb` is no cap: the window is as large as the host's memory, so the
 /// guest's graphics memory can grow until the host has none left.
+///
+/// A cap limits what is backed at once, not where a piece lies, so the window is the smallest
+/// power of two past the cap, never the cap itself. A window that ended at the cap would leave
+/// the renderer no free range once the cap is reached, so it would refuse with "no free range"
+/// and never ask, and the cap would never be the reason given; and pieces let go in the middle
+/// would leave gaps it could not use while less than the cap is backed.
 pub fn data_window(mb: Option<u64>, host_memory_bytes: u64) -> Option<DataWindow> {
     match mb {
         Some(0) => None,
@@ -144,7 +150,7 @@ pub fn data_window(mb: Option<u64>, host_memory_bytes: u64) -> Option<DataWindow
             }
             let cap = cap.div_ceil(GRANULE) * GRANULE;
             Some(DataWindow {
-                window_bytes: cap.checked_next_power_of_two()?,
+                window_bytes: cap.checked_add(1)?.checked_next_power_of_two()?,
                 cap_bytes: Some(cap),
             })
         }
