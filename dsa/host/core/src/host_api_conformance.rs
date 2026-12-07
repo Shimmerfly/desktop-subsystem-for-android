@@ -2695,7 +2695,12 @@ pub fn watcher_receives_pointer_capture(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let androids = Arc::new(FakeAndroids::default());
     let _service = RunningService::start(listener, androids.clone());
-    let android = androids.of(&user).unwrap();
+    // The service makes the caller's Android when a request first asks for it: a first watch
+    // does, and ends before the capture.
+    drop(connect(&mut *connector).watch_tasks().expect("watching"));
+    let android = androids
+        .of(&user)
+        .expect("the watch asked for the caller's Android");
     android.publish(TaskEvent::Updated(sample_task(4, "Game")));
     android.publish(TaskEvent::PointerCapture {
         task_id: 4,
