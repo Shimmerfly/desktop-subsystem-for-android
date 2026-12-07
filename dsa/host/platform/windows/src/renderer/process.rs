@@ -42,7 +42,7 @@ use crate::compositor::adapter::{DisplayPresenter, DisplaySink, GfxstreamAdapter
 use crate::guid::Guid;
 use crate::hvsocket::RawHvSocketListener;
 use crate::pipe::{current_user_only_sddl, NamedPipeListener, SameUserPipeConnector};
-use crate::vm_listener::{BindFn, VmBoundListener, VmIdSlot};
+use crate::vm_listener::{accept_each, BindFn, VmBoundListener, VmIdSlot};
 use crate::vulkan_driver::{self, DriverOutcome};
 
 /// What the renderer calls itself in its handshake.
@@ -299,7 +299,9 @@ fn device_costs(adapter: &GfxstreamAdapter) -> Option<String> {
 }
 
 /// Accepts the guest's streams of `kind` on `port` of the VM `vm` names, and serves each
-/// through `renderer` on a thread of its own, for as long as the process runs.
+/// through `renderer` on a thread of its own, for as long as the process runs. A listener that
+/// cannot listen for the VM says so and sleeps until the VM changes, since binding for the same
+/// VM again would fail the same way; so each VM's failure is said once.
 fn serve_port(
     renderer: Arc<GfxstreamAdapter>,
     vm: VmIdSlot,
@@ -315,38 +317,23 @@ fn serve_port(
     let _ = thread::Builder::new()
         .name(format!("dsa-gfx-{port}"))
         .spawn(move || {
-            let mut reported = false;
-            loop {
-                match listener.accept(None) {
-                    Ok(connection) => {
-                        reported = false;
-                        let renderer = Arc::clone(&renderer);
-                        let link = Arc::clone(&link);
-                        let _ = thread::Builder::new()
-                            .name(format!("dsa-gfx-stream-{port}"))
-                            .spawn(move || {
-                                if let Err(why) = renderer.serve_stream(kind, connection) {
-                                    link.note(&format!("a stream on port {port} ended: {why}"));
-                                }
-                            });
-                    }
-                    Err(error) => {
-                        if !reported {
-                            link.note(&format!(
-                                "the guest's graphics streams cannot be taken on port {port}: \
-                                 {error}"
-                            ));
-                            reported = true;
+            let failed = |error: &TransportError| {
+                link.note(&format!(
+                    "the guest's graphics streams cannot be taken on port {port}: {error}"
+                ));
+            };
+            let serve = |connection: Box<dyn Connection>| {
+                let renderer = Arc::clone(&renderer);
+                let link = Arc::clone(&link);
+                let _ = thread::Builder::new()
+                    .name(format!("dsa-gfx-stream-{port}"))
+                    .spawn(move || {
+                        if let Err(why) = renderer.serve_stream(kind, connection) {
+                            link.note(&format!("a stream on port {port} ended: {why}"));
                         }
-                        // A listener that reports itself closed takes nothing more; any other
-                        // failure is tried again a moment later.
-                        if error == TransportError::Closed {
-                            return;
-                        }
-                        thread::sleep(Duration::from_millis(500));
-                    }
-                }
-            }
+                    });
+            };
+            accept_each(&mut listener, failed, serve);
         });
 }
 

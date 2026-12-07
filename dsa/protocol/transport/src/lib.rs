@@ -165,6 +165,32 @@ pub trait Listener: Send {
     /// A handle that ends this listener from another thread: the `accept` waiting now
     /// returns [`TransportError::Closed`] at once, and so does every later one.
     fn closer(&self) -> Closer;
+
+    /// Called after `accept` failed with an error other than [`TransportError::Closed`] or
+    /// [`TransportError::Timeout`]: sleeps until what failed has changed, when this listener
+    /// knows what that is.
+    ///
+    /// Calling `accept` again at once would only fail the same way, and trying again on a timer
+    /// spins for as long as the cause stays. So a listener that knows what ends its failure (a
+    /// new VM to bind for) sleeps until that happens. One that knows of nothing returns
+    /// [`AcceptAgain::Unknown`] at once, which is the default, and leaves the wait to its caller.
+    fn wait_to_accept_again(&mut self) -> AcceptAgain {
+        AcceptAgain::Unknown
+    }
+}
+
+/// What [`Listener::wait_to_accept_again`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcceptAgain {
+    /// What made the accept fail has changed: accept again.
+    Ready,
+    /// The listener's closer was used: it takes nothing more.
+    Closed,
+    /// The listener knows of nothing that ends its failure. What the caller can hear of is its
+    /// own connections: one that ends gives back what a new connection needs (descriptors,
+    /// handles, buffers). With none open, nothing will, and the caller reports the failure and
+    /// stops accepting.
+    Unknown,
 }
 
 /// The dialling side.
