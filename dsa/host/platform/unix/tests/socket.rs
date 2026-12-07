@@ -138,6 +138,38 @@ fn pr5_the_socket_file_is_removed_when_the_listener_goes() {
     assert!(!path.exists());
 }
 
+/// A connection whose read reported the end the client sent lets its socket go when it is
+/// closed, so the client sees the end too, before the connection is dropped. The window
+/// manager closes an app window program's connection this way and keeps it until the program
+/// exits, which the program does only on that end. One `shutdown` for both directions after
+/// the client's end left the write direction open on macOS.
+#[test]
+fn fr3_a_unix_connection_closed_after_its_end_was_read_ends_it_for_the_client() {
+    use std::io::Read;
+    let path = socket_path();
+    let mut listener = UnixLocalListener::bind(&path, 0o600).unwrap();
+    let mut client = std::os::unix::net::UnixStream::connect(&path).expect("connect");
+    let (mut server, _) = listener.accept(Some(Duration::from_secs(5))).unwrap();
+    client
+        .shutdown(std::net::Shutdown::Write)
+        .expect("half close");
+    assert_eq!(
+        server.recv(Some(Duration::from_secs(10))),
+        Err(dsa_transport::TransportError::Closed)
+    );
+    server.close();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut byte = [0u8; 1];
+    assert_eq!(
+        client.read(&mut byte).expect("the end, not a timeout"),
+        0,
+        "the closed connection still held its socket"
+    );
+    drop(server);
+}
+
 #[test]
 fn fr4_a_unix_connection_hands_out_a_second_sender_for_another_thread() {
     // The window manager sends from one thread and reads on another, so each connection

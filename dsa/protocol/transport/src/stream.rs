@@ -6,12 +6,29 @@
 //! [`FramedConnection`] and behave the same.
 
 use std::io::{self, Read, Write};
+use std::net::Shutdown;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::{check_frame_len, Closer, Connection, FrameSender, TransportError};
 
 const HEADER_LEN: usize = 4;
+
+/// Shuts a socket down in both directions through its `shutdown(2)`, one direction at a time,
+/// so the peer sees the end of the stream and a read blocked on the socket in another thread
+/// ends.
+///
+/// One call for both directions is not enough on macOS. Once the peer has ended its side, the
+/// read direction is already shut, and the kernel then refuses the whole call (`ENOTCONN`)
+/// before it reaches the write direction, so the peer never sees this end. Shutting the write
+/// direction by itself first sends the end whatever the read direction's state; the read
+/// direction follows, which wakes a blocked read. A direction that is already shut stays
+/// shut, so the errors are ignored. Every Unix socket and TCP socket a [`StreamSocket`] wraps
+/// shuts down through this.
+pub fn shut_down_both_ways(mut shutdown: impl FnMut(Shutdown) -> io::Result<()>) {
+    let _ = shutdown(Shutdown::Write);
+    let _ = shutdown(Shutdown::Read);
+}
 
 /// A connected stream socket that [`FramedConnection`] can drive.
 pub trait StreamSocket: Read + Write + Send {

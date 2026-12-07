@@ -17,7 +17,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::adb_bridge::BridgeStream;
-use dsa_transport::stream::{FramedConnection, RawStreamConnection, StreamSocket};
+use dsa_transport::stream::{
+    shut_down_both_ways, FramedConnection, RawStreamConnection, StreamSocket,
+};
 use dsa_transport::{Closer, Connection, Listener, TransportError};
 
 /// One vsock connection. The descriptor is a connected stream socket, which `UnixStream`
@@ -50,7 +52,7 @@ impl StreamSocket for VsockStream {
         self.0.set_read_timeout(timeout)
     }
     fn shutdown(&mut self) {
-        let _ = self.0.shutdown(std::net::Shutdown::Both);
+        shut_down_both_ways(|how| self.0.shutdown(how));
     }
     fn try_clone(&self) -> io::Result<Self> {
         self.0.try_clone().map(VsockStream)
@@ -62,7 +64,7 @@ impl BridgeStream for VsockStream {
         Ok(Box::new(VsockStream(self.0.try_clone()?)))
     }
     fn shutdown_stream(&self) {
-        let _ = self.0.shutdown(std::net::Shutdown::Both);
+        shut_down_both_ways(|how| self.0.shutdown(how));
     }
 }
 
