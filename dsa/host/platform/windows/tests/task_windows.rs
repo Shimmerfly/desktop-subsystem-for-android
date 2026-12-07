@@ -1325,20 +1325,57 @@ fn fr4_a_window_maximised_with_a_guest_larger_than_its_monitor_fills_the_work_ar
 
 #[test]
 fn fr4_a_task_window_cannot_grow_past_what_the_guest_can_draw() {
-    let running = start(None);
+    let presenter = Arc::new(CapturingPresenter::default());
+    let running = start(Some(Arc::clone(&presenter)));
+    let Some(sink) = presenter.sink.lock().unwrap().clone() else {
+        eprintln!("skipping: no Direct3D 11 device on this machine");
+        return;
+    };
     running.android.start();
+    // The guest draws this task no larger than 500x420, at the monitor's density.
     let mut small = task_at_monitor_density(1, 400, 300);
     small.max_width = 500;
     small.max_height = 420;
     running.android.publish(TaskEvent::Updated(small));
+    running.android.publish(TaskEvent::Frames {
+        task_id: 1,
+        display_id: 3,
+    });
     let open = windows_of(&running, 1);
+    let hwnd = open[0].hwnd;
+    wait_for("display 3 to reach task 1's window", || {
+        sink.target(3, 1280, 720)
+    });
+    let (width, height) = client_size(hwnd);
+    sink.frame(3, (width as u32, height as u32));
 
-    resize_to(open[0].hwnd, 1400, 1000);
-    let (width, height) = client_size(open[0].hwnd);
+    // The user drags the window's corner far past what the guest draws. The window does not
+    // grow with the pointer, and the guest is asked for no more than it can draw.
+    start_edge_drag(hwnd);
+    drag_edge_to(hwnd, 1400, 1000);
+    let (width, height) = client_size(hwnd);
     assert!(
         width <= 500 && height <= 420,
         "the client area grew to {width}x{height}"
     );
+    wait_for("the guest to be asked for the most it can draw", || {
+        (last_resize(&running, 1) == Some((500, 420))).then_some(())
+    });
+
+    // The window stops at the largest frame the guest draws, and stays there when let go.
+    sink.frame(3, (500, 420));
+    wait_for("the window to take the size of the largest frame", || {
+        (client_size(hwnd) == (500, 420)).then_some(())
+    });
+    unsafe { SendMessageW(hwnd as HWND, WM_EXITSIZEMOVE, 0, 0) };
+    let (width, height) = client_size(hwnd);
+    assert!(
+        width <= 500 && height <= 420,
+        "the client area grew to {width}x{height} when the drag ended"
+    );
+
+    running.android.publish(TaskEvent::Removed { task_id: 1 });
+    windows_of(&running, 0);
 }
 
 #[test]
