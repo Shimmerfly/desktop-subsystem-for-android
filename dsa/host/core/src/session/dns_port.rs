@@ -4,10 +4,9 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
 
 use dsa_protocol::control;
-use dsa_transport::{Listener, TransportError};
+use dsa_transport::Listener;
 
 use super::{Session, SessionState, Shared};
 use crate::dns::{self, DnsService, HostResolver};
@@ -74,74 +73,82 @@ impl Drop for OpenConnection<'_> {
     }
 }
 
+/// Accepts on the DNS port until the session's port stop. A listener that fails sleeps until it
+/// can accept again ([`crate::accept_wait::accept_until_stopped`]): for the guest's VM, until
+/// the VM changes; otherwise until one of its connections ends.
 fn accept_dns(
     mut listener: Box<dyn Listener>,
     shared: Arc<Shared>,
     service: Arc<DnsService>,
     hello: control::Hello,
 ) {
-    let mut reported = false;
+    // A failure is said once, until a connection comes again.
+    let reported = std::cell::Cell::new(false);
     let stop = shared.log_port_stop.clone();
-    let _closing = stop.close_on_stop(listener.closer());
-    while !stop.is_stopped() {
-        let mut connection = match listener.accept(None) {
-            Ok(connection) => connection,
-            Err(error) => {
-                if stop.is_stopped() {
-                    break;
-                }
-                if !reported {
-                    eprintln!("dns: accepting on the DNS port failed: {error}");
-                    reported = true;
-                }
-                if error == TransportError::Closed || stop.wait_timeout(Duration::from_secs(1)) {
-                    break;
-                }
-                continue;
+    let ended = crate::accept_wait::accept_until_stopped(
+        &mut *listener,
+        &stop,
+        |error| {
+            if !reported.replace(true) {
+                eprintln!("dns: accepting on the DNS port failed: {error}");
             }
-        };
-        reported = false;
-        let secret = shared
-            .boot_secret
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let Some(secret) = secret else {
-            connection.close();
-            continue;
-        };
-        let (shared, service, hello) = (Arc::clone(&shared), Arc::clone(&service), hello.clone());
-        let spawned = thread::Builder::new()
-            .name("dsa-dns-connection".into())
-            .spawn(move || {
-                let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if let Err(error) = dsa_protocol::handshake::host_accept(
-                        connection.as_mut(),
-                        &hello,
-                        &secret,
-                        dns::HANDSHAKE_WAIT,
-                    ) {
-                        eprintln!("dns: refused a connection on the DNS port: {error}");
-                        return;
-                    }
-                    eprintln!("dns: the guest's DNS queries are answered by this host's resolver");
-                    let _open = OpenConnection::count(&shared);
-                    let ended = dns::serve_connection(
-                        connection.as_mut(),
-                        &service,
-                        shared.log_port_stop.flag(),
-                    );
-                    eprintln!("dns: the guest's DNS connection ended ({ended})");
-                }));
-                if served.is_err() {
-                    eprintln!("dns: a DNS connection failed; the guest connects again");
-                }
+        },
+        |mut connection, hold| {
+            reported.set(false);
+            let secret = shared
+                .boot_secret
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let Some(secret) = secret else {
                 connection.close();
-            });
-        if let Err(error) = spawned {
-            eprintln!(
-                "dns: a connection on the DNS port is dropped, no thread could take it: {error}"
-            );
-        }
+                return;
+            };
+            let (shared, service, hello) =
+                (Arc::clone(&shared), Arc::clone(&service), hello.clone());
+            let spawned = thread::Builder::new()
+                .name("dsa-dns-connection".into())
+                .spawn(move || {
+                    // Dropped after the connection, which gives back what it held first.
+                    let _hold = hold;
+                    let mut connection = connection;
+                    let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if let Err(error) = dsa_protocol::handshake::host_accept(
+                            connection.as_mut(),
+                            &hello,
+                            &secret,
+                            dns::HANDSHAKE_WAIT,
+                        ) {
+                            eprintln!("dns: refused a connection on the DNS port: {error}");
+                            return;
+                        }
+                        eprintln!(
+                            "dns: the guest's DNS queries are answered by this host's resolver"
+                        );
+                        let _open = OpenConnection::count(&shared);
+                        let ended = dns::serve_connection(
+                            connection.as_mut(),
+                            &service,
+                            shared.log_port_stop.flag(),
+                        );
+                        eprintln!("dns: the guest's DNS connection ended ({ended})");
+                    }));
+                    if served.is_err() {
+                        eprintln!("dns: a DNS connection failed; the guest connects again");
+                    }
+                    connection.close();
+                });
+            if let Err(error) = spawned {
+                eprintln!(
+                    "dns: a connection on the DNS port is dropped, no thread could take it: {error}"
+                );
+            }
+        },
+    );
+    if let Err(error) = ended {
+        eprintln!(
+            "dns: the DNS port takes no more connections: none is open whose end could give back \
+             what it lacks, so the guest asks its network's DNS servers ({error})"
+        );
     }
 }

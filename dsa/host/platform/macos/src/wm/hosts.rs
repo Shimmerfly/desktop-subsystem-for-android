@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::accept_wait::{Held, Release};
 use dsa_host_core::compositor::window_hosts::{
     accept_window_host, answer_attached, report_from_wire, HostId,
 };
@@ -133,7 +134,13 @@ pub fn listen(
             let mut next = 1u64;
             // The accept sleeps until a window host connects; the stop ends it at once.
             let _closing = stop.close_on_stop(listener.closer());
+            // A listener that fails for itself (no descriptor left for a new connection) fails
+            // again at once until a window host's connection ends and gives one back, so the
+            // loop sleeps until one does; with none connected, nothing will.
+            let held = Held::new();
+            let _waking = stop.close_on_stop(held.closer());
             while !stop.is_stopped() {
+                let since = held.mark();
                 let (connection, peer) = match listener.accept(None) {
                     Ok(accepted) => accepted,
                     Err(error) => {
@@ -143,12 +150,18 @@ pub fn listen(
                         log(&format!(
                             "could not take an app window's connection: {error}"
                         ));
-                        if error == TransportError::Closed
-                            || stop.wait_timeout(Duration::from_millis(200))
-                        {
+                        if error == TransportError::Closed {
                             break;
                         }
-                        continue;
+                        match held.wait_for_release(since) {
+                            Release::Released => continue,
+                            Release::Ended => break,
+                            Release::NothingHeld => {
+                                log("no app window is connected whose end could give back what \
+                                     the listener lacks, so no more app windows are taken");
+                                break;
+                            }
+                        }
                     }
                 };
                 // The socket is the user's alone; anyone else is refused all the same.
@@ -167,9 +180,14 @@ pub fn listen(
                     Arc::clone(&presenter),
                     stop.clone(),
                 );
+                let hold = held.hold();
                 let _ = thread::Builder::new()
                     .name("dsa-wm-host".into())
-                    .spawn(move || serve(connection, id, links, events, presenter, stop));
+                    .spawn(move || {
+                        // Dropped after the connection, which `serve` ends first.
+                        let _hold = hold;
+                        serve(connection, id, links, events, presenter, stop)
+                    });
             }
         })
         .map_err(|e| format!("the window hosts cannot be served: {e}"))?;
