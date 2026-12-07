@@ -3590,7 +3590,9 @@ class GuestMemoryTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp), extra=contexts) as archive:
             for directory in make_image.FSTAB_DIRS:
-                self.assertNotIn(b"zram_backingdev_size", archive.read(directory + "fstab.dsa"))
+                # The option, as check-image.py looks for it; the table's comments name it to say
+                # why it is gone.
+                self.assertNotIn(b"zram_backingdev_size=", archive.read(directory + "fstab.dsa"))
             self.assertNotIn("SYSTEM/etc/init/dsa-zram-backing.rc", archive.namelist())
             self.assertNotIn(
                 "dsa-zram-backing.rc", archive.read("META/filesystem_config.txt").decode())
