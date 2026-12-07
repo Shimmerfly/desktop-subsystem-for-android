@@ -515,7 +515,7 @@ pub struct HdvPieces {
     trace: Arc<AtomicBool>,
     /// Set once the device is torn down: a request that comes after is refused.
     closed: bool,
-    /// Set once the VM is gone with its worker: its ranges went with it, so none is taken out.
+    /// Set once the VM has exited: its ranges went with it, so none is taken out.
     vm_gone: bool,
 }
 
@@ -830,8 +830,8 @@ impl GraphicsDevice {
         })
     }
 
-    /// The VM ended with its worker process: its ranges went with it, so tearing the device down
-    /// asks HCS to take none of them out.
+    /// The VM has exited: its ranges went with it, so tearing the device down asks its worker,
+    /// which is gone or going, to take none of them out.
     pub fn vm_ended(&mut self) {
         self.pieces
             .lock()

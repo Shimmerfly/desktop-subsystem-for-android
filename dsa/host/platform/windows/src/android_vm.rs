@@ -1316,17 +1316,14 @@ impl GuestLauncher for AndroidVmLauncher {
         };
         // A VM that has already exited (it died during boot, or crashed) only needs its handle
         // closed, unless its worker process ended under it: then it is also ended through HCS,
-        // which asks HCS to let go of whatever is left of it (the log says what HCS answered),
-        // and the device asks the worker that is gone for nothing. A partition HCS still keeps
-        // after that is met at the next start (`crate::compute_id`).
+        // which asks HCS to let go of whatever is left of it (the log says what HCS answered).
+        // A partition HCS still keeps after that is met at the next start
+        // (`crate::compute_id`).
         if let Some(exit) = system
             .exit_document()
             .map(|document| crate::vm_exit::VmExit::parse(&document))
             .filter(crate::vm_exit::VmExit::worker_died)
         {
-            if let Some(device) = &mut self.graphics_device {
-                device.vm_ended();
-            }
             match system.terminate(CALL_TIMEOUT) {
                 Ok(()) => eprintln!(
                     "{}: ended the VM {} through HCS after its worker process ended ({})",
@@ -1355,7 +1352,12 @@ impl GuestLauncher for AndroidVmLauncher {
                 }
             }
         }
-        // The device first: its pieces are unmapped and closed while the VM still exists.
+        // The device first, while the compute system is still open. The VM has exited, so its
+        // ranges went with it: the device asks no worker to take them out, and only closes
+        // their sections and its host.
+        if let Some(device) = &mut self.graphics_device {
+            device.vm_ended();
+        }
         self.graphics_device = None;
         self.system = None;
         self.memory_base = None;
