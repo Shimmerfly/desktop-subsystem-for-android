@@ -94,8 +94,8 @@ class ImageLayoutTests(unittest.TestCase):
         # and df shows /data's whole size, the host volume's, on Android 16 and 17 alike (one
         # mount table, one kernel).
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
-        data = next(line.split() for line in fstab.splitlines() if " /data " in line)
-        metadata = next(line.split() for line in fstab.splitlines() if " /metadata " in line)
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
+        metadata = next(line.split() for line in fstab.splitlines() if " /metadata " in line and not line.startswith("#"))
         self.assertIn("discard", data[3].split(","))
         self.assertIn("minixdf", data[3].split(","))
         self.assertIn("discard", metadata[3].split(","))
@@ -165,7 +165,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertEqual(sorted(self.ITABLE_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
                          "give every supported Android release its types here")
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
-        data = next(line.split() for line in fstab.splitlines() if " /data " in line)
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
         self.assertIn("noinit_itable", data[3].split(","))
         self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
         rc = (here / "dsa-channeld.rc").read_text()
@@ -888,7 +888,7 @@ class ImageLayoutTests(unittest.TestCase):
 
     def test_fr1_userdata_keeps_fbe_without_metadata_encryption(self):
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
-        userdata = next(line for line in fstab.splitlines() if " /data " in line)
+        userdata = next(line for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
         self.assertIn("fileencryption=aes-256-xts:aes-256-hctr2", userdata)
         self.assertNotIn("keydirectory=", userdata)
 
