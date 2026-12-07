@@ -1,7 +1,9 @@
 //! The Windows host.
 //!
 //! - [`vm`]: the Android VM's configuration, as the HCS document that creates it.
-//! - [`hcs`] and [`android_vm`]: creating, starting and stopping that VM (Windows only).
+//! - [`hcs`] and [`android_vm`]: creating, starting and stopping that VM (Windows only);
+//!   [`compute_id`]: the name HCS knows it by, and clearing what is left of the VM before;
+//!   [`vm_exit`]: why it ended, as HCS says.
 //! - [`network`] and `hcn`: the VM's network, NAT or on the host's LAN, through the Host
 //!   Compute Network (`hcn` is Windows only).
 //! - [`console_log`]: the VM's serial console, kept in a log per user, and the end of it
@@ -91,6 +93,7 @@ pub mod child_probe;
 pub mod com_security;
 #[cfg(windows)]
 pub mod compositor;
+pub mod compute_id;
 pub mod computer_identity;
 pub mod console_log;
 #[cfg(windows)]
@@ -174,6 +177,7 @@ pub mod user_registry;
 pub mod video_decoder;
 pub mod virtualization_fix;
 pub mod vm;
+pub mod vm_exit;
 pub mod vm_listener;
 #[cfg(windows)]
 pub mod vm_working_set;

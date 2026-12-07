@@ -51,7 +51,11 @@ const CONSOLE_DRAIN: Duration = Duration::from_secs(2);
 pub type ConfigSource = Box<dyn FnMut() -> Result<AndroidVmConfig, String> + Send>;
 
 pub struct AndroidVmLauncher {
+    /// The user's name for the VM: its network, its console and the log go by it.
     id: String,
+    /// The name HCS knows the VM by: `id`, unless Hyper-V kept a partition with its VM ID after
+    /// a worker ended (see `crate::compute_id`).
+    compute_id: crate::compute_id::ComputeId,
     config: ConfigSource,
     /// Shared with the memory resizer's thread, which holds it only while it resizes.
     system: Option<Arc<ComputeSystem>>,
@@ -329,6 +333,7 @@ impl AndroidVmLauncher {
     pub fn with_source(id: &str, config: ConfigSource) -> AndroidVmLauncher {
         AndroidVmLauncher {
             id: id.to_string(),
+            compute_id: crate::compute_id::ComputeId::new(id),
             config,
             system: None,
             vm_id: VmIdSlot::default(),
@@ -863,8 +868,17 @@ impl AndroidVmLauncher {
             .to_hcs_document()
             .map_err(|e| e.to_string())?
             .to_string();
-        let system =
-            ComputeSystem::create(&self.id, &document, CALL_TIMEOUT).map_err(|e| e.to_string())?;
+        // What is left of the VM before is cleared first: a compute system by this name is
+        // ended, and a partition Hyper-V kept after its worker ended gets the VM a fresh name.
+        let system = crate::compute_id::create_clearing_leftovers(
+            &mut crate::hcs::Hcs {
+                timeout: CALL_TIMEOUT,
+            },
+            &mut self.compute_id,
+            &document,
+            &mut |line| eprintln!("{line}"),
+        )
+        .map_err(|e| e.to_string())?;
         // The document names the graphics memory device; its host must be there before the VM
         // starts. A host that cannot be made fails this attempt, and the same start goes on at
         // once without the device (`start_dropping_shared_memory`).
@@ -955,8 +969,10 @@ impl AndroidVmLauncher {
         // the very file checked: the folders are held until the VM has it open.
         let _guard =
             crate::service::guard_android_disk(self.user_root.as_deref(), &config.data_disk)?;
+        // The VM's account follows the name HCS made it under.
+        let compute_id = self.compute_id.current().to_string();
         for path in &access {
-            grant_vm_access(&self.id, path).map_err(|e| {
+            grant_vm_access(&compute_id, path).map_err(|e| {
                 format!(
                     "the Android VM could not be given access to {}: {e}",
                     path.display()
@@ -1258,8 +1274,33 @@ impl GuestLauncher for AndroidVmLauncher {
             return Ok(());
         };
         // A VM that has already exited (it died during boot, or crashed) only needs its handle
-        // closed.
-        if !system.wait_exited(Duration::ZERO) {
+        // closed, unless its worker process ended under it: then it is also ended through HCS,
+        // which asks HCS to let go of whatever is left of it (the log says what HCS answered),
+        // and the device asks the worker that is gone for nothing. A partition HCS still keeps
+        // after that is met at the next start (`crate::compute_id`).
+        if let Some(exit) = system
+            .exit_document()
+            .map(|document| crate::vm_exit::VmExit::parse(&document))
+            .filter(crate::vm_exit::VmExit::worker_died)
+        {
+            if let Some(device) = &mut self.graphics_device {
+                device.vm_ended();
+            }
+            match system.terminate(CALL_TIMEOUT) {
+                Ok(()) => eprintln!(
+                    "{}: ended the VM {} through HCS after its worker process ended ({})",
+                    self.id,
+                    self.compute_id.current(),
+                    exit.describe()
+                ),
+                Err(why) => eprintln!(
+                    "{}: HCS did not end the VM {} after its worker process ended ({why}); its \
+                     handle is closed now",
+                    self.id,
+                    self.compute_id.current()
+                ),
+            }
+        } else if !system.wait_exited(Duration::ZERO) {
             // A guest that cannot take the request (still booting, or hung) is terminated
             // below.
             let asked = system.request_shutdown(timeout.min(CALL_TIMEOUT));
@@ -1300,16 +1341,42 @@ impl GuestLauncher for AndroidVmLauncher {
 
     fn exited(&mut self) -> Option<String> {
         let system = self.system.as_ref()?;
-        system
-            .wait_exited(Duration::ZERO)
-            .then(|| "the Android VM exited by itself".to_string())
+        if !system.wait_exited(Duration::ZERO) {
+            return None;
+        }
+        let exit = crate::vm_exit::VmExit::parse(&system.exit_document().unwrap_or_default());
+        Some(if exit.worker_died() {
+            format!(
+                "Hyper-V's VM worker process ended unexpectedly, and the Android VM with it ({})",
+                exit.describe()
+            )
+        } else {
+            "the Android VM exited by itself".to_string()
+        })
     }
 
-    /// HCS reports the VM's exit as an event, which the session hears at once.
+    /// HCS reports the VM's exit as an event, which the session hears at once. An end nobody
+    /// asked for goes to the log once, with what HCS said.
     fn notify_exit(&mut self, exit: GuestExit) -> bool {
+        let id = self.id.clone();
         match self.system.as_ref() {
             Some(system) => {
-                system.on_exit(Box::new(move || exit.ended()));
+                system.on_exit(Box::new(move |document| {
+                    let ended = crate::vm_exit::VmExit::parse(document);
+                    if ended.worker_died() {
+                        eprintln!(
+                            "{id}: Hyper-V's VM worker process ended unexpectedly, and the \
+                             Android VM with it ({})",
+                            ended.describe()
+                        );
+                    } else if ended.unexpected() {
+                        eprintln!(
+                            "{id}: the Android VM ended by itself ({})",
+                            ended.describe()
+                        );
+                    }
+                    exit.ended()
+                }));
                 true
             }
             None => false,
@@ -1321,7 +1388,15 @@ impl GuestLauncher for AndroidVmLauncher {
     /// kernel printed nothing on the console, as when the VM worker process dies at start, and
     /// when no console could be kept for the boot, since then nothing shows the kernel ran.
     fn failure_side(&mut self) -> FailureSide {
-        if self.system.is_none() {
+        let Some(system) = self.system.as_ref() else {
+            return FailureSide::Host;
+        };
+        // A worker process that ended under a booting guest is the host's failure, whatever the
+        // guest printed: it does not count against the image.
+        if system
+            .exit_document()
+            .is_some_and(|document| crate::vm_exit::VmExit::parse(&document).worker_died())
+        {
             return FailureSide::Host;
         }
         FailureSide::from_console(
