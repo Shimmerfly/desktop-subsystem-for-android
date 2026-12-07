@@ -838,7 +838,7 @@ struct ManagementSection: View {
             if vm.isChangingInstallPolicy {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                        .accessibilityHidden(true)
+                        .accessibilityLabel(T("A11y_Loading"))
                     Note(text: T("ManagementWaiting.Text"))
                 }
                 .accessibilityElement(children: .combine)
