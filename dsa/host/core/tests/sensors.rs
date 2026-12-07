@@ -685,14 +685,20 @@ fn fr26_the_screens_quaternion_is_the_devices_turned_about_z() {
 }
 
 /// Gravity as a host reports it for a device held so that it pulls down the screen as the
-/// user sees it, when the screen is turned `screen`: the device's own axes turned back.
+/// user sees it, when the screen is turned `screen`: the device's own axes turned back. A host
+/// reports gravity's pull, so the reading points down the screen.
 fn gravity_down_the_screen(screen: ScreenOrientation) -> HostReading {
     let [x, y, _] = match screen {
+        // Down the screen is down the device: its -y.
         ScreenOrientation::Deg0 => [0.0, -1.0, 0.0],
-        // The device's top edge is at the screen's right: down the screen is the device's x.
-        ScreenOrientation::Deg90 => [-1.0, 0.0, 0.0],
+        // Turned a quarter clockwise, the device's top edge is at the screen's right and its
+        // right edge at the bottom: down the screen is the device's +x.
+        ScreenOrientation::Deg90 => [1.0, 0.0, 0.0],
+        // Upside down: down the screen is the device's +y, toward its top edge.
         ScreenOrientation::Deg180 => [0.0, 1.0, 0.0],
-        ScreenOrientation::Deg270 => [1.0, 0.0, 0.0],
+        // Turned a quarter counter-clockwise, the device's left edge is at the bottom: down
+        // the screen is the device's -x.
+        ScreenOrientation::Deg270 => [-1.0, 0.0, 0.0],
     };
     HostReading::Acceleration { x, y, z: 0.0 }
 }
