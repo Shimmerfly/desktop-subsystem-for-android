@@ -1423,7 +1423,8 @@ class KeyMintLockTests(unittest.TestCase):
                          "+                Ok(KeyBlobDecryptionResult { keyblob, slot, kek_context_is_outdated: true })\n",
                          "+            Err(_) => Err(error),\n"):
                 self.assertIn(text, patch, android)
-            bodies.add(patch[patch.index("\n---\n"):].replace("@@ -443,18 +443,59", "@@ -418,18 +418,59"))
+            # Android 17's file has the change 25 lines further down; the hunk is the same.
+            bodies.add(re.sub(r"@@ -443,18 \+443,(\d+) ", r"@@ -418,18 +418,\1 ", patch[patch.index("\n---\n"):]))
         # One change for both versions.
         self.assertEqual(len(bodies), 1)
         # Android 16's comes after the hook its first patch brings.
