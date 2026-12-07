@@ -23,6 +23,13 @@ done
 # DocumentsUI is built in the Framework build's services tree and kept for the image.
 grep -Fq '"$DSA_TRANSLATOR_WORK/default-apps"' .github/workflows/framework.yml
 grep -Fq 'name: default-app-documentsui-${{ matrix.android }}-${{ steps.pins.outputs.version }}' .github/workflows/framework.yml
-grep -Fq 'name="default-app-documentsui-$android-$version"' .github/scripts/apps/download-documentsui.sh
+# The download script takes either part by the same name (DocumentsUI unless told otherwise),
+# and both image workflows take the system screens beside it.
+grep -Fq 'part="${3:-documentsui}"' .github/scripts/apps/download-documentsui.sh
+grep -Fq 'name="default-app-$part-$android-$version"' .github/scripts/apps/download-documentsui.sh
+grep -Fq 'name: default-app-system-screens-${{ matrix.android }}-${{ steps.pins.outputs.version }}' .github/workflows/framework.yml
+for workflow in .github/workflows/test-image.yml .github/workflows/release-image.yml; do
+  grep -Fq '.github/scripts/apps/download-documentsui.sh ${{ matrix.android }} .scratch/default-apps system-screens' "$workflow"
+done
 
 echo "default apps: ok"
