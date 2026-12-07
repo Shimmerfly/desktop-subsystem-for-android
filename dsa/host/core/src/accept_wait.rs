@@ -15,9 +15,12 @@
 //! reports the failure instead of waiting for nothing.
 //!
 //! A listener can know more than that: one that follows the guest's VM fails the same way for
-//! as long as the VM stays, and knows that only another VM ends it. [`after_failure`] asks the
-//! listener first ([`Listener::wait_to_accept_again`]) and waits for the loop's own connections
-//! only when the listener knows of nothing.
+//! as long as the VM stays (a bind the system refuses for that VM), and knows that another VM
+//! ends it. Running out of handles or memory fails the same way too, but another VM does not
+//! end that; one of the loop's own connections ending does. So [`after_failure`] has the
+//! listener ring the loop when what it knows of changes ([`Listener::watch_accept_again`]) and
+//! sleeps until the first of the three: that ring, one of its connections ending, or the stop.
+//! This is the one place that rule lives; every port's accept loop comes here.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
@@ -62,16 +65,22 @@ pub fn accept_until_stopped(
 }
 
 /// What an accept loop waits for after `listener` failed to accept with an error other than
-/// [`dsa_transport::TransportError::Closed`]: what the listener knows ends its failure, or, when
-/// it knows of nothing, a connection counted in `held` that ends after `since` (taken before
-/// the accept). [`Release::Released`] means accept again; [`Release::Ended`] that the loop is
-/// stopping (the listener's closer or `held`'s was used); [`Release::NothingHeld`] that nothing
-/// the loop can hear of could end the failure, so it reports the failure and stops accepting.
-pub fn after_failure(listener: &mut dyn Listener, held: &Held, since: Mark) -> Release {
-    match listener.wait_to_accept_again() {
-        AcceptAgain::Ready => Release::Released,
-        AcceptAgain::Closed => Release::Ended,
-        AcceptAgain::Unknown => held.wait_for_release(since),
+/// [`dsa_transport::TransportError::Closed`]: whichever comes first of what the listener knows
+/// ends its failure (it rings the loop through [`Listener::watch_accept_again`]), a connection
+/// counted in `held` that ends after `since` (taken before the accept), and `held`'s closer (the
+/// loop's stop). [`Release::Released`] means accept again; [`Release::Ended`] that the loop is
+/// stopping; [`Release::NothingHeld`] that the listener knows of nothing and no connection is
+/// open, so nothing the loop can hear of could end the failure, and it reports the failure and
+/// stops accepting.
+pub fn after_failure(listener: &mut dyn Listener, held: &Arc<Held>, since: Mark) -> Release {
+    let rings = held.ring_mark();
+    match listener.watch_accept_again(held.ringer()) {
+        AcceptAgain::Watching(watch) => {
+            let release = held.wait(since, Some(rings));
+            drop(watch);
+            release
+        }
+        AcceptAgain::Unknown => held.wait(since, None),
     }
 }
 
@@ -87,6 +96,9 @@ struct State {
     held: usize,
     /// How many connections have ended, ever: a wait compares it with a [`Mark`].
     released: u64,
+    /// How many times a listener rang ([`Held::ringer`]), ever: a wait after a failure
+    /// compares it with the count taken before the listener was asked to ring.
+    rings: u64,
     /// The closer was used.
     ended: bool,
 }
@@ -99,7 +111,8 @@ pub struct Mark(u64);
 /// What [`Held::wait_for_release`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Release {
-    /// A connection the loop handed out has ended since the mark: try again.
+    /// A connection the loop handed out has ended since the mark, or the listener rang to
+    /// say what it failed for has changed: try again.
     Released,
     /// The closer was used ([`Held::closer`]): the loop is stopping.
     Ended,
@@ -153,6 +166,29 @@ impl Held {
     /// connection that already ended after `since` returns at once; so does a loop that holds
     /// none, which has nothing to wait for. Nothing else wakes the thread.
     pub fn wait_for_release(&self, since: Mark) -> Release {
+        self.wait(since, None)
+    }
+
+    /// Where the count of a listener's rings stands now, taken before the listener is handed
+    /// [`Held::ringer`], so a ring that comes before the wait begins still ends it.
+    fn ring_mark(&self) -> u64 {
+        self.lock().rings
+    }
+
+    /// What a listener uses once what it failed for has changed: it wakes the wait after the
+    /// failure ([`after_failure`]).
+    fn ringer(self: &Arc<Self>) -> Closer {
+        let held = Arc::clone(self);
+        Closer::new(move || {
+            held.lock().rings += 1;
+            held.changed.notify_all();
+        })
+    }
+
+    /// [`Held::wait_for_release`], and with `rings` (the count before the listener was asked to
+    /// ring), also until the listener rings. A loop whose listener will ring has something to
+    /// wait for even while it holds no connection.
+    fn wait(&self, since: Mark, rings: Option<u64>) -> Release {
         let mut state = self.lock();
         loop {
             if state.ended {
@@ -161,8 +197,10 @@ impl Held {
             if state.released != since.0 {
                 return Release::Released;
             }
-            if state.held == 0 {
-                return Release::NothingHeld;
+            match rings {
+                Some(rings) if state.rings != rings => return Release::Released,
+                None if state.held == 0 => return Release::NothingHeld,
+                _ => {}
             }
             state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
         }
@@ -211,37 +249,62 @@ mod tests {
         }
     }
 
-    /// A listener whose accepts take their answers from the test, each counted. With `again`,
-    /// it knows what ends its failure and waits for the test to say so; without, it knows of
-    /// nothing. Its closer ends both waits.
+    /// What a [`Scripted`] listener that knows the end of its failure was told: whether the
+    /// test said the cause changed before the loop asked, and the closer the loop gave it.
+    #[derive(Default)]
+    struct Watched {
+        changed: bool,
+        again: Option<Closer>,
+        /// How many watches the loop withdrew.
+        withdrawn: usize,
+    }
+
+    /// A listener whose accepts take their answers from the test, each counted. With `watch`,
+    /// it knows what ends its failure and rings the loop when the test says it changed; without,
+    /// it knows of nothing.
     struct Scripted {
         accepts: Arc<AtomicUsize>,
         answers: mpsc::Receiver<Answer>,
-        again: Option<mpsc::Receiver<AcceptAgain>>,
-        ends: Arc<Mutex<(mpsc::Sender<Answer>, mpsc::Sender<AcceptAgain>)>>,
+        watch: Option<Arc<Mutex<Watched>>>,
+        end: mpsc::Sender<Answer>,
     }
 
     /// The test's ends of a [`Scripted`] listener.
     struct Script {
         accepts: Arc<AtomicUsize>,
         answer: mpsc::Sender<Answer>,
-        again: mpsc::Sender<AcceptAgain>,
+        watch: Arc<Mutex<Watched>>,
+    }
+
+    impl Script {
+        /// What the listener failed for has changed: it rings the loop now, or as soon as the
+        /// loop asks.
+        fn change(&self) {
+            let mut watched = self.watch.lock().unwrap();
+            match watched.again.take() {
+                Some(again) => {
+                    drop(watched);
+                    again.close();
+                }
+                None => watched.changed = true,
+            }
+        }
     }
 
     fn scripted(knows_the_end: bool) -> (Scripted, Script) {
         let (answer, answers) = mpsc::channel();
-        let (again_tx, again) = mpsc::channel();
         let accepts = Arc::new(AtomicUsize::new(0));
+        let watch = Arc::new(Mutex::new(Watched::default()));
         let listener = Scripted {
             accepts: Arc::clone(&accepts),
             answers,
-            again: knows_the_end.then_some(again),
-            ends: Arc::new(Mutex::new((answer.clone(), again_tx.clone()))),
+            watch: knows_the_end.then(|| Arc::clone(&watch)),
+            end: answer.clone(),
         };
         let script = Script {
             accepts,
             answer,
-            again: again_tx,
+            watch,
         };
         (listener, script)
     }
@@ -252,18 +315,28 @@ mod tests {
             self.answers.recv().unwrap_or(Err(TransportError::Closed))
         }
         fn closer(&self) -> Closer {
-            let ends = Arc::clone(&self.ends);
+            let end = Mutex::new(self.end.clone());
             Closer::new(move || {
-                let ends = ends.lock().unwrap();
-                let _ = ends.0.send(Err(TransportError::Closed));
-                let _ = ends.1.send(AcceptAgain::Closed);
+                let _ = end.lock().unwrap().send(Err(TransportError::Closed));
             })
         }
-        fn wait_to_accept_again(&mut self) -> AcceptAgain {
-            match &self.again {
-                Some(again) => again.recv().unwrap_or(AcceptAgain::Closed),
-                None => AcceptAgain::Unknown,
+        fn watch_accept_again(&mut self, again: Closer) -> AcceptAgain {
+            let Some(watch) = &self.watch else {
+                return AcceptAgain::Unknown;
+            };
+            let mut watched = watch.lock().unwrap();
+            if std::mem::take(&mut watched.changed) {
+                drop(watched);
+                again.close();
+                return AcceptAgain::Watching(dsa_transport::AcceptWatch::done());
             }
+            watched.again = Some(again);
+            let watch = Arc::clone(watch);
+            AcceptAgain::Watching(dsa_transport::AcceptWatch::new(move || {
+                let mut watched = watch.lock().unwrap();
+                watched.again = None;
+                watched.withdrawn += 1;
+            }))
         }
     }
 
@@ -327,7 +400,7 @@ mod tests {
         assert_eq!(run.failures.load(Ordering::SeqCst), 1);
 
         // The listener says what failed has changed: the port accepts again at once.
-        script.again.send(AcceptAgain::Ready).unwrap();
+        script.change();
         accepted(&script, 2);
         let (client, served) = memory::connection_pair();
         script.answer.send(Ok(Box::new(served))).unwrap();
@@ -386,5 +459,48 @@ mod tests {
         stop.stop();
         assert_eq!(run.ended.recv_timeout(WAIT), Ok(Ok(())));
         assert_eq!(script.accepts.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            script.watch.lock().unwrap().withdrawn,
+            1,
+            "the stop left the listener holding the loop's ring"
+        );
+    }
+
+    /// A listener that follows the VM also fails when the process runs out of handles or
+    /// memory, which another VM does not end and one of the port's own connections ending does.
+    #[test]
+    fn nfr3_a_port_whose_listener_watches_its_failure_also_tries_again_when_one_of_its_connections_ends(
+    ) {
+        let (listener, script) = scripted(true);
+        let stop = Stop::new();
+        let run = run(listener, &stop);
+
+        let (_client, served) = memory::connection_pair();
+        script.answer.send(Ok(Box::new(served))).unwrap();
+        script.answer.send(Err(failure())).unwrap();
+        accepted(&script, 2);
+        assert!(run.ended.recv_timeout(QUIET).is_err());
+        assert_eq!(
+            script.accepts.load(Ordering::SeqCst),
+            2,
+            "the port tried again while nothing it can hear of had changed"
+        );
+
+        // The connection ends and gives back what it held, while the VM stays: the port tries
+        // once more, and takes its ring back from the listener.
+        run.taken.lock().unwrap().clear();
+        accepted(&script, 3);
+        assert_eq!(script.watch.lock().unwrap().withdrawn, 1);
+
+        // It fails again, and this time the listener's cause changes first.
+        script.answer.send(Err(failure())).unwrap();
+        assert!(run.ended.recv_timeout(QUIET).is_err());
+        assert_eq!(script.accepts.load(Ordering::SeqCst), 3);
+        script.change();
+        accepted(&script, 4);
+        script.answer.send(Err(TransportError::Closed)).unwrap();
+        assert_eq!(run.ended.recv_timeout(WAIT), Ok(Ok(())));
+        assert_eq!(script.accepts.load(Ordering::SeqCst), 4);
+        assert_eq!(run.failures.load(Ordering::SeqCst), 3);
     }
 }
