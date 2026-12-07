@@ -279,10 +279,12 @@ fn pr5_the_installed_service_serves_each_caller_their_own_android() {
 
 #[test]
 fn fr14_a_new_image_that_does_not_boot_is_undone_by_the_service() {
+    use dsa_host_core::host_config::updates_config;
     use dsa_host_core::update::manifest::{FileEntry, ImageEntry, Manifest, FORMAT};
     use dsa_host_core::update::policy::InstalledImage;
-    use dsa_host_core::update::store::{FileFetch, ImageStore};
-    use dsa_host_windows::host_config::HostConfig;
+    use dsa_host_core::update::service::open_updates;
+    use dsa_host_core::update::store::FileFetch;
+    use dsa_host_windows::host_config::{HostConfig, InstalledPackage};
     use dsa_host_windows::service::{create_user_android, Updates};
     use sha2::{Digest, Sha256};
     use std::sync::atomic::AtomicBool;
@@ -303,7 +305,32 @@ fn fr14_a_new_image_that_does_not_boot_is_undone_by_the_service() {
         android_major: 16,
         build: 1,
     };
-    let store = Arc::new(ImageStore::open(&images, &first).unwrap());
+    let mut config = HostConfig::parse(
+        &serde_json::json!({
+            "kernel": dir.join("missing").join("bzImage"),
+            "images_dir": images,
+            "first_image": first,
+            "data_dir": dir.join("users"),
+            "data_disk_size_gb": 8,
+            "connect_timeout_secs": 5,
+            "keep_window_manager": false,
+            "stop_timeout_secs": 5,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // A fresh installation: the installer brought 16.0.1 with this DSA and records it in its
+    // package file, and the store is opened as the service opens it. Android has not started
+    // from 16.0.1 yet when the first update arrives.
+    config.apply_package(&InstalledPackage {
+        first_image: first.clone(),
+        test_package: false,
+        update: None,
+    });
+    let store = open_updates(updates_config(&config), "service test")
+        .unwrap()
+        .expect("the configuration names an image store")
+        .store;
     let offered_file = dir.join("offered.vhdx");
     std::fs::write(&offered_file, b"not an image").unwrap();
     let offered = ImageEntry {
@@ -327,20 +354,6 @@ fn fr14_a_new_image_that_does_not_boot_is_undone_by_the_service() {
     };
     store.stage(&offered, &manifest, &FileFetch).unwrap();
 
-    let config = HostConfig::parse(
-        &serde_json::json!({
-            "kernel": dir.join("missing").join("bzImage"),
-            "images_dir": images,
-            "first_image": first,
-            "data_dir": dir.join("users"),
-            "data_disk_size_gb": 8,
-            "connect_timeout_secs": 5,
-            "keep_window_manager": false,
-            "stop_timeout_secs": 5,
-        })
-        .to_string(),
-    )
-    .unwrap();
     // The notice of the trial's end is waited for on the notices' own bell.
     let notices: Arc<dsa_host_core::update::service::UpdateNotices> = Default::default();
     let told = dsa_host_core::queue::Bell::new();

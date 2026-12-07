@@ -1917,6 +1917,11 @@ pub fn open_updates(config: UpdatesConfig<'_>, build: &str) -> Result<Option<Upd
         store = store.reading_installed_images(installed);
     }
     if let Some(bundled) = config.bundled_image {
+        // The package's image came with this DSA, so a failed trial can go back to it even
+        // before Android ever started from it: a fresh installation whose first update does
+        // not start. The configured first image is not known so: an upgrade keeps the
+        // configuration of the first installation, whose image came with an older DSA.
+        store = store.knowing_package_image(bundled);
         let before = store.state().map(|state| state.current.version).ok();
         match store.adopt_bundled(bundled) {
             Ok(true) => eprintln!(
