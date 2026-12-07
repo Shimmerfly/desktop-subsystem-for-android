@@ -9,31 +9,45 @@
 //! grants table, the release slots and the data window without being told on the control
 //! channel.
 //!
-//! Once the VM runs, the service backs the first unit of the table's and the slots' bars with
-//! its section (`HdvCreateSectionBackedMmioRange`), so the guest reads and writes it as memory.
-//! Until then a guest access traps into the device ([`read_intercepted`],
+//! A section backs a range of the bars (`HdvCreateSectionBackedMmioRange`) only while the guest
+//! has the device's memory space on, which is when its bars decode
+//! (`dsa_host_core::graphics_memory::GraphicsPieces::set_decoding`). Hyper-V's virtual PCI bus
+//! (`vmvpci.dll`) needs that: when the guest turns the memory space on, it lays every range
+//! the device host made over each bar before it marks the bars as decoding, and a range it
+//! cannot place there ends the VM's worker process (a fail-fast at `virtualdevice.cpp` line
+//! 830). So the first unit of the table and the slots is put in bars 0 and 2 at the renderer's
+//! first request after the guest turned the memory space on, never before, and every range
+//! leaves the bars at once when the guest turns it off.
+//!
+//! Until the first unit is there, a guest access traps into the device ([`read_intercepted`],
 //! [`write_intercepted`]) and is served from the service's own view of the same section, so
-//! nothing the guest does early is lost. Each further unit is a section of its own, mapped
-//! into both bars when the renderer finds every entry in use and unmapped when none of its
-//! entries is; a part of those bars no unit backs reads as zeros and writes nowhere, and the
-//! guest reads no entry past the count in the table's header. The data window starts empty: each piece the renderer asks for is a section
-//! of its own, mapped into the window while the VM runs and unmapped when the guest has let go
-//! of it, which gives its pages and its commit back to the host. An access to a part of the
-//! window no piece backs reads as zeros and writes nowhere; the guest kernel maps only granted
-//! pieces, so it makes none.
+//! nothing the guest does early is lost. Each further unit is a section of its own, put in both
+//! bars when the renderer finds every entry in use and taken out when none of its entries is;
+//! a part of those bars no unit backs reads as zeros and writes nowhere, and the guest reads no
+//! entry past the count in the table's header. The data window starts empty: each piece the
+//! renderer asks for is a section of its own, put in the window and taken out when the guest
+//! has let go of it, which gives its pages and its commit back to the host. An access to a
+//! part of the window no piece backs reads as zeros and writes nowhere; the guest kernel maps
+//! only granted pieces, so it makes none.
+//!
+//! The guest's memory space reaches the device in two ways: Hyper-V hands each configuration
+//! write on once it has acted on it ([`on_write_config`]), and an access through a bar shows
+//! the bars decode ([`read_intercepted`]). Ranges are made only on the renderer's requests,
+//! never from inside those callbacks; only taking them out is, since the guest may turn the
+//! memory space on again right after.
 //!
 //! Nothing here runs on a timer: the device acts on the guest's configuration accesses, and the
 //! pieces change only on the renderer's requests.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use dsa_host_core::graphics_memory::{
-    ConfigSpace, DataWindow, GraphicsPieces, PieceMapper, PieceRefusal, BAR_DATA, BAR_GRANTS,
-    BAR_SLOTS, PCI_CLASS, PCI_DEVICE_ID, PCI_SUBCLASS, PCI_SUBSYSTEM_ID, PCI_SUBSYSTEM_VENDOR_ID,
-    PCI_VENDOR_ID, TABLE_UNIT_BYTES, UNIT_SLOT_BYTES, UNIT_TABLE_BYTES,
+    BarRange, ConfigSpace, DataWindow, GraphicsPieces, PieceMapper, PieceRefusal, BAR_DATA,
+    BAR_GRANTS, BAR_SLOTS, PCI_CLASS, PCI_DEVICE_ID, PCI_SUBCLASS, PCI_SUBSYSTEM_ID,
+    PCI_SUBSYSTEM_VENDOR_ID, PCI_VENDOR_ID, TABLE_UNIT_BYTES, UNIT_SLOT_BYTES, UNIT_TABLE_BYTES,
 };
 use windows_sys::core::{GUID, HRESULT};
 use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE, HMODULE};
@@ -202,6 +216,53 @@ struct DeviceContext {
     config: Mutex<ConfigSpace>,
     grants: *mut u8,
     slots: *mut u8,
+    /// The device's ranges, set once it is made and before the VM starts, so every callback
+    /// finds them.
+    pieces: OnceLock<Arc<Mutex<GraphicsPieces<HdvPieces>>>>,
+    /// Whether the guest has the memory space on, as the device last saw it: what the bar
+    /// callbacks check before they take the pieces' lock.
+    decoding: AtomicBool,
+    /// Set until the first unit is in the bars: each configuration write the guest makes until
+    /// then goes to the log, so a boot that fails shows how far the guest got.
+    trace: Arc<AtomicBool>,
+    /// Who the log lines are about.
+    user_sid: String,
+}
+
+impl DeviceContext {
+    /// The guest's memory space is now `on`, as `how` showed: the pieces follow, and the log
+    /// says so.
+    fn memory_space(&self, on: bool, how: &str) {
+        eprintln!(
+            "graphics memory ({}): the guest turned the device's memory space {} ({how})",
+            self.user_sid,
+            if on { "on" } else { "off" }
+        );
+        let Some(pieces) = self.pieces.get() else {
+            return;
+        };
+        let stuck = pieces
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_decoding(on);
+        if !stuck.is_empty() {
+            eprintln!(
+                "graphics memory ({}): HCS kept {} range(s) in the device's bars after the guest \
+                 turned its memory space off ({stuck:?}); nothing is put over them, and their \
+                 memory stays until the VM stops",
+                self.user_sid,
+                stuck.len()
+            );
+        }
+    }
+
+    /// The guest reached bar `bar`: its bars decode, whether or not the device saw the command
+    /// register say so.
+    fn reached(&self, bar: HDV_PCI_BAR_SELECTOR) {
+        if !self.decoding.swap(true, Ordering::AcqRel) {
+            self.memory_space(true, &format!("it reached bar {bar}"));
+        }
+    }
 }
 
 // SAFETY: the views outlive the context (the device is torn down first), and the guest's
@@ -288,17 +349,32 @@ unsafe extern "system" fn on_read_config(
     S_OK
 }
 
+/// A configuration write of the guest's, which Hyper-V hands on once it has acted on it: by
+/// then a write that turned the memory space on has made the bars decode, and one that turned
+/// it off has stopped them. Off takes every range out of the bars here, before the guest's
+/// write completes, so none is there if the guest turns the memory space on again.
 unsafe extern "system" fn on_write_config(
     device: *const c_void,
     offset: u32,
     value: u32,
 ) -> HRESULT {
     // SAFETY: the context the device was made with.
-    unsafe { context(device) }
-        .config
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .write(offset & !3, value);
+    let device = unsafe { context(device) };
+    if device.trace.load(Ordering::Acquire) {
+        eprintln!(
+            "graphics memory ({}): the guest wrote {value:#010x} at offset {offset:#x} of the \
+             device's configuration space",
+            device.user_sid
+        );
+    }
+    let on = {
+        let mut config = device.config.lock().unwrap_or_else(|e| e.into_inner());
+        config.write(offset, value);
+        config.memory_enabled()
+    };
+    if device.decoding.swap(on, Ordering::AcqRel) != on {
+        device.memory_space(on, "its command register says so");
+    }
     S_OK
 }
 
@@ -324,11 +400,13 @@ unsafe extern "system" fn read_intercepted(
     if value.is_null() || length > 8 {
         return E_INVALIDARG;
     }
+    // SAFETY: the context the device was made with.
+    let device = unsafe { context(device) };
+    device.reached(bar);
     // SAFETY: HDV's buffer of `length` bytes.
     let out = unsafe { std::slice::from_raw_parts_mut(value, length as usize) };
     out.fill(0);
-    // SAFETY: the context the device was made with.
-    if let Some((view, size)) = view_of(unsafe { context(device) }, bar) {
+    if let Some((view, size)) = view_of(device, bar) {
         if offset.checked_add(length).is_some_and(|end| end <= size) {
             // SAFETY: inside the service's view of that section.
             unsafe { std::ptr::copy_nonoverlapping(view.add(offset as usize), value, out.len()) };
@@ -350,6 +428,8 @@ unsafe extern "system" fn write_intercepted(
     if value.is_null() || length > 8 {
         return E_INVALIDARG;
     }
+    // SAFETY: the context the device was made with.
+    unsafe { context(device) }.reached(bar);
     if bar as usize == BAR_SLOTS
         && offset
             .checked_add(length)
@@ -407,8 +487,17 @@ pub fn backed_bytes(user_sid: &str) -> u64 {
         .map_or(0, |bytes| bytes.load(Ordering::Relaxed))
 }
 
-/// What backs and drops the pieces of the data window: a section each, mapped into the
-/// device's data bar.
+/// A section handle `GraphicsDevice` holds for as long as the device lives.
+#[derive(Clone, Copy)]
+struct SectionHandle(HANDLE);
+
+// SAFETY: a kernel handle, used from any thread; its owner outlives every use (the device is
+// closed first).
+unsafe impl Send for SectionHandle {}
+
+/// What makes, places and drops the device's ranges: a section for each piece of the data window
+/// and each unit of the table past the first, put into the device's bars while the guest has
+/// its memory space on.
 pub struct HdvPieces {
     api: &'static Api,
     device: HdvHandle,
@@ -418,9 +507,114 @@ pub struct HdvPieces {
     sections: HashMap<u64, Section>,
     /// The units of the table past the first, by unit.
     table: HashMap<u64, Section>,
+    /// The first unit's section, which [`GraphicsDevice`] holds.
+    first_unit: SectionHandle,
     backed: Arc<AtomicU64>,
+    /// Cleared once the first unit is in the bars, which ends the trace of configuration
+    /// writes (see `DeviceContext::trace`).
+    trace: Arc<AtomicBool>,
     /// Set once the device is torn down: a request that comes after is refused.
     closed: bool,
+    /// Set once the VM has exited: its ranges went with it, so none is taken out.
+    vm_gone: bool,
+}
+
+impl HdvPieces {
+    /// Makes a section of `length` bytes named `name`, saying why when it cannot.
+    fn section(&self, name: &str, length: u64) -> Result<Section, PieceRefusal> {
+        create_section(name, &self.sddl, length).map_err(|error| match error.raw_os_error() {
+            Some(code) if COMMIT_ERRORS.contains(&code) => {
+                PieceRefusal::CommitRefused(error.to_string())
+            }
+            _ => PieceRefusal::Failed(format!("the section could not be made ({error})")),
+        })
+    }
+
+    /// Backs `pages` pages of bar `bar` from page `at` with `section` from its page `from`.
+    fn back(
+        &self,
+        bar: usize,
+        at: u64,
+        pages: u64,
+        flags: HDV_MMIO_MAPPING_FLAGS,
+        section: HANDLE,
+        from: u64,
+    ) -> Result<(), String> {
+        // SAFETY: a live device and section; the range lies in the bar (the core checked it
+        // against the window and the most units the table may grow to), and nothing is placed
+        // there now (the core never places a range twice or over another).
+        let hresult = unsafe {
+            (self.api.create_section_backed_mmio_range)(
+                self.device.0,
+                bar as HDV_PCI_BAR_SELECTOR,
+                at,
+                pages,
+                flags,
+                section,
+                from,
+            )
+        };
+        if hresult < 0 {
+            return Err(format!(
+                "HCS did not back bar {bar} at page {at:#x} ({:#010x})",
+                hresult as u32
+            ));
+        }
+        Ok(())
+    }
+
+    /// Takes the range at page `at` out of bar `bar`. False when HCS would not.
+    fn take_back(&self, bar: usize, at: u64) -> bool {
+        // SAFETY: a range `back` placed in the device's bar.
+        let hresult = unsafe {
+            (self.api.destroy_section_backed_mmio_range)(
+                self.device.0,
+                bar as HDV_PCI_BAR_SELECTOR,
+                at,
+            )
+        };
+        if hresult < 0 {
+            eprintln!(
+                "graphics memory ({}): HCS did not take the range at page {at:#x} out of bar {bar} \
+                 ({:#010x}); its memory stays until the VM stops",
+                self.user_sid, hresult as u32
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Places a unit's two parts: its table part at `table_at` of the table's bar (read only to
+    /// the guest), its slots part at `slots_at` of the slots' bar.
+    fn back_unit(&self, section: HANDLE, table_at: u64, slots_at: u64) -> Result<(), String> {
+        self.back(
+            BAR_GRANTS,
+            table_at / PAGE,
+            UNIT_TABLE_BYTES / PAGE,
+            HdvMmioMappingFlagNone,
+            section,
+            0,
+        )?;
+        if let Err(why) = self.back(
+            BAR_SLOTS,
+            slots_at / PAGE,
+            UNIT_SLOT_BYTES / PAGE,
+            HdvMmioMappingFlagWriteable,
+            section,
+            UNIT_TABLE_BYTES / PAGE,
+        ) {
+            self.take_back(BAR_GRANTS, table_at / PAGE);
+            return Err(why);
+        }
+        Ok(())
+    }
+
+    /// Takes a unit's two parts out of the bars. False when either stays.
+    fn take_back_unit(&self, table_at: u64, slots_at: u64) -> bool {
+        let table = self.take_back(BAR_GRANTS, table_at / PAGE);
+        let slots = self.take_back(BAR_SLOTS, slots_at / PAGE);
+        table && slots
+    }
 }
 
 impl PieceMapper for HdvPieces {
@@ -429,59 +623,18 @@ impl PieceMapper for HdvPieces {
             return Err(PieceRefusal::NoWindow);
         }
         let name = piece_section_name(&self.user_sid, self.id, offset);
-        let section = create_section(&name, &self.sddl, length).map_err(|error| {
-            match error.raw_os_error() {
-                Some(code) if COMMIT_ERRORS.contains(&code) => {
-                    PieceRefusal::CommitRefused(error.to_string())
-                }
-                _ => PieceRefusal::Failed(format!("the section could not be made ({error})")),
-            }
-        })?;
-        // SAFETY: a live device and section; the range lies in the data bar (the caller checked
-        // it against the window).
-        let hresult = unsafe {
-            (self.api.create_section_backed_mmio_range)(
-                self.device.0,
-                BAR_DATA as HDV_PCI_BAR_SELECTOR,
-                offset / PAGE,
-                length / PAGE,
-                HdvMmioMappingFlagWriteable,
-                section.raw(),
-                0,
-            )
-        };
-        if hresult < 0 {
-            return Err(PieceRefusal::Failed(format!(
-                "HCS did not map it into the VM ({:#010x})",
-                hresult as u32
-            )));
-        }
+        let section = self.section(&name, length)?;
         self.sections.insert(offset, section);
         self.backed.fetch_add(length, Ordering::Relaxed);
         Ok(name)
     }
 
     fn unmap(&mut self, offset: u64, length: u64) {
-        // SAFETY: a range this mapper mapped into the device's data bar.
-        let hresult = unsafe {
-            (self.api.destroy_section_backed_mmio_range)(
-                self.device.0,
-                BAR_DATA as HDV_PCI_BAR_SELECTOR,
-                offset / PAGE,
-            )
-        };
-        if hresult < 0 {
-            eprintln!(
-                "graphics memory: HCS did not unmap the piece at {offset:#x} from the VM \
-                 ({:#010x}); its memory stays until the VM stops",
-                hresult as u32
-            );
-            return;
-        }
-        // The VM no longer maps it; with the renderer's view gone too, the section's pages and
+        // The VM no longer shows it; with the renderer's view gone too, the section's pages and
         // commit go back as its last handle closes here.
-        self.sections.remove(&offset);
-        self.backed.fetch_sub(length, Ordering::Relaxed);
+        if self.sections.remove(&offset).is_some() {
+            self.backed.fetch_sub(length, Ordering::Relaxed);
+        }
     }
 
     fn map_table(&mut self, unit: u64) -> Result<String, PieceRefusal> {
@@ -489,94 +642,72 @@ impl PieceMapper for HdvPieces {
             return Err(PieceRefusal::NoWindow);
         }
         let name = table_unit_section_name(&self.user_sid, self.id, unit);
-        let section = create_section(&name, &self.sddl, TABLE_UNIT_BYTES).map_err(|error| {
-            match error.raw_os_error() {
-                Some(code) if COMMIT_ERRORS.contains(&code) => {
-                    PieceRefusal::CommitRefused(error.to_string())
-                }
-                _ => PieceRefusal::Failed(format!("the section could not be made ({error})")),
-            }
-        })?;
-        // SAFETY: a live device and section; the unit lies inside both bars (the caller checked
-        // it against the most units the table may grow to). The table's part is read only to
-        // the guest.
-        let table = unsafe {
-            (self.api.create_section_backed_mmio_range)(
-                self.device.0,
-                BAR_GRANTS as HDV_PCI_BAR_SELECTOR,
-                unit * UNIT_TABLE_BYTES / PAGE,
-                UNIT_TABLE_BYTES / PAGE,
-                HdvMmioMappingFlagNone,
-                section.raw(),
-                0,
-            )
-        };
-        if table < 0 {
-            return Err(PieceRefusal::Failed(format!(
-                "HCS did not map the table's unit into the VM ({:#010x})",
-                table as u32
-            )));
-        }
-        // SAFETY: as above, the slots' part of the same section into the slots' bar.
-        let slots = unsafe {
-            (self.api.create_section_backed_mmio_range)(
-                self.device.0,
-                BAR_SLOTS as HDV_PCI_BAR_SELECTOR,
-                unit * UNIT_SLOT_BYTES / PAGE,
-                UNIT_SLOT_BYTES / PAGE,
-                HdvMmioMappingFlagWriteable,
-                section.raw(),
-                UNIT_TABLE_BYTES / PAGE,
-            )
-        };
-        if slots < 0 {
-            // SAFETY: the range mapped just above.
-            unsafe {
-                (self.api.destroy_section_backed_mmio_range)(
-                    self.device.0,
-                    BAR_GRANTS as HDV_PCI_BAR_SELECTOR,
-                    unit * UNIT_TABLE_BYTES / PAGE,
-                )
-            };
-            return Err(PieceRefusal::Failed(format!(
-                "HCS did not map the slots' unit into the VM ({:#010x})",
-                slots as u32
-            )));
-        }
+        let section = self.section(&name, TABLE_UNIT_BYTES)?;
         self.table.insert(unit, section);
         self.backed.fetch_add(TABLE_UNIT_BYTES, Ordering::Relaxed);
         Ok(name)
     }
 
     fn unmap_table(&mut self, unit: u64) {
-        let mut unmapped = true;
-        for (bar, at) in [
-            (BAR_GRANTS, unit * UNIT_TABLE_BYTES),
-            (BAR_SLOTS, unit * UNIT_SLOT_BYTES),
-        ] {
-            // SAFETY: ranges map_table mapped into the device's bars.
-            let hresult = unsafe {
-                (self.api.destroy_section_backed_mmio_range)(
-                    self.device.0,
-                    bar as HDV_PCI_BAR_SELECTOR,
-                    at / PAGE,
-                )
-            };
-            if hresult < 0 {
-                unmapped = false;
+        // With the renderer's views gone too, the section's pages and commit go back here.
+        if self.table.remove(&unit).is_some() {
+            self.backed.fetch_sub(TABLE_UNIT_BYTES, Ordering::Relaxed);
+        }
+    }
+
+    fn place(&mut self, range: BarRange) -> Result<(), String> {
+        if self.closed || self.vm_gone {
+            return Err("the device is gone".into());
+        }
+        match range {
+            BarRange::FirstUnit => {
+                self.back_unit(self.first_unit.0, 0, 0)?;
+                self.trace.store(false, Ordering::Release);
                 eprintln!(
-                    "graphics memory: HCS did not unmap unit {unit} of the table from bar {bar} \
-                     ({:#010x}); its memory stays until the VM stops",
-                    hresult as u32
+                    "graphics memory ({}): the first unit of the grants table and the release \
+                     slots is in the device's bars 0 and 2; the guest reads and writes it as \
+                     memory",
+                    self.user_sid
                 );
+                Ok(())
+            }
+            BarRange::TableUnit(unit) => {
+                let section = self
+                    .table
+                    .get(&unit)
+                    .ok_or_else(|| format!("unit {unit} of the table has no memory"))?
+                    .raw();
+                self.back_unit(section, unit * UNIT_TABLE_BYTES, unit * UNIT_SLOT_BYTES)
+            }
+            BarRange::Piece { offset, length } => {
+                let section = self
+                    .sections
+                    .get(&offset)
+                    .ok_or_else(|| format!("the piece at {offset:#x} has no memory"))?
+                    .raw();
+                self.back(
+                    BAR_DATA,
+                    offset / PAGE,
+                    length / PAGE,
+                    HdvMmioMappingFlagWriteable,
+                    section,
+                    0,
+                )
             }
         }
-        if !unmapped {
-            return;
+    }
+
+    fn unplace(&mut self, range: BarRange) -> bool {
+        if self.vm_gone {
+            return true;
         }
-        // With the renderer's views gone too, the section's pages and commit go back here.
-        self.table.remove(&unit);
-        self.backed.fetch_sub(TABLE_UNIT_BYTES, Ordering::Relaxed);
+        match range {
+            BarRange::FirstUnit => self.take_back_unit(0, 0),
+            BarRange::TableUnit(unit) => {
+                self.take_back_unit(unit * UNIT_TABLE_BYTES, unit * UNIT_SLOT_BYTES)
+            }
+            BarRange::Piece { offset, .. } => self.take_back(BAR_DATA, offset / PAGE),
+        }
     }
 }
 
@@ -585,10 +716,8 @@ impl PieceMapper for HdvPieces {
 pub struct GraphicsDevice {
     api: &'static Api,
     host: HdvHandle,
-    device: HdvHandle,
     sections: GraphicsSections,
     pieces: Arc<Mutex<GraphicsPieces<HdvPieces>>>,
-    fixed_mapped: bool,
     user_sid: String,
     _context: Box<DeviceContext>,
 }
@@ -597,7 +726,8 @@ impl GraphicsDevice {
     /// Registers the service as the host of the VM `system`'s emulated devices and creates the
     /// graphics memory device, whose table and slots are `sections`. Between creating the VM
     /// and starting it; fails when the Windows build has no HDV or refuses it, and the boot then
-    /// goes without graphics memory.
+    /// goes without graphics memory. Nothing is in the device's bars until the guest turns its
+    /// memory space on and the renderer asks for memory.
     pub fn create(
         system: &crate::hcs::ComputeSystem,
         sections: GraphicsSections,
@@ -630,10 +760,15 @@ impl GraphicsDevice {
                 hresult as u32,
             ));
         }
+        let trace = Arc::new(AtomicBool::new(true));
         let context = Box::new(DeviceContext {
             config: Mutex::new(ConfigSpace::new(&window)),
             grants: sections.grants_view(),
             slots: sections.slots_view(),
+            pieces: OnceLock::new(),
+            decoding: AtomicBool::new(false),
+            trace: trace.clone(),
+            user_sid: user_sid.to_string(),
         });
         let class = guid(crate::graphics_region::EMULATOR_ID);
         let instance = guid(crate::graphics_region::INSTANCE_ID);
@@ -664,7 +799,8 @@ impl GraphicsDevice {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(user_sid.to_string(), backed.clone());
-        let pieces = GraphicsPieces::new(
+        // The guest has not seen the device yet, so its memory space is off.
+        let pieces = Arc::new(Mutex::new(GraphicsPieces::with_decoding(
             window,
             HdvPieces {
                 api,
@@ -674,60 +810,34 @@ impl GraphicsDevice {
                 id: sections.id,
                 sections: HashMap::new(),
                 table: HashMap::new(),
+                first_unit: SectionHandle(sections.first_unit.raw()),
                 backed,
+                trace,
                 closed: false,
+                vm_gone: false,
             },
-        );
+            false,
+        )));
+        // Before the VM starts, so the first callback that needs them finds them.
+        let _ = context.pieces.set(pieces.clone());
         Ok(GraphicsDevice {
             api,
             host: HdvHandle(host),
-            device: HdvHandle(device),
             sections,
-            pieces: Arc::new(Mutex::new(pieces)),
-            fixed_mapped: false,
+            pieces,
             user_sid: user_sid.to_string(),
             _context: context,
         })
     }
 
-    /// Once the VM runs: backs the first unit of the table's bar (read only to the guest) and
-    /// of the slots' bar with its section, so the guest's accesses no longer trap into the
-    /// device. A failure leaves them served through the device's callbacks, which is slower and
-    /// works the same.
-    pub fn map_fixed_bars(&mut self) {
-        let ranges = [
-            (BAR_GRANTS, UNIT_TABLE_BYTES, HdvMmioMappingFlagNone, 0),
-            (
-                BAR_SLOTS,
-                UNIT_SLOT_BYTES,
-                HdvMmioMappingFlagWriteable,
-                UNIT_TABLE_BYTES,
-            ),
-        ];
-        let mut mapped = true;
-        for (bar, length, flags, section_offset) in ranges {
-            // SAFETY: a live device and section, the unit's part into the start of its bar.
-            let hresult = unsafe {
-                (self.api.create_section_backed_mmio_range)(
-                    self.device.0,
-                    bar as HDV_PCI_BAR_SELECTOR,
-                    0,
-                    length / PAGE,
-                    flags,
-                    self.sections.first_unit.raw(),
-                    section_offset / PAGE,
-                )
-            };
-            if hresult < 0 {
-                mapped = false;
-                eprintln!(
-                    "graphics memory: HCS did not back bar {bar} of the device with its section \
-                     ({:#010x}); the guest reaches it through the device instead",
-                    hresult as u32
-                );
-            }
-        }
-        self.fixed_mapped = mapped;
+    /// The VM has exited: its ranges went with it, so tearing the device down asks its worker,
+    /// which is gone or going, to take none of them out.
+    pub fn vm_ended(&mut self) {
+        self.pieces
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mapper_mut()
+            .vm_gone = true;
     }
 
     /// The window's pieces, as the local API reaches them.
@@ -745,20 +855,9 @@ impl Drop for GraphicsDevice {
     fn drop(&mut self) {
         {
             let mut pieces = self.pieces.lock().unwrap_or_else(|e| e.into_inner());
+            // Every range leaves the bars, the first unit's too, before its section can go.
             pieces.clear();
             pieces.mapper_mut().closed = true;
-        }
-        if self.fixed_mapped {
-            for bar in [BAR_GRANTS, BAR_SLOTS] {
-                // SAFETY: ranges mapped by map_fixed_bars.
-                unsafe {
-                    (self.api.destroy_section_backed_mmio_range)(
-                        self.device.0,
-                        bar as HDV_PCI_BAR_SELECTOR,
-                        0,
-                    )
-                };
-            }
         }
         // SAFETY: the host made in create; no callback runs after it returns, so the context
         // and the views may go after it.

@@ -1029,8 +1029,12 @@ impl UserAndroid for Session {
     fn last_reason(&self) -> Option<String> {
         Session::last_reason(self).map(|reason| reason.to_string())
     }
+    /// What keeps the guest from being ready; while nothing does, what the last start left out
+    /// (a device that ended the VM's host process), so the status says Android runs without it.
     fn problem(&self) -> Option<String> {
-        Session::problem(self).map(|problem| problem.to_string())
+        Session::problem(self)
+            .map(|problem| problem.to_string())
+            .or_else(|| Session::left_out(self))
     }
     /// On a stopped session, returns once it has moved on, so that what the caller reads
     /// next is the start's progress or its failure, never the state from before it.

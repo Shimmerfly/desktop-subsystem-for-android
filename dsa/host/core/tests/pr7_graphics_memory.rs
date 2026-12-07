@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use dsa_host_core::graphics_memory::{
     data_window, grants_bar_bytes, high_mmio_gap_mb, kernel_parameter, slots_bar_bytes,
-    table_slots, table_unit_of, table_units_max, write_grants_header, ConfigSpace, DataWindow,
-    GraphicsMemoryHost, GraphicsPieces, PieceMapper, PieceRefusal, BAR_DATA, BAR_GRANTS, BAR_SLOTS,
-    DATA_NAME, GRANTS_MAGIC, GRANTS_NAME, GRANT_ENTRY_BYTES, GRANULE, PCI_DEVICE_ID,
-    PCI_SUBSYSTEM_ID, PCI_SUBSYSTEM_VENDOR_ID, PCI_VENDOR_ID, RELEASE_SLOT_ENTRY_BYTES,
-    TABLE_UNIT_BYTES, UNIT_SLOTS, UNIT_SLOT_BYTES, UNIT_TABLE_BYTES,
+    table_slots, table_unit_of, table_units_max, write_grants_header, BarRange, ConfigSpace,
+    DataWindow, GraphicsMemoryHost, GraphicsPieces, PieceMapper, PieceRefusal, BAR_DATA,
+    BAR_GRANTS, BAR_SLOTS, DATA_NAME, GRANTS_MAGIC, GRANTS_NAME, GRANT_ENTRY_BYTES, GRANULE,
+    PCI_DEVICE_ID, PCI_SUBSYSTEM_ID, PCI_SUBSYSTEM_VENDOR_ID, PCI_VENDOR_ID,
+    RELEASE_SLOT_ENTRY_BYTES, TABLE_UNIT_BYTES, UNIT_SLOTS, UNIT_SLOT_BYTES, UNIT_TABLE_BYTES,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -30,6 +30,10 @@ struct HostState {
     limit: Option<u64>,
     resident: u64,
     calls: Vec<String>,
+    /// What was put into the guest's bars and taken out of them, in order.
+    bar_calls: Vec<String>,
+    /// The VM will not let a range go (its host could not take it out).
+    keeps_ranges: bool,
 }
 
 impl FakeHost {
@@ -46,6 +50,14 @@ impl FakeHost {
     }
     fn calls(&self) -> Vec<String> {
         self.state.lock().unwrap().calls.clone()
+    }
+    fn bar_calls(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.lock().unwrap().bar_calls)
+    }
+    fn keeping_ranges() -> FakeHost {
+        let host = FakeHost::default();
+        host.state.lock().unwrap().keeps_ranges = true;
+        host
     }
     /// The guest or the GPU writes every page of what is backed.
     fn touch_all(&self) {
@@ -90,6 +102,29 @@ impl PieceMapper for FakeHost {
         state.calls.push(format!("unmap table {unit}"));
         state.committed -= TABLE_UNIT_BYTES;
         state.resident = state.resident.saturating_sub(TABLE_UNIT_BYTES);
+    }
+    fn place(&mut self, range: BarRange) -> Result<(), String> {
+        self.state
+            .lock()
+            .unwrap()
+            .bar_calls
+            .push(format!("place {}", bar_range(range)));
+        Ok(())
+    }
+    fn unplace(&mut self, range: BarRange) -> bool {
+        let mut state = self.state.lock().unwrap();
+        state
+            .bar_calls
+            .push(format!("unplace {}", bar_range(range)));
+        !state.keeps_ranges
+    }
+}
+
+fn bar_range(range: BarRange) -> String {
+    match range {
+        BarRange::FirstUnit => "first unit".into(),
+        BarRange::TableUnit(unit) => format!("table {unit}"),
+        BarRange::Piece { offset, length } => format!("piece {offset:#x} {length:#x}"),
     }
 }
 
@@ -612,4 +647,148 @@ fn pr7_a_refused_device_still_runs_android_with_the_copy_path_and_records_no_fai
         refusal.detail
     );
     session.stop();
+}
+
+// Hyper-V's virtual PCI bus (vmvpci.dll 10.0.26100.9818) ends the VM's worker process when the
+// guest turns the device's memory space on while the device host has a range in its bars: it
+// lays every range over every bar before it marks the bars as decoding, finds none of them, and
+// fails fast (virtualdevice.cpp line 830). So a range is in the bars only while the guest has
+// the memory space on, and every one leaves them the moment it goes off.
+
+#[test]
+fn pr7_no_range_is_in_the_bars_while_the_guest_has_the_memory_space_off() {
+    let host = FakeHost::default();
+    let mut pieces = GraphicsPieces::with_decoding(no_cap(32 * GIB), host.clone(), false);
+    assert!(!pieces.decoding());
+    // Before the guest turns the memory space on, nothing is made and nothing is placed: the
+    // guest could not reach it, and a range there would end the VM's worker.
+    let refused = pieces.grow(0, 16 * MIB).expect_err("off: refused");
+    assert!(
+        refused.text().contains("memory space"),
+        "{}",
+        refused.text()
+    );
+    assert!(matches!(pieces.grow_table(1), Err(PieceRefusal::Failed(_))));
+    assert!(host.calls().is_empty());
+    assert!(host.bar_calls().is_empty());
+    // The guest turns it on: still nothing is placed from inside that report.
+    assert!(pieces.set_decoding(true).is_empty());
+    assert!(host.bar_calls().is_empty());
+    // The next request places the first unit, then its own piece.
+    pieces.grow(0, 16 * MIB).unwrap();
+    assert_eq!(
+        host.bar_calls(),
+        vec!["place first unit", "place piece 0x0 0x1000000"]
+    );
+    pieces.grow_table(1).unwrap();
+    assert_eq!(host.bar_calls(), vec!["place table 1"]);
+    // Nothing is placed twice.
+    pieces.place_pending();
+    pieces.grow(16 * MIB, 16 * MIB).unwrap();
+    assert_eq!(host.bar_calls(), vec!["place piece 0x1000000 0x1000000"]);
+}
+
+#[test]
+fn pr7_the_memory_space_going_off_takes_every_range_out_and_on_again_puts_them_back() {
+    let host = FakeHost::default();
+    let mut pieces = GraphicsPieces::with_decoding(no_cap(32 * GIB), host.clone(), false);
+    pieces.set_decoding(true);
+    pieces.grow(0, 16 * MIB).unwrap();
+    pieces.grow_table(1).unwrap();
+    pieces.grow(64 * MIB, 32 * MIB).unwrap();
+    host.bar_calls();
+    let committed = host.committed();
+    // Off: every range leaves the bars at once, but the memory and the grants stay.
+    assert!(pieces.set_decoding(false).is_empty());
+    let mut taken_out = host.bar_calls();
+    taken_out.sort();
+    assert_eq!(
+        taken_out,
+        vec![
+            "unplace first unit",
+            "unplace piece 0x0 0x1000000",
+            "unplace piece 0x4000000 0x2000000",
+            "unplace table 1",
+        ]
+    );
+    assert!(pieces.placed().is_empty());
+    assert_eq!(host.committed(), committed);
+    assert_eq!(pieces.pieces().len(), 2);
+    assert_eq!(pieces.table_units(), 2);
+    // A piece let go while off leaves no range to take out, only its memory.
+    assert!(pieces.shrink(64 * MIB));
+    assert!(host.bar_calls().is_empty());
+    assert_eq!(host.committed(), committed - 32 * MIB);
+    // On again: the next request puts back what is left, then its own piece.
+    pieces.set_decoding(true);
+    assert!(host.bar_calls().is_empty());
+    pieces.grow(128 * MIB, 16 * MIB).unwrap();
+    assert_eq!(
+        host.bar_calls(),
+        vec![
+            "place first unit",
+            "place table 1",
+            "place piece 0x0 0x1000000",
+            "place piece 0x8000000 0x1000000",
+        ]
+    );
+    // The VM stops: everything leaves the bars, then goes back to the host.
+    pieces.clear();
+    assert_eq!(host.committed(), 0);
+    assert!(pieces.placed().is_empty());
+}
+
+#[test]
+fn pr7_a_range_the_vm_would_not_let_go_is_never_placed_over() {
+    let host = FakeHost::keeping_ranges();
+    let mut pieces = GraphicsPieces::new(no_cap(32 * GIB), host.clone());
+    pieces.grow(0, 16 * MIB).unwrap();
+    host.bar_calls();
+    // The guest let go of it, but the VM keeps the range: its memory stays with it.
+    assert!(pieces.shrink(0));
+    assert_eq!(host.bar_calls(), vec!["unplace piece 0x0 0x1000000"]);
+    assert_eq!(host.committed(), 16 * MIB);
+    // A new range over it would be one the VM cannot place (it ends its worker): refused.
+    assert_eq!(pieces.grow(0, 16 * MIB), Err(PieceRefusal::Overlaps));
+    assert_eq!(pieces.grow(8 * MIB, 16 * MIB), Err(PieceRefusal::Overlaps));
+    assert!(host.bar_calls().is_empty());
+    // Beside it is fine.
+    pieces.grow(16 * MIB, 16 * MIB).unwrap();
+    assert_eq!(host.bar_calls(), vec!["place piece 0x1000000 0x1000000"]);
+    // The same for the memory space going off: a range that stays is not placed again.
+    assert_eq!(
+        pieces.set_decoding(false),
+        vec![
+            BarRange::FirstUnit,
+            BarRange::Piece {
+                offset: 16 * MIB,
+                length: 16 * MIB
+            }
+        ]
+    );
+    pieces.set_decoding(true);
+    host.bar_calls();
+    pieces.grow(64 * MIB, 16 * MIB).unwrap();
+    assert_eq!(host.bar_calls(), vec!["place piece 0x4000000 0x1000000"]);
+}
+
+#[test]
+fn pr7_the_command_register_says_when_the_bars_decode() {
+    let mut config = ConfigSpace::new(&no_cap(32 * GIB));
+    assert!(!config.memory_enabled());
+    // pci_enable_device: a 16-bit write of the command register with the memory bit.
+    config.write(0x04, 0x0002);
+    assert!(config.memory_enabled());
+    // A 16-bit write to the status register, two bytes on, leaves the command as it was.
+    config.write(0x06, 0xFFFF);
+    assert!(config.memory_enabled());
+    assert_eq!(config.read(0x04) & 0xFFFF, 0x0002);
+    // A byte write to the command register's upper byte leaves its memory bit too.
+    config.write(0x05, 0x01);
+    assert!(config.memory_enabled());
+    // pci_disable_device clears it.
+    config.write(0x04, 0x0000);
+    assert!(!config.memory_enabled());
+    config.write(0x04, 0x0006);
+    assert!(config.memory_enabled());
 }

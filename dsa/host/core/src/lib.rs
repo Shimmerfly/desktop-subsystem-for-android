@@ -41,6 +41,8 @@
 //!   takes from them.
 //! - [`guest_log`]: the guest's log, streamed only while someone reads it, and
 //!   [`diagnostics`]: the archive a problem report carries.
+//! - [`device_crash`]: a device that ended the process running the VM, left out of every start
+//!   until a new build is installed.
 //! - [`files`]: host files the user opens or shares in an app in the guest.
 //! - [`clipboard`]: the clipboard the host and the guest share, text and images.
 //! - [`notifications`]: the notifications of the guest, which the host shows.
@@ -119,6 +121,7 @@ pub mod compositor;
 pub mod computer_identity;
 pub mod console_log;
 pub mod data_reset;
+pub mod device_crash;
 pub mod device_identity;
 pub mod diagnostics;
 pub mod direct_mapped;
