@@ -81,6 +81,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::accept_wait::accept_until_stopped;
 use dsa_host_core::android_presence::SharedPresence;
 use dsa_host_core::app_audio::{self, AppStream, AppVolumes};
 use dsa_host_core::audio::{serve_port as serve_audio_port, AudioDevice, AUDIO_PORT};
@@ -95,7 +96,7 @@ use dsa_host_core::host_api::{HostApiClient, StatusNews};
 use dsa_host_core::memory::{IdleTrim, IDLE_TRIM_DELAY};
 use dsa_host_core::session::SessionState;
 use dsa_transport::local::PeerIgnoringListener;
-use dsa_transport::{Connector, Listener, Stop, TransportError};
+use dsa_transport::{Connector, Listener, Stop};
 
 use self::adapter::{DisplayPresenter, DisplaySink};
 use self::frames::FrameRouter;
@@ -311,48 +312,6 @@ fn bind_device_port(port: u32, pipe_name: String) -> BindFn {
         }
         Ok(Box::new(listener) as Box<dyn Listener>)
     })
-}
-
-/// What a graphics stream listener thread sleeps on after its listener failed for a VM: the
-/// VM's ID changing, or the stop. A failed bind, or a failed accept on the bound listener,
-/// fails again the same way for as long as the VM keeps its ID; only another VM (a new
-/// address to listen on) or none lets the listener do anything else.
-struct VmChange {
-    slot: VmIdSlot,
-    /// Rung by the slot at every change of the ID, and closed by the stop.
-    changed: dsa_host_core::queue::Bell,
-    seen: u64,
-    _closing: dsa_transport::StopRegistration,
-}
-
-impl VmChange {
-    fn new(slot: VmIdSlot, stop: &Stop) -> VmChange {
-        let changed = dsa_host_core::queue::Bell::new();
-        let ring = changed.clone();
-        slot.watch(move || ring.ring());
-        let closing = stop.close_on_stop(changed.closer());
-        VmChange {
-            slot,
-            changed,
-            seen: 0,
-            _closing: closing,
-        }
-    }
-
-    /// The VM's ID now, read before an accept, so a failure is counted against that VM.
-    fn now(&self) -> Option<Guid> {
-        self.slot.get()
-    }
-
-    /// Sleeps until the slot no longer holds `vm`. False once the stop came instead.
-    fn wait_from(&mut self, vm: Option<Guid>) -> bool {
-        while self.slot.get() == vm {
-            if !self.changed.wait(&mut self.seen) {
-                return false;
-            }
-        }
-        true
-    }
 }
 
 impl Compositor {
@@ -777,7 +736,6 @@ impl Compositor {
         let cmd_renderer = Arc::clone(&self.renderer);
         let cmd_tracker = Arc::clone(&self.tracker);
         let cmd_logger = self.logger.clone();
-        let cmd_slot = self.vm_id_slot.clone();
 
         let cmd_thread = thread::Builder::new()
             .name("dsa-wm-cmd".into())
@@ -785,18 +743,25 @@ impl Compositor {
                 let Some(mut cmd_listener) = cmd_listener else {
                     return;
                 };
-                let _closing = cmd_stop.close_on_stop(cmd_listener.closer());
-                let mut vm_change = VmChange::new(cmd_slot, &cmd_stop);
-                while !cmd_stop.is_stopped() {
-                    let vm = vm_change.now();
-                    match cmd_listener.accept(None) {
-                        Ok(conn) => {
-                            let renderer = Arc::clone(&cmd_renderer);
-                            let tracker = Arc::clone(&cmd_tracker);
-                            let logger = cmd_logger.clone();
+                // After a failure the port sleeps until the VM changes, one of its streams
+                // ends, or the stop, whichever comes first; never on a timer.
+                let ended = accept_until_stopped(
+                    &mut cmd_listener,
+                    &cmd_stop,
+                    |e| {
+                        if let Some(log) = &cmd_logger {
+                            log.log(&format!("command stream accept error: {e}"));
+                        }
+                    },
+                    |conn, hold| {
+                        let renderer = Arc::clone(&cmd_renderer);
+                        let tracker = Arc::clone(&cmd_tracker);
+                        let logger = cmd_logger.clone();
 
-                            let _ = thread::Builder::new().name("dsa-stream-cmd".into()).spawn(
-                                move || {
+                        let _ =
+                            thread::Builder::new()
+                                .name("dsa-stream-cmd".into())
+                                .spawn(move || {
                                     tracker.stream_started(GraphicsStreamKind::Command);
                                     if let Err(e) =
                                         renderer.serve_stream(GraphicsStreamKind::Command, conn)
@@ -806,21 +771,14 @@ impl Compositor {
                                         }
                                     }
                                     tracker.stream_ended(GraphicsStreamKind::Command);
-                                },
-                            );
-                        }
-                        Err(_) if cmd_stop.is_stopped() => break,
-                        Err(e) => {
-                            if let Some(log) = &cmd_logger {
-                                log.log(&format!("command stream accept error: {e}"));
-                            }
-                            // A closed listener takes nothing more. Any other failure stays
-                            // until the VM changes, which is what is waited for.
-                            if e == TransportError::Closed || !vm_change.wait_from(vm) {
-                                break;
-                            }
-                        }
-                    }
+                                    drop(hold);
+                                });
+                    },
+                );
+                if let (Err(e), Some(log)) = (ended, &cmd_logger) {
+                    log.log(&format!(
+                        "the command stream takes no more connections: {e}"
+                    ));
                 }
             })
             .expect("spawning compositor command thread");
@@ -830,7 +788,6 @@ impl Compositor {
         let proc_renderer = Arc::clone(&self.renderer);
         let proc_tracker = Arc::clone(&self.tracker);
         let proc_logger = self.logger.clone();
-        let proc_slot = self.vm_id_slot.clone();
 
         let proc_thread = thread::Builder::new()
             .name("dsa-wm-pipe".into())
@@ -838,41 +795,38 @@ impl Compositor {
                 let Some(mut proc_listener) = proc_listener else {
                     return;
                 };
-                let _closing = proc_stop.close_on_stop(proc_listener.closer());
-                let mut vm_change = VmChange::new(proc_slot, &proc_stop);
-                while !proc_stop.is_stopped() {
-                    let vm = vm_change.now();
-                    match proc_listener.accept(None) {
-                        Ok(conn) => {
-                            let renderer = Arc::clone(&proc_renderer);
-                            let tracker = Arc::clone(&proc_tracker);
-                            let logger = proc_logger.clone();
+                // As for the command stream.
+                let ended = accept_until_stopped(
+                    &mut proc_listener,
+                    &proc_stop,
+                    |e| {
+                        if let Some(log) = &proc_logger {
+                            log.log(&format!("process pipe accept error: {e}"));
+                        }
+                    },
+                    |conn, hold| {
+                        let renderer = Arc::clone(&proc_renderer);
+                        let tracker = Arc::clone(&proc_tracker);
+                        let logger = proc_logger.clone();
 
-                            let _ = thread::Builder::new().name("dsa-stream-pipe".into()).spawn(
-                                move || {
-                                    tracker.stream_started(GraphicsStreamKind::ProcessPipe);
-                                    if let Err(e) =
-                                        renderer.serve_stream(GraphicsStreamKind::ProcessPipe, conn)
-                                    {
-                                        if let Some(log) = logger {
-                                            log.log(&format!("error serving process pipe: {e}"));
-                                        }
+                        let _ = thread::Builder::new().name("dsa-stream-pipe".into()).spawn(
+                            move || {
+                                tracker.stream_started(GraphicsStreamKind::ProcessPipe);
+                                if let Err(e) =
+                                    renderer.serve_stream(GraphicsStreamKind::ProcessPipe, conn)
+                                {
+                                    if let Some(log) = logger {
+                                        log.log(&format!("error serving process pipe: {e}"));
                                     }
-                                    tracker.stream_ended(GraphicsStreamKind::ProcessPipe);
-                                },
-                            );
-                        }
-                        Err(_) if proc_stop.is_stopped() => break,
-                        Err(e) => {
-                            if let Some(log) = &proc_logger {
-                                log.log(&format!("process pipe accept error: {e}"));
-                            }
-                            // As for the command stream: only another VM changes anything.
-                            if e == TransportError::Closed || !vm_change.wait_from(vm) {
-                                break;
-                            }
-                        }
-                    }
+                                }
+                                tracker.stream_ended(GraphicsStreamKind::ProcessPipe);
+                                drop(hold);
+                            },
+                        );
+                    },
+                );
+                if let (Err(e), Some(log)) = (ended, &proc_logger) {
+                    log.log(&format!("the process pipe takes no more connections: {e}"));
                 }
             })
             .expect("spawning compositor process pipe thread");

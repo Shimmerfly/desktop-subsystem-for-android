@@ -902,7 +902,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     }
     {
         let androids = androids.clone();
-        let (worker_build, stop) = (build.to_string(), Arc::clone(&stop));
+        let (worker_build, stop) = (build.to_string(), stop_signal.clone());
         if let Err(error) = thread::Builder::new()
             .name("dsa-memory-log".into())
             .spawn(move || log_memory(&*androids, &*host_memory, &worker_build, &stop))
@@ -913,7 +913,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     // While a user's Android has no app window open, its VM's memory is paged out every minute.
     {
         let androids = androids.clone();
-        let (worker_build, stop) = (build.to_string(), Arc::clone(&stop));
+        let (worker_build, stop) = (build.to_string(), stop_signal.clone());
         if let Err(error) = thread::Builder::new()
             .name("dsa-idle-vm-trim".into())
             .spawn(move || {

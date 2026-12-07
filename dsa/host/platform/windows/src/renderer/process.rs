@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::accept_wait::{accept_until_stopped, Hold};
 use dsa_host_core::compositor::{GraphicsRenderer, GraphicsStreamKind};
 use dsa_host_core::loaded_modules::ModuleWatch;
 use dsa_host_core::renderer::{
@@ -29,7 +30,7 @@ use dsa_host_core::renderer::{
 use dsa_protocol::renderer::types::{envelope::Body, FrameDone, FramePath, Note, Start, Started};
 use dsa_protocol::renderer::{decode_body, send};
 use dsa_transport::local::LocalListener;
-use dsa_transport::{Connection, Connector, Listener, TransportError};
+use dsa_transport::{Connection, Connector, Listener, Stop, TransportError};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
 use windows_sys::Win32::System::ProcessStatus::{
     K32EmptyWorkingSet, K32EnumProcessModules, K32GetModuleBaseNameW, K32GetProcessMemoryInfo,
@@ -299,7 +300,10 @@ fn device_costs(adapter: &GfxstreamAdapter) -> Option<String> {
 }
 
 /// Accepts the guest's streams of `kind` on `port` of the VM `vm` names, and serves each
-/// through `renderer` on a thread of its own, for as long as the process runs.
+/// through `renderer` on a thread of its own, for as long as the process runs. A listener that
+/// cannot listen for the VM says so and sleeps until the VM changes, since binding for the same
+/// VM again would fail the same way, or until one of its streams ends, which gives back the
+/// handles and memory a new one needs; so each failure is said once.
 fn serve_port(
     renderer: Arc<GfxstreamAdapter>,
     vm: VmIdSlot,
@@ -315,38 +319,26 @@ fn serve_port(
     let _ = thread::Builder::new()
         .name(format!("dsa-gfx-{port}"))
         .spawn(move || {
-            let mut reported = false;
-            loop {
-                match listener.accept(None) {
-                    Ok(connection) => {
-                        reported = false;
-                        let renderer = Arc::clone(&renderer);
-                        let link = Arc::clone(&link);
-                        let _ = thread::Builder::new()
-                            .name(format!("dsa-gfx-stream-{port}"))
-                            .spawn(move || {
-                                if let Err(why) = renderer.serve_stream(kind, connection) {
-                                    link.note(&format!("a stream on port {port} ended: {why}"));
-                                }
-                            });
-                    }
-                    Err(error) => {
-                        if !reported {
-                            link.note(&format!(
-                                "the guest's graphics streams cannot be taken on port {port}: \
-                                 {error}"
-                            ));
-                            reported = true;
+            let failed = |error: &TransportError| {
+                link.note(&format!(
+                    "the guest's graphics streams cannot be taken on port {port}: {error}"
+                ));
+            };
+            let serve = |connection: Box<dyn Connection>, hold: Hold| {
+                let renderer = Arc::clone(&renderer);
+                let link = Arc::clone(&link);
+                let _ = thread::Builder::new()
+                    .name(format!("dsa-gfx-stream-{port}"))
+                    .spawn(move || {
+                        if let Err(why) = renderer.serve_stream(kind, connection) {
+                            link.note(&format!("a stream on port {port} ended: {why}"));
                         }
-                        // A listener that reports itself closed takes nothing more; any other
-                        // failure is tried again a moment later.
-                        if error == TransportError::Closed {
-                            return;
-                        }
-                        thread::sleep(Duration::from_millis(500));
-                    }
-                }
-            }
+                        drop(hold);
+                    });
+            };
+            // Nothing stops the port before the process ends, which it does when its window
+            // manager does.
+            let _ = accept_until_stopped(&mut listener, &Stop::new(), failed, serve);
         });
 }
 

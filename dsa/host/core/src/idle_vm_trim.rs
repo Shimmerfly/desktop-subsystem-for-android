@@ -21,12 +21,14 @@
 //! no such call says so, and the log says it once.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
+use dsa_transport::Stop;
+
 use crate::host_api::{UserAndroid, UserAndroids};
 use crate::memory::mib;
+use crate::queue::Bell;
 use crate::session::SessionState;
 use crate::tasks::{TaskEvent, TaskWatch};
 
@@ -201,6 +203,11 @@ impl Period {
             .is_some_and(|at| now.saturating_duration_since(at) >= IDLE_VM_SUMMARY_INTERVAL)
     }
 
+    /// When the summary is due, while a period runs.
+    fn due_at(&self) -> Option<Instant> {
+        self.started.map(|at| at + IDLE_VM_SUMMARY_INTERVAL)
+    }
+
     /// The summary line, if anything was tried since the last; the period starts again after it.
     fn close(&mut self, now: Instant) -> Option<String> {
         let started = self.started?;
@@ -308,8 +315,30 @@ impl IdleVmTrim {
         self.unsupported.as_deref()
     }
 
+    /// When [`IdleVmTrim::tick`] next has something to do, seen at `now`, while nothing about
+    /// the VM changes: the end of the settling time, the next look, the next trim or the next
+    /// summary. `None` when nothing is due until the VM's activity changes.
+    pub fn next_due(&self, now: Instant) -> Option<Instant> {
+        if self.activity != VmActivity::Idle || self.unsupported.is_some() {
+            return None;
+        }
+        let settled = self.idle_since? + IDLE_VM_TRIM_SETTLE;
+        if now < settled {
+            return Some(settled);
+        }
+        let look = self.next_look.unwrap_or(now);
+        let trim = self.last_trim.map_or(now, |at| at + IDLE_VM_TRIM_INTERVAL);
+        Some(
+            [Some(look), Some(trim), self.period.due_at()]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or(now),
+        )
+    }
+
     /// Does what is due at `now` to the VM `vm_id` through `vm`, and returns the log lines it
-    /// wrote. Called often (every second); it looks at the VM only when something is due.
+    /// wrote. It looks at the VM only when something is due ([`IdleVmTrim::next_due`]).
     pub fn tick(&mut self, now: Instant, vm_id: &str, vm: &dyn VmWorkingSet) -> Vec<String> {
         let mut lines = Vec::new();
         if self.activity != VmActivity::Idle {
@@ -386,13 +415,16 @@ impl IdleVmTrim {
 struct OpenTasks {
     watch: Option<TaskWatch>,
     open: BTreeSet<i32>,
+    /// Rung at each change of the tasks, for whoever waits for one.
+    changed: Option<Bell>,
 }
 
 impl OpenTasks {
-    fn new(android: &dyn UserAndroid) -> OpenTasks {
+    fn new(android: &dyn UserAndroid, changed: Option<Bell>) -> OpenTasks {
         let mut tasks = OpenTasks {
             watch: None,
             open: BTreeSet::new(),
+            changed,
         };
         tasks.rewatch(android);
         tasks
@@ -401,6 +433,9 @@ impl OpenTasks {
     fn rewatch(&mut self, android: &dyn UserAndroid) {
         self.open.clear();
         self.watch = android.watch_tasks();
+        if let (Some(watch), Some(changed)) = (&self.watch, &self.changed) {
+            watch.events.ring(changed);
+        }
         let current: Vec<TaskEvent> = self
             .watch
             .as_ref()
@@ -459,11 +494,29 @@ pub struct IdleVmTrims {
     tasks: HashMap<String, OpenTasks>,
     /// The platform said it cannot, and the log has said so.
     unsupported: bool,
+    /// Rung at each change of a followed Android's tasks ([`IdleVmTrims::ring_on_change`]).
+    changed: Option<Bell>,
 }
 
 impl IdleVmTrims {
     pub fn new() -> IdleVmTrims {
         IdleVmTrims::default()
+    }
+
+    /// Rings `bell` whenever an app window of an Android followed from now on opens or closes,
+    /// so the caller sleeps until then, or until [`IdleVmTrims::next_due`].
+    pub fn ring_on_change(&mut self, bell: &Bell) {
+        self.changed = Some(bell.clone());
+    }
+
+    /// When [`IdleVmTrims::tick`] next has something to do, seen at `now`, while no Android
+    /// changes: the earliest of every VM's [`IdleVmTrim::next_due`]. `None` when nothing is due
+    /// until one changes.
+    pub fn next_due(&self, now: Instant) -> Option<Instant> {
+        self.vms
+            .values()
+            .filter_map(|trim| trim.next_due(now))
+            .min()
     }
 
     /// Whether the platform has said it cannot empty a VM's working set; nothing is tried after.
@@ -485,10 +538,11 @@ impl IdleVmTrims {
             let Ok(android) = androids.android(&user) else {
                 continue;
             };
+            let changed = self.changed.clone();
             let tasks = self
                 .tasks
                 .entry(user.clone())
-                .or_insert_with(|| OpenTasks::new(&*android));
+                .or_insert_with(|| OpenTasks::new(&*android, changed));
             let any_open = tasks.any_open(&*android);
             let Some(vm_id) = android.vm_id() else {
                 continue;
@@ -546,14 +600,126 @@ impl IdleVmTrims {
 
 /// Empties the working set of every idle VM of `androids` through `vm` until `stop` is set, as
 /// [`IdleVmTrims`] decides, and writes what it did to the service's log (standard error) after
-/// `build`. It runs on a thread of its own and looks every second, until the platform says it
-/// cannot empty a working set at all.
-pub fn run(androids: &dyn UserAndroids, vm: &dyn VmWorkingSet, build: &str, stop: &AtomicBool) {
+/// `build`. It runs on a thread of its own, until the platform says it cannot empty a working
+/// set at all. Between its looks it sleeps until an Android changes (its state or VM, or an app
+/// window opening or closing), the next thing due ([`IdleVmTrims::next_due`]), or the stop.
+pub fn run(androids: &dyn UserAndroids, vm: &dyn VmWorkingSet, build: &str, stop: &Stop) {
+    let changed = Bell::new();
+    androids.ring_on_change(&changed);
+    let _closing = stop.close_on_stop(changed.closer());
     let mut trims = IdleVmTrims::new();
-    while !stop.load(Ordering::Relaxed) && !trims.unsupported() {
-        std::thread::sleep(Duration::from_secs(1));
+    trims.ring_on_change(&changed);
+    let mut seen = 0;
+    while !stop.is_stopped() && !trims.unsupported() {
         for line in trims.tick(androids, vm, Instant::now()) {
             eprintln!("{build}: {line}");
         }
+        if trims.unsupported() {
+            break;
+        }
+        let next = trims.next_due(Instant::now());
+        if !changed.wait_until(&mut seen, next) {
+            break;
+        }
+    }
+    // A closed bell is let go by what rings it at its next change.
+    changed.close();
+}
+
+#[cfg(test)]
+mod tests {
+    //! [`run`] once looked at every Android every second. It now sleeps until an Android changes,
+    //! something is due, or the stop.
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::thread;
+
+    use super::*;
+    use crate::host_api_conformance::FakeAndroids;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// Longer than two of the old one-second looks.
+    const QUIET: Duration = Duration::from_millis(2500);
+
+    /// Every user's Android, with how many times the trims asked which run.
+    #[derive(Default)]
+    struct Counted {
+        androids: FakeAndroids,
+        looks: AtomicUsize,
+    }
+
+    impl UserAndroids for Counted {
+        fn android(&self, user: &str) -> Result<Arc<dyn UserAndroid>, String> {
+            self.androids.android(user)
+        }
+        fn running(&self) -> Vec<(String, SessionState)> {
+            self.looks.fetch_add(1, Ordering::SeqCst);
+            self.androids.running()
+        }
+        fn stop_all(&self, timeout: Duration) -> Vec<(String, SessionState)> {
+            self.androids.stop_all(timeout)
+        }
+        fn ring_on_change(&self, bell: &Bell) {
+            self.androids.ring_when_made(bell);
+        }
+    }
+
+    struct Vm;
+
+    impl VmWorkingSet for Vm {
+        fn look(&self, _: &str) -> VmMemoryLook {
+            VmMemoryLook::default()
+        }
+        fn empty(&self, _: &str) -> Result<(), EmptyRefused> {
+            Ok(())
+        }
+    }
+
+    fn looks(androids: &Counted) -> usize {
+        androids.looks.load(Ordering::SeqCst)
+    }
+
+    fn looked(androids: &Counted, at_least: usize) {
+        let deadline = Instant::now() + WAIT;
+        while looks(androids) < at_least {
+            assert!(Instant::now() < deadline, "the trims never looked");
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn nfr3_the_idle_vm_trim_sleeps_until_an_android_changes_or_the_stop() {
+        let androids = Arc::new(Counted::default());
+        let stop = Stop::new();
+        let (done, ended) = mpsc::channel();
+        {
+            let (androids, stop) = (Arc::clone(&androids), stop.clone());
+            thread::spawn(move || {
+                run(&*androids, &Vm, "test", &stop);
+                let _ = done.send(());
+            });
+        }
+        looked(&androids, 1);
+        thread::sleep(QUIET);
+        assert_eq!(
+            looks(&androids),
+            1,
+            "the trims looked again while no Android changed and nothing was due"
+        );
+
+        // A user's Android is made: the trims look at once.
+        androids.androids.android("alice").expect("an Android");
+        looked(&androids, 2);
+
+        let asked = Instant::now();
+        stop.stop();
+        ended.recv_timeout(WAIT).expect("the trims ended");
+        assert!(
+            asked.elapsed() < Duration::from_millis(500),
+            "the trims ended {:?} after the stop",
+            asked.elapsed()
+        );
     }
 }

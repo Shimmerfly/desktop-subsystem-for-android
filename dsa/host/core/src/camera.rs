@@ -882,8 +882,9 @@ fn still_of(
 
 /// Accepts connections on `listener` until `stop` is set, and runs each on a thread of its
 /// own, at most [`MAX_CONNECTIONS`] at once. `log` takes a line for each connection that ends
-/// on an error. A listener that fails (the guest's VM went away) is tried again a second
-/// later.
+/// on an error. A listener that fails sleeps until it can accept again
+/// ([`crate::accept_wait::accept_until_stopped`]): for the guest's VM, until the VM changes;
+/// otherwise until one of its connections ends.
 ///
 /// The platform's watch ([`Cameras::watch`]) runs as long as this does. Each change it
 /// reports wakes one thread of the camera port's, which lists the cameras once and tells the
@@ -898,50 +899,50 @@ pub fn serve(
     let news = Arc::new(CameraNews::new());
     let _watch = follow_changes(&cameras, &news, &log);
     let running = Arc::new(AtomicUsize::new(0));
-    let _closing = stop.close_on_stop(listener.closer());
-    while !stop.is_stopped() {
-        let mut connection = match listener.accept(None) {
-            Ok(connection) => connection,
-            Err(error) => {
-                if stop.is_stopped() {
-                    break;
-                }
-                log(&format!(
-                    "camera: the camera port took no connection: {error}"
-                ));
-                if error == TransportError::Closed || stop.wait_timeout(Duration::from_secs(1)) {
-                    break;
-                }
-                continue;
-            }
-        };
-        if running.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+    let ended = crate::accept_wait::accept_until_stopped(
+        &mut *listener,
+        &stop,
+        |error| {
             log(&format!(
-                "camera: refused a connection; {MAX_CONNECTIONS} are already open"
-            ));
-            connection.close();
-            continue;
-        }
-        running.fetch_add(1, Ordering::SeqCst);
-        let (cameras, news, build, counter, log) = (
-            Arc::clone(&cameras),
-            Arc::clone(&news),
-            build.clone(),
-            Arc::clone(&running),
-            Arc::clone(&log),
-        );
-        let spawned = thread::Builder::new()
-            .name("dsa-camera".into())
-            .spawn(move || {
-                let end = serve_connection(connection, cameras.as_ref(), &news, &build);
-                if let CameraEnd::Failed(why) = end {
-                    log(&format!("camera: a connection ended: {why}"));
-                }
-                counter.fetch_sub(1, Ordering::SeqCst);
-            });
-        if spawned.is_err() {
-            running.fetch_sub(1, Ordering::SeqCst);
-        }
+                "camera: the camera port took no connection: {error}"
+            ))
+        },
+        |mut connection, hold| {
+            if running.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                log(&format!(
+                    "camera: refused a connection; {MAX_CONNECTIONS} are already open"
+                ));
+                connection.close();
+                return;
+            }
+            running.fetch_add(1, Ordering::SeqCst);
+            let (cameras, news, build, counter, log) = (
+                Arc::clone(&cameras),
+                Arc::clone(&news),
+                build.clone(),
+                Arc::clone(&running),
+                Arc::clone(&log),
+            );
+            let spawned = thread::Builder::new()
+                .name("dsa-camera".into())
+                .spawn(move || {
+                    let _hold = hold;
+                    let end = serve_connection(connection, cameras.as_ref(), &news, &build);
+                    if let CameraEnd::Failed(why) = end {
+                        log(&format!("camera: a connection ended: {why}"));
+                    }
+                    counter.fetch_sub(1, Ordering::SeqCst);
+                });
+            if spawned.is_err() {
+                running.fetch_sub(1, Ordering::SeqCst);
+            }
+        },
+    );
+    if let Err(error) = ended {
+        log(&format!(
+            "camera: the camera port takes no more connections: none is open whose end could \
+             give back what it lacks ({error})"
+        ));
     }
 }
 
