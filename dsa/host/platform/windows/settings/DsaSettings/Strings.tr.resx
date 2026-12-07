@@ -137,7 +137,7 @@ Uygulama pencereleri kapanır. Başladıktan sonra uygulamaları yeniden açın.
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} başlamadı ({1}), bu nedenle yeniden Android {2} kullanılıyor.
-Android {0}, yeni bir derlemesi veya yeni bir DSA sürümü çıktığında ya da sürümünü yeniden seçtiğinizde veya Şimdi denetle'yi seçtiğinizde yeniden denenir.</value>
+Android {0} bu bilgisayarda tutulur ve yeni bir DSA sürümü başladığında ya da sürümünü yeniden seçtiğinizde veya Şimdi denetle'yi seçtiğinizde yeniden denenir. Yeni bir derlemesi çıkarsa onun yerine o denenir.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} başlamadı ({1}), bu nedenle yeniden Android {2} kullanılıyor.
@@ -159,6 +159,23 @@ Yeniden denemek için bir sürüm seçin veya Şimdi denetle'yi seçin (ya da ds
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
     <value>Android {0} bu bilgisayarda daha önce başlamadı ve yeniden deneniyor. DSA şimdi indiriyor ve Android bir sonraki başlatılışında kullanılacak; yeniden başarısız olursa DSA geri döner.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
+    <value>Android {0} bu bilgisayarda daha önce başlamadı ve yeniden deneniyor. Hâlâ bu bilgisayarda olduğundan Android bir sonraki başlatılışında kullanılacak; yeniden başarısız olursa DSA geri döner.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
+    <value>Android {0} başlamadı ({1}), bu nedenle yeniden Android {2} kullanılıyor.
+Android {0} bu bilgisayardan kaldırıldı. Yalnızca kendisi veya daha yeni bir derlemesi yeniden yüklendiğinde yeniden denenir: görüntü listesi onu sunduğu sürece DSA, yeni bir DSA sürümü başladığında veya sürümünü yeniden seçtiğinizde onu yeniden indirir.</value>
+  </data>
+  <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
+    <value>Android {0} başlamadı ({1}) ve yüklü başka bir görüntü yok.
+Varsa DSA başka bir görüntü indirir. Android {0} bu bilgisayardan kaldırıldı ve yalnızca kendisi veya daha yeni bir derlemesi yeniden yüklendiğinde yeniden denenir.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
+    <value>Android {0} denemede: Android onunla başlatmayı tamamladığında tutulur, başlamazsa geri alınır.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
+    <value>Android {0} denemede ve başlamadı ({1}). Android bir sonraki başlatılışında yeniden denenir ve daha yeni bir görüntü çıktığında onun yerini alır.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA şu sürüme güncellendi: {0}.</value>

@@ -137,7 +137,7 @@
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0}이(가) 시작하지 못해({1}) Android {2}을(를) 다시 씁니다.
-Android {0}은(는) 더 새 빌드나 새 DSA 버전이 나오거나, 그 버전을 다시 고르거나 지금 확인을 누르면 다시 시도합니다.</value>
+Android {0}은(는) 이 컴퓨터에 남겨 두며, 새 DSA 버전이 시작되거나 그 버전을 다시 고르거나 지금 확인을 누르면 다시 시도합니다. 더 새 빌드가 나오면 그것을 대신 시도합니다.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0}이(가) 시작하지 못해({1}) Android {2}을(를) 다시 씁니다.
@@ -159,6 +159,23 @@ Android {2}은(는) 아직 시작을 마치지 못했습니다({3}). Android를 
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
     <value>Android {0}은(는) 전에 이 컴퓨터에서 시작하지 못했으며 다시 시도합니다. DSA가 지금 내려받아 다음에 Android를 시작할 때 쓰고, 다시 실패하면 되돌립니다.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
+    <value>Android {0}은(는) 전에 이 컴퓨터에서 시작하지 못했으며 다시 시도합니다. 이 컴퓨터에 남아 있어 다음에 Android를 시작할 때 쓰고, 다시 실패하면 되돌립니다.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
+    <value>Android {0}이(가) 시작하지 못해({1}) Android {2}을(를) 다시 씁니다.
+Android {0}은(는) 이 컴퓨터에서 지웠습니다. 그 이미지나 더 새 빌드를 다시 설치해야 다시 시도합니다. 이미지 목록에 남아 있으면 새 DSA 버전이 시작되거나 그 버전을 다시 고를 때 DSA가 다시 내려받습니다.</value>
+  </data>
+  <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
+    <value>Android {0}이(가) 시작하지 못했고({1}) 설치된 다른 이미지가 없습니다.
+다른 이미지가 있으면 DSA가 내려받습니다. Android {0}은(는) 이 컴퓨터에서 지웠으며, 그 이미지나 더 새 빌드를 다시 설치해야 다시 시도합니다.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
+    <value>Android {0}을(를) 시험 중입니다. Android가 이 이미지로 시작을 마치면 계속 쓰고, 시작하지 못하면 되돌립니다.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
+    <value>시험 중인 Android {0}이(가) 시작하지 못했습니다({1}). 다음에 Android를 시작할 때 다시 시도하며, 더 새 이미지가 나오면 그것으로 바꿉니다.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA를 {0}(으)로 업데이트했습니다.</value>

@@ -137,7 +137,7 @@ Ses fenêtres d&apos;applications se ferment. Rouvrez les applications une fois 
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} n'a pas démarré ({1}), Android {2} est donc de nouveau utilisé.
-Android {0} sera réessayé dès qu'une build plus récente ou une nouvelle version de DSA sortira, ou lorsque vous choisirez de nouveau sa version ou sélectionnerez Rechercher maintenant.</value>
+Android {0} est conservé sur cet ordinateur et sera réessayé au démarrage d'une nouvelle version de DSA, ou lorsque vous choisirez de nouveau sa version ou sélectionnerez Rechercher maintenant. Si une build plus récente sort, c'est elle qui sera essayée à sa place.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} n'a pas démarré ({1}), Android {2} est donc de nouveau utilisé.
@@ -159,6 +159,23 @@ Pour réessayer, choisissez une version ou sélectionnez Rechercher maintenant (
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
     <value>Android {0} n'avait pas démarré sur cet ordinateur et est réessayé. DSA le télécharge maintenant, et il sera utilisé au prochain démarrage d'Android ; s'il échoue de nouveau, DSA revient en arrière.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
+    <value>Android {0} n'avait pas démarré sur cet ordinateur et est réessayé. Il est toujours sur cet ordinateur, il sera donc utilisé au prochain démarrage d'Android ; s'il échoue de nouveau, DSA revient en arrière.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
+    <value>Android {0} n'a pas démarré ({1}), Android {2} est donc de nouveau utilisé.
+Android {0} a été supprimé de cet ordinateur. Il ne sera réessayé que lorsque cette image ou une build plus récente sera de nouveau installée : tant que la liste des images la propose, DSA la télécharge de nouveau au démarrage d'une nouvelle version de DSA ou lorsque vous choisissez de nouveau sa version.</value>
+  </data>
+  <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
+    <value>Android {0} n'a pas démarré ({1}), et aucune autre image n'est installée.
+DSA télécharge une autre image s'il en existe une. Android {0} a été supprimé de cet ordinateur et ne sera réessayé que lorsque cette image ou une build plus récente sera de nouveau installée.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
+    <value>Android {0} est à l'essai : il est conservé une fois qu'Android a fini de démarrer avec lui, et annulé s'il ne démarre pas.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
+    <value>Android {0} est à l'essai et n'a pas démarré ({1}). Le prochain démarrage d'Android le réessaie, et une image plus récente le remplacera dès qu'il y en aura une.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA a été mis à jour vers {0}.</value>

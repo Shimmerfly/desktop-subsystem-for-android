@@ -137,7 +137,7 @@
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} が起動しなかったため ({1})、Android {2} を再び使っています。
-Android {0} は、その新しいビルドか DSA の新しいバージョンが出たとき、またはそのバージョンをもう一度選ぶか [今すぐ確認] を選んだときにもう一度試します。</value>
+Android {0} はこのコンピューターに残してあり、DSA の新しいバージョンが起動したとき、またはそのバージョンをもう一度選ぶか [今すぐ確認] を選んだときにもう一度試します。その新しいビルドが出たときは、代わりにそれを試します。</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} が起動しなかったため ({1})、Android {2} を再び使っています。
@@ -159,6 +159,23 @@ Android {2} はまだ起動を完了していません ({3})。Android を再び
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
     <value>Android {0} は以前このコンピューターで起動しなかったため、もう一度試します。DSA が今すぐダウンロードし、次に Android を開始するときに使います。再び失敗した場合は元に戻します。</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
+    <value>Android {0} は以前このコンピューターで起動しなかったため、もう一度試します。このコンピューターに残っているので、次に Android を開始するときに使います。再び失敗した場合は元に戻します。</value>
+  </data>
+  <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
+    <value>Android {0} が起動しなかったため ({1})、Android {2} を再び使っています。
+Android {0} はこのコンピューターから削除しました。もう一度試すのは、それかその新しいビルドが再びインストールされたときだけです。イメージ一覧にある間は、DSA の新しいバージョンが起動したときやそのバージョンをもう一度選んだときに DSA が再びダウンロードします。</value>
+  </data>
+  <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
+    <value>Android {0} が起動せず ({1})、ほかのイメージはインストールされていません。
+ほかのイメージがあれば DSA がダウンロードします。Android {0} はこのコンピューターから削除したため、それかその新しいビルドが再びインストールされたときだけもう一度試します。</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
+    <value>Android {0} を試用中です。Android がこのイメージで起動を終えると使い続け、起動しなければ元に戻します。</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
+    <value>試用中の Android {0} が起動しませんでした ({1})。次に Android を開始するときにもう一度試し、新しいイメージが出ればそれに置き換えます。</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA を {0} に更新しました。</value>

@@ -137,7 +137,7 @@ Its app windows close. Open the apps again once it has started.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} did not start ({1}), so Android {2} is in use again.
-Android {0} is tried again once a newer build of it or a new DSA version is out, or when you choose its version again or select Check now.</value>
+Android {0} is kept on this computer and tried again once a new DSA version starts, or when you choose its version again or select Check now. A newer build of it is tried in its place once one arrives.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} did not start ({1}), so Android {2} is in use again.
@@ -159,6 +159,23 @@ To try again, choose a version or select Check now (or run dsa android use {1}).
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
     <value>Android {0} did not start on this computer before and is tried again. DSA downloads it now, and it is used the next time Android starts; DSA goes back if it fails again.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
+    <value>Android {0} did not start on this computer before and is tried again. It is still on this computer, so it is used the next time Android starts; DSA goes back if it fails again.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
+    <value>Android {0} did not start ({1}), so Android {2} is in use again.
+Android {0} was removed from this computer. It is tried again only once it or a newer build of it is installed again: while the image list offers it, DSA downloads it again once a new DSA version starts or when you choose its version again.</value>
+  </data>
+  <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
+    <value>Android {0} did not start ({1}), and no other image is installed.
+DSA downloads another image if there is one. Android {0} was removed from this computer and is tried again only once it or a newer build of it is installed again.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
+    <value>Android {0} is on trial: it is kept once Android has finished starting from it, and undone if it does not start.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
+    <value>Android {0} is on trial and did not start ({1}). The next start of Android tries it again, and a newer image replaces it once one arrives.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA was updated to {0}.</value>

@@ -137,7 +137,7 @@ Jendela aplikasinya ditutup. Buka aplikasi lagi setelah Android selesai dimulai.
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} tidak dapat dimulai ({1}), jadi Android {2} digunakan lagi.
-Android {0} dicoba lagi setelah build yang lebih baru darinya atau versi DSA baru tersedia, atau saat Anda memilih versinya lagi atau memilih Periksa sekarang.</value>
+Android {0} disimpan di komputer ini dan dicoba lagi saat versi DSA baru dimulai, atau saat Anda memilih versinya lagi atau memilih Periksa sekarang. Jika build yang lebih baru darinya tersedia, build itu yang dicoba sebagai gantinya.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} tidak dapat dimulai ({1}), jadi Android {2} digunakan lagi.
@@ -159,6 +159,23 @@ Untuk mencoba lagi, pilih versi atau pilih Periksa sekarang (atau jalankan dsa a
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
     <value>Android {0} sebelumnya tidak dapat dimulai di komputer ini dan dicoba lagi. DSA mengunduhnya sekarang, dan versi ini digunakan saat Android dimulai berikutnya; jika gagal lagi, DSA kembali ke sebelumnya.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
+    <value>Android {0} sebelumnya tidak dapat dimulai di komputer ini dan dicoba lagi. Image ini masih ada di komputer ini, jadi digunakan saat Android dimulai berikutnya; jika gagal lagi, DSA kembali ke sebelumnya.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
+    <value>Android {0} tidak dapat dimulai ({1}), jadi Android {2} digunakan lagi.
+Android {0} telah dihapus dari komputer ini. Image ini hanya dicoba lagi setelah image ini atau build yang lebih baru darinya diinstal lagi: selama daftar image masih menawarkannya, DSA mengunduhnya lagi saat versi DSA baru dimulai atau saat Anda memilih versinya lagi.</value>
+  </data>
+  <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
+    <value>Android {0} tidak dapat dimulai ({1}), dan tidak ada image lain yang terinstal.
+DSA mengunduh image lain jika ada. Android {0} telah dihapus dari komputer ini dan hanya dicoba lagi setelah image ini atau build yang lebih baru darinya diinstal lagi.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
+    <value>Android {0} sedang dalam masa uji: image ini dipertahankan setelah Android selesai dimulai darinya, dan dibatalkan jika tidak dapat dimulai.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
+    <value>Android {0} sedang dalam masa uji dan tidak dapat dimulai ({1}). Android dimulai berikutnya akan mencobanya lagi, dan image yang lebih baru akan menggantikannya setelah tersedia.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA telah diperbarui ke {0}.</value>
