@@ -20,13 +20,21 @@ extern "C" {}
 #[link(name = "Metal", kind = "framework")]
 extern "C" {}
 
+// libdispatch and pthread, in libSystem. Every libdispatch function more than one part of the
+// host calls is declared here, once: two declarations of one C function with different Rust
+// types clash.
 extern "C" {
-    static _dispatch_main_q: c_void;
-    fn dispatch_async_f(
+    /// The main queue, which `dispatch_get_main_queue()` returns.
+    pub(crate) static _dispatch_main_q: c_void;
+    /// A global queue (`dispatch_queue_t`) of the quality of service `identifier`.
+    pub(crate) fn dispatch_get_global_queue(identifier: isize, flags: usize) -> *mut c_void;
+    pub(crate) fn dispatch_async_f(
         queue: *const c_void,
         context: *mut c_void,
-        work: extern "C" fn(*mut c_void),
+        work: unsafe extern "C" fn(*mut c_void),
     );
+    /// Releases a dispatch object (a queue, a source) the caller made.
+    pub(crate) fn dispatch_release(object: *mut c_void);
     fn pthread_main_np() -> i32;
 }
 
