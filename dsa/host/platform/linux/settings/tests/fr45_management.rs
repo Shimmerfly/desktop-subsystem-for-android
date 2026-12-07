@@ -139,7 +139,7 @@ fn fr45_the_install_policy_and_the_allowlist_change_through_dsa_settings() {
     let added = c
         .add_install_allowlist_entry(&format!("com.example.notes {CERT}"))
         .unwrap();
-    assert_eq!(added.install_allowlist, [entry.clone()]);
+    assert_eq!(added.install_allowlist, std::slice::from_ref(&entry));
     assert!(c
         .remove_install_allowlist_entry(&entry)
         .unwrap()
