@@ -381,7 +381,7 @@ struct FakeHostSettings {
     now: Arc<Mutex<SystemSettings>>,
     word: Arc<(Mutex<Word>, std::sync::Condvar)>,
     reads: Arc<std::sync::atomic::AtomicUsize>,
-    /// Rung after each read and as each wait begins.
+    /// Rung after each read, as each wait begins and as a wait goes to sleep.
     looked: Bell,
 }
 
@@ -390,6 +390,10 @@ struct Word {
     changed: bool,
     woken: bool,
     waits: usize,
+    /// The waker was used this many times.
+    wakes: usize,
+    /// A wait sleeps now, with no word of a change and no waker waiting for it.
+    asleep: bool,
 }
 
 impl FakeHostSettings {
@@ -407,6 +411,13 @@ impl FakeHostSettings {
     fn waits(&self) -> usize {
         self.word.0.lock().unwrap().waits
     }
+
+    /// Whether the follower sleeps on the source after its waker was used: the service's
+    /// watch began and woke it, and it went back to sleep with nothing left to hear.
+    fn asleep_after_a_wake(&self) -> bool {
+        let word = self.word.0.lock().unwrap();
+        word.asleep && word.wakes > 0
+    }
 }
 
 impl dsa_host_core::system_settings::SystemSettingsSource for FakeHostSettings {
@@ -422,7 +433,10 @@ impl dsa_host_core::system_settings::SystemSettingsSource for FakeHostSettings {
         word.waits += 1;
         self.looked.ring();
         while !word.changed && !word.woken {
+            word.asleep = true;
+            self.looked.ring();
             word = heard.wait(word).unwrap();
+            word.asleep = false;
         }
         word.woken = false;
         std::mem::take(&mut word.changed)
@@ -431,7 +445,9 @@ impl dsa_host_core::system_settings::SystemSettingsSource for FakeHostSettings {
         let word = Arc::clone(&self.word);
         dsa_transport::Closer::new(move || {
             let (word, heard) = &*word;
-            word.lock().unwrap().woken = true;
+            let mut word = word.lock().unwrap();
+            word.woken = true;
+            word.wakes += 1;
             heard.notify_all();
         })
     }
@@ -490,8 +506,15 @@ fn nfr3_the_settings_follower_waits_on_the_sources_word_and_nothing_else() {
     let follower = follow(&host, connector, &stop, Arc::clone(&lines));
     assert_eq!(android.settings(1)[0], seoul());
     // Settled: the follower waits on the source, and nothing wakes it while nothing changes.
-    wait_until(&host.looked, || host.waits() > 0);
-    assert!(host.waits() > 0, "the source was never waited on");
+    // Settled means asleep after the service's watch woke it to send the settings: the change
+    // made before it started and that wake are each heard by a wait of their own, and the
+    // settings reach Android before the follower goes back to its wait, so neither the send
+    // nor a wait begun before it says the follower sleeps.
+    wait_until(&host.looked, || host.asleep_after_a_wake());
+    assert!(
+        host.asleep_after_a_wake(),
+        "the source was never waited on after the settings were sent"
+    );
     let (reads, waits) = (host.reads(), host.waits());
     thread::sleep(Duration::from_millis(600));
     assert_eq!(host.reads(), reads, "read again without word of a change");
