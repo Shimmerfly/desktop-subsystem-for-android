@@ -291,8 +291,12 @@ mod tests {
         // -3 in 12 bits, shifted left 4: 0xFFD0.
         sample[0..2].copy_from_slice(&0xFFD0u16.to_le_bytes());
         sample[2..4].copy_from_slice(&0x1234u16.to_be_bytes());
+        // The quaternion takes 16 bytes, so it is aligned to 16: twelve bytes of padding
+        // follow a and b.
+        let q = l.fields.iter().find(|f| f.0 == "q").unwrap().1;
+        assert_eq!(q, 16);
         for (i, v) in [1i32, -2, 3, -4].iter().enumerate() {
-            sample[4 + i * 4..8 + i * 4].copy_from_slice(&v.to_le_bytes());
+            sample[q + i * 4..q + 4 + i * 4].copy_from_slice(&v.to_le_bytes());
         }
         assert_eq!(l.values(&sample, "a"), Some(vec![-3.0]));
         assert_eq!(l.values(&sample, "b"), Some(vec![f64::from(0x1234u16)]));
