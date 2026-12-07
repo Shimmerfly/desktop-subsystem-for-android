@@ -502,10 +502,13 @@ message GraphicsMemoryGrowth {
 
 // The answer to ListGraphicsMemory: the window's size, the cap (0 for none but the host's
 // memory), and every piece backed now. All three are 0 or empty while the caller's Android
-// runs without the window; `unavailable` then says why when something refused it this boot
-// (the host would not take the device the window comes through, say), in which case Android
-// started without it and host-visible memory is copied through the graphics stream. Empty
-// while the window is there, while Android is not running, and when the settings turn it off.
+// runs without the window, but the cap when its graphics memory goes through shared memory
+// regions of a fixed size instead: the renderer hands those out without asking the service,
+// so it keeps to the cap there itself. `unavailable` then says why when something refused the
+// window this boot (the host would not take the device the window comes through, say), in
+// which case Android started without it and host-visible memory goes through those regions,
+// or is copied through the graphics stream when there are none. Empty while the window is
+// there, while Android is not running, and when the settings turn it off.
 message GraphicsMemoryPieces {
   uint64 window = 1;
   uint64 cap = 2;

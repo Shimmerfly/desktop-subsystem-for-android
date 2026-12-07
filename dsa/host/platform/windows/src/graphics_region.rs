@@ -516,6 +516,8 @@ mod system {
         _grants: PictureSection,
         _data: PictureSection,
         pub id: u64,
+        /// The data window the regions were made for, whose cap the renderer keeps to in them.
+        pub window: DataWindow,
     }
 
     impl FixedGraphicsSections {
@@ -559,6 +561,7 @@ mod system {
                 id: grants.id,
                 _grants: grants,
                 _data: data,
+                window: region.window,
             })
         }
     }

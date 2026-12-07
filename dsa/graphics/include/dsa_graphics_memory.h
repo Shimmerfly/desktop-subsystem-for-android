@@ -223,7 +223,8 @@ enum class GrantRefusal {
     NotRefused,
     NoRegion,      // the renderer has no window (the service made none, or it is off)
     TooLarge,      // larger than the window
-    Full,          // no free range of the window is long enough, or every entry is in use
+    Full,          // under any cap, no free range of the window is long enough, or every entry
+                   // is in use
     CommitFailed,  // the host would not commit the memory (its commit limit is reached)
     CapReached,    // the cap the user's settings set is reached
     GrowFailed,    // the platform could not back the memory for another reason
@@ -238,7 +239,8 @@ inline const char* grantRefusalText(GrantRefusal why) {
         case GrantRefusal::TooLarge:
             return "the allocation is larger than the memory shared with the guest can be";
         case GrantRefusal::Full:
-            return "the memory shared with the guest has no free range or entry left for it";
+            return "the memory shared with the guest has no free range long enough for it, or no "
+                   "entry left, though it holds less than any cap set in the settings";
         case GrantRefusal::CommitFailed:
             return "the host would not commit more memory to share with the guest (its commit "
                    "limit is reached)";
@@ -289,7 +291,9 @@ class GraphicsMemory {
     // `grantsLength` bytes) and the release slots (`slots`, `slotsLength`), of which the first
     // `tableUnits` units are backed and mapped, and of the window (`window`, `windowLength`
     // bytes). `cap` is the cap the user's settings set on what the window holds, in bytes, or
-    // 0 for none; a window that holds the cap's layout (capLayoutBytes) is handed out by it.
+    // 0 for none: a grant that would take what is held past it is refused for the cap, in a
+    // window and in a fixed region alike, and a window that holds the cap's layout
+    // (capLayoutBytes) is handed out by it.
     // `pieces` offsets and lengths are the pieces the platform backs now, from a
     // renderer before this one. Every grant that renderer wrote is revoked; the pieces the
     // guest no longer holds are dropped at once, and the others once it lets them go, and so
@@ -305,18 +309,26 @@ class GraphicsMemory {
                 void* context, const char** failure = nullptr) {
         if (failure) *failure = "the memory the service shares is not a grants table this "
                                 "renderer knows";
-        const uint64_t maxUnits = windowLength ? tableUnitsMax(windowLength) : 0;
         if (!grants || !slots || !window || windowLength == 0 ||
-            windowLength % kGraphicsGranule != 0 || tableUnits == 0 || tableUnits > maxUnits ||
-            grantsLength < maxUnits * kUnitTableBytes || slotsLength < maxUnits * kUnitSlotBytes ||
+            windowLength % kGraphicsGranule != 0 || tableUnits == 0 ||
+            grantsLength < kGrantsHeaderBytes ||
             std::memcmp(grants, kGrantsMagic, sizeof(kGrantsMagic)) != 0 ||
             sharedLoad(grants + kGrantsDataLengthAt) != windowLength ||
             sharedLoad(grants + kGrantsGranuleAt) != kGraphicsGranule) {
             return false;
         }
         // A host that names fixed regions puts the release slots at the start of the data
-        // region: whole granules there, which are never granted.
+        // region: whole granules there, which are never granted. Its table has every unit those
+        // slots cover from the start, which is more than a region under 512 MiB needs (one), so
+        // there the table is as many units as it is handed; a window's table may grow only to
+        // what the window needs.
         const uint64_t ackBytes = sharedLoad(grants + kGrantsAckBytesAt);
+        const uint64_t windowUnits = tableUnitsMax(windowLength);
+        const uint64_t maxUnits = ackBytes && tableUnits > windowUnits ? tableUnits : windowUnits;
+        if (tableUnits > maxUnits || grantsLength < maxUnits * kUnitTableBytes ||
+            slotsLength < maxUnits * kUnitSlotBytes) {
+            return false;
+        }
         if (ackBytes % kGraphicsGranule != 0 || ackBytes >= windowLength) return false;
         detach();
         std::vector<std::pair<uint64_t, uint64_t>> drops;
@@ -428,8 +440,11 @@ class GraphicsMemory {
                 std::lock_guard<std::mutex> lock(mMutex);
                 if (!mWindow) {
                     refusal = GrantRefusal::NoRegion;
-                } else if (mCap && length > mCap) {
-                    // Never under the cap, whatever else the window holds.
+                } else if (mCap && (length > mCap || mTaken > mCap - length)) {
+                    // It would take what the window holds past the cap: refused for the cap,
+                    // wherever a free range lies. A fixed region has no service that checks the
+                    // cap, and may be larger than it (it is made in whole shared region units),
+                    // so this is what keeps it there.
                     refusal = GrantRefusal::CapReached;
                 } else if (size > mWindowLength || length > mWindowLength) {
                     refusal = GrantRefusal::TooLarge;
@@ -437,12 +452,10 @@ class GraphicsMemory {
                     // Every entry is in use: the table grows by a unit, then this tries again.
                     unit = mUnits;
                 } else if (!takeRangeLocked(length, &offset)) {
-                    // With the cap's layout, a grant that fits under the cap always finds a
-                    // range, so none means it would take what the window holds past the cap.
-                    // In a window too small for the layout, a range can also be missing below
-                    // the cap, and that is said as it is.
-                    refusal = mCap && mTaken + length > mCap ? GrantRefusal::CapReached
-                                                             : GrantRefusal::Full;
+                    // Under the cap. With the cap's layout a grant under the cap always finds a
+                    // range, so this is a window or a fixed region too small for the layout,
+                    // whose free ranges are all shorter than the grant: said as it is.
+                    refusal = GrantRefusal::Full;
                 } else {
                     slot = takeSlotLocked();
                 }

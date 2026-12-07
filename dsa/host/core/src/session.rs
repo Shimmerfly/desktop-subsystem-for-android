@@ -557,6 +557,15 @@ pub trait GuestLauncher: Send + 'static {
         None
     }
 
+    /// The data window the running guest's graphics memory was configured with, when it goes
+    /// through fixed regions (`crate::graphics_memory::fixed_regions`) instead of a window that
+    /// grows and shrinks: the renderer hands those regions out itself, without asking the
+    /// service, so it is told the cap the settings set from this. None by default, while the
+    /// guest has a window, and while its graphics memory goes through neither.
+    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
+        None
+    }
+
     /// A device the launcher leaves out of every boot for now, and why, as a sentence the status
     /// shows until a start no longer leaves it out (see `crate::device_crash`). The session asks
     /// after each start. None by default, and while nothing is left out.
@@ -887,11 +896,13 @@ pub trait MemoryResizer: Send + 'static {
 pub type DeviceNameSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 /// The running VM's graphics memory: its window when it has one, and why not when something
-/// refused it this boot.
+/// refused it this boot; and, when it goes through fixed regions instead, the data window those
+/// were made for, whose cap the renderer keeps to.
 #[derive(Default)]
 struct RunningGraphicsMemory {
     window: Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>>,
     unavailable: Option<String>,
+    fixed: Option<crate::graphics_memory::DataWindow>,
 }
 
 struct Shared {
@@ -3277,6 +3288,17 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .unavailable
             .clone()
+    }
+
+    /// The data window the running VM's graphics memory was configured with, when it goes
+    /// through fixed regions instead of a window: the renderer keeps to its cap there itself.
+    /// None while the VM has a window, while it has neither, and while it is not running.
+    pub fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
+        self.shared
+            .graphics_memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .fixed
     }
 
     /// Records the host's system settings (time zone, languages, regional format, theme and
@@ -7982,6 +8004,7 @@ impl Worker {
             .unwrap_or_else(|e| e.into_inner()) = RunningGraphicsMemory {
             window: self.launcher.graphics_memory(),
             unavailable: self.launcher.graphics_memory_unavailable(),
+            fixed: self.launcher.fixed_graphics_memory(),
         };
         self.shared.set_vm_id(self.launcher.vm_id());
         self.memory_generation = self.memory_generation.wrapping_add(1);

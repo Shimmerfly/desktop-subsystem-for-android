@@ -774,6 +774,101 @@ fn pr7_a_refused_device_still_runs_android_with_the_copy_path_and_records_no_fai
     session.stop();
 }
 
+/// A VM whose host refused the graphics memory device this boot, so its graphics memory goes
+/// through fixed regions made for `window` instead.
+struct FixedRegionsLauncher {
+    window: DataWindow,
+}
+
+const FIXED_INSTEAD: &str = "Android did not start with the device it comes through (refused); \
+                             host-visible graphics memory goes through shared memory of a fixed \
+                             size instead";
+
+impl dsa_host_core::session::GuestLauncher for FixedRegionsLauncher {
+    fn start(&mut self, _: &dsa_protocol::auth::BootSecret) -> Result<(), String> {
+        Ok(())
+    }
+    fn stop(&mut self, _: std::time::Duration) -> Result<(), String> {
+        Ok(())
+    }
+    fn vm_id(&self) -> Option<String> {
+        Some("a3c1e2f0-0000-4000-8000-000000000002".into())
+    }
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        Some(FIXED_INSTEAD.into())
+    }
+    fn fixed_graphics_memory(&self) -> Option<DataWindow> {
+        Some(self.window)
+    }
+}
+
+/// What the renderer lists for a VM whose graphics memory goes through fixed regions made for
+/// `window`, once the VM runs.
+fn listed_with_fixed_regions(window: DataWindow) -> dsa_host_core::host_api::GraphicsMemoryList {
+    use dsa_host_core::handshake::ControlHandshake;
+    use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid};
+    use dsa_host_core::host_api_conformance::RunningService;
+    use dsa_host_core::session::{Session, SessionConfig};
+    use std::time::{Duration, Instant};
+    const WAIT: Duration = Duration::from_secs(10);
+
+    let (control, _guest) = dsa_transport::memory::pair();
+    let session = Arc::new(Session::new(
+        FixedRegionsLauncher { window },
+        Box::new(control),
+        ControlHandshake::new("dsa-host test", WAIT),
+        SessionConfig {
+            connect_timeout: WAIT,
+            stop_timeout: WAIT,
+            ..SessionConfig::default()
+        },
+    ));
+    let android = session.clone();
+    let (listener, mut connector) = dsa_transport::local::pair();
+    let _service = RunningService::start(
+        Box::new(listener),
+        Arc::new(PerUser::new(move |_: &str| {
+            Ok(android.clone() as Arc<dyn UserAndroid>)
+        })),
+    );
+    session.start();
+    let deadline = Instant::now() + WAIT;
+    while session.vm_id().is_none() {
+        assert!(Instant::now() < deadline, "the VM never ran");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(session.graphics_memory().is_none());
+    assert_eq!(session.fixed_graphics_memory(), Some(window));
+    let mut client = HostApiClient::connect(&mut connector, "test", WAIT).unwrap();
+    let list = client.list_graphics_memory().unwrap();
+    session.stop();
+    list
+}
+
+// With fixed regions the renderer hands the data region out itself, without asking the service,
+// so it must know the cap to refuse a grant past it for the cap. The service listed nothing for a
+// VM without the device's window, so the renderer took the cap for 0 and logged a refusal at the
+// end of the region as "no free range" (83a9ffcde, #1264).
+#[test]
+fn pr7_with_fixed_regions_the_renderer_is_told_the_cap_the_settings_set() {
+    let capped = data_window(Some(768), 32 * GIB).unwrap();
+    let list = listed_with_fixed_regions(capped);
+    assert_eq!(list.cap, 768 * MIB);
+    // No window and no piece the service backs: the regions are the VM's, not pieces of it.
+    assert_eq!(list.window, 0);
+    assert!(list.pieces.is_empty() && list.table_units.is_empty());
+    assert_eq!(list.unavailable.as_deref(), Some(FIXED_INSTEAD));
+    // A cap that is not whole granules is told as the service keeps it, in whole granules.
+    let odd = data_window(Some(100), 32 * GIB).unwrap();
+    assert_eq!(listed_with_fixed_regions(odd).cap, odd.cap_bytes.unwrap());
+    // A cap past what the fixed data region can be is still the cap the renderer keeps to: the
+    // region, not the cap, then refuses what does not fit in it.
+    let large = data_window(Some(4096), 32 * GIB).unwrap();
+    assert_eq!(listed_with_fixed_regions(large).cap, 4096 * MIB);
+    // No cap: none is told.
+    assert_eq!(listed_with_fixed_regions(no_cap(32 * GIB)).cap, 0);
+}
+
 // Hyper-V's virtual PCI bus (vmvpci.dll 10.0.26100.9818) ends the VM's worker process when the
 // guest turns the device's memory space on while the device host has a range in its bars: it
 // lays every range over every bar before it marks the bars as decoding, finds none of them, and

@@ -1522,6 +1522,15 @@ impl GuestLauncher for AndroidVmLauncher {
         self.graphics_unavailable.clone()
     }
 
+    /// The data window the running VM's fixed graphics memory regions were made for, while the
+    /// graphics memory goes through them instead of the device.
+    fn fixed_graphics_memory(&self) -> Option<dsa_host_core::graphics_memory::DataWindow> {
+        self.system
+            .as_ref()
+            .and(self.fixed_graphics.as_ref())
+            .map(|sections| sections.window)
+    }
+
     /// The service's view of the print documents' section, while HCS has said where the VM sees
     /// it: the guest is told of it only then.
     fn print_region(&self) -> Option<std::sync::Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
