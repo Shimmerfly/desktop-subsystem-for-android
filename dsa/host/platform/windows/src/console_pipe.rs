@@ -4,20 +4,20 @@
 //! HCS opens the pipe named in the VM's `ComPorts` as a client when the VM starts, so the
 //! host creates the server end first, as WSL does for its debug console. One thread per boot
 //! waits for that connection and appends everything read to the [`ConsoleLog`]. The thread
-//! ends when the VM closes the pipe (it has exited) or when the capture is finished; every
-//! wait in it is short, so it never holds up a stop, and nothing it meets ends the service.
+//! ends when the VM closes the pipe (it has exited) or when the capture is finished. Every
+//! wait in it sleeps on the pipe and on the capture's stop event together, so finishing ends
+//! it at once, and nothing it meets ends the service.
 
 use std::io::{self, Read};
+use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use dsa_transport::stream::StreamSocket;
 use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HLOCAL, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    LocalFree, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -34,7 +34,8 @@ use windows_sys::Win32::System::Threading::WaitForSingleObject;
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use crate::console_log::ConsoleLog;
-use crate::pipe::{millis, new_event, wide, OwnedHandle, PipeStream};
+use crate::pipe::{new_event, wide, OwnedHandle, PipeStream};
+use crate::stop_event::{deadline_after, wait_until_deadline, StopEvent, Woken};
 use dsa_host_core::boot_signs::BootSigns;
 
 /// Who may open the console pipe: SYSTEM and administrators, and the VM worker processes
@@ -43,43 +44,19 @@ use dsa_host_core::boot_signs::BootSigns;
 /// it.
 pub const CONSOLE_PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;S-1-5-83-0)";
 
-/// How often the thread checks whether it should end.
-const POLL: Duration = Duration::from_millis(200);
+/// The longest a finish waits for the thread once it was told to stop. The thread wakes for
+/// the stop at once, so this bound is only met when something is broken; then the thread is
+/// left to end on its own and never blocks the caller.
+const STOP_LIMIT: Duration = Duration::from_secs(1);
 const BUFFER_SIZE: u32 = 64 * 1024;
-
-/// Set by the thread when it ends, however it ends.
-#[derive(Default)]
-struct Done {
-    done: Mutex<bool>,
-    changed: Condvar,
-}
-
-impl Done {
-    fn wait(&self, timeout: Duration) -> bool {
-        let done = self.done.lock().unwrap_or_else(|e| e.into_inner());
-        let (done, _) = self
-            .changed
-            .wait_timeout_while(done, timeout, |done| !*done)
-            .unwrap_or_else(|e| e.into_inner());
-        *done
-    }
-}
-
-/// Marks the thread done when dropped, so a panic in it still counts as ending.
-struct DoneOnDrop(Arc<Done>);
-
-impl Drop for DoneOnDrop {
-    fn drop(&mut self) {
-        *self.0.done.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        self.0.changed.notify_all();
-    }
-}
 
 /// One boot's console capture: the pipe's server end and the thread reading it.
 pub struct ConsoleCapture {
     log: Arc<Mutex<ConsoleLog>>,
-    stop: Arc<AtomicBool>,
-    done: Arc<Done>,
+    /// Set when the capture is finished: the thread's wait for the VM, or its read, ends at
+    /// once.
+    stop: Arc<StopEvent>,
+    /// `None` once joined.
     thread: Option<JoinHandle<()>>,
 }
 
@@ -136,7 +113,7 @@ fn create_server(pipe: &str, sddl: &str) -> io::Result<OwnedHandle> {
 }
 
 /// Waits for the VM to open the pipe. Returns false if `stop` was set first.
-fn wait_for_client(server: &OwnedHandle, stop: &AtomicBool) -> io::Result<bool> {
+fn wait_for_client(server: &OwnedHandle, stop: &StopEvent) -> io::Result<bool> {
     let event = new_event()?;
     // SAFETY: OVERLAPPED is plain data; zero is its documented initial state.
     let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
@@ -152,33 +129,37 @@ fn wait_for_client(server: &OwnedHandle, stop: &AtomicBool) -> io::Result<bool> 
         Some(ERROR_IO_PENDING) => {}
         _ => return Err(error),
     }
-    loop {
-        // SAFETY: a valid event.
-        let waited = unsafe { WaitForSingleObject(event.0, millis(Some(POLL))) };
-        if waited == WAIT_OBJECT_0 {
-            let mut ignored = 0u32;
-            // SAFETY: the operation has completed.
-            if unsafe { GetOverlappedResult(server.0, &overlapped, &mut ignored, 0) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            return Ok(true);
+    // Sleeps until the VM connects or the capture is finished; nothing else wakes it.
+    let woken = match stop.wait_with(event.0, None) {
+        Ok(woken) => woken,
+        Err(error) => {
+            cancel_connect(server, &overlapped);
+            return Err(error);
         }
-        if waited != WAIT_TIMEOUT {
-            return Err(io::Error::last_os_error());
-        }
-        if stop.load(Ordering::Relaxed) {
-            let mut ignored = 0u32;
-            // SAFETY: cancels this operation and waits for it, so the OVERLAPPED is free.
-            unsafe {
-                CancelIoEx(server.0, &overlapped);
-                GetOverlappedResult(server.0, &overlapped, &mut ignored, 1);
-            }
-            return Ok(false);
-        }
+    };
+    if woken != Woken::Signalled {
+        cancel_connect(server, &overlapped);
+        return Ok(false);
+    }
+    let mut ignored = 0u32;
+    // SAFETY: the operation has completed.
+    if unsafe { GetOverlappedResult(server.0, &overlapped, &mut ignored, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+/// Cancels the pending connect on `server` and waits for it, so its OVERLAPPED is free.
+fn cancel_connect(server: &OwnedHandle, overlapped: &OVERLAPPED) {
+    let mut ignored = 0u32;
+    // SAFETY: cancels exactly this operation, then waits for it to finish.
+    unsafe {
+        CancelIoEx(server.0, overlapped);
+        GetOverlappedResult(server.0, overlapped, &mut ignored, 1);
     }
 }
 
-fn run(server: OwnedHandle, log: Arc<Mutex<ConsoleLog>>, stop: Arc<AtomicBool>) {
+fn run(server: OwnedHandle, log: Arc<Mutex<ConsoleLog>>, stop: Arc<StopEvent>) {
     let note = |text: &str| {
         log.lock().unwrap_or_else(|e| e.into_inner()).note(text);
     };
@@ -187,25 +168,20 @@ fn run(server: OwnedHandle, log: Arc<Mutex<ConsoleLog>>, stop: Arc<AtomicBool>) 
         Ok(false) => return note("the Android VM never opened its console"),
         Err(error) => return note(&format!("waiting for the Android VM's console: {error}")),
     }
-    let mut stream = match PipeStream::new(server) {
+    // Each read sleeps until the VM writes, closes its end, or the capture is finished.
+    let mut stream = match PipeStream::with_stop(server, stop) {
         Ok(stream) => stream,
         Err(error) => return note(&format!("reading the Android VM's console: {error}")),
     };
-    let _ = stream.set_read_timeout(Some(POLL));
     let mut buffer = vec![0u8; BUFFER_SIZE as usize];
     loop {
         match stream.read(&mut buffer) {
-            // The VM closed its end: it has exited.
+            // The VM closed its end (it has exited), or the capture was finished.
             Ok(0) => return,
             Ok(read) => log
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .record(&buffer[..read]),
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-                if stop.load(Ordering::Relaxed) {
-                    return;
-                }
-            }
             Err(error) => return note(&format!("reading the Android VM's console: {error}")),
         }
     }
@@ -233,17 +209,16 @@ impl ConsoleCapture {
             Ok(server) => server,
             Err(error) => return Err(Box::new((error, log))),
         };
+        let stop = match StopEvent::new() {
+            Ok(stop) => stop,
+            Err(error) => return Err(Box::new((error, log))),
+        };
         let log = Arc::new(Mutex::new(log));
-        let stop = Arc::new(AtomicBool::new(false));
-        let done = Arc::new(Done::default());
         let spawned = {
-            let (log, stop, done) = (Arc::clone(&log), Arc::clone(&stop), Arc::clone(&done));
+            let (log, stop) = (Arc::clone(&log), Arc::clone(&stop));
             thread::Builder::new()
                 .name("dsa-console".into())
-                .spawn(move || {
-                    let _done = DoneOnDrop(done);
-                    run(server, log, stop);
-                })
+                .spawn(move || run(server, log, stop))
         };
         let thread = match spawned {
             Ok(thread) => thread,
@@ -258,19 +233,32 @@ impl ConsoleCapture {
         Ok(ConsoleCapture {
             log,
             stop,
-            done,
             thread: Some(thread),
         })
     }
 
+    /// Whether the thread has ended by `deadline`, waiting on the thread itself, which Windows
+    /// signals when it exits however it ends (a panic too).
+    fn ended_by(&self, deadline: Option<Instant>) -> bool {
+        let Some(thread) = &self.thread else {
+            return true;
+        };
+        let handle = thread.as_raw_handle() as HANDLE;
+        let waited = wait_until_deadline(deadline, |millis| {
+            // SAFETY: the thread's handle, which stays open while its JoinHandle lives.
+            unsafe { WaitForSingleObject(handle, millis) }
+        });
+        waited == WAIT_OBJECT_0
+    }
+
     /// Ends the capture. Waits up to `drain` for the VM's end of the pipe to close, so the
-    /// last output is kept, then tells the thread to stop, which it does within a fraction
-    /// of a second. Returns whether the thread has ended; one that has not is left to end
-    /// on its own and never blocks the caller.
+    /// last output is kept, then tells the thread to stop, which wakes it at once. Returns
+    /// whether the thread has ended; one that has not (only something broken keeps it past
+    /// [`STOP_LIMIT`]) is left to end on its own and never blocks the caller.
     pub fn finish(&mut self, drain: Duration) -> bool {
-        if !self.done.wait(drain) {
-            self.stop.store(true, Ordering::Relaxed);
-            if !self.done.wait(POLL * 5) {
+        if !self.ended_by(deadline_after(Some(drain))) {
+            self.stop.set();
+            if !self.ended_by(deadline_after(Some(STOP_LIMIT))) {
                 return false;
             }
         }
@@ -282,7 +270,7 @@ impl ConsoleCapture {
 
     /// Whether the thread has ended: the VM closed the pipe, or the capture was finished.
     pub fn ended(&self) -> bool {
-        self.done.wait(Duration::ZERO)
+        self.ended_by(Some(Instant::now()))
     }
 
     /// The last non-empty console lines of this boot.
