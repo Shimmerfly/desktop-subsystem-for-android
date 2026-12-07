@@ -104,8 +104,10 @@ class PointerCapturePatchTests(unittest.TestCase):
             self.assertIn(extra, receiver)
         # Registered for the system's broadcast alone: not exported, and the sender must hold the
         # permission the patch also asks of the receiver.
-        self.assertIn("Context.RECEIVER_NOT_EXPORTED", receiver)
-        self.assertIn("android.Manifest.permission.INJECT_EVENTS", receiver)
+        # The SDK hides INJECT_EVENTS' constant, so the agent names the permission itself.
+        self.assertIn('private const val INJECT_EVENTS = "android.permission.INJECT_EVENTS"', receiver)
+        self.assertRegex(receiver, r"registerReceiver\(\s*receiver,\s*IntentFilter\(ACTION\),\s*"
+                                   r"INJECT_EVENTS,\s*null,\s*Context\.RECEIVER_NOT_EXPORTED,?\s*\)")
         manifest = (REPO / MANIFEST).read_text(encoding="utf-8")
         self.assertIn('<uses-permission android:name="android.permission.INJECT_EVENTS" />', manifest)
         # The agent releases a capture through InputManager.requestPointerCapture(IBinder, int),
