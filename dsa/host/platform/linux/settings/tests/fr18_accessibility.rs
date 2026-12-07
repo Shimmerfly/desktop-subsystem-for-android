@@ -124,7 +124,11 @@ fn fr18_repeated_item_buttons_name_their_item() {
         "item_button(&tr(\"Open\"), &app.label)",
         "item_button(&tr(\"Stop\"), &app.label)",
         "item_button(&tr(\"Remove\"), &widget.label)",
-        "item_button(&tr(\"Add to desktop\"), &offer.label)",
+        // A widget is added to the desktop, or to the stack being made: either label names
+        // the widget.
+        "item_button(&label, &offer.label)",
+        "tr(\"Add to desktop\")",
+        "tr(\"Add to stack\")",
     ] {
         assert!(apps.contains(wanted), "apps.rs has no {wanted}");
     }
