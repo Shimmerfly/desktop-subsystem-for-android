@@ -81,6 +81,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::accept_wait::accept_until_stopped;
 use dsa_host_core::android_presence::SharedPresence;
 use dsa_host_core::app_audio::{self, AppStream, AppVolumes};
 use dsa_host_core::audio::{serve_port as serve_audio_port, AudioDevice, AUDIO_PORT};
@@ -95,7 +96,7 @@ use dsa_host_core::host_api::{HostApiClient, StatusNews};
 use dsa_host_core::memory::{IdleTrim, IDLE_TRIM_DELAY};
 use dsa_host_core::session::SessionState;
 use dsa_transport::local::PeerIgnoringListener;
-use dsa_transport::{Connector, Listener, Stop, TransportError};
+use dsa_transport::{Connector, Listener, Stop};
 
 use self::adapter::{DisplayPresenter, DisplaySink};
 use self::frames::FrameRouter;
@@ -764,16 +765,25 @@ impl Compositor {
                 let Some(mut cmd_listener) = cmd_listener else {
                     return;
                 };
-                let _closing = cmd_stop.close_on_stop(cmd_listener.closer());
-                while !cmd_stop.is_stopped() {
-                    match cmd_listener.accept(None) {
-                        Ok(conn) => {
-                            let renderer = Arc::clone(&cmd_renderer);
-                            let tracker = Arc::clone(&cmd_tracker);
-                            let logger = cmd_logger.clone();
+                // After a failure the port sleeps until the VM changes, one of its streams
+                // ends, or the stop, whichever comes first; never on a timer.
+                let ended = accept_until_stopped(
+                    &mut cmd_listener,
+                    &cmd_stop,
+                    |e| {
+                        if let Some(log) = &cmd_logger {
+                            log.log(&format!("command stream accept error: {e}"));
+                        }
+                    },
+                    |conn, hold| {
+                        let renderer = Arc::clone(&cmd_renderer);
+                        let tracker = Arc::clone(&cmd_tracker);
+                        let logger = cmd_logger.clone();
 
-                            let _ = thread::Builder::new().name("dsa-stream-cmd".into()).spawn(
-                                move || {
+                        let _ =
+                            thread::Builder::new()
+                                .name("dsa-stream-cmd".into())
+                                .spawn(move || {
                                     tracker.stream_started(GraphicsStreamKind::Command);
                                     if let Err(e) =
                                         renderer.serve_stream(GraphicsStreamKind::Command, conn)
@@ -783,21 +793,14 @@ impl Compositor {
                                         }
                                     }
                                     tracker.stream_ended(GraphicsStreamKind::Command);
-                                },
-                            );
-                        }
-                        Err(_) if cmd_stop.is_stopped() => break,
-                        Err(e) => {
-                            if let Some(log) = &cmd_logger {
-                                log.log(&format!("command stream accept error: {e}"));
-                            }
-                            if e == TransportError::Closed
-                                || cmd_stop.wait_timeout(Duration::from_millis(50))
-                            {
-                                break;
-                            }
-                        }
-                    }
+                                    drop(hold);
+                                });
+                    },
+                );
+                if let (Err(e), Some(log)) = (ended, &cmd_logger) {
+                    log.log(&format!(
+                        "the command stream takes no more connections: {e}"
+                    ));
                 }
             })
             .expect("spawning compositor command thread");
@@ -814,40 +817,38 @@ impl Compositor {
                 let Some(mut proc_listener) = proc_listener else {
                     return;
                 };
-                let _closing = proc_stop.close_on_stop(proc_listener.closer());
-                while !proc_stop.is_stopped() {
-                    match proc_listener.accept(None) {
-                        Ok(conn) => {
-                            let renderer = Arc::clone(&proc_renderer);
-                            let tracker = Arc::clone(&proc_tracker);
-                            let logger = proc_logger.clone();
+                // As for the command stream.
+                let ended = accept_until_stopped(
+                    &mut proc_listener,
+                    &proc_stop,
+                    |e| {
+                        if let Some(log) = &proc_logger {
+                            log.log(&format!("process pipe accept error: {e}"));
+                        }
+                    },
+                    |conn, hold| {
+                        let renderer = Arc::clone(&proc_renderer);
+                        let tracker = Arc::clone(&proc_tracker);
+                        let logger = proc_logger.clone();
 
-                            let _ = thread::Builder::new().name("dsa-stream-pipe".into()).spawn(
-                                move || {
-                                    tracker.stream_started(GraphicsStreamKind::ProcessPipe);
-                                    if let Err(e) =
-                                        renderer.serve_stream(GraphicsStreamKind::ProcessPipe, conn)
-                                    {
-                                        if let Some(log) = logger {
-                                            log.log(&format!("error serving process pipe: {e}"));
-                                        }
+                        let _ = thread::Builder::new().name("dsa-stream-pipe".into()).spawn(
+                            move || {
+                                tracker.stream_started(GraphicsStreamKind::ProcessPipe);
+                                if let Err(e) =
+                                    renderer.serve_stream(GraphicsStreamKind::ProcessPipe, conn)
+                                {
+                                    if let Some(log) = logger {
+                                        log.log(&format!("error serving process pipe: {e}"));
                                     }
-                                    tracker.stream_ended(GraphicsStreamKind::ProcessPipe);
-                                },
-                            );
-                        }
-                        Err(_) if proc_stop.is_stopped() => break,
-                        Err(e) => {
-                            if let Some(log) = &proc_logger {
-                                log.log(&format!("process pipe accept error: {e}"));
-                            }
-                            if e == TransportError::Closed
-                                || proc_stop.wait_timeout(Duration::from_millis(50))
-                            {
-                                break;
-                            }
-                        }
-                    }
+                                }
+                                tracker.stream_ended(GraphicsStreamKind::ProcessPipe);
+                                drop(hold);
+                            },
+                        );
+                    },
+                );
+                if let (Err(e), Some(log)) = (ended, &proc_logger) {
+                    log.log(&format!("the process pipe takes no more connections: {e}"));
                 }
             })
             .expect("spawning compositor process pipe thread");

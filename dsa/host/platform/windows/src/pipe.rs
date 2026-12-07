@@ -123,11 +123,17 @@ fn closed_by_closer() -> io::Error {
 
 impl PipeStream {
     pub(crate) fn new(handle: OwnedHandle) -> io::Result<PipeStream> {
+        PipeStream::with_stop(handle, StopEvent::new()?)
+    }
+
+    /// A stream whose waits end when `stop` is set, as they do when its closer is used, for a
+    /// thread that already sleeps on that event for another reason.
+    pub(crate) fn with_stop(handle: OwnedHandle, stop: Arc<StopEvent>) -> io::Result<PipeStream> {
         Ok(PipeStream {
             handle: Some(handle),
             event: new_event()?,
             read_timeout: None,
-            stop: StopEvent::new()?,
+            stop,
         })
     }
 
@@ -619,8 +625,8 @@ impl PipeStarts {
         })
     }
 
-    /// Waits for the listening event, the stop, or `deadline` (never, when `None`). True when
-    /// the pipe may listen now.
+    /// Waits for the listening event, the stop, or `deadline` (never, when `None`), and does not
+    /// return false before the deadline. True when the pipe may listen now.
     fn wait_for(&mut self, stop: &dsa_transport::Stop, deadline: Option<Instant>) -> bool {
         let wait_out = |stop: &dsa_transport::Stop| match deadline {
             Some(deadline) => {
@@ -636,8 +642,12 @@ impl PipeStarts {
             return false;
         };
         let _closing = stop.close_on_stop(stopped.closer());
-        let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        matches!(stopped.wait_with(event.0, left), Ok(Woken::Signalled))
+        // It times out only once the deadline has passed, though Windows ends a timed wait on
+        // its clock tick, which can come before it.
+        matches!(
+            stopped.wait_with_until(event.0, deadline),
+            Ok(Woken::Signalled)
+        )
     }
 }
 
@@ -689,11 +699,9 @@ impl LocalListener for NamedPipeListener {
                     // A client connected between creation and this call.
                     Some(code) if code == ERROR_PIPE_CONNECTED as i32 => {}
                     Some(code) if code == ERROR_IO_PENDING as i32 => {
-                        // Sleeps until a client connects, the time passes or the closer is
-                        // used.
-                        let left = deadline
-                            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
-                        let woken = self.stop.wait_with(event.0, left)?;
+                        // Sleeps until a client connects, the deadline passes or the closer
+                        // is used.
+                        let woken = self.stop.wait_with_until(event.0, deadline)?;
                         if woken != Woken::Signalled {
                             let mut ignored = 0u32;
                             // SAFETY: cancel and wait for this operation before reusing

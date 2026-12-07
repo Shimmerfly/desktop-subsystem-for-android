@@ -186,7 +186,10 @@ impl Planner {
         let boot = self.boot.plan()?;
         let files = boot.files;
         // The image's own folder, which holds its initrd.img (the host's check made sure).
-        let initrd = files.initrd.clone().ok_or("the image has no initrd.img")?;
+        let initrd = files
+            .initrd
+            .clone()
+            .ok_or_else(dsa_host_core::start_failure::no_initrd)?;
         let dir = initrd.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut disks = Vec::new();
         if let Some(system) = &files.system_disk {
@@ -899,7 +902,7 @@ pub fn serve(
     // The memory of the user's Android is logged every few minutes, as on the other hosts.
     {
         let androids = androids.clone();
-        let (worker_build, stop) = (build.to_string(), Arc::clone(&stop));
+        let (worker_build, stop) = (build.to_string(), stop_signal.clone());
         if let Err(error) = thread::Builder::new()
             .name("dsa-memory-log".into())
             .spawn(move || log_memory(&*androids, &*host_memory, &worker_build, &stop))
@@ -911,7 +914,7 @@ pub fn serve(
     // once.
     {
         let androids = androids.clone();
-        let (worker_build, stop) = (build.to_string(), Arc::clone(&stop));
+        let (worker_build, stop) = (build.to_string(), stop_signal.clone());
         if let Err(error) = thread::Builder::new()
             .name("dsa-idle-vm-trim".into())
             .spawn(move || {

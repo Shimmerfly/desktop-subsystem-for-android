@@ -7,6 +7,11 @@
 //! it is a problem with this computer, with its reason. Only a failure after the guest ran
 //! (the boot never finishes, the guest dies while booting) counts against the image.
 //!
+//! One kind of start fails before any VM is made and is still the image's: the image does not
+//! bring a file its boot needs ([`image_problem`]), such as its initrd. No host can boot that
+//! image, so the session reports it as the guest's failure and an update on trial is rolled
+//! back, whatever the launcher says about a start that made no VM.
+//!
 //! Every platform's launcher says which side its last failed start failed on
 //! ([`crate::session::GuestLauncher::failure_side`]); the session and the update service act
 //! on it the same way on every host.
@@ -188,6 +193,49 @@ pub fn virtualization_off(reason: &str) -> bool {
 pub fn host_side_reason(reason: &str) -> bool {
     let first = reason.lines().next().unwrap_or_default();
     host_problem_reason(first).is_some() || virtualization_off(first)
+}
+
+/// What a start's error starts with when Android's image does not bring a file its boot needs.
+/// Nothing of the image ran, but fixing the computer does not make it boot, so it counts
+/// against the image.
+pub const IMAGE_PROBLEM_PREFIX: &str =
+    "Android's image lacks a file its boot needs, so it was not started: ";
+
+/// The account of a start whose image lacks what `why` says.
+pub fn image_problem(why: &str) -> String {
+    format!("{IMAGE_PROBLEM_PREFIX}{why}")
+}
+
+/// Whether `reason` (a start's error, or a status's last reason) says the image lacks a file
+/// its boot needs. Only the first line counts: the lines below it are the guest's console.
+pub fn is_image_problem(reason: &str) -> bool {
+    reason
+        .lines()
+        .next()
+        .is_some_and(|first| first.contains(IMAGE_PROBLEM_PREFIX))
+}
+
+/// The account of a start whose image brings no initrd. The initrd carries the boot's secret
+/// to the guest, so no boot goes without it.
+pub fn no_initrd() -> String {
+    image_problem(
+        "the image brings no initrd, which is what carries the boot's secret to the guest",
+    )
+}
+
+/// Reads `initrd`, the initrd the image brings, for a boot. One that is not there is the
+/// image's problem ([`image_problem`]): the image names it, or the host looked for it in the
+/// image's folder, and it is missing. Any other error reading it (access denied, the file
+/// locked) is the host's, and the same image boots once the host can read it.
+pub fn read_image_initrd(initrd: &std::path::Path) -> Result<Vec<u8>, String> {
+    std::fs::read(initrd).map_err(|e| {
+        let why = format!("could not read the initrd {}: {e}", initrd.display());
+        if e.kind() == std::io::ErrorKind::NotFound {
+            image_problem(&why)
+        } else {
+            why
+        }
+    })
 }
 
 /// The sentence that virtualization is off, and the three things to check, in `lang`.

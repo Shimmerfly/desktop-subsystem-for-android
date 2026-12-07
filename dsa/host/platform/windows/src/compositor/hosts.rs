@@ -957,11 +957,13 @@ impl ProgramProcess {
     /// [`Duration::MAX`]); `None` while it runs.
     fn exit_code(&self, wait: Duration) -> Option<u32> {
         let mut code = STILL_ACTIVE;
-        // SAFETY: plain calls on the handle this holds; `code` is a local.
-        let read = unsafe {
-            WaitForSingleObject(self.0, wait.as_millis().min(u32::MAX as u128) as u32);
-            GetExitCodeProcess(self.0, &mut code)
-        };
+        let deadline = crate::stop_event::deadline_after(Some(wait));
+        crate::stop_event::wait_until_deadline(deadline, |millis| {
+            // SAFETY: the handle this holds.
+            unsafe { WaitForSingleObject(self.0, millis) }
+        });
+        // SAFETY: the handle this holds; `code` is a local.
+        let read = unsafe { GetExitCodeProcess(self.0, &mut code) };
         (read != 0 && code != STILL_ACTIVE).then_some(code)
     }
 }

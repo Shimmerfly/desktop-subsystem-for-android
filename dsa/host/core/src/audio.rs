@@ -741,7 +741,9 @@ pub const MAX_STREAMS: usize = 16;
 
 /// Serves the audio port until `stop` is set: each connection is a stream, served on a
 /// thread of its own by [`serve_stream`], so the platform's mixer sums them. A connection
-/// past [`MAX_STREAMS`] is closed at once, and the streams already playing go on.
+/// past [`MAX_STREAMS`] is closed at once, and the streams already playing go on. A listener
+/// that fails sleeps until it can accept again ([`accept_wait::accept_until_stopped`]): for the
+/// guest's VM, until the VM changes; otherwise until one of its streams ends.
 pub fn serve_port(
     listener: &mut dyn Listener,
     device: Arc<dyn AudioDevice>,
@@ -750,45 +752,47 @@ pub fn serve_port(
     log: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
     let active = Arc::new(AtomicUsize::new(0));
-    let _closing = stop.close_on_stop(listener.closer());
-    while !stop.is_stopped() {
-        match listener.accept(None) {
-            Ok(mut connection) => {
-                if active.load(Ordering::SeqCst) >= MAX_STREAMS {
-                    log(&format!(
-                        "audio port: refused a stream, {MAX_STREAMS} already play"
-                    ));
-                    connection.close();
-                    continue;
-                }
-                active.fetch_add(1, Ordering::SeqCst);
-                let device = Arc::clone(&device);
-                let stream_log = Arc::clone(&log);
-                let stream_active = Arc::clone(&active);
-                let build = build.to_string();
-                let spawned = thread::Builder::new()
-                    .name("dsa-audio-stream".into())
-                    .spawn(move || {
-                        if let Err(e) =
-                            serve_stream(connection.as_mut(), &*device, &build, &*stream_log)
-                        {
-                            stream_log(&e);
-                        }
-                        stream_active.fetch_sub(1, Ordering::SeqCst);
-                    });
-                if let Err(e) = spawned {
-                    // The connection went with the closure; the guest connects again.
-                    active.fetch_sub(1, Ordering::SeqCst);
-                    log(&format!("audio port: no thread for a stream: {e}"));
-                }
+    let ended = crate::accept_wait::accept_until_stopped(
+        listener,
+        stop,
+        |e| log(&format!("audio port: {e}")),
+        |mut connection, hold| {
+            if active.load(Ordering::SeqCst) >= MAX_STREAMS {
+                log(&format!(
+                    "audio port: refused a stream, {MAX_STREAMS} already play"
+                ));
+                connection.close();
+                return;
             }
-            Err(_) if stop.is_stopped() => break,
-            Err(e) => {
-                log(&format!("audio port: {e}"));
-                if e == TransportError::Closed || stop.wait_timeout(Duration::from_millis(50)) {
-                    break;
-                }
+            active.fetch_add(1, Ordering::SeqCst);
+            let device = Arc::clone(&device);
+            let stream_log = Arc::clone(&log);
+            let stream_active = Arc::clone(&active);
+            let build = build.to_string();
+            let spawned = thread::Builder::new()
+                .name("dsa-audio-stream".into())
+                .spawn(move || {
+                    // Dropped after the connection, which gives back what it held first.
+                    let _hold = hold;
+                    let mut connection = connection;
+                    if let Err(e) =
+                        serve_stream(connection.as_mut(), &*device, &build, &*stream_log)
+                    {
+                        stream_log(&e);
+                    }
+                    stream_active.fetch_sub(1, Ordering::SeqCst);
+                });
+            if let Err(e) = spawned {
+                // The connection went with the closure; the guest connects again.
+                active.fetch_sub(1, Ordering::SeqCst);
+                log(&format!("audio port: no thread for a stream: {e}"));
             }
-        }
+        },
+    );
+    if let Err(e) = ended {
+        log(&format!(
+            "audio port: takes no more streams: none is open whose end could give back what it \
+             lacks ({e})"
+        ));
     }
 }

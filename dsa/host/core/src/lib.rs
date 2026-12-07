@@ -89,8 +89,9 @@
 //! - [`ui_text`]: the words the host shows itself, kept with the policy they belong to.
 //! - [`vsock_ports`]: every vsock port of the guest's VM, and whether the service, the user's
 //!   session or the guest listens on it and dials it.
-//! - [`accept_wait`]: what an accept loop waits for after its listener failed for itself: one
-//!   of the connections it handed out ending, never a timer.
+//! - [`accept_wait`]: what an accept loop waits for after its listener failed for itself: what
+//!   the listener knows ends the failure (another VM), or one of the connections it handed out
+//!   ending, never a timer.
 
 pub mod accept_wait;
 pub mod accessibility;

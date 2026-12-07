@@ -15,7 +15,7 @@ use std::thread;
 use std::time::Duration;
 
 use dsa_protocol::control::{self, envelope::Body, BackupStatus, PasskeyStatus};
-use dsa_transport::{Listener, TransportError};
+use dsa_transport::{Connection, Listener};
 
 use super::{send_quietly, Command, Session, SessionError, SessionState, Shared};
 use crate::apk::InstallPart;
@@ -502,80 +502,84 @@ impl Session {
     }
 }
 
+/// Accepts on the root key port until the session's port stop, and serves each connection on
+/// this thread. A listener that fails sleeps until it can accept again
+/// ([`crate::accept_wait::accept_until_stopped`]): for the guest's VM, until the VM changes.
 fn accept_keymint(mut listener: Box<dyn Listener>, shared: Arc<Shared>, hello: control::Hello) {
-    let mut reported = false;
+    // A failure is said once, until a connection comes again.
+    let reported = std::cell::Cell::new(false);
     let stop = shared.log_port_stop.clone();
-    let _closing = stop.close_on_stop(listener.closer());
-    while !stop.is_stopped() {
-        let mut connection = match listener.accept(None) {
-            Ok(connection) => connection,
-            Err(error) => {
-                if stop.is_stopped() {
-                    break;
-                }
-                if !reported {
-                    eprintln!("keymint: accepting on the root key port failed: {error}");
-                    reported = true;
-                }
-                if error == TransportError::Closed || stop.wait_timeout(Duration::from_secs(1)) {
-                    break;
-                }
-                continue;
+    let ended = crate::accept_wait::accept_until_stopped(
+        &mut *listener,
+        &stop,
+        |error| {
+            if !reported.replace(true) {
+                eprintln!("keymint: accepting on the root key port failed: {error}");
             }
-        };
-        reported = false;
-        let secret = shared
-            .boot_secret
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let Some(secret) = secret else {
-            connection.close();
-            continue;
-        };
-        let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Err(error) = dsa_protocol::handshake::host_accept(
-                connection.as_mut(),
-                &hello,
-                &secret,
-                KEYMINT_WAIT,
-            ) {
-                eprintln!("keymint: refused a connection on the root key port: {error}");
+        },
+        |connection, hold| {
+            reported.set(false);
+            serve_keymint(connection, &shared, &hello);
+            // After the connection, which gave back what it held.
+            drop(hold);
+        },
+    );
+    if let Err(error) = ended {
+        eprintln!(
+            "keymint: the root key port takes no more connections: none is open whose end could \
+             give back what it lacks ({error})"
+        );
+    }
+}
+
+/// Serves one connection on the root key port, and closes it.
+fn serve_keymint(mut connection: Box<dyn Connection>, shared: &Shared, hello: &control::Hello) {
+    let secret = shared
+        .boot_secret
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some(secret) = secret else {
+        connection.close();
+        return;
+    };
+    let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Err(error) =
+            dsa_protocol::handshake::host_accept(connection.as_mut(), hello, &secret, KEYMINT_WAIT)
+        {
+            eprintln!("keymint: refused a connection on the root key port: {error}");
+            return;
+        }
+        let store = {
+            let mut services = shared.services();
+            if services.keymint_given {
+                eprintln!("keymint: refused a second request for the root key in the same boot");
                 return;
             }
-            let store = {
-                let mut services = shared.services();
-                if services.keymint_given {
-                    eprintln!(
-                        "keymint: refused a second request for the root key in the same boot"
-                    );
-                    return;
-                }
-                services.keymint_given = true;
-                services.keymint_keys.clone()
-            };
-            let key = match &store {
-                Some(store) => keymint_root::root_key(store),
-                None => Err(
-                    "this computer keeps no key for Android's KeyMint; its keys stay \
+            services.keymint_given = true;
+            services.keymint_keys.clone()
+        };
+        let key = match &store {
+            Some(store) => keymint_root::root_key(store),
+            None => Err(
+                "this computer keeps no key for Android's KeyMint; its keys stay \
                              under KeyMint's built-in root key"
-                        .to_string(),
-                ),
-            };
-            match &key {
-                Ok(_) => eprintln!("keymint: gave this boot its root key"),
-                Err(why) => eprintln!("keymint: gave this boot no root key: {why}"),
-            }
-            shared.services().keymint_problem = key.as_ref().err().cloned();
-            if let Err(why) = keymint_root::serve_root_key(connection.as_mut(), &key) {
-                eprintln!("keymint: the root key request failed: {why}");
-                // It may ask again on a connection of its own.
-                shared.services().keymint_given = false;
-            }
-        }));
-        if served.is_err() {
-            eprintln!("keymint: a root key request failed; the guest goes on");
+                    .to_string(),
+            ),
+        };
+        match &key {
+            Ok(_) => eprintln!("keymint: gave this boot its root key"),
+            Err(why) => eprintln!("keymint: gave this boot no root key: {why}"),
         }
-        connection.close();
+        shared.services().keymint_problem = key.as_ref().err().cloned();
+        if let Err(why) = keymint_root::serve_root_key(connection.as_mut(), &key) {
+            eprintln!("keymint: the root key request failed: {why}");
+            // It may ask again on a connection of its own.
+            shared.services().keymint_given = false;
+        }
+    }));
+    if served.is_err() {
+        eprintln!("keymint: a root key request failed; the guest goes on");
     }
+    connection.close();
 }

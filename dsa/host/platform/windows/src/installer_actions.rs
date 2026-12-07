@@ -78,6 +78,9 @@ pub fn stop_dsa_programs(program_folder: &Path) -> Vec<String> {
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     };
 
+    /// How long a program that was ended is waited for to be gone.
+    const END_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
     let apps = app_folders_of_every_user();
     let own = std::process::id();
     let mut problems = Vec::new();
@@ -117,9 +120,12 @@ pub fn stop_dsa_programs(program_folder: &Path) -> Vec<String> {
                     if is_dsa_program(&image, program_folder, &apps) {
                         // SAFETY: a process handle opened with the right to end it.
                         let ended = unsafe { TerminateProcess(process, 1) } != 0;
-                        // SAFETY: the same handle, opened with the right to wait on it.
+                        let deadline = crate::stop_event::deadline_after(Some(END_WAIT));
                         let gone = ended
-                            && unsafe { WaitForSingleObject(process, 10_000) } == WAIT_OBJECT_0;
+                            && crate::stop_event::wait_until_deadline(deadline, |millis| {
+                                // SAFETY: the same handle, opened with the right to wait on it.
+                                unsafe { WaitForSingleObject(process, millis) }
+                            }) == WAIT_OBJECT_0;
                         if !gone {
                             problems.push(format!(
                                 "{} (process {pid}) could not be ended: {}",

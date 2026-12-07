@@ -165,6 +165,72 @@ pub trait Listener: Send {
     /// A handle that ends this listener from another thread: the `accept` waiting now
     /// returns [`TransportError::Closed`] at once, and so does every later one.
     fn closer(&self) -> Closer;
+
+    /// Called after `accept` failed with an error other than [`TransportError::Closed`] or
+    /// [`TransportError::Timeout`]: arranges for `again` to be used once what made it fail has
+    /// changed, when this listener knows what that is, and returns at once.
+    ///
+    /// Calling `accept` again at once would only fail the same way, and trying again on a timer
+    /// spins for as long as the cause stays. A listener that knows what ends its failure (a new
+    /// VM to bind for) uses `again` when that happens, or at once when it already has, and when
+    /// its closer is used. It does not wait itself, so its caller can sleep on `again` together
+    /// with what only the caller hears of: one of its own connections ending, which gives back
+    /// what a new connection needs (descriptors, handles, buffers), and its stop.
+    ///
+    /// One that knows of nothing returns [`AcceptAgain::Unknown`], which is the default, and
+    /// never uses `again`.
+    fn watch_accept_again(&mut self, _again: Closer) -> AcceptAgain {
+        AcceptAgain::Unknown
+    }
+}
+
+/// What [`Listener::watch_accept_again`] arranged.
+#[derive(Debug)]
+pub enum AcceptAgain {
+    /// The listener uses the closer it was given once what made the accept fail has changed.
+    /// Dropping the watch withdraws the closer, so a wait that ended for another reason leaves
+    /// nothing behind.
+    Watching(AcceptWatch),
+    /// The listener knows of nothing that ends its failure. What the caller can hear of is its
+    /// own connections: one that ends gives back what a new connection needs. With none open,
+    /// nothing will, and the caller reports the failure and stops accepting.
+    Unknown,
+}
+
+/// Keeps the closer a listener was given in [`Listener::watch_accept_again`] registered with
+/// it; dropping the watch withdraws the closer.
+pub struct AcceptWatch {
+    withdraw: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl AcceptWatch {
+    /// A watch that runs `withdraw` when dropped, to take the closer back from wherever the
+    /// listener registered it.
+    pub fn new(withdraw: impl FnOnce() + Send + 'static) -> AcceptWatch {
+        AcceptWatch {
+            withdraw: Some(Box::new(withdraw)),
+        }
+    }
+
+    /// A watch with nothing to withdraw: the listener used the closer at once, or keeps it
+    /// where dropping it later costs nothing.
+    pub fn done() -> AcceptWatch {
+        AcceptWatch { withdraw: None }
+    }
+}
+
+impl Drop for AcceptWatch {
+    fn drop(&mut self) {
+        if let Some(withdraw) = self.withdraw.take() {
+            withdraw();
+        }
+    }
+}
+
+impl fmt::Debug for AcceptWatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AcceptWatch")
+    }
 }
 
 /// The dialling side.

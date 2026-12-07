@@ -725,6 +725,44 @@ pub trait WidgetPlacements: Send + Sync {
         self.set(user, widget_id, placement)?;
         Ok(placement)
     }
+    /// Changes the placements of `user` in one step, and returns those kept after it. `change`
+    /// is given the placements kept now and returns those to keep (`Some`) and the widgets to
+    /// forget (`None`). No other read or change of `user`'s placements comes between, so a
+    /// change decided from what it reads (a widget stack's) is made on what is kept, and
+    /// nothing reads some of its placements kept and the rest not: a stack read half made is
+    /// a stack of one, which reading makes a plain widget again. `change` must not use this
+    /// store.
+    fn update(
+        &self,
+        user: &str,
+        change: &mut dyn FnMut(&BTreeMap<i32, Placement>) -> PlacementChanges,
+    ) -> Result<BTreeMap<i32, Placement>, String>;
+}
+
+/// Changes to the placements of a user's widgets: one to keep, or `None` to forget the widget.
+pub type PlacementChanges = BTreeMap<i32, Option<Placement>>;
+
+/// `all` with `changes` made, or why they cannot be kept: they would place more than
+/// [`MAX_WIDGETS`] widgets.
+fn with_changes(
+    all: &BTreeMap<i32, Placement>,
+    changes: PlacementChanges,
+) -> Result<BTreeMap<i32, Placement>, String> {
+    let mut next = all.clone();
+    for (widget_id, placement) in changes {
+        match placement {
+            Some(placement) => {
+                next.insert(widget_id, placement);
+            }
+            None => {
+                next.remove(&widget_id);
+            }
+        }
+    }
+    if next.len() > MAX_WIDGETS && next.len() > all.len() {
+        return Err(format!("{MAX_WIDGETS} widgets are placed already"));
+    }
+    Ok(next)
 }
 
 /// The placements in a JSON file per user in the service's own folder, beside the user's
@@ -815,6 +853,32 @@ impl WidgetPlacements for FileWidgetPlacements {
         self.write(user, &all)?;
         Ok(placement)
     }
+
+    fn update(
+        &self,
+        user: &str,
+        change: &mut dyn FnMut(&BTreeMap<i32, Placement>) -> PlacementChanges,
+    ) -> Result<BTreeMap<i32, Placement>, String> {
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        // A broken file is read as empty. A change replaces it, rather than keeping every
+        // placement from being saved; one that changes nothing reports it.
+        let (all, broken) = match self.read(user) {
+            Ok(all) => (all, None),
+            Err(why) => (BTreeMap::new(), Some(why)),
+        };
+        let changes = change(&all);
+        if changes.is_empty() {
+            return match broken {
+                Some(why) => Err(why),
+                None => Ok(all),
+            };
+        }
+        let next = with_changes(&all, changes)?;
+        if next != all || broken.is_some() {
+            self.write(user, &next)?;
+        }
+        Ok(next)
+    }
 }
 
 /// Placements kept in memory, for tests and for a service that keeps no folder.
@@ -872,6 +936,20 @@ impl WidgetPlacements for MemoryWidgetPlacements {
         }
         all.insert(widget_id, placement);
         Ok(placement)
+    }
+
+    fn update(
+        &self,
+        user: &str,
+        change: &mut dyn FnMut(&BTreeMap<i32, Placement>) -> PlacementChanges,
+    ) -> Result<BTreeMap<i32, Placement>, String> {
+        let mut users = self.users.lock().unwrap_or_else(|e| e.into_inner());
+        let all = users.entry(user.to_string()).or_default();
+        let changes = change(all);
+        if !changes.is_empty() {
+            *all = with_changes(all, changes)?;
+        }
+        Ok(all.clone())
     }
 }
 

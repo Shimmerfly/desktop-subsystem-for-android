@@ -122,6 +122,47 @@ fn fr14_a_failure_recorded_for_the_host_is_told_apart_from_the_images() {
 }
 
 #[test]
+fn fr14_an_initrd_the_image_does_not_bring_is_the_images_failure_not_the_hosts() {
+    use dsa_host_core::start_failure::{
+        host_side_reason, is_image_problem, no_initrd, read_image_initrd,
+    };
+    // An image without an initrd: no host boots it.
+    let none = no_initrd();
+    assert!(is_image_problem(&none), "{none}");
+    assert!(none.contains("initrd"), "{none}");
+    assert!(!host_side_reason(&none), "{none}");
+
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("start-failure-initrd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // One the image names, or the host looked for in its folder, that is not there.
+    let missing = read_image_initrd(&dir.join("initrd.img")).unwrap_err();
+    assert!(is_image_problem(&missing), "{missing}");
+    assert!(missing.contains("initrd.img"), "{missing}");
+    // One that is there but cannot be read as a file (here a folder in its place) is the
+    // host's: the same image boots once the host can read it.
+    let folder = dir.join("folder.img");
+    std::fs::create_dir_all(&folder).unwrap();
+    let unreadable = read_image_initrd(&folder).unwrap_err();
+    assert!(!is_image_problem(&unreadable), "{unreadable}");
+    // One that is there is read as it is.
+    std::fs::write(dir.join("initrd.img"), b"a ramdisk").unwrap();
+    assert_eq!(
+        read_image_initrd(&dir.join("initrd.img")).unwrap(),
+        b"a ramdisk"
+    );
+    // A host problem, and a console line below the first, are not the image's.
+    assert!(!is_image_problem(&host_problem(
+        "HcsCreateComputeSystem failed"
+    )));
+    assert!(!is_image_problem(&format!(
+        "the guest did not start: x\n{none}"
+    )));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn fr14_every_language_says_virtualization_is_off_with_its_three_fixes() {
     use dsa_host_core::start_failure::{
         virtualization_notification, virtualization_off_text, virtualization_off_title,

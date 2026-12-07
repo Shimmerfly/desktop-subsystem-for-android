@@ -770,6 +770,7 @@ fn fr7_a_launch_of_an_outdated_program_waits_for_its_refresh_at_most_two_seconds
     made_from_an_older_window_host(&dir, "com.example.clock");
 
     // The copy the user started hands over and ends a moment later: the refresh waits for it.
+    // Its end is what lets go of the program, so the wait for it is the wait for the release.
     let held = hold(&program);
     let release = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
@@ -780,9 +781,11 @@ fn fr7_a_launch_of_an_outdated_program_waits_for_its_refresh_at_most_two_seconds
         template,
         &program,
         Instant::now() + Duration::from_secs(2),
-        || waited.set(true),
+        || {
+            release.join().unwrap();
+            waited.set(true)
+        },
     );
-    release.join().unwrap();
     assert!(waited.get(), "it waits for the copy that handed over first");
     assert_eq!(outcome, Ok(Refresh::Remade));
     assert_eq!(description(&program), "Clock");
