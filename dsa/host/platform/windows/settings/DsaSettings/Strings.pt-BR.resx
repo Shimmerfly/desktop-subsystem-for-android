@@ -76,22 +76,38 @@ As janelas dos apps são fechadas. Abra os apps novamente quando ele tiver inici
     <value>O DSA está sendo atualizado. Inicie o Android novamente quando a atualização terminar.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>Este computador não pode executar o Android porque a virtualização está desativada. A versão do Android em uso é mantida. Verifique estes três itens e reinicie o computador: 1. Ative a virtualização (Intel VT-x ou AMD-V) nas configurações UEFI/BIOS do computador; quando ativada, o Gerenciador de Tarefas mostra "Virtualização: Habilitado" em Desempenho, CPU. 2. Ative o recurso do Windows "Plataforma de Máquina Virtual" (Ativar ou desativar recursos do Windows). 3. O hipervisor não pode estar desativado na configuração de inicialização: se bcdedit mostrar "hypervisorlaunchtype Off", execute "bcdedit /set hypervisorlaunchtype auto" como administrador.</value>
+    <value>Este computador não pode executar o Android porque a virtualização está desativada.
+A versão do Android em uso é mantida.
+Verifique estes três itens e reinicie o computador:
+1. Ative a virtualização (Intel VT-x ou AMD-V) nas configurações UEFI/BIOS do computador.
+Quando ativada, o Gerenciador de Tarefas mostra "Virtualização: Habilitado" em Desempenho, CPU.
+2. Ative o recurso do Windows "Plataforma de Máquina Virtual" (Ativar ou desativar recursos do Windows).
+3. O hipervisor não pode estar desativado na configuração de inicialização.
+Se bcdedit mostrar "hypervisorlaunchtype Off", execute "bcdedit /set hypervisorlaunchtype auto" como administrador.</value>
   </data>
   <data name="LastReason_VirtualizationOne" xml:space="preserve">
-    <value>Este computador não pode executar o Android porque a virtualização está desativada. A versão do Android em uso é mantida. {0} Depois, reinicie o computador.</value>
+    <value>Este computador não pode executar o Android porque a virtualização está desativada.
+A versão do Android em uso é mantida.
+{0} Depois, reinicie o computador.</value>
   </data>
   <data name="LastReason_VirtualizationTwo" xml:space="preserve">
-    <value>Este computador não pode executar o Android porque a virtualização está desativada. A versão do Android em uso é mantida. Corrija estes itens e reinicie o computador: 1. {0} 2. {1}</value>
+    <value>Este computador não pode executar o Android porque a virtualização está desativada.
+A versão do Android em uso é mantida.
+Corrija estes itens e reinicie o computador:
+1. {0}
+2. {1}</value>
   </data>
   <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
-    <value>A virtualização (Intel VT-x ou AMD-V) está desativada nas configurações UEFI/BIOS do computador: ative-a ali; quando ativada, o Gerenciador de Tarefas mostra "Virtualização: Habilitado" em Desempenho, CPU.</value>
+    <value>A virtualização (Intel VT-x ou AMD-V) está desativada nas configurações UEFI/BIOS do computador: ative-a ali.
+Quando ativada, o Gerenciador de Tarefas mostra "Virtualização: Habilitado" em Desempenho, CPU.</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>O recurso do Windows "Plataforma de Máquina Virtual" está desativado: ative-o (Ativar ou desativar recursos do Windows).</value>
+    <value>O recurso do Windows "Plataforma de Máquina Virtual" está desativado.
+Ative-o (Ativar ou desativar recursos do Windows).</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
-    <value>A configuração de inicialização impede que o hipervisor inicie ("hypervisorlaunchtype Off"): execute "bcdedit /set hypervisorlaunchtype auto" como administrador.</value>
+    <value>A configuração de inicialização impede que o hipervisor inicie ("hypervisorlaunchtype Off").
+Execute "bcdedit /set hypervisorlaunchtype auto" como administrador.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>O Windows recusou as configurações da máquina virtual do Android. Atualize ou reinstale o DSA.</value>
@@ -112,7 +128,8 @@ As janelas dos apps são fechadas. Abra os apps novamente quando ele tiver inici
     <value>Não foi possível iniciar o Android. Tente novamente e, se continuar falhando, verifique os detalhes.</value>
   </data>
   <data name="LastReason_Host" xml:space="preserve">
-    <value>Este computador não conseguiu executar o Android. O problema é do computador, não do Android; a versão do Android em uso é mantida. Veja o motivo nos detalhes.</value>
+    <value>O computador, não o Android, impediu o Android de executar.
+A versão em uso é mantida; veja o motivo nos detalhes.</value>
   </data>
   <data name="LastReason_NotVerified" xml:space="preserve">
     <value>A imagem do Android não passou na inicialização verificada, então o DSA não a iniciou. Veja os detalhes.</value>
@@ -137,7 +154,9 @@ As janelas dos apps são fechadas. Abra os apps novamente quando ele tiver inici
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>O Android {0} não iniciou ({1}), então o Android {2} voltou a ser usado.
-O Android {0} fica guardado neste computador e será tentado novamente quando uma nova versão do DSA iniciar, ou quando você escolher a versão dele de novo ou selecionar Verificar agora. Se sair uma compilação mais nova dele, ela será tentada no lugar.</value>
+O Android {0} fica guardado neste computador.
+Será tentado de novo quando uma nova versão do DSA iniciar, ou se você escolher a versão dele de novo ou selecionar Verificar agora.
+Se sair uma compilação mais nova dele, ela será tentada no lugar.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>O Android {0} não iniciou ({1}), então o Android {2} voltou a ser usado.
@@ -145,37 +164,50 @@ O Android {2} ainda não terminou de iniciar ({3}). Inicie o Android novamente p
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>O Android {0} não iniciou ({1}), e nenhuma outra imagem está instalada.
-O DSA baixa outra imagem, se houver uma. Para tentar esta novamente, escolha a versão dela ou selecione Verificar agora. A próxima versão do DSA também tentará esta novamente.</value>
+O DSA baixa outra imagem, se houver uma.
+Para tentar esta novamente, escolha a versão dela ou selecione Verificar agora.
+A próxima versão do DSA também tentará esta novamente.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>O Android {0} continua em teste e não é o culpado: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
     <value>Nenhuma imagem do Android está instalada, porque as imagens disponíveis para este computador não iniciaram nele: {0}
-Para tentar novamente, escolha uma versão ou selecione Verificar agora (ou execute dsa android use {1}). Se falhar de novo, colete os logs com dsa logs collect -o dsa-logs.zip e anexe o arquivo ao seu relato.</value>
+Para tentar novamente, escolha uma versão ou selecione Verificar agora (ou execute dsa android use {1}).
+Se falhar de novo, colete os logs com dsa logs collect -o dsa-logs.zip e anexe o arquivo ao seu relato.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
-    <value>Nenhuma imagem do Android está instalada, e ainda não há nenhuma disponível para instalar (compatíveis: Android {0}). O DSA continua verificando.</value>
+    <value>Nenhuma imagem do Android está instalada, e ainda não há nenhuma disponível para instalar (compatíveis: Android {0}).
+O DSA continua verificando.</value>
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
-    <value>O Android {0} não iniciou antes neste computador e será tentado novamente. O DSA o baixa agora, e ele será usado na próxima vez que o Android iniciar; se falhar de novo, o DSA volta atrás.</value>
+    <value>O Android {0} não iniciou antes neste computador e será tentado novamente.
+O DSA o baixa agora, e ele será usado na próxima vez que o Android iniciar.
+Se falhar de novo, o DSA volta atrás.</value>
   </data>
   <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
-    <value>O Android {0} não iniciou antes neste computador e será tentado novamente. Ele ainda está neste computador, então será usado na próxima vez que o Android iniciar; se falhar de novo, o DSA volta atrás.</value>
+    <value>O Android {0} não iniciou antes neste computador e será tentado novamente.
+Ele ainda está neste computador, então será usado na próxima vez que o Android iniciar.
+Se falhar de novo, o DSA volta atrás.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
     <value>O Android {0} não iniciou ({1}), então o Android {2} voltou a ser usado.
-O Android {0} foi removido deste computador. Ele só será tentado novamente quando ele ou uma compilação mais nova dele for instalado de novo: enquanto a lista de imagens o oferecer, o DSA o baixa de novo quando uma nova versão do DSA iniciar ou quando você escolher a versão dele de novo.</value>
+O Android {0} foi removido deste computador.
+Ele só será tentado novamente quando ele ou uma compilação mais nova dele for instalado de novo.
+Enquanto a lista de imagens o oferecer, o DSA o baixa de novo ao iniciar uma nova versão do DSA ou se você escolher a versão dele de novo.</value>
   </data>
   <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
     <value>O Android {0} não iniciou ({1}), e nenhuma outra imagem está instalada.
-O DSA baixa outra imagem, se houver uma. O Android {0} foi removido deste computador e só será tentado novamente quando ele ou uma compilação mais nova dele for instalado de novo.</value>
+O DSA baixa outra imagem, se houver uma.
+O Android {0} foi removido deste computador e só será tentado novamente quando ele ou uma compilação mais nova dele for instalado de novo.</value>
   </data>
   <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
-    <value>O Android {0} está em teste: ele é mantido quando o Android terminar de iniciar com ele, e desfeito se não iniciar.</value>
+    <value>O Android {0} está em teste.
+Ele é mantido quando o Android terminar de iniciar com ele, e desfeito se não iniciar.</value>
   </data>
   <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
-    <value>O Android {0} está em teste e não iniciou ({1}). O próximo início do Android o tenta novamente, e uma imagem mais nova o substitui quando houver uma.</value>
+    <value>O Android {0} está em teste e não iniciou ({1}).
+O próximo início do Android o tenta novamente, e uma imagem mais nova o substitui quando houver uma.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>O DSA foi atualizado para {0}.</value>
@@ -328,7 +360,8 @@ O DSA baixa outra imagem, se houver uma. O Android {0} foi removido deste comput
     <value>Memória compartilhada</value>
   </data>
   <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>Memória que vários processos usam juntos, como imagens de janelas e buffers gráficos. É liberada quando os apps que a usam fecham.</value>
+    <value>Memória que vários processos usam juntos, como imagens de janelas e buffers gráficos.
+É liberada quando os apps que a usam fecham.</value>
   </data>
   <data name="Memory_Zram" xml:space="preserve">
     <value>Memória compactada</value>
@@ -820,7 +853,8 @@ Instale o Google Play de novo para fazer isso agora.</value>
   </data>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>Os serviços do Google Play deste pacote não funcionam neste Android, então o login do Google falha.
-Na próxima vez que o Android iniciar, o DSA baixa de novo os pacotes para este Android e para a próxima versão do Android e pega os serviços do segundo. Instale o Google Play de novo para fazer isso agora.
+Na próxima vez que o Android iniciar, o DSA baixa de novo os pacotes para este Android e para a próxima versão do Android.
+Ele pega os serviços do segundo. Instale o Google Play de novo para fazer isso agora.
 Até lá, a imagem continua em uso e, se o DSA não conseguir baixar, tentará novamente mais tarde.
 O DSA não guarda nenhum pacote baixado: ele os exclui assim que a imagem é criada.</value>
   </data>
@@ -1938,7 +1972,8 @@ A escolha feita para um app na página Apps prevalece.</value>
     <value>Barra de título na borda superior</value>
   </data>
   <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>Se a tela cheia deste app mostra a barra de título quando o ponteiro chega à borda superior da tela. Alt sempre a mostra, e Esc a oculta.</value>
+    <value>Se a tela cheia deste app mostra a barra de título quando o ponteiro chega à borda superior da tela.
+Alt sempre a mostra, e Esc a oculta.</value>
   </data>
   <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
     <value>Seguir o padrão (Ativado)</value>
@@ -2590,7 +2625,8 @@ Use Alterar como administrador, e o Windows pedirá permissão.</value>
     <value>Quem aprova as solicitações de root</value>
   </data>
   <data name="RootApprovalCard.Description" xml:space="preserve">
-    <value>Uma configuração da sua conta. Mudar para Só você precisa da aprovação de um administrador uma vez; voltar não precisa.</value>
+    <value>Uma configuração da sua conta.
+Mudar para Só você precisa da aprovação de um administrador uma vez; voltar não precisa.</value>
   </data>
   <data name="RootApproval_Admin" xml:space="preserve">
     <value>Um administrador (padrão)</value>
@@ -2605,10 +2641,12 @@ Use Alterar como administrador, e o Windows pedirá permissão.</value>
     <value>Escolha quem aprova as solicitações de root dos seus apps Android. Você pode mudar isso depois nesta página.</value>
   </data>
   <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
-    <value>O Controle de Conta de Usuário pergunta a um administrador toda vez. Se outra conta aprovar, o Windows Hello depois confirma que é você.</value>
+    <value>O Controle de Conta de Usuário pergunta a um administrador toda vez.
+Se outra conta aprovar, o Windows Hello depois confirma que é você.</value>
   </data>
   <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
-    <value>Toda vez, o Windows Hello (ou sua senha do Windows) só confirma que é você. Um administrador aprova esta escolha uma vez.</value>
+    <value>Toda vez, o Windows Hello (ou sua senha do Windows) só confirma que é você.
+Um administrador aprova esta escolha uma vez.</value>
   </data>
   <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
     <value>Ativar</value>
@@ -2800,7 +2838,9 @@ Obtenha a versão x86_64 ou arm64-v8a do app.</value>
     <value>Lojas alternativas</value>
   </data>
   <data name="AltStoresCard.Description" xml:space="preserve">
-    <value>O DSA baixa uma loja do site oficial dela, verifica quem a assinou e a instala como qualquer outro app. O DSA não inclui essas lojas, e cada nome é marca registrada de seu proprietário. As lojas instaladas aparecem na lista de apps como qualquer outro app, e você as desinstala por lá.</value>
+    <value>O DSA baixa uma loja do site oficial dela, verifica quem a assinou e a instala como qualquer outro app.
+O DSA não inclui essas lojas, e cada nome é marca registrada de seu proprietário.
+As lojas instaladas aparecem na lista de apps como qualquer outro app, e você as desinstala por lá.</value>
   </data>
   <data name="AltStore_NotInstalled" xml:space="preserve">
     <value>Não instalada</value>
@@ -2945,8 +2985,10 @@ Gatilhos {5}, {6}</value>
     <value>Mapeamentos de teclas</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
-    <value>Jogue com teclado e mouse jogos que só aceitam toque. Abra um jogo e pressione Ctrl+Shift+E, ou escolha Mapeamento de teclas
-no menu da janela. Durante o jogo, Ctrl+Shift+K liga ou desliga o mapeamento e Ctrl+Shift+H mostra ou oculta as teclas. Ctrl+Shift+M ativa ou desativa a visão com o mouse.</value>
+    <value>Jogue com teclado e mouse jogos que só aceitam toque.
+Abra um jogo e pressione Ctrl+Shift+E, ou escolha Mapeamento de teclas no menu da janela.
+Durante o jogo, Ctrl+Shift+K liga ou desliga o mapeamento e Ctrl+Shift+H mostra ou oculta as teclas.
+Ctrl+Shift+M ativa ou desativa a visão com o mouse.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Importar</value>

@@ -76,22 +76,38 @@ Các cửa sổ ứng dụng của nó sẽ đóng. Hãy mở lại ứng dụng
     <value>DSA đang được cập nhật. Hãy khởi động lại Android khi cập nhật xong.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>Máy tính này không chạy được Android vì ảo hóa đang tắt. Phiên bản Android đang dùng được giữ nguyên. Hãy kiểm tra ba điều sau rồi khởi động lại máy tính: 1. Bật ảo hóa (Intel VT-x hoặc AMD-V) trong cài đặt UEFI/BIOS của máy tính; khi đã bật, Trình quản lý Tác vụ hiển thị "Ảo hóa: Đã bật" trong Hiệu suất, CPU. 2. Bật tính năng Windows "Nền tảng Máy ảo" (Bật hoặc tắt tính năng Windows). 3. Hypervisor không được tắt trong cấu hình khởi động: nếu bcdedit hiển thị "hypervisorlaunchtype Off", hãy chạy "bcdedit /set hypervisorlaunchtype auto" với quyền quản trị.</value>
+    <value>Máy tính này không chạy được Android vì ảo hóa đang tắt.
+Phiên bản Android đang dùng được giữ nguyên.
+Hãy kiểm tra ba điều sau rồi khởi động lại máy tính:
+1. Bật ảo hóa (Intel VT-x hoặc AMD-V) trong cài đặt UEFI/BIOS của máy tính.
+Khi đã bật, Trình quản lý Tác vụ hiển thị "Ảo hóa: Đã bật" trong Hiệu suất, CPU.
+2. Bật tính năng Windows "Nền tảng Máy ảo" (Bật hoặc tắt tính năng Windows).
+3. Hypervisor không được tắt trong cấu hình khởi động.
+Nếu bcdedit hiển thị "hypervisorlaunchtype Off", hãy chạy "bcdedit /set hypervisorlaunchtype auto" với quyền quản trị.</value>
   </data>
   <data name="LastReason_VirtualizationOne" xml:space="preserve">
-    <value>Máy tính này không chạy được Android vì ảo hóa đang tắt. Phiên bản Android đang dùng được giữ nguyên. {0} Sau đó khởi động lại máy tính.</value>
+    <value>Máy tính này không chạy được Android vì ảo hóa đang tắt.
+Phiên bản Android đang dùng được giữ nguyên.
+{0} Sau đó khởi động lại máy tính.</value>
   </data>
   <data name="LastReason_VirtualizationTwo" xml:space="preserve">
-    <value>Máy tính này không chạy được Android vì ảo hóa đang tắt. Phiên bản Android đang dùng được giữ nguyên. Hãy sửa các điểm sau rồi khởi động lại máy tính: 1. {0} 2. {1}</value>
+    <value>Máy tính này không chạy được Android vì ảo hóa đang tắt.
+Phiên bản Android đang dùng được giữ nguyên.
+Hãy sửa các điểm sau rồi khởi động lại máy tính:
+1. {0}
+2. {1}</value>
   </data>
   <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
-    <value>Ảo hóa (Intel VT-x hoặc AMD-V) đang tắt trong cài đặt UEFI/BIOS của máy tính: hãy bật nó ở đó; khi đã bật, Trình quản lý Tác vụ hiển thị "Ảo hóa: Đã bật" trong Hiệu suất, CPU.</value>
+    <value>Ảo hóa (Intel VT-x hoặc AMD-V) đang tắt trong cài đặt UEFI/BIOS của máy tính: hãy bật nó ở đó.
+Khi đã bật, Trình quản lý Tác vụ hiển thị "Ảo hóa: Đã bật" trong Hiệu suất, CPU.</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>Tính năng Windows "Nền tảng Máy ảo" đang tắt: hãy bật nó (Bật hoặc tắt tính năng Windows).</value>
+    <value>Tính năng Windows "Nền tảng Máy ảo" đang tắt.
+Hãy bật nó (Bật hoặc tắt tính năng Windows).</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
-    <value>Cấu hình khởi động đang ngăn hypervisor khởi chạy ("hypervisorlaunchtype Off"): hãy chạy "bcdedit /set hypervisorlaunchtype auto" với quyền quản trị.</value>
+    <value>Cấu hình khởi động đang ngăn hypervisor khởi chạy ("hypervisorlaunchtype Off").
+Hãy chạy "bcdedit /set hypervisorlaunchtype auto" với quyền quản trị.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows đã từ chối cài đặt cho máy ảo của Android. Hãy cập nhật hoặc cài đặt lại DSA.</value>
@@ -112,7 +128,8 @@ Các cửa sổ ứng dụng của nó sẽ đóng. Hãy mở lại ứng dụng
     <value>Không thể khởi động Android. Hãy thử lại, và xem chi tiết nếu vẫn không thành công.</value>
   </data>
   <data name="LastReason_Host" xml:space="preserve">
-    <value>Máy tính này không chạy được Android. Đây là sự cố của máy tính, không phải của Android; phiên bản Android đang dùng được giữ nguyên. Xem lý do trong phần chi tiết.</value>
+    <value>Sự cố của máy tính, không phải Android, khiến Android không chạy được.
+Phiên bản đang dùng được giữ; xem chi tiết.</value>
   </data>
   <data name="LastReason_NotVerified" xml:space="preserve">
     <value>Ảnh hệ thống Android không vượt qua khởi động xác minh nên DSA đã không khởi động. Xem chi tiết để biết lý do.</value>
@@ -137,7 +154,9 @@ Các cửa sổ ứng dụng của nó sẽ đóng. Hãy mở lại ứng dụng
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} không khởi động được ({1}), nên Android {2} được dùng lại.
-Android {0} được giữ lại trên máy tính này và sẽ được thử lại khi một phiên bản DSA mới khởi động, hoặc khi bạn chọn lại phiên bản của nó hay chọn Kiểm tra ngay. Nếu có bản dựng mới hơn của nó, bản đó sẽ được thử thay thế.</value>
+Android {0} được giữ lại trên máy tính này.
+Nó sẽ được thử lại khi một phiên bản DSA mới khởi động, hoặc khi bạn chọn lại phiên bản của nó hay chọn Kiểm tra ngay.
+Nếu có bản dựng mới hơn của nó, bản đó sẽ được thử thay thế.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} không khởi động được ({1}), nên Android {2} được dùng lại.
@@ -145,37 +164,50 @@ Android {2} chưa khởi động xong ({3}). Hãy khởi động lại Android �
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} không khởi động được ({1}), và không có ảnh nào khác được cài đặt.
-DSA sẽ tải xuống ảnh khác nếu có. Để thử lại ảnh này, hãy chọn phiên bản của nó hoặc chọn Kiểm tra ngay. Phiên bản DSA tiếp theo cũng sẽ thử lại ảnh này.</value>
+DSA sẽ tải xuống ảnh khác nếu có.
+Để thử lại ảnh này, hãy chọn phiên bản của nó hoặc chọn Kiểm tra ngay.
+Phiên bản DSA tiếp theo cũng sẽ thử lại ảnh này.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} vẫn được giữ ở chế độ dùng thử và không phải là nguyên nhân: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
     <value>Chưa cài đặt ảnh Android nào vì các ảnh dành cho máy tính này không khởi động được trên đó: {0}
-Để thử lại, hãy chọn một phiên bản hoặc chọn Kiểm tra ngay (hoặc chạy dsa android use {1}). Nếu vẫn lỗi, hãy thu thập nhật ký bằng dsa logs collect -o dsa-logs.zip và đính kèm tệp vào báo cáo của bạn.</value>
+Để thử lại, hãy chọn một phiên bản hoặc chọn Kiểm tra ngay (hoặc chạy dsa android use {1}).
+Nếu vẫn lỗi, hãy thu thập nhật ký bằng dsa logs collect -o dsa-logs.zip và đính kèm tệp vào báo cáo của bạn.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
-    <value>Chưa cài đặt ảnh Android nào và hiện chưa có ảnh nào để cài (hỗ trợ: Android {0}). DSA sẽ tiếp tục kiểm tra.</value>
+    <value>Chưa cài đặt ảnh Android nào và hiện chưa có ảnh nào để cài (hỗ trợ: Android {0}).
+DSA sẽ tiếp tục kiểm tra.</value>
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
-    <value>Android {0} trước đây không khởi động được trên máy tính này và sẽ được thử lại. DSA tải xuống ngay bây giờ và dùng nó vào lần khởi động Android tiếp theo; nếu lại lỗi, DSA sẽ quay lại.</value>
+    <value>Android {0} trước đây không khởi động được trên máy tính này và sẽ được thử lại.
+DSA tải xuống ngay bây giờ và dùng nó vào lần khởi động Android tiếp theo.
+Nếu lại lỗi, DSA sẽ quay lại.</value>
   </data>
   <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
-    <value>Android {0} trước đây không khởi động được trên máy tính này và sẽ được thử lại. Nó vẫn còn trên máy tính này nên sẽ được dùng vào lần khởi động Android tiếp theo; nếu lại lỗi, DSA sẽ quay lại.</value>
+    <value>Android {0} trước đây không khởi động được trên máy tính này và sẽ được thử lại.
+Nó vẫn còn trên máy tính này nên sẽ được dùng vào lần khởi động Android tiếp theo.
+Nếu lại lỗi, DSA sẽ quay lại.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
     <value>Android {0} không khởi động được ({1}), nên Android {2} được dùng lại.
-Android {0} đã bị xóa khỏi máy tính này. Nó chỉ được thử lại khi nó hoặc một bản dựng mới hơn của nó được cài đặt lại: khi danh sách ảnh còn cung cấp nó, DSA sẽ tải lại nó khi một phiên bản DSA mới khởi động hoặc khi bạn chọn lại phiên bản của nó.</value>
+Android {0} đã bị xóa khỏi máy tính này.
+Nó chỉ được thử lại khi nó hoặc một bản dựng mới hơn của nó được cài đặt lại.
+Khi danh sách ảnh còn cung cấp nó, DSA sẽ tải lại nó khi một phiên bản DSA mới khởi động hoặc khi bạn chọn lại phiên bản của nó.</value>
   </data>
   <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
     <value>Android {0} không khởi động được ({1}), và không có ảnh nào khác được cài đặt.
-DSA sẽ tải xuống ảnh khác nếu có. Android {0} đã bị xóa khỏi máy tính này và chỉ được thử lại khi nó hoặc một bản dựng mới hơn của nó được cài đặt lại.</value>
+DSA sẽ tải xuống ảnh khác nếu có.
+Android {0} đã bị xóa khỏi máy tính này và chỉ được thử lại khi nó hoặc một bản dựng mới hơn của nó được cài đặt lại.</value>
   </data>
   <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
-    <value>Android {0} đang được dùng thử: nó được giữ lại khi Android khởi động xong với nó, và được hoàn tác nếu không khởi động được.</value>
+    <value>Android {0} đang được dùng thử.
+Nó được giữ lại khi Android khởi động xong với nó, và được hoàn tác nếu không khởi động được.</value>
   </data>
   <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
-    <value>Android {0} đang được dùng thử và không khởi động được ({1}). Lần khởi động Android tiếp theo sẽ thử lại nó, và một ảnh mới hơn sẽ thay thế nó khi có.</value>
+    <value>Android {0} đang được dùng thử và không khởi động được ({1}).
+Lần khởi động Android tiếp theo sẽ thử lại nó, và một ảnh mới hơn sẽ thay thế nó khi có.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA đã được cập nhật lên {0}.</value>
@@ -328,7 +360,8 @@ DSA sẽ tải xuống ảnh khác nếu có. Android {0} đã bị xóa khỏi 
     <value>Bộ nhớ dùng chung</value>
   </data>
   <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>Bộ nhớ nhiều tiến trình dùng chung, như hình ảnh cửa sổ và bộ đệm đồ họa. Được giải phóng khi các ứng dụng dùng nó đóng lại.</value>
+    <value>Bộ nhớ nhiều tiến trình dùng chung, như hình ảnh cửa sổ và bộ đệm đồ họa.
+Được giải phóng khi các ứng dụng dùng nó đóng lại.</value>
   </data>
   <data name="Memory_Zram" xml:space="preserve">
     <value>Bộ nhớ nén</value>
@@ -820,7 +853,8 @@ Hãy cài lại Google Play để làm việc này ngay.</value>
   </data>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.
-Lần tới khi Android khởi động, DSA tải lại các gói cho Android này và cho phiên bản Android tiếp theo, rồi lấy dịch vụ từ gói sau. Hãy cài lại Google Play để làm việc này ngay.
+Lần tới khi Android khởi động, DSA tải lại các gói cho Android này và cho phiên bản Android tiếp theo.
+Nó lấy dịch vụ từ gói sau. Hãy cài lại Google Play để làm việc này ngay.
 Trong lúc đó ảnh hiện tại vẫn được dùng, và nếu DSA không tải được, nó sẽ thử lại sau.
 DSA không giữ gói nào đã tải: nó xóa chúng ngay khi tạo xong ảnh.</value>
   </data>
@@ -1938,7 +1972,8 @@ Lựa chọn riêng của ứng dụng trên trang Ứng dụng được ưu ti�
     <value>Thanh tiêu đề ở mép trên</value>
   </data>
   <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>Có hiện thanh tiêu đề của ứng dụng này ở chế độ toàn màn hình khi con trỏ chạm mép trên màn hình hay không. Alt luôn hiện nó, còn Esc ẩn nó.</value>
+    <value>Có hiện thanh tiêu đề của ứng dụng này ở chế độ toàn màn hình khi con trỏ chạm mép trên màn hình hay không.
+Alt luôn hiện nó, còn Esc ẩn nó.</value>
   </data>
   <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
     <value>Theo mặc định (Bật)</value>
@@ -2590,7 +2625,8 @@ Hãy dùng Thay đổi với tư cách quản trị viên, và Windows sẽ hỏ
     <value>Ai phê duyệt yêu cầu root</value>
   </data>
   <data name="RootApprovalCard.Description" xml:space="preserve">
-    <value>Cài đặt riêng của tài khoản bạn. Chuyển sang Chỉ bạn cần quản trị viên phê duyệt một lần; chuyển lại thì không cần.</value>
+    <value>Cài đặt riêng của tài khoản bạn.
+Chuyển sang Chỉ bạn cần quản trị viên phê duyệt một lần; chuyển lại thì không cần.</value>
   </data>
   <data name="RootApproval_Admin" xml:space="preserve">
     <value>Quản trị viên (mặc định)</value>
@@ -2605,10 +2641,12 @@ Hãy dùng Thay đổi với tư cách quản trị viên, và Windows sẽ hỏ
     <value>Chọn ai phê duyệt yêu cầu root của các ứng dụng Android. Bạn có thể đổi sau trên trang này.</value>
   </data>
   <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
-    <value>Mỗi lần, Kiểm soát Tài khoản Người dùng hỏi quản trị viên. Nếu tài khoản khác phê duyệt, Windows Hello sẽ xác minh đó là bạn.</value>
+    <value>Mỗi lần, Kiểm soát Tài khoản Người dùng hỏi quản trị viên.
+Nếu tài khoản khác phê duyệt, Windows Hello sẽ xác minh đó là bạn.</value>
   </data>
   <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
-    <value>Mỗi lần, Windows Hello (hoặc mật khẩu Windows) chỉ xác minh đó là bạn. Quản trị viên phê duyệt lựa chọn này một lần.</value>
+    <value>Mỗi lần, Windows Hello (hoặc mật khẩu Windows) chỉ xác minh đó là bạn.
+Quản trị viên phê duyệt lựa chọn này một lần.</value>
   </data>
   <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
     <value>Bật</value>
@@ -2800,7 +2838,9 @@ Hãy lấy bản dựng x86_64 hoặc arm64-v8a của ứng dụng.</value>
     <value>Cửa hàng thay thế</value>
   </data>
   <data name="AltStoresCard.Description" xml:space="preserve">
-    <value>DSA tải cửa hàng từ trang chính thức, kiểm tra ai đã ký và cài đặt như mọi ứng dụng khác. DSA không đi kèm các cửa hàng này, và mỗi tên là nhãn hiệu của chủ sở hữu. Các cửa hàng đã cài xuất hiện trong danh sách ứng dụng như mọi ứng dụng khác, và bạn gỡ chúng ngay tại đó.</value>
+    <value>DSA tải cửa hàng từ trang chính thức, kiểm tra ai đã ký và cài đặt như mọi ứng dụng khác.
+DSA không đi kèm các cửa hàng này, và mỗi tên là nhãn hiệu của chủ sở hữu.
+Các cửa hàng đã cài xuất hiện trong danh sách ứng dụng như mọi ứng dụng khác, và bạn gỡ chúng ngay tại đó.</value>
   </data>
   <data name="AltStore_NotInstalled" xml:space="preserve">
     <value>Chưa cài đặt</value>
@@ -2945,8 +2985,10 @@ Cò {5}, {6}</value>
     <value>Gán phím</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
-    <value>Chơi game chỉ nhận cảm ứng bằng bàn phím và chuột. Mở game rồi nhấn Ctrl+Shift+E, hoặc chọn Gán phím trong menu cửa sổ.
-Khi chơi, Ctrl+Shift+K bật hoặc tắt gán phím và Ctrl+Shift+H hiện hoặc ẩn gợi ý phím. Ctrl+Shift+M bật hoặc tắt góc nhìn bằng chuột.</value>
+    <value>Chơi game chỉ nhận cảm ứng bằng bàn phím và chuột.
+Mở game rồi nhấn Ctrl+Shift+E, hoặc chọn Gán phím trong menu cửa sổ.
+Khi chơi, Ctrl+Shift+K bật hoặc tắt gán phím và Ctrl+Shift+H hiện hoặc ẩn gợi ý phím.
+Ctrl+Shift+M bật hoặc tắt góc nhìn bằng chuột.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Nhập</value>

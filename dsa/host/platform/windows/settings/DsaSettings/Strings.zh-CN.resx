@@ -76,22 +76,38 @@
     <value>正在更新 DSA。更新完成后，请再次启动 Android。</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>此电脑的虚拟化已关闭，因此无法运行 Android。正在使用的 Android 版本会保留。请检查以下三项，然后重新启动电脑：1. 在电脑的 UEFI/BIOS 设置中开启虚拟化（Intel VT-x 或 AMD-V）。开启后，任务管理器的“性能”&gt;“CPU”中会显示“虚拟化: 已启用”。2. 开启 Windows 功能“虚拟机平台”（启用或关闭 Windows 功能）。3. 启动配置中不能关闭虚拟机监控程序：如果 bcdedit 显示“hypervisorlaunchtype Off”，请以管理员身份运行“bcdedit /set hypervisorlaunchtype auto”。</value>
+    <value>此电脑的虚拟化已关闭，因此无法运行 Android。
+正在使用的 Android 版本会保留。
+请检查以下三项，然后重新启动电脑：
+1. 在电脑的 UEFI/BIOS 设置中开启虚拟化（Intel VT-x 或 AMD-V）。
+开启后，任务管理器的“性能”&gt;“CPU”中会显示“虚拟化: 已启用”。
+2. 开启 Windows 功能“虚拟机平台”（启用或关闭 Windows 功能）。
+3. 启动配置中不能关闭虚拟机监控程序。
+如果 bcdedit 显示“hypervisorlaunchtype Off”，请以管理员身份运行“bcdedit /set hypervisorlaunchtype auto”。</value>
   </data>
   <data name="LastReason_VirtualizationOne" xml:space="preserve">
-    <value>此电脑的虚拟化已关闭，因此无法运行 Android。正在使用的 Android 版本会保留。{0}然后重新启动电脑。</value>
+    <value>此电脑的虚拟化已关闭，因此无法运行 Android。
+正在使用的 Android 版本会保留。
+{0}然后重新启动电脑。</value>
   </data>
   <data name="LastReason_VirtualizationTwo" xml:space="preserve">
-    <value>此电脑的虚拟化已关闭，因此无法运行 Android。正在使用的 Android 版本会保留。请修复以下各项，然后重新启动电脑：1. {0}2. {1}</value>
+    <value>此电脑的虚拟化已关闭，因此无法运行 Android。
+正在使用的 Android 版本会保留。
+请修复以下各项，然后重新启动电脑：
+1. {0}
+2. {1}</value>
   </data>
   <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
-    <value>电脑的 UEFI/BIOS 设置中关闭了虚拟化（Intel VT-x 或 AMD-V）：请在那里开启。开启后，任务管理器的“性能”&gt;“CPU”中会显示“虚拟化: 已启用”。</value>
+    <value>电脑的 UEFI/BIOS 设置中关闭了虚拟化（Intel VT-x 或 AMD-V）：请在那里开启。
+开启后，任务管理器的“性能”&gt;“CPU”中会显示“虚拟化: 已启用”。</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>Windows 功能“虚拟机平台”已关闭：请开启它（启用或关闭 Windows 功能）。</value>
+    <value>Windows 功能“虚拟机平台”已关闭。
+请开启它（启用或关闭 Windows 功能）。</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
-    <value>启动配置阻止了虚拟机监控程序启动（“hypervisorlaunchtype Off”）：请以管理员身份运行“bcdedit /set hypervisorlaunchtype auto”。</value>
+    <value>启动配置阻止了虚拟机监控程序启动（“hypervisorlaunchtype Off”）。
+请以管理员身份运行“bcdedit /set hypervisorlaunchtype auto”。</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows 拒绝了 Android 虚拟机的设置。请更新或重新安装 DSA。</value>
@@ -112,7 +128,8 @@
     <value>Android 无法启动。请重试；如果一直失败，请查看详细信息。</value>
   </data>
   <data name="LastReason_Host" xml:space="preserve">
-    <value>此电脑无法运行 Android。这是电脑的问题，不是 Android 的问题，正在使用的 Android 版本会保留。原因请查看详细信息。</value>
+    <value>是这台电脑的问题，不是 Android 的问题，导致 Android 无法运行。
+正在使用的版本会保留，原因请查看详细信息。</value>
   </data>
   <data name="LastReason_NotVerified" xml:space="preserve">
     <value>Android 映像未通过验证启动，因此 DSA 未启动它。请查看详细信息了解原因。</value>
@@ -137,7 +154,9 @@
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} 未能启动（{1}），因此重新使用 Android {2}。
-Android {0} 会保留在此电脑上，在新的 DSA 版本启动后，或者你再次选择它的版本或选择“立即检查”时，会再次尝试它。如果它有更新的构建，会改为尝试那个构建。</value>
+Android {0} 会保留在此电脑上。
+在新的 DSA 版本启动后，或者你再次选择它的版本或选择“立即检查”时，会再次尝试它。
+如果它有更新的构建，会改为尝试那个构建。</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} 未能启动（{1}），因此重新使用 Android {2}。
@@ -145,37 +164,50 @@ Android {2} 尚未完成启动（{3}）。请再次启动 Android 以引导它�
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} 未能启动（{1}），并且没有安装其他映像。
-如果有其他映像，DSA 会下载它。要再次尝试此映像，请选择它的版本或选择“立即检查”。下一个 DSA 版本也会再次尝试它。</value>
+如果有其他映像，DSA 会下载它。
+要再次尝试此映像，请选择它的版本或选择“立即检查”。
+下一个 DSA 版本也会再次尝试它。</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} 仍处于试用阶段，问题并非由它引起：{1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
     <value>未安装 Android 映像，因为此电脑可用的映像都无法在其上启动：{0}
-要重试，请选择一个版本或选择“立即检查”（或运行 dsa android use {1}）。如果再次失败，请用 dsa logs collect -o dsa-logs.zip 收集日志，并将该文件附加到你的报告中。</value>
+要重试，请选择一个版本或选择“立即检查”（或运行 dsa android use {1}）。
+如果再次失败，请用 dsa logs collect -o dsa-logs.zip 收集日志，并将该文件附加到你的报告中。</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
-    <value>未安装 Android 映像，目前也没有可安装的映像（支持：Android {0}）。DSA 会继续检查。</value>
+    <value>未安装 Android 映像，目前也没有可安装的映像（支持：Android {0}）。
+DSA 会继续检查。</value>
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
-    <value>Android {0} 之前未能在此电脑上启动，现在会再次尝试。DSA 现在开始下载，下次启动 Android 时使用它；如果再次失败，DSA 会退回。</value>
+    <value>Android {0} 之前未能在此电脑上启动，现在会再次尝试。
+DSA 现在开始下载，下次启动 Android 时使用它。
+如果再次失败，DSA 会退回。</value>
   </data>
   <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
-    <value>Android {0} 之前未能在此电脑上启动，现在会再次尝试。它仍在此电脑上，下次启动 Android 时使用它；如果再次失败，DSA 会退回。</value>
+    <value>Android {0} 之前未能在此电脑上启动，现在会再次尝试。
+它仍在此电脑上，下次启动 Android 时使用它。
+如果再次失败，DSA 会退回。</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
     <value>Android {0} 未能启动（{1}），因此重新使用 Android {2}。
-Android {0} 已从此电脑中删除。只有再次安装它或它更新的构建后才会再次尝试。只要映像列表仍提供它，新的 DSA 版本启动后或你再次选择它的版本时，DSA 会重新下载它。</value>
+Android {0} 已从此电脑中删除。
+只有再次安装它或它更新的构建后才会再次尝试。
+只要映像列表仍提供它，新的 DSA 版本启动后或你再次选择它的版本时，DSA 会重新下载它。</value>
   </data>
   <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
     <value>Android {0} 未能启动（{1}），并且没有安装其他映像。
-如果有其他映像，DSA 会下载它。Android {0} 已从此电脑中删除，只有再次安装它或它更新的构建后才会再次尝试。</value>
+如果有其他映像，DSA 会下载它。
+Android {0} 已从此电脑中删除，只有再次安装它或它更新的构建后才会再次尝试。</value>
   </data>
   <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
-    <value>Android {0} 正在试用：Android 用它完成启动后会保留它，未能启动则会退回。</value>
+    <value>Android {0} 正在试用。
+Android 用它完成启动后会保留它，未能启动则会退回。</value>
   </data>
   <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
-    <value>试用中的 Android {0} 未能启动（{1}）。下次启动 Android 时会再次尝试它，有更新的映像时会用新映像替换它。</value>
+    <value>试用中的 Android {0} 未能启动（{1}）。
+下次启动 Android 时会再次尝试它，有更新的映像时会用新映像替换它。</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA 已更新到 {0}。</value>
@@ -328,7 +360,8 @@ Android {0} 已从此电脑中删除。只有再次安装它或它更新的构�
     <value>共享内存</value>
   </data>
   <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>多个进程共用的内存，例如窗口画面和图形缓冲区。使用它的应用关闭后即释放。</value>
+    <value>多个进程共用的内存，例如窗口画面和图形缓冲区。
+使用它的应用关闭后即释放。</value>
   </data>
   <data name="Memory_Zram" xml:space="preserve">
     <value>压缩内存</value>
@@ -820,7 +853,8 @@ DSA 无法重新下载制作映像所需的软件包，稍后会再试。
   </data>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>此软件包中的 Google Play 服务无法在此 Android 上运行，因此 Google 登录会失败。
-下次 Android 启动时，DSA 会重新下载适用于此 Android 和下一个 Android 版本的软件包，并从后者获取服务。要立即完成，请重新安装 Google Play。
+下次 Android 启动时，DSA 会重新下载适用于此 Android 和下一个 Android 版本的软件包。
+服务从后者获取。要立即完成，请重新安装 Google Play。
 在此之前仍使用现有映像；如果 DSA 无法下载，会稍后再试。
 DSA 不保留任何已下载的软件包：映像制作完成后立即删除。</value>
   </data>
@@ -1938,7 +1972,8 @@ Android 的设置会显示设备名称和芯片。型号名称只显示在这里
     <value>顶部边缘的标题栏</value>
   </data>
   <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>此应用全屏时，指针移到屏幕顶部边缘是否显示标题栏。按 Alt 键总会显示，按 Esc 键隐藏。</value>
+    <value>此应用全屏时，指针移到屏幕顶部边缘是否显示标题栏。
+按 Alt 键总会显示，按 Esc 键隐藏。</value>
   </data>
   <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
     <value>使用默认设置（开启）</value>
@@ -2590,7 +2625,8 @@ Android 映像、其构建属性和 SELinux 保持不变。</value>
     <value>由谁批准 root 请求</value>
   </data>
   <data name="RootApprovalCard.Description" xml:space="preserve">
-    <value>这是你自己的设置。切换为仅限本人需要管理员批准一次，切换回来则不需要。</value>
+    <value>这是你自己的设置。
+切换为仅限本人需要管理员批准一次，切换回来则不需要。</value>
   </data>
   <data name="RootApproval_Admin" xml:space="preserve">
     <value>管理员 (默认)</value>
@@ -2605,10 +2641,12 @@ Android 映像、其构建属性和 SELinux 保持不变。</value>
     <value>选择由谁批准你的 Android 应用的 root 请求。以后可以在此页面更改。</value>
   </data>
   <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
-    <value>每次请求都由用户帐户控制询问管理员。如果是其他帐户批准，随后会用 Windows Hello 验证是你本人。</value>
+    <value>每次请求都由用户帐户控制询问管理员。
+如果是其他帐户批准，随后会用 Windows Hello 验证是你本人。</value>
   </data>
   <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
-    <value>每次请求只用 Windows Hello (或你的 Windows 密码) 验证是你本人。此选择需管理员批准一次。</value>
+    <value>每次请求只用 Windows Hello (或你的 Windows 密码) 验证是你本人。
+此选择需管理员批准一次。</value>
   </data>
   <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
     <value>开启</value>
@@ -2800,7 +2838,9 @@ Android 会拒绝安装它。</value>
     <value>其他应用商店</value>
   </data>
   <data name="AltStoresCard.Description" xml:space="preserve">
-    <value>DSA 从官方网站下载应用商店，确认签名者后，像其他应用一样安装。DSA 不附带这些应用商店，各名称是其所有者的商标。已安装的应用商店会像其他应用一样显示在应用列表中，卸载也在应用列表中进行。</value>
+    <value>DSA 从官方网站下载应用商店，确认签名者后，像其他应用一样安装。
+DSA 不附带这些应用商店，各名称是其所有者的商标。
+已安装的应用商店会像其他应用一样显示在应用列表中，卸载也在应用列表中进行。</value>
   </data>
   <data name="AltStore_NotInstalled" xml:space="preserve">
     <value>未安装</value>
@@ -2945,8 +2985,10 @@ Android 会拒绝安装它。</value>
     <value>按键映射</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
-    <value>用键盘和鼠标玩只支持触控的游戏。打开游戏后按 Ctrl+Shift+E，或在窗口菜单中选择按键映射。
-游戏时按 Ctrl+Shift+K 开启或关闭映射，按 Ctrl+Shift+H 显示或隐藏按键提示。鼠标视角用 Ctrl+Shift+M 开启或关闭。</value>
+    <value>用键盘和鼠标玩只支持触控的游戏。
+打开游戏后按 Ctrl+Shift+E，或在窗口菜单中选择按键映射。
+游戏时按 Ctrl+Shift+K 开启或关闭映射，按 Ctrl+Shift+H 显示或隐藏按键提示。
+鼠标视角用 Ctrl+Shift+M 开启或关闭。</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>导入</value>

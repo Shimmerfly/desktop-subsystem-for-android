@@ -76,22 +76,38 @@ Jendela aplikasinya ditutup. Buka aplikasi lagi setelah Android selesai dimulai.
     <value>DSA sedang diperbarui. Mulai Android lagi setelah pembaruan selesai.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati. Versi Android yang digunakan tetap dipertahankan. Periksa tiga hal ini, lalu mulai ulang komputer: 1. Aktifkan virtualisasi (Intel VT-x atau AMD-V) di pengaturan UEFI/BIOS komputer; jika sudah aktif, Pengelola Tugas menampilkan "Virtualisasi: Diaktifkan" di Kinerja, CPU. 2. Aktifkan fitur Windows "Platform Mesin Virtual" (Aktifkan atau nonaktifkan fitur Windows). 3. Hypervisor tidak boleh dimatikan di konfigurasi boot: jika bcdedit menampilkan "hypervisorlaunchtype Off", jalankan "bcdedit /set hypervisorlaunchtype auto" sebagai administrator.</value>
+    <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati.
+Versi Android yang digunakan tetap dipertahankan.
+Periksa tiga hal ini, lalu mulai ulang komputer:
+1. Aktifkan virtualisasi (Intel VT-x atau AMD-V) di pengaturan UEFI/BIOS komputer.
+Jika sudah aktif, Pengelola Tugas menampilkan "Virtualisasi: Diaktifkan" di Kinerja, CPU.
+2. Aktifkan fitur Windows "Platform Mesin Virtual" (Aktifkan atau nonaktifkan fitur Windows).
+3. Hypervisor tidak boleh dimatikan di konfigurasi boot.
+Jika bcdedit menampilkan "hypervisorlaunchtype Off", jalankan "bcdedit /set hypervisorlaunchtype auto" sebagai administrator.</value>
   </data>
   <data name="LastReason_VirtualizationOne" xml:space="preserve">
-    <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati. Versi Android yang digunakan tetap dipertahankan. {0} Lalu mulai ulang komputer.</value>
+    <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati.
+Versi Android yang digunakan tetap dipertahankan.
+{0} Lalu mulai ulang komputer.</value>
   </data>
   <data name="LastReason_VirtualizationTwo" xml:space="preserve">
-    <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati. Versi Android yang digunakan tetap dipertahankan. Perbaiki hal-hal ini, lalu mulai ulang komputer: 1. {0} 2. {1}</value>
+    <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati.
+Versi Android yang digunakan tetap dipertahankan.
+Perbaiki hal-hal ini, lalu mulai ulang komputer:
+1. {0}
+2. {1}</value>
   </data>
   <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
-    <value>Virtualisasi (Intel VT-x atau AMD-V) mati di pengaturan UEFI/BIOS komputer: aktifkan di sana; jika sudah aktif, Pengelola Tugas menampilkan "Virtualisasi: Diaktifkan" di Kinerja, CPU.</value>
+    <value>Virtualisasi (Intel VT-x atau AMD-V) mati di pengaturan UEFI/BIOS komputer: aktifkan di sana.
+Jika sudah aktif, Pengelola Tugas menampilkan "Virtualisasi: Diaktifkan" di Kinerja, CPU.</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>Fitur Windows "Platform Mesin Virtual" mati: aktifkan (Aktifkan atau nonaktifkan fitur Windows).</value>
+    <value>Fitur Windows "Platform Mesin Virtual" mati.
+Aktifkan (Aktifkan atau nonaktifkan fitur Windows).</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
-    <value>Konfigurasi boot mencegah hypervisor berjalan ("hypervisorlaunchtype Off"): jalankan "bcdedit /set hypervisorlaunchtype auto" sebagai administrator.</value>
+    <value>Konfigurasi boot mencegah hypervisor berjalan ("hypervisorlaunchtype Off").
+Jalankan "bcdedit /set hypervisorlaunchtype auto" sebagai administrator.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows menolak pengaturan untuk mesin virtual Android. Perbarui atau instal ulang DSA.</value>
@@ -112,7 +128,8 @@ Jendela aplikasinya ditutup. Buka aplikasi lagi setelah Android selesai dimulai.
     <value>Android tidak dapat dimulai. Coba lagi, dan periksa detailnya jika terus gagal.</value>
   </data>
   <data name="LastReason_Host" xml:space="preserve">
-    <value>Komputer ini tidak dapat menjalankan Android. Ini masalah komputer, bukan Android; versi Android yang digunakan tetap dipertahankan. Lihat alasannya di detail.</value>
+    <value>Komputer ini, bukan Android, membuat Android gagal berjalan.
+Versi yang digunakan tetap; alasannya ada di detail.</value>
   </data>
   <data name="LastReason_NotVerified" xml:space="preserve">
     <value>Image Android tidak lolos verified boot, jadi DSA tidak memulainya. Lihat detail untuk alasannya.</value>
@@ -137,7 +154,9 @@ Jendela aplikasinya ditutup. Buka aplikasi lagi setelah Android selesai dimulai.
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} tidak dapat dimulai ({1}), jadi Android {2} digunakan lagi.
-Android {0} disimpan di komputer ini dan dicoba lagi saat versi DSA baru dimulai, atau saat Anda memilih versinya lagi atau memilih Periksa sekarang. Jika build yang lebih baru darinya tersedia, build itu yang dicoba sebagai gantinya.</value>
+Android {0} disimpan di komputer ini.
+Android ini dicoba lagi saat versi DSA baru dimulai, atau saat Anda memilih versinya lagi atau memilih Periksa sekarang.
+Jika build yang lebih baru darinya tersedia, build itu yang dicoba sebagai gantinya.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} tidak dapat dimulai ({1}), jadi Android {2} digunakan lagi.
@@ -145,37 +164,50 @@ Android {2} belum selesai dimulai ({3}). Mulai Android lagi untuk mem-boot-nya.<
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} tidak dapat dimulai ({1}), dan tidak ada image lain yang terinstal.
-DSA mengunduh image lain jika ada. Untuk mencoba image ini lagi, pilih versinya atau pilih Periksa sekarang. Versi DSA berikutnya juga mencobanya lagi.</value>
+DSA mengunduh image lain jika ada.
+Untuk mencoba image ini lagi, pilih versinya atau pilih Periksa sekarang.
+Versi DSA berikutnya juga mencobanya lagi.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} tetap dalam masa uji dan bukan penyebabnya: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
     <value>Tidak ada image Android yang terinstal, karena image yang tersedia untuk komputer ini tidak dapat dimulai di sini: {0}
-Untuk mencoba lagi, pilih versi atau pilih Periksa sekarang (atau jalankan dsa android use {1}). Jika gagal lagi, kumpulkan log dengan dsa logs collect -o dsa-logs.zip dan lampirkan filenya ke laporan Anda.</value>
+Untuk mencoba lagi, pilih versi atau pilih Periksa sekarang (atau jalankan dsa android use {1}).
+Jika gagal lagi, kumpulkan log dengan dsa logs collect -o dsa-logs.zip dan lampirkan filenya ke laporan Anda.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
-    <value>Tidak ada image Android yang terinstal, dan belum ada image yang tersedia untuk diinstal (didukung: Android {0}). DSA terus memeriksa.</value>
+    <value>Tidak ada image Android yang terinstal, dan belum ada image yang tersedia untuk diinstal (didukung: Android {0}).
+DSA terus memeriksa.</value>
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
-    <value>Android {0} sebelumnya tidak dapat dimulai di komputer ini dan dicoba lagi. DSA mengunduhnya sekarang, dan versi ini digunakan saat Android dimulai berikutnya; jika gagal lagi, DSA kembali ke sebelumnya.</value>
+    <value>Android {0} sebelumnya tidak dapat dimulai di komputer ini dan dicoba lagi.
+DSA mengunduhnya sekarang, dan versi ini digunakan saat Android dimulai berikutnya.
+Jika gagal lagi, DSA kembali ke sebelumnya.</value>
   </data>
   <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
-    <value>Android {0} sebelumnya tidak dapat dimulai di komputer ini dan dicoba lagi. Image ini masih ada di komputer ini, jadi digunakan saat Android dimulai berikutnya; jika gagal lagi, DSA kembali ke sebelumnya.</value>
+    <value>Android {0} sebelumnya tidak dapat dimulai di komputer ini dan dicoba lagi.
+Image ini masih ada di komputer ini, jadi digunakan saat Android dimulai berikutnya.
+Jika gagal lagi, DSA kembali ke sebelumnya.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
     <value>Android {0} tidak dapat dimulai ({1}), jadi Android {2} digunakan lagi.
-Android {0} telah dihapus dari komputer ini. Image ini hanya dicoba lagi setelah image ini atau build yang lebih baru darinya diinstal lagi: selama daftar image masih menawarkannya, DSA mengunduhnya lagi saat versi DSA baru dimulai atau saat Anda memilih versinya lagi.</value>
+Android {0} telah dihapus dari komputer ini.
+Image ini hanya dicoba lagi setelah image ini atau build yang lebih baru darinya diinstal lagi.
+Selama daftar image masih menawarkannya, DSA mengunduhnya lagi saat versi DSA baru dimulai atau saat Anda memilih versinya lagi.</value>
   </data>
   <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
     <value>Android {0} tidak dapat dimulai ({1}), dan tidak ada image lain yang terinstal.
-DSA mengunduh image lain jika ada. Android {0} telah dihapus dari komputer ini dan hanya dicoba lagi setelah image ini atau build yang lebih baru darinya diinstal lagi.</value>
+DSA mengunduh image lain jika ada.
+Android {0} telah dihapus dari komputer ini dan hanya dicoba lagi setelah image ini atau build yang lebih baru darinya diinstal lagi.</value>
   </data>
   <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
-    <value>Android {0} sedang dalam masa uji: image ini dipertahankan setelah Android selesai dimulai darinya, dan dibatalkan jika tidak dapat dimulai.</value>
+    <value>Android {0} sedang dalam masa uji.
+Image ini dipertahankan setelah Android selesai dimulai darinya, dan dibatalkan jika tidak dapat dimulai.</value>
   </data>
   <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
-    <value>Android {0} sedang dalam masa uji dan tidak dapat dimulai ({1}). Android dimulai berikutnya akan mencobanya lagi, dan image yang lebih baru akan menggantikannya setelah tersedia.</value>
+    <value>Android {0} sedang dalam masa uji dan tidak dapat dimulai ({1}).
+Android dimulai berikutnya akan mencobanya lagi, dan image yang lebih baru akan menggantikannya setelah tersedia.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA telah diperbarui ke {0}.</value>
@@ -328,7 +360,8 @@ DSA mengunduh image lain jika ada. Android {0} telah dihapus dari komputer ini d
     <value>Memori bersama</value>
   </data>
   <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>Memori yang dipakai bersama oleh beberapa proses, seperti gambar jendela dan buffer grafis. Dilepas saat aplikasi yang memakainya ditutup.</value>
+    <value>Memori yang dipakai bersama oleh beberapa proses, seperti gambar jendela dan buffer grafis.
+Dilepas saat aplikasi yang memakainya ditutup.</value>
   </data>
   <data name="Memory_Zram" xml:space="preserve">
     <value>Memori terkompresi</value>
@@ -820,7 +853,8 @@ Instal ulang Google Play untuk melakukannya sekarang.</value>
   </data>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>Layanan Google Play dalam paket ini tidak berfungsi di Android ini, sehingga masuk ke Google gagal.
-Saat Android dimulai berikutnya, DSA mengunduh ulang paket untuk Android ini dan versi Android berikutnya, lalu mengambil layanan dari yang kedua. Instal ulang Google Play untuk melakukannya sekarang.
+Saat Android dimulai berikutnya, DSA mengunduh ulang paket untuk Android ini dan versi Android berikutnya.
+Layanan diambil dari yang kedua. Instal ulang Google Play untuk melakukannya sekarang.
 Sampai saat itu image tetap digunakan, dan jika DSA tidak dapat mengunduh, DSA mencoba lagi nanti.
 DSA tidak menyimpan paket yang diunduh: paket dihapus begitu image dibuat.</value>
   </data>
@@ -1938,7 +1972,8 @@ Pilihan per aplikasi di halaman Aplikasi diutamakan.</value>
     <value>Bilah judul di tepi atas</value>
   </data>
   <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>Apakah layar penuh aplikasi ini menampilkan bilah judul saat penunjuk mencapai tepi atas layar. Alt selalu menampilkannya, dan Esc menyembunyikannya.</value>
+    <value>Apakah layar penuh aplikasi ini menampilkan bilah judul saat penunjuk mencapai tepi atas layar.
+Alt selalu menampilkannya, dan Esc menyembunyikannya.</value>
   </data>
   <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
     <value>Ikuti bawaan (Aktif)</value>
@@ -2590,7 +2625,8 @@ Gunakan Ubah sebagai administrator, dan Windows akan meminta izin.</value>
     <value>Siapa yang menyetujui permintaan root</value>
   </data>
   <data name="RootApprovalCard.Description" xml:space="preserve">
-    <value>Pengaturan akun Anda sendiri. Beralih ke Hanya Anda memerlukan persetujuan administrator sekali; beralih kembali tidak memerlukannya.</value>
+    <value>Pengaturan akun Anda sendiri.
+Beralih ke Hanya Anda memerlukan persetujuan administrator sekali; beralih kembali tidak memerlukannya.</value>
   </data>
   <data name="RootApproval_Admin" xml:space="preserve">
     <value>Administrator (default)</value>
@@ -2605,10 +2641,12 @@ Gunakan Ubah sebagai administrator, dan Windows akan meminta izin.</value>
     <value>Pilih siapa yang menyetujui permintaan root aplikasi Android Anda. Anda dapat mengubahnya nanti di halaman ini.</value>
   </data>
   <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
-    <value>Kontrol Akun Pengguna menanyai administrator setiap kali. Jika akun lain yang menyetujui, Windows Hello lalu memeriksa bahwa ini Anda.</value>
+    <value>Kontrol Akun Pengguna menanyai administrator setiap kali.
+Jika akun lain yang menyetujui, Windows Hello lalu memeriksa bahwa ini Anda.</value>
   </data>
   <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
-    <value>Setiap kali, Windows Hello (atau kata sandi Windows Anda) hanya memeriksa bahwa ini Anda. Administrator menyetujui pilihan ini sekali.</value>
+    <value>Setiap kali, Windows Hello (atau kata sandi Windows Anda) hanya memeriksa bahwa ini Anda.
+Administrator menyetujui pilihan ini sekali.</value>
   </data>
   <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
     <value>Aktifkan</value>
@@ -2800,7 +2838,9 @@ Dapatkan build x86_64 atau arm64-v8a dari aplikasi tersebut.</value>
     <value>Toko alternatif</value>
   </data>
   <data name="AltStoresCard.Description" xml:space="preserve">
-    <value>DSA mengunduh toko dari situs resminya, memeriksa siapa yang menandatanganinya, lalu memasangnya seperti aplikasi lain. DSA tidak menyertakan toko-toko ini, dan setiap nama adalah merek dagang pemiliknya. Toko yang terpasang muncul di daftar aplikasi seperti aplikasi lain, dan Anda mencopotnya dari sana.</value>
+    <value>DSA mengunduh toko dari situs resminya, memeriksa siapa yang menandatanganinya, lalu memasangnya seperti aplikasi lain.
+DSA tidak menyertakan toko-toko ini, dan setiap nama adalah merek dagang pemiliknya.
+Toko yang terpasang muncul di daftar aplikasi seperti aplikasi lain, dan Anda mencopotnya dari sana.</value>
   </data>
   <data name="AltStore_NotInstalled" xml:space="preserve">
     <value>Tidak terpasang</value>
@@ -2945,8 +2985,10 @@ Pemicu {5}, {6}</value>
     <value>Pemetaan tombol</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
-    <value>Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Ctrl+Shift+E, atau pilih
-Pemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau mematikan dan Ctrl+Shift+H menampilkan petunjuk tombol. Ctrl+Shift+M mengaktifkan atau menonaktifkan pandangan mouse.</value>
+    <value>Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse.
+Buka game lalu tekan Ctrl+Shift+E, atau pilih Pemetaan tombol di menu jendelanya.
+Saat bermain, Ctrl+Shift+K menyalakan atau mematikan dan Ctrl+Shift+H menampilkan petunjuk tombol.
+Ctrl+Shift+M mengaktifkan atau menonaktifkan pandangan mouse.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Impor</value>

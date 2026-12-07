@@ -76,22 +76,38 @@ Uygulama pencereleri kapanır. Başladıktan sonra uygulamaları yeniden açın.
     <value>DSA güncelleniyor. Güncelleme bitince Android'i yeniden başlatın.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>Sanallaştırma kapalı olduğu için bu bilgisayar Android'i çalıştıramıyor. Kullanılan Android sürümü korunur. Şu üç noktayı denetleyin, ardından bilgisayarı yeniden başlatın: 1. Bilgisayarın UEFI/BIOS ayarlarında sanallaştırmayı (Intel VT-x veya AMD-V) açın; açıkken Görev Yöneticisi Performans, CPU altında "Sanallaştırma: Etkin" gösterir. 2. "Sanal Makine Platformu" Windows özelliğini açın (Windows özelliklerini aç veya kapat). 3. Hipervizör önyükleme yapılandırmasında kapatılmamış olmalıdır: bcdedit "hypervisorlaunchtype Off" gösteriyorsa "bcdedit /set hypervisorlaunchtype auto" komutunu yönetici olarak çalıştırın.</value>
+    <value>Sanallaştırma kapalı olduğu için bu bilgisayar Android'i çalıştıramıyor.
+Kullanılan Android sürümü korunur.
+Şu üç noktayı denetleyin, ardından bilgisayarı yeniden başlatın:
+1. Bilgisayarın UEFI/BIOS ayarlarında sanallaştırmayı (Intel VT-x veya AMD-V) açın.
+Açıkken Görev Yöneticisi Performans, CPU altında "Sanallaştırma: Etkin" gösterir.
+2. "Sanal Makine Platformu" Windows özelliğini açın (Windows özelliklerini aç veya kapat).
+3. Hipervizör önyükleme yapılandırmasında kapatılmamış olmalıdır.
+bcdedit "hypervisorlaunchtype Off" gösteriyorsa "bcdedit /set hypervisorlaunchtype auto" komutunu yönetici olarak çalıştırın.</value>
   </data>
   <data name="LastReason_VirtualizationOne" xml:space="preserve">
-    <value>Sanallaştırma kapalı olduğu için bu bilgisayar Android'i çalıştıramıyor. Kullanılan Android sürümü korunur. {0} Ardından bilgisayarı yeniden başlatın.</value>
+    <value>Sanallaştırma kapalı olduğu için bu bilgisayar Android'i çalıştıramıyor.
+Kullanılan Android sürümü korunur.
+{0} Ardından bilgisayarı yeniden başlatın.</value>
   </data>
   <data name="LastReason_VirtualizationTwo" xml:space="preserve">
-    <value>Sanallaştırma kapalı olduğu için bu bilgisayar Android'i çalıştıramıyor. Kullanılan Android sürümü korunur. Şu noktaları düzeltin, ardından bilgisayarı yeniden başlatın: 1. {0} 2. {1}</value>
+    <value>Sanallaştırma kapalı olduğu için bu bilgisayar Android'i çalıştıramıyor.
+Kullanılan Android sürümü korunur.
+Şu noktaları düzeltin, ardından bilgisayarı yeniden başlatın:
+1. {0}
+2. {1}</value>
   </data>
   <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
-    <value>Sanallaştırma (Intel VT-x veya AMD-V) bilgisayarın UEFI/BIOS ayarlarında kapalı: orada açın; açıkken Görev Yöneticisi Performans, CPU altında "Sanallaştırma: Etkin" gösterir.</value>
+    <value>Sanallaştırma (Intel VT-x veya AMD-V) bilgisayarın UEFI/BIOS ayarlarında kapalı: orada açın.
+Açıkken Görev Yöneticisi Performans, CPU altında "Sanallaştırma: Etkin" gösterir.</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>"Sanal Makine Platformu" Windows özelliği kapalı: açın (Windows özelliklerini aç veya kapat).</value>
+    <value>"Sanal Makine Platformu" Windows özelliği kapalı.
+Açın (Windows özelliklerini aç veya kapat).</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
-    <value>Önyükleme yapılandırması hipervizörün başlamasını engelliyor ("hypervisorlaunchtype Off"): "bcdedit /set hypervisorlaunchtype auto" komutunu yönetici olarak çalıştırın.</value>
+    <value>Önyükleme yapılandırması hipervizörün başlamasını engelliyor ("hypervisorlaunchtype Off").
+"bcdedit /set hypervisorlaunchtype auto" komutunu yönetici olarak çalıştırın.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows, Android'in sanal makinesi için ayarları reddetti. DSA'yı güncelleyin veya yeniden yükleyin.</value>
@@ -112,7 +128,8 @@ Uygulama pencereleri kapanır. Başladıktan sonra uygulamaları yeniden açın.
     <value>Android başlatılamadı. Yeniden deneyin, sorun sürerse ayrıntılara bakın.</value>
   </data>
   <data name="LastReason_Host" xml:space="preserve">
-    <value>Bu bilgisayar Android'i çalıştıramadı. Sorun Android'de değil bilgisayardadır; kullanılan Android sürümü korunur. Nedeni ayrıntılarda görebilirsiniz.</value>
+    <value>Sorun Android'de değil bu bilgisayarda; Android çalıştırılamadı.
+Kullanılan sürüm korunur; nedeni ayrıntılarda.</value>
   </data>
   <data name="LastReason_NotVerified" xml:space="preserve">
     <value>Android görüntüsü doğrulanmış önyüklemeyi geçemedi, bu yüzden DSA onu başlatmadı. Nedeni ayrıntılarda.</value>
@@ -137,7 +154,9 @@ Uygulama pencereleri kapanır. Başladıktan sonra uygulamaları yeniden açın.
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} başlamadı ({1}), bu nedenle yeniden Android {2} kullanılıyor.
-Android {0} bu bilgisayarda tutulur ve yeni bir DSA sürümü başladığında ya da sürümünü yeniden seçtiğinizde veya Şimdi denetle'yi seçtiğinizde yeniden denenir. Yeni bir derlemesi çıkarsa onun yerine o denenir.</value>
+Android {0} bu bilgisayarda tutulur.
+Yeni bir DSA sürümü başladığında ya da sürümünü yeniden seçtiğinizde veya Şimdi denetle'yi seçtiğinizde yeniden denenir.
+Yeni bir derlemesi çıkarsa onun yerine o denenir.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} başlamadı ({1}), bu nedenle yeniden Android {2} kullanılıyor.
@@ -145,37 +164,50 @@ Android {2} henüz başlamayı bitirmedi ({3}). Önyüklemek için Android'i yen
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} başlamadı ({1}) ve yüklü başka bir görüntü yok.
-Varsa DSA başka bir görüntü indirir. Bunu yeniden denemek için sürümünü seçin veya Şimdi denetle'yi seçin. Sonraki DSA sürümü de bunu yeniden dener.</value>
+Varsa DSA başka bir görüntü indirir.
+Bunu yeniden denemek için sürümünü seçin veya Şimdi denetle'yi seçin.
+Sonraki DSA sürümü de bunu yeniden dener.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} denemede tutuluyor ve sorunun nedeni değil: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
     <value>Bu bilgisayar için kullanılabilen görüntüler burada başlamadığından yüklü Android görüntüsü yok: {0}
-Yeniden denemek için bir sürüm seçin veya Şimdi denetle'yi seçin (ya da dsa android use {1} komutunu çalıştırın). Yeniden başarısız olursa günlükleri dsa logs collect -o dsa-logs.zip ile toplayın ve dosyayı raporunuza ekleyin.</value>
+Yeniden denemek için bir sürüm seçin veya Şimdi denetle'yi seçin (ya da dsa android use {1} komutunu çalıştırın).
+Yeniden başarısız olursa günlükleri dsa logs collect -o dsa-logs.zip ile toplayın ve dosyayı raporunuza ekleyin.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
-    <value>Yüklü Android görüntüsü yok ve henüz yüklenecek bir görüntü de yok (desteklenen: Android {0}). DSA denetlemeyi sürdürüyor.</value>
+    <value>Yüklü Android görüntüsü yok ve henüz yüklenecek bir görüntü de yok (desteklenen: Android {0}).
+DSA denetlemeyi sürdürüyor.</value>
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
-    <value>Android {0} bu bilgisayarda daha önce başlamadı ve yeniden deneniyor. DSA şimdi indiriyor ve Android bir sonraki başlatılışında kullanılacak; yeniden başarısız olursa DSA geri döner.</value>
+    <value>Android {0} bu bilgisayarda daha önce başlamadı ve yeniden deneniyor.
+DSA şimdi indiriyor ve Android bir sonraki başlatılışında kullanılacak.
+Yeniden başarısız olursa DSA geri döner.</value>
   </data>
   <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
-    <value>Android {0} bu bilgisayarda daha önce başlamadı ve yeniden deneniyor. Hâlâ bu bilgisayarda olduğundan Android bir sonraki başlatılışında kullanılacak; yeniden başarısız olursa DSA geri döner.</value>
+    <value>Android {0} bu bilgisayarda daha önce başlamadı ve yeniden deneniyor.
+Hâlâ bu bilgisayarda olduğundan Android bir sonraki başlatılışında kullanılacak.
+Yeniden başarısız olursa DSA geri döner.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
     <value>Android {0} başlamadı ({1}), bu nedenle yeniden Android {2} kullanılıyor.
-Android {0} bu bilgisayardan kaldırıldı. Yalnızca kendisi veya daha yeni bir derlemesi yeniden yüklendiğinde yeniden denenir: görüntü listesi onu sunduğu sürece DSA, yeni bir DSA sürümü başladığında veya sürümünü yeniden seçtiğinizde onu yeniden indirir.</value>
+Android {0} bu bilgisayardan kaldırıldı.
+Yalnızca kendisi veya daha yeni bir derlemesi yeniden yüklendiğinde yeniden denenir.
+Görüntü listesi onu sunduğu sürece DSA, yeni bir DSA sürümü başladığında veya sürümünü yeniden seçtiğinizde onu yeniden indirir.</value>
   </data>
   <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
     <value>Android {0} başlamadı ({1}) ve yüklü başka bir görüntü yok.
-Varsa DSA başka bir görüntü indirir. Android {0} bu bilgisayardan kaldırıldı ve yalnızca kendisi veya daha yeni bir derlemesi yeniden yüklendiğinde yeniden denenir.</value>
+Varsa DSA başka bir görüntü indirir.
+Android {0} bu bilgisayardan kaldırıldı ve yalnızca kendisi veya daha yeni bir derlemesi yeniden yüklendiğinde yeniden denenir.</value>
   </data>
   <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
-    <value>Android {0} denemede: Android onunla başlatmayı tamamladığında tutulur, başlamazsa geri alınır.</value>
+    <value>Android {0} denemede.
+Android onunla başlatmayı tamamladığında tutulur, başlamazsa geri alınır.</value>
   </data>
   <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
-    <value>Android {0} denemede ve başlamadı ({1}). Android bir sonraki başlatılışında yeniden denenir ve daha yeni bir görüntü çıktığında onun yerini alır.</value>
+    <value>Android {0} denemede ve başlamadı ({1}).
+Android bir sonraki başlatılışında yeniden denenir ve daha yeni bir görüntü çıktığında onun yerini alır.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA şu sürüme güncellendi: {0}.</value>
@@ -328,7 +360,8 @@ Varsa DSA başka bir görüntü indirir. Android {0} bu bilgisayardan kaldırıl
     <value>Paylaşılan bellek</value>
   </data>
   <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>Pencere görüntüleri ve grafik arabellekleri gibi birkaç işlemin birlikte kullandığı bellek. Onu kullanan uygulamalar kapanınca serbest kalır.</value>
+    <value>Pencere görüntüleri ve grafik arabellekleri gibi birkaç işlemin birlikte kullandığı bellek.
+Onu kullanan uygulamalar kapanınca serbest kalır.</value>
   </data>
   <data name="Memory_Zram" xml:space="preserve">
     <value>Sıkıştırılmış bellek</value>
@@ -808,7 +841,7 @@ DSA bunları dağıtmaz. Herkese açık LiteGapps paketini yalnızca siz istedi�
     <value>Kaldırıldı: Google'ın uygulamaları Android'in sonraki başlatılışında kaldırılır.</value>
   </data>
   <data name="Gapps_ReinstallNeeded" xml:space="preserve">
-    <value>Android {1} ({2}) için LiteGapps Core {0} görüntüsünün yeniden oluşturulması gerekiyor, bu nedenle Android Google uygulamaları olmadan başlıyor.
+    <value>Android {1} ({2}) için LiteGapps Core {0} görüntüsü yeniden oluşturulmalı, bu nedenle Android Google uygulamaları olmadan başlıyor.
 DSA bunun için paketleri yeniden indiremedi ve daha sonra tekrar deneyecek.
 Bunu şimdi yapmak için Google Play'i yeniden yükleyin.</value>
   </data>
@@ -820,7 +853,8 @@ Bunu şimdi yapmak için Google Play'i yeniden yükleyin.</value>
   </data>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>Bu paketteki Google Play hizmetleri bu Android'de çalışmadığı için Google ile oturum açma başarısız oluyor.
-Android bir sonraki başlatılışında DSA, bu Android ve sonraki Android sürümü için paketleri yeniden indirir ve hizmetleri ikincisinden alır. Bunu şimdi yapmak için Google Play'i yeniden yükleyin.
+Android bir sonraki başlatılışında DSA, bu Android ve sonraki Android sürümü için paketleri yeniden indirir.
+Hizmetleri ikincisinden alır. Bunu şimdi yapmak için Google Play'i yeniden yükleyin.
 O zamana kadar görüntü kullanılmaya devam eder; DSA indiremezse daha sonra tekrar dener.
 DSA indirilen hiçbir paketi saklamaz: görüntü oluşturulur oluşturulmaz onları siler.</value>
   </data>
@@ -1938,7 +1972,8 @@ Uygulamalar sayfasındaki uygulama seçimi önceliklidir.</value>
     <value>Üst kenarda başlık çubuğu</value>
   </data>
   <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>Bu uygulamanın tam ekranında işaretçi ekranın üst kenarına geldiğinde başlık çubuğunun gösterilip gösterilmeyeceği. Alt onu her zaman gösterir, Esc gizler.</value>
+    <value>Bu uygulamanın tam ekranında işaretçi ekranın üst kenarına geldiğinde başlık çubuğunun gösterilip gösterilmeyeceği.
+Alt onu her zaman gösterir, Esc gizler.</value>
   </data>
   <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
     <value>Varsayılanı izle (Açık)</value>
@@ -2590,7 +2625,8 @@ Yönetici olarak değiştir'i kullanın, Windows izin ister.</value>
     <value>Root isteklerini kim onaylar</value>
   </data>
   <data name="RootApprovalCard.Description" xml:space="preserve">
-    <value>Hesabınıza ait bir ayar. Yalnızca siz seçeneğine geçmek için bir kez yönetici onayı gerekir; geri dönmek için gerekmez.</value>
+    <value>Hesabınıza ait bir ayar.
+Yalnızca siz seçeneğine geçmek için bir kez yönetici onayı gerekir; geri dönmek için gerekmez.</value>
   </data>
   <data name="RootApproval_Admin" xml:space="preserve">
     <value>Bir yönetici (varsayılan)</value>
@@ -2605,10 +2641,12 @@ Yönetici olarak değiştir'i kullanın, Windows izin ister.</value>
     <value>Android uygulamalarınızın root isteklerini kimin onaylayacağını seçin. Daha sonra bu sayfada değiştirebilirsiniz.</value>
   </data>
   <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
-    <value>Kullanıcı Hesabı Denetimi her seferinde bir yöneticiye sorar. Başka bir hesap onaylarsa ardından Windows Hello siz olduğunuzu doğrular.</value>
+    <value>Kullanıcı Hesabı Denetimi her seferinde bir yöneticiye sorar.
+Başka bir hesap onaylarsa ardından Windows Hello siz olduğunuzu doğrular.</value>
   </data>
   <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
-    <value>Her seferinde Windows Hello (veya Windows parolanız) yalnızca siz olduğunuzu doğrular. Bu seçimi bir yönetici bir kez onaylar.</value>
+    <value>Her seferinde Windows Hello (veya Windows parolanız) yalnızca siz olduğunuzu doğrular.
+Bu seçimi bir yönetici bir kez onaylar.</value>
   </data>
   <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
     <value>Aç</value>
@@ -2800,7 +2838,9 @@ Uygulamanın x86_64 veya arm64-v8a derlemesini alın.</value>
     <value>Alternatif mağazalar</value>
   </data>
   <data name="AltStoresCard.Description" xml:space="preserve">
-    <value>DSA bir mağazayı resmi sitesinden indirir, kimin imzaladığını denetler ve diğer uygulamalar gibi yükler. DSA bu mağazaları içermez ve her ad kendi sahibinin ticari markasıdır. Yüklenen mağazalar diğer uygulamalar gibi uygulama listesinde görünür ve oradan kaldırılır.</value>
+    <value>DSA bir mağazayı resmi sitesinden indirir, kimin imzaladığını denetler ve diğer uygulamalar gibi yükler.
+DSA bu mağazaları içermez ve her ad kendi sahibinin ticari markasıdır.
+Yüklenen mağazalar diğer uygulamalar gibi uygulama listesinde görünür ve oradan kaldırılır.</value>
   </data>
   <data name="AltStore_NotInstalled" xml:space="preserve">
     <value>Yüklü değil</value>
@@ -2945,8 +2985,10 @@ Tetikler {5}, {6}</value>
     <value>Tuş eşlemeleri</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
-    <value>Yalnızca dokunma alan oyunları klavye ve fareyle oynayın. Bir oyun açıp Ctrl+Shift+E'ye basın ya da pencere menüsünden
-Tuş eşleme'yi seçin. Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shift+H tuş ipuçlarını gösterir veya gizler. Ctrl+Shift+M fareyle bakışı açar veya kapatır.</value>
+    <value>Yalnızca dokunma alan oyunları klavye ve fareyle oynayın.
+Bir oyun açıp Ctrl+Shift+E'ye basın ya da pencere menüsünden Tuş eşleme'yi seçin.
+Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shift+H tuş ipuçlarını gösterir veya gizler.
+Ctrl+Shift+M fareyle bakışı açar veya kapatır.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>İçe aktar</value>

@@ -76,22 +76,38 @@ Sus ventanas de aplicaciones se cierran. Vuelve a abrir las aplicaciones cuando 
     <value>DSA se está actualizando. Vuelva a iniciar Android cuando termine la actualización.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>Este equipo no puede ejecutar Android porque la virtualización está desactivada. Se conserva la versión de Android en uso. Compruebe estos tres puntos y reinicie el equipo: 1. Active la virtualización (Intel VT-x o AMD-V) en la configuración UEFI/BIOS del equipo; cuando está activada, el Administrador de tareas muestra "Virtualización: Habilitado" en Rendimiento, CPU. 2. Active la característica de Windows "Plataforma de máquina virtual" (Activar o desactivar las características de Windows). 3. El hipervisor no debe estar desactivado en la configuración de arranque: si bcdedit muestra "hypervisorlaunchtype Off", ejecute "bcdedit /set hypervisorlaunchtype auto" como administrador.</value>
+    <value>Este equipo no puede ejecutar Android porque la virtualización está desactivada.
+Se conserva la versión de Android en uso.
+Compruebe estos tres puntos y reinicie el equipo:
+1. Active la virtualización (Intel VT-x o AMD-V) en la configuración UEFI/BIOS del equipo.
+Cuando está activada, el Administrador de tareas muestra "Virtualización: Habilitado" en Rendimiento, CPU.
+2. Active la característica de Windows "Plataforma de máquina virtual" (Activar o desactivar las características de Windows).
+3. El hipervisor no debe estar desactivado en la configuración de arranque.
+Si bcdedit muestra "hypervisorlaunchtype Off", ejecute "bcdedit /set hypervisorlaunchtype auto" como administrador.</value>
   </data>
   <data name="LastReason_VirtualizationOne" xml:space="preserve">
-    <value>Este equipo no puede ejecutar Android porque la virtualización está desactivada. Se conserva la versión de Android en uso. {0} Después, reinicie el equipo.</value>
+    <value>Este equipo no puede ejecutar Android porque la virtualización está desactivada.
+Se conserva la versión de Android en uso.
+{0} Después, reinicie el equipo.</value>
   </data>
   <data name="LastReason_VirtualizationTwo" xml:space="preserve">
-    <value>Este equipo no puede ejecutar Android porque la virtualización está desactivada. Se conserva la versión de Android en uso. Corrija estos puntos y reinicie el equipo: 1. {0} 2. {1}</value>
+    <value>Este equipo no puede ejecutar Android porque la virtualización está desactivada.
+Se conserva la versión de Android en uso.
+Corrija estos puntos y reinicie el equipo:
+1. {0}
+2. {1}</value>
   </data>
   <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
-    <value>La virtualización (Intel VT-x o AMD-V) está desactivada en la configuración UEFI/BIOS del equipo: actívela allí; cuando está activada, el Administrador de tareas muestra "Virtualización: Habilitado" en Rendimiento, CPU.</value>
+    <value>La virtualización (Intel VT-x o AMD-V) está desactivada en la configuración UEFI/BIOS del equipo: actívela allí.
+Cuando está activada, el Administrador de tareas muestra "Virtualización: Habilitado" en Rendimiento, CPU.</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>La característica de Windows "Plataforma de máquina virtual" está desactivada: actívela (Activar o desactivar las características de Windows).</value>
+    <value>La característica de Windows "Plataforma de máquina virtual" está desactivada.
+Actívela (Activar o desactivar las características de Windows).</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
-    <value>La configuración de arranque impide que se inicie el hipervisor ("hypervisorlaunchtype Off"): ejecute "bcdedit /set hypervisorlaunchtype auto" como administrador.</value>
+    <value>La configuración de arranque impide que se inicie el hipervisor ("hypervisorlaunchtype Off").
+Ejecute "bcdedit /set hypervisorlaunchtype auto" como administrador.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows rechazó la configuración de la máquina virtual de Android. Actualice o reinstale DSA.</value>
@@ -112,7 +128,8 @@ Sus ventanas de aplicaciones se cierran. Vuelve a abrir las aplicaciones cuando 
     <value>No se pudo iniciar Android. Inténtelo de nuevo y, si sigue fallando, revise los detalles.</value>
   </data>
   <data name="LastReason_Host" xml:space="preserve">
-    <value>Este equipo no pudo ejecutar Android. Es un problema del equipo, no de Android; se conserva la versión de Android en uso. Consulta los detalles para ver el motivo.</value>
+    <value>Un problema de este equipo, no de Android, impidió ejecutar Android.
+Se conserva la versión en uso. Vea los detalles.</value>
   </data>
   <data name="LastReason_NotVerified" xml:space="preserve">
     <value>La imagen de Android no superó el arranque verificado y DSA no la inició. Vea el motivo en los detalles.</value>
@@ -137,7 +154,9 @@ Sus ventanas de aplicaciones se cierran. Vuelve a abrir las aplicaciones cuando 
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} no se inició ({1}), así que se vuelve a usar Android {2}.
-Android {0} se conserva en este equipo y se volverá a probar cuando se inicie una nueva versión de DSA, o cuando vuelva a elegir su versión o seleccione Buscar ahora. Si sale una compilación más reciente, se probará esa en su lugar.</value>
+Android {0} se conserva en este equipo.
+Se volverá a probar cuando se inicie una nueva versión de DSA, o cuando vuelva a elegir su versión o seleccione Buscar ahora.
+Si sale una compilación más reciente, se probará esa en su lugar.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} no se inició ({1}), así que se vuelve a usar Android {2}.
@@ -145,37 +164,50 @@ Android {2} aún no ha terminado de iniciarse ({3}). Vuelva a iniciar Android pa
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} no se inició ({1}) y no hay otra imagen instalada.
-DSA descarga otra imagen si la hay. Para volver a probar esta, elija su versión o seleccione Buscar ahora. La próxima versión de DSA también volverá a probarla.</value>
+DSA descarga otra imagen si la hay.
+Para volver a probar esta, elija su versión o seleccione Buscar ahora.
+La próxima versión de DSA también volverá a probarla.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} sigue a prueba y no es la causa: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
     <value>No hay ninguna imagen de Android instalada, porque las imágenes disponibles para este equipo no se iniciaron en él: {0}
-Para volver a intentarlo, elija una versión o seleccione Buscar ahora (o ejecute dsa android use {1}). Si vuelve a fallar, recopile los registros con dsa logs collect -o dsa-logs.zip y adjunte el archivo a su informe.</value>
+Para volver a intentarlo, elija una versión o seleccione Buscar ahora (o ejecute dsa android use {1}).
+Si vuelve a fallar, recopile los registros con dsa logs collect -o dsa-logs.zip y adjunte el archivo a su informe.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
-    <value>No hay ninguna imagen de Android instalada y todavía no hay ninguna disponible para instalar (compatibles: Android {0}). DSA sigue buscando.</value>
+    <value>No hay ninguna imagen de Android instalada y todavía no hay ninguna disponible para instalar (compatibles: Android {0}).
+DSA sigue buscando.</value>
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
-    <value>Android {0} no se inició antes en este equipo y se vuelve a probar. DSA lo descarga ahora y se usará la próxima vez que se inicie Android; si vuelve a fallar, DSA vuelve atrás.</value>
+    <value>Android {0} no se inició antes en este equipo y se vuelve a probar.
+DSA lo descarga ahora y se usará la próxima vez que se inicie Android.
+Si vuelve a fallar, DSA vuelve atrás.</value>
   </data>
   <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
-    <value>Android {0} no se inició antes en este equipo y se vuelve a probar. Sigue en este equipo, así que se usará la próxima vez que se inicie Android; si vuelve a fallar, DSA vuelve atrás.</value>
+    <value>Android {0} no se inició antes en este equipo y se vuelve a probar.
+Sigue en este equipo, así que se usará la próxima vez que se inicie Android.
+Si vuelve a fallar, DSA vuelve atrás.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
     <value>Android {0} no se inició ({1}), así que se vuelve a usar Android {2}.
-Android {0} se quitó de este equipo. Solo se volverá a probar cuando se instale de nuevo esa imagen o una compilación más reciente: mientras la lista de imágenes la ofrezca, DSA la descargará de nuevo cuando se inicie una nueva versión de DSA o cuando vuelva a elegir su versión.</value>
+Android {0} se quitó de este equipo.
+Solo se volverá a probar cuando se instale de nuevo esa imagen o una compilación más reciente.
+Mientras la lista de imágenes la ofrezca, DSA la descargará de nuevo al iniciarse una nueva versión de DSA o al volver a elegir su versión.</value>
   </data>
   <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
     <value>Android {0} no se inició ({1}) y no hay otra imagen instalada.
-DSA descarga otra imagen si la hay. Android {0} se quitó de este equipo y solo se volverá a probar cuando se instale de nuevo esa imagen o una compilación más reciente.</value>
+DSA descarga otra imagen si la hay.
+Android {0} se quitó de este equipo y solo se volverá a probar cuando se instale de nuevo esa imagen o una compilación más reciente.</value>
   </data>
   <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
-    <value>Android {0} está a prueba: se conserva cuando Android termine de iniciarse con ella y se deshace si no se inicia.</value>
+    <value>Android {0} está a prueba.
+Se conserva cuando Android termine de iniciarse con ella y se deshace si no se inicia.</value>
   </data>
   <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
-    <value>Android {0} está a prueba y no se inició ({1}). El próximo inicio de Android la vuelve a probar, y una imagen más reciente la reemplazará cuando la haya.</value>
+    <value>Android {0} está a prueba y no se inició ({1}).
+El próximo inicio de Android la vuelve a probar, y una imagen más reciente la reemplazará cuando la haya.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA se actualizó a {0}.</value>
@@ -328,7 +360,8 @@ DSA descarga otra imagen si la hay. Android {0} se quitó de este equipo y solo 
     <value>Memoria compartida</value>
   </data>
   <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>Memoria que comparten varios procesos, como las imágenes de las ventanas y los búferes gráficos. Se libera al cerrar las apps que la usan.</value>
+    <value>Memoria que comparten varios procesos, como las imágenes de las ventanas y los búferes gráficos.
+Se libera al cerrar las apps que la usan.</value>
   </data>
   <data name="Memory_Zram" xml:space="preserve">
     <value>Memoria comprimida</value>
@@ -820,7 +853,8 @@ Vuelve a instalar Google Play para hacerlo ahora.</value>
   </data>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>Los servicios de Google Play de este paquete no funcionan en este Android, por lo que el inicio de sesión de Google falla.
-La próxima vez que se inicie Android, DSA volverá a descargar los paquetes para este Android y para la siguiente versión de Android, y tomará los servicios del segundo. Vuelve a instalar Google Play para hacerlo ahora.
+La próxima vez que se inicie Android, DSA volverá a descargar los paquetes para este Android y para la siguiente versión de Android.
+Tomará los servicios del segundo. Vuelve a instalar Google Play para hacerlo ahora.
 Hasta entonces se sigue usando la imagen, y si DSA no puede descargarlos, lo intentará de nuevo más tarde.
 DSA no guarda ningún paquete descargado: los elimina en cuanto crea la imagen.</value>
   </data>
@@ -1938,7 +1972,8 @@ Prevalece la opción de la página Aplicaciones.</value>
     <value>Barra de título en el borde superior</value>
   </data>
   <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>Si la pantalla completa de esta aplicación muestra la barra de título cuando el puntero llega al borde superior de la pantalla. Alt siempre la muestra y Esc la oculta.</value>
+    <value>Si la pantalla completa de esta aplicación muestra la barra de título cuando el puntero llega al borde superior de la pantalla.
+Alt siempre la muestra y Esc la oculta.</value>
   </data>
   <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
     <value>Seguir la opción predeterminada (Activado)</value>
@@ -2590,7 +2625,8 @@ Use Cambiar como administrador y Windows le pedirá permiso.</value>
     <value>Quién aprueba las solicitudes de root</value>
   </data>
   <data name="RootApprovalCard.Description" xml:space="preserve">
-    <value>Es una opción de su cuenta. Cambiar a Solo usted requiere la aprobación de un administrador una vez; volver atrás no la requiere.</value>
+    <value>Es una opción de su cuenta.
+Cambiar a Solo usted requiere la aprobación de un administrador una vez; volver atrás no la requiere.</value>
   </data>
   <data name="RootApproval_Admin" xml:space="preserve">
     <value>Un administrador (predeterminado)</value>
@@ -2605,10 +2641,12 @@ Use Cambiar como administrador y Windows le pedirá permiso.</value>
     <value>Elija quién aprueba las solicitudes de root de sus aplicaciones de Android. Puede cambiarlo más tarde en esta página.</value>
   </data>
   <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
-    <value>El Control de cuentas de usuario pregunta a un administrador cada vez. Si aprueba otra cuenta, Windows Hello comprueba después que es usted.</value>
+    <value>El Control de cuentas de usuario pregunta a un administrador cada vez.
+Si aprueba otra cuenta, Windows Hello comprueba después que es usted.</value>
   </data>
   <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
-    <value>Cada vez, Windows Hello (o su contraseña de Windows) solo comprueba que es usted. Un administrador aprueba esta opción una vez.</value>
+    <value>Cada vez, Windows Hello (o su contraseña de Windows) solo comprueba que es usted.
+Un administrador aprueba esta opción una vez.</value>
   </data>
   <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
     <value>Activar</value>
@@ -2800,7 +2838,9 @@ Obtenga la compilación x86_64 o arm64-v8a de la aplicación.</value>
     <value>Tiendas alternativas</value>
   </data>
   <data name="AltStoresCard.Description" xml:space="preserve">
-    <value>DSA descarga una tienda desde su sitio oficial, comprueba quién la firmó y la instala como cualquier otra app. DSA no incluye estas tiendas y cada nombre es una marca de su propietario. Las tiendas instaladas aparecen en la lista de apps como cualquier otra app, y se desinstalan desde allí.</value>
+    <value>DSA descarga una tienda desde su sitio oficial, comprueba quién la firmó y la instala como cualquier otra app.
+DSA no incluye estas tiendas y cada nombre es una marca de su propietario.
+Las tiendas instaladas aparecen en la lista de apps como cualquier otra app, y se desinstalan desde allí.</value>
   </data>
   <data name="AltStore_NotInstalled" xml:space="preserve">
     <value>No instalada</value>
@@ -2945,8 +2985,10 @@ Gatillos {5}, {6}</value>
     <value>Asignaciones de teclas</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
-    <value>Juega con teclado y ratón a juegos que solo aceptan toques. Abre un juego y pulsa Ctrl+Shift+E, o elige Asignación de teclas
-en su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ctrl+Shift+H muestra u oculta las teclas. Ctrl+Shift+M activa o desactiva la vista con el ratón.</value>
+    <value>Juega con teclado y ratón a juegos que solo aceptan toques.
+Abre un juego y pulsa Ctrl+Shift+E, o elige Asignación de teclas en su menú de ventana.
+Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ctrl+Shift+H muestra u oculta las teclas.
+Ctrl+Shift+M activa o desactiva la vista con el ratón.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Importar</value>

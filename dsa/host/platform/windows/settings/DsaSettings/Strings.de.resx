@@ -76,22 +76,38 @@ Seine App-Fenster werden geschlossen. Öffnen Sie die Apps wieder, sobald es ges
     <value>DSA wird aktualisiert. Starten Sie Android wieder, wenn das Update fertig ist.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>Dieser Computer kann Android nicht ausführen, weil die Virtualisierung ausgeschaltet ist. Die verwendete Android-Version bleibt erhalten. Prüfen Sie diese drei Punkte und starten Sie den Computer dann neu: 1. Schalten Sie die Virtualisierung (Intel VT-x oder AMD-V) in den UEFI/BIOS-Einstellungen des Computers ein; ist sie an, zeigt der Task-Manager unter Leistung, CPU „Virtualisierung: Aktiviert“. 2. Schalten Sie das Windows-Feature „VM-Plattform“ ein (Windows-Features aktivieren oder deaktivieren). 3. Der Hypervisor darf in der Startkonfiguration nicht ausgeschaltet sein: Zeigt bcdedit „hypervisorlaunchtype Off“, führen Sie „bcdedit /set hypervisorlaunchtype auto“ als Administrator aus.</value>
+    <value>Dieser Computer kann Android nicht ausführen, weil die Virtualisierung ausgeschaltet ist.
+Die verwendete Android-Version bleibt erhalten.
+Prüfen Sie diese drei Punkte und starten Sie den Computer dann neu:
+1. Schalten Sie die Virtualisierung (Intel VT-x oder AMD-V) in den UEFI/BIOS-Einstellungen des Computers ein.
+Ist sie an, zeigt der Task-Manager unter Leistung, CPU „Virtualisierung: Aktiviert“.
+2. Schalten Sie das Windows-Feature „VM-Plattform“ ein (Windows-Features aktivieren oder deaktivieren).
+3. Der Hypervisor darf in der Startkonfiguration nicht ausgeschaltet sein.
+Zeigt bcdedit „hypervisorlaunchtype Off“, führen Sie „bcdedit /set hypervisorlaunchtype auto“ als Administrator aus.</value>
   </data>
   <data name="LastReason_VirtualizationOne" xml:space="preserve">
-    <value>Dieser Computer kann Android nicht ausführen, weil die Virtualisierung ausgeschaltet ist. Die verwendete Android-Version bleibt erhalten. {0} Starten Sie den Computer danach neu.</value>
+    <value>Dieser Computer kann Android nicht ausführen, weil die Virtualisierung ausgeschaltet ist.
+Die verwendete Android-Version bleibt erhalten.
+{0} Starten Sie den Computer danach neu.</value>
   </data>
   <data name="LastReason_VirtualizationTwo" xml:space="preserve">
-    <value>Dieser Computer kann Android nicht ausführen, weil die Virtualisierung ausgeschaltet ist. Die verwendete Android-Version bleibt erhalten. Beheben Sie diese Punkte und starten Sie den Computer dann neu: 1. {0} 2. {1}</value>
+    <value>Dieser Computer kann Android nicht ausführen, weil die Virtualisierung ausgeschaltet ist.
+Die verwendete Android-Version bleibt erhalten.
+Beheben Sie diese Punkte und starten Sie den Computer dann neu:
+1. {0}
+2. {1}</value>
   </data>
   <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
-    <value>Die Virtualisierung (Intel VT-x oder AMD-V) ist in den UEFI/BIOS-Einstellungen des Computers ausgeschaltet: Schalten Sie sie dort ein; ist sie an, zeigt der Task-Manager unter Leistung, CPU „Virtualisierung: Aktiviert“.</value>
+    <value>Die Virtualisierung (Intel VT-x oder AMD-V) ist in den UEFI/BIOS-Einstellungen des Computers ausgeschaltet: Schalten Sie sie dort ein.
+Ist sie an, zeigt der Task-Manager unter Leistung, CPU „Virtualisierung: Aktiviert“.</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>Das Windows-Feature „VM-Plattform“ ist ausgeschaltet: Schalten Sie es ein (Windows-Features aktivieren oder deaktivieren).</value>
+    <value>Das Windows-Feature „VM-Plattform“ ist ausgeschaltet.
+Schalten Sie es ein (Windows-Features aktivieren oder deaktivieren).</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
-    <value>Die Startkonfiguration verhindert, dass der Hypervisor startet („hypervisorlaunchtype Off“): Führen Sie „bcdedit /set hypervisorlaunchtype auto“ als Administrator aus.</value>
+    <value>Die Startkonfiguration verhindert, dass der Hypervisor startet („hypervisorlaunchtype Off“).
+Führen Sie „bcdedit /set hypervisorlaunchtype auto“ als Administrator aus.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows hat die Einstellungen für die VM von Android abgelehnt. Aktualisieren Sie DSA oder installieren Sie es neu.</value>
@@ -112,7 +128,8 @@ Seine App-Fenster werden geschlossen. Öffnen Sie die Apps wieder, sobald es ges
     <value>Android konnte nicht starten. Versuchen Sie es erneut, und sehen Sie sich die Details an, wenn es weiter fehlschlägt.</value>
   </data>
   <data name="LastReason_Host" xml:space="preserve">
-    <value>Dieser Computer konnte Android nicht ausführen. Das Problem liegt am Computer, nicht an Android; die verwendete Android-Version bleibt erhalten. Den Grund finden Sie in den Details.</value>
+    <value>Der Computer, nicht Android, hat Android am Start gehindert.
+Die Version bleibt; den Grund nennen die Details.</value>
   </data>
   <data name="LastReason_NotVerified" xml:space="preserve">
     <value>Das Android-Image hat den verifizierten Start nicht bestanden, daher hat DSA es nicht gestartet. Siehe Details.</value>
@@ -137,7 +154,9 @@ Seine App-Fenster werden geschlossen. Öffnen Sie die Apps wieder, sobald es ges
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} ist nicht gestartet ({1}), daher wird wieder Android {2} verwendet.
-Android {0} bleibt auf diesem Computer und wird erneut versucht, sobald eine neue DSA-Version startet oder wenn Sie seine Version erneut auswählen oder „Jetzt suchen“ wählen. Erscheint ein neuerer Build davon, wird stattdessen dieser versucht.</value>
+Android {0} bleibt auf diesem Computer.
+Es wird erneut versucht, sobald eine neue DSA-Version startet oder wenn Sie seine Version erneut auswählen oder „Jetzt suchen“ wählen.
+Erscheint ein neuerer Build davon, wird stattdessen dieser versucht.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} ist nicht gestartet ({1}), daher wird wieder Android {2} verwendet.
@@ -145,37 +164,50 @@ Android {2} ist noch nicht fertig gestartet ({3}). Starten Sie Android erneut.</
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} ist nicht gestartet ({1}), und kein anderes Abbild ist installiert.
-DSA lädt ein anderes Abbild herunter, falls es eines gibt. Um dieses erneut zu versuchen, wählen Sie seine Version aus oder wählen Sie „Jetzt suchen“. Die nächste DSA-Version versucht es ebenfalls erneut.</value>
+DSA lädt ein anderes Abbild herunter, falls es eines gibt.
+Um dieses erneut zu versuchen, wählen Sie seine Version aus oder wählen Sie „Jetzt suchen“.
+Die nächste DSA-Version versucht es ebenfalls erneut.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} bleibt in der Testphase und ist nicht die Ursache: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
     <value>Kein Android-Abbild ist installiert, weil die für diesen Computer verfügbaren Abbilder darauf nicht gestartet sind: {0}
-Um es erneut zu versuchen, wählen Sie eine Version aus oder wählen Sie „Jetzt suchen“ (oder führen Sie dsa android use {1} aus). Wenn es erneut fehlschlägt, sammeln Sie die Protokolle mit dsa logs collect -o dsa-logs.zip und hängen Sie die Datei an Ihre Meldung an.</value>
+Um es erneut zu versuchen, wählen Sie eine Version aus oder wählen Sie „Jetzt suchen“ (oder führen Sie dsa android use {1} aus).
+Wenn es erneut fehlschlägt, sammeln Sie die Protokolle mit dsa logs collect -o dsa-logs.zip und hängen Sie die Datei an Ihre Meldung an.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
-    <value>Kein Android-Abbild ist installiert, und noch ist keines zum Installieren verfügbar (unterstützt: Android {0}). DSA sucht weiter.</value>
+    <value>Kein Android-Abbild ist installiert, und noch ist keines zum Installieren verfügbar (unterstützt: Android {0}).
+DSA sucht weiter.</value>
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
-    <value>Android {0} ist auf diesem Computer zuvor nicht gestartet und wird erneut versucht. DSA lädt es jetzt herunter, und es wird beim nächsten Start von Android verwendet; schlägt es wieder fehl, kehrt DSA zurück.</value>
+    <value>Android {0} ist auf diesem Computer zuvor nicht gestartet und wird erneut versucht.
+DSA lädt es jetzt herunter, und es wird beim nächsten Start von Android verwendet.
+Schlägt es wieder fehl, kehrt DSA zurück.</value>
   </data>
   <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
-    <value>Android {0} ist auf diesem Computer zuvor nicht gestartet und wird erneut versucht. Es ist noch auf diesem Computer und wird beim nächsten Start von Android verwendet; schlägt es wieder fehl, kehrt DSA zurück.</value>
+    <value>Android {0} ist auf diesem Computer zuvor nicht gestartet und wird erneut versucht.
+Es ist noch auf diesem Computer und wird beim nächsten Start von Android verwendet.
+Schlägt es wieder fehl, kehrt DSA zurück.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
     <value>Android {0} ist nicht gestartet ({1}), daher wird wieder Android {2} verwendet.
-Android {0} wurde von diesem Computer entfernt. Es wird erst erneut versucht, wenn es oder ein neuerer Build davon wieder installiert wird: Solange die Abbildliste es anbietet, lädt DSA es erneut herunter, sobald eine neue DSA-Version startet oder Sie seine Version erneut auswählen.</value>
+Android {0} wurde von diesem Computer entfernt.
+Es wird erst erneut versucht, wenn es oder ein neuerer Build davon wieder installiert wird.
+Solange die Abbildliste es anbietet, lädt DSA es neu herunter, sobald eine neue DSA-Version startet oder Sie seine Version wählen.</value>
   </data>
   <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
     <value>Android {0} ist nicht gestartet ({1}), und kein anderes Abbild ist installiert.
-DSA lädt ein anderes Abbild herunter, falls es eines gibt. Android {0} wurde von diesem Computer entfernt und wird erst erneut versucht, wenn es oder ein neuerer Build davon wieder installiert wird.</value>
+DSA lädt ein anderes Abbild herunter, falls es eines gibt.
+Android {0} wurde von diesem Computer entfernt und wird erst erneut versucht, wenn es oder ein neuerer Build davon wieder installiert wird.</value>
   </data>
   <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
-    <value>Android {0} ist in der Testphase: Es wird behalten, sobald Android damit fertig gestartet ist, und rückgängig gemacht, wenn es nicht startet.</value>
+    <value>Android {0} ist in der Testphase.
+Es wird behalten, sobald Android damit fertig gestartet ist, und rückgängig gemacht, wenn es nicht startet.</value>
   </data>
   <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
-    <value>Android {0} ist in der Testphase und ist nicht gestartet ({1}). Der nächste Start von Android versucht es erneut, und ein neueres Abbild ersetzt es, sobald eines erscheint.</value>
+    <value>Android {0} ist in der Testphase und ist nicht gestartet ({1}).
+Der nächste Start von Android versucht es erneut, und ein neueres Abbild ersetzt es, sobald eines erscheint.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA wurde auf {0} aktualisiert.</value>
@@ -328,7 +360,8 @@ DSA lädt ein anderes Abbild herunter, falls es eines gibt. Android {0} wurde vo
     <value>Gemeinsamer Speicher</value>
   </data>
   <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>Speicher, den mehrere Prozesse gemeinsam nutzen, etwa Fensterbilder und Grafikpuffer. Er wird frei, wenn die Apps, die ihn nutzen, geschlossen werden.</value>
+    <value>Speicher, den mehrere Prozesse gemeinsam nutzen, etwa Fensterbilder und Grafikpuffer.
+Er wird frei, wenn die Apps, die ihn nutzen, geschlossen werden.</value>
   </data>
   <data name="Memory_Zram" xml:space="preserve">
     <value>Komprimierter Speicher</value>
@@ -820,7 +853,8 @@ Installieren Sie Google Play erneut, um es jetzt zu tun.</value>
   </data>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>Die Google Play-Dienste dieses Pakets funktionieren auf diesem Android nicht, daher schlägt die Google-Anmeldung fehl.
-Beim nächsten Start von Android lädt DSA die Pakete für dieses Android und die nächste Android-Version erneut herunter und nimmt die Dienste aus dem zweiten. Installieren Sie Google Play erneut, um es jetzt zu tun.
+Beim nächsten Start von Android lädt DSA die Pakete für dieses Android und die nächste Android-Version erneut herunter.
+Die Dienste nimmt es aus dem zweiten. Installieren Sie Google Play erneut, um es jetzt zu tun.
 Bis dahin bleibt das Image in Gebrauch; kann DSA nichts herunterladen, versucht es das später erneut.
 DSA behält keine heruntergeladenen Pakete: Sie werden gelöscht, sobald das Image erstellt ist.</value>
   </data>
@@ -1938,7 +1972,8 @@ Die Wahl pro App auf der Seite Apps hat Vorrang.</value>
     <value>Titelleiste am oberen Rand</value>
   </data>
   <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>Ob das Vollbild dieser App die Titelleiste zeigt, wenn der Zeiger den oberen Bildschirmrand erreicht. Alt zeigt sie immer, Esc blendet sie aus.</value>
+    <value>Ob das Vollbild dieser App die Titelleiste zeigt, wenn der Zeiger den oberen Bildschirmrand erreicht.
+Alt zeigt sie immer, Esc blendet sie aus.</value>
   </data>
   <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
     <value>Dem Standard folgen (Ein)</value>
@@ -2590,7 +2625,8 @@ Wählen Sie „Als Administrator ändern“, und Windows fragt nach der Berechti
     <value>Wer Root-Anfragen genehmigt</value>
   </data>
   <data name="RootApprovalCard.Description" xml:space="preserve">
-    <value>Eine Einstellung Ihres Kontos. Der Wechsel zu Nur Sie braucht einmal die Genehmigung eines Administrators; der Wechsel zurück braucht keine.</value>
+    <value>Eine Einstellung Ihres Kontos.
+Der Wechsel zu Nur Sie braucht einmal die Genehmigung eines Administrators; der Wechsel zurück braucht keine.</value>
   </data>
   <data name="RootApproval_Admin" xml:space="preserve">
     <value>Ein Administrator (Standard)</value>
@@ -2605,10 +2641,12 @@ Wählen Sie „Als Administrator ändern“, und Windows fragt nach der Berechti
     <value>Wählen Sie, wer die Root-Anfragen Ihrer Android-Apps genehmigt. Sie können es später auf dieser Seite ändern.</value>
   </data>
   <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
-    <value>Die Benutzerkontensteuerung fragt jedes Mal einen Administrator. Genehmigt ein anderes Konto, prüft Windows Hello danach, dass Sie es sind.</value>
+    <value>Die Benutzerkontensteuerung fragt jedes Mal einen Administrator.
+Genehmigt ein anderes Konto, prüft Windows Hello danach, dass Sie es sind.</value>
   </data>
   <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
-    <value>Windows Hello (oder Ihr Windows-Kennwort) prüft jedes Mal nur, dass Sie es sind. Ein Administrator genehmigt diese Wahl einmal.</value>
+    <value>Windows Hello (oder Ihr Windows-Kennwort) prüft jedes Mal nur, dass Sie es sind.
+Ein Administrator genehmigt diese Wahl einmal.</value>
   </data>
   <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
     <value>Einschalten</value>
@@ -2800,7 +2838,9 @@ Laden Sie den x86_64- oder arm64-v8a-Build der App herunter.</value>
     <value>Alternative Stores</value>
   </data>
   <data name="AltStoresCard.Description" xml:space="preserve">
-    <value>DSA lädt einen Store von seiner offiziellen Website herunter, prüft, wer ihn signiert hat, und installiert ihn wie jede andere App. DSA liefert diese Stores nicht mit, und jeder Name ist eine Marke seines Inhabers. Installierte Stores erscheinen wie jede andere App in der App-Liste, und dort deinstallieren Sie sie auch.</value>
+    <value>DSA lädt einen Store von seiner offiziellen Website herunter, prüft, wer ihn signiert hat, und installiert ihn wie jede andere App.
+DSA liefert diese Stores nicht mit, und jeder Name ist eine Marke seines Inhabers.
+Installierte Stores erscheinen wie jede andere App in der App-Liste, und dort deinstallieren Sie sie auch.</value>
   </data>
   <data name="AltStore_NotInstalled" xml:space="preserve">
     <value>Nicht installiert</value>
@@ -2945,8 +2985,10 @@ Trigger {5}, {6}</value>
     <value>Tastenbelegungen</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
-    <value>Spielen Sie reine Touch-Spiele mit Tastatur und Maus. Öffnen Sie ein Spiel und drücken Sie Strg+Umschalt+E, oder wählen Sie
-Tastenbelegung im Fenstermenü. Im Spiel schaltet Strg+Umschalt+K die Belegung um, Strg+Umschalt+H zeigt oder verbirgt die Tasten. Strg+Umschalt+M schaltet den Mausblick ein oder aus.</value>
+    <value>Spielen Sie reine Touch-Spiele mit Tastatur und Maus.
+Öffnen Sie ein Spiel und drücken Sie Strg+Umschalt+E, oder wählen Sie Tastenbelegung im Fenstermenü.
+Im Spiel schaltet Strg+Umschalt+K die Belegung um, Strg+Umschalt+H zeigt oder verbirgt die Tasten.
+Strg+Umschalt+M schaltet den Mausblick ein oder aus.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Importieren</value>
