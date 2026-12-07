@@ -339,6 +339,13 @@ fn fr12_right_clicking_a_widget_resizes_or_removes_it() {
     until(&windows, "the widget's window opening", || {
         windows.with(|desk| desk.window(widget_id).is_some())
     });
+    // The window reports the place it opened at, and Android is told that size (its default)
+    // after the window opens. Waited for here, so the size counted below is the Large one.
+    until_told(
+        &android,
+        "the opened window's size reaching Android",
+        |android| !android.widget_sizes.lock().unwrap().is_empty(),
+    );
     windows.take_effects();
     // A right click opens the menu at the pointer; its Large size makes the widget one and a
     // half times its default, which Android is told.
