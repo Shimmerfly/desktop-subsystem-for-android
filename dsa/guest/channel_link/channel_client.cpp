@@ -11,8 +11,8 @@
 #include <aidl/io/github/thisisthepy/dsa/channel/BnChannelListener.h>
 #include <aidl/io/github/thisisthepy/dsa/channel/IChannel.h>
 
-// Each HAL's program logs under its own tag (dsa-bluetooth, dsa-gnss, dsa-power, dsa-health),
-// which its CMakeLists.txt sets.
+// Each HAL's program logs under its own tag (dsa-hwcomposer, dsa-bluetooth, dsa-gnss, dsa-power,
+// dsa-health), which its CMakeLists.txt sets.
 #ifndef LOG_TAG
 #error "build channel_client.cpp with the HAL's LOG_TAG defined"
 #endif

@@ -21,6 +21,7 @@
 #include "task_composer.h"
 
 using namespace dsa::hwc;
+using dsa::guest::ChannelClient;
 
 int main() {
     // A host connection that drops must not kill the process.

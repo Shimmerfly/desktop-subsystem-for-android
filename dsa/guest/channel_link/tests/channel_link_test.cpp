@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // When a guest HAL subscribes to dsa-channeld: on the service manager's word that the daemon is
-// registered, and on nothing else, against fake daemons on a real thread. The Bluetooth and
-// GNSS HALs (fr26) and the power and health HALs (pr4) all build this link.
+// registered, and on nothing else, against fake daemons on a real thread. The hwcomposer (fr3),
+// the Bluetooth and GNSS HALs (fr26) and the power and health HALs (pr4) all build this link.
 
 #include <atomic>
 #include <chrono>
@@ -111,7 +111,7 @@ const std::vector<uint8_t> kFrame{1, 2, 3};
 
 }  // namespace
 
-TEST(fr26_pr4_the_hal_subscribes_when_the_daemon_is_registered_and_wakes_on_no_timer) {
+TEST(fr3_fr26_pr4_the_hal_subscribes_when_the_daemon_is_registered_and_wakes_on_no_timer) {
     Hal hal;
     // No daemon yet, which is all a HAL the service manager refused to report to ever sees:
     // the HAL waits, and nothing is tried while it does.
@@ -138,7 +138,7 @@ TEST(fr26_pr4_the_hal_subscribes_when_the_daemon_is_registered_and_wakes_on_no_t
     EXPECT_EQ(daemon->sent.load(), 1);
 }
 
-TEST(fr26_pr4_a_daemon_that_starts_again_hears_the_hal_again_when_it_is_registered) {
+TEST(fr3_fr26_pr4_a_daemon_that_starts_again_hears_the_hal_again_when_it_is_registered) {
     Hal hal;
     auto first = std::make_shared<FakeDaemon>(hal);
     hal.link.registered(first);
@@ -158,7 +158,7 @@ TEST(fr26_pr4_a_daemon_that_starts_again_hears_the_hal_again_when_it_is_register
     EXPECT_EQ(first->subscriptions.load(), 1);
 }
 
-TEST(fr26_pr4_the_old_daemons_late_death_leaves_the_new_one_subscribed) {
+TEST(fr3_fr26_pr4_the_old_daemons_late_death_leaves_the_new_one_subscribed) {
     Hal hal;
     auto first = std::make_shared<FakeDaemon>(hal);
     hal.link.registered(first);
@@ -180,7 +180,7 @@ TEST(fr26_pr4_the_old_daemons_late_death_leaves_the_new_one_subscribed) {
     EXPECT_TRUE(hal.link.send(kFrame) == ChannelLink::Sent::kTaken);
 }
 
-TEST(fr26_pr4_a_daemon_that_dies_while_subscribed_to_waits_for_its_next_registration) {
+TEST(fr3_fr26_pr4_a_daemon_that_dies_while_subscribed_to_waits_for_its_next_registration) {
     Hal hal;
     auto dying = std::make_shared<FakeDaemon>(hal);
     dying->diesWhileSubscribing = true;
@@ -198,7 +198,7 @@ TEST(fr26_pr4_a_daemon_that_dies_while_subscribed_to_waits_for_its_next_registra
     EXPECT_EQ(next->sent.load(), 1);
 }
 
-TEST(fr26_pr4_the_hal_lets_go_of_each_registration_it_is_done_with) {
+TEST(fr3_fr26_pr4_the_hal_lets_go_of_each_registration_it_is_done_with) {
     // Each registration the service manager hands over holds a reference to the daemon's
     // binder. The link keeps only the one it is subscribed to, so none piles up while the
     // daemon restarts.
