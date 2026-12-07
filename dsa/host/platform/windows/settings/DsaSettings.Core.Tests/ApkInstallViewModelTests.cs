@@ -681,7 +681,13 @@ public class ApkInstallViewModelTests
             var apk = System.IO.Path.Combine(folder, "app.apk");
             File.WriteAllText(apk, "x");
             Assert.Equal(folder, ApkSource.Of(apk));
-            File.WriteAllText(apk + ":Zone.Identifier", "[ZoneTransfer]\r\nHostUrl=https://d.example.com/app.apk\r\n");
+            // The .NET Framework's File calls refuse a stream's path, so the stream is written
+            // through the opening the reader uses.
+            using (var zone = ApkSource.OpenZoneIdentifier(apk, FileMode.Create, FileAccess.Write))
+            using (var writer = new StreamWriter(zone!))
+            {
+                writer.Write("[ZoneTransfer]\r\nHostUrl=https://d.example.com/app.apk\r\n");
+            }
             Assert.Equal("d.example.com", ApkSource.Of(apk));
         }
         finally
