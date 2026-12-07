@@ -278,6 +278,52 @@ fn pr1_end_of_stream_inside_a_frame_is_reported_as_closed() {
     );
 }
 
+/// A connection whose read has reported the end of the stream still lets its socket go when
+/// it is closed, so its peer sees the end at once rather than when the connection is dropped.
+/// The window manager closes an app window program's connection this way after the closer
+/// ended its read, and keeps it until the program exits, which it does only on that end.
+#[test]
+fn fr3_a_framed_connection_closed_after_its_end_was_read_ends_it_for_the_peer() {
+    let (mut framed, mut raw) = framed_and_raw();
+    raw.shutdown(Shutdown::Write).expect("half close");
+    assert_eq!(
+        framed.recv(Some(Duration::from_secs(10))),
+        Err(TransportError::Closed)
+    );
+    framed.close();
+    raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut byte = [0u8; 1];
+    assert_eq!(
+        raw.read(&mut byte).expect("the end, not a timeout"),
+        0,
+        "the closed connection still held its socket"
+    );
+    drop(framed);
+}
+
+/// The same for a raw stream, which the renderer's guest connections use.
+#[test]
+fn pr1_a_raw_stream_closed_after_its_end_was_read_ends_it_for_the_peer() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let mut raw = TcpStream::connect(listener.local_addr().unwrap()).expect("connect");
+    let (accepted, _) = listener.accept().expect("accept");
+    let mut stream = RawStreamConnection::new(Tcp(accepted));
+    raw.shutdown(Shutdown::Write).expect("half close");
+    assert_eq!(
+        stream.recv(Some(Duration::from_secs(10))),
+        Err(TransportError::Closed)
+    );
+    stream.close();
+    raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut byte = [0u8; 1];
+    assert_eq!(
+        raw.read(&mut byte).expect("the end, not a timeout"),
+        0,
+        "the closed stream still held its socket"
+    );
+    drop(stream);
+}
+
 /// A socket whose peer has gone and that refuses read timeouts, as macOS does once both
 /// directions are shut down. It still holds one frame that arrived before.
 struct ShutDownSocket {
