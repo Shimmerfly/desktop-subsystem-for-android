@@ -89,8 +89,15 @@ class ReturnSizePatchTests(unittest.TestCase):
             # finish already under way and inside the layout it defers, right before the
             # activity is made finishing.
             call = hunk.index("+            DsaReturnSizes.beforeFinish(this);")
-            self.assertEqual(hunk[call - 3], "         mAtmService.deferWindowLayout();", android)
-            self.assertEqual(hunk[call - 2], "         try {", android)
+            # Above the call, the patch adds only its two comment lines; above them stand the
+            # pinned source's lines, unchanged.
+            self.assertEqual(hunk[call - 5], "         mAtmService.deferWindowLayout();", android)
+            self.assertEqual(hunk[call - 4], "         try {", android)
+            self.assertEqual(hunk[call - 3],
+                             "             mTaskSupervisor.mNoHistoryActivities.remove(this);",
+                             android)
+            for comment in hunk[call - 2:call]:
+                self.assertTrue(comment.startswith("+            // "), (android, comment))
             self.assertEqual(hunk[call + 1], "             makeFinishingLocked();", android)
             self.assertIn("            mTaskSupervisor.mNoHistoryActivities.remove(this);", context,
                           android)
