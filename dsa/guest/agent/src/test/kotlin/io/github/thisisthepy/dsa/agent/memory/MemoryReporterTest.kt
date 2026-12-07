@@ -175,6 +175,12 @@ Hugepagesize:       2048 kB
             reads = { work -> reads += work },
         ).start()
         scheduler.runDue()
+        // The connection first reads the launcher's apps, also off the agent's thread; that
+        // reading is done before the host asks for the memory.
+        assertEquals(1, reads.size)
+        reads.removeAt(0)()
+        scheduler.runDue()
+        assertTrue(reads.isEmpty())
         val ask = Envelope.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance()).build().toByteArray()
         daemon.deliver(ask)
         scheduler.runDue()
