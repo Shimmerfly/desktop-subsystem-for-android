@@ -117,11 +117,19 @@ pub struct FakeRenderer {
     process_pipe_streams: AtomicUsize,
     active_streams: AtomicUsize,
     record: Mutex<Vec<GraphicsStreamKind>>,
+    /// Rung after each stream it served is recorded ([`FakeRenderer::ring_when_served`]).
+    served: crate::queue::Bells,
 }
 
 impl FakeRenderer {
     pub fn new() -> FakeRenderer {
         FakeRenderer::default()
+    }
+
+    /// Rings `bell` after each stream it serves is counted and recorded, so a test waits for
+    /// a stream rather than looking again on a timer.
+    pub fn ring_when_served(&self, bell: &crate::queue::Bell) {
+        self.served.add(bell.clone());
     }
 
     /// The number of command stream connections served.
@@ -168,6 +176,7 @@ impl GraphicsRenderer for FakeRenderer {
             .unwrap_or_else(|e| e.into_inner())
             .push(kind);
         self.active_streams.fetch_sub(1, Ordering::Relaxed);
+        self.served.ring();
         Ok(())
     }
 }

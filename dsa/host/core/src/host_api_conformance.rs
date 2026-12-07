@@ -512,6 +512,12 @@ impl FakeAndroid {
         self.clip_watchers.lock().unwrap().len()
     }
 
+    /// How many watches of the links opened in this Android were taken
+    /// ([`FakeAndroid::ring_when_told`] rings for each).
+    pub fn link_watches(&self) -> usize {
+        self.link_watchers.lock().unwrap().len()
+    }
+
     fn publish_clip(&self, clip: crate::clipboard::Clip) {
         self.clip_watchers
             .lock()
@@ -698,6 +704,7 @@ impl UserAndroid for FakeAndroid {
     fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
         let (tx, rx) = crate::queue::channel();
         self.link_watchers.lock().unwrap().push(tx);
+        self.told();
         Some(rx)
     }
     fn share_folders(&self, on: bool, folders: Vec<String>) {
