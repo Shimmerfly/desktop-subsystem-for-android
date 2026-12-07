@@ -272,9 +272,12 @@ fn nfr1_resident_services_are_paged_out_after_they_wake_like_google_play_service
         exiting: false,
     };
     assert_eq!(skip_reason(&due[0], &quiet), None);
+    // The next look reads the media provider as the pageout left it, 3 MiB, with no CPU used
+    // since; its pre-pageout 12 MiB would read as all 9 MiB come back.
+    let after = [ext(1, 10), media(1, 3), network(1, 11)];
     assert_eq!(
         pageout
-            .look(secs(8), &all, &no_windows())
+            .look(secs(8), &after, &no_windows())
             .iter()
             .map(|t| t.pid)
             .collect::<Vec<_>>(),
@@ -288,6 +291,7 @@ fn nfr1_resident_services_are_paged_out_after_they_wake_like_google_play_service
     // minutes; one that reads it all back waits longer (see the test of Play services below).
     let woke = [ext(1, 10), media(2, 10), network(1, 11)];
     pageout.look(secs(20), &woke, &no_windows());
+    assert_eq!(pageout.interval(1160), Some(policy.resident_min_interval));
     let between = pageout.look(secs(60), &woke, &no_windows());
     assert!(between.iter().all(|t| t.pid != 1160), "{between:?}");
     let later = pageout.look(secs(6) + policy.resident_min_interval, &woke, &no_windows());
