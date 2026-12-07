@@ -1895,6 +1895,9 @@ class ImageLayoutTests(unittest.TestCase):
                     self.assertIn(f"(allow {client} dsa_channeld (binder (call transfer)))", policy)
                     # The listener callbacks go the other way.
                     self.assertIn(f"(allow dsa_channeld {client} (binder (call transfer)))", policy)
+                # servicemanager tells the hwcomposer each time the daemon's service is
+                # registered, a call back the platform's policy does not allow the composer HAL.
+                self.assertIn("(allow servicemanager hal_graphics_composer_server (binder (call transfer)))", policy)
                 # Only the daemon registers the service. (The other add is Widevine's service,
                 # declared because this vendor policy has none of its types.)
                 self.assertEqual(re.findall(r"\(allow (\S+) dsa_channel_service \(service_manager \(add", policy),
@@ -1906,6 +1909,50 @@ class ImageLayoutTests(unittest.TestCase):
                     self.assertIn(f"(allow dsa_channeld {client} (dir (search)))", policy)
                     self.assertIn(f"(allow dsa_channeld {client} (file (read open getattr)))", policy)
                 self.assertIn("(typeattributeset mlstrustedsubject (dsa_channeld))", policy)
+
+    # What each supported release's platform policy says about the hwcomposer's domain, read in
+    # AOSP's system/sepolicy (private/hal_graphics_composer.te, private/servicemanager.te,
+    # vendor/hal_graphics_composer_default.te, public/te_macros) and Cuttlefish's
+    # shared/graphics/sepolicy and shared/sepolicy, at android16-release, android16-qpr2-release
+    # and android17-release. Both declare the two types the rule names. Neither lets
+    # servicemanager call the composer HAL back: no binder_use names it, servicemanager's own
+    # rules give every domain only transfer, and the composer HAL has only
+    # binder_call(hal_graphics_composer_server, servicemanager), its calls to servicemanager.
+    COMPOSER_CALLBACK_BY_ANDROID = {
+        "16": {"declares": {"servicemanager", "hal_graphics_composer_server"}, "platform_calls_back": False},
+        "17": {"declares": {"servicemanager", "hal_graphics_composer_server"}, "platform_calls_back": False},
+    }
+
+    def test_fr3_servicemanager_may_tell_the_hwcomposer_the_daemon_is_registered(self):
+        # The hwcomposer never looks for dsa-channeld: it asks servicemanager to tell it each time
+        # the daemon's service is registered, and subscribes then. That notice is a binder call
+        # from servicemanager into the hwcomposer, which SELinux refuses unless a rule allows it,
+        # and then the hwcomposer never hears of the daemon and no task gets a window.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.COMPOSER_CALLBACK_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its case here")
+        policy = re.sub(r";[^\n]*", "", (here / "sepolicy" / "channeld.cil").read_text())
+        callback = "(allow servicemanager hal_graphics_composer_server (binder (call transfer)))"
+        for android, case in self.COMPOSER_CALLBACK_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual({"servicemanager", "hal_graphics_composer_server"} - case["declares"], set(),
+                                 f"Android {android} does not declare them")
+                if not case["platform_calls_back"]:
+                    self.assertIn(callback, policy, f"Android {android} refuses servicemanager's call back")
+                # servicemanager reports the service only to a process that may find it.
+                self.assertIn("(allow hal_graphics_composer_server dsa_channel_service (service_manager (find)))", policy)
+                self.assertIn("(allow hal_graphics_composer_server dsa_channeld (binder (call transfer)))", policy)
+        # The hwcomposer builds the shared client, and its link-time stand-in for libbinder_ndk
+        # names the two platform calls that client makes, which the NDK's copy leaves out.
+        cmake = (here.parent / "hwcomposer" / "CMakeLists.txt").read_text()
+        self.assertIn("dsa/guest/channel_link/channel_client.cpp", cmake)
+        self.assertIn("dsa/guest/channel_link/channel_link.cpp", cmake)
+        client = (here.parent / "channel_link" / "channel_client.cpp").read_text()
+        stub = (here.parent / "hwcomposer" / "binder_ndk_platform_stub.c").read_text()
+        for call in ["AServiceManager_registerForServiceNotifications", "AServiceManager_NotificationRegistration_delete"]:
+            self.assertIn(f"{call}(", client)
+            self.assertIn(f"{call}(", stub)
 
     def test_fr3_the_channel_service_is_labelled_without_vendor_service_contexts(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -156,7 +156,7 @@ jobs:
           part 'dsa/(guest/power|protocol)/' power
           part 'dsa/(guest/gnss|protocol)/' gnss
           part 'dsa/(guest/bluetooth|protocol)/' bluetooth
-          part 'dsa/guest/(channel_link|bluetooth|gnss|power)/' channel_link
+          part 'dsa/guest/(channel_link|bluetooth|gnss|power|hwcomposer)/' channel_link
           part 'dsa/(guest/(sensors|device_ports)|protocol)/' sensors
           part 'dsa/(guest/(camera|device_ports)|protocol)/' camera
 

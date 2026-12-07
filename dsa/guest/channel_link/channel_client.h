@@ -6,7 +6,8 @@
 // restart, so the client asks the service manager to tell it each time the daemon's service is
 // registered, and subscribes again then (channel_link.h).
 //
-// The Bluetooth, GNSS, power and health HALs build this one file, each with its own LOG_TAG.
+// The composer, Bluetooth, GNSS, power and health HALs build this one file, each with its own
+// LOG_TAG.
 
 #pragma once
 

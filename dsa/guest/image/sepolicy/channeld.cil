@@ -63,6 +63,12 @@
 (allow dsa_channeld system_app (binder (call transfer)))
 (allow dsa_channeld platform_app (binder (call transfer)))
 (allow dsa_channeld hal_graphics_composer_server (binder (call transfer)))
+; The hwcomposer subscribes each time servicemanager tells it the daemon's service is
+; registered, which is servicemanager calling the hwcomposer back. The platform's policy lets
+; servicemanager call back only the domains it names with binder_use, and on Android 16 and 17 it
+; names no composer HAL: it only lets the composer call servicemanager. Without this the
+; callback is refused and the hwcomposer never hears of the daemon.
+(allow servicemanager hal_graphics_composer_server (binder (call transfer)))
 
 ; A caller that says it is the agent has its process name read, from /proc/<pid>/cmdline.
 ; Reading it checks getattr as well, which the kernel would otherwise refuse and log each time.

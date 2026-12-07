@@ -5016,3 +5016,26 @@ D26의 부품 가운데 이 호스트가 그대로 쓰는 것: 게스트 커널 
 ### 결정
 
 없다. 이 절은 INTENT, SPEC, PROJECT를 바꾸지 않는다.
+
+## R77. servicemanager가 HAL을 다시 부를 수 있는가: Android 16과 17의 등록 알림 규칙 (FR-3, FR-26, PR-4)
+
+**질문.** hwcomposer가 `dsa-channeld`를 1초 타이머로 찾지 않고 공유 클라이언트(`dsa/guest/channel_link/`)를 쓰면, 데몬의 서비스가 등록될 때마다 servicemanager가 `AServiceManager_registerForServiceNotifications`의 콜백(`IServiceCallback.onRegistration`, 단방향 binder 호출)으로 hwcomposer를 부른다. hwcomposer의 SELinux 도메인(`hal_graphics_composer_default`)이 그 호출을 받을 수 있는가. 같은 공유 클라이언트를 쓰는 다른 HAL 도메인은 어떤가.
+
+**기준.** 소스만 읽었다(2026-12-07). AOSP `platform/system/sepolicy`의 `android16-release`, `android16-qpr2-release`, `android17-release`와 Cuttlefish(`device/google/cuttlefish`)의 `shared/sepolicy`, `shared/graphics/sepolicy`를 같은 세 브랜치에서 받았다. 이미지가 쓰는 빌드(`dsa/guest/image/inputs.json`)의 정책 파일을 직접 열지는 않았다.
+
+### 찾은 것
+
+1. SELinux는 단방향 호출도 보내는 쪽에서 받는 쪽으로의 `binder call`로 검사한다. 콜백은 servicemanager가 클라이언트를 부르는 것이므로 `allow servicemanager <클라이언트> (binder (call))`가 있어야 한다.
+2. 그 규칙을 주는 것은 `binder_use(<도메인>)` 매크로뿐이다(`public/te_macros`, 세 브랜치 모두 "Allow servicemanager to send out callbacks"). `private/servicemanager.te`는 모든 도메인에 `transfer`만 준다. `binder_call(<도메인>, servicemanager)`는 그 도메인이 servicemanager를 부르는 규칙이고, 반대 방향으로는 `transfer`만 준다.
+3. 세 브랜치에서 `binder_use`가 이름 붙인 HAL 도메인 가운데 DSA의 HAL이 도는 것은 `hal_gnss_server`(`private/hal_gnss.te`)뿐이다. `hal_graphics_composer`(`private/hal_graphics_composer.te`), `hal_power`, `hal_health`, `hal_bluetooth`는 `binder_call(..._server, servicemanager)`만 있거나 그것도 없다. `halserverdomain`에는 `hwbinder_use`만 있다. Cuttlefish의 composer 정책은 `vndbinder_use(hal_graphics_composer_default)`만 더한다.
+4. hwcomposer가 서비스를 찾는 규칙(`hal_graphics_composer_server dsa_channel_service (service_manager (find))`)과 데몬을 부르는 규칙은 이미 `channeld.cil`에 있다. servicemanager는 등록 알림을 `find`와 같은 판정으로 허락하므로 이것으로 충분하다.
+5. hwcomposer의 링크용 스텁(`dsa/guest/hwcomposer/binder_ndk_platform_stub.c`)에는 `AServiceManager_registerForServiceNotifications`와 `AServiceManager_NotificationRegistration_delete`가 이미 있다. GNSS와 전원 HAL의 CMake도 같은 파일을 쓴다.
+
+### 결정과 구현
+
+`channeld.cil`에 `(allow servicemanager hal_graphics_composer_server (binder (call transfer)))`를 더한다. 두 릴리스 모두 `servicemanager`와 `hal_graphics_composer_server`를 선언하므로 같은 줄이 둘 다에 맞는다. `test_make_image.py`의 `test_fr3_servicemanager_may_tell_the_hwcomposer_the_daemon_is_registered`가 릴리스마다 이 사실을 적고, `check-image.py`는 만든 이미지의 정책에 그 줄이 없으면 거절한다.
+
+### 남은 것
+
+- 전원(`hal_power_default`), health(`hal_health_default`), 블루투스(`hal_bluetooth_default`) HAL도 같은 공유 클라이언트로 등록 알림을 기다리지만, 위 3에 따라 Android 16과 17의 정책은 servicemanager가 그 도메인을 부르는 것을 허락하지 않는다. 이미지 정책(`power.cil`, `bluetooth.cil`)에도 그 규칙이 없다. 이 변경은 hwcomposer의 규칙만 더하므로 세 HAL의 규칙은 따로 더해야 한다. 실기에서는 `avc: denied { call } ... scontext=u:r:servicemanager:s0 tcontext=u:r:hal_power_default:s0` 같은 거부가 나는지로 확인할 수 있다.
+- 실기 확인: 설치한 빌드에서 `logcat -s dsa-hwcomposer`가 `waiting for the service manager to report ...` 뒤 `subscribed to the control channel`을 남기고, `dsa-channeld`를 죽였을 때 1초를 기다리지 않고 다시 구독하며, `avc: denied`에 `servicemanager`가 주체인 `call`이 없는지 본다.

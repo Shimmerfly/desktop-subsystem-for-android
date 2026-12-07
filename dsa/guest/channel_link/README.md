@@ -1,8 +1,8 @@
 # channel_link
 
 How a guest HAL reaches `dsa-channeld`'s binder service, shared by the HALs that do:
-`dsa-bluetooth`, `dsa-gnss`, `dsa-power` and `dsa-health`. Each builds these files, so a fix
-here reaches all of them.
+`dsa-hwcomposer`, `dsa-bluetooth`, `dsa-gnss`, `dsa-power` and `dsa-health`. Each builds these
+files, so a fix here reaches all of them.
 
 The daemon can start after a HAL and can restart while it runs. A HAL never looks for it on a
 timer and never looks it up at all. Two events move it:
@@ -23,6 +23,13 @@ registration. A process the service manager refuses to report to cannot find the
 either (both need SELinux's `find` on it), so the HAL says so once in its log and waits for
 nothing.
 
+The notice is the service manager calling the HAL back, so the HAL's SELinux domain needs, on
+top of `find`, the service manager's binder `call` to it. The platform's policy gives that only
+to the domains it names with `binder_use`, so a HAL whose domain it does not name gets the rule
+from the image's policy (`dsa/guest/image/sepolicy/`), as the composer HAL's does in
+`channeld.cil`. Without it the service manager's callback is refused and the HAL never hears of
+the daemon.
+
 | File | What it is |
 |---|---|
 | `channel_link.h`, `channel_link.cpp` | `ChannelLink`, the waiting and subscribing, without binder |
@@ -35,7 +42,7 @@ Each HAL's `CMakeLists.txt` builds `channel_client.cpp` with its own `LOG_TAG`, 
 
 ## Checking on a running guest
 
-- `logcat -s dsa-gnss dsa-power dsa-health dsa-bluetooth` shows
+- `logcat -s dsa-hwcomposer dsa-gnss dsa-power dsa-health dsa-bluetooth` shows
   `waiting for the service manager to report ...`, then `subscribed to the control channel`.
 - When `dsa-channeld` is killed (init starts it again), each HAL logs
   `the control channel daemon died; ...` and `subscribed to the control channel` again, without

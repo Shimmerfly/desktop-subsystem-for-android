@@ -24,6 +24,10 @@ set(GFXSTREAM_GUEST "${SCRATCH_DIR}/gfxstream/guest")
 set(MESA_GUEST "${SCRATCH_DIR}/mesa3d/src/gfxstream/guest")
 set(BINDER_NDK "${SCRATCH_DIR}/binder_ndk/libs/binder/ndk")
 set(PROTOCOL_CPP "${REPO_DIR}/dsa/protocol/cpp/generated")
+# How the guest's HALs reach dsa-channeld, shared with the Bluetooth, GNSS, power and health HALs.
+set(CHANNEL_LINK_SOURCES
+    ${REPO_DIR}/dsa/guest/channel_link/channel_client.cpp
+    ${REPO_DIR}/dsa/guest/channel_link/channel_link.cpp)
 
 # protobuf-lite 3.21.12, for the generated control channel codec.
 set(protobuf_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -72,7 +76,7 @@ file(GLOB_RECURSE AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/*.cpp")
 
 add_executable(dsa-hwcomposer
     src/main.cpp
-    src/channel_client.cpp
+    ${CHANNEL_LINK_SOURCES}
     src/channel_messages.cpp
     src/compose_request.cpp
     src/composer.cpp
@@ -101,6 +105,7 @@ add_executable(dsa-hwcomposer
 
 target_include_directories(dsa-hwcomposer PRIVATE
     src
+    ${REPO_DIR}/dsa/guest/channel_link
     ${REPO_DIR}/dsa/graphics/include
 )
 # Fetched and generated headers, whose warnings are not ours to fix.
@@ -142,6 +147,7 @@ target_compile_options(dsa-hwcomposer PRIVATE
 
 # DSA's own sources build without warnings; the fetched and generated ones are not ours to fix.
 file(GLOB DSA_HWC_SOURCES CONFIGURE_DEPENDS src/*.cpp)
+list(APPEND DSA_HWC_SOURCES ${CHANNEL_LINK_SOURCES})
 set_source_files_properties(${DSA_HWC_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
 target_link_options(dsa-hwcomposer PRIVATE -Wl,--gc-sections -Wl,--as-needed -s)
