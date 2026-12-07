@@ -181,7 +181,7 @@ class MouseWheelPatchTests(unittest.TestCase):
             self.assertIn(f"(EV_REL, {axis}),", daemon)
         # The agent learns of the device from the framework's events, not by asking per event.
         self.assertIn("registerInputDeviceListener(this, Handler(Looper.getMainLooper()))", agent)
-        self.assertIn("override fun wheelDevice(): Int? = guestMouse", agent)
+        self.assertIn("override fun mouseDevice(): Int? = guestMouse", agent)
 
 
 if __name__ == "__main__":
