@@ -19,6 +19,7 @@ use dsa_host_core::print::{Duplex, PageRange, PrintDocument, PrintEvent, PrintOu
 use dsa_host_core::print_follower::{LinkError, PrintJobLink};
 use dsa_host_windows::compositor::print::vector::{load_pdf, Renderer};
 use dsa_host_windows::compositor::print::{layout_for_page, serve, Printer};
+use dsa_host_windows::start_menu::ComApartment;
 use dsa_transport::{local, Stop};
 use windows::core::{implement, Ref, Result};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D1_COMPOSITE_MODE, D2D_RECT_F};
@@ -305,6 +306,9 @@ impl FakeDialog {
 
 impl Printer for FakeDialog {
     fn print(&self, link: Arc<PrintJobLink>) -> PrintOutcome {
+        // As Windows' print dialog does on the job's thread: the PDF renderer and Direct2D are
+        // COM objects, which need COM on this thread.
+        let _com = ComApartment::enter();
         let outcome = self.show(link);
         let _ = self.closed.lock().unwrap().send(outcome.clone());
         outcome
