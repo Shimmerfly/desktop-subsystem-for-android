@@ -450,15 +450,7 @@ impl Store {
         stop: &dyn Fn() -> bool,
     ) -> Result<Ready, Failure> {
         let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
-        if !expected.is_usable() {
-            return Err(Failure::Failed(format!(
-                "the image describes its direct-mapped disk in format {}, and this host makes \
-                 format {FORMAT}",
-                expected.format
-            )));
-        }
-        fs::create_dir_all(&self.folder)
-            .map_err(|e| Failure::Failed(format!("creating {}: {e}", self.folder.display())))?;
+        self.prepare(expected)?;
         self.remove_others_locked(version);
         if let Some(ready) = self.ready(version, expected) {
             return Ok(ready);
@@ -475,6 +467,44 @@ impl Store {
             }
         }
         Err(Failure::Mismatch(last.unwrap_or_default()))
+    }
+
+    /// Makes the copy of `version` again from its system disk `source`, from the start, once:
+    /// the copy there, checked or not, and any unfinished run are removed first. For a copy
+    /// that did not pass a boot's check although the image's own disk did: one cut short by a
+    /// crash or a full disk, or changed since it was checked. A copy made so that does not
+    /// match `expected` is removed, and the caller decides what the boot does.
+    pub fn remake(
+        &self,
+        version: &str,
+        source: &Path,
+        expected: &SystemDisk,
+        keep: &[String],
+        progress: &mut dyn FnMut(&Progress),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Ready, Failure> {
+        let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
+        self.prepare(expected)?;
+        self.remove(version);
+        let made = self.attempt(version, source, expected, keep, progress, stop);
+        if let Err(Failure::Mismatch(_)) = made {
+            self.remove(version);
+        }
+        made
+    }
+
+    /// Checks that this host makes the copy `expected` describes, and that the store's folder
+    /// is there.
+    fn prepare(&self, expected: &SystemDisk) -> Result<(), Failure> {
+        if !expected.is_usable() {
+            return Err(Failure::Failed(format!(
+                "the image describes its direct-mapped disk in format {}, and this host makes \
+                 format {FORMAT}",
+                expected.format
+            )));
+        }
+        fs::create_dir_all(&self.folder)
+            .map_err(|e| Failure::Failed(format!("creating {}: {e}", self.folder.display())))
     }
 
     fn attempt(

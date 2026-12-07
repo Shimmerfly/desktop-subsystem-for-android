@@ -1095,7 +1095,21 @@ impl GuestLauncher for AndroidVmLauncher {
                     disk: &mapped.support.system_disk,
                 }),
             };
-            match self.verifier.verify(&image) {
+            // The direct-mapped copy is the host's: one that does not pass while the image's own
+            // disk does is made again from the image, once, as part of this start.
+            let remake = || -> Result<(), String> {
+                let images = self
+                    .direct_mapped
+                    .as_ref()
+                    .ok_or_else(|| "this host makes no direct-mapped copies".to_string())?;
+                let (version, dir) = config
+                    .system_image
+                    .as_deref()
+                    .and_then(crate::pmem_disk::image_of)
+                    .ok_or_else(|| "the image's folder cannot be named".to_string())?;
+                images.remake(&version, &dir)
+            };
+            match self.verifier.verify_remaking(&image, &remake) {
                 Ok(verified) => {
                     eprintln!("{}: {}", self.id, verified.describe());
                     verified

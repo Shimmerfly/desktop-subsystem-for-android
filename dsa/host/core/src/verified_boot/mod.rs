@@ -25,6 +25,12 @@
 //! build), which cannot tell DSA's images from any other, and an image made before images were
 //! signed, whose kernel and initrd nothing vouches for. Neither is reported as verified.
 //!
+//! Only what the image brings can count against the image. The direct-mapped copy of the
+//! system disk is a file the host made: when it does not pass, the host checks the image's own
+//! disk, and makes the copy again from it and checks once more when that passes
+//! ([`Verifier::verify_remaking`]). A user's disk, which an image of one disk boots, holds the
+//! user's data: one that cannot be read is the host's to report, and is never made again.
+//!
 //! Hashing costs time, so it is paid once: each hash is kept with the identity of the file it
 //! was made from (its path, size and modification time) in a cache file of the host's
 //! ([`Verifier::new`]), and made again only when that changes. A boot whose files did not
@@ -34,6 +40,8 @@
 pub mod avb;
 pub mod rsa;
 
+#[cfg(any(test, feature = "test-images"))]
+pub mod test_image;
 #[cfg(test)]
 mod tests;
 
@@ -112,6 +120,20 @@ impl Failure {
     fn why(&self) -> &str {
         match self {
             Failure::NotVerified(why) | Failure::Unread { why, .. } => why,
+        }
+    }
+
+    /// Whether this failure of a boot that attaches the direct-mapped copy `copy` may be the
+    /// copy's: anything read did not pass (the vbmeta images and partitions are read from the
+    /// copy), or the copy itself is not there or not what it should be. A copy the host may not
+    /// open now (access denied, held by another program) is not: making it again does not
+    /// mend that.
+    fn may_be_the_copys(&self, copy: &Path) -> bool {
+        match self {
+            Failure::NotVerified(_) => true,
+            Failure::Unread { error, path, .. } => {
+                path == copy && crate::start_failure::is_content_error(error)
+            }
         }
     }
 }
@@ -469,6 +491,14 @@ impl HashCache {
         let hash = make()?;
         self.entries.insert(key, hash.clone());
         Ok(hash)
+    }
+
+    /// Drops every hash made from the file `path`, which was made again: a copy rewritten with
+    /// the same size could keep a modification time the file system cannot tell apart.
+    fn forget(&mut self, path: &Path) {
+        let prefix = format!("{}|", path.display());
+        self.entries.retain(|key, _| !key.starts_with(&prefix));
+        self.used.retain(|key| !key.starts_with(&prefix));
     }
 
     /// Keeps the hashes the last check used, and only those, so the file does not grow.
@@ -845,23 +875,103 @@ impl Verifier {
     /// vouches for; for a file that could not be read, the image's account
     /// ([`crate::start_failure::image_read_error`]) when the image brings it and it is not
     /// there or its contents are not what the boot needs, else [`not_checked`], the host's.
+    ///
+    /// A direct-mapped copy of the system disk that the host made, outside the image's folder,
+    /// and that does not pass is the host's when the image's own disk passes, and
+    /// [`not_checked`]: this call has no way to make it again ([`Verifier::verify_remaking`]
+    /// has).
     pub fn verify(&self, image: &BootImage<'_>) -> Result<VerifiedBoot, String> {
+        self.verify_with(image, None)
+    }
+
+    /// [`Verifier::verify`], for a boot whose direct-mapped copy of the system disk the host
+    /// can make again with `remake`.
+    ///
+    /// The copy is a file the host made, so one that does not pass (cut short by a crash or a
+    /// full disk, changed since it was checked) says nothing about the image until the image's
+    /// own disk is checked. When that does not pass either, the image is to blame, with the
+    /// account of its own check, and the copy is not made again. When it passes, `remake` makes
+    /// the copy again from the image, and the boot is checked once more, as part of the same
+    /// start: the user's Android starts without anything for them to do. A copy that still does
+    /// not pass, or cannot be made, is the host's ([`not_checked`]), and the image is kept.
+    pub fn verify_remaking(
+        &self,
+        image: &BootImage<'_>,
+        remake: &dyn Fn() -> Result<(), String>,
+    ) -> Result<VerifiedBoot, String> {
+        self.verify_with(image, Some(remake))
+    }
+
+    fn verify_with(
+        &self,
+        image: &BootImage<'_>,
+        remake: Option<&dyn Fn() -> Result<(), String>>,
+    ) -> Result<VerifiedBoot, String> {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        let result = self.check(image, &mut cache);
+        let result = self.decide(image, remake, &mut cache);
         if result.is_ok() {
             cache.save();
         } else {
             cache.used.clear();
         }
-        result.map_err(|failure| match failure {
-            Failure::NotVerified(why) => not_verified(&why),
-            Failure::Unread { why, error, path } => {
-                let image_brings = path
-                    .parent()
-                    .is_some_and(|folder| same_folder(folder, image.image_dir));
-                crate::start_failure::image_read_error(&why, &error, image_brings)
-                    .unwrap_or_else(|| not_checked(&why))
+        result
+    }
+
+    /// Checks `image`, and when its direct-mapped copy is what fails, checks the image's own
+    /// disk and makes the copy again once ([`Verifier::verify_remaking`]).
+    fn decide(
+        &self,
+        image: &BootImage<'_>,
+        remake: Option<&dyn Fn() -> Result<(), String>>,
+        cache: &mut HashCache,
+    ) -> Result<VerifiedBoot, String> {
+        let failure = match self.check(image, cache) {
+            Ok(verified) => return Ok(verified),
+            Err(failure) => failure,
+        };
+        let copy = match image.mapped_copy {
+            Some(copy)
+                if !in_image(image.image_dir, copy.path) && failure.may_be_the_copys(copy.path) =>
+            {
+                copy
             }
+            _ => return Err(account(image, failure)),
+        };
+        // The copy is the host's: whether the image it is made from passes decides whose the
+        // failure is.
+        let own = BootImage {
+            mapped_copy: None,
+            ..*image
+        };
+        if let Err(own_failure) = self.check(&own, cache) {
+            return Err(account(&own, own_failure));
+        }
+        let hosts = |what: &str, why: &str| {
+            not_checked(&format!(
+                "the host's copy of the system disk for the direct-mapped mode, {}, {what}, \
+                 while the image's own disk passes: {why}",
+                copy.path.display()
+            ))
+        };
+        let Some(remake) = remake else {
+            return Err(hosts(
+                "does not pass and this start cannot make it again",
+                failure.why(),
+            ));
+        };
+        remake().map_err(|why| {
+            hosts(
+                "does not pass and could not be made again from the image",
+                &format!("{}; making it again: {why}", failure.why()),
+            )
+        })?;
+        // What was kept of the copy before it was made again is not what it holds now.
+        cache.forget(copy.path);
+        self.check(image, cache).map_err(|again| {
+            hosts(
+                "still does not pass after it was made again from the image",
+                again.why(),
+            )
         })
     }
 
@@ -940,10 +1050,7 @@ impl Verifier {
                 .map(str::to_ascii_lowercase)
         };
         let mut check_file = |what: &str, path: &Path| -> Result<(), Failure> {
-            let in_image = path
-                .parent()
-                .is_some_and(|parent| same_folder(parent, image.image_dir));
-            if !in_image {
+            if !in_image(image.image_dir, path) {
                 // A file of the host's own installation, not of the image.
                 return Ok(());
             }
@@ -992,6 +1099,42 @@ impl Verifier {
             before_signing: false,
         })
     }
+}
+
+/// The account of a boot that `failure` keeps from happening: [`not_verified`] when the image
+/// is not what DSA's key vouches for; for a file that could not be read, the image's account
+/// when the image brings it and it is not there or not what the boot needs
+/// ([`crate::start_failure::image_read_error`]), else the host's, [`not_checked`].
+///
+/// A system disk outside the image's folder is the disk of an image of one disk: the user's
+/// own, made by the host and holding the user's data. One that cannot be read says nothing
+/// about the image, and the host never makes it again or replaces it, so its account is the
+/// host's and says whose disk it is.
+fn account(image: &BootImage<'_>, failure: Failure) -> String {
+    match failure {
+        Failure::NotVerified(why) => not_verified(&why),
+        Failure::Unread { why, error, path } => {
+            let image_brings = in_image(image.image_dir, &path);
+            if let Some(account) =
+                crate::start_failure::image_read_error(&why, &error, image_brings)
+            {
+                return account;
+            }
+            if !image_brings && path == image.system_disk {
+                return not_checked(&format!(
+                    "{why}; it is the disk that holds this user's Android data, which the host \
+                     never makes again or replaces"
+                ));
+            }
+            not_checked(&why)
+        }
+    }
+}
+
+/// Whether the file `path` is one the image brings: in the image's folder `image_dir`.
+fn in_image(image_dir: &Path, path: &Path) -> bool {
+    path.parent()
+        .is_some_and(|folder| same_folder(folder, image_dir))
 }
 
 /// Whether two folders are the same, comparing their canonical paths when both resolve.

@@ -399,7 +399,23 @@ impl LinuxVmLauncher {
                 disk: &mapped.support.system_disk,
             }),
         };
-        match self.verifier.verify(&image) {
+        // The direct-mapped copy is the host's: one that does not pass while the image's own
+        // disk does is made again from the image, once, as part of this start.
+        let remake = || -> Result<(), String> {
+            let images = self
+                .direct_mapped
+                .as_ref()
+                .ok_or_else(|| "this host makes no direct-mapped copies".to_string())?;
+            let dir = files
+                .initrd
+                .as_deref()
+                .and_then(Path::parent)
+                .ok_or_else(|| "the image's folder cannot be named".to_string())?;
+            let version = dsa_host_core::direct_mapped_disk::worker::image_version(dir)
+                .ok_or_else(|| "the image's version cannot be named".to_string())?;
+            images.remake(&version, dir)
+        };
+        match self.verifier.verify_remaking(&image, &remake) {
             Ok(verified) => {
                 eprintln!("{}: {}", self.name, verified.describe());
                 Ok(verified)

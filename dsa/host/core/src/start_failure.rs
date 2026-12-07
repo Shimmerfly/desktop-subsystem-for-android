@@ -235,20 +235,34 @@ pub fn is_image_problem(reason: &str) -> bool {
 ///
 /// The error's kind decides, never its words:
 ///
-/// - Contents that are not what the boot needs (`InvalidData`: not the format it should be, a
-///   read past the end of the disk it holds; `UnexpectedEof`: the file is cut short) are the
-///   image's. No host boots it.
-/// - A file the image brings that is not there (`NotFound`) is the image's. One of the host's
-///   (its copy of a disk, a user's disk) is the host's to make again.
+/// - A file the image brings whose contents are not what the boot needs (`InvalidData`: not the
+///   format it should be, a read past the end of the disk it holds; `UnexpectedEof`: the file
+///   is cut short), or that is not there (`NotFound`), is the image's. No host boots it.
+/// - The same in a file the host made is the host's: its copy of the image's system disk, cut
+///   short by a crash or a full disk, is made again from the image
+///   ([`crate::verified_boot::Verifier::verify_remaking`]), and a user's disk holds the user's
+///   data, which says nothing about the image.
 /// - Everything else is the host's: access denied, a file another program locked or holds
 ///   without sharing, a device error. The host can fix those, and the same image boots then.
 pub fn read_error_side(error: &std::io::Error, image_brings: bool) -> FailureSide {
     use std::io::ErrorKind;
     match error.kind() {
-        ErrorKind::InvalidData | ErrorKind::UnexpectedEof => FailureSide::Guest,
-        ErrorKind::NotFound if image_brings => FailureSide::Guest,
+        ErrorKind::InvalidData | ErrorKind::UnexpectedEof | ErrorKind::NotFound if image_brings => {
+            FailureSide::Guest
+        }
         _ => FailureSide::Host,
     }
+}
+
+/// Whether `error`, reading a file, says the file's contents are not what they should be or the
+/// file is not there: what making a file of the host's again mends, as against a file the host
+/// may not open now (access denied, held by another program), which making it again does not.
+pub(crate) fn is_content_error(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        error.kind(),
+        ErrorKind::InvalidData | ErrorKind::UnexpectedEof | ErrorKind::NotFound
+    )
 }
 
 /// The account of a start that could not read a file its boot needs, for `why` (which names

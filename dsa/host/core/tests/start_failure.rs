@@ -169,16 +169,26 @@ fn fr14_a_file_of_the_image_that_is_missing_or_not_what_its_boot_needs_is_the_im
     };
     use std::io::{Error, ErrorKind};
     // Contents that are not what the boot needs: a file cut short, or not the format it should
-    // be (a system disk that is not a disk, one with no partition table, a bad header). No
-    // host boots it, whoever put it there.
+    // be (a system disk that is not a disk, one with no partition table, a bad header). In a
+    // file the image brings, no host boots it. In a file the host made (its copy of the
+    // image's disk, cut short by a crash or a full disk; a user's disk) it is the host's: the
+    // copy is made again, and a user's disk says nothing about the image.
     for kind in [ErrorKind::InvalidData, ErrorKind::UnexpectedEof] {
-        for image_brings in [true, false] {
-            assert_eq!(
-                read_error_side(&Error::new(kind, "not a disk"), image_brings),
-                FailureSide::Guest,
-                "{kind:?}, a file the image brings: {image_brings}"
-            );
-        }
+        assert_eq!(
+            read_error_side(&Error::new(kind, "not a disk"), true),
+            FailureSide::Guest,
+            "{kind:?} in a file the image brings"
+        );
+        assert_eq!(
+            read_error_side(&Error::new(kind, "not a disk"), false),
+            FailureSide::Host,
+            "{kind:?} in a file the host made"
+        );
+        assert_eq!(
+            image_read_error("cut short", &Error::new(kind, "not a disk"), false),
+            None,
+            "{kind:?} in a file the host made"
+        );
     }
     // A file the image brings that is not there is the image's; a file of the host's that is
     // not there (its own copy of a disk, a user's disk) is the host's to make again.

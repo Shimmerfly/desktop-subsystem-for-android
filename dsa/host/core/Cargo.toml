@@ -10,6 +10,8 @@ publish.workspace = true
 [features]
 # The local API test suite, for the crates that implement a local API transport.
 conformance = []
+# Signed images for tests of verified boot (`verified_boot::test_image`); no host ships them.
+test-images = []
 
 [dependencies]
 dsa-transport.workspace = true
@@ -25,4 +27,4 @@ sha2 = "0.11"
 png = "0.17"
 
 [dev-dependencies]
-dsa-host-core = { path = ".", features = ["conformance"] }
+dsa-host-core = { path = ".", features = ["conformance", "test-images"] }
