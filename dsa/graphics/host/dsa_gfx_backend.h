@@ -396,7 +396,9 @@ DSA_GFX_EXPORT int dsa_gfx_give_back_spare(uint64_t* before, uint64_t* after);
 /* Graphics memory shared with the guest (dsa_graphics_memory.h): the embedder's reservations
  * of the grants table (`grants`, `grants_length` bytes) and the release slots (`slots`), whose
  * first `table_units` units are backed and mapped, its reservation of the data window
- * (`window`, `window_length` bytes), the pieces of the window the platform backs now
+ * (`window`, `window_length` bytes), the cap the user's settings set on what the window holds
+ * (`cap` bytes, 0 for none: the window is then laid out so that the cap, not a lack of free
+ * range, refuses a grant), the pieces of the window the platform backs now
  * (`piece_count` offsets and lengths, from a renderer before this one), and how to back and
  * drop a piece and a unit of the table. `grow(context, offset, length)` backs `length` bytes at
  * `offset` with new memory mapped at `window + offset` and answers 0, or 1 when the cap set in
@@ -415,9 +417,9 @@ typedef int (*dsa_gfx_grow_piece_fn)(void* context, uint64_t offset, uint64_t le
 typedef void (*dsa_gfx_shrink_piece_fn)(void* context, uint64_t offset, int tell);
 typedef int (*dsa_gfx_grow_table_fn)(void* context, uint64_t unit);
 typedef void (*dsa_gfx_shrink_table_fn)(void* context, uint64_t unit, int tell);
-DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory3(
+DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory4(
     uint8_t* grants, uint64_t grants_length, uint8_t* slots, uint64_t slots_length,
-    uint64_t table_units, uint8_t* window, uint64_t window_length,
+    uint64_t table_units, uint8_t* window, uint64_t window_length, uint64_t cap,
     const uint64_t* piece_offsets, const uint64_t* piece_lengths, uint32_t piece_count,
     dsa_gfx_grow_piece_fn grow, dsa_gfx_shrink_piece_fn shrink,
     dsa_gfx_grow_table_fn grow_table, dsa_gfx_shrink_table_fn shrink_table, void* context);

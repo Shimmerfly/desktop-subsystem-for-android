@@ -27,7 +27,9 @@
 //! part of it. It has no size limit of its own: unless the user's settings set a cap, it is as
 //! large as the host's memory ([`data_window`]), so a piece is refused only when the host has no
 //! memory to commit for it ([`PieceRefusal::CommitRefused`]) or when it would pass the cap the
-//! user chose ([`PieceRefusal::CapReached`]).
+//! user chose ([`PieceRefusal::CapReached`]). With a cap, the window holds a layout in which a
+//! grant that fits under the cap always finds a place ([`cap_layout_bytes`]), so the window's
+//! free ranges never stand in for the cap.
 //!
 //! Nothing here runs on its own: a piece is made only on the renderer's request
 //! ([`GraphicsPieces::grow`]) and dropped only on its request ([`GraphicsPieces::shrink`]), which
@@ -130,16 +132,81 @@ pub struct DataWindow {
     pub cap_bytes: Option<u64>,
 }
 
+/// The largest window a cap gets for its layout ([`cap_layout_bytes`]) on a host whose window
+/// with no cap is smaller: the window a 64 GiB host gets with no cap. The data bar and the high
+/// MMIO room around it ([`high_mmio_gap_mb`]) are guest physical addresses, which a CPU with
+/// 39-bit physical addresses limits to 512 GiB for the VM's memory and its MMIO together; a
+/// 64 GiB window takes 128 GiB of MMIO room, which leaves room for the VM's memory on any host
+/// such a CPU sits in.
+pub const CAPPED_WINDOW_LIMIT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+
+/// How many size classes the layout of a cap of `cap_granules` granules has: class `k` holds
+/// grants of more than `2^(k-1)` and at most `2^k` granules, up to the first class whose grants
+/// reach the cap.
+pub fn cap_class_count(cap_granules: u64) -> u64 {
+    if cap_granules == 0 {
+        return 0;
+    }
+    cap_granules
+        .checked_next_power_of_two()
+        .map_or(0, |top| u64::from(top.trailing_zeros()) + 1)
+}
+
+/// The granules class `class` of a cap of `cap_granules` granules takes in the window: room for
+/// twice the cap, in whole slots of `2^class` granules.
+///
+/// A grant of the class lies at the start of a slot of its own, and is more than half the slot
+/// (a grant of one granule fills its slot). So the slots in use cover at most twice what the
+/// class's grants are, and while what the window holds and a new grant of `l` granules stay
+/// within the cap, the slots in use cover at most `2 * (cap - l)` granules: less than twice the
+/// cap less one slot, since a slot is less than `2 * l`. A class of twice the cap always has a
+/// free slot left for it, however the grants before it came and went.
+pub fn cap_class_granules(cap_granules: u64, class: u64) -> u64 {
+    let slot = 1u64 << class;
+    (2 * cap_granules).div_ceil(slot) * slot
+}
+
+/// The bytes the layout of a cap of `cap_bytes` takes, its classes one after the other from
+/// the window's start ([`cap_class_granules`]); the renderer lays a capped window out this way
+/// when the window holds it. `None` when it does not fit in 64 bits.
+pub fn cap_layout_bytes(cap_bytes: u64) -> Option<u64> {
+    let granules = cap_bytes / GRANULE;
+    let mut total = 0u64;
+    for class in 0..cap_class_count(granules) {
+        total = total.checked_add(cap_class_granules(granules, class))?;
+    }
+    total.checked_mul(GRANULE)
+}
+
+/// The window with no cap: the host's memory (`host_memory_bytes`, 0 when unknown) as a power of
+/// two.
+fn uncapped_window_bytes(host_memory_bytes: u64) -> Option<u64> {
+    let host = if host_memory_bytes == 0 {
+        FALLBACK_WINDOW_BYTES
+    } else {
+        host_memory_bytes
+    };
+    host.max(MIN_WINDOW_BYTES).checked_next_power_of_two()
+}
+
 /// The data window for a setting of `mb` MiB on a host with `host_memory_bytes` of physical
 /// memory (0 when unknown). `None` when the setting turns it off (0) or is too small to hold
 /// one block. `None` for `mb` is no cap: the window is as large as the host's memory, so the
 /// guest's graphics memory can grow until the host has none left.
 ///
-/// A cap limits what is backed at once, not where a piece lies, so the window is the smallest
-/// power of two past the cap, never the cap itself. A window that ended at the cap would leave
-/// the renderer no free range once the cap is reached, so it would refuse with "no free range"
-/// and never ask, and the cap would never be the reason given; and pieces let go in the middle
-/// would leave gaps it could not use while less than the cap is backed.
+/// A cap limits what is backed at once, not where a piece lies, so the cap, never the window,
+/// must be what refuses a grant: one that fits under the cap must always find a free range in
+/// the window, however pieces let go in the middle left it. So the window holds the cap's
+/// layout ([`cap_layout_bytes`]), in which a grant that fits under the cap always has a place
+/// ([`cap_class_granules`]), as the power of two a bar is. A window as large as only the cap, or
+/// twice the cap, does not do that: once grants of many sizes come and go, the free ranges can
+/// all be shorter than a grant that fits under the cap, whatever an allocator does.
+///
+/// The window is no larger than the one with no cap or [`CAPPED_WINDOW_LIMIT_BYTES`], whichever
+/// is larger, for the guest's physical addresses. A cap whose layout passes that (a cap of more
+/// than 2 GiB on a host of 64 GiB or less) gets that window, or the smallest power of two past
+/// the cap when the cap passes it, and the renderer hands it out first fit: there a grant that
+/// fits under the cap can still find no free range once grants of many sizes came and went.
 pub fn data_window(mb: Option<u64>, host_memory_bytes: u64) -> Option<DataWindow> {
     match mb {
         Some(0) => None,
@@ -149,22 +216,21 @@ pub fn data_window(mb: Option<u64>, host_memory_bytes: u64) -> Option<DataWindow
                 return None;
             }
             let cap = cap.div_ceil(GRANULE) * GRANULE;
+            let limit = uncapped_window_bytes(host_memory_bytes)?.max(CAPPED_WINDOW_LIMIT_BYTES);
+            let layout = cap_layout_bytes(cap).and_then(u64::checked_next_power_of_two);
+            let window_bytes = match layout {
+                Some(layout) if layout <= limit => layout,
+                _ => limit.max(cap.checked_add(1)?.checked_next_power_of_two()?),
+            };
             Some(DataWindow {
-                window_bytes: cap.checked_add(1)?.checked_next_power_of_two()?,
+                window_bytes,
                 cap_bytes: Some(cap),
             })
         }
-        None => {
-            let host = if host_memory_bytes == 0 {
-                FALLBACK_WINDOW_BYTES
-            } else {
-                host_memory_bytes
-            };
-            Some(DataWindow {
-                window_bytes: host.max(MIN_WINDOW_BYTES).checked_next_power_of_two()?,
-                cap_bytes: None,
-            })
-        }
+        None => Some(DataWindow {
+            window_bytes: uncapped_window_bytes(host_memory_bytes)?,
+            cap_bytes: None,
+        }),
     }
 }
 

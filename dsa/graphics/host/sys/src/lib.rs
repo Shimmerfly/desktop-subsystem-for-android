@@ -164,10 +164,10 @@ impl Default for GuestDeviceCounts {
     }
 }
 
-/// `dsa_gfx_set_shared_graphics_memory3`: the grants table's and the release slots'
-/// reservations, how many units of them are backed now, the window's reservation, the pieces
-/// backed now (offsets and lengths), how to back and drop a piece, and how to back and drop a
-/// unit of the table.
+/// `dsa_gfx_set_shared_graphics_memory4`: the grants table's and the release slots'
+/// reservations, how many units of them are backed now, the window's reservation, the cap the
+/// settings set on what the window holds (0 for none), the pieces backed now (offsets and
+/// lengths), how to back and drop a piece, and how to back and drop a unit of the table.
 pub type SetSharedGraphicsMemoryFn = unsafe extern "C" fn(
     *mut u8,
     u64,
@@ -175,6 +175,7 @@ pub type SetSharedGraphicsMemoryFn = unsafe extern "C" fn(
     u64,
     u64,
     *mut u8,
+    u64,
     u64,
     *const u64,
     *const u64,
@@ -391,7 +392,7 @@ macro_rules! linked {
             fn dsa_gfx_describe_device_costs(out: *mut c_char, capacity: usize) -> usize;
             fn dsa_gfx_give_back_spare(before: *mut u64, after: *mut u64) -> c_int;
             #[allow(clippy::too_many_arguments)]
-            fn dsa_gfx_set_shared_graphics_memory3(
+            fn dsa_gfx_set_shared_graphics_memory4(
                 grants: *mut u8,
                 grants_length: u64,
                 slots: *mut u8,
@@ -399,6 +400,7 @@ macro_rules! linked {
                 table_units: u64,
                 window: *mut u8,
                 window_length: u64,
+                cap: u64,
                 piece_offsets: *const u64,
                 piece_lengths: *const u64,
                 piece_count: u32,
@@ -438,7 +440,7 @@ macro_rules! linked {
             describe_guest_allocations: dsa_gfx_describe_guest_allocations,
             describe_device_costs: dsa_gfx_describe_device_costs,
             give_back_spare: dsa_gfx_give_back_spare,
-            set_shared_graphics_memory: dsa_gfx_set_shared_graphics_memory3,
+            set_shared_graphics_memory: dsa_gfx_set_shared_graphics_memory4,
         };
         &ENTRY_POINTS
     }};
