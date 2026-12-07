@@ -32,6 +32,7 @@ STXP_PATCH = "0005-lite-translator-store-exclusive-pair-within-the-temp-reserve.
 MONITOR_PATCH = "0006-interpreter-key-the-exclusive-monitor-on-the-untagged-address.patch"
 BATCH_PATCH = "0007-interpreter-hand-untranslated-code-back-to-dispatch.patch"
 DISPATCH_LOG_PATCH = "0008-dispatch-watchdog-into-the-trace-only.patch"
+SPLIT_PATCH = "0009-heavy-optimizer-move-every-address-at-a-block-split.patch"
 TRANSLATOR_PATCHES = [
     SHA512_PATCH,
     PROXY_LOG_PATCH,
@@ -41,6 +42,7 @@ TRANSLATOR_PATCHES = [
     MONITOR_PATCH,
     BATCH_PATCH,
     DISPATCH_LOG_PATCH,
+    SPLIT_PATCH,
 ]
 NATIVE_BRIDGE_SUPPORT = "frameworks/libs/native_bridge_support"
 GL_SYNC_PATCH = "0001-gles-proxies-pass-sync-object-handles-as-integers.patch"
@@ -523,6 +525,61 @@ class TranslatorPatchTests(unittest.TestCase):
             self.assertIn('TRACE_AND_ALOGD("berberis: dispatch#', removed)
             self.assertIn('TRACE("berberis: dispatch#', added)
             self.assertNotIn("ALOG", added)
+
+    def test_fr25_a_block_split_moves_every_address_at_the_split_point(self):
+        for version in self.lock["versions"]:
+            patch = project_patches(version["android"])[(digitalis_lock.TRANSLATOR_PATH, SPLIT_PATCH)]
+            # Only lines are added: the walk up from the address stays, and the walk down
+            # over the addresses that share its position comes before it.
+            self.assertEqual(file_lines(patch, "arm64/frontend.cc", "-"), [], version["android"])
+            after = file_side(patch, "arm64/frontend.cc", "+")
+            walk_down = between(after, "auto map_it = branch_targets_.find(addr);",
+                                "while (map_it != branch_targets_.end() && map_it->second.first == old_bb) {")
+            body = "\n".join(walk_down)
+            self.assertIn("const auto split_position = map_it->second.second;", body)
+            self.assertIn("while (map_it != branch_targets_.begin()) {", body)
+            self.assertIn("below_it->second.first != old_bb || below_it->second.second != split_position",
+                          body)
+            # The fix is the bookkeeping itself: nothing that gives up on the region.
+            for word in ("success_ = false", "Undefined(", "alarm(", "max_"):
+                self.assertNotIn(word, body, version["android"])
+            tests = "\n".join(file_lines(patch, "arm64/frontend_tests.cc", "+"))
+            for name in ("Fr25JumpsToANopAndToTheInstructionAfterItResolve",
+                         "Fr25JumpsIntoARunOfNopsResolve"):
+                self.assertIn(name, tests, version["android"])
+            # The shape: a forward jump over the NOP and a back-edge to it.
+            self.assertIn("0xd503201f", tests)
+            self.assertIn("CbzX(0, 12)", tests)
+            self.assertIn("CbnzX(3, -8)", tests)
+
+    def test_fr25_the_split_model_spins_before_the_patch_and_not_after(self):
+        # A model of ResolveJumps' bookkeeping for the first test's region: positions are
+        # indexes into a block's instruction list, a NOP's position is the next
+        # instruction's, and a split at a position the named block does not hold is the
+        # splice that never returned.
+        def resolve(walk_down):
+            blocks = {"E": ["add", "sub", "cbnz"]}
+            targets = {8: ("E", "sub"), 12: ("E", "sub"), 16: ("E", "cbnz")}  # 8 is the NOP
+            for jump_target in (12, 8):  # the forward jump's block comes first
+                block, insn = targets[jump_target]
+                if insn not in blocks[block]:
+                    return "spins"
+                at = blocks[block].index(insn)
+                if at == 0:
+                    continue
+                new = block + "'"
+                blocks[new], blocks[block] = blocks[block][at:], blocks[block][:at]
+                first = jump_target
+                while walk_down and targets.get(first - 4) == (block, insn):
+                    first -= 4
+                address = first
+                while address in targets and targets[address][0] == block:
+                    targets[address] = (new, targets[address][1])
+                    address += 4
+            return "resolves"
+
+        self.assertEqual(resolve(walk_down=False), "spins")
+        self.assertEqual(resolve(walk_down=True), "resolves")
 
     def test_fr25_patch_texts_cite_no_planning_ids(self):
         # The patches end up in a tree outside this repository, where those IDs mean nothing.

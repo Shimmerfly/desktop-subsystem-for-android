@@ -89,6 +89,7 @@ before the patches changed. Each patch begins with what it changes and why.
 | `0006-interpreter-key-the-exclusive-monitor-on-the-untagged-address.patch` | The interpreter keyed the exclusive monitor on the tagged pointer, the JIT tiers on the untagged one, so a load-exclusive run translated and its store-exclusive run interpreted never matched for a heap pointer, and the loop spun. Every tier now uses the untagged address |
 | `0007-interpreter-hand-untranslated-code-back-to-dispatch.patch` | After an instruction left to the interpreter, the code after it also ran in the interpreter, on every pass, and never reached the translator. The interpreter now returns at untranslated code so dispatch translates it |
 | `0008-dispatch-watchdog-into-the-trace-only.patch` | The dispatch watchdog wrote a `dispatch#` line to the system log every 10000 dispatches of every thread, a cost that grows with the work; it now writes to the trace only |
+| `0009-heavy-optimizer-move-every-address-at-a-block-split.patch` | The heavy optimizer split a block where a jump landed and renamed the block only for the addresses above the jump's. A NOP shares the position of the instruction after it, so after a jump to that instruction the NOP still named the old block, and the next jump to the NOP never finished: the thread spun in `ResolveJumps` and the app waited for it for good (PUBG Mobile stayed on "Starting..."). The split now moves every address at that position |
 
 `native_bridge_support` (the generated proxy tables) carries one patch:
 
