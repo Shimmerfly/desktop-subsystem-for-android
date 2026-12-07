@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dsa_guest_channeld::router::{
-    agent_caller, Delivery, Listener, Peer, Router, SendError, AGENT_PROCESS,
+    agent_caller, bluetooth_hal_caller, Delivery, Listener, Peer, Router, SendError, AGENT_PROCESS,
 };
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
@@ -1217,4 +1217,144 @@ fn fr26_an_agent_that_connects_hears_the_stack_holds_nothing() {
     router.subscribe(AGENT, again.clone());
     router.from_guest(AGENT, agent_connected()).unwrap();
     assert_eq!(again.frames(), vec![nothing]);
+}
+
+/// What the platform keeps to hear of the Bluetooth HAL's death, standing in for its binder:
+/// it says when the router lets it go.
+struct HalWatch(Arc<AtomicBool>);
+
+impl Drop for HalWatch {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+const ANOTHER_PROCESS: Peer = Peer(950);
+
+/// A daemon that has just started while the Bluetooth HAL runs, with the platform's checks for
+/// the agent and the HAL. Returns the router, the host's end, and whether the router has let
+/// go of its watch on the HAL.
+fn router_started_under_a_running_bluetooth_hal() -> (
+    Router,
+    dsa_guest_channeld::to_host::FromGuest,
+    Arc<AtomicBool>,
+) {
+    let (to_host, host) = dsa_guest_channeld::to_host::channel();
+    let only = |who: Peer, what: &'static str| {
+        move |peer: Peer| {
+            if peer == who {
+                Ok(())
+            } else {
+                Err(format!("not the {what}"))
+            }
+        }
+    };
+    let router = Router::new(to_host, only(AGENT, "agent"))
+        .bluetooth_hal_check(only(BLUETOOTH_HAL, "Bluetooth HAL"));
+    let released = Arc::new(AtomicBool::new(false));
+    router.bluetooth_hal_running(HalWatch(released.clone()));
+    (router, host, released)
+}
+
+/// dsa-channeld restarts while Android's stack holds an app's background scan. The agent may
+/// connect to the new daemon before the HAL does; the daemon does not know yet what the stack
+/// holds, so it tells the agent nothing, and the agent leaves the adapter on. Once the HAL
+/// says the stack holds the scan, the agent hears it.
+#[test]
+fn fr26_a_daemon_that_starts_again_tells_the_agent_nothing_until_the_running_bluetooth_hal_says_what_the_stack_holds(
+) {
+    let (router, host, released) = router_started_under_a_running_bluetooth_hal();
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    assert!(agent.frames().is_empty());
+
+    // What the agent itself uses is not the stack's word: the host hears it, the agent does
+    // not hear it back.
+    router
+        .from_guest(AGENT, bluetooth_use(true, false))
+        .unwrap();
+    router
+        .from_guest(AGENT, bluetooth_use(false, false))
+        .unwrap();
+    assert_eq!(
+        apart_from_boot(&host),
+        vec![bluetooth_use(true, false), bluetooth_use(false, false)]
+    );
+    assert!(agent.frames().is_empty());
+    assert!(!released.load(Ordering::Relaxed));
+
+    // The HAL subscribes to the new daemon and says the stack holds the scan.
+    router.subscribe(BLUETOOTH_HAL, Arc::new(Recorder::default()));
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(true, true))
+        .unwrap();
+    assert_eq!(agent.frames(), vec![bluetooth_busy(true, true)]);
+    assert!(released.load(Ordering::Relaxed));
+}
+
+/// The HAL ran but the stack had it closed: once the HAL says so, the agent hears that nothing
+/// is held, which lets it turn the adapter off. No other process's word ends the wait.
+#[test]
+fn fr26_a_daemon_that_starts_again_tells_the_agent_the_stack_holds_nothing_once_the_bluetooth_hal_says_so(
+) {
+    let (router, _host, released) = router_started_under_a_running_bluetooth_hal();
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+
+    router.subscribe(ANOTHER_PROCESS, Arc::new(Recorder::default()));
+    router
+        .from_guest(ANOTHER_PROCESS, bluetooth_busy(false, false))
+        .unwrap();
+    assert!(agent.frames().is_empty());
+    assert!(!released.load(Ordering::Relaxed));
+
+    router.subscribe(BLUETOOTH_HAL, Arc::new(Recorder::default()));
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(false, false))
+        .unwrap();
+    let nothing = frame(Body::BluetoothUse(BluetoothUse::default()));
+    assert_eq!(agent.frames(), vec![nothing]);
+    assert!(released.load(Ordering::Relaxed));
+}
+
+/// The HAL that ran when the daemon started dies before it reaches the new daemon: the stack
+/// holds nothing through it, the agent hears so, and an agent that connects later hears at once.
+#[test]
+fn fr26_a_daemon_that_starts_again_tells_the_agent_the_stack_holds_nothing_once_the_bluetooth_hal_dies(
+) {
+    let (router, _host, released) = router_started_under_a_running_bluetooth_hal();
+    let first = Arc::new(Recorder::default());
+    let first_agent = router.subscribe(AGENT, first.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    assert!(first.frames().is_empty());
+
+    router.bluetooth_hal_gone();
+    let nothing = frame(Body::BluetoothUse(BluetoothUse::default()));
+    assert_eq!(first.frames(), vec![nothing.clone()]);
+    assert!(released.load(Ordering::Relaxed));
+    // A death heard twice says nothing more.
+    router.bluetooth_hal_gone();
+    assert_eq!(first.frames(), vec![nothing.clone()]);
+
+    assert!(router.remove(first_agent));
+    let again = Arc::new(Recorder::default());
+    router.subscribe(AGENT, again.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    assert_eq!(again.frames(), vec![nothing]);
+}
+
+/// Only the Bluetooth HAL's domain ends the wait: the kernel names a caller's domain, so no
+/// other process can pass for the HAL.
+#[test]
+fn fr26_the_bluetooth_hal_is_told_by_its_domain() {
+    assert_eq!(
+        bluetooth_hal_caller(Some("u:r:hal_bluetooth_default:s0")),
+        Ok(())
+    );
+    assert!(bluetooth_hal_caller(Some("u:r:platform_app:s0:c512,c768")).is_err());
+    assert!(bluetooth_hal_caller(Some("u:r:hal_bluetooth_default_exec:s0")).is_err());
+    assert!(bluetooth_hal_caller(Some("u:object_r:hal_bluetooth_default:s0")).is_err());
+    assert!(bluetooth_hal_caller(None).is_err());
 }

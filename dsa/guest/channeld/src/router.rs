@@ -28,7 +28,10 @@
 //!   connects, and again when a process that used it dies, so the host lets go of its
 //!   Bluetooth once nothing uses it. The agent hears the same each time it changes, and when
 //!   it connects even if nothing uses Bluetooth, so it learns from the HAL when the stack
-//!   holds something and knows when it does not; no other process reads it. The host's
+//!   holds something and knows when it does not; no other process reads it. A daemon that
+//!   starts while the HAL runs does not know what the stack holds until the HAL says it (the
+//!   HAL does each time it subscribes) or dies, so until then the agent hears nothing of
+//!   Bluetooth ([`Router::bluetooth_hal_running`]). The host's
 //!   Bluetooth messages go only to the processes that use Bluetooth, not to every listener:
 //!   they carry a device's data, which nothing else in the guest reads.
 //! - The agent says it is there (`AgentConnected`); that stops here. The host hears how far the
@@ -119,6 +122,27 @@ pub fn agent_caller(context: Option<&str>, cmdline: Option<&[u8]>) -> Result<(),
         return Err(format!(
             "the caller is the process {:?}, not {AGENT_PROCESS}",
             String::from_utf8_lossy(process)
+        ));
+    }
+    Ok(())
+}
+
+/// The SELinux domain the guest's Bluetooth HAL runs in: the image labels
+/// `/vendor/bin/hw/dsa-bluetooth` `hal_bluetooth_default_exec`.
+pub const BLUETOOTH_HAL_DOMAIN: &str = "hal_bluetooth_default";
+
+/// Whether a caller is the Bluetooth HAL, from its SELinux context as binder reports it. The
+/// domain comes from the kernel, so no other process can pass for the HAL. An error says what
+/// did not match.
+pub fn bluetooth_hal_caller(context: Option<&str>) -> Result<(), String> {
+    let context = context.ok_or_else(|| "binder did not say the caller's context".to_string())?;
+    let domain = context
+        .strip_prefix("u:r:")
+        .and_then(|rest| rest.split(':').next())
+        .unwrap_or_default();
+    if domain != BLUETOOTH_HAL_DOMAIN {
+        return Err(format!(
+            "the caller runs in {context:?}, not as the Bluetooth HAL"
         ));
     }
     Ok(())
@@ -233,6 +257,12 @@ struct State {
     bluetooth_uses: BTreeMap<i32, BluetoothUse>,
     /// What they use together, as the agent was last told.
     bluetooth_joint: BluetoothUse,
+    /// Whether the agent has heard what they use together since it connected.
+    agent_heard_bluetooth: bool,
+    /// While the Bluetooth HAL that ran when the daemon started has not said what Android's
+    /// stack holds, nor died: what the platform keeps to hear of its death, dropped once
+    /// either comes.
+    bluetooth_hal_unheard: Option<Box<dyn Send>>,
 }
 
 impl State {
@@ -308,23 +338,26 @@ impl State {
     /// hears from the HAL that Android's stack holds something for an app. The agent is told
     /// whether or not an app of its own uses Bluetooth: what the stack holds is what keeps
     /// Bluetooth on for an app without a window. No other process reads it, so none is sent it.
+    ///
+    /// An agent that has not heard it since it connected is told even when nothing is used: it
+    /// leaves Android's adapter as it is until it hears, so it never turns the adapter off under
+    /// a scan the stack holds for an app, and when nothing is held, this is what lets it turn
+    /// the adapter off. While the HAL that ran when the daemon started has not said what the
+    /// stack holds, the agent is told nothing: it would take the sum without the HAL's part for
+    /// the stack's word, and turn the adapter off under the scan the HAL has yet to name.
     fn tell_agent_bluetooth(&mut self) {
-        if self.bluetooth_together() == self.bluetooth_joint {
+        if self.bluetooth_hal_unheard.is_some() {
             return;
         }
-        self.tell_agent_bluetooth_now();
-    }
-
-    /// Tells the agent what the processes use of Bluetooth together now, even when that is
-    /// nothing. An agent that has just connected leaves Android's adapter as it is until it
-    /// hears this, so it never turns the adapter off under a scan the stack holds for an app,
-    /// and when nothing is held, this is what lets it turn the adapter off.
-    fn tell_agent_bluetooth_now(&mut self) {
         let together = self.bluetooth_together();
+        if together == self.bluetooth_joint && self.agent_heard_bluetooth {
+            return;
+        }
         self.bluetooth_joint = together;
         let Some(agent) = self.agent else {
             return;
         };
+        self.agent_heard_bluetooth = true;
         let frame = dsa_protocol::encode(&Envelope {
             body: Some(Body::BluetoothUse(together)),
         });
@@ -366,6 +399,8 @@ pub struct Router {
     to_host: ToHost,
     state: Mutex<State>,
     agent_check: AgentCheck,
+    /// Says whether a caller is the Bluetooth HAL.
+    bluetooth_hal_check: Option<CallerCheck>,
     developer_mode: Option<DeveloperModeSwitch>,
     /// Counts the device ports the host starts listening on, for the HALs that wait on it.
     device_port: Option<DevicePortSwitch>,
@@ -432,8 +467,12 @@ type GoogleDeviceIdSource = Box<dyn Fn() -> Option<String> + Send + Sync>;
 /// when its mappings could not be read.
 type DaxShareSource = Box<dyn Fn(i32) -> Option<u64> + Send + Sync>;
 
-/// Says whether the caller of the current call is the agent. It runs on the caller's thread.
-type AgentCheck = Box<dyn Fn(Peer) -> Result<(), String> + Send + Sync>;
+/// Says whether the caller of the current call is a given process: the agent, or the Bluetooth
+/// HAL. It runs on the caller's thread.
+type CallerCheck = Box<dyn Fn(Peer) -> Result<(), String> + Send + Sync>;
+
+/// Says whether the caller of the current call is the agent.
+type AgentCheck = CallerCheck;
 
 impl Router {
     /// A router that hands the host's share of guest frames to `to_host`, the channel the
@@ -446,6 +485,7 @@ impl Router {
             to_host,
             state: Mutex::new(State::default()),
             agent_check: Box::new(agent_check),
+            bluetooth_hal_check: None,
             developer_mode: None,
             device_port: None,
             file_sharing: None,
@@ -1124,6 +1164,9 @@ impl Router {
                 frame = dsa_protocol::encode(&envelope);
             }
         }
+        // The watch on the Bluetooth HAL's death, once the HAL has spoken: released after the
+        // lock is, since releasing it calls into binder.
+        let mut hal_watch: Option<Box<dyn Send>> = None;
         let mut state = self.lock();
         match envelope.body {
             None => {
@@ -1220,8 +1263,10 @@ impl Router {
                 if state.agent != Some(sender) {
                     state.agent = Some(sender);
                     let _ = self.to_host.send(state.boot_report());
-                    // A new agent hears what the stack holds for an app now, nothing included.
-                    state.tell_agent_bluetooth_now();
+                    // A new agent hears what the stack holds for an app now, nothing included,
+                    // or once the HAL that ran when the daemon started has said it.
+                    state.agent_heard_bluetooth = false;
+                    state.tell_agent_bluetooth();
                 }
                 return Ok(());
             }
@@ -1292,6 +1337,16 @@ impl Router {
                 frame = state.location_wanted();
             }
             Some(Body::BluetoothUse(using)) => {
+                // The HAL that ran when the daemon started has said what the stack holds: the
+                // agent may hear it now, and its death need not be watched any longer.
+                if state.bluetooth_hal_unheard.is_some()
+                    && self
+                        .bluetooth_hal_check
+                        .as_ref()
+                        .is_some_and(|check| check(sender).is_ok())
+                {
+                    hal_watch = state.bluetooth_hal_unheard.take();
+                }
                 // Kept only for a process that listens, so its death can be seen.
                 let listens = state.listeners.iter().any(|s| s.peer == sender);
                 if (using.radio || using.hal || using.busy) && listens {
@@ -1320,7 +1375,41 @@ impl Router {
         // changed. The pump owns the other end for as long as the daemon runs; if it has
         // gone, the daemon is stopping and the frame has nowhere to go.
         let _ = self.to_host.send(frame);
+        drop(state);
+        drop(hal_watch);
         Ok(())
+    }
+
+    /// The Bluetooth HAL was running when the daemon started, so Android's stack may hold an
+    /// app's scan, connection or advertisement that only the HAL can tell of. Until the HAL says
+    /// what the stack holds (which it does each time it subscribes) or
+    /// [`Router::bluetooth_hal_gone`] says it died, the agent hears nothing of Bluetooth, and so
+    /// leaves Android's adapter on. Called before any client can reach the daemon. `watch` is
+    /// what the platform keeps to hear of the HAL's death; it is dropped once either comes.
+    pub fn bluetooth_hal_running(&self, watch: impl Send + 'static) {
+        self.lock().bluetooth_hal_unheard = Some(Box::new(watch));
+    }
+
+    /// The Bluetooth HAL that was running when the daemon started died before it said what the
+    /// stack holds: the stack holds nothing through it, and the agent hears what the others use.
+    pub fn bluetooth_hal_gone(&self) {
+        let mut state = self.lock();
+        let watch = state.bluetooth_hal_unheard.take();
+        if watch.is_some() {
+            state.tell_agent_bluetooth();
+        }
+        drop(state);
+        drop(watch);
+    }
+
+    /// Says whether a caller is the Bluetooth HAL, whose word on what the stack holds ends the
+    /// wait [`Router::bluetooth_hal_running`] begins. Without it, no caller ends that wait.
+    pub fn bluetooth_hal_check(
+        mut self,
+        check: impl Fn(Peer) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Router {
+        self.bluetooth_hal_check = Some(Box::new(check));
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

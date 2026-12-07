@@ -9,12 +9,22 @@
 //!
 //! This layer only turns transactions into calls on the [`Router`] and listener callbacks
 //! into one-way transactions; what goes where is decided there.
+//!
+//! Before it serves anyone, it looks once whether the guest's Bluetooth HAL is registered, and
+//! if so watches for its death ([`Router::bluetooth_hal_running`]): a daemon that has just
+//! started again does not know what Android's stack holds through that HAL until it says.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::{Arc, OnceLock};
 
 use crate::aidl;
-use crate::router::{agent_caller, Delivery, Listener, ListenerId, Peer, Router};
+use crate::router::{
+    agent_caller, bluetooth_hal_caller, Delivery, Listener, ListenerId, Peer, Router,
+};
+
+/// The Bluetooth HAL's instance. servicemanager has it registered from when the HAL starts
+/// serving until it exits, once the stack has let it go.
+const BLUETOOTH_HAL_INSTANCE: &CStr = c"android.hardware.bluetooth.IBluetoothHci/default";
 
 #[allow(non_camel_case_types)]
 type binder_status_t = i32;
@@ -111,6 +121,7 @@ struct Ndk {
     AStatus_delete: unsafe extern "C" fn(*mut AStatus),
     AServiceManager_addService:
         unsafe extern "C" fn(*mut AIBinder, *const c_char) -> binder_exception_t,
+    AServiceManager_checkService: unsafe extern "C" fn(*const c_char) -> *mut AIBinder,
     ABinderProcess_setThreadPoolMaxThreadCount: unsafe extern "C" fn(u32) -> bool,
     ABinderProcess_startThreadPool: unsafe extern "C" fn(),
 }
@@ -184,6 +195,7 @@ impl Ndk {
             AStatus_fromExceptionCodeWithMessage,
             AStatus_delete,
             AServiceManager_addService,
+            AServiceManager_checkService,
             ABinderProcess_setThreadPoolMaxThreadCount,
             ABinderProcess_startThreadPool,
         ))
@@ -237,9 +249,11 @@ struct Service {
     router: Arc<Router>,
     listener_class: *mut AIBinderClass,
     death: *mut AIBinderDeathRecipient,
+    /// Hears the death of the Bluetooth HAL that ran when the daemon started.
+    bluetooth_hal_death: *mut AIBinderDeathRecipient,
 }
 
-// SAFETY: the class and the death recipient are created once and never freed; libbinder_ndk
+// SAFETY: the class and the death recipients are created once and never freed; libbinder_ndk
 // allows them to be used from any thread.
 unsafe impl Send for Service {}
 unsafe impl Sync for Service {}
@@ -281,6 +295,8 @@ pub fn serve(router: Arc<Router>) -> Result<(), String> {
     if channel_class.is_null() || listener_class.is_null() || death.is_null() {
         return Err("libbinder_ndk could not define the channel's classes".to_string());
     }
+    // SAFETY: a valid function pointer.
+    let bluetooth_hal_death = unsafe { (ndk.AIBinder_DeathRecipient_new)(on_bluetooth_hal_died) };
     let caller_context = CallerContext::open();
     if caller_context.is_none() {
         eprintln!(
@@ -294,12 +310,16 @@ pub fn serve(router: Arc<Router>) -> Result<(), String> {
         router,
         listener_class,
         death,
+        bluetooth_hal_death,
     };
     if SERVICE.set(service).is_err() {
         return Err("the binder service is already running".to_string());
     }
     let service = SERVICE.get().unwrap();
     let ndk = &service.ndk;
+    // Before the service is registered, so neither the HAL nor the agent can reach the daemon
+    // before the router knows whether to wait for the HAL.
+    watch_bluetooth_hal(service);
     let instance = CString::new(aidl::INSTANCE).unwrap();
     // SAFETY: the class is valid; the binder is handed to servicemanager, which keeps it.
     unsafe {
@@ -328,9 +348,10 @@ pub fn serve(router: Arc<Router>) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the caller of the binder call this thread is handling is the agent.
-pub fn check_agent(peer: Peer) -> Result<(), String> {
-    let context = SERVICE
+/// The SELinux context of the caller of the binder call this thread is handling, when the
+/// library reports it.
+fn calling_context() -> Option<String> {
+    SERVICE
         .get()
         .and_then(|service| service.caller_context.as_ref())
         .and_then(|caller_context| {
@@ -342,7 +363,79 @@ pub fn check_agent(peer: Peer) -> Result<(), String> {
                     .to_string_lossy()
                     .into_owned()
             })
-        });
+        })
+}
+
+/// Whether the caller of the binder call this thread is handling is the Bluetooth HAL. Asked
+/// only while the daemon waits for the HAL's word, of a caller that says what it uses of
+/// Bluetooth; the agent says that too, so a mismatch is not logged.
+pub fn check_bluetooth_hal(_peer: Peer) -> Result<(), String> {
+    bluetooth_hal_caller(calling_context().as_deref())
+}
+
+/// Looks once whether the Bluetooth HAL is registered, and if so has the router wait for its
+/// word, watching for its death meanwhile. `checkService` never starts a lazy service, so a
+/// HAL that is not running stays so. A HAL that is not registered serves no stack, so the stack
+/// holds nothing through it. The reference taken here keeps the HAL from exiting only until it
+/// says what the stack holds, which it does as soon as it has subscribed.
+fn watch_bluetooth_hal(service: &Service) {
+    let ndk = &service.ndk;
+    if service.bluetooth_hal_death.is_null() {
+        eprintln!(
+            "libbinder_ndk could not watch the Bluetooth HAL; the agent hears what Android's \
+             Bluetooth stack holds without waiting for it"
+        );
+        return;
+    }
+    // SAFETY: a NUL-terminated name; the reference returned, if any, is ours to release.
+    let binder = unsafe { (ndk.AServiceManager_checkService)(BLUETOOTH_HAL_INSTANCE.as_ptr()) };
+    if binder.is_null() {
+        return;
+    }
+    // SAFETY: a live reference and the recipient made for it; no cookie is needed, since there
+    // is only one such HAL.
+    let linked = unsafe {
+        (ndk.AIBinder_linkToDeath)(binder, service.bluetooth_hal_death, std::ptr::null_mut())
+    };
+    let watch = HalWatch { binder };
+    if linked != STATUS_OK {
+        // It died as it was found: the stack holds nothing through it.
+        return;
+    }
+    eprintln!(
+        "the Bluetooth HAL is running; the agent hears what Android's Bluetooth stack holds once \
+         the HAL has said it"
+    );
+    service.router.bluetooth_hal_running(watch);
+}
+
+unsafe extern "C" fn on_bluetooth_hal_died(_cookie: *mut c_void) {
+    if let Some(service) = SERVICE.get() {
+        service.router.bluetooth_hal_gone();
+    }
+}
+
+/// The daemon's reference to the Bluetooth HAL it waits for, released once the HAL has spoken
+/// or died.
+struct HalWatch {
+    binder: *mut AIBinder,
+}
+
+// SAFETY: an AIBinder may be used and released from any thread.
+unsafe impl Send for HalWatch {}
+
+impl Drop for HalWatch {
+    fn drop(&mut self) {
+        if let Some(service) = SERVICE.get() {
+            // SAFETY: the reference AServiceManager_checkService handed us, released once.
+            unsafe { (service.ndk.AIBinder_decStrong)(self.binder) };
+        }
+    }
+}
+
+/// Whether the caller of the binder call this thread is handling is the agent.
+pub fn check_agent(peer: Peer) -> Result<(), String> {
+    let context = calling_context();
     // The call is not one way, so the caller waits in it and its process ID is still its own.
     let cmdline = std::fs::read(format!("/proc/{}/cmdline", peer.0)).ok();
     let checked = agent_caller(context.as_deref(), cmdline.as_deref());
