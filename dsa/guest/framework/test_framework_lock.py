@@ -832,11 +832,15 @@ class ServicesTests(unittest.TestCase):
         return next(p["commit"] for p in version["projects"] if p["path"] == "frameworks/base")
 
     def test_fr22_the_native_build_leaves_the_java_patches_to_the_services_build(self):
+        java_names = {}
         for android in ("android16", "android17"):
             java = [p for _, p in framework_lock.patch_files(android) if framework_lock.java_only(p)]
-            self.assertEqual(len(java), 7, android)
+            self.assertEqual(len(java), 23, android)
+            java_names[android] = [p.name for p in java]
             native = [p for _, p in framework_lock.patch_files(android) if not framework_lock.java_only(p)]
             self.assertTrue(native, android)
+        # Both versions take the same Java changes.
+        self.assertEqual(java_names["android16"], java_names["android17"])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             folder = root / "patches/frameworks/base/android17"
