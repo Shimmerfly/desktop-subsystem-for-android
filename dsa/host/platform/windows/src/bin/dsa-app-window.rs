@@ -453,6 +453,7 @@ fn main() -> std::process::ExitCode {
         process_id: std::process::id(),
         logger: logger.clone(),
         listing: Arc::default(),
+        listed: None,
         first_window,
         accessibility: Some(Arc::new(move || {
             Box::new(NamedPipeConnector {

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dsa_host_core::host_api_conformance::{
     sample_print_request, FakeAndroid, FakeAndroids, RunningService,
@@ -356,27 +356,26 @@ fn printing(
         let stop = stop.clone();
         thread::spawn(move || serve(Box::new(connector), dialog, stop, None))
     };
-    let deadline = Instant::now() + WAIT;
-    let android = loop {
-        if let Some(android) = androids.androids.lock().unwrap().values().next().cloned() {
-            break android;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the print jobs were never watched"
-        );
-        thread::sleep(Duration::from_millis(10));
-    };
-    (android, stop, serving, service)
+    (watching(&androids), stop, serving, service)
 }
 
-/// Starts the job `job_id` in the fake Android once the window manager watches print jobs.
+/// The fake Android, once the window manager has asked for it to watch its print jobs.
+fn watching(androids: &FakeAndroids) -> Arc<FakeAndroid> {
+    androids
+        .wait_until(WAIT, |androids| androids.values().next().cloned())
+        .expect("the print jobs were never watched")
+}
+
+/// Starts the job `job_id` in the fake Android once the window manager watches print jobs:
+/// the job is handed over again each time the fake Android takes a new watch.
 fn start(android: &FakeAndroid, job_id: u32) {
-    let deadline = Instant::now() + WAIT;
-    while !android.print(PrintEvent::Job(sample_print_request(job_id))) {
-        assert!(Instant::now() < deadline, "nobody took the print job");
-        thread::sleep(Duration::from_millis(10));
-    }
+    android
+        .wait_until(WAIT, |android| {
+            android
+                .print(PrintEvent::Job(sample_print_request(job_id)))
+                .then_some(())
+        })
+        .expect("nobody took the print job");
 }
 
 /// The app answers the next layout the dialog asks for with `pdf`.
@@ -393,15 +392,13 @@ fn answer(android: &FakeAndroid, layouts: &Receiver<u32>, job_id: u32, pdf: &[u8
     }));
 }
 
+/// The first outcome the fake Android was told, once it is told one.
 fn wait_for_result(android: &FakeAndroid) -> (u32, PrintOutcome) {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        if let Some(result) = android.print_results.lock().unwrap().first().cloned() {
-            return result;
-        }
-        assert!(Instant::now() < deadline, "no outcome reached Android");
-        thread::sleep(Duration::from_millis(10));
-    }
+    android
+        .wait_until(WAIT, |android| {
+            android.print_results.lock().unwrap().first().cloned()
+        })
+        .expect("no outcome reached Android")
 }
 
 #[test]
@@ -510,17 +507,7 @@ fn nfr5_a_printer_that_fails_badly_fails_the_job_and_nothing_else() {
         let stop = stop.clone();
         thread::spawn(move || serve(Box::new(connector), Arc::new(Panicking), stop, None))
     };
-    let deadline = Instant::now() + WAIT;
-    let android = loop {
-        if let Some(android) = androids.androids.lock().unwrap().values().next().cloned() {
-            break android;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the print jobs were never watched"
-        );
-        thread::sleep(Duration::from_millis(10));
-    };
+    let android = watching(&androids);
     start(&android, 1);
     assert!(matches!(
         wait_for_result(&android),

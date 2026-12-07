@@ -177,6 +177,8 @@ pub struct Compositor {
     /// Starts each app's window host.
     launcher: Option<Box<dyn HostLauncher>>,
     windows: Arc<Mutex<Vec<i32>>>,
+    /// Rung after `windows` and the frames' routes are set ([`Compositor::ring_when_listed`]).
+    windows_listed: Arc<dsa_host_core::queue::Bells>,
     /// Where the apps' Start menu shortcuts go, when they are kept.
     start_menu: Option<StartMenuSetup>,
     /// What opens the web links the user's Android opens, when they are followed.
@@ -365,6 +367,7 @@ impl Compositor {
             host_listener: Some(session_host_listener()),
             launcher: None,
             windows: Arc::new(Mutex::new(Vec::new())),
+            windows_listed: Arc::new(dsa_host_core::queue::Bells::default()),
             start_menu: crate::start_menu::StartMenuSetup::default_for_user(),
             link_opener: Some(Box::new(links::ShellOpener)),
             share_clipboard: true,
@@ -412,6 +415,7 @@ impl Compositor {
             host_listener: None,
             launcher: None,
             windows: Arc::new(Mutex::new(Vec::new())),
+            windows_listed: Arc::new(dsa_host_core::queue::Bells::default()),
             start_menu: None,
             link_opener: None,
             share_clipboard: false,
@@ -513,6 +517,13 @@ impl Compositor {
     /// manager runs.
     pub fn task_windows(&self) -> Arc<Mutex<Vec<i32>>> {
         Arc::clone(&self.windows)
+    }
+
+    /// Rings `bell` each time the window manager has listed the tasks that have a window
+    /// ([`Compositor::task_windows`]) and sent each display's frames to its window, for tests
+    /// that wait for a display to reach a window or to reach none.
+    pub fn ring_when_listed(&self, bell: &dsa_host_core::queue::Bell) {
+        self.windows_listed.add(bell.clone());
     }
 
     /// Feeds `presence` with the session state the service reports, and lets go of the task
@@ -1645,6 +1656,7 @@ impl Compositor {
             launcher,
             logger: self.logger.clone(),
             listing: Arc::clone(&self.windows),
+            listed: Arc::clone(&self.windows_listed),
             stop: manager_stop.clone(),
             look,
             covers: hosts::ManagerWake::covers(&events_tx),

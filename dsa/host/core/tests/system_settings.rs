@@ -541,18 +541,63 @@ struct FakePads {
     /// The battery the last read of it saw, and whether the next read reads it again.
     battery_read: Option<Option<u8>>,
     battery_due: bool,
+    /// What was asked of the controllers, in order: a word that a battery may have changed,
+    /// and each read.
+    looks: Arc<Mutex<Vec<Look>>>,
+    /// Rung after each of `looks`.
+    looked: dsa_host_core::queue::Bell,
+}
+
+/// One thing asked of [`FakePads`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    /// The host heard that a battery may have changed (`GamepadSource::battery`).
+    Battery,
+    /// The controllers were read.
+    Read,
 }
 
 impl FakePads {
     fn reads(&self) -> usize {
         self.reads.load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    fn look(&self, look: Look) {
+        self.looks.lock().unwrap().push(look);
+        self.looked.ring();
+    }
+
+    /// Waits until the host has heard that a battery may have changed and has read the
+    /// controllers after that. The carrier passes that word on each time it connects to the
+    /// service, which is whenever the carrier gets there. Its read follows at once when a
+    /// controller is known to be connected; when none is known yet, the word reads nothing, and
+    /// the next read is the one for the controller's arrival. Either way, once a read follows
+    /// the word, the word has nothing left to read.
+    fn battery_heard(&self) {
+        let deadline = Instant::now() + WAIT;
+        let mut seen = 0;
+        loop {
+            let looks = self.looks.lock().unwrap().clone();
+            let heard = looks.iter().position(|look| *look == Look::Battery);
+            if heard.is_some_and(|at| looks[at..].contains(&Look::Read)) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the host never heard of the batteries and read the controllers after it: \
+                 {looks:?}"
+            );
+            self.looked.wait_until(&mut seen, Some(deadline));
+        }
+    }
 }
 
 impl dsa_host_core::gamepads::GamepadSource for FakePads {
     fn read(&mut self) -> Vec<(GamepadInfo, GamepadState)> {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.now.lock().unwrap().clone()
+        let now = self.now.lock().unwrap().clone();
+        self.look(Look::Read);
+        now
     }
     fn rumble(&mut self, pad_id: u32, strong: u16, weak: u16) {
         self.motors.lock().unwrap().push((pad_id, strong, weak));
@@ -569,6 +614,7 @@ impl dsa_host_core::gamepads::GamepadSource for FakePads {
     }
     fn battery(&mut self) {
         self.battery_due = true;
+        self.look(Look::Battery);
     }
 }
 
@@ -1204,6 +1250,9 @@ fn fr44_nfr3_a_connected_controller_left_alone_is_not_read() {
     host.signals.active(true);
     host.ear.arrived();
     assert_eq!(android.gamepads(1)[0], GamepadEvent::Connected(pad()));
+    // The read for the word on the batteries the carrier passes on as it connects is not a
+    // read of a controller left alone: it is counted before the controller is left alone.
+    pads.battery_heard();
     let read = pads.reads();
     thread::sleep(QUIET);
     assert_eq!(pads.reads(), read, "an idle controller was read");
