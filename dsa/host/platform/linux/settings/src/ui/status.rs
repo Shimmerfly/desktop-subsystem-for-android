@@ -461,7 +461,7 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
                                 Ok(line) => crate::model::Memory::from_watch_line(&line),
                                 Err(failure) => Some(Err(failure)),
                             })
-                            .last();
+                            .next_back();
                         if let Some(memory) = last {
                             show(memory);
                         }
