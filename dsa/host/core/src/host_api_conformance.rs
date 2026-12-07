@@ -1986,6 +1986,10 @@ macro_rules! host_api_conformance {
             $crate::host_api_conformance::widget_stacks_round_trip(&mut || $make);
         }
         #[test]
+        fn fr12_a_widget_stack_is_never_read_half_made_while_it_is_kept() {
+            $crate::host_api_conformance::widget_stack_is_read_whole(&mut || $make);
+        }
+        #[test]
         fn fr12_pointer_input_in_a_widget_window_reaches_the_callers_android() {
             $crate::host_api_conformance::widget_pointer_reaches_the_caller(&mut || $make);
         }
@@ -7188,6 +7192,157 @@ pub fn widget_stacks_round_trip(make: MakeLocal<'_>) {
         .0
         .iter()
         .all(|w| w.placement.stack.is_none() && is_drawn(&w.placement)));
+}
+
+/// What another request does at the moment a placement in a widget stack is kept.
+type ReadWhileStacking = Box<dyn FnOnce() + Send>;
+
+/// Placements kept in memory that, the first time a write keeps a widget in a stack, let
+/// another request run before the writing request goes on. That is the moment a client's
+/// watch of the widgets, or any request that reads them, can come between the placements one
+/// stack change keeps.
+struct HoldsAtStacking {
+    kept: crate::widgets::MemoryWidgetPlacements,
+    meanwhile: Mutex<Option<ReadWhileStacking>>,
+}
+
+impl HoldsAtStacking {
+    fn after_write(&self, stacked: bool) {
+        if !stacked {
+            return;
+        }
+        let meanwhile = self.meanwhile.lock().unwrap().take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
+    }
+}
+
+impl crate::widgets::WidgetPlacements for HoldsAtStacking {
+    fn all(&self, user: &str) -> Result<std::collections::BTreeMap<i32, Placement>, String> {
+        self.kept.all(user)
+    }
+    fn set(&self, user: &str, widget_id: i32, placement: Placement) -> Result<(), String> {
+        self.kept.set(user, widget_id, placement)?;
+        self.after_write(placement.stack.is_some());
+        Ok(())
+    }
+    fn remove(&self, user: &str, widget_id: i32) -> Result<(), String> {
+        self.kept.remove(user, widget_id)
+    }
+    fn set_new(
+        &self,
+        user: &str,
+        widget_id: i32,
+        placement: Placement,
+    ) -> Result<Placement, String> {
+        self.kept.set_new(user, widget_id, placement)
+    }
+    fn update(
+        &self,
+        user: &str,
+        change: &mut dyn FnMut(
+            &std::collections::BTreeMap<i32, Placement>,
+        ) -> crate::widgets::PlacementChanges,
+    ) -> Result<std::collections::BTreeMap<i32, Placement>, String> {
+        let mut stacked = false;
+        let kept = self.kept.update(user, &mut |all| {
+            let changes = change(all);
+            stacked = changes
+                .values()
+                .any(|placement| placement.is_some_and(|p| p.stack.is_some()));
+            changes
+        })?;
+        self.after_write(stacked);
+        Ok(kept)
+    }
+}
+
+/// A widget added to a stack: a request that reads the widgets while the service keeps the
+/// stack sees it whole, never one widget alone in it, so reading does not take the stack apart;
+/// and the watch hears the widget the stack hid placed in the stack. It holds the service at
+/// the point where the watch's own read raced the stack being kept, so it fails every run
+/// rather than some.
+pub fn widget_stack_is_read_whole(make: MakeLocal<'_>) {
+    use crate::widget_stacks::is_drawn;
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let store = Arc::new(HoldsAtStacking {
+        kept: crate::widgets::MemoryWidgetPlacements::default(),
+        meanwhile: Mutex::new(None),
+    });
+    let _service = RunningService::start_service(
+        listener,
+        HostApiService::new(androids.clone(), "test service").with_widget_placements(store.clone()),
+    );
+    let mut client = connect(&mut *connector);
+    client.start().unwrap();
+    androids
+        .of(&user)
+        .unwrap()
+        .widget_offer
+        .lock()
+        .unwrap()
+        .push(sample_widget_provider());
+    let clock = client
+        .add_widget("com.example.clock/.ClockWidget", WAIT)
+        .unwrap();
+    let mut watch = connect(&mut *connector).watch_widgets().unwrap();
+    let seen = Arc::new(Mutex::new(None));
+    let seen_by_reader = seen.clone();
+    *store.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        let read = connect(&mut *connector).widgets().unwrap().0;
+        *seen_by_reader.lock().unwrap() = Some(read);
+    }));
+    let second = client
+        .add_widget_to_stack("com.example.clock/.ClockWidget", clock.widget_id, WAIT)
+        .unwrap();
+    let slot = second
+        .placement
+        .stack
+        .expect("the new widget joins a stack");
+    let stacks = |widgets: &[Widget]| -> Vec<(i32, Option<u32>)> {
+        widgets
+            .iter()
+            .map(|w| (w.widget_id, w.placement.stack.map(|s| s.id)))
+            .collect()
+    };
+    let whole = vec![
+        (clock.widget_id, Some(slot.id)),
+        (second.widget_id, Some(slot.id)),
+    ];
+    let read_meanwhile = seen
+        .lock()
+        .unwrap()
+        .take()
+        .expect("another request read the widgets while the stack was kept");
+    assert_eq!(
+        stacks(&read_meanwhile),
+        whole,
+        "a read while the stack is kept sees both widgets in it"
+    );
+    assert_eq!(
+        stacks(&client.widgets().unwrap().0),
+        whole,
+        "the read did not take the stack apart"
+    );
+    // The watch hears every change in order: the first time it hears of the clock is when the
+    // stack hid it.
+    let heard = loop {
+        match watch.next(WAIT).unwrap() {
+            Some(WidgetEvent::Placed(widget)) if widget.widget_id == clock.widget_id => {
+                break widget
+            }
+            Some(_) => {}
+            None => panic!("the watch heard nothing of the clock"),
+        }
+    };
+    assert_eq!(
+        heard.placement.stack.map(|s| s.id),
+        Some(slot.id),
+        "the watch hears the clock join the stack"
+    );
+    assert!(!is_drawn(&heard.placement));
 }
 
 pub fn widget_pointer_reaches_the_caller(make: MakeLocal<'_>) {
