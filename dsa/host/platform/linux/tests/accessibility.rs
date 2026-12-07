@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use dsa_host_core::accessibility::{
     ActionRequest, Collection, CollectionItem, Node, NodeAction, NodeRange, NodeStates, TreeUpdate,
 };
+use dsa_host_core::follower::ServiceStarts;
 use dsa_host_core::tasks::Bounds;
 use dsa_host_core::ui_language::UiLanguage;
 use dsa_host_core::ui_text::caption::back_name;
@@ -1111,6 +1112,20 @@ impl Connector for Counting {
     }
 }
 
+/// Says the service started each time the test sends on its channel; once the test drops the
+/// sender, it waits for the watch's stop.
+struct StartsByHand(Arc<std::sync::Mutex<mpsc::Receiver<()>>>);
+
+impl ServiceStarts for StartsByHand {
+    fn arm(&mut self) {}
+    fn wait(&mut self, stop: &dsa_transport::Stop) {
+        let started = self.0.lock().unwrap().recv();
+        if started.is_err() {
+            stop.wait();
+        }
+    }
+}
+
 fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
     let until = Instant::now() + limit;
     while Instant::now() < until {
@@ -1187,16 +1202,31 @@ fn fr18_a_listening_client_keeps_the_tree() {
         Arc::new(|_: TitleCommand| {}),
         Arc::new(|_: &str| {}),
     );
+    // A watch that cannot reach the service tries again when the service starts, which the
+    // test says by hand.
+    let (start, started) = mpsc::channel::<()>();
+    let started = Arc::new(std::sync::Mutex::new(started));
+    shared.wait_for_service_with(Arc::new(move || {
+        Box::new(StartsByHand(Arc::clone(&started))) as Box<dyn ServiceStarts>
+    }));
     shared.sync(TASK, facts_of(&model(1), false));
     shared.set_listeners(true);
     assert!(shared.listening());
     shared.asked(TASK);
-    // Past the grace the watch still runs, so it dials again after its retry.
-    std::thread::sleep(Duration::from_millis(2500));
-    assert!(dials.load(Ordering::SeqCst) >= 2, "the watch kept trying");
+    assert!(wait_until(Duration::from_secs(3), || dials
+        .load(Ordering::SeqCst)
+        >= 1));
+    // Past the grace the watch still runs, so it dials again once the service starts.
+    std::thread::sleep(Duration::from_millis(500));
+    start.send(()).unwrap();
+    assert!(
+        wait_until(Duration::from_secs(3), || dials.load(Ordering::SeqCst) >= 2),
+        "the watch kept trying"
+    );
     // Accessibility goes off: every watch ends.
     shared.set_listeners(false);
     shared.end_watches();
+    drop(start);
     std::thread::sleep(Duration::from_millis(300));
     let settled = dials.load(Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(1500));
