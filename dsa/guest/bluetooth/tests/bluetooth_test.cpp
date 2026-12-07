@@ -245,6 +245,27 @@ TEST(fr26_bluetooth_the_host_hears_when_the_stack_starts_and_stops) {
     EXPECT_TRUE(use != nullptr && !use->bluetooth_use().hal());
 }
 
+// dsa-channeld restarted while the HAL ran: the new daemon tells the agent nothing of Bluetooth
+// until the HAL says what the stack holds, so the HAL says it on every subscription, nothing
+// included. A HAL the stack has closed that said nothing would leave the daemon waiting.
+TEST(fr26_bluetooth_a_daemon_that_comes_back_hears_what_the_stack_holds_even_when_closed) {
+    Controller closed;
+    closed.channelConnected();
+    Sent sent = take(closed);
+    const v1::Envelope* use = hostOf(sent, v1::Envelope::kBluetoothUse);
+    EXPECT_TRUE(use != nullptr && !use->bluetooth_use().hal() && !use->bluetooth_use().busy());
+
+    // The stack runs and holds an app's scan: the daemon hears both again.
+    Controller scanning = started();
+    scanning.command(command(op::LE_SET_SCAN_ENABLE, {1, 0}), 0);
+    take(scanning);
+    EXPECT_TRUE(scanning.busy());
+    scanning.channelConnected();
+    sent = take(scanning);
+    use = hostOf(sent, v1::Envelope::kBluetoothUse);
+    EXPECT_TRUE(use != nullptr && use->bluetooth_use().hal() && use->bluetooth_use().busy());
+}
+
 TEST(fr26_bluetooth_controller_answers_what_the_stack_asks_as_it_starts) {
     Controller controller = started();
     for (uint16_t opcode : {op::RESET, op::SET_EVENT_MASK, op::WRITE_LE_HOST_SUPPORT, op::READ_LOCAL_NAME,

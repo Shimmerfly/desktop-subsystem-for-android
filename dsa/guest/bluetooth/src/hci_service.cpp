@@ -180,13 +180,11 @@ void BluetoothHci::hostFrame(const std::vector<uint8_t>& frame) {
 }
 
 void BluetoothHci::channelConnected() {
-    std::lock_guard<std::mutex> lock(mMutex);
-    if (!mOpen) return;
-    v1::Envelope envelope;
-    envelope.mutable_bluetooth_use()->set_hal(true);
-    envelope.mutable_bluetooth_use()->set_busy(mController.busy());
-    const std::string bytes = envelope.SerializeAsString();
-    mSendToHost(std::vector<uint8_t>(bytes.begin(), bytes.end()));
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mController.channelConnected();
+    }
+    deliver();
 }
 
 }  // namespace dsa::bluetooth
