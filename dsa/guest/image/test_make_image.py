@@ -7282,9 +7282,9 @@ class SystemScreenDesignTests(unittest.TestCase):
         named = {name for apk in make_image.SYSTEM_OVERLAY_FILES
                  for name, _ in overlay_framework_references(apk).values()}
         overlaid = make_image.overlaid_resources("DsaFrameworkOverlay.apk")
-        # The cards' highlight is gone and the primary text colour is private.
+        # The search bar's press highlight is gone and the primary text colour is private.
         tables["DsaFrameworkOverlay.apk"] = table_of(
-            sorted((named | set(overlaid)) - {"attr/colorControlHighlight"}),
+            sorted((named | set(overlaid)) - {"attr/selectableItemBackground"}),
             public=named - {"attr/textColorPrimary"})
         with tempfile.TemporaryDirectory() as tmp, patch.object(make_image, "run") as run:
             with self.assertRaises(ValueError) as raised:
@@ -7292,8 +7292,8 @@ class SystemScreenDesignTests(unittest.TestCase):
                                                  Path(tmp), tables)
             run.assert_not_called()
         message = str(raised.exception)
-        self.assertIn("DsaSettingsOverlay.apk: ?android:attr/colorControlHighlight names "
-                      "attr/colorControlHighlight, which this image's framework-res does not have", message)
+        self.assertIn("DsaSettingsOverlay.apk: ?android:attr/selectableItemBackground names "
+                      "attr/selectableItemBackground, which this image's framework-res does not have", message)
         self.assertIn("DsaPackageInstallerOverlay.apk: ?android:attr/textColorPrimary", message)
         self.assertIn("DsaSettingsOverlay.apk: ?android:attr/textColorPrimary", message)
         self.assertIn("keeps private", message)
