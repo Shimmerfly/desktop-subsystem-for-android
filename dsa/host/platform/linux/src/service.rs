@@ -942,6 +942,16 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     }
 }
 
+/// Where this installation's preset file would be. A preset package (such as a16) installs installer-preset.json in share/dsa beside the
+/// program's bin folder.
+fn installer_preset_dir() -> Option<std::path::PathBuf> {
+    std::env::current_exe().ok().and_then(|exe| {
+        exe.parent()?
+            .parent()
+            .map(|prefix| prefix.join("share").join("dsa"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1034,14 +1044,4 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-/// Where this installation's preset file would be. A preset package (such as a16) installs installer-preset.json in share/dsa beside the
-/// program's bin folder.
-fn installer_preset_dir() -> Option<std::path::PathBuf> {
-    std::env::current_exe().ok().and_then(|exe| {
-        exe.parent()?
-            .parent()
-            .map(|prefix| prefix.join("share").join("dsa"))
-    })
 }
