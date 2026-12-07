@@ -2233,7 +2233,7 @@ impl StreamSocket for Tcp {
         self.0.set_read_timeout(timeout)
     }
     fn shutdown(&mut self) {
-        let _ = self.0.shutdown(std::net::Shutdown::Both);
+        dsa_transport::stream::shut_down_both_ways(|how| self.0.shutdown(how));
     }
     fn try_clone(&self) -> std::io::Result<Self> {
         self.0.try_clone().map(Tcp)

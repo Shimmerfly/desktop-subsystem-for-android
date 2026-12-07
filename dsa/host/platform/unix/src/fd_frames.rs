@@ -19,6 +19,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use dsa_transport::stream::shut_down_both_ways;
 use dsa_transport::{check_frame_len, Closer, Connection, FrameSender, TransportError};
 
 /// The most descriptors one frame carries.
@@ -280,7 +281,7 @@ impl Connection for FdConnection {
     }
 
     fn close(&mut self) {
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        shut_down_both_ways(|how| self.stream.shutdown(how));
     }
 
     fn try_clone_sender(&self) -> Option<Box<dyn FrameSender>> {
@@ -291,7 +292,7 @@ impl Connection for FdConnection {
     fn closer(&self) -> Result<Closer, TransportError> {
         let second = self.stream.try_clone()?;
         Ok(Closer::new(move || {
-            let _ = second.shutdown(std::net::Shutdown::Both);
+            shut_down_both_ways(|how| second.shutdown(how));
         }))
     }
 }

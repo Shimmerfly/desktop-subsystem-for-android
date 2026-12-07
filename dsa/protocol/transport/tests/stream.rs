@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsa_transport::stream::{
-    accept_when_ready, FramedConnection, RawStreamConnection, Readiness, StreamSocket,
+    accept_when_ready, shut_down_both_ways, FramedConnection, RawStreamConnection, Readiness,
+    StreamSocket,
 };
 use dsa_transport::{Closer, Connection, Connector, Listener, TransportError, MAX_FRAME_LEN};
 
@@ -39,7 +40,7 @@ impl StreamSocket for Tcp {
         self.0.set_read_timeout(timeout)
     }
     fn shutdown(&mut self) {
-        let _ = self.0.shutdown(Shutdown::Both);
+        shut_down_both_ways(|how| self.0.shutdown(how));
     }
     fn try_clone(&self) -> io::Result<Self> {
         self.0.try_clone().map(Tcp)

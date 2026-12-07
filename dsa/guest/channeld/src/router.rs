@@ -26,8 +26,9 @@
 //!   app uses Bluetooth, the Bluetooth HAL while Android's stack runs and whether it holds
 //!   something for an app) and tells the host what they use together, again each time it
 //!   connects, and again when a process that used it dies, so the host lets go of its
-//!   Bluetooth once nothing uses it. The processes that use Bluetooth hear the same each time
-//!   it changes, so the agent learns from the HAL when the stack holds something. The host's
+//!   Bluetooth once nothing uses it. The agent hears the same each time it changes and when
+//!   it connects, so it learns from the HAL when the stack holds something; no other process
+//!   reads it. The host's
 //!   Bluetooth messages go only to the processes that use Bluetooth, not to every listener:
 //!   they carry a device's data, which nothing else in the guest reads.
 //! - The agent says it is there (`AgentConnected`); that stops here. The host hears how far the
@@ -230,7 +231,7 @@ struct State {
     location_requests: BTreeMap<i32, u32>,
     /// What each process that uses Bluetooth uses of it, by its process ID, while it does.
     bluetooth_uses: BTreeMap<i32, BluetoothUse>,
-    /// What they use together, as the processes that use Bluetooth were last told.
+    /// What they use together, as the agent was last told.
     bluetooth_joint: BluetoothUse,
 }
 
@@ -303,17 +304,24 @@ impl State {
         }
     }
 
-    /// Tells the processes that use Bluetooth what they use together when that changed, so
-    /// the agent hears from the HAL that Android's stack holds something for an app.
-    fn tell_bluetooth_users(&mut self) {
+    /// Tells the agent what the processes use of Bluetooth together when that changed, so it
+    /// hears from the HAL that Android's stack holds something for an app. The agent is told
+    /// whether or not an app of its own uses Bluetooth: what the stack holds is what keeps
+    /// Bluetooth on for an app without a window. No other process reads it, so none is sent it.
+    fn tell_agent_bluetooth(&mut self) {
         let together = self.bluetooth_together();
-        if together != self.bluetooth_joint {
-            self.bluetooth_joint = together;
-            let frame = dsa_protocol::encode(&Envelope {
-                body: Some(Body::BluetoothUse(together)),
-            });
-            self.deliver_bluetooth(&frame);
+        if together == self.bluetooth_joint {
+            return;
         }
+        self.bluetooth_joint = together;
+        let Some(agent) = self.agent else {
+            return;
+        };
+        let frame = dsa_protocol::encode(&Envelope {
+            body: Some(Body::BluetoothUse(together)),
+        });
+        self.listeners
+            .retain(|s| s.peer != agent || s.listener.deliver(&frame) != Delivery::Gone);
     }
 
     /// What the processes use of Bluetooth together, as the frame the host is told.
@@ -865,7 +873,7 @@ impl Router {
         }
         if state.bluetooth_left() {
             let _ = self.to_host.send(state.bluetooth_used());
-            state.tell_bluetooth_users();
+            state.tell_agent_bluetooth();
         }
     }
 
@@ -1204,6 +1212,9 @@ impl Router {
                 if state.agent != Some(sender) {
                     state.agent = Some(sender);
                     let _ = self.to_host.send(state.boot_report());
+                    // An agent that started again hears what the stack still holds for an app.
+                    state.bluetooth_joint = BluetoothUse::default();
+                    state.tell_agent_bluetooth();
                 }
                 return Ok(());
             }
@@ -1282,9 +1293,9 @@ impl Router {
                     state.bluetooth_uses.remove(&sender.0);
                 }
                 // The host hears what every process uses together, not this one alone, and so
-                // do the processes that use it.
+                // does the agent.
                 frame = state.bluetooth_used();
-                state.tell_bluetooth_users();
+                state.tell_agent_bluetooth();
             }
             Some(Body::PowerHint(hint)) if hint.kind == PowerHintKind::Mode as i32 => {
                 if !hint.enabled {

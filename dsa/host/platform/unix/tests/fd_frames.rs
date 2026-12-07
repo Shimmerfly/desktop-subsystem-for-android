@@ -67,3 +67,24 @@ fn nfr5_a_quiet_connection_times_out_and_a_closed_one_says_so() {
     drop(renderer);
     assert_eq!(window_manager.recv(Some(WAIT)), Err(TransportError::Closed));
 }
+
+/// A connection whose read reported the peer's end still lets its socket go when it is
+/// closed, so the peer sees the end before the connection is dropped. One `shutdown` for both
+/// directions after the peer's end left the write direction open on macOS.
+#[test]
+fn fr3_a_connection_closed_after_its_end_was_read_ends_it_for_the_peer() {
+    let (a, mut peer) = UnixStream::pair().unwrap();
+    let mut window_manager = FdConnection::new(a).unwrap();
+    peer.shutdown(std::net::Shutdown::Write)
+        .expect("half close");
+    assert_eq!(window_manager.recv(Some(WAIT)), Err(TransportError::Closed));
+    window_manager.close();
+    peer.set_read_timeout(Some(WAIT)).unwrap();
+    let mut byte = [0u8; 1];
+    assert_eq!(
+        peer.read(&mut byte).expect("the end, not a timeout"),
+        0,
+        "the closed connection still held its socket"
+    );
+    drop(window_manager);
+}

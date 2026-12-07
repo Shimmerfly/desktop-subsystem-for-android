@@ -16,7 +16,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use dsa_transport::stream::{accept_when_ready, FramedConnection, StreamSocket};
+use dsa_transport::stream::{
+    accept_when_ready, shut_down_both_ways, FramedConnection, StreamSocket,
+};
 use dsa_transport::{Closer, Connection, Listener, TransportError};
 
 use crate::socket::peer_uid;
@@ -45,7 +47,7 @@ impl StreamSocket for UnixSocket {
         self.0.set_read_timeout(timeout)
     }
     fn shutdown(&mut self) {
-        let _ = self.0.shutdown(std::net::Shutdown::Both);
+        shut_down_both_ways(|how| self.0.shutdown(how));
     }
     fn try_clone(&self) -> io::Result<UnixSocket> {
         Ok(UnixSocket(self.0.try_clone()?))

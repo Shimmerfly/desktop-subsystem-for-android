@@ -6,6 +6,7 @@
 //! [`FramedConnection`] and behave the same.
 
 use std::io::{self, Read, Write};
+use std::net::Shutdown;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -13,12 +14,31 @@ use crate::{check_frame_len, Closer, Connection, FrameSender, TransportError};
 
 const HEADER_LEN: usize = 4;
 
+/// Shuts a socket down in both directions through its `shutdown(2)`, one direction at a time,
+/// so the peer sees the end of the stream and a read blocked on the socket in another thread
+/// ends.
+///
+/// One call for both directions is not enough on macOS. Once the peer has ended its side, the
+/// read direction is already shut, and the kernel then refuses the whole call (`ENOTCONN`)
+/// before it reaches the write direction, so the peer never sees this end. Shutting the write
+/// direction by itself first sends the end whatever the read direction's state; the read
+/// direction follows, which wakes a blocked read. A direction that is already shut stays
+/// shut, so the errors are ignored. The hosts' Unix sockets, macOS's vsock connections and TCP
+/// sockets shut down through this. Linux's vsock sockets keep one call: Linux shuts both
+/// directions whatever the peer has done.
+pub fn shut_down_both_ways(mut shutdown: impl FnMut(Shutdown) -> io::Result<()>) {
+    let _ = shutdown(Shutdown::Write);
+    let _ = shutdown(Shutdown::Read);
+}
+
 /// A connected stream socket that [`FramedConnection`] can drive.
 pub trait StreamSocket: Read + Write + Send {
     /// Sets how long a `read` may block; `None` blocks indefinitely.
     fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()>;
 
-    /// Shuts the socket down in both directions, so the peer sees end of stream.
+    /// Shuts the socket down in both directions, so the peer sees end of stream, also after
+    /// the peer has ended its own side. A standard library socket does it through
+    /// [`shut_down_both_ways`].
     fn shutdown(&mut self);
 
     /// A second handle on the same socket, for a writer on another thread than the reader.

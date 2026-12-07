@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dsa_transport::local::{LocalListener, Peer};
-use dsa_transport::stream::{accept_when_ready, FramedConnection, StreamSocket};
+use dsa_transport::stream::{
+    accept_when_ready, shut_down_both_ways, FramedConnection, StreamSocket,
+};
 use dsa_transport::{Closer, Connection, Connector, TransportError};
 
 use crate::wake::ListenWake;
@@ -36,7 +38,7 @@ impl StreamSocket for Socket {
         self.0.set_read_timeout(timeout)
     }
     fn shutdown(&mut self) {
-        let _ = self.0.shutdown(std::net::Shutdown::Both);
+        shut_down_both_ways(|how| self.0.shutdown(how));
     }
     fn try_clone(&self) -> io::Result<Self> {
         self.0.try_clone().map(Socket)
