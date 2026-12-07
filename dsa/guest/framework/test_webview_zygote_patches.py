@@ -27,6 +27,7 @@ def patch(android):
 
 
 def lines(text, marker, path=None):
+    # Only the diff counts: the "---" above it ends the commit message, not a removed line.
     found = []
     current = None
     for line in text.splitlines():
@@ -34,7 +35,7 @@ def lines(text, marker, path=None):
             current = line[len("+++ b/"):]
         elif line.startswith("--- a/"):
             continue
-        elif line.startswith(marker) and path in (None, current):
+        elif current is not None and line.startswith(marker) and path in (None, current):
             found.append(line[1:])
     return found
 
