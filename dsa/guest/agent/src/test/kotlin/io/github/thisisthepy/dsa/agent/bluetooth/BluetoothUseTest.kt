@@ -399,8 +399,11 @@ class BluetoothUseTest {
         port.servicesChanged!!(602, 10_300, mediaPlayback or connectedDevice)
         advance(0)
         assertEquals(listOf(true), usesRadio())
-        // Its process ends: the use ends with it.
+        // Its process ends: the use ends with it, once the grace after the agent hears of it
+        // has passed.
         port.servicesChanged!!(602, 10_300, 0)
+        advance(0)
+        assertEquals(listOf(true), usesRadio())
         advance(BluetoothUse.GRACE_MS)
         assertEquals(listOf(true, false), usesRadio())
     }
