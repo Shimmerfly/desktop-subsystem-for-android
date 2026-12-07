@@ -312,9 +312,11 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   app that had a window longest ago and plays nothing gives its output up. An app without one
   plays on the shared output, DSA's line in the mixer, which has a volume of its own.
 - **The channel.** It reaches the host through the control daemon's binder service,
-  `io.github.thisisthepy.dsa.channel.IChannel/default` (`dsa/guest/aidl/`). It looks for
-  the service every second until the daemon is up, subscribes, and sends every app task
-  again on each new connection. When the daemon dies it waits for it to come back.
+  `io.github.thisisthepy.dsa.channel.IChannel/default` (`dsa/guest/aidl/`). It asks the
+  service manager to tell it each time that service is registered, which it does at once if
+  the daemon is up and again each time init starts the daemon. It subscribes then, and sends
+  every app task again on each new connection. It hears the daemon's death through
+  `linkToDeath` and waits for the next registration; nothing looks for the daemon on a timer.
 
 A frame that does not decode is logged and dropped. An exception in the agent's work is
 logged and the agent carries on. Its log tag is `DsaAgent`.
@@ -856,7 +858,7 @@ A platform app may use framework interfaces the SDK does not publish. The agent 
 | `WindowContainerTransaction`, `TaskInfo.token`, `IActivityTaskManager.getWindowOrganizerController` | A task's bounds and density in one change (reflection) |
 | `IWindowManager.get/setWindowingMode` | The display's windowing mode (reflection) |
 | `ActivityOptions.setLaunchWindowingMode` | A freeform window for a launched app (reflection) |
-| `ServiceManager.checkService` | The control daemon's service (reflection) |
+| `ServiceManager.registerForNotifications`, `IServiceCallback` | Hearing each time the control daemon's service is registered (reflection; the callback is a plain `Binder`) |
 | `ActivityManager.forceStopPackage` | Stopping an app the user stops on the host (reflection) |
 | `Binder.markVintfStability` | Marking the listener the daemon calls as a stable interface (reflection) |
 | `BackupTransport`, `RestoreSet`, `RestoreDescription`, `BackupDataInput(FileDescriptor)`, `BackupDataOutput(FileDescriptor)` | The backup transport (reflection for the two constructors) |

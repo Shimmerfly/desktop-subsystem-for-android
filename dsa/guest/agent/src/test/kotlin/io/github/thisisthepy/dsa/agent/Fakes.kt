@@ -45,6 +45,9 @@ class FakeScheduler : Scheduler {
     var now = 0L
         private set
 
+    /** The work posted and not run yet, delayed work included. */
+    val waiting: Int get() = queue.size
+
     override fun post(work: () -> Unit) {
         queue += Item(now, order++, work)
     }
@@ -101,6 +104,8 @@ class FakeEndpoint : ChannelEndpoint {
     private var gone: (() -> Unit)? = null
     var dead = false
 
+    override val alive: Boolean get() = !dead
+
     override fun send(frame: ByteArray) {
         if (dead) throw IllegalStateException("dead object")
         sent += frame
@@ -136,14 +141,35 @@ class FakeEndpoint : ChannelEndpoint {
     val connectionsAnnounced: Int get() = sent.map(::decode).count { it.hasAgentConnected() }
 }
 
-/** The service manager: the daemon's service is there once [up] is set. */
+/**
+ * The service manager: setting [up] registers the daemon's service, as init starting the daemon
+ * does, and the client asked to hear of it is told. It is told at once of one already up.
+ */
 class FakeLocator : ChannelLocator {
-    var up: FakeEndpoint? = null
-    var lookups = 0
+    private var onRegistered: ((ChannelEndpoint) -> Unit)? = null
 
-    override fun find(): ChannelEndpoint? {
-        lookups++
-        return up
+    /** How often the client asked to hear of the daemon. */
+    var watches = 0
+
+    /** What the service manager throws instead, as for a process SELinux keeps from the service. */
+    var refusal: Exception? = null
+
+    var up: FakeEndpoint? = null
+        set(daemon) {
+            field = daemon
+            if (daemon != null) onRegistered?.invoke(daemon)
+        }
+
+    override fun watch(onRegistered: (ChannelEndpoint) -> Unit) {
+        watches++
+        refusal?.let { throw it }
+        this.onRegistered = onRegistered
+        up?.let(onRegistered)
+    }
+
+    /** The service manager reports [daemon] again, as it does once when asked and once as it registers. */
+    fun reportAgain(daemon: FakeEndpoint) {
+        onRegistered?.invoke(daemon)
     }
 }
 
