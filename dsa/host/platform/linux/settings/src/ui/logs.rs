@@ -7,7 +7,7 @@ use std::process::Child;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::gio;
 
 use super::common::*;
 use crate::api::{self, Failure};

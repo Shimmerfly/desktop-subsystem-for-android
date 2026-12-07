@@ -23,7 +23,7 @@ import org.junit.Test
 /** The guest's clipboard: holds one clip, and calls its listener on each change, as Android does. */
 class FakeClipboard : GuestClipboard {
     var clip: String? = null
-    var image: ByteArray? = null
+    var heldImage: ByteArray? = null
     val set = mutableListOf<String>()
     val setImages = mutableListOf<ByteArray>()
     var refuseReads = false
@@ -36,20 +36,20 @@ class FakeClipboard : GuestClipboard {
 
     override fun image(): ByteArray? {
         if (refuseReads) throw SecurityException("not the default input method")
-        return image
+        return heldImage
     }
 
     override fun setImage(png: ByteArray) {
         setImages += png
         clip = null
-        image = png
+        heldImage = png
         listener?.invoke()
     }
 
     override fun setText(text: String) {
         set += text
         clip = text
-        image = null
+        heldImage = null
         listener?.invoke()
     }
 
@@ -60,7 +60,7 @@ class FakeClipboard : GuestClipboard {
     /** An app in the guest copies the image [png]. */
     fun copyImage(png: ByteArray) {
         clip = null
-        image = png
+        heldImage = png
         listener?.invoke()
     }
 
@@ -72,7 +72,7 @@ class FakeClipboard : GuestClipboard {
     /** An app in the guest copies [text]; null copies something that is not text. */
     fun copy(text: String?) {
         clip = text
-        image = null
+        heldImage = null
         listener?.invoke()
     }
 }
@@ -256,7 +256,7 @@ class ClipboardSyncTest {
     fun fr13_an_image_copied_in_android_pastes_on_the_host() {
         started()
         val image = png(ClipboardSync.IMAGE_PIECE_BYTES + 100)
-        clipboard.image = image
+        clipboard.heldImage = image
         clipboard.copyImage(image)
         scheduler.runDue()
         val sent = imagesSentToHost()
@@ -313,7 +313,7 @@ class ClipboardSyncTest {
     fun fr13_text_wins_over_an_image_copied_with_it() {
         started()
         copyInGuest("cells")
-        clipboard.image = png(60)
+        clipboard.heldImage = png(60)
         // The fake clears the image on a copy of text; a program that copies both is like this.
         clipboard.clip = "cells and a picture"
         clipboard.copyKeeping()

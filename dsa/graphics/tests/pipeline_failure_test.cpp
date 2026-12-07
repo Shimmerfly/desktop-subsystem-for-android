@@ -54,7 +54,7 @@ static void pr3_a_pipeline_the_driver_makes_goes_back_untouched() {
     FakeDriver driver;
     const auto outcome = driver.run(/*cacheGiven=*/true, false);
     EXPECT(outcome.result == r::kSuccess);
-    EXPECT(outcome.recovery == PipelineRecovery::None);
+    EXPECT(outcome.recovery == PipelineRecovery::FirstTry);
     EXPECT(driver.calls == 1);
     EXPECT(driver.callsWithCache == 1);
 
@@ -63,7 +63,7 @@ static void pr3_a_pipeline_the_driver_makes_goes_back_untouched() {
     deferred.withCache = r::kPipelineCompileRequired;
     const auto later = deferred.run(true, false);
     EXPECT(later.result == r::kPipelineCompileRequired);
-    EXPECT(later.recovery == PipelineRecovery::None);
+    EXPECT(later.recovery == PipelineRecovery::FirstTry);
     EXPECT(deferred.calls == 1);
 }
 
@@ -86,7 +86,7 @@ static void pr3_a_refused_cache_is_left_out_of_later_pipelines() {
     driver.withCache = r::kInitializationFailed;
     const auto outcome = driver.run(true, /*cacheRefusedBefore=*/true);
     EXPECT(outcome.result == r::kSuccess);
-    EXPECT(outcome.recovery == PipelineRecovery::None);
+    EXPECT(outcome.recovery == PipelineRecovery::FirstTry);
     EXPECT(driver.callsWithCache == 0);
     EXPECT(driver.calls == 1);
 }
@@ -191,7 +191,7 @@ static void nfr5_the_log_line_says_what_the_renderer_did() {
            std::string::npos);
     outcome.recovery = PipelineRecovery::Refused;
     EXPECT(!dsa::pipelineRecoveryText(outcome).empty());
-    outcome.recovery = PipelineRecovery::None;
+    outcome.recovery = PipelineRecovery::FirstTry;
     EXPECT(dsa::pipelineRecoveryText(outcome).empty());
     EXPECT(std::string(dsa::vkResultName(r::kInitializationFailed)) ==
            "VK_ERROR_INITIALIZATION_FAILED");

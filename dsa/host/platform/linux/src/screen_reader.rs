@@ -126,7 +126,9 @@ fn exit_by(child: &mut Child, until: Instant) -> Option<ExitStatus> {
     let fd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
     loop {
         let left = until.saturating_duration_since(Instant::now());
-        let millis = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);
+        // Rounded up: poll counts whole milliseconds, and a timeout rounded down would give up
+        // up to a millisecond before the deadline.
+        let millis = i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX);
         let mut poll = libc::pollfd {
             fd: fd.as_raw_fd(),
             events: libc::POLLIN,
@@ -139,7 +141,11 @@ fn exit_by(child: &mut Child, until: Instant) -> Option<ExitStatus> {
             return child.wait().ok();
         }
         if ready == 0 {
-            return None;
+            if Instant::now() >= until {
+                return None;
+            }
+            // Woken a little early by the clock's granularity: wait out the rest.
+            continue;
         }
         if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
             return exit_by_thread(child, until);

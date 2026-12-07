@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::glib;
 
 use super::common::*;
 use crate::i18n::{tr, trf};

@@ -63,14 +63,16 @@ for workflow in .github/workflows/*.yml; do
     }
     END { flush() }
   ' "$workflow")
-  while read -r job gradle mirror; do
+  # The line numbers have names of their own: $mirror is the mirror's address, which the
+  # checks below still need.
+  while read -r job gradle_line mirror_line; do
     [[ -z "$job" ]] && continue
     count=$((count + 1))
-    if [[ "$mirror" -eq 0 ]]; then
-      echo "$workflow: job $job runs Gradle (line $gradle) without the Maven Central mirror step ($install)" >&2
+    if [[ "$mirror_line" -eq 0 ]]; then
+      echo "$workflow: job $job runs Gradle (line $gradle_line) without the Maven Central mirror step ($install)" >&2
       failed=1
-    elif [[ "$mirror" -gt "$gradle" ]]; then
-      echo "$workflow: job $job runs Gradle (line $gradle) before the Maven Central mirror step (line $mirror)" >&2
+    elif [[ "$mirror_line" -gt "$gradle_line" ]]; then
+      echo "$workflow: job $job runs Gradle (line $gradle_line) before the Maven Central mirror step (line $mirror_line)" >&2
       failed=1
     fi
   done <<<"$report"

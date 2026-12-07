@@ -120,7 +120,7 @@ class PipelineFailureTests(unittest.TestCase):
         self.assertIn("s_pipeline_failures.forget(puid);", forget)
         create = function(self.memory, "VkResult create_pipelines(")
         # A pipeline made at the first try writes nothing.
-        self.assertLess(create.index("if (outcome.recovery == dsa::PipelineRecovery::None) {"),
+        self.assertLess(create.index("if (outcome.recovery == dsa::PipelineRecovery::FirstTry) {"),
                         create.index("log_pipeline_failure("))
 
     def test_nfr5_no_silent_refusal_by_the_renderer_itself(self):

@@ -404,10 +404,11 @@ class ImageLayoutTests(unittest.TestCase):
             ("sysfs_loop", "dir"),
             ("sysfs_loop", "file"),
         ],
+        # zram1's size and statistics, which the daemon reads to see whether it has emptied.
+        # Only the second zram device's helper writes it (zram_grow.rs, below).
         "/sys/devices/virtual/block/zram1": [
             ("sysfs_zram", "dir"),
             ("sysfs_zram", "file"),
-            ("sysfs_zram", "file", "write"),
         ],
         # /data's free space watch: the ext4 folder named after /data's block device, whose
         # free_watch the daemon writes a level to, reads and polls (data_disk.rs).
@@ -431,6 +432,14 @@ class ImageLayoutTests(unittest.TestCase):
     # What a source's mode needs from a path where it is not what the daemon needs: the memory
     # report lists the processes through /proc with the permission every domain has on it.
     CHANNELD_SOURCE_PATHS = {
+        # The second zram device's helper sizes zram1 and resets it.
+        "zram_grow.rs": {
+            "/sys/devices/virtual/block/zram1": [
+                ("sysfs_zram", "dir"),
+                ("sysfs_zram", "file"),
+                ("sysfs_zram", "file", "write"),
+            ],
+        },
         # The block devices the host's disk for zram is found among, the processes whose
         # swapped pages stay in zram, what is swapped, the backing device's read time, and the
         # free page report after a run. /sys/class/block and its links are sysfs_block on
