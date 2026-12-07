@@ -47,6 +47,19 @@ impl FailureSide {
     pub fn from_console(printed: Option<bool>) -> FailureSide {
         FailureSide::from_guest_output(printed.unwrap_or(false))
     }
+
+    /// The side of a boot whose VM ended: the host's when `host_ended_it` (the process that
+    /// runs the VM died or was killed, or a device the host gives the VM failed), whatever the
+    /// guest printed, since the same image starts once the host works; otherwise as
+    /// [`from_console`](Self::from_console) reads `printed`. Each platform says only what it
+    /// saw; this decides.
+    pub fn from_ended_vm(host_ended_it: bool, printed: Option<bool>) -> FailureSide {
+        if host_ended_it {
+            FailureSide::Host
+        } else {
+            FailureSide::from_console(printed)
+        }
+    }
 }
 
 /// What a host-side failure's reason starts with, in the session's English account of it

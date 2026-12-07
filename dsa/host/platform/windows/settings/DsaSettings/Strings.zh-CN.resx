@@ -137,7 +137,7 @@
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} 未能启动（{1}），因此重新使用 Android {2}。
-等 Android {0} 有更新的构建或 DSA 发布新版本后，或者你再次选择它的版本或选择“立即检查”时，会再次尝试它。</value>
+Android {0} 会保留在此电脑上，在新的 DSA 版本启动后，或者你再次选择它的版本或选择“立即检查”时，会再次尝试它。如果它有更新的构建，会改为尝试那个构建。</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} 未能启动（{1}），因此重新使用 Android {2}。
@@ -159,6 +159,23 @@ Android {2} 尚未完成启动（{3}）。请再次启动 Android 以引导它�
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
     <value>Android {0} 之前未能在此电脑上启动，现在会再次尝试。DSA 现在开始下载，下次启动 Android 时使用它；如果再次失败，DSA 会退回。</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
+    <value>Android {0} 之前未能在此电脑上启动，现在会再次尝试。它仍在此电脑上，下次启动 Android 时使用它；如果再次失败，DSA 会退回。</value>
+  </data>
+  <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
+    <value>Android {0} 未能启动（{1}），因此重新使用 Android {2}。
+Android {0} 已从此电脑中删除。只有再次安装它或它更新的构建后才会再次尝试。只要映像列表仍提供它，新的 DSA 版本启动后或你再次选择它的版本时，DSA 会重新下载它。</value>
+  </data>
+  <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
+    <value>Android {0} 未能启动（{1}），并且没有安装其他映像。
+如果有其他映像，DSA 会下载它。Android {0} 已从此电脑中删除，只有再次安装它或它更新的构建后才会再次尝试。</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
+    <value>Android {0} 正在试用：Android 用它完成启动后会保留它，未能启动则会退回。</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
+    <value>试用中的 Android {0} 未能启动（{1}）。下次启动 Android 时会再次尝试它，有更新的映像时会用新映像替换它。</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA 已更新到 {0}。</value>

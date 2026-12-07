@@ -137,7 +137,7 @@
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} 無法啟動 ({1})，因此已改回使用 Android {2}。
-等 Android {0} 推出較新的組建或 DSA 推出新版本後，或是您再次選擇它的版本或選取「立即檢查」時，會再試一次。</value>
+Android {0} 會保留在這台電腦上，在新的 DSA 版本啟動後，或是您再次選擇它的版本或選取「立即檢查」時，會再試一次。如果它推出較新的組建，會改為嘗試該組建。</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} 無法啟動 ({1})，因此已改回使用 Android {2}。
@@ -159,6 +159,23 @@ Android {2} 尚未完成啟動 ({3})。請再次啟動 Android 以將其開機�
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
     <value>Android {0} 先前無法在這台電腦上啟動，現在會再試一次。DSA 現在會下載它，並在下次啟動 Android 時使用；如果再次失敗，DSA 會退回。</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
+    <value>Android {0} 先前無法在這台電腦上啟動，現在會再試一次。它仍在這台電腦上，下次啟動 Android 時會使用它；如果再次失敗，DSA 會退回。</value>
+  </data>
+  <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
+    <value>Android {0} 無法啟動 ({1})，因此已改回使用 Android {2}。
+Android {0} 已從這台電腦中移除。只有再次安裝它或它較新的組建後才會再試一次。只要映像清單仍提供它，新的 DSA 版本啟動後或您再次選擇它的版本時，DSA 會重新下載它。</value>
+  </data>
+  <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
+    <value>Android {0} 無法啟動 ({1})，且未安裝其他映像。
+若有其他映像，DSA 會下載它。Android {0} 已從這台電腦中移除，只有再次安裝它或它較新的組建後才會再試一次。</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
+    <value>Android {0} 正在試用：Android 以它完成啟動後會保留它，無法啟動則會退回。</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
+    <value>試用中的 Android {0} 無法啟動 ({1})。下次啟動 Android 時會再試一次，有較新的映像時會以新映像取代它。</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA 已更新為 {0}。</value>

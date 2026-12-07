@@ -49,6 +49,9 @@ struct Guest {
     fail_stop: Option<String>,
     /// Set to make the guest end by itself, as a VM that crashes during boot does.
     exited: Option<String>,
+    /// Set when the host ended the guest's VM, as when Hyper-V's VM worker process dies: the
+    /// launcher then reports the failure as the host's.
+    host_ended_it: bool,
     /// What the launcher tells about the boot when a start fails.
     diagnostics: Option<String>,
     /// The console around a kernel crash the launcher saw, as a launcher that watches the
@@ -155,6 +158,13 @@ impl GuestLauncher for FakeLauncher {
 
     fn exited(&mut self) -> Option<String> {
         self.0.lock().unwrap().exited.clone()
+    }
+
+    fn failure_side(&mut self) -> dsa_host_core::start_failure::FailureSide {
+        dsa_host_core::start_failure::FailureSide::from_ended_vm(
+            self.0.lock().unwrap().host_ended_it,
+            Some(true),
+        )
     }
 
     fn crash_console(&mut self) -> Option<String> {
@@ -1039,6 +1049,48 @@ fn nfr5_a_guest_that_ends_while_its_channel_stays_open_is_reported_stopped() {
     session.start();
     let _second_agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
+}
+
+/// Starts a guest whose channel daemon connects and says Android has not finished booting, then
+/// ends its VM with `why`, with `host_ended_it` set as the launcher would report it. Returns how
+/// the session said it stopped.
+fn vm_ended_after_the_daemon_connected(why: &str, host_ended_it: bool) -> Option<StopReason> {
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.start();
+    let mut daemon = connect_daemon(&mut connector, &launcher);
+    report_boot(&mut daemon, false, false);
+    assert_eq!(session.state(), SessionState::Starting);
+    {
+        let mut guest = launcher.0.lock().unwrap();
+        guest.exited = Some(why.into());
+        guest.host_ended_it = host_ended_it;
+    }
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert_eq!(
+        launcher.processes(),
+        0,
+        "what was left of the VM was stopped"
+    );
+    session.last_reason()
+}
+
+#[test]
+fn fr14_nfr5_a_vm_the_host_ended_after_the_daemon_connected_is_the_hosts_failure() {
+    // Hyper-V's VM worker died under a guest whose channel daemon was already up, before
+    // Android finished booting: the host failed, not the image.
+    let why = "Hyper-V's VM worker process ended unexpectedly, and the Android VM with it";
+    match vm_ended_after_the_daemon_connected(why, true) {
+        Some(StopReason::HostFailed { why: said, .. }) => assert_eq!(said, why),
+        other => panic!("{other:?}"),
+    }
+    // A guest that ended by itself at the same point is still the guest's failure.
+    match vm_ended_after_the_daemon_connected("the Android VM exited by itself", false) {
+        Some(StopReason::GuestExited { why, .. }) => {
+            assert_eq!(why, "the Android VM exited by itself")
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// The end of a console whose kernel panicked in binder, after a bad rss-counter 17 s before,

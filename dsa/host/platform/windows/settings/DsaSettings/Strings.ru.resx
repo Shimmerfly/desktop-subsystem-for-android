@@ -137,7 +137,7 @@
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} не запустился ({1}), поэтому снова используется Android {2}.
-Android {0} будет испробован снова, когда выйдет его новая сборка или новая версия DSA, либо когда вы снова выберете его версию или нажмёте «Проверить сейчас».</value>
+Android {0} сохранён на этом компьютере и будет испробован снова, когда запустится новая версия DSA, либо когда вы снова выберете его версию или нажмёте «Проверить сейчас». Если выйдет его новая сборка, вместо него будет испробована она.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} не запустился ({1}), поэтому снова используется Android {2}.
@@ -159,6 +159,23 @@ DSA скачает другой образ, если он есть. Чтобы �
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
     <value>Android {0} раньше не запустился на этом компьютере и будет испробован снова. DSA сейчас скачивает его, он будет использоваться при следующем запуске Android; если он снова не запустится, DSA вернётся к прежнему.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
+    <value>Android {0} раньше не запустился на этом компьютере и будет испробован снова. Он всё ещё на этом компьютере, поэтому будет использоваться при следующем запуске Android; если он снова не запустится, DSA вернётся к прежнему.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
+    <value>Android {0} не запустился ({1}), поэтому снова используется Android {2}.
+Android {0} удалён с этого компьютера. Он будет испробован снова, только когда он или его новая сборка будут установлены снова: пока список образов его предлагает, DSA скачает его снова, когда запустится новая версия DSA или вы снова выберете его версию.</value>
+  </data>
+  <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
+    <value>Android {0} не запустился ({1}), а другой образ не установлен.
+DSA скачает другой образ, если он есть. Android {0} удалён с этого компьютера и будет испробован снова, только когда он или его новая сборка будут установлены снова.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
+    <value>Android {0} на испытании: он останется, когда Android завершит запуск с ним, и будет отменён, если не запустится.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
+    <value>Android {0} на испытании и не запустился ({1}). При следующем запуске Android он будет испробован снова, а более новый образ заменит его, когда появится.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA обновлена до версии {0}.</value>

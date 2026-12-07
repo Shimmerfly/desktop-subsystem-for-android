@@ -9227,7 +9227,20 @@ impl Worker {
     /// control channel was lost (`lost`) while it ran. When its console shows a kernel crash
     /// it is reported as one, with the console around it; otherwise as the guest ending, with
     /// the launcher's diagnostics, or as the lost channel.
+    ///
+    /// A guest that ended before it finished booting, after its agent had connected, is still
+    /// a failed start: the launcher says which side it failed on, as for a guest that ended
+    /// before its agent connected. The process that runs the VM can die under a guest at any
+    /// point of its boot, and that says nothing about the image it was booting.
     fn stop_guest_gone(&mut self, exited: Option<String>, lost: Option<String>) {
+        if exited.is_some()
+            && matches!(self.state(), SessionState::Starting | SessionState::Stalled)
+            && self.launcher.failure_side() == crate::start_failure::FailureSide::Host
+        {
+            let why = exited.unwrap_or_default();
+            self.stop_failed_start(|diagnostics| StopReason::HostFailed { why, diagnostics });
+            return;
+        }
         self.stop_with(move |launcher| {
             let diagnostics = launcher.diagnostics();
             let console = launcher.crash_console();

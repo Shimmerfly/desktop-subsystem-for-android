@@ -3981,7 +3981,10 @@ pub fn android_versions_text(report: &VersionReport) -> String {
             report.target_major
         ));
     } else if report.on_trial {
-        lines.push("The image is new and is kept once Android has started from it".into());
+        lines.push(format!(
+            "On trial: Android {}, kept once Android has finished starting from it",
+            report.version
+        ));
     }
     if let Some(notice) = &report.notice {
         lines.push(format!("Update: {notice}"));

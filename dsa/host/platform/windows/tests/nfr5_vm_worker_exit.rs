@@ -76,6 +76,29 @@ fn nfr5_a_failure_hcs_lays_on_the_graphics_memory_device_names_it() {
     assert!(!VmExit::parse(WORKER_CRASHED).names_device(INSTANCE_ID));
 }
 
+#[test]
+fn fr14_nfr5_a_vm_the_host_ended_is_the_hosts_failure_not_the_images() {
+    // The worker died, or a device the host gives the VM failed: the image is not to blame.
+    let device_failed = format!(
+        r#"{{"ExitType":"UnexpectedExit","Attribution":[{{"VirtualDeviceFailure":
+        {{"Name":"Bus {{{INSTANCE_ID}}} Slot 0","InstanceId":"{{{INSTANCE_ID}}}"}}}}]}}"#
+    );
+    for document in [WORKER_CRASHED, device_failed.as_str()] {
+        assert!(VmExit::parse(document).host_failed(), "{document}");
+    }
+    // The guest powered off, reset or crashed, or the service stopped it: the host did not
+    // fail, so a boot that ended this way is the guest's.
+    for document in [
+        r#"{"ExitType":"GracefulExit","Attribution":[{"WorkerExit":{"Type":"Stopped","Detail":"PowerOff","Initiator":"Guest"}}]}"#,
+        r#"{"ExitType":"ForcedExit"}"#,
+        r#"{"ExitType":"UnexpectedExit","Attribution":[{"GuestCrash":{"CrashParameters":[1,2,3,4,5]}},{"WorkerExit":{"Type":"Stopped","Detail":"GuestCrash"}}]}"#,
+        r#"{"ExitType":"UnexpectedExit","Attribution":[{"WorkerExit":{"Type":"StoppedOnReset","Detail":"Reset","Initiator":"Guest"}}]}"#,
+        "",
+    ] {
+        assert!(!VmExit::parse(document).host_failed(), "{document:?}");
+    }
+}
+
 /// HCS as the service meets it: the compute systems it lists by name, and the VM IDs Hyper-V
 /// still has a partition for.
 #[derive(Default)]

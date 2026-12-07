@@ -1393,6 +1393,12 @@ impl GuestLauncher for AndroidVmLauncher {
                 "Hyper-V's VM worker process ended unexpectedly, and the Android VM with it ({})",
                 exit.describe()
             )
+        } else if exit.host_failed() {
+            format!(
+                "a virtual device Hyper-V gives the Android VM failed, and the VM ended with it \
+                 ({})",
+                exit.describe()
+            )
         } else {
             "the Android VM exited by itself".to_string()
         })
@@ -1463,15 +1469,14 @@ impl GuestLauncher for AndroidVmLauncher {
         let Some(system) = self.system.as_ref() else {
             return FailureSide::Host;
         };
-        // A worker process that ended under a booting guest is the host's failure, whatever the
-        // guest printed: it does not count against the image.
-        if system
+        // A worker process that ended under a booting guest, or a device the host gives the VM
+        // that failed, is the host's failure, whatever the guest printed: it does not count
+        // against the image.
+        let host_ended_it = system
             .exit_document()
-            .is_some_and(|document| crate::vm_exit::VmExit::parse(&document).worker_died())
-        {
-            return FailureSide::Host;
-        }
-        FailureSide::from_console(
+            .is_some_and(|document| crate::vm_exit::VmExit::parse(&document).host_failed());
+        FailureSide::from_ended_vm(
+            host_ended_it,
             self.console
                 .as_ref()
                 .map(crate::console_pipe::ConsoleCapture::guest_printed),

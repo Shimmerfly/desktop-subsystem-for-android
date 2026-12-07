@@ -137,7 +137,7 @@ Các cửa sổ ứng dụng của nó sẽ đóng. Hãy mở lại ứng dụng
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} không khởi động được ({1}), nên Android {2} được dùng lại.
-Android {0} sẽ được thử lại khi có bản dựng mới hơn của nó hoặc phiên bản DSA mới, hoặc khi bạn chọn lại phiên bản của nó hay chọn Kiểm tra ngay.</value>
+Android {0} được giữ lại trên máy tính này và sẽ được thử lại khi một phiên bản DSA mới khởi động, hoặc khi bạn chọn lại phiên bản của nó hay chọn Kiểm tra ngay. Nếu có bản dựng mới hơn của nó, bản đó sẽ được thử thay thế.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} không khởi động được ({1}), nên Android {2} được dùng lại.
@@ -159,6 +159,23 @@ DSA sẽ tải xuống ảnh khác nếu có. Để thử lại ảnh này, hãy
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
     <value>Android {0} trước đây không khởi động được trên máy tính này và sẽ được thử lại. DSA tải xuống ngay bây giờ và dùng nó vào lần khởi động Android tiếp theo; nếu lại lỗi, DSA sẽ quay lại.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
+    <value>Android {0} trước đây không khởi động được trên máy tính này và sẽ được thử lại. Nó vẫn còn trên máy tính này nên sẽ được dùng vào lần khởi động Android tiếp theo; nếu lại lỗi, DSA sẽ quay lại.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
+    <value>Android {0} không khởi động được ({1}), nên Android {2} được dùng lại.
+Android {0} đã bị xóa khỏi máy tính này. Nó chỉ được thử lại khi nó hoặc một bản dựng mới hơn của nó được cài đặt lại: khi danh sách ảnh còn cung cấp nó, DSA sẽ tải lại nó khi một phiên bản DSA mới khởi động hoặc khi bạn chọn lại phiên bản của nó.</value>
+  </data>
+  <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
+    <value>Android {0} không khởi động được ({1}), và không có ảnh nào khác được cài đặt.
+DSA sẽ tải xuống ảnh khác nếu có. Android {0} đã bị xóa khỏi máy tính này và chỉ được thử lại khi nó hoặc một bản dựng mới hơn của nó được cài đặt lại.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
+    <value>Android {0} đang được dùng thử: nó được giữ lại khi Android khởi động xong với nó, và được hoàn tác nếu không khởi động được.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
+    <value>Android {0} đang được dùng thử và không khởi động được ({1}). Lần khởi động Android tiếp theo sẽ thử lại nó, và một ảnh mới hơn sẽ thay thế nó khi có.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA đã được cập nhật lên {0}.</value>
