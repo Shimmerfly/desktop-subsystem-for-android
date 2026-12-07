@@ -1449,6 +1449,26 @@ impl UserAndroid for WithProgramStatus {
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         UserAndroid::print_result(&*self.android, job_id, outcome)
     }
+    fn lay_out_print_job(
+        &self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &crate::print::PrintLayout,
+    ) -> Result<(), TaskRequestError> {
+        UserAndroid::lay_out_print_job(&*self.android, job_id, layout_id, layout)
+    }
+    fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        UserAndroid::release_print_document(&*self.android, job_id, layout_id)
+    }
+    fn window_keys(&self, keys: &crate::keys::WindowKeys) -> Result<bool, TaskRequestError> {
+        UserAndroid::window_keys(&*self.android, keys)
+    }
+    fn ring_on_memory_change(&self, bell: &crate::queue::Bell) {
+        UserAndroid::ring_on_memory_change(&*self.android, bell)
+    }
+    fn device_port_listening(&self, port: u32) {
+        UserAndroid::device_port_listening(&*self.android, port)
+    }
     fn backup(&self) -> Option<std::sync::Arc<crate::backup::BackupService>> {
         UserAndroid::backup(&*self.android)
     }
