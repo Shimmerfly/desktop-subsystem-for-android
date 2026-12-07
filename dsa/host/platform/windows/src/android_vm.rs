@@ -889,8 +889,10 @@ impl AndroidVmLauncher {
             self.graphics_device = None;
             return Err(why);
         }
-        if let (Some(device), Some(region)) = (&mut self.graphics_device, &config.graphics_region) {
-            device.map_fixed_bars();
+        // Nothing is in the device's bars yet: the guest turns its memory space on as it finds
+        // the device, and the renderer's first request after that puts the table's first unit
+        // there (`crate::graphics_device`).
+        if let (Some(_), Some(region)) = (&self.graphics_device, &config.graphics_region) {
             eprintln!(
                 "{}: host-visible graphics memory goes through a window of {} MiB the VM sees as \
                  a PCI device, {}; each piece is backed only while an app holds it",

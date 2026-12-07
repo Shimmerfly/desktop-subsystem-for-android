@@ -327,6 +327,13 @@ impl ConfigSpace {
         probed
     }
 
+    /// Whether the guest has the device's memory space on (bit 1 of the command register): only
+    /// then do the bars decode, and only then may the host put memory in them
+    /// ([`GraphicsPieces::set_decoding`]).
+    pub fn memory_enabled(&self) -> bool {
+        self.command & 0x0002 != 0
+    }
+
     /// The 32-bit register at `offset` (a multiple of 4; anything else reads as 0).
     pub fn read(&self, offset: u32) -> u32 {
         match offset {
@@ -351,9 +358,19 @@ impl ConfigSpace {
         }
     }
 
-    /// The guest writes `value` to the 32-bit register at `offset`. Only the command register,
-    /// the bars and the interrupt line take writes; the rest is read only.
+    /// The guest writes `value` at byte `offset`. A write that starts inside a register puts
+    /// `value`'s low bytes there, from `offset` to the register's end: a 16-bit write to the
+    /// status register (offset 6) leaves the command register (offset 4) as it was. Only the
+    /// command register, the bars and the interrupt line take writes; the rest is read only.
     pub fn write(&mut self, offset: u32, value: u32) {
+        let shift = (offset & 3) * 8;
+        let offset = offset & !3;
+        let value = if shift == 0 {
+            value
+        } else {
+            let kept = (1u32 << shift) - 1;
+            (self.read(offset) & kept) | (value << shift)
+        };
         match offset {
             0x04 => self.command = (value & 0x0006) as u16,
             0x10..=0x24 => {
@@ -413,19 +430,65 @@ impl PieceRefusal {
 /// What a platform does to back a piece of the data window and to drop it again. A piece is
 /// committed whole when it is made, so the guest never touches a page that is not; dropping it
 /// gives both its pages and its commit back to the host.
+///
+/// Making memory and showing it to the guest are two steps: [`PieceMapper::map`] makes a
+/// piece's memory, [`PieceMapper::place`] puts it where the guest's bars show it. A range is in
+/// the bars only while the guest has the device's memory space on
+/// ([`GraphicsPieces::set_decoding`]), as on a real PCI device, whose bars decode nothing while
+/// it is off. Hyper-V's virtual PCI bus needs exactly that: a range it holds when the guest
+/// turns the memory space on is one it cannot place, and it ends the VM's worker process.
 pub trait PieceMapper: Send {
-    /// Backs `length` bytes at `offset` of the window with new memory that reads as zeros, and
-    /// returns the name the renderer opens it by.
+    /// Makes `length` bytes of new memory for the piece at `offset` of the window, which reads
+    /// as zeros, and returns the name the renderer opens it by. The guest does not see it until
+    /// [`PieceMapper::place`].
     fn map(&mut self, offset: u64, length: u64) -> Result<String, PieceRefusal>;
-    /// Drops the piece at `offset` that [`PieceMapper::map`] made.
+    /// Drops the memory of the piece at `offset` that [`PieceMapper::map`] made, once it is not
+    /// placed.
     fn unmap(&mut self, offset: u64, length: u64);
-    /// Backs the unit `unit` of the table and the slots ([`TABLE_UNIT_BYTES`]) with new memory
-    /// that reads as zeros, its table part at `unit * UNIT_TABLE_BYTES` of the table's bar and
-    /// its slots part at `unit * UNIT_SLOT_BYTES` of the slots' bar, and returns the name the
-    /// renderer opens it by. Never the first unit, which is there for as long as the VM runs.
+    /// Makes the memory of the unit `unit` of the table and the slots ([`TABLE_UNIT_BYTES`]),
+    /// which reads as zeros, and returns the name the renderer opens it by. Never the first
+    /// unit, which is there for as long as the VM runs.
     fn map_table(&mut self, unit: u64) -> Result<String, PieceRefusal>;
-    /// Drops the unit `unit` that [`PieceMapper::map_table`] made.
+    /// Drops the memory of the unit `unit` that [`PieceMapper::map_table`] made, once it is not
+    /// placed.
     fn unmap_table(&mut self, unit: u64);
+    /// Puts `range`'s memory where the guest's bars show it. Asked only while the guest has the
+    /// memory space on, and never for a range placed already or overlapping one.
+    fn place(&mut self, range: BarRange) -> Result<(), String>;
+    /// Takes `range` out of the bars again. False when the platform could not: the range then
+    /// stays where it is, with its memory, until the VM stops.
+    fn unplace(&mut self, range: BarRange) -> bool;
+}
+
+/// A range of the device's bars that memory backs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BarRange {
+    /// The first unit of the table and the slots, with the table's header: its table part at
+    /// the start of the table's bar, its slots part at the start of the slots' bar.
+    FirstUnit,
+    /// The unit `n` (past the first) of the table and the slots: its table part at
+    /// `n * UNIT_TABLE_BYTES` of the table's bar, its slots part at `n * UNIT_SLOT_BYTES` of the
+    /// slots' bar.
+    TableUnit(u64),
+    /// The piece of the data window at `offset`, `length` bytes long.
+    Piece { offset: u64, length: u64 },
+}
+
+impl BarRange {
+    /// Whether this range and `other` share a byte of any bar.
+    fn overlaps(&self, other: &BarRange) -> bool {
+        match (self, other) {
+            (
+                BarRange::Piece { offset, length },
+                BarRange::Piece {
+                    offset: other_offset,
+                    length: other_length,
+                },
+            ) => *offset < other_offset + other_length && *other_offset < offset + length,
+            (BarRange::Piece { .. }, _) | (_, BarRange::Piece { .. }) => false,
+            _ => self == other,
+        }
+    }
 }
 
 /// A piece of the data window that is backed by memory.
@@ -439,6 +502,12 @@ pub struct Piece {
 
 /// The pieces of one VM's data window: made on the renderer's request, dropped on its request,
 /// and all dropped with the VM.
+///
+/// Each range is in the device's bars only while the guest has its memory space on
+/// ([`GraphicsPieces::set_decoding`]). Turning it off takes every range out at once; turning it
+/// on lets them in again, and the next request places them ([`GraphicsPieces::place_pending`]),
+/// so placing is never done from inside the hypervisor's own report of the guest's write. While
+/// it is off no new piece is made, since the guest could not reach it.
 pub struct GraphicsPieces<M: PieceMapper> {
     window: DataWindow,
     mapper: M,
@@ -446,17 +515,132 @@ pub struct GraphicsPieces<M: PieceMapper> {
     backed: u64,
     /// The units of the table past the first, in order, by the names they open by.
     table_units: Vec<String>,
+    /// Whether the guest has the device's memory space on, as last reported.
+    decoding: bool,
+    /// The ranges in the bars now.
+    placed: std::collections::BTreeSet<BarRange>,
+    /// Ranges the platform could not take out of the bars: they stay there until the VM stops,
+    /// and nothing is placed over them.
+    stuck: Vec<BarRange>,
+    /// Whether some range the guest may see is not placed yet, so the next request places it.
+    pending: bool,
 }
 
 impl<M: PieceMapper> GraphicsPieces<M> {
+    /// Pieces for a guest that sees every range at once: its memory space is on from the start.
     pub fn new(window: DataWindow, mapper: M) -> GraphicsPieces<M> {
+        GraphicsPieces::with_decoding(window, mapper, true)
+    }
+
+    /// Pieces for a device whose memory space the guest turns on and off itself, `decoding`
+    /// saying how it is at first (off, for a device the VM has just been given).
+    pub fn with_decoding(window: DataWindow, mapper: M, decoding: bool) -> GraphicsPieces<M> {
         GraphicsPieces {
             window,
             mapper,
             pieces: BTreeMap::new(),
             backed: 0,
             table_units: Vec::new(),
+            decoding,
+            placed: Default::default(),
+            stuck: Vec::new(),
+            pending: true,
         }
+    }
+
+    /// Whether the guest has the device's memory space on, as last reported.
+    pub fn decoding(&self) -> bool {
+        self.decoding
+    }
+
+    /// The ranges in the device's bars now.
+    pub fn placed(&self) -> Vec<BarRange> {
+        self.placed.iter().copied().collect()
+    }
+
+    /// The guest turned the device's memory space on or off (the command register's memory bit,
+    /// or its first access through a bar, which shows the bars decode). Off takes every range
+    /// out of the bars at once, and returns those that could not be (they stay, and nothing is
+    /// placed over them). On places nothing yet: the next request does
+    /// ([`GraphicsPieces::place_pending`]).
+    pub fn set_decoding(&mut self, on: bool) -> Vec<BarRange> {
+        self.decoding = on;
+        if on {
+            return Vec::new();
+        }
+        // What is taken out now goes back in once the memory space is on again.
+        self.pending = true;
+        let mut stuck = Vec::new();
+        for range in std::mem::take(&mut self.placed) {
+            if !self.mapper.unplace(range) {
+                stuck.push(range);
+            }
+        }
+        self.stuck.extend(stuck.iter().copied());
+        stuck
+    }
+
+    /// Places every range the guest may see and does not yet: the first unit, then each unit of
+    /// the table and each piece made while the memory space was off. Nothing while it is off.
+    /// Each request does this first; a range that cannot be placed is tried again at the next.
+    pub fn place_pending(&mut self) {
+        if !self.decoding || !self.pending {
+            return;
+        }
+        let mut wanted = vec![BarRange::FirstUnit];
+        wanted.extend((1..self.table_units()).map(BarRange::TableUnit));
+        wanted.extend(self.pieces.values().map(|piece| BarRange::Piece {
+            offset: piece.offset,
+            length: piece.length,
+        }));
+        let mut all = true;
+        for range in wanted {
+            // A stuck range is in the bars already, with its memory: nothing to place.
+            if self.stuck.contains(&range) {
+                continue;
+            }
+            all &= self.try_place(range);
+        }
+        self.pending = !all;
+    }
+
+    /// Places `range` unless it is placed already or a stuck range overlaps it. False when it
+    /// is not in the bars afterwards.
+    fn try_place(&mut self, range: BarRange) -> bool {
+        if self.placed.contains(&range) {
+            return true;
+        }
+        if self.stuck.iter().any(|stuck| stuck.overlaps(&range)) {
+            return false;
+        }
+        match self.mapper.place(range) {
+            Ok(()) => {
+                self.placed.insert(range);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Takes `range` out of the bars if it is in them. False when it stays there.
+    fn take_out(&mut self, range: BarRange) -> bool {
+        if !self.placed.remove(&range) {
+            return true;
+        }
+        if self.mapper.unplace(range) {
+            return true;
+        }
+        self.stuck.push(range);
+        false
+    }
+
+    /// Why a request is refused while the memory space is off.
+    fn off_refusal() -> PieceRefusal {
+        PieceRefusal::Failed(
+            "the guest has not turned the graphics memory device's memory space on, so it could \
+             not reach the piece"
+                .into(),
+        )
     }
 
     /// How many units of the table are backed now, the first among them.
@@ -489,7 +673,25 @@ impl<M: PieceMapper> GraphicsPieces<M> {
         if unit != self.table_units() || unit >= table_units_max(&self.window) {
             return Err(PieceRefusal::Outside);
         }
+        if !self.decoding {
+            return Err(Self::off_refusal());
+        }
+        if self
+            .stuck
+            .iter()
+            .any(|stuck| stuck.overlaps(&BarRange::TableUnit(unit)))
+        {
+            return Err(PieceRefusal::Overlaps);
+        }
+        self.place_pending();
         let name = self.mapper.map_table(unit)?;
+        if let Err(why) = self.mapper.place(BarRange::TableUnit(unit)) {
+            self.mapper.unmap_table(unit);
+            return Err(PieceRefusal::Failed(format!(
+                "the VM would not show the table's unit ({why})"
+            )));
+        }
+        self.placed.insert(BarRange::TableUnit(unit));
         self.table_units.push(name.clone());
         Ok(Piece {
             offset: unit,
@@ -499,13 +701,16 @@ impl<M: PieceMapper> GraphicsPieces<M> {
     }
 
     /// Drops the unit `unit`, the last backed, once none of its entries is in use. False when
-    /// it is not the last, or is the first.
+    /// it is not the last, or is the first. A unit that cannot be taken out of the bars keeps
+    /// its memory until the VM stops.
     pub fn shrink_table(&mut self, unit: u64) -> bool {
         if unit == 0 || unit + 1 != self.table_units() {
             return false;
         }
         self.table_units.pop();
-        self.mapper.unmap_table(unit);
+        if self.take_out(BarRange::TableUnit(unit)) {
+            self.mapper.unmap_table(unit);
+        }
         true
     }
 
@@ -547,12 +752,27 @@ impl<M: PieceMapper> GraphicsPieces<M> {
         if before.is_some_and(|(_, piece)| piece.offset + piece.length > offset) {
             return Err(PieceRefusal::Overlaps);
         }
+        let range = BarRange::Piece { offset, length };
+        if self.stuck.iter().any(|stuck| stuck.overlaps(&range)) {
+            return Err(PieceRefusal::Overlaps);
+        }
         if let Some(cap) = self.window.cap_bytes {
             if self.backed + length > cap {
                 return Err(PieceRefusal::CapReached);
             }
         }
+        if !self.decoding {
+            return Err(Self::off_refusal());
+        }
+        self.place_pending();
         let name = self.mapper.map(offset, length)?;
+        if let Err(why) = self.mapper.place(range) {
+            self.mapper.unmap(offset, length);
+            return Err(PieceRefusal::Failed(format!(
+                "the VM would not show it ({why})"
+            )));
+        }
+        self.placed.insert(range);
         let piece = Piece {
             offset,
             length,
@@ -564,23 +784,31 @@ impl<M: PieceMapper> GraphicsPieces<M> {
     }
 
     /// Drops the piece at `offset`, once the guest has let go of its grant. False when there is
-    /// none there.
+    /// none there. A piece that cannot be taken out of the bars keeps its memory until the VM
+    /// stops, and nothing is placed over it.
     pub fn shrink(&mut self, offset: u64) -> bool {
         let Some(piece) = self.pieces.remove(&offset) else {
             return false;
         };
-        self.mapper.unmap(piece.offset, piece.length);
+        if self.take_out(BarRange::Piece {
+            offset: piece.offset,
+            length: piece.length,
+        }) {
+            self.mapper.unmap(piece.offset, piece.length);
+        }
         self.backed -= piece.length;
         true
     }
 
-    /// Drops every piece and every unit of the table past the first: the VM has stopped.
+    /// Drops every piece and every unit of the table past the first, and takes the first unit
+    /// out of the bars: the VM has stopped.
     pub fn clear(&mut self) {
         let offsets: Vec<u64> = self.pieces.keys().copied().collect();
         for offset in offsets {
             self.shrink(offset);
         }
         while self.shrink_table(self.table_units() - 1) {}
+        self.take_out(BarRange::FirstUnit);
     }
 }
 
