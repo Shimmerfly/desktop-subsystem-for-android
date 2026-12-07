@@ -1131,6 +1131,7 @@ fn fr26_a_background_app_keeps_using_bluetooth_the_agent_hears_the_stack_is_busy
     let (router, host) = router();
     let agent = Arc::new(Recorder::default());
     router.subscribe(AGENT, agent.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
     router.subscribe(BLUETOOTH_HAL, Arc::new(Recorder::default()));
     router
         .from_guest(AGENT, bluetooth_use(true, false))
@@ -1156,4 +1157,34 @@ fn fr26_a_background_app_keeps_using_bluetooth_the_agent_hears_the_stack_is_busy
         .from_guest(BLUETOOTH_HAL, bluetooth_busy(true, true))
         .unwrap();
     assert_eq!(agent.frames().len(), before);
+}
+
+/// What the stack holds keeps Bluetooth on for an app without a window, so the agent hears it
+/// whether or not an app of its own uses Bluetooth, and again when it starts anew. The HAL,
+/// which never reads it, is not sent it.
+#[test]
+fn fr26_the_agent_hears_the_stack_is_busy_without_a_window_of_its_own() {
+    let (router, _host) = router();
+    let hal = Arc::new(Recorder::default());
+    router.subscribe(BLUETOOTH_HAL, hal.clone());
+    let first = Arc::new(Recorder::default());
+    let first_agent = router.subscribe(AGENT, first.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(true, true))
+        .unwrap();
+    let busy = frame(Body::BluetoothUse(BluetoothUse {
+        radio: false,
+        hal: true,
+        busy: true,
+    }));
+    assert_eq!(first.frames(), vec![busy.clone()]);
+
+    // The agent's process ends and a new one connects: it hears what the stack still holds.
+    assert!(router.remove(first_agent));
+    let again = Arc::new(Recorder::default());
+    router.subscribe(AGENT, again.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    assert_eq!(again.frames(), vec![busy]);
+    assert!(hal.frames().is_empty());
 }
