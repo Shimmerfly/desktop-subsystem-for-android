@@ -46,11 +46,21 @@ use crate::widgets::{WidgetError, WidgetGallery, WidgetPreview, WidgetProvider, 
 pub struct UpdateNotices {
     text: Mutex<Option<String>>,
     alerts: UpdateAlerts,
+    /// Rung after a notice is set and after a trial boot is over
+    /// ([`UpdateNotices::ring_on_change`]).
+    changed: crate::queue::Bells,
 }
 
 impl UpdateNotices {
     pub fn set(&self, notice: impl Into<String>) {
         *self.text.lock().unwrap_or_else(|e| e.into_inner()) = Some(notice.into());
+        self.changed.ring();
+    }
+
+    /// Rings `bell` after each notice is set and after each trial boot of a new image is over
+    /// (whatever it decided), for tests that wait for the trial's word.
+    pub fn ring_on_change(&self, bell: &crate::queue::Bell) {
+        self.changed.add(bell.clone());
     }
     pub fn get(&self) -> Option<String> {
         self.text.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -1493,6 +1503,14 @@ impl UserAndroid for UpdatingAndroid {
         let image_restart = Arc::clone(&self.image_restart);
         let check_now = Arc::clone(&self.check_now);
         thread::spawn(move || {
+            // Rings the notices' bells once the trial is over, after `running` says so.
+            struct Over(Arc<UpdateNotices>);
+            impl Drop for Over {
+                fn drop(&mut self) {
+                    self.0.changed.ring();
+                }
+            }
+            let _over = Over(Arc::clone(&notices));
             let mut guest = TrialBoot {
                 session: SessionBoot::new(session),
                 rollback,
