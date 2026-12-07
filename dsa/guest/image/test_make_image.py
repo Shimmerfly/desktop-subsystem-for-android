@@ -12293,7 +12293,7 @@ class DxgDriverTests(unittest.TestCase):
         self.assertIn("ro.boot.dsa.egl", make_image.DXG_IMPORTS[1])
 
 
-def fake_apk(package):
+def package_apk(package):
     """An APK whose compiled manifest names `package`."""
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as z:
@@ -12306,7 +12306,7 @@ class DefaultAppsTests(unittest.TestCase):
 
     def setUp(self):
         self.apps = make_image.default_apps()
-        self.files = {app["image"]: fake_apk(app["package"]) for app in self.apps}
+        self.files = {app["image"]: package_apk(app["package"]) for app in self.apps}
         self.records = [{**make_image.default_app_provenance(app, self.ANDROID), "image": app["image"]}
                         for app in self.apps]
 
@@ -12333,7 +12333,7 @@ class DefaultAppsTests(unittest.TestCase):
         missing = {k: v for k, v in self.files.items() if "DsaClock" not in k}
         self.assertTrue(any("no Clock app" in p for p in self.problems(missing)))
         renamed = dict(self.files)
-        renamed["SYSTEM/app/DsaCamera/DsaCamera.apk"] = fake_apk("org.lineageos.aperture")
+        renamed["SYSTEM/app/DsaCamera/DsaCamera.apk"] = package_apk("org.lineageos.aperture")
         self.assertTrue(any("org.lineageos.aperture, not com.android.camera2" in p for p in self.problems(renamed)))
 
         # An app built without dsa/apps' patches, or with no record at all, is refused.
@@ -12344,8 +12344,8 @@ class DefaultAppsTests(unittest.TestCase):
 
         # The AOSP apps they replace, and Calendar, are not left beside them.
         left = dict(self.files)
-        left["PRODUCT/app/DeskClock/DeskClock.apk"] = fake_apk("com.android.deskclock")
-        left["SYSTEM/app/BasicDreams/BasicDreams.apk"] = fake_apk("com.android.calendar")
+        left["PRODUCT/app/DeskClock/DeskClock.apk"] = package_apk("com.android.deskclock")
+        left["SYSTEM/app/BasicDreams/BasicDreams.apk"] = package_apk("com.android.calendar")
         problems = self.problems(left)
         self.assertTrue(any("DeskClock/DeskClock.apk is still in the image" in p for p in problems))
         self.assertTrue(any("Calendar/Calendar.apk is still in the image" in p for p in problems))
@@ -12401,7 +12401,7 @@ class DefaultAppsTests(unittest.TestCase):
             every = make_image.image_apps()
             for app in every:
                 apk = Path(tmp) / f"{app['name']}.apk"
-                apk.write_bytes(fake_apk(app["package"]))
+                apk.write_bytes(package_apk(app["package"]))
                 apps_script.write_record(app, apk, folder, self.ANDROID)
             payloads, records = make_image.load_default_apps(folder, self.ANDROID)
             self.assertEqual(set(payloads), {app["image"] for app in every})
@@ -12424,7 +12424,7 @@ class SystemScreensTests(unittest.TestCase):
 
     def setUp(self):
         self.apps = make_image.system_screen_apps()
-        self.files = {app["image"]: fake_apk(app["package"]) for app in self.apps if not make_image.in_apex(app)}
+        self.files = {app["image"]: package_apk(app["package"]) for app in self.apps if not make_image.in_apex(app)}
         self.files["SYSTEM/apex/com.android.permission.apex"] = b"apex"
         # The module apps are checked the same way: the Bluetooth app is in the Bluetooth APEX.
         self.files["SYSTEM/apex/com.android.bt.capex"] = b"apex"
@@ -12469,7 +12469,7 @@ class SystemScreensTests(unittest.TestCase):
         missing = {k: v for k, v in self.files.items() if "IntentResolver" not in k}
         self.assertTrue(any("no Share sheet screens" in p for p in self.problems(missing)))
         renamed = dict(self.files)
-        renamed["SYSTEM/priv-app/PackageInstaller/PackageInstaller.apk"] = fake_apk("com.example")
+        renamed["SYSTEM/priv-app/PackageInstaller/PackageInstaller.apk"] = package_apk("com.example")
         self.assertTrue(any("is com.example, not com.android.packageinstaller" in p for p in self.problems(renamed)))
         no_apex = {k: v for k, v in self.files.items() if "apex" not in k}
         self.assertTrue(any("no permission APEX" in p for p in self.problems(no_apex)))
