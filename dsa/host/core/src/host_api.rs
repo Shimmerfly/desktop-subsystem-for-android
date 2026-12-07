@@ -1696,17 +1696,55 @@ pub fn stop_every(
     androids: Vec<(String, Arc<dyn UserAndroid>)>,
     timeout: Duration,
 ) -> Vec<(String, SessionState)> {
-    for (_, android) in &androids {
-        android.stop();
-    }
     let deadline = Instant::now() + timeout;
-    loop {
-        let running = running_of(androids.iter().map(|(user, android)| (user, android)));
-        if running.is_empty() || Instant::now() >= deadline {
-            return running;
-        }
-        thread::sleep(Duration::from_millis(50));
+    let watched: Vec<&dyn UserAndroid> = androids.iter().map(|(_, a)| a.as_ref()).collect();
+    let mut running = Vec::new();
+    wait_for_status(
+        &watched,
+        deadline,
+        || {
+            for (_, android) in &androids {
+                android.stop();
+            }
+        },
+        || {
+            running = running_of(androids.iter().map(|(user, android)| (user, android)));
+            running.is_empty()
+        },
+    );
+    running
+}
+
+/// Does `act`, then sleeps until `done` holds or `deadline` passes, and says whether `done`
+/// held. `done` is asked first and again each time one of `androids` says its status may have
+/// changed ([`UserAndroid::ring_on_status_change`]), so nothing looks on a timer. The bell is
+/// given to each Android before `act`, so a change `act` causes is never missed.
+pub fn wait_for_status(
+    androids: &[&dyn UserAndroid],
+    deadline: Instant,
+    act: impl FnOnce(),
+    mut done: impl FnMut() -> bool,
+) -> bool {
+    let changed = Bell::new();
+    for android in androids {
+        android.ring_on_status_change(&changed);
     }
+    act();
+    let mut seen = 0;
+    let held = loop {
+        if done() {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        if !changed.wait_until(&mut seen, Some(deadline)) {
+            break done();
+        }
+    };
+    // A closed bell is let go by whatever rings it at its next change.
+    changed.closer().close();
+    held
 }
 
 impl<F> PerUser<F> {
