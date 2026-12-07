@@ -7,7 +7,6 @@
 //! watched instead, for the next folder on the way being made; the next try then arms on the
 //! folder below it.
 
-use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -18,6 +17,7 @@ use dsa_host_core::follower::ServiceStarts;
 use dsa_transport::stream::Readiness;
 use dsa_transport::Stop;
 
+use crate::paths::c_path;
 use crate::wake::ListenWake;
 
 /// Waits for the socket at `path` to be created: a [`ServiceStarts`] for the local API's
@@ -68,11 +68,6 @@ fn nearest_existing(path: &Path) -> Option<(PathBuf, Vec<u8>)> {
         child = parent;
     }
     None
-}
-
-fn c_path(path: &Path) -> io::Result<CString> {
-    CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path with a NUL"))
 }
 
 #[cfg(target_os = "linux")]
