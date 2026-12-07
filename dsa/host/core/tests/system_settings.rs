@@ -967,12 +967,24 @@ fn fr44_controllers_a_host_hears_reach_android_and_the_carrier_ends_when_stopped
         GamepadState::default(),
         GamepadDetails::of(&pad()),
     )]);
-    assert_eq!(android.gamepads(1)[0], GamepadEvent::Connected(pad()));
+    // Its state follows the connection, as for every controller that comes: nothing held.
+    let idle = GamepadEvent::State(GamepadState {
+        pad_id: 0,
+        ..GamepadState::default()
+    });
+    assert_eq!(
+        android.gamepads(2),
+        vec![GamepadEvent::Connected(pad()), idle.clone()]
+    );
     // It is unplugged: Android hears it go.
     signals.pads(Vec::new());
     assert_eq!(
-        android.gamepads(2)[1],
-        GamepadEvent::Disconnected { pad_id: 0 }
+        android.gamepads(3),
+        vec![
+            GamepadEvent::Connected(pad()),
+            idle,
+            GamepadEvent::Disconnected { pad_id: 0 }
+        ]
     );
     // The owner stops the carrier: it ends at once, with nothing to wait for.
     stop.stop();
