@@ -438,11 +438,12 @@ impl LinuxVmLauncher {
         zram_disk: bool,
         verified: &dsa_host_core::verified_boot::VerifiedBoot,
     ) -> Result<TransientFile, String> {
-        let source = files.initrd.as_ref().ok_or(
-            "the Android image has no initrd, which is what carries the boot's secret to the guest",
-        )?;
-        let mut image = std::fs::read(source)
-            .map_err(|e| format!("could not read the initrd {}: {e}", source.display()))?;
+        // The initrd is the image's: one that is missing is the image's failure, not the host's.
+        let source = files
+            .initrd
+            .as_ref()
+            .ok_or_else(dsa_host_core::start_failure::no_initrd)?;
+        let mut image = dsa_host_core::start_failure::read_image_initrd(source)?;
         if let Some(properties) = self.boot_properties.as_mut().and_then(|p| p(files)) {
             image = append_overlay(&image, &ramdisk_overlay(&properties));
         }

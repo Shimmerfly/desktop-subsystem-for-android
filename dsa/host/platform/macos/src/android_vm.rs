@@ -419,8 +419,8 @@ impl MacVmLauncher {
         more: &str,
     ) -> Result<TransientFile, String> {
         use std::os::unix::fs::OpenOptionsExt;
-        let mut image = std::fs::read(image_initrd)
-            .map_err(|e| format!("could not read the initrd {}: {e}", image_initrd.display()))?;
+        // One missing from the image is the image's failure, not the host's.
+        let mut image = dsa_host_core::start_failure::read_image_initrd(image_initrd)?;
         if let Some(properties) = properties {
             image = append_overlay(&image, &ramdisk_overlay(properties));
         }
