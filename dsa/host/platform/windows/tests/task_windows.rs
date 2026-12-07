@@ -33,7 +33,7 @@ use dsa_host_windows::compositor::{Compositor, CompositorConfig};
 use dsa_transport::local::{self, MemoryLocalConnector, Peer};
 use dsa_transport::memory::{self, MemoryConnector};
 use dsa_transport::{Connection, Connector, Listener, Stop, TransportError};
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
@@ -42,12 +42,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_A, VK_BACK, VK_CONTROL, VK_MENU, VK_OEM_1, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
-    IsWindowVisible, IsZoomed, PostMessageW, SendMessageW, SetWindowPos, ShowWindow, SWP_NOMOVE,
-    SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_CHAR, WM_CLOSE, WM_ENTERSIZEMOVE,
-    WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
-    WM_SYSKEYUP,
+    CallNextHookEx, GetClientRect, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SendMessageW, SetWindowPos,
+    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, HCBT_SYSCOMMAND, SC_SIZE, SWP_NOMOVE,
+    SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WH_CBT, WMSZ_BOTTOMRIGHT, WM_CHAR,
+    WM_CLOSE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SIZING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -824,6 +825,69 @@ fn resize_to(hwnd: isize, width: i32, height: i32) {
     };
 }
 
+/// Refuses the size command (`SC_SIZE`) before `DefWindowProc` carries it out: a CBT hook may
+/// refuse a system command. The window procedure has seen the command by then.
+unsafe extern "system" fn refuse_size_command(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code == HCBT_SYSCOMMAND as i32 && (wparam & 0xfff0) as u32 == SC_SIZE {
+        return 1;
+    }
+    CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+}
+
+/// Starts the user's drag of `hwnd`'s bottom right corner, told to the window as Windows tells
+/// it: the size command (`SC_SIZE`, which a press on an edge sends), then the start of the size
+/// loop. A window takes the sizes of an edge drag only from a loop that command started; in a
+/// title bar move, Windows proposes sizes of its own (a snap), which the window takes as they
+/// are. Windows' own size loop, which would follow the real pointer until a click, is refused
+/// by a CBT hook on the window's thread for the length of the command.
+fn start_edge_drag(hwnd: isize) {
+    unsafe {
+        let hook = SetWindowsHookExW(
+            WH_CBT,
+            Some(refuse_size_command),
+            std::ptr::null_mut(),
+            window_thread(hwnd),
+        );
+        assert!(!hook.is_null(), "no CBT hook on the window's thread");
+        SendMessageW(
+            hwnd as HWND,
+            WM_SYSCOMMAND,
+            (SC_SIZE | WMSZ_BOTTOMRIGHT) as WPARAM,
+            0,
+        );
+        UnhookWindowsHookEx(hook);
+        SendMessageW(hwnd as HWND, WM_ENTERSIZEMOVE, 0, 0);
+    }
+}
+
+/// One step of the drag [`start_edge_drag`] began, to an outer size of `width` by `height`, as
+/// the size loop sends it: the rectangle the pointer asks for (`WM_SIZING`), then the size
+/// Windows proposes for it.
+fn drag_edge_to(hwnd: isize, width: i32, height: i32) {
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    unsafe { GetWindowRect(hwnd as HWND, &mut rect) };
+    rect.right = rect.left + width;
+    rect.bottom = rect.top + height;
+    unsafe {
+        SendMessageW(
+            hwnd as HWND,
+            WM_SIZING,
+            WMSZ_BOTTOMRIGHT as WPARAM,
+            &mut rect as *mut RECT as LPARAM,
+        )
+    };
+    resize_to(hwnd, width, height);
+}
+
 fn last_resize(running: &Running, task_id: i32) -> Option<(u32, u32)> {
     running
         .android
@@ -979,9 +1043,10 @@ fn fr4_a_dragged_window_resizes_its_task_live_and_reconfigures_it_when_let_go() 
     // Only the requests the drag makes count, not the ones the window made opening.
     thread::sleep(Duration::from_millis(200));
     let before = running.android.requests.lock().unwrap().len();
-    // Windows' sizing loop starts as the user takes hold of the window's edge.
-    unsafe { SendMessageW(hwnd, WM_ENTERSIZEMOVE, 0, 0) };
-    resize_to(open[0].hwnd, 520, 430);
+    // Windows' sizing loop starts as the user takes hold of the window's edge, and each step
+    // of the drag says which edge moves (WM_SIZING): that is when the drag begins.
+    start_edge_drag(open[0].hwnd);
+    drag_edge_to(open[0].hwnd, 520, 430);
     wait_for("a live size to reach the guest", || {
         resizes_since(&running, before, 1)
             .iter()
@@ -989,7 +1054,7 @@ fn fr4_a_dragged_window_resizes_its_task_live_and_reconfigures_it_when_let_go() 
             .then_some(())
     });
     for step in 1..10 {
-        resize_to(open[0].hwnd, 520 + step * 9, 430 + step * 4);
+        drag_edge_to(open[0].hwnd, 520 + step * 9, 430 + step * 4);
     }
     let (width, height) = client_size(open[0].hwnd);
     let size = (width as u32, height as u32);
