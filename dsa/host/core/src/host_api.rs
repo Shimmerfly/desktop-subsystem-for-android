@@ -338,6 +338,12 @@ pub trait UserAndroid: Send + Sync {
     fn graphics_memory_unavailable(&self) -> Option<String> {
         None
     }
+    /// The data window this Android's running VM's graphics memory was configured with, when it
+    /// goes through fixed regions instead of a window: `None` by default, while the VM has a
+    /// window, while it has neither, and while it is not running.
+    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
+        None
+    }
     /// The http and https links this Android opens from now on, while they go to the host.
     /// `None` when this Android does not send its links.
     fn watch_links(&self) -> Option<Receiver<String>> {
@@ -1191,6 +1197,9 @@ impl UserAndroid for Session {
     }
     fn graphics_memory_unavailable(&self) -> Option<String> {
         Session::graphics_memory_unavailable(self)
+    }
+    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
+        Session::fixed_graphics_memory(self)
     }
     fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
         Session::developer_mode(self, on, port)
@@ -8875,10 +8884,18 @@ impl HostApiService {
         response::Body::GraphicsMemoryGrowth(growth)
     }
 
-    /// The caller's graphics memory window and the pieces backed in it now.
+    /// The caller's graphics memory window and the pieces backed in it now. Without a window,
+    /// the cap the settings set still goes to the renderer when the memory goes through fixed
+    /// regions: it hands them out without asking the service, so the cap is its to keep to.
     fn list_graphics_memory(&self, peer: &Peer) -> response::Body {
         let Some(memory) = self.graphics_memory_of(peer) else {
+            let fixed = self
+                .androids
+                .android(&peer.user)
+                .ok()
+                .and_then(|android| android.fixed_graphics_memory());
             return response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces {
+                cap: fixed.and_then(|window| window.cap_bytes).unwrap_or(0),
                 unavailable: self
                     .graphics_memory_unavailable_of(peer)
                     .unwrap_or_default(),
@@ -9754,7 +9771,9 @@ fn graphics_piece_to_wire(piece: &crate::graphics_memory::Piece) -> types::Graph
 pub struct GraphicsMemoryList {
     /// The window's size in bytes; 0 while Android runs without one.
     pub window: u64,
-    /// The cap the user's settings set, in bytes; 0 for none but the host's memory.
+    /// The cap the user's settings set, in bytes; 0 for none but the host's memory. Also there
+    /// while Android runs without the window when its graphics memory goes through fixed
+    /// regions instead, whose cap the renderer keeps to itself.
     pub cap: u64,
     /// Every piece backed now.
     pub pieces: Vec<GraphicsPiece>,
@@ -9938,7 +9957,8 @@ impl HostApiClient {
     }
 
     /// The caller's graphics memory window: its size, its cap (0 for none), every piece backed
-    /// now, and why there is none when something refused it this boot.
+    /// now, and why there is none when something refused it this boot. The cap is there also
+    /// when the memory goes through fixed regions instead of the window.
     pub fn list_graphics_memory(&mut self) -> Result<GraphicsMemoryList, ClientError> {
         let timeout = self.timeout;
         match self.exchange(

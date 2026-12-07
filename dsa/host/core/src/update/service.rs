@@ -1299,6 +1299,9 @@ impl UserAndroid for UpdatingAndroid {
     fn graphics_memory_unavailable(&self) -> Option<String> {
         UserAndroid::graphics_memory_unavailable(&*self.session)
     }
+    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
+        UserAndroid::fixed_graphics_memory(&*self.session)
+    }
     fn links_in_android(&self, on: bool) {
         UserAndroid::links_in_android(&*self.session, on)
     }

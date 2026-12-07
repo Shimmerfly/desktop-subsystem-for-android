@@ -1305,6 +1305,9 @@ impl UserAndroid for WithProgramStatus {
     fn graphics_memory_unavailable(&self) -> Option<String> {
         self.android.graphics_memory_unavailable()
     }
+    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
+        self.android.fixed_graphics_memory()
+    }
     fn links_in_android(&self, on: bool) {
         self.android.links_in_android(on)
     }

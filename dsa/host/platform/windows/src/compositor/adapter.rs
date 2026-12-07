@@ -571,14 +571,7 @@ impl NativeBackend {
     fn device_pieces(
         views: &crate::graphics_region::RendererGraphicsMemory,
     ) -> (u64, Vec<(u64, u64)>, u64) {
-        let mut api = service_api();
-        let list = dsa_host_core::host_api::HostApiClient::connect(
-            &mut api,
-            "dsa-gfx graphics memory",
-            std::time::Duration::from_secs(5),
-        )
-        .and_then(|mut client| client.list_graphics_memory())
-        .unwrap_or_default();
+        let list = Self::listed();
         let mut table_units = 1;
         for unit in &list.table_units {
             if unit.offset != table_units
@@ -596,6 +589,19 @@ impl NativeBackend {
             .map(|piece| (piece.offset, piece.length))
             .collect();
         (table_units, pieces, list.cap)
+    }
+
+    /// What the service lists of the caller's graphics memory; nothing when it cannot be asked,
+    /// which the renderer takes as no piece and no cap.
+    fn listed() -> dsa_host_core::host_api::GraphicsMemoryList {
+        let mut api = service_api();
+        dsa_host_core::host_api::HostApiClient::connect(
+            &mut api,
+            "dsa-gfx graphics memory",
+            std::time::Duration::from_secs(5),
+        )
+        .and_then(|mut client| client.list_graphics_memory())
+        .unwrap_or_default()
     }
 
     /// Hands the renderer the graphics memory the VM shares, when the service made it and it is
@@ -637,9 +643,10 @@ impl NativeBackend {
         let region_id = views.region_id();
         let (table_units, pieces, cap) = match views.fixed_table_units() {
             // Fixed regions: every unit is there, and the grants the table names are the ones
-            // a renderer before this one made, whose pages are committed. The data region is
-            // as large as the cap made it, and nothing else limits it.
-            Some(units) => (units, views.fixed_pieces(), 0),
+            // a renderer before this one made, whose pages are committed. Nobody but the
+            // renderer hands the data region out, so the cap the service lists is its to keep
+            // to: a grant past it is refused for the cap, wherever the region's end lies.
+            Some(units) => (units, views.fixed_pieces(), Self::listed().cap),
             None => Self::device_pieces(&views),
         };
         let offsets: Vec<u64> = pieces.iter().map(|piece| piece.0).collect();
