@@ -7808,13 +7808,15 @@ class SystemScreenDesignTests(unittest.TestCase):
         framework = ET.fromstring(overlays["DsaFrameworkOverlay.apk"]["res/values/dsa_design.xml"])
         styles = {s.get("name"): s for s in framework.findall("style")}
         self.assertEqual(set(styles), set(make_image.DESIGN_FRAMEWORK_TITLES))
-        settings = ET.fromstring(overlays["DsaSettingsOverlay.apk"]["res/values-v36/dsa_design.xml"])
+        # Settings' titles are the patched SettingsLib's own, which dsa/apps' tests check; its
+        # overlay sets none.
+        self.assertNotIn("res/values-v36/dsa_design.xml", overlays["DsaSettingsOverlay.apk"])
         installer = ET.fromstring(overlays["DsaPackageInstallerOverlay.apk"]["res/values/dsa.xml"])
         permission = [ET.fromstring(overlays["DsaPermissionControllerOverlay.apk"][f"res/{folder}/dsa.xml"])
                       for folder in ("values-v36", "values-night-v36")]
-        every = [*styles.values(), *settings.findall("style"), *installer.findall("style"),
+        every = [*styles.values(), *installer.findall("style"),
                  *(style for values in permission for style in values.findall("style"))]
-        self.assertGreaterEqual(len(every), 9)
+        self.assertGreaterEqual(len(every), 7)
         for style in every:
             items = {item.get("name"): item.text for item in style.findall("item")}
             self.assertEqual(items["android:textStyle"], "bold", style.get("name"))
