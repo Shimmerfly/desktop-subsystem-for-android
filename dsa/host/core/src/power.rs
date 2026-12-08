@@ -1,9 +1,9 @@
 //! The host computer's power, as the guests see it.
 //!
 //! A guest has no battery of its own. The host reads its own power (AC or battery, the
-//! charge, battery saver) through the platform and hands it to every running Android, whose
-//! agent makes the guest's battery state match, so apps and Doze behave as they would on a
-//! device running on that power.
+//! charge, battery saver) through the platform and hands it to every running Android. There the
+//! health HAL reports it as the device's battery and the agent follows its battery saver, so
+//! apps and Doze behave as they would on a device running on that power.
 //!
 //! The host's sleep travels the same way: before the host sleeps every running Android is
 //! told and puts its data on disk, and when it wakes each one has its clock set and returns

@@ -559,12 +559,16 @@ class ImageLayoutTests(unittest.TestCase):
                     found += 1
                     for target, cls, *asked in paths[path]:
                         perm = asked[0] if asked else "search" if cls == "dir" else "read"
-                        self.assertRegex(
-                            policy,
-                            rf"\(allow\s+{domain}\s+{target}\s+\(\s*{cls}\s+\([^)]*\b{perm}\b",
-                            f"{where}, but sepolicy/{policy_file} does not let {domain} "
-                            f"{perm} {target} ({cls})",
-                        )
+                        # inotify_add_watch asks read of what it watches as well as watch: with
+                        # watch alone, every cgroup.events watch was refused on Development
+                        # build 85 and no freeze, thaw or emptied group was heard.
+                        for perm in [perm, "read"] if perm == "watch" else [perm]:
+                            self.assertRegex(
+                                policy,
+                                rf"\(allow\s+{domain}\s+{target}\s+\(\s*{cls}\s+\([^)]*\b{perm}\b",
+                                f"{where}, but sepolicy/{policy_file} does not let {domain} "
+                                f"{perm} {target} ({cls})",
+                            )
         self.assertGreaterEqual(found, 5, "the scan found none of the daemon's kernel reads")
 
     # Every folder on the way down to a place on /data the daemon uses, with the label the
@@ -2205,9 +2209,16 @@ class ImageLayoutTests(unittest.TestCase):
         manifest = (make_image.REPO / "dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
         self.assertIn('android.permission.WRITE_EXTERNAL_STORAGE', manifest)
 
-    def test_fr10_the_agent_may_put_the_guest_into_doze_and_set_its_battery(self):
-        # The agent calls the deviceidle and battery shell commands over binder, handing
-        # system_server the descriptors the commands write to.
+    def test_fr10_the_agent_may_put_the_guest_into_doze_and_leaves_the_battery_to_the_health_hal(self):
+        # The agent calls the deviceidle shell command over binder, handing system_server the
+        # descriptors the command writes to. It never calls the battery service: the guest's
+        # battery is the health HAL's, and the battery service stops following the HAL once
+        # anything runs its `battery set` command. Until Development build 85 the agent ran it
+        # on every power frame, so the guest's battery had two writers.
+        sources = make_image.REPO / "dsa/guest/agent/src/main"
+        for source in sources.rglob("*.kt"):
+            with self.subTest(source=source.name):
+                self.assertNotRegex(source.read_text(), r'\b(?:serviceShell|shell)\(\s*"battery"')
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = self._target_files_with_system_ext(root)
@@ -2220,7 +2231,7 @@ class ImageLayoutTests(unittest.TestCase):
             with zipfile.ZipFile(modified) as archive:
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertIn("(allow platform_app deviceidle_service (service_manager (find)))", policy)
-                self.assertIn("(allow platform_app battery_service (service_manager (find)))", policy)
+                self.assertNotIn("(allow platform_app battery_service (service_manager (find)))", policy)
                 self.assertIn("(allow system_server platform_app (fd (use)))", policy)
                 self.assertIn("(allow system_server platform_app (fifo_file (write getattr)))", policy)
 
@@ -11270,6 +11281,34 @@ class HostDnsTests(unittest.TestCase):
             self.assertRegex(self.POLICY, rf"\(allow\s+dsa_channeld\s+port\s+\(\s*{cls}\s+\(\s*name_bind")
         self.assertIn(make_image.DNS_PROPERTY_CONTEXT,
                       make_image.update_vendor_property_contexts("").splitlines())
+
+    def test_fr28_iptables_in_the_redirects_domain_may_read_a_port_and_find_the_kernels_tables(self):
+        # Development build 85: Android's iptables and ip6tables read "--dport 53" and
+        # "--to-ports 5553" through getaddrinfo, which makes a UDP socket of each family first.
+        # The domain could not make one, every rule with a port failed ('Port "53" does not
+        # resolve to anything'), the chain stayed empty and OUTPUT never jumped to it, so the
+        # guest asked its network's DNS servers. Their look for the kernel's tables
+        # (/proc/<pid>/net/ip_tables_names, proc_net) was refused too, which sent them reading
+        # the modprobe path. proc_net and usermodehelper are AOSP's public types on Android 16
+        # and 17 alike (system/sepolicy public/file.te of android16-release and
+        # android17-release), and the steps name a port on every release.
+        def rule(kind, target, cls, perm):
+            return rf"\({kind}\s+dsa_dns_redirect\s+{target}\s+\(\s*{cls}\s+\([^)]*\b{perm}\b"
+
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        for android in supported["supported_majors"]:
+            with self.subTest(android=android):
+                self.assertRegex(self.POLICY, rule("allow", "self", "udp_socket", "create"))
+                self.assertRegex(self.POLICY, rule("allow", "proc_net", "file", "getattr"))
+                # What they try only for a family whose tables the kernel lacks, and never need.
+                self.assertRegex(self.POLICY, rule("dontaudit", "usermodehelper", "file", "read"))
+        # The socket is only made and closed: nothing is sent, bound or connected through it,
+        # and nothing under /proc is opened.
+        for perm in ("bind", "connect", "write", "sendto", "name_bind"):
+            self.assertNotRegex(self.POLICY, rule("allow", r"\S+", "udp_socket", perm))
+        for perm in ("read", "open"):
+            self.assertNotRegex(self.POLICY, rule("allow", "proc_net", "file", perm))
+            self.assertNotRegex(self.POLICY, rule("allow", "usermodehelper", "file", perm))
 
     def test_fr26_the_hals_wait_on_the_daemons_count_of_the_hosts_device_ports(self):
         # The same names on every supported release: the HAL attributes and mediacodec are

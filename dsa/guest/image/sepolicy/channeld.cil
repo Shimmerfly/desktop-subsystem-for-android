@@ -170,9 +170,14 @@
 ; exited, froze or thawed from the cgroup v2 groups Android makes for each
 ; (/sys/fs/cgroup[/apps|/system]/uid_<uid>/pid_<pid>): the daemon lists the uid folders and
 ; watches them, and each process group's cgroup.events, with inotify. Reads and watches only;
-; it writes nothing there.
+; it writes nothing there but the trigger below. inotify_add_watch asks read of what it watches
+; as well as watch (the kernel checks a watch as a read of the file), so without read every
+; cgroup.events watch was refused ("Permission denied"), no freeze, thaw or emptied group was
+; heard, and the pageout fell back to looking at every app every 2 s. The daemon never
+; opens cgroup.events: read is for the watch. Every file of the hierarchy is cgroup_v2, so the
+; read cannot be given to cgroup.events alone.
 (allow dsa_channeld cgroup_v2 (dir (search read open getattr watch)))
-(allow dsa_channeld cgroup_v2 (file (getattr watch)))
+(allow dsa_channeld cgroup_v2 (file (getattr watch read)))
 ;
 ; A process that stays unfrozen and runs where it is (a binder call or an alarm wakes it) does
 ; none of the above, so the pageout also arms a CPU stall trigger ("some 1 2000000") on each app
@@ -395,8 +400,9 @@
 ; vendor.dsa.dns changes (dsa-channeld.rc). It reads the property and runs iptables and
 ; ip6tables (system files) to fill or empty its own nat chain, dsa_dns. Those programs change
 ; the packet filter through a raw socket, which needs net_admin and net_raw, and wait on the
-; packet filter's lock file (/system/etc/xtables.lock) so they never race netd. Nothing else
-; is granted: the domain touches no file but those it runs and that lock.
+; packet filter's lock file (/system/etc/xtables.lock) so they never race netd. Besides the
+; UDP socket and the look at /proc below, nothing else is granted: the domain touches no file
+; but those it runs, that lock and that one /proc entry.
 (type dsa_dns_redirect)
 (roletype object_r dsa_dns_redirect)
 (typeattributeset domain (dsa_dns_redirect))
@@ -416,9 +422,23 @@
 (allow dsa_dns_redirect self (rawip_socket (create getopt setopt read write)))
 ; The programs' standard streams are pipes the helper reads their errors from.
 (allow dsa_dns_redirect self (fifo_file (read write getattr ioctl)))
+; iptables reads every port it is given ("--dport 53", "--to-ports 5553") through getaddrinfo,
+; numbers too, and bionic's getaddrinfo without a host name first makes a UDP socket of each
+; family, and closes it at once, to learn which families the kernel has. Refused, every rule
+; with a port failed ('Port "53" does not resolve to anything'), so the chain stayed empty and
+; OUTPUT never jumped to it. The socket is only made: nothing is sent or bound.
+(allow dsa_dns_redirect self (udp_socket (create)))
+; Before it would load a family's table module, iptables looks whether the kernel lists the
+; family's tables (/proc/<pid>/net/ip_tables_names and ip6_tables_names, labelled proc_net).
+; This kernel has them built in, so the look finds them and iptables goes on without a module.
+(allow dsa_dns_redirect proc_net (file (getattr)))
 ; iptables asks the kernel to load a table's module first, which this kernel has built in.
 (dontaudit dsa_dns_redirect self (capability (sys_module)))
 (dontaudit dsa_dns_redirect kernel (system (module_request)))
+; Only when that look fails (a family whose tables the kernel lacks, which the helper reports and
+; skips) does iptables read the modprobe program's path from /proc/sys/kernel/modprobe to run it.
+; Nothing in this domain loads a module, so the read is refused without a log line.
+(dontaudit dsa_dns_redirect usermodehelper (file (read open getattr)))
 ; The memory report: dsa-channeld --memory-report, which init runs as root while developer
 ; mode is on and the shell asks, or when the daemon asks for the host's diagnostics
 ; (vendor.dsa.memory.report, dsa-channeld.rc). It reads what the guest kernel's memory is

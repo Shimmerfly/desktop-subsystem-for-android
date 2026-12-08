@@ -4,13 +4,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.os.BatteryManager
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.agent.power.Battery
-import io.github.thisisthepy.dsa.agent.power.BatteryStatus
 import io.github.thisisthepy.dsa.agent.power.DevicePower
 
 /**
@@ -19,11 +16,14 @@ import io.github.thisisthepy.dsa.agent.power.DevicePower
  *
  * The screen goes off and on through PowerManager.goToSleep and wakeUp, and battery saver
  * through setPowerSaveModeEnabled; none is in the SDK, so they are called by reflection.
- * The device idle controller has no binder method that forces deep idle, and the battery
- * service none that sets the battery, so the agent runs their shell commands
- * (`deviceidle force-idle`, `battery set ...`, `activity kill-all`) over binder, as `dumpsys` and `cmd` do. Both
- * work on a user build: they check the caller's permission, not that it is the shell. The
- * guest's SELinux policy lets system_server use the descriptors such a call hands it.
+ * The device idle controller has no binder method that forces deep idle, so the agent runs
+ * its shell commands (`deviceidle force-idle`, and `activity kill-all`) over binder, as
+ * `dumpsys` and `cmd` do. They work on a user build: they check the caller's permission, not
+ * that it is the shell. The guest's SELinux policy lets system_server use the descriptors such
+ * a call hands it.
+ *
+ * The battery is never set here: the health HAL reports it, and the battery service follows the
+ * HAL only until something runs its `battery set` command.
  */
 class AndroidDevicePower(private val context: Context, private val log: Log) : DevicePower {
     private val powerManager = context.getSystemService(PowerManager::class.java)
@@ -78,24 +78,6 @@ class AndroidDevicePower(private val context: Context, private val log: Log) : D
             IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED),
             Context.RECEIVER_NOT_EXPORTED,
         )
-    }
-
-    override fun setBattery(battery: Battery) {
-        val status = when (battery.status) {
-            BatteryStatus.UNKNOWN -> BatteryManager.BATTERY_STATUS_UNKNOWN
-            BatteryStatus.CHARGING -> BatteryManager.BATTERY_STATUS_CHARGING
-            BatteryStatus.DISCHARGING -> BatteryManager.BATTERY_STATUS_DISCHARGING
-            BatteryStatus.NOT_CHARGING -> BatteryManager.BATTERY_STATUS_NOT_CHARGING
-            BatteryStatus.FULL -> BatteryManager.BATTERY_STATUS_FULL
-        }
-        // Each `set` stops the battery service from following the device's own measurements,
-        // which a VM does not have, until a `battery reset`.
-        shell("battery", "set", "present", if (battery.present) "1" else "0")
-        shell("battery", "set", "level", battery.percent.toString())
-        shell("battery", "set", "status", status.toString())
-        shell("battery", "set", "usb", "0")
-        shell("battery", "set", "wireless", "0")
-        shell("battery", "set", "ac", if (battery.acOnline) "1" else "0")
     }
 
     override fun setPowerSaver(on: Boolean) {

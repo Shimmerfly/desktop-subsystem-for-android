@@ -1064,8 +1064,9 @@ pub struct TasksShown {
     #[prost(int32, repeated, tag = "1")]
     pub task_ids: ::prost::alloc::vec::Vec<i32>,
 }
-/// Host to guest: the host computer's power, which the agent makes the guest's battery state
-/// match. Sent once after the connection opens, when the host knows it, and on each change.
+/// Host to guest: the host computer's power. The guest's health HAL reports it as the battery,
+/// and the agent follows its battery saver. Sent once after the connection opens, when the host
+/// knows it, and on each change.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PowerState {
     /// Whether the host runs on AC power; false while it runs on its battery.

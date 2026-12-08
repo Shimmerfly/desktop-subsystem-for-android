@@ -31,6 +31,11 @@ that subscribes later, so a restarted `dsa-health` knows it at once. A host with
 and the time before the host has said, read as a full battery on AC power. Each change reaches
 the battery service through its callback.
 
+`dsa-health` is the guest's only source of the battery. Nothing else sets it: the battery
+service's `battery set` command would stop the service from following the HAL until a
+`battery reset`. The agent hears the same `PowerState` and follows only its battery saver, which
+the health HAL has no way to turn on or off.
+
 ## Building and testing
 
 - `build.sh [scratch] [out]` fetches the pinned AIDL definitions, binder headers and protobuf
