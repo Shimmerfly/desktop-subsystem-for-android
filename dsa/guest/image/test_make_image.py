@@ -11271,6 +11271,34 @@ class HostDnsTests(unittest.TestCase):
         self.assertIn(make_image.DNS_PROPERTY_CONTEXT,
                       make_image.update_vendor_property_contexts("").splitlines())
 
+    def test_fr28_iptables_in_the_redirects_domain_may_read_a_port_and_find_the_kernels_tables(self):
+        # Development build 85: Android's iptables and ip6tables read "--dport 53" and
+        # "--to-ports 5553" through getaddrinfo, which makes a UDP socket of each family first.
+        # The domain could not make one, every rule with a port failed ('Port "53" does not
+        # resolve to anything'), the chain stayed empty and OUTPUT never jumped to it, so the
+        # guest asked its network's DNS servers. Their look for the kernel's tables
+        # (/proc/<pid>/net/ip_tables_names, proc_net) was refused too, which sent them reading
+        # the modprobe path. proc_net and usermodehelper are AOSP's public types on Android 16
+        # and 17 alike (system/sepolicy public/file.te of android16-release and
+        # android17-release), and the steps name a port on every release.
+        def rule(kind, target, cls, perm):
+            return rf"\({kind}\s+dsa_dns_redirect\s+{target}\s+\(\s*{cls}\s+\([^)]*\b{perm}\b"
+
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        for android in supported["supported_majors"]:
+            with self.subTest(android=android):
+                self.assertRegex(self.POLICY, rule("allow", "self", "udp_socket", "create"))
+                self.assertRegex(self.POLICY, rule("allow", "proc_net", "file", "getattr"))
+                # What they try only for a family whose tables the kernel lacks, and never need.
+                self.assertRegex(self.POLICY, rule("dontaudit", "usermodehelper", "file", "read"))
+        # The socket is only made and closed: nothing is sent, bound or connected through it,
+        # and nothing under /proc is opened.
+        for perm in ("bind", "connect", "write", "sendto", "name_bind"):
+            self.assertNotRegex(self.POLICY, rule("allow", r"\S+", "udp_socket", perm))
+        for perm in ("read", "open"):
+            self.assertNotRegex(self.POLICY, rule("allow", "proc_net", "file", perm))
+            self.assertNotRegex(self.POLICY, rule("allow", "usermodehelper", "file", perm))
+
     def test_fr26_the_hals_wait_on_the_daemons_count_of_the_hosts_device_ports(self):
         # The same names on every supported release: the HAL attributes and mediacodec are
         # AOSP's public policy on Android 16 and 17 alike, and the property is the image's own.
