@@ -1,37 +1,12 @@
 package io.github.thisisthepy.dsa.agent.power
 
-/** The guest's battery as the agent sets it: the host computer's, as the host reported it. */
-data class Battery(
-    /** Whether the device is on AC power. */
-    val acOnline: Boolean,
-    /** Whether the device has a battery. */
-    val present: Boolean,
-    /** The battery's charge, from 0 to 100. */
-    val percent: Int,
-    /** Whether the battery is charging. */
-    val charging: Boolean,
-) {
-    /** The status the battery service reports for this battery. */
-    val status: BatteryStatus
-        get() = when {
-            !present -> BatteryStatus.UNKNOWN
-            charging -> BatteryStatus.CHARGING
-            acOnline && percent >= 100 -> BatteryStatus.FULL
-            acOnline -> BatteryStatus.NOT_CHARGING
-            else -> BatteryStatus.DISCHARGING
-        }
-}
-
-/** The battery service's status, as `BatteryManager.EXTRA_STATUS` reports it. */
-enum class BatteryStatus {
-    UNKNOWN,
-    CHARGING,
-    DISCHARGING,
-    NOT_CHARGING,
-    FULL,
-}
-
-/** The framework's power controls the agent uses: the screen, Doze and the battery. */
+/**
+ * The framework's power controls the agent uses: the screen, Doze and battery saver.
+ *
+ * The battery itself is not among them. The guest's health HAL (dsa-health) is the device's
+ * battery: it reports the host's power to Android's battery service, which follows it. A second
+ * writer would stop the battery service from following the HAL (its `battery set` command does).
+ */
 interface DevicePower {
     /** Turns the display off, as the power button does. */
     fun screenOff()
@@ -53,9 +28,6 @@ interface DevicePower {
 
     /** Calls [onChange], on any thread, whenever the device enters or leaves deep idle. */
     fun listenIdle(onChange: () -> Unit)
-
-    /** Makes the battery service report [battery] instead of what the device measures. */
-    fun setBattery(battery: Battery)
 
     /** Turns battery saver on or off. */
     fun setPowerSaver(on: Boolean)
@@ -79,7 +51,6 @@ interface DevicePower {
             override fun killCachedApps() = Unit
             override fun isDeviceIdle() = false
             override fun listenIdle(onChange: () -> Unit) = Unit
-            override fun setBattery(battery: Battery) = Unit
             override fun setPowerSaver(on: Boolean) = Unit
             override fun setRefreshRate(hz: Int) = Unit
             override fun setTime(unixTimeMillis: Long) = Unit

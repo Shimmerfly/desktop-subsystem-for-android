@@ -8071,7 +8071,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 # The camera HAL reaches the host's camera port.
                 plat_patched += "\n" + CAMERA_POLICY.read_text()
             if agent_payload is not None:
-                # What the agent needs to put the guest into Doze and set its battery.
+                # What the agent needs to put the guest into Doze.
                 plat_patched += "\n" + AGENT_POLICY.read_text()
             # DSA's rules for platform_app hold for Android 17's per-SDK app domains too.
             base = len(narrow_vsock_neverallows(plat_orig).rstrip())

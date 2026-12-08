@@ -2209,9 +2209,16 @@ class ImageLayoutTests(unittest.TestCase):
         manifest = (make_image.REPO / "dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
         self.assertIn('android.permission.WRITE_EXTERNAL_STORAGE', manifest)
 
-    def test_fr10_the_agent_may_put_the_guest_into_doze_and_set_its_battery(self):
-        # The agent calls the deviceidle and battery shell commands over binder, handing
-        # system_server the descriptors the commands write to.
+    def test_fr10_the_agent_may_put_the_guest_into_doze_and_leaves_the_battery_to_the_health_hal(self):
+        # The agent calls the deviceidle shell command over binder, handing system_server the
+        # descriptors the command writes to. It never calls the battery service: the guest's
+        # battery is the health HAL's, and the battery service stops following the HAL once
+        # anything runs its `battery set` command. Until Development build 85 the agent ran it
+        # on every power frame, so the guest's battery had two writers.
+        sources = make_image.REPO / "dsa/guest/agent/src/main"
+        for source in sources.rglob("*.kt"):
+            with self.subTest(source=source.name):
+                self.assertNotRegex(source.read_text(), r'\b(?:serviceShell|shell)\(\s*"battery"')
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = self._target_files_with_system_ext(root)
@@ -2224,7 +2231,7 @@ class ImageLayoutTests(unittest.TestCase):
             with zipfile.ZipFile(modified) as archive:
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertIn("(allow platform_app deviceidle_service (service_manager (find)))", policy)
-                self.assertIn("(allow platform_app battery_service (service_manager (find)))", policy)
+                self.assertNotIn("(allow platform_app battery_service (service_manager (find)))", policy)
                 self.assertIn("(allow system_server platform_app (fd (use)))", policy)
                 self.assertIn("(allow system_server platform_app (fifo_file (write getattr)))", policy)
 

@@ -12,8 +12,13 @@ import io.github.thisisthepy.dsa.control.v1.PowerState
  * Doze never starts by itself: the host says when no task window is shown, and the agent
  * turns the display off and forces the device into deep idle. When the host says a window is
  * shown again, the agent lets the device out of idle and turns the display on. The host's
- * battery and battery saver become the guest's, and the display refreshes at the rate the
- * host says, which its battery saver caps at 60 Hz.
+ * battery saver becomes the guest's, and the display refreshes at the rate the host says,
+ * which its battery saver caps at 60 Hz.
+ *
+ * The host's battery is not the agent's to follow. The guest's health HAL hears the same power
+ * frames and is the device's battery, which Android's battery service follows; a host without
+ * a battery is a full battery on AC power there. The HAL cannot turn battery saver on or off,
+ * so that alone stays here.
  *
  * The agent tells the host whether the device is in deep idle whenever it changes, so the
  * host knows when the guest is dozing. The host takes it not to be when the agent connects.
@@ -122,22 +127,11 @@ class Lifecycle(
         attempt("setting the display's refresh rate") { power.setRefreshRate(hz) }
     }
 
+    /**
+     * Follows the host's battery saver. The battery fields of the frame are the health HAL's:
+     * setting them here as well would stop the battery service from following the HAL.
+     */
     private fun follow(state: PowerState) {
-        val battery = if (state.batteryPresent) {
-            Battery(
-                acOnline = state.acOnline,
-                present = true,
-                percent = state.batteryPercent.coerceIn(0, 100),
-                charging = state.charging,
-            )
-        } else {
-            // A host without a battery runs on mains power, so the guest is a full battery
-            // plugged into AC. Jobs that wait for charging (background dexopt among them) then
-            // run, as they would on a phone left on its charger; a battery that is not there
-            // would leave the battery service's status unknown instead.
-            Battery(acOnline = true, present = true, percent = 100, charging = false)
-        }
-        attempt("setting the battery state") { power.setBattery(battery) }
         attempt("setting battery saver") { power.setPowerSaver(state.powerSaver) }
     }
 

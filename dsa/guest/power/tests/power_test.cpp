@@ -98,6 +98,34 @@ TEST(pr4_a_host_without_a_battery_is_plugged_in_and_full) {
     EXPECT_TRUE(batteryFor(desktop) == batteryFor(std::nullopt));
 }
 
+TEST(fr10_a_host_without_a_battery_is_on_ac_power_even_if_the_host_says_otherwise) {
+    // Windows may not know the AC line of a computer without a battery. The health HAL is the
+    // guest's one battery, so it alone keeps such a host plugged in and full: jobs that wait
+    // for charging, such as background dexopt, run as on a phone left on its charger.
+    HostPower desktop;
+    desktop.acOnline = false;
+    desktop.batteryPresent = false;
+    desktop.batteryPercent = 0;
+    const Battery battery = batteryFor(desktop);
+    EXPECT_TRUE(battery == batteryFor(std::nullopt));
+    EXPECT_TRUE(battery.acOnline);
+    EXPECT_TRUE(battery.present);
+    EXPECT_EQ(battery.level, 100);
+    EXPECT_TRUE(battery.status == BatteryStatus::Full);
+}
+
+TEST(fr10_battery_saver_leaves_the_battery_as_it_is) {
+    // Battery saver is the agent's to follow; the battery the HAL reports does not change with
+    // it, so turning it on or off sends the battery service nothing.
+    for (const HostPower base : {onBattery(57, false), onBattery(40, true), HostPower{}}) {
+        HostPower saving = base;
+        saving.powerSaver = true;
+        HostPower normal = base;
+        normal.powerSaver = false;
+        EXPECT_TRUE(batteryFor(saving) == batteryFor(normal));
+    }
+}
+
 TEST(pr4_a_host_on_its_battery_discharges_at_its_charge) {
     const Battery battery = batteryFor(onBattery(57, false));
     EXPECT_TRUE(!battery.acOnline);

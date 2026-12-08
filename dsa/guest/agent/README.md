@@ -273,15 +273,16 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   the agent sets the guest's time to it with `AlarmManager.setTime` (the privileged
   `SET_TIME` permission), since the guest's clock stood still or drifted while the host slept.
   Before the host sleeps, the control daemon writes the guest's data to disk and answers.
-- **Battery.** The host sends its power (`PowerState`): AC or battery, the charge, whether
-  it charges, battery saver. The agent sets the battery service to it (the `battery set`
-  shell command) and battery saver with it (`PowerManager.setPowerSaveModeEnabled`). A host
-  without a battery is a full battery on AC power (`dumpsys battery`: `AC powered: true`,
-  `present: true`, `status: 5`, `level: 100`), so jobs that wait for charging, such as
-  background dexopt, run. Both shell commands go over binder to
-  the service with the agent's `DEVICE_POWER` permission, which they check; they need no
-  shell or debuggable build. The image's `sepolicy/agent.cil` lets system_server use the
-  descriptors the call hands it.
+- **Battery saver.** The host sends its power (`PowerState`): AC or battery, the charge,
+  whether it charges, battery saver. The agent follows only battery saver
+  (`PowerManager.setPowerSaveModeEnabled`). The battery itself is the guest's health HAL's
+  (`dsa/guest/power`), which hears the same frame and which Android's battery service follows;
+  a host without a battery is a full battery on AC power there. The agent never runs the
+  battery service's `battery set` command, because the service stops following the HAL once
+  anything does. The health HAL cannot turn battery saver on or off, so that part stays here.
+  The `deviceidle` shell command above goes over binder to the service with the agent's
+  `DEVICE_POWER` permission, which it checks; it needs no shell or debuggable build. The
+  image's `sepolicy/agent.cil` lets system_server use the descriptors the call hands it.
 - **Speech and spelling.** The agent is the guest's text-to-speech engine
   (`HostTextToSpeechService`), speech recognition service (`HostRecognitionService`) and spell
   checker (`HostSpellCheckerService`), and makes them the defaults at boot
@@ -913,7 +914,7 @@ The release APK, `build/outputs/apk/release/dsa-agent-release-unsigned.apk`, is 
 | Path | What it is |
 |---|---|
 | `src/main/kotlin/.../agent/` | The agent: task reports, requests, pointer, key and text input, the channel client, the freeform setup, task placement |
-| `src/main/kotlin/.../agent/power/` | The screen, Doze and the battery, as the host asks |
+| `src/main/kotlin/.../agent/power/` | The screen, Doze and battery saver, as the host asks |
 | `src/main/kotlin/.../agent/clipboard/` | The clipboard shared with the host |
 | `src/main/kotlin/.../agent/notifications/` | The notifications shown on the host |
 | `src/main/kotlin/.../agent/background/` | The apps that run in the background, their media sessions, and stopping them |
