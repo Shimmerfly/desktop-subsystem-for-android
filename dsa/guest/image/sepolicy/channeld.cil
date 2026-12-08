@@ -170,9 +170,14 @@
 ; exited, froze or thawed from the cgroup v2 groups Android makes for each
 ; (/sys/fs/cgroup[/apps|/system]/uid_<uid>/pid_<pid>): the daemon lists the uid folders and
 ; watches them, and each process group's cgroup.events, with inotify. Reads and watches only;
-; it writes nothing there.
+; it writes nothing there but the trigger below. inotify_add_watch asks read of what it watches
+; as well as watch (the kernel checks a watch as a read of the file), so without read every
+; cgroup.events watch was refused ("Permission denied"), no freeze, thaw or emptied group was
+; heard, and the pageout fell back to looking at every app every 2 s. The daemon never
+; opens cgroup.events: read is for the watch. Every file of the hierarchy is cgroup_v2, so the
+; read cannot be given to cgroup.events alone.
 (allow dsa_channeld cgroup_v2 (dir (search read open getattr watch)))
-(allow dsa_channeld cgroup_v2 (file (getattr watch)))
+(allow dsa_channeld cgroup_v2 (file (getattr watch read)))
 ;
 ; A process that stays unfrozen and runs where it is (a binder call or an alarm wakes it) does
 ; none of the above, so the pageout also arms a CPU stall trigger ("some 1 2000000") on each app

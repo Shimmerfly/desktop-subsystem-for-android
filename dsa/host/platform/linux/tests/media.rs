@@ -29,7 +29,11 @@
 //!
 //! The test also reads the guest's log for a denial of a media service's shared memory, for
 //! the codec HAL losing a picture because its surface gave it no buffer, and for the composer
-//! failing to copy a picture up to the host.
+//! failing to copy a picture up to the host. And for the control daemon failing to watch an app
+//! process's cgroup (its `cgroup.events`, which says the process froze, thawed or ended): the
+//! probe is an app process that starts after boot, and on Development build 85 SELinux refused
+//! every such watch, so the pageout heard no freeze or thaw and looked at every app every 2 s
+//! instead, with nothing but a log line to say so.
 //!
 //! The root certificate check makes a throwaway root and a server certificate for a test name
 //! of its own ([`CERTIFICATE_HOST`]) signed by it, serves HTTPS with it on the host
@@ -339,6 +343,21 @@ fn denials<'a>(log: &'a str, types: &[&str]) -> Vec<&'a str> {
     log.lines()
         .filter(|line| line.contains("avc:") && line.contains("denied"))
         .filter(|line| types.iter().any(|kind| line.contains(&format!(":{kind}:"))))
+        .collect()
+}
+
+/// The control daemon's failures to watch the apps' cgroups: its own "cannot watch" lines, and
+/// SELinux refusing it anything of the cgroup hierarchy (cgroup_v2).
+fn cgroup_watch_failures(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter(|line| {
+            let refused = line.contains("avc:")
+                && line.contains("denied")
+                && line.contains("scontext=u:r:dsa_channeld:s0")
+                && line.contains("tcontext=u:object_r:cgroup_v2:s0");
+            let unwatched = line.contains("dsa-channeld") && line.contains("cannot watch");
+            refused || unwatched
+        })
         .collect()
 }
 
@@ -1368,6 +1387,22 @@ fn fr26_the_sensors_hal_refused_its_event_queue_is_found_in_the_log() {
     assert_eq!(denials(log, SHARED_MEMORY_TYPES).len(), 1);
 }
 
+#[test]
+fn nfr2_a_refused_watch_of_an_apps_cgroup_events_fails_the_media_check() {
+    // What Development build 85 logged for every app process: the denial, then the daemon's own
+    // line. Neither failed any check.
+    let log = "2026-12-07 14:25:02.800   532   532 I 1003: type=1400 audit(0.0:20): avc:  denied  { read } for  comm=\"dsa-channeld\" name=\"cgroup.events\" dev=\"cgroup2\" ino=5452 scontext=u:r:dsa_channeld:s0 tcontext=u:object_r:cgroup_v2:s0 tclass=file permissive=0\n\
+               2026-12-07 14:27:45.810     0     0 W dsa-channeld: cannot watch /sys/fs/cgroup/apps/uid_10081/pid_3889/cgroup.events: Permission denied (os error 13)\n\
+               2026-12-07 14:27:46.000   702   702 I ActivityManager: Start proc 3889:com.example/u0a81\n";
+    let found = cgroup_watch_failures(log);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[1].contains("cgroup.events"));
+    // Another domain's cgroup denial, and the daemon's other lines, are not this.
+    let other = "avc:  denied  { read } for  comm=\"app\" scontext=u:r:untrusted_app:s0 tcontext=u:object_r:cgroup_v2:s0 tclass=file permissive=0\n\
+                 W dsa-channeld: the pageout of com.example skipped\n";
+    assert!(cgroup_watch_failures(other).is_empty());
+}
+
 fn agent_language_settings() -> (BTreeMap<String, String>, BTreeMap<String, String>) {
     let settings = [
         ("tts_default_synth", AGENT.to_string()),
@@ -2346,6 +2381,12 @@ fn boot_check(check_media: bool, check_root: bool, check_certificates: bool) {
         for line in dsa_config_corrupted(&guest_log) {
             problems.push(format!(
                 "a DSA decoder's configure was refused as corrupted: {line}"
+            ));
+        }
+        for line in cgroup_watch_failures(&guest_log) {
+            problems.push(format!(
+                "the control daemon could not watch an app's cgroup, so it hears no freeze, \
+                 thaw or exit of that process: {line}"
             ));
         }
     }

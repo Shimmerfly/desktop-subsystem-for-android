@@ -559,12 +559,16 @@ class ImageLayoutTests(unittest.TestCase):
                     found += 1
                     for target, cls, *asked in paths[path]:
                         perm = asked[0] if asked else "search" if cls == "dir" else "read"
-                        self.assertRegex(
-                            policy,
-                            rf"\(allow\s+{domain}\s+{target}\s+\(\s*{cls}\s+\([^)]*\b{perm}\b",
-                            f"{where}, but sepolicy/{policy_file} does not let {domain} "
-                            f"{perm} {target} ({cls})",
-                        )
+                        # inotify_add_watch asks read of what it watches as well as watch: with
+                        # watch alone, every cgroup.events watch was refused on Development
+                        # build 85 and no freeze, thaw or emptied group was heard.
+                        for perm in [perm, "read"] if perm == "watch" else [perm]:
+                            self.assertRegex(
+                                policy,
+                                rf"\(allow\s+{domain}\s+{target}\s+\(\s*{cls}\s+\([^)]*\b{perm}\b",
+                                f"{where}, but sepolicy/{policy_file} does not let {domain} "
+                                f"{perm} {target} ({cls})",
+                            )
         self.assertGreaterEqual(found, 5, "the scan found none of the daemon's kernel reads")
 
     # Every folder on the way down to a place on /data the daemon uses, with the label the
