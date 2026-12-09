@@ -441,6 +441,7 @@ jobs:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
         run: bash dsa/guest/sensors/build.sh .scratch .scratch/build-sensors
 
+      # libm.so holds the arc tangent and arc sine of the legacy orientation's angles.
       - name: Verify the sensors HAL links only the platform's C libraries
         id: sensors-verify
         if: ${{ !cancelled() && steps.sensors.outcome == 'success' }}
@@ -449,7 +450,7 @@ jobs:
           readelf -h "$target" | grep -Fq "$GUEST_MACHINE"
           needed=$(readelf -d "$target" | sed -nE 's/.*NEEDED.*\[(.*)\]/\1/p' | sort | xargs)
           echo "needs: $needed"
-          test "$needed" = "libbinder_ndk.so libc.so libdl.so liblog.so"
+          test "$needed" = "libbinder_ndk.so libc.so libdl.so liblog.so libm.so"
 
       - name: Keep the sensors HAL
         if: ${{ !cancelled() && steps.sensors-verify.outcome == 'success' }}
