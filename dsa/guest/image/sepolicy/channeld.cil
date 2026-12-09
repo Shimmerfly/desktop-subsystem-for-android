@@ -173,9 +173,10 @@
 (allow dsa_channeld proc_pressure_mem (file (write)))
 ;
 ; The reclaim sleeps until something can have changed what it decides by, never on a clock: one
-; of the waits is an I/O stall trigger ("some 1 2000000") it writes to /proc/pressure/io and
+; of the waits is an I/O stall trigger ("some 1 10000000") it writes to /proc/pressure/io and
 ; polls for POLLPRI, since cache read back from the disks shows there first. The kernel makes the
-; file writable by everyone (0666) and lets an unprivileged trigger use a two second window.
+; file writable by everyone (0666) and lets an unprivileged trigger use a window that is a
+; multiple of two seconds, up to its longest, ten.
 ; proc_pressure_io is Android's own label for the file (genfs_contexts) in 16 and 17.
 (allow dsa_channeld proc_pressure_io (file (read open getattr write)))
 ;

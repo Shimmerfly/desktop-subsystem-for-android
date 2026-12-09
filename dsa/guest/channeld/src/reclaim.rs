@@ -1903,19 +1903,22 @@ impl ReadFailures {
 }
 
 /// The trigger the reclaim arms on `/proc/pressure/io`: wake it when tasks have waited on the
-/// disk at all (1 microsecond, the least the kernel takes) within 2 seconds.
+/// disk at all (1 microsecond, the least the kernel takes), at most once in 10 seconds.
 ///
 /// The page cache grows only by what is read from or written to a disk, and a read the cache
 /// does not hold makes the reader wait for the disk, which the kernel counts as an I/O stall.
 /// So whenever the cache a trim would take grows, and whenever evicted cache is read back (the
 /// refaults the working set follows), this fires, the system's own processes included (a
 /// compile, the package manager), which the app process events do not cover. While nothing
-/// reads, nothing waits on a disk and it never fires. The kernel signals a trigger at most once
-/// a window, so a guest that reads all the time wakes the reclaim every 2 seconds at most, and
-/// the looks are paced to [`CHECK_INTERVAL`] anyway. The window is 2 seconds because the kernel
-/// takes a trigger from a process without `CAP_SYS_RESOURCE` only on a window that is a multiple
-/// of 2 seconds (Linux 6.5 and later; the guest's kernel is 6.18).
-pub const IO_TRIGGER: &str = "some 1 2000000";
+/// reads, nothing waits on a disk and it never fires. The first wait after a quiet spell fires
+/// at once; after that the kernel signals the trigger at most once a window, so a guest that
+/// reads all the time wakes the reclaim once every 10 seconds. That is the longest window the
+/// kernel takes (`WINDOW_MAX_US` in `kernel/sched/psi.c`), and a multiple of the 2 seconds it
+/// asks of a process without `CAP_SYS_RESOURCE` (Linux 6.5 and later; the guest's kernel is
+/// 6.18). A shorter one buys nothing the reclaim needs: the counts it keeps in looks follow the
+/// time between looks ([`Reclaimer::paced_by_events`]), and a decision that waits on time asks
+/// for its own look ([`Reclaimer::next_due`]).
+pub const IO_TRIGGER: &str = "some 1 10000000";
 
 /// Where the kernel's I/O stall information is.
 pub const PSI_IO: &str = "/proc/pressure/io";

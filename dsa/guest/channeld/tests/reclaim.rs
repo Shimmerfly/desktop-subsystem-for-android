@@ -2193,3 +2193,25 @@ fn nfr1_a_trim_that_would_mostly_be_read_back_waits() {
     assert_eq!(reclaimer.trim_skipped(), None);
     assert_eq!(reclaimer.trim_mib(), 400 - 64);
 }
+
+#[test]
+fn nfr3_the_disk_stall_trigger_wakes_the_reclaim_at_most_once_in_the_longest_window() {
+    use dsa_guest_channeld::reclaim::IO_TRIGGER;
+    // "some <threshold us> <window us>": the first wait on a disk in a quiet guest wakes the
+    // reclaim at once, and a guest that keeps reading wakes it once a window. The kernel takes
+    // windows up to 10 s (WINDOW_MAX_US in kernel/sched/psi.c), and from a process without
+    // CAP_SYS_RESOURCE only multiples of 2 s; 10 s is both, so a busy guest wakes it half as
+    // often as the 5 s pace of the looks, and the counts kept in looks follow the time between
+    // them (nfr3_quiet_looks_the_daemon_did_not_make_lower_the_working_set_target_as_on_the_clock).
+    let parts: Vec<&str> = IO_TRIGGER.split(' ').collect();
+    assert_eq!(parts.len(), 3, "{IO_TRIGGER}");
+    assert_eq!(parts[0], "some");
+    assert_eq!(parts[1], "1", "the least stall the kernel takes");
+    let window: u64 = parts[2].parse().unwrap();
+    assert_eq!(window, 10_000_000, "the longest window the kernel takes");
+    assert_eq!(
+        window % 2_000_000,
+        0,
+        "a window an unprivileged trigger may use"
+    );
+}
