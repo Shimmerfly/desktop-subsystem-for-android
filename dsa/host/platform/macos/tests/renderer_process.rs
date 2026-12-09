@@ -19,7 +19,7 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -177,7 +177,7 @@ impl RendererHandler for Window {
 
 struct WindowManager {
     window: Arc<Window>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     supervisor: Option<thread::JoinHandle<()>>,
 }
 
@@ -210,12 +210,12 @@ impl WindowManager {
             WITH_RENDERER.into(),
             if with_renderer { "1" } else { "0" }.into(),
         ));
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = dsa_transport::Stop::new();
         let supervisor = spawn_supervisor(
             Box::new(launcher),
             Arc::clone(&window) as Arc<dyn RendererHandler>,
             "dsa-wm test".into(),
-            Arc::clone(&stop),
+            stop.clone(),
         )
         .unwrap();
         WindowManager {
@@ -240,7 +240,7 @@ impl WindowManager {
 
 impl Drop for WindowManager {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.stop();
         if let Some(supervisor) = self.supervisor.take() {
             let _ = supervisor.join();
         }
