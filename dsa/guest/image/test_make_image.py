@@ -360,6 +360,9 @@ class ImageLayoutTests(unittest.TestCase):
         "/proc/meminfo": [("proc_meminfo", "file")],
         # Read, and written with the stall trigger the pressure reports wait on.
         "/proc/pressure/memory": [("proc_pressure_mem", "file"), ("proc_pressure_mem", "file", "write")],
+        # Opened read and write for the I/O stall trigger the reclaim sleeps on between looks
+        # (reclaim.rs, PSI_IO and arm_trigger).
+        "/proc/pressure/io": [("proc_pressure_io", "file"), ("proc_pressure_io", "file", "write")],
         "/proc/vmstat": [("proc_vmstat", "file")],
         # The apps' cgroup v2 groups, whose folders are listed and watched, each process group's
         # cgroup.events, which is watched, and its cpu.pressure, opened for writing the CPU stall
@@ -591,6 +594,41 @@ class ImageLayoutTests(unittest.TestCase):
                                 f"{perm} {target} ({cls})",
                             )
         self.assertGreaterEqual(found, 5, "the scan found none of the daemon's kernel reads")
+
+    # What the Android 16 and 17 platform policies say of the stall files the daemon arms its
+    # triggers on: the types, which AOSP's public/file.te declares, and their labels, from its
+    # private/genfs_contexts (system/sepolicy at the commits framework-lock.json pins, 43e4494a
+    # for 16 and e066568e for 17). Both releases carry the same lines.
+    PRESSURE_POLICY_BY_ANDROID = {
+        release: "(type proc_pressure_io)\n(type proc_pressure_mem)\n"
+                 '(genfscon proc "/pressure/io" (u object_r proc_pressure_io ((s0) (s0))))\n'
+                 '(genfscon proc "/pressure/memory" (u object_r proc_pressure_mem ((s0) (s0))))\n'
+        for release in ("16", "17")
+    }
+
+    def test_nfr3_the_daemon_may_arm_its_stall_triggers_on_every_android_release(self):
+        # The reclaim sleeps on an I/O stall trigger and the pressure reports on a memory one.
+        # A rule naming a type a release does not declare stops that release's policy compiling,
+        # and a type other than the one the release labels the file with is refused at the open.
+        here = Path(__file__).parent
+        supported = json.loads((here.parents[1] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.PRESSURE_POLICY_BY_ANDROID),
+                         sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its labels here")
+        policy = self._daemon_policy(here)
+        for release, platform in self.PRESSURE_POLICY_BY_ANDROID.items():
+            for path in ("/proc/pressure/io", "/proc/pressure/memory"):
+                with self.subTest(android=release, path=path):
+                    label = make_image.genfs_label(platform, "proc", path[len("/proc"):])
+                    self.assertIsNotNone(label)
+                    self.assertIn(f"(type {label})", platform)
+                    self.assertEqual({target for target, *_ in self.CHANNELD_KERNEL_PATHS[path]}, {label})
+                    for perm in ("open", "read", "write"):
+                        self.assertRegex(
+                            policy,
+                            rf"\(allow\s+dsa_channeld\s+{label}\s+\(\s*file\s+\([^)]*\b{perm}\b",
+                            f"Android {release}: dsa_channeld may not {perm} {path} ({label})",
+                        )
 
     # Every folder on the way down to a place on /data the daemon uses, with the label the
     # Android 16 and 17 file_contexts give it. /data/media is media_userdir_file, not the

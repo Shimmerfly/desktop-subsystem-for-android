@@ -167,6 +167,8 @@ fn fr22_an_agent_that_starts_after_the_host_spoke_hears_the_title_bar_band_at_ea
                     height,
                     start_width: 96,
                     end_width: 276,
+                    // 0: an app that draws its own title bar gets the same band.
+                    app_drawn_height: 0,
                 }],
             },
         ))
