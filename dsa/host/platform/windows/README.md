@@ -877,13 +877,18 @@ What keeps the number small:
 - `dsa-wm` empties its working set 30 seconds after the last task window closes, and logs
   how much it held. Memory it touches again comes back by itself.
 - While no app window is open (shown or minimized), the service empties the working set of the
-  VM's `vmmem` process every minute, starting a minute after the last window closed, so the
-  guest has freed what it can by itself first. Android keeps running; what it touches again
-  comes back by itself, and what it does not goes to the page file. A window that opens stops
-  it at once. The log has one `idle VM trim:` line for each trim, with the VM's private working
-  set before and after it, what came back by the next trim and how much Windows wrote to its
-  page file meanwhile (the system's `Pages Output` count, for all processes), and a summary
-  every five minutes with the average.
+  VM's `vmmem` process each time the guest settles, and at no other time: when Android goes
+  into Doze or ends a Doze maintenance window, when the guest reports calm memory after giving
+  some back (a reclaim or trim, an app ending, a woken background app paged out again, a zram
+  writeback), when a wake that an alarm or a push began in Doze ends there (Android's power
+  manager lets go of its last wake lock, and the agent says so), and when the guest is frozen. It does not empty it the moment the last window
+  closes, so the guest frees what it can by itself first. Android keeps running; what it
+  touches again comes back by itself, and what it does not goes to the page file. A window that
+  opens stops it at once. The log has one `idle VM trim:` line for each trim, with what it
+  followed, the VM's private working set before and after it, what came back by the next trim
+  or the window and how much Windows wrote to its page file meanwhile (the system's
+  `Pages Output` count, for all processes), and a summary when a window opens or the VM stops,
+  with how many trims each event caused.
 
 ### Direct-mapped read-only disks
 

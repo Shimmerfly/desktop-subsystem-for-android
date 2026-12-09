@@ -668,6 +668,17 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.DeviceIdle getDeviceIdle();
 
   /**
+   * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+   * @return Whether the dozeWakeEnded field is set.
+   */
+  boolean hasDozeWakeEnded();
+  /**
+   * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+   * @return The dozeWakeEnded.
+   */
+  io.github.thisisthepy.dsa.control.v1.DozeWakeEnded getDozeWakeEnded();
+
+  /**
    * <code>.dsa.control.v1.HostMemory host_memory = 43;</code>
    * @return Whether the hostMemory field is set.
    */

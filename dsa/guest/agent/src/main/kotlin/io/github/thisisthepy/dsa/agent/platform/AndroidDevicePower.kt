@@ -80,6 +80,25 @@ class AndroidDevicePower(private val context: Context, private val log: Log) : D
         )
     }
 
+    /**
+     * The guest's power manager (framework patch 0029) tells the agent each time a wake that
+     * began in deep idle ends there, with a broadcast to the agent's package that only a holder of
+     * DEVICE_POWER receives. The receiver takes it from the system alone: it is not exported, and
+     * the sender must hold DEVICE_POWER too. On a framework without the patch nothing comes.
+     */
+    override fun listenDozeWakeEnded(onEnded: () -> Unit) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = onEnded()
+        }
+        context.registerReceiver(
+            receiver,
+            IntentFilter(ACTION_DOZE_WAKE_ENDED),
+            DEVICE_POWER,
+            null,
+            Context.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
     override fun setPowerSaver(on: Boolean) {
         PowerManager::class.java.getMethod("setPowerSaveModeEnabled", Boolean::class.javaPrimitiveType)
             .invoke(powerManager, on)
@@ -131,6 +150,9 @@ class AndroidDevicePower(private val context: Context, private val log: Log) : D
         const val WAKE_REASON_APPLICATION = 2
         const val WAKE_DETAILS = "io.github.thisisthepy.dsa.agent:window shown"
         const val IDLE_WAIT_MILLIS = 3000L
+        /** What framework patch 0029 sends, and the permission its receiver must hold. */
+        const val ACTION_DOZE_WAKE_ENDED = "io.github.thisisthepy.dsa.agent.action.DOZE_WAKE_ENDED"
+        const val DEVICE_POWER = "android.permission.DEVICE_POWER"
         // Settings.System.MIN_REFRESH_RATE and PEAK_REFRESH_RATE, hidden from the SDK.
         const val MIN_REFRESH_RATE = "min_refresh_rate"
         const val PEAK_REFRESH_RATE = "peak_refresh_rate"

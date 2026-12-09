@@ -220,6 +220,41 @@ impl fmt::Display for SessionState {
     }
 }
 
+/// What the guest says that tells whether it has settled after touching its memory, for
+/// whoever empties an idle VM's working set ([`Session::watch_guest_idle`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GuestIdleEvent {
+    /// Whether the guest's device is in deep idle (Doze), as its agent says. It goes into it
+    /// once its screen is off, leaves it for each maintenance window while it dozes (deferred
+    /// jobs and syncs run then) and goes back into it when the window ends. It is out of it
+    /// once the screen comes on, the agent goes, or the guest starts again.
+    DeepIdle(bool),
+    /// The guest's control daemon reported its memory. It does so after each thing that gave
+    /// memory back (its reclaims and trims, an app's processes ending, an app woken in the
+    /// background paged back out, a zram writeback run), and while tasks wait on memory.
+    /// `stall_percent` is the share of the last 10 seconds some task waited for memory.
+    MemoryReported { stall_percent: f64 },
+    /// A wake that began while the guest's device was in deep idle (an alarm, a push) ended
+    /// there: its power manager let go of the last wake lock, as its agent says. Said once per
+    /// such wake, at its end; not for a wake that began outside deep idle or ended in a
+    /// maintenance window, whose end is a `DeepIdle(true)`.
+    DozeWakeEnded,
+}
+
+/// Whether the guest's device is in deep idle now, and what the guest says from now on
+/// ([`Session::watch_guest_idle`]).
+pub struct GuestIdleWatch {
+    pub deep_idle: bool,
+    pub events: crate::queue::Receiver<GuestIdleEvent>,
+}
+
+/// Who hears what the guest says about its idleness, and whether its device is in deep idle.
+#[derive(Default)]
+struct GuestIdleHub {
+    deep_idle: bool,
+    watchers: Vec<crate::queue::Sender<GuestIdleEvent>>,
+}
+
 /// Why a session is not running, or why stopping it went wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StopReason {
@@ -962,6 +997,8 @@ struct Shared {
     clip_watchers: Mutex<Vec<crate::queue::Sender<clipboard::Clip>>>,
     /// Who plays the rumble effects the guest's apps play on the host's controllers.
     rumble_watchers: Mutex<Vec<crate::queue::Sender<GamepadRumble>>>,
+    /// Who hears whether the guest dozes and what it reports of its memory.
+    guest_idle: Mutex<GuestIdleHub>,
     /// Who hears of the guest's notifications.
     notification_watchers: Mutex<Vec<crate::queue::Sender<NotificationEvent>>>,
     /// Who prints the documents the guest prints.
@@ -1721,6 +1758,16 @@ impl Shared {
             .retain(|watcher| watcher.send(rumble).is_ok());
     }
 
+    /// Hands what the guest said about its idleness to every watcher still listening, and keeps
+    /// whether its device is in deep idle for the watches that begin later.
+    fn publish_guest_idle(&self, event: GuestIdleEvent) {
+        let mut hub = self.guest_idle.lock().unwrap_or_else(|e| e.into_inner());
+        if let GuestIdleEvent::DeepIdle(idle) = event {
+            hub.deep_idle = idle;
+        }
+        hub.watchers.retain(|watcher| watcher.send(event).is_ok());
+    }
+
     /// Hands what the guest copied to every clipboard watcher still listening: text to the
     /// watchers of text and of clips, an image to the watchers of clips.
     fn publish_clipboard(&self, clip: &clipboard::Clip) {
@@ -1960,6 +2007,7 @@ impl Session {
             clipboard_watchers: Mutex::new(Vec::new()),
             clip_watchers: Mutex::new(Vec::new()),
             rumble_watchers: Mutex::new(Vec::new()),
+            guest_idle: Mutex::new(GuestIdleHub::default()),
             notification_watchers: Mutex::new(Vec::new()),
             print_watchers: Mutex::new(Vec::new()),
             print_owners: Mutex::new(HashMap::new()),
@@ -3434,6 +3482,24 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .push(tx);
         rx
+    }
+
+    /// Whether the guest's device is in deep idle now, and from now on each change of that, each
+    /// report of the guest's memory and each wake in deep idle that ended
+    /// ([`GuestIdleEvent`]). The watch lasts across restarts
+    /// of the guest; a guest that starts again is out of deep idle until its agent says.
+    pub fn watch_guest_idle(&self) -> GuestIdleWatch {
+        let (tx, events) = crate::queue::channel();
+        let mut hub = self
+            .shared
+            .guest_idle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        hub.watchers.push(tx);
+        GuestIdleWatch {
+            deep_idle: hub.deep_idle,
+            events,
+        }
     }
 
     /// Says that the host is about to sleep (sleep, hibernate or modern standby). A running
@@ -7109,7 +7175,7 @@ impl Worker {
         }
         if !self.screen_on {
             self.screen_on = true;
-            self.guest_is_idle = false;
+            self.set_guest_idle(false);
             self.stall_doze = None;
             self.send_body(Body::ScreenState(control::ScreenState { on: true }));
         }
@@ -7635,7 +7701,23 @@ impl Worker {
     /// windows while it dozes; the session stays `Dozing` through them, and leaves it only
     /// when the screen comes on.
     fn guest_idle(&mut self, idle: bool) {
-        self.guest_is_idle = idle;
+        // The state first, so a watcher that hears of deep idle finds the session dozing.
+        self.doze_on_idle(idle);
+        self.set_guest_idle(idle);
+    }
+
+    /// Records whether the guest's device is in deep idle, and tells the watchers of
+    /// [`Session::watch_guest_idle`] each time that changes.
+    fn set_guest_idle(&mut self, idle: bool) {
+        if self.guest_is_idle != idle {
+            self.guest_is_idle = idle;
+            self.shared
+                .publish_guest_idle(GuestIdleEvent::DeepIdle(idle));
+        }
+    }
+
+    /// The session becomes `Dozing` once the guest is in deep idle with its screen off.
+    fn doze_on_idle(&mut self, idle: bool) {
         if idle && !self.screen_on && self.state() == SessionState::Active {
             self.dozing_since = Some(Instant::now());
             self.shared.set(SessionState::Dozing, None);
@@ -7661,7 +7743,7 @@ impl Worker {
         // The jobs of the agent that was there end with it.
         self.end_print_jobs();
         // A new agent takes the screen to be on, so what the last one said of Doze is over.
-        self.guest_is_idle = false;
+        self.set_guest_idle(false);
         self.stall_doze = None;
         if boot.agent_connected {
             self.agent_lost_at = None;
@@ -7978,7 +8060,7 @@ impl Worker {
         self.agent_connected = false;
         self.agent_lost_at = None;
         self.prerequisite_missing = None;
-        self.guest_is_idle = false;
+        self.set_guest_idle(false);
         self.stall_doze = None;
         self.frozen_at = None;
         if !self.wait_for_prerequisite() {
@@ -8842,9 +8924,17 @@ impl Worker {
                     .memory_moment(crate::power::MemoryMoment::GuestMemoryReport);
             }
             Some(Body::GuestMemoryPressure(pressure)) => {
-                self.guest_memory_pressure(GuestPressure::from_control(&pressure))
+                let pressure = GuestPressure::from_control(&pressure);
+                self.shared
+                    .publish_guest_idle(GuestIdleEvent::MemoryReported {
+                        stall_percent: pressure.stall_percent,
+                    });
+                self.guest_memory_pressure(pressure)
             }
             Some(Body::DeviceIdle(idle)) => self.guest_idle(idle.idle),
+            Some(Body::DozeWakeEnded(_)) => self
+                .shared
+                .publish_guest_idle(GuestIdleEvent::DozeWakeEnded),
             Some(Body::GuestSleepReady(_)) => self.guest_sleep_ready(),
             Some(Body::GuestDiskSpace(space)) => self.guest_disk_space(space),
             Some(Body::OpenLink(link)) => self.guest_link(link.url),

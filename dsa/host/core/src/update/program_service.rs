@@ -1272,6 +1272,9 @@ impl UserAndroid for WithProgramStatus {
     fn watch_tasks(&self) -> Option<TaskWatch> {
         self.android.watch_tasks()
     }
+    fn watch_guest_idle(&self) -> Option<crate::session::GuestIdleWatch> {
+        self.android.watch_guest_idle()
+    }
     fn watch_log(&self, filter: crate::guest_log::LogFilter) -> Option<crate::guest_log::LogWatch> {
         self.android.watch_log(filter)
     }
