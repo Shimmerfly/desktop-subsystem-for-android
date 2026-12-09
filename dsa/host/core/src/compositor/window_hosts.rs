@@ -167,12 +167,15 @@ pub enum ToHost {
     },
     /// Whether the app draws its own title bar, and where its controls are in the band, in
     /// client pixels; or (`below`) that the app starts below the title bar, so the window
-    /// paints its band itself and the app draws nothing of its own there.
+    /// paints its band itself and the app draws nothing of its own there. `forced`, only with
+    /// `app_drawn`: the app has the title bar contract forced on it, so the window draws no
+    /// icon cell.
     CaptionMode {
         task_id: i32,
         app_drawn: bool,
         interactive: Vec<Bounds>,
         below: bool,
+        forced: bool,
     },
     /// Whether the title bar shows a back arrow in the place of the app's icon.
     CaptionBack {
@@ -859,11 +862,13 @@ impl WindowHosts {
                 app_drawn,
                 interactive,
                 below,
+                forced,
             } => self.forward(ToHost::CaptionMode {
                 task_id: *task_id,
                 app_drawn: *app_drawn,
                 interactive: interactive.clone(),
                 below: *below,
+                forced: *forced,
             }),
             WindowChange::CaptionBack { task_id, back } => self.forward(ToHost::CaptionBack {
                 task_id: *task_id,
@@ -1397,12 +1402,14 @@ pub fn to_wire(message: &ToHost) -> Body {
             app_drawn,
             interactive,
             below,
+            forced,
         } => {
             use dsa_protocol::window_host::types::{ClientRect, SetCaptionMode};
             Body::SetCaptionMode(SetCaptionMode {
                 task_id,
                 below,
                 app_drawn,
+                forced,
                 interactive: interactive
                     .iter()
                     .map(|area| ClientRect {
@@ -1591,6 +1598,8 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             } else {
                 Vec::new()
             },
+            // The contract counts only while the app draws in the band.
+            forced: set.forced && set.app_drawn && !set.below,
         },
         Body::SetCaptionBack(set) => ToHost::CaptionBack {
             task_id: set.task_id,
@@ -1679,6 +1688,7 @@ pub fn report_to_wire(report: &FromHost) -> Body {
                 height: band.height,
                 start_width: band.start_width,
                 end_width: band.end_width,
+                app_drawn_height: band.app_drawn_height,
             })
         }
         FromHost::MenuChosen { task_id, action } => {
@@ -1773,6 +1783,7 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
                 height: caption.height,
                 start_width: caption.start_width,
                 end_width: caption.end_width,
+                app_drawn_height: caption.app_drawn_height,
             },
         },
         Body::MenuChosen(ref chosen) => {
@@ -2534,18 +2545,28 @@ mod tests {
                     bottom: 31,
                 }],
                 below: false,
+                forced: false,
             },
             ToHost::CaptionMode {
                 task_id: 10,
                 app_drawn: false,
                 interactive: Vec::new(),
                 below: false,
+                forced: false,
             },
             ToHost::CaptionMode {
                 task_id: 12,
                 app_drawn: false,
                 interactive: Vec::new(),
                 below: true,
+                forced: false,
+            },
+            ToHost::CaptionMode {
+                task_id: 13,
+                app_drawn: true,
+                interactive: Vec::new(),
+                below: false,
+                forced: true,
             },
             ToHost::CaptionBack {
                 task_id: 11,
@@ -2624,6 +2645,7 @@ mod tests {
                     height: 62,
                     start_width: 80,
                     end_width: 276,
+                    app_drawn_height: 69,
                 },
             },
             FromHost::MenuChosen {

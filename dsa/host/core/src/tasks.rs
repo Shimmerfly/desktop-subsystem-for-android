@@ -90,6 +90,10 @@ pub struct Task {
     /// the task started: the guest gives it no top inset to handle, and the window paints
     /// its band itself.
     pub below_title_bar: bool,
+    /// Whether the task's app has the title bar contract forced on it, as the guest settled it
+    /// when the task started: the app draws in the band although it never asked, and cannot
+    /// know where an icon cell would be, so the window draws none.
+    pub title_bar_contract_forced: bool,
 }
 
 /// An app overlay window: a window an app adds over other apps with Android's "display over
@@ -449,13 +453,15 @@ pub struct TaskWatch {
 
 /// The title bar band a task window shows at one density, in that density's pixels: its
 /// height, how far the icon's cell reaches in from its left end and the caption buttons from
-/// its right end ([`TaskRequest::CaptionGeometry`]).
+/// its right end, and its height while the task's app draws its own title bar
+/// ([`TaskRequest::CaptionGeometry`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DensityCaption {
     pub density_dpi: u32,
     pub height: u32,
     pub start_width: u32,
     pub end_width: u32,
+    pub app_drawn_height: u32,
 }
 
 /// What the host asks of the guest about its tasks.
@@ -526,11 +532,14 @@ pub enum TaskRequest {
     /// task gets a top system bar inset of that height. 0 removes it. `start_width` and
     /// `end_width` are how far the window's icon and its caption buttons reach into the band
     /// from its left and right ends, which an app drawing its own title bar keeps clear.
+    /// `app_drawn_height` is the band's height while the task's app draws its own title bar,
+    /// which the guest gives such a task instead of `height`.
     SetCaption {
         task_id: i32,
         height: u32,
         start_width: u32,
         end_width: u32,
+        app_drawn_height: u32,
     },
     /// Where the task's window shows a clear full screen request of its app: with
     /// `in_window`, a task that leaves freeform for fullscreen is put back in freeform at the
@@ -595,8 +604,13 @@ impl TaskRequest {
                 bands
                     .iter()
                     .map(|band| format!(
-                        "{} pixels high at {} dpi, its icon {} and its buttons {} in",
-                        band.height, band.density_dpi, band.start_width, band.end_width
+                        "{} pixels high ({} where the app draws it) at {} dpi, its icon {} and \
+                         its buttons {} in",
+                        band.height,
+                        band.app_drawn_height,
+                        band.density_dpi,
+                        band.start_width,
+                        band.end_width
                     ))
                     .collect::<Vec<_>>()
                     .join("; ")
@@ -657,8 +671,14 @@ impl TaskRequest {
                 density_dpi,
             } => format!("draw overlay {overlay_id} at {density_dpi} dpi"),
             TaskRequest::SetCaption {
-                task_id, height, ..
-            } => format!("give task {task_id} a title bar inset of {height} pixels"),
+                task_id,
+                height,
+                app_drawn_height,
+                ..
+            } => format!(
+                "give task {task_id} a title bar inset of {height} pixels, {app_drawn_height} \
+                 where its app draws the title bar"
+            ),
             TaskRequest::SetFullScreen {
                 task_id,
                 in_window: true,
@@ -1405,6 +1425,7 @@ mod tests {
             height,
             start_width: 0,
             end_width: 0,
+            app_drawn_height: 69,
         };
         let requests = vec![
             caption(1, 31),
@@ -1418,7 +1439,7 @@ mod tests {
         );
         assert_eq!(
             caption(3, 62).describe(),
-            "give task 3 a title bar inset of 62 pixels"
+            "give task 3 a title bar inset of 62 pixels, 69 where its app draws the title bar"
         );
     }
 

@@ -509,6 +509,23 @@ pub const DESKTOP_CAPTION_APPS: &[&str] = &[
     "org.chromium.chrome",
 ];
 
+/// The two parts of the least height of the title bar band over an app that draws its own
+/// title bar, in dp at the density the task draws at: the tab strip of the apps of
+/// [`DESKTOP_CAPTION_APPS`], and the padding they always keep above it.
+///
+/// Chrome lays its tab strip out `tab_strip_height` high (40 dp on a large screen, its
+/// `values-sw600dp`) under a top padding that is the caption bar's height less that, but never
+/// less than `tab_strip_reserved_top_padding` (2 dp), so its tab strip is never lower than 42 dp,
+/// however low the caption bar. A band as high as the Windows caption is lower than that from
+/// 100% on (58 px at 200%, 35.4 dp at 262 dpi): the window's icon and caption buttons, in the
+/// band's middle, stood about 7 px above the tabs, and the lowest rows of the tab strip were out
+/// of the band, where its gaps did not drag the window. A band as high as the tab strip leaves
+/// Chrome's layout as it was and puts them in the middle of the tabs' row. Each part is turned
+/// into pixels as Android turns a dimension ([`crate::compositor::caption::dp_to_pixels`]), so
+/// the band is Chrome's tab strip to the pixel. The values are Chrome's: a change of them there
+/// calls for a change here.
+pub const APP_DRAWN_BAND_DP: [u32; 2] = [40, 2];
+
 /// Whether the tasks of `package` draw in the title bar: the user's choice for the app
 /// (`app`), else whether [`TITLE_BAR_CONTRACT_BY_DEFAULT`] lists it.
 pub fn draws_in_title_bar(package: &str, app: Option<&AppWindowSettings>) -> bool {

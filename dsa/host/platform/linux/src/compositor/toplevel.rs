@@ -7,7 +7,9 @@
 //! Windows. Sizes on the wire are in the desktop's logical units, which the output's scale
 //! turns into pixels.
 
-use dsa_host_core::compositor::caption::{scaled, CaptionBand, CaptionLayout};
+use dsa_host_core::compositor::caption::{
+    scaled, window_band, AppTitleBar, CaptionBand, CaptionLayout,
+};
 use dsa_host_core::compositor::window_mode::{caption_revealed, ModeState, WindowMode};
 use dsa_host_core::compositor::window_sizing::{to_task_length, window_size_of, BASE_DPI};
 use dsa_host_core::input::WindowGeometry;
@@ -72,6 +74,10 @@ pub struct Toplevel {
     caption_told: Option<CaptionBand>,
     /// Whether a full screen window shows its title bar now: the pointer came to the top edge.
     revealed: bool,
+    /// What the app does with the band: whether it draws its own title bar, which sets the
+    /// band's height, and whether it has the title bar contract forced, which leaves out the
+    /// icon's cell ([`CaptionLayout::for_app`]).
+    pub app: AppTitleBar,
 }
 
 impl Toplevel {
@@ -92,6 +98,7 @@ impl Toplevel {
             proposed: None,
             caption_told: None,
             revealed: false,
+            app: AppTitleBar::default(),
         }
     }
 
@@ -157,7 +164,7 @@ impl Toplevel {
             && caption_revealed(
                 self.revealed,
                 y.map(|y| y.floor() as i32),
-                scaled(CAPTION_AT_100, self.dpi()),
+                self.band_height(),
                 self.dpi(),
             );
         let changed = self.revealed != now;
@@ -165,10 +172,35 @@ impl Toplevel {
         changed
     }
 
+    /// The app starts or stops drawing its own title bar, or has the contract forced on it.
+    /// Returns whether the band changed, so the window tells the guest and draws again.
+    pub fn set_app(&mut self, app: AppTitleBar) -> bool {
+        let app = AppTitleBar {
+            forced: app.forced && app.app_drawn,
+            ..app
+        };
+        let changed = self.app != app;
+        self.app = app;
+        changed
+    }
+
+    /// The standard title bar's height in pixels at the window's scale.
+    fn standard_height(&self) -> u32 {
+        scaled(CAPTION_AT_100, self.dpi())
+    }
+
+    /// The band's height whenever the window shows it: the standard title bar's, or the band
+    /// of an app that draws its own title bar.
+    fn band_height(&self) -> u32 {
+        CaptionLayout::new(0, self.standard_height(), self.dpi(), 0)
+            .for_app(self.app, self.dpi())
+            .height
+    }
+
     /// The title bar's height in pixels; 0 when the window has none.
     pub fn caption_height(&self) -> u32 {
         if self.has_caption() {
-            scaled(CAPTION_AT_100, self.dpi())
+            self.band_height()
         } else {
             0
         }
@@ -189,25 +221,26 @@ impl Toplevel {
         } else {
             scaled(RESIZE_BORDER_AT_100, self.dpi()).min(self.caption_height())
         };
-        CaptionLayout::new(self.shown.0, self.caption_height(), self.dpi(), border)
-    }
-
-    /// The title bar's band when the guest has not been told it yet: its height, which is the
-    /// app's top inset, and how far the icon's cell and the caption buttons reach in from its
-    /// ends, which an app drawing its own title bar keeps clear. A window with no title bar
-    /// has an empty band.
-    pub fn caption_change(&mut self) -> Option<CaptionBand> {
-        // A full screen window's title bar shows over the app only for a moment, so the app
-        // is given no band for it.
-        let height = if self.mode.effective() == WindowMode::Normal {
-            self.caption_height()
+        let height = if self.has_caption() {
+            self.standard_height()
         } else {
             0
         };
-        let band = if height == 0 {
-            CaptionBand::default()
+        CaptionLayout::new(self.shown.0, height, self.dpi(), border).for_app(self.app, self.dpi())
+    }
+
+    /// The title bar's band when the guest has not been told it yet: its height, which is the
+    /// app's top inset, its height while the app draws its own title bar, and how far the
+    /// icon's cell and the caption buttons reach in from its ends, which an app drawing its own
+    /// title bar keeps clear. A window with no title bar has an empty band.
+    pub fn caption_change(&mut self) -> Option<CaptionBand> {
+        // A full screen window's title bar shows over the app only for a moment, so the app
+        // is given no band for it.
+        let shown = self.mode.effective() == WindowMode::Normal && self.has_caption();
+        let band = if shown {
+            window_band(self.standard_height(), self.dpi(), self.app.forced)
         } else {
-            caption_band_at(self.dpi())
+            CaptionBand::default()
         };
         if self.caption_told == Some(band) {
             return None;
@@ -280,14 +313,11 @@ impl Toplevel {
 }
 
 /// The title bar band a window with a title bar shows on an output of `dpi` (96 is scale 1), in
-/// its pixels: what [`Toplevel::caption_change`] reports for a window there, which the session
-/// tells the guest for each output before any window opens on it.
+/// its pixels, with its height over an app that draws its own title bar: what
+/// [`Toplevel::caption_change`] reports for a window there, which the session tells the guest
+/// for each output before any window opens on it.
 pub fn caption_band_at(dpi: u32) -> CaptionBand {
-    let height = scaled(CAPTION_AT_100, dpi);
-    CaptionBand {
-        height,
-        ..CaptionLayout::new(0, height, dpi, 0).band()
-    }
+    window_band(scaled(CAPTION_AT_100, dpi), dpi, false)
 }
 
 #[cfg(test)]
@@ -515,6 +545,7 @@ mod tests {
                 height: 32,
                 start_width: 40,
                 end_width: 138,
+                app_drawn_height: 35,
             })
         );
         // They scale with the window, and a resize changes nothing the guest is told.
@@ -527,7 +558,64 @@ mod tests {
                 height: 64,
                 start_width: 80,
                 end_width: 276,
+                app_drawn_height: 69,
             })
         );
+    }
+
+    #[test]
+    fn fr22_an_app_drawn_band_is_as_high_as_chromes_tab_strip_at_100_150_and_200_percent() {
+        let mut window = window();
+        let drawn = AppTitleBar {
+            app_drawn: true,
+            forced: false,
+        };
+        // A window whose app does not draw its own title bar keeps its band.
+        assert_eq!(window.caption_height(), 32);
+        assert!(window.set_app(drawn));
+        assert!(!window.set_app(drawn), "told once");
+        // Chrome's 40 dp tab strip and 2 dp above it at the task's density: 35 px at 100%.
+        assert_eq!(window.caption_height(), 35);
+        assert_eq!(window.caption_layout().height, 35);
+        assert_eq!(window.caption_rows_in_frame(), 35);
+        window.rescale(2);
+        assert_eq!(window.caption_height(), 69);
+        // The guest is told the same band whatever the app does: it picks the height.
+        let told = window.caption_change().unwrap();
+        assert_eq!((told.height, told.app_drawn_height), (64, 69));
+        // Full screen still has no band.
+        window.mode.toggle_fullscreen();
+        assert_eq!(window.caption_height(), 0);
+        // An app that stops drawing its own title bar gives the band back.
+        window.mode.toggle_fullscreen();
+        assert!(window.set_app(AppTitleBar::default()));
+        assert_eq!(window.caption_height(), 64);
+    }
+
+    #[test]
+    fn fr22_a_forced_window_tells_the_guest_no_icon_cell() {
+        let mut window = window();
+        let first = window.caption_change().unwrap();
+        assert_eq!(first.start_width, 40);
+        // A forced app's window leaves the icon's cell out of its band, and says so.
+        assert!(window.set_app(AppTitleBar {
+            app_drawn: true,
+            forced: true,
+        }));
+        assert_eq!(window.caption_layout().icon_cell(), None);
+        assert_eq!(
+            window.caption_change(),
+            Some(CaptionBand {
+                start_width: 0,
+                ..first
+            })
+        );
+        // Forced without drawing its own title bar is not forced.
+        assert!(window.set_app(AppTitleBar {
+            app_drawn: false,
+            forced: true,
+        }));
+        assert_eq!(window.app, AppTitleBar::default());
+        assert_eq!(window.caption_change(), Some(first));
     }
 }

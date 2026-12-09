@@ -4,8 +4,8 @@
 use std::time::Instant;
 
 use dsa_host_core::compositor::caption::{
-    scaled, shown_tone, BandSample, CaptionButton, CaptionLayout, CaptionState, CaptionTone,
-    TITLE_TEXT_AT_100,
+    scaled, shown_tone, AppTitleBar, BandSample, CaptionButton, CaptionLayout, CaptionState,
+    CaptionTone, TITLE_TEXT_AT_100,
 };
 use dsa_host_core::compositor::caption_icon::{
     background_luminance, caption_icon_source, IconLook,
@@ -385,12 +385,24 @@ impl State {
                 app_drawn,
                 interactive,
                 below,
+                forced,
             } => {
+                let mut band_changed = false;
                 if let Some(window) = self.windows.get_mut(task_id) {
                     window.title_bar.set_mode(*app_drawn, interactive.clone());
                     window.title_bar.set_below(*below);
+                    // An app that draws its own title bar gets the taller band, and a forced
+                    // one no icon cell; the guest is told the band again when it changed.
+                    band_changed = window.model.set_app(AppTitleBar {
+                        app_drawn: *app_drawn && !*below,
+                        forced: *forced,
+                    });
                 }
-                self.redraw(*task_id);
+                if band_changed {
+                    self.after_mode(*task_id);
+                } else {
+                    self.redraw(*task_id);
+                }
             }
             WindowChange::CaptionBack { task_id, back } => {
                 if let Some(window) = self.windows.get_mut(task_id) {

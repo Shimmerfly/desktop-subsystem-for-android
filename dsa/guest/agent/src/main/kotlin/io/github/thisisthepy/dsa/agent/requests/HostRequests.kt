@@ -283,9 +283,16 @@ sealed interface RequestResult {
 
     /**
      * The host's window for the task draws its title bar over the task's top [height] pixels;
-     * the task gets a top inset of that height (0 removes it).
+     * the task gets a top inset of that height (0 removes it), or of [appDrawnHeight] pixels
+     * (0 for [height]) while its app draws in the title bar.
      */
-    data class Caption(val taskId: Int, val height: Int, val startWidth: Int = 0, val endWidth: Int = 0) : RequestResult
+    data class Caption(
+        val taskId: Int,
+        val height: Int,
+        val startWidth: Int = 0,
+        val endWidth: Int = 0,
+        val appDrawnHeight: Int = 0,
+    ) : RequestResult
 
     /**
      * Where the host's window for the task shows a clear full screen request of its app:
@@ -311,8 +318,11 @@ sealed interface RequestResult {
      */
     data class CaptionGeometry(val bands: Map<Int, DensityCaption>) : RequestResult
 
-    /** One density's band: its height, and how far the icon cell and the buttons reach in. */
-    data class DensityCaption(val height: Int, val startWidth: Int, val endWidth: Int)
+    /**
+     * One density's band: its height, how far the icon cell and the buttons reach in, and its
+     * height for an app that draws in the title bar ([appDrawnHeight], 0 for [height]).
+     */
+    data class DensityCaption(val height: Int, val startWidth: Int, val endWidth: Int, val appDrawnHeight: Int = 0)
 
     /**
      * The apps whose tasks start below the title bar, as the host's user chose for each, the
@@ -390,12 +400,18 @@ class HostRequests(
             Envelope.BodyCase.CAPTION_GEOMETRY -> RequestResult.CaptionGeometry(
                 envelope.captionGeometry.captionList
                     // A value past an Int (a negative one here) is no band.
-                    .filter { it.densityDpi > 0 && it.height >= 0 && it.startWidth >= 0 && it.endWidth >= 0 }
-                    .associate { it.densityDpi to RequestResult.DensityCaption(it.height, it.startWidth, it.endWidth) },
+                    .filter {
+                        it.densityDpi > 0 && it.height >= 0 && it.startWidth >= 0 && it.endWidth >= 0 &&
+                            it.appDrawnHeight >= 0
+                    }
+                    .associate {
+                        it.densityDpi to RequestResult.DensityCaption(it.height, it.startWidth, it.endWidth, it.appDrawnHeight)
+                    },
             )
             Envelope.BodyCase.SET_TASK_CAPTION -> caption(
                 envelope.setTaskCaption.taskId,
                 envelope.setTaskCaption.height,
+                envelope.setTaskCaption.appDrawnHeight,
                 envelope.setTaskCaption.startWidth,
                 envelope.setTaskCaption.endWidth,
             )
@@ -509,16 +525,21 @@ class HostRequests(
     }
 
     // The height is unsigned on the wire; a value past Int.MAX_VALUE reads as negative here.
-    private fun caption(taskId: Int, height: Int, startWidth: Int, endWidth: Int): RequestResult = when {
+    private fun caption(taskId: Int, height: Int, appDrawnHeight: Int, startWidth: Int, endWidth: Int): RequestResult = when {
         height < 0 || height > MAX_LENGTH ->
             RequestResult.Malformed("SetTaskCaption asks for a title bar ${Integer.toUnsignedString(height)} pixels high")
+        appDrawnHeight < 0 || appDrawnHeight > MAX_LENGTH ->
+            RequestResult.Malformed(
+                "SetTaskCaption asks for a title bar ${Integer.toUnsignedString(appDrawnHeight)} pixels high " +
+                    "over an app that draws in it",
+            )
         startWidth < 0 || startWidth > MAX_LENGTH || endWidth < 0 || endWidth > MAX_LENGTH ->
             RequestResult.Malformed(
                 "SetTaskCaption says its icon and buttons reach ${Integer.toUnsignedString(startWidth)} and " +
                     "${Integer.toUnsignedString(endWidth)} pixels into the title bar",
             )
         !reported(taskId) -> RequestResult.SizeRefused(taskId, "the host was never told about this task")
-        else -> RequestResult.Caption(taskId, height, startWidth, endWidth)
+        else -> RequestResult.Caption(taskId, height, startWidth, endWidth, appDrawnHeight)
     }
 
     private companion object {

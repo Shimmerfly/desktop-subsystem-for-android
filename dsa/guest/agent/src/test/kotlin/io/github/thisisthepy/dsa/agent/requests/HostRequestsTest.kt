@@ -265,10 +265,11 @@ class HostRequestsTest {
             .setCaptionGeometry(
                 io.github.thisisthepy.dsa.control.v1.CaptionGeometry.newBuilder()
                     .addCaption(band(130, 32, 48, 138))
-                    .addCaption(band(262, 64, 96, 276))
-                    // No density, and a width past an Int: no band.
+                    .addCaption(band(262, 64, 96, 276).setAppDrawnHeight(69))
+                    // No density, and a width or a height past an Int: no band.
                     .addCaption(band(0, 32, 48, 138))
-                    .addCaption(band(196, 48, -1, 207)),
+                    .addCaption(band(196, 48, -1, 207))
+                    .addCaption(band(320, 80, 120, 345).setAppDrawnHeight(-1)),
             )
             .build().toByteArray()
 
@@ -276,7 +277,7 @@ class HostRequestsTest {
             RequestResult.CaptionGeometry(
                 mapOf(
                     130 to RequestResult.DensityCaption(32, 48, 138),
-                    262 to RequestResult.DensityCaption(64, 96, 276),
+                    262 to RequestResult.DensityCaption(64, 96, 276, 69),
                 ),
             ),
             requests.handle(frame),
@@ -295,6 +296,17 @@ class HostRequestsTest {
             .setSetTaskCaption(SetTaskCaption.newBuilder().setTaskId(3).setHeight(31).setStartWidth(-1))
             .build().toByteArray()
         assertTrue(requests.handle(past) is RequestResult.Malformed)
+        // The band over an app that draws in the title bar comes with it.
+        val drawn = Envelope.newBuilder()
+            .setSetTaskCaption(
+                SetTaskCaption.newBuilder().setTaskId(3).setHeight(58).setStartWidth(80).setEndWidth(276).setAppDrawnHeight(69),
+            )
+            .build().toByteArray()
+        assertEquals(RequestResult.Caption(3, 58, 80, 276, 69), requests.handle(drawn))
+        val pastDrawn = Envelope.newBuilder()
+            .setSetTaskCaption(SetTaskCaption.newBuilder().setTaskId(3).setHeight(58).setAppDrawnHeight(-1))
+            .build().toByteArray()
+        assertTrue(requests.handle(pastDrawn) is RequestResult.Malformed)
     }
 
     @Test

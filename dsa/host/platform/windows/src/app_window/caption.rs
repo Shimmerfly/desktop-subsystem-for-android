@@ -71,7 +71,9 @@
 //! An app that draws its own title bar (`ToHost::CaptionMode`) fills the band with its own
 //! content. The window then draws only the icon's cell and the buttons over it, and the points
 //! of the band on the app's controls are `HTCLIENT`, so they reach the app as any point of the
-//! client area does; the rest still drags the window.
+//! client area does; the rest still drags the window. The core sets the band's height for such
+//! an app and leaves out the icon's cell of an app with the title bar contract forced
+//! ([`CaptionLayout::for_app`]); the window only passes it what it knows.
 
 use std::cell::{Cell, RefCell};
 
@@ -79,8 +81,9 @@ use std::sync::mpsc::Sender;
 
 use dsa_host_core::compositor::caption::{
     below_title_bar_sample, scaled, shown_band_fill, shown_tone, title_bar_hit, tone_reason,
-    BackButton, BandSample, CaptionBand, CaptionButton, CaptionHit, CaptionLayout, CaptionPalette,
-    CaptionState, CaptionTone, TitleBarContent, TitleBarHit, TitleBarMode, TITLE_TEXT_AT_100,
+    window_band, AppTitleBar, BackButton, BandSample, CaptionBand, CaptionButton, CaptionHit,
+    CaptionLayout, CaptionPalette, CaptionState, CaptionTone, TitleBarContent, TitleBarHit,
+    TitleBarMode, TITLE_TEXT_AT_100,
 };
 use dsa_host_core::compositor::caption_icon::{self, IconLook, TitleIcon};
 use dsa_host_core::compositor::caption_pieces::{buttons_slot, paint_caption_image};
@@ -623,6 +626,8 @@ pub struct CaptionWindow {
     /// Whether the app draws its own title bar, and where its controls are in the band.
     app_drawn: Cell<bool>,
     interactive: RefCell<Vec<Bounds>>,
+    /// Whether the app has the title bar contract forced on it, so the band has no icon cell.
+    forced: Cell<bool>,
     /// Whether the app starts below the title bar, so the window paints the band opaque, and
     /// the color it is painted with now.
     below: Cell<bool>,
@@ -688,6 +693,7 @@ impl CaptionWindow {
             reported: Cell::new(CaptionBand::default()),
             app_drawn: Cell::new(false),
             interactive: RefCell::new(Vec::new()),
+            forced: Cell::new(false),
             below: Cell::new(false),
             filled: Cell::new(None),
             back: Cell::new(false),
@@ -714,27 +720,46 @@ impl CaptionWindow {
 
     /// Whether the app draws its own title bar, and where its controls are in the band, in
     /// client pixels; or (`below`) that the app starts below the title bar, so the band is
-    /// painted opaque in the color the app's frame has there, and is never the app's.
+    /// painted opaque in the color the app's frame has there, and is never the app's. `forced`,
+    /// with `app_drawn`: the app has the title bar contract forced on it, so the band has no
+    /// icon cell, and the band is reported again with none (`report`) once it was reported.
     ///
     /// # Safety
     ///
     /// `hwnd` is this window, a live window of the calling thread.
+    #[allow(clippy::too_many_arguments)]
     pub unsafe fn set_mode(
         &self,
         hwnd: HWND,
         app_drawn: bool,
         interactive: Vec<Bounds>,
         below: bool,
+        forced: bool,
         presenter: Option<&WindowPresenter>,
+        report: &dyn Fn(FromHost),
     ) {
         let app_drawn = app_drawn && !below;
         self.app_drawn.set(app_drawn);
         *self.interactive.borrow_mut() = if app_drawn { interactive } else { Vec::new() };
+        let forced = forced && app_drawn;
+        // The icon's cell the task was told of goes, or comes back: the band is told again,
+        // unless the window has no title bar now (it said 0 and says the band when it has).
+        if self.forced.replace(forced) != forced && self.reported.get().height > 0 {
+            self.report_height(hwnd, report);
+        }
         if self.below.replace(below) != below {
             self.filled.set(None);
         }
         self.retone(hwnd);
         self.paint(hwnd, presenter);
+    }
+
+    /// What the app does with the band, as the layout needs it.
+    fn app_title_bar(&self) -> AppTitleBar {
+        AppTitleBar {
+            app_drawn: self.app_drawn.get(),
+            forced: self.forced.get(),
+        }
     }
 
     /// Whether the icon's cell shows the back arrow: the task has somewhere to go back to.
@@ -836,7 +861,8 @@ impl CaptionWindow {
         })
     }
 
-    /// Where the title bar and its buttons are in `hwnd` now.
+    /// Where the title bar and its buttons are in `hwnd` now, over an app that draws its own
+    /// title bar or not.
     ///
     /// # Safety
     ///
@@ -857,6 +883,7 @@ impl CaptionWindow {
             dpi,
             border,
         )
+        .for_app(self.app_title_bar(), dpi)
     }
 
     /// Lets DWM draw the window's shadow and border around a client area that reaches the
@@ -1049,8 +1076,9 @@ impl CaptionWindow {
         );
     }
 
-    /// Reports the title bar's band (its height, and how far the icon's cell and the buttons
-    /// reach in) when it differs from the one last reported.
+    /// Reports the title bar's band (its height and its height while the app draws its own
+    /// title bar, and how far the icon's cell and the buttons reach in) when it differs from the
+    /// one last reported.
     ///
     /// # Safety
     ///
@@ -1058,11 +1086,7 @@ impl CaptionWindow {
     pub unsafe fn report_height(&self, hwnd: HWND, report: &dyn Fn(FromHost)) {
         let dpi = GetDpiForWindow(hwnd).max(96);
         let height = title_bar_height(self.style, self.ex_style, dpi);
-        let band = CaptionBand {
-            height,
-            ..CaptionLayout::new(0, height, dpi, 0).band()
-        };
-        self.report_band(band, report);
+        self.report_band(window_band(height, dpi, self.forced.get()), report);
     }
 
     /// Reports `band` when it differs from the one last reported.
@@ -1110,8 +1134,13 @@ impl CaptionWindow {
         if !self.on_screen.get() {
             return;
         }
-        // How the icon is drawn follows the band, which may have changed under it.
-        let look = self.choose_icon_look(layout.icon, &palette);
+        // How the icon is drawn follows the band, which may have changed under it. A band
+        // without the icon's cell draws no icon, so none is read for it.
+        let look = if layout.icon_cell {
+            self.choose_icon_look(layout.icon, &palette)
+        } else {
+            None
+        };
         let now = Some((
             layout,
             state,
@@ -1579,6 +1608,7 @@ mod tests {
             height: 58,
             start_width: 70,
             end_width: 276,
+            app_drawn_height: 69,
         };
         caption.report_band(band, &report);
         // The same band again says nothing new.
@@ -1631,6 +1661,100 @@ mod tests {
             ..TitleBarMode::default()
         };
         assert_eq!(hit_code(&layout, 100, 20, &withdrawn), HTCAPTION);
+    }
+
+    #[test]
+    fn fr22_a_point_where_a_forced_windows_icon_would_be_goes_to_the_app_or_drags() {
+        // Firefox at 200%: its first tab starts at the window's left edge, under where the icon
+        // of an app drawing its own title bar is.
+        let dpi = 192;
+        let caption = title_bar_height(WS_OVERLAPPEDWINDOW, 0, dpi);
+        let standard = CaptionLayout::new(1600, caption, dpi, 0);
+        let (left, top, side, _) = standard
+            .for_app(
+                AppTitleBar {
+                    app_drawn: true,
+                    forced: false,
+                },
+                dpi,
+            )
+            .icon_rect()
+            .unwrap();
+        let icon = (left + side as i32 / 2, top + side as i32 / 2);
+        let forced = standard.for_app(
+            AppTitleBar {
+                app_drawn: true,
+                forced: true,
+            },
+            dpi,
+        );
+        let first_tab = [Bounds {
+            left: 20,
+            top: 14,
+            right: 471,
+            bottom: forced.height as i32,
+        }];
+        let tabs = TitleBarMode {
+            app_drawn: true,
+            interactive: &first_tab,
+            back: false,
+        };
+        assert_eq!(
+            hit_code(&forced, icon.0, icon.1, &tabs),
+            HTCLIENT,
+            "the tab"
+        );
+        assert_eq!(hit_code(&forced, 8, icon.1, &tabs), HTCAPTION, "left of it");
+        // Even while the task could go back, there is no arrow to press.
+        let back = TitleBarMode { back: true, ..tabs };
+        assert_eq!(hit_code(&forced, icon.0, icon.1, &back), HTCLIENT);
+        let no_tab = TitleBarMode {
+            app_drawn: true,
+            interactive: &[],
+            back: true,
+        };
+        assert_eq!(hit_code(&forced, icon.0, icon.1, &no_tab), HTCAPTION);
+    }
+
+    #[test]
+    fn fr22_a_forced_window_tells_the_guest_no_icon_cell() {
+        let (input, _guest) = std::sync::mpsc::channel();
+        let caption = CaptionWindow::new(7, WS_OVERLAPPEDWINDOW, 0, 1, input);
+        let reports = std::cell::RefCell::new(Vec::new());
+        let report = |message: FromHost| reports.borrow_mut().push(message);
+        let none = std::ptr::null_mut();
+        // SAFETY: with no presenter the window is never drawn, and a null window reads as
+        // 100%, so no window is needed.
+        unsafe {
+            caption.report_height(none, &report);
+            // The task is told it draws its own title bar with the contract forced: the band is
+            // told again, without the icon's cell, at the same heights.
+            caption.set_mode(none, true, Vec::new(), false, true, None, &report);
+            // Told the same again, it says nothing new.
+            caption.set_mode(none, true, Vec::new(), false, true, None, &report);
+        }
+        let reported: Vec<CaptionBand> = reports
+            .borrow()
+            .iter()
+            .map(|message| match message {
+                FromHost::Caption { task_id: 7, band } => *band,
+                other => panic!("unexpected report {other:?}"),
+            })
+            .collect();
+        let height = title_bar_height(WS_OVERLAPPEDWINDOW, 0, 96);
+        assert_eq!(
+            reported,
+            vec![
+                window_band(height, 96, false),
+                window_band(height, 96, true)
+            ]
+        );
+        assert!(reported[0].start_width > 0);
+        assert_eq!(reported[1].start_width, 0);
+        assert_eq!(reported[1].end_width, reported[0].end_width);
+        assert_eq!(reported[1].app_drawn_height, reported[0].app_drawn_height);
+        // SAFETY: as above.
+        assert!(unsafe { caption.layout(none) }.icon_cell().is_none());
     }
 
     #[test]

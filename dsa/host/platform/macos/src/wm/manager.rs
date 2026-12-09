@@ -909,6 +909,7 @@ mod tests {
             height: 56,
             start_width: 154,
             end_width: 0,
+            app_drawn_height: 0,
         };
         report(&mut manager, FromHost::Caption { task_id: 7, band });
         assert!(asked(
@@ -918,6 +919,7 @@ mod tests {
                 height: 56,
                 start_width: 154,
                 end_width: 0,
+                app_drawn_height: 0,
             }
         ));
     }
