@@ -73,6 +73,27 @@ impl Changes {
     }
 }
 
+/// Who hears that something made on the devices let memory go: a task window's frame texture,
+/// a swapchain, or a copy of a frame. The driver and the heaps keep what they freed committed
+/// for the next allocation, so the trim gives it back a few seconds later; it hears it here
+/// rather than looking on a timer.
+#[derive(Default)]
+pub(super) struct LetGo {
+    /// Set when something let go, until [`Gpu::take_let_go`] reads it.
+    flag: AtomicBool,
+    bells: Bells,
+}
+
+impl LetGo {
+    /// Something let go: rings the bells when the flag was not already set, so a burst of
+    /// let-gos (every swapchain of a window that closed) wakes the trim once.
+    pub(super) fn ring(&self) {
+        if !self.flag.swap(true, Ordering::SeqCst) {
+            self.bells.ring();
+        }
+    }
+}
+
 /// `make`, timed: when the devices are made again after [`Gpu::release_idle`] let them go,
 /// `log` is told how long it took. Each make rings `made` and tells `changes`.
 fn timed(
@@ -236,9 +257,28 @@ pub struct Gpu {
     made: Arc<Bells>,
     /// Told when devices are made or removed.
     changes: Arc<Changes>,
+    /// Told when something made on the devices let memory go ([`Gpu::let_go`]).
+    let_go: Arc<LetGo>,
 }
 
 impl Gpu {
+    /// Says that something made on the devices let memory go (a swapchain, a frame texture, a
+    /// frame copy), for the trim, which gives back what the driver and the heaps keep of it.
+    pub fn let_go(&self) {
+        self.let_go.ring();
+    }
+
+    /// Rings `bell` each time something made on the devices lets memory go
+    /// ([`let_go`](Self::let_go)), once for each [`take_let_go`](Self::take_let_go).
+    pub fn ring_on_let_go(&self, bell: &Bell) {
+        self.let_go.bells.add(bell.clone());
+    }
+
+    /// Whether something made on the devices let memory go since the last call.
+    pub fn take_let_go(&self) -> bool {
+        self.let_go.flag.swap(false, Ordering::SeqCst)
+    }
+
     /// Creates the devices on the GPU `luid` names (the renderer's), else on the default
     /// GPU, else on the software rasteriser. A GPU reset makes them again the same way.
     pub fn new(luid: Option<[u8; 8]>) -> Result<Arc<Gpu>, String> {
@@ -258,6 +298,7 @@ impl Gpu {
             released,
             made,
             changes,
+            let_go: Arc::default(),
         }))
     }
 
@@ -319,6 +360,7 @@ impl Gpu {
             released,
             made,
             changes,
+            let_go: Arc::default(),
         })
     }
 
@@ -413,7 +455,8 @@ impl Gpu {
     }
 
     /// A texture the renderer can open by its shared handle and copy a frame into. Made on new
-    /// devices when a GPU reset removed the current ones.
+    /// devices when a GPU reset removed the current ones. When it goes, it says so
+    /// ([`let_go`](Self::let_go)).
     pub fn shared_texture(&self, width: u32, height: u32) -> Result<SharedTexture, String> {
         let ((mut texture, devices), generation) = self
             .devices
@@ -425,6 +468,7 @@ impl Gpu {
             .map_err(|e| failed("creating a shared texture for a task window", e))?;
         texture.generation = generation;
         texture._devices = Some(devices);
+        texture.let_go = Some(Arc::clone(&self.let_go));
         Ok(texture)
     }
 }
@@ -575,6 +619,7 @@ impl Devices {
                 size: (width, height),
                 generation: 0,
                 _devices: None,
+                let_go: None,
             })
         }
     }
@@ -592,6 +637,9 @@ pub struct SharedTexture {
     /// The devices it was made on, held so they are not let go of while no window exists
     /// but this texture does; dropped after the texture.
     _devices: Option<Arc<Held<Devices>>>,
+    /// Told when the texture goes (the window closed, or its frames need a new one), so the
+    /// memory the driver keeps of it is given back.
+    let_go: Option<Arc<LetGo>>,
 }
 
 // SAFETY: a Direct3D 11 resource may be used from any thread; the handle is a kernel handle.
@@ -624,6 +672,9 @@ impl Drop for SharedTexture {
         // SAFETY: the handle was created for this texture and is closed once.
         unsafe {
             let _ = CloseHandle(self.handle);
+        }
+        if let Some(let_go) = &self.let_go {
+            let_go.ring();
         }
     }
 }

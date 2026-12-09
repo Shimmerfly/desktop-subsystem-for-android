@@ -2178,27 +2178,24 @@ pub fn gpu_process_memory_line(processes: &[GpuMemoryOf]) -> String {
 /// list on their own.
 pub const IDLE_TRIM_DELAY: Duration = Duration::ZERO;
 
-/// How often the windows shown give back the GPU driver's spare memory and the heap's free
-/// memory while they keep drawing ([`IdleTrim::spare_due`]): windows that animate never get
-/// the quiet trim, so without the round the memory any freed allocation left behind would stay
-/// for as long as an animating window is open. Only while windows are shown: with none shown
-/// the give-back comes on events alone ([`IdleTrim::due`]).
-pub const SHOWN_TRIM_ROUND: Duration = Duration::from_secs(5 * 60);
-
 /// Decides when a host process that serves task windows (the window manager) should give
 /// back the memory it is not using: once each time no task window is shown any more, and
 /// again only when something makes more memory free to give or wanted back: the process let go
-/// of something large ([`let_go`](Self::let_go), a video decoder or a widget gone), or the host
-/// runs short of memory ([`memory_low`](Self::memory_low)).
+/// of something ([`let_go`](Self::let_go): a task window closed, a window's swapchain or frame
+/// texture went or shrank, a video decoder closed, a widget gone), or the host runs short of
+/// memory ([`memory_low`](Self::memory_low)). With windows shown the same holds: besides the
+/// one-time give-backs of a window's start ([`settled_due`](Self::settled_due)) and of a still
+/// screen ([`quiet_due`](Self::quiet_due)), memory goes back only on those events.
 ///
 /// While windows are open its memory is in use (the renderer, each task's frames); once the
 /// last one closes, most of it is not, but the system takes it back only under pressure, so
 /// the process shows it as its own until then. Giving it back when idle is what makes the
-/// host's memory for an idle Android small. It is not given back again on a timer: while
-/// Android dozes the window manager touches only the few pages its event handling needs, which
-/// a give-back would only page out for the next event to fault back in (on the owner's PC each
-/// five-minute round gave back 13 MiB of working set and no commit), and a host short of
-/// memory says so ([`memory_low`](Self::memory_low)).
+/// host's memory for an idle Android small. It is not given back again on a timer, with
+/// windows shown or not: memory becomes free to give back only when something lets it go, and
+/// each of those says so. A timer would wake the process while nothing changed and give back
+/// pages the next event faults back in (on the owner's PC each five-minute round gave back
+/// 13 MiB of working set and no commit), and a host short of memory says so
+/// ([`memory_low`](Self::memory_low)).
 #[derive(Debug, Clone)]
 pub struct IdleTrim {
     delay: Duration,
@@ -2211,11 +2208,9 @@ pub struct IdleTrim {
     low: bool,
     /// The current quiet stretch (windows shown, no new frame) has had its trim.
     quiet_trimmed: bool,
-    /// When the process last let go of something large (its video decoders), not yet
-    /// followed by a give-back.
+    /// When the process last let go of something (a task window, a swapchain, a video
+    /// decoder), not yet followed by a give-back.
     let_go_at: Option<Instant>,
-    /// When the windows shown last had their periodic give-back, while some are shown.
-    shown_trim_at: Option<Instant>,
     /// When a window last opened or the windows were last shown again, and whether that start
     /// has had its give-back ([`settled_due`](Self::settled_due)).
     shown_since: Option<Instant>,
@@ -2257,7 +2252,6 @@ impl IdleTrim {
             low: false,
             quiet_trimmed: false,
             let_go_at: None,
-            shown_trim_at: None,
             shown_since: None,
             settled_trimmed: false,
         }
@@ -2287,11 +2281,12 @@ impl IdleTrim {
         due
     }
 
-    /// Takes in that the process let go of something large, such as its video decoders once
-    /// the last video closed, or a widget's window and its images once the widget was removed.
-    /// Their memory goes back to the heaps and the GPU driver, which keep it committed for the
-    /// next allocation, so it stays the process's until a give-back
-    /// ([`spare_due`](Self::spare_due)) returns it.
+    /// Takes in that the process let go of something: a task window's swapchains or frame
+    /// texture (the window closed or was minimized, or they were made again smaller), a video
+    /// decoder, or a widget's window and its images once the widget was removed. Their memory
+    /// goes back to the heaps and the GPU driver, which keep it committed for the next
+    /// allocation, so it stays the process's until a give-back ([`spare_due`](Self::spare_due))
+    /// returns it, [`LET_GO_TRIM_DELAY`] after the last of a burst of them.
     pub fn let_go(&mut self, now: Instant) {
         self.let_go_at = Some(now);
     }
@@ -2305,18 +2300,17 @@ impl IdleTrim {
 
     /// Whether to give back the heaps' free memory and the GPU driver's spare memory now
     /// while windows may be shown (the working set stays, so shown windows lose nothing):
-    /// [`LET_GO_TRIM_DELAY`] after the process let go of something large, when the host runs
-    /// short of memory, and every [`SHOWN_TRIM_ROUND`] while windows are shown, whether or not
-    /// their frames keep coming. With no window shown the idle give-back ([`due`](Self::due))
-    /// covers the low memory, and the let-go when it has not run yet.
+    /// [`LET_GO_TRIM_DELAY`] after the process let go of something, and when the host runs
+    /// short of memory. Never because time passed: windows that keep drawing free nothing a
+    /// give-back could return until something lets go, which says so. With no window shown the
+    /// idle give-back ([`due`](Self::due)) covers the low memory, and the let-go when it has
+    /// not run yet.
     pub fn spare_due(&mut self, now: Instant) -> bool {
         let shown = !self.open.is_empty() && !self.all_hidden;
         let let_go = self
             .let_go_at
             .is_some_and(|at| now.saturating_duration_since(at) >= LET_GO_TRIM_DELAY);
         if !shown {
-            // The idle give-back takes everything; the round starts again with a shown window.
-            self.shown_trim_at = None;
             if !let_go {
                 return false;
             }
@@ -2325,17 +2319,9 @@ impl IdleTrim {
             // let go since goes back now; before it has run, it takes it.
             return self.trimmed;
         }
-        let round = match self.shown_trim_at {
-            Some(at) => now.saturating_duration_since(at) >= SHOWN_TRIM_ROUND,
-            None => {
-                self.shown_trim_at = Some(now);
-                false
-            }
-        };
-        if let_go || round || self.low {
+        if let_go || self.low {
             self.let_go_at = None;
             self.low = false;
-            self.shown_trim_at = Some(now);
             return true;
         }
         false
@@ -2344,6 +2330,7 @@ impl IdleTrim {
     /// Takes in a change to the guest's tasks. `None` says the tasks are unknown (the service
     /// cannot be reached), which counts as none.
     pub fn task_event(&mut self, event: Option<&TaskEvent>, now: Instant) {
+        let mut closed = false;
         match event {
             Some(TaskEvent::Updated(task)) => {
                 if self.open.insert(task.task_id) {
@@ -2351,12 +2338,18 @@ impl IdleTrim {
                 }
             }
             Some(TaskEvent::Removed { task_id }) => {
-                self.open.remove(task_id);
+                closed = self.open.remove(task_id);
             }
             Some(_) => {}
-            None => self.open.clear(),
+            None => {
+                closed = !self.open.is_empty();
+                self.open.clear();
+            }
         }
         self.settle(now);
+        if closed {
+            self.window_closed(now);
+        }
     }
 
     /// Replaces what it knows with the tasks there are now.
@@ -2370,7 +2363,22 @@ impl IdleTrim {
         if self.open.iter().any(|task| !before.contains(task)) {
             self.window_came(now);
         }
+        let closed = before.iter().any(|task| !self.open.contains(task));
         self.settle(now);
+        if closed {
+            self.window_closed(now);
+        }
+    }
+
+    /// A task window closed: what it held (its frames, its swapchains) is let go of. When that
+    /// started an idle stretch whose give-back has not run, that give-back takes it; otherwise
+    /// (other windows still shown, or every window already hidden and given back) it is a
+    /// let-go of its own.
+    fn window_closed(&mut self, now: Instant) {
+        let idle_give_back_pending = self.idle_since.is_some() && !self.trimmed;
+        if !idle_give_back_pending {
+            self.let_go(now);
+        }
     }
 
     /// Takes in whether any window is shown. With every window minimized there is no frame to
@@ -2433,7 +2441,8 @@ impl IdleTrim {
     /// until then, or until something it follows changes. `None` when none of them can come
     /// without a change (a task, the windows shown, a let-go, the host short of memory, or a
     /// frame after a quiet trim, [`waits_for_a_frame`](Self::waits_for_a_frame)): with no
-    /// window shown and the idle give-back done, that is always the case.
+    /// window shown and the idle give-back done, that is always the case, and with windows
+    /// shown once their start has settled and the platform rings for a still screen.
     pub fn next_due(&self, now: Instant, quiet_for: Option<Duration>) -> Option<Instant> {
         let shown = !self.open.is_empty() && !self.all_hidden;
         let mut next: Option<Instant> = None;
@@ -2447,8 +2456,6 @@ impl IdleTrim {
                     take(since + SETTLED_TRIM_DELAY);
                 }
             }
-            // The round starts with the first look while windows are shown.
-            take(self.shown_trim_at.map_or(now, |at| at + SHOWN_TRIM_ROUND));
             if self.low {
                 take(now);
             }

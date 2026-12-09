@@ -25,13 +25,19 @@
 //! window touches nothing; what the next frame needs comes back from the standby list.
 //!
 //! Otherwise, the GPU driver's spare memory and the default heap's free memory go back and the
-//! working set stays: every five minutes while windows are shown, whether or not they draw,
-//! when Windows says memory is low, and a few seconds after the last video decoder closed or a
-//! widget was removed (the decoders, their Direct3D device and Media Foundation free
-//! their memory into the heap and the driver, which keep it committed until asked to give it
-//! back). With each give-back the pages of the video pictures shared with the guest that no
-//! picture holds now go back as well: they are mapped memory, in the working set but not in the
-//! private commit, and a player kept open otherwise held every page its slots ever reached.
+//! working set stays, only on an event that makes memory free to give back or wanted: when
+//! Windows says memory is low, and a few seconds after the window manager let go of something
+//! (a task window closed or was minimized and its swapchains went, a swapchain or frame texture
+//! was made again smaller, a video decoder closed or its stream went idle, a widget was
+//! removed). What those free goes into the heap and the driver, which keep it committed until
+//! asked to give it back. Nothing gives back on a timer while windows are shown: windows that
+//! keep drawing free nothing until something lets go, and that says so
+//! ([`Gpu::let_go`]). With each give-back the pages of the video pictures shared with the
+//! guest that no picture holds now go back as well: they are mapped memory, in the working set
+//! but not in the private commit, and a player kept open otherwise held every page its slots
+//! ever reached.
+//!
+//! [`Gpu::let_go`]: super::gpu::Gpu::let_go
 //!
 //! [`SETTLED_TRIM_DELAY`]: dsa_host_core::memory::SETTLED_TRIM_DELAY
 //!
@@ -585,10 +591,11 @@ pub struct Wakes {
 /// until what it follows changes ([`Wakes`]); with nothing due it sleeps until a change. Once
 /// windows shown are still, or their start has settled, the working set goes back with the
 /// rest, here and in the renderer, and the next frame brings back what it touches. When the
-/// window manager let go of something large (its video decoders, once the last video closed,
-/// or a removed widget's window), what that freed goes back a few seconds later, whether or not
-/// windows are shown; when Windows says memory is low, a give-back follows at once. With no
-/// window shown and nothing of that happening, the thread sleeps with no time limit.
+/// window manager let go of something (a task window's swapchains or frame texture, a video
+/// decoder, a removed widget's window), what that freed goes back a few seconds later, whether
+/// or not windows are shown; when Windows says memory is low, a give-back follows at once. With
+/// nothing of that happening, and once the windows shown have settled and are still or keep
+/// drawing, the thread sleeps with no time limit.
 pub fn run(
     idle: Arc<Mutex<IdleTrim>>,
     held: Holdings,
@@ -617,6 +624,8 @@ pub fn run(
     if let Some(gpu) = &gpu {
         gpu.ring_on_make(&bell);
         gpu.ring_on_free(&bell);
+        // A swapchain or frame texture that goes or shrinks says so.
+        gpu.ring_on_let_go(&bell);
     }
     // Frames that keep coming wake nothing: the alarm rings once they have stopped.
     let alarm = ring_when_still(&bell);
@@ -646,10 +655,11 @@ pub fn run(
         }
         let quiet = quiet_for();
         let low = low_memory.as_ref().is_some_and(LowMemoryWatch::take);
+        let surfaces_let_go = gpu.as_ref().is_some_and(|gpu| gpu.take_let_go());
         let (due, settled_due, quiet_due, spare_due) = {
             let mut idle = idle.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
-            if let_go.swap(false, Ordering::SeqCst) {
+            if let_go.swap(false, Ordering::SeqCst) | surfaces_let_go {
                 idle.let_go(now);
             }
             if low {
@@ -698,7 +708,8 @@ pub fn run(
                 if low {
                     "Windows says memory is low"
                 } else {
-                    "windows are shown, or the last video decoder closed or a widget was removed"
+                    "the window manager let go of something (a task window, a swapchain, a video \
+                     decoder or a widget)"
                 },
             );
         }
