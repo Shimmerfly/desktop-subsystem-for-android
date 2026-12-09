@@ -175,7 +175,9 @@
 ; cgroup.events watch was refused ("Permission denied"), no freeze, thaw or emptied group was
 ; heard, and the pageout fell back to looking at every app every 2 s. The daemon never
 ; opens cgroup.events: read is for the watch. Every file of the hierarchy is cgroup_v2, so the
-; read cannot be given to cgroup.events alone.
+; read cannot be given to cgroup.events alone. The kernel reports a group at its mkdir, before
+; libprocessgroup gives the folder its owner and mode, so the daemon adds each watch with
+; dac_override in effect (below); SELinux still asks read and watch of the folder and the file.
 (allow dsa_channeld cgroup_v2 (dir (search read open getattr watch)))
 (allow dsa_channeld cgroup_v2 (file (getattr watch read)))
 ;
@@ -185,8 +187,8 @@
 ; which is cgroup_v2 like every file of the hierarchy: no narrower type exists, since the groups'
 ; paths carry each process's uid and pid. zygote makes the group as root, so the file is root's
 ; and mode 0644, and the daemon (the system user) writes it with dac_override, which init gives
-; it (dsa-channeld.rc). The daemon holds dac_override in effect only on its pageout thread and
-; only around those opens. Android's source policy lets only dac_override_allowed domains use
+; it (dsa-channeld.rc). The daemon holds dac_override in effect only around those opens and
+; around adding a watch on a group (above). Android's source policy lets only dac_override_allowed domains use
 ; dac_override, but that attribute appears only in neverallow rules, which the built
 ; plat_sepolicy.cil leaves out, so the shipped policy does not declare it and naming it here
 ; would stop the policy from compiling. The image compiles and loads the policy without

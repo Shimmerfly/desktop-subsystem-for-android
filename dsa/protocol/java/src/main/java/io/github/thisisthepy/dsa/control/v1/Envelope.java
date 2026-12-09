@@ -80,6 +80,7 @@ public  final class Envelope extends
     ADDON_IMAGE_READ(414),
     ADDON_IMAGE_PART(415),
     DEVICE_IDLE(42),
+    DOZE_WAKE_ENDED(47),
     HOST_MEMORY(43),
     HOST_SLEEP(44),
     GUEST_SLEEP_READY(45),
@@ -350,6 +351,7 @@ public  final class Envelope extends
         case 414: return ADDON_IMAGE_READ;
         case 415: return ADDON_IMAGE_PART;
         case 42: return DEVICE_IDLE;
+        case 47: return DOZE_WAKE_ENDED;
         case 43: return HOST_MEMORY;
         case 44: return HOST_SLEEP;
         case 45: return GUEST_SLEEP_READY;
@@ -3561,6 +3563,56 @@ public  final class Envelope extends
    */
   private void clearDeviceIdle() {
     if (bodyCase_ == 42) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int DOZE_WAKE_ENDED_FIELD_NUMBER = 47;
+  /**
+   * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+   */
+  @java.lang.Override
+  public boolean hasDozeWakeEnded() {
+    return bodyCase_ == 47;
+  }
+  /**
+   * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.DozeWakeEnded getDozeWakeEnded() {
+    if (bodyCase_ == 47) {
+       return (io.github.thisisthepy.dsa.control.v1.DozeWakeEnded) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.DozeWakeEnded.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+   */
+  private void setDozeWakeEnded(io.github.thisisthepy.dsa.control.v1.DozeWakeEnded value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 47;
+  }
+  /**
+   * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+   */
+  private void mergeDozeWakeEnded(io.github.thisisthepy.dsa.control.v1.DozeWakeEnded value) {
+    value.getClass();
+  if (bodyCase_ == 47 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.DozeWakeEnded.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.DozeWakeEnded.newBuilder((io.github.thisisthepy.dsa.control.v1.DozeWakeEnded) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 47;
+  }
+  /**
+   * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+   */
+  private void clearDozeWakeEnded() {
+    if (bodyCase_ == 47) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -16308,6 +16360,54 @@ public  final class Envelope extends
     }
 
     /**
+     * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+     */
+    @java.lang.Override
+    public boolean hasDozeWakeEnded() {
+      return instance.hasDozeWakeEnded();
+    }
+    /**
+     * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.DozeWakeEnded getDozeWakeEnded() {
+      return instance.getDozeWakeEnded();
+    }
+    /**
+     * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+     */
+    public Builder setDozeWakeEnded(io.github.thisisthepy.dsa.control.v1.DozeWakeEnded value) {
+      copyOnWrite();
+      instance.setDozeWakeEnded(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+     */
+    public Builder setDozeWakeEnded(
+        io.github.thisisthepy.dsa.control.v1.DozeWakeEnded.Builder builderForValue) {
+      copyOnWrite();
+      instance.setDozeWakeEnded(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+     */
+    public Builder mergeDozeWakeEnded(io.github.thisisthepy.dsa.control.v1.DozeWakeEnded value) {
+      copyOnWrite();
+      instance.mergeDozeWakeEnded(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+     */
+    public Builder clearDozeWakeEnded() {
+      copyOnWrite();
+      instance.clearDozeWakeEnded();
+      return this;
+    }
+
+    /**
      * <code>.dsa.control.v1.HostMemory host_memory = 43;</code>
      */
     @java.lang.Override
@@ -25723,6 +25823,7 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.HostSleep.class,
             io.github.thisisthepy.dsa.control.v1.GuestSleepReady.class,
             io.github.thisisthepy.dsa.control.v1.TasksShown.class,
+            io.github.thisisthepy.dsa.control.v1.DozeWakeEnded.class,
             io.github.thisisthepy.dsa.control.v1.OpenLink.class,
             io.github.thisisthepy.dsa.control.v1.LinkHandling.class,
             io.github.thisisthepy.dsa.control.v1.OpenFile.class,
@@ -25942,43 +26043,43 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize.class,
           };
           java.lang.String info =
-              "\u0000\u00ff\u0001\u0000\u0001\u0343\u00ff\u0000\u0000\u0000\u0001<\u0000\u0002<" +
+              "\u0000\u0100\u0001\u0000\u0001\u0343\u0100\u0000\u0000\u0000\u0001<\u0000\u0002<" +
               "\u0000\u0003<\u0000\u0004<\u0000\u0005<\u0000\u0006<\u0000\u0007<\u0000\b<\u0000" +
               "\t<\u0000\n<\u0000\u000b<\u0000\f<\u0000\r<\u0000\u000e<\u0000\u000f<\u0000\u0010" +
               "<\u0000\u0011<\u0000\u0012<\u0000\u0013<\u0000\u0014<\u0000\u0015<\u0000\u0016<\u0000" +
               "\u0017<\u0000\u0018<\u0000\u0019<\u0000\u001a<\u0000\u001b<\u0000\u001c<\u0000\u001d" +
               "<\u0000\u001e<\u0000\u001f<\u0000(<\u0000)<\u0000*<\u0000+<\u0000,<\u0000-<\u0000" +
-              ".<\u00002<\u00003<\u00004<\u00005<\u00006<\u0000<<\u0000=<\u0000><\u0000?<\u0000" +
-              "@<\u0000A<\u0000B<\u0000C<\u0000D<\u0000E<\u0000F<\u0000G<\u0000H<\u0000I<\u0000" +
-              "J<\u0000K<\u0000L<\u0000M<\u0000N<\u0000O<\u0000P<\u0000Q<\u0000R<\u0000S<\u0000" +
-              "T<\u0000U<\u0000Z<\u0000[<\u0000\\<\u0000]<\u0000^<\u0000_<\u0000`<\u0000a<\u0000" +
-              "b<\u0000c<\u0000d<\u0000e<\u0000f<\u0000g<\u0000h<\u0000i<\u0000j<\u0000k<\u0000" +
-              "n<\u0000x<\u0000y<\u0000z<\u0000{<\u0000|<\u0000}<\u0000~<\u0000<\u0000\u0080<\u0000" +
-              "\u0081<\u0000\u0082<\u0000\u0083<\u0000\u0084<\u0000\u0085<\u0000\u0086<\u0000\u0087" +
-              "<\u0000\u0088<\u0000\u008c<\u0000\u008d<\u0000\u0098<\u0000\u0099<\u0000\u009a<\u0000" +
-              "\u009b<\u0000\u009c<\u0000\u00c8<\u0000\u00c9<\u0000\u00ca<\u0000\u00dc<\u0000\u00dd" +
-              "<\u0000\u00de<\u0000\u00df<\u0000\u00e0<\u0000\u00e1<\u0000\u00e2<\u0000\u00f0<\u0000" +
-              "\u00f1<\u0000\u00f2<\u0000\u0104<\u0000\u0105<\u0000\u0106<\u0000\u0107<\u0000\u0108" +
-              "<\u0000\u0109<\u0000\u010a<\u0000\u010b<\u0000\u0122<\u0000\u0123<\u0000\u0154<\u0000" +
-              "\u0155<\u0000\u0156<\u0000\u0157<\u0000\u0158<\u0000\u015e<\u0000\u015f<\u0000\u0160" +
-              "<\u0000\u0161<\u0000\u0162<\u0000\u0179<\u0000\u017c<\u0000\u017d<\u0000\u017e<\u0000" +
-              "\u017f<\u0000\u0192<\u0000\u0193<\u0000\u0194<\u0000\u0195<\u0000\u0196<\u0000\u0197" +
-              "<\u0000\u0198<\u0000\u0199<\u0000\u019a<\u0000\u019b<\u0000\u019c<\u0000\u019d<\u0000" +
-              "\u019e<\u0000\u019f<\u0000\u01a0<\u0000\u01a1<\u0000\u01a2<\u0000\u01c2<\u0000\u01c3" +
-              "<\u0000\u01c4<\u0000\u01d6<\u0000\u01d7<\u0000\u01d8<\u0000\u01d9<\u0000\u026c<\u0000" +
-              "\u026d<\u0000\u026e<\u0000\u026f<\u0000\u0270<\u0000\u0271<\u0000\u0272<\u0000\u0273" +
-              "<\u0000\u0274<\u0000\u0275<\u0000\u0276<\u0000\u0277<\u0000\u0280<\u0000\u0281<\u0000" +
-              "\u0282<\u0000\u0283<\u0000\u0284<\u0000\u0285<\u0000\u0286<\u0000\u0287<\u0000\u0288" +
-              "<\u0000\u0289<\u0000\u028a<\u0000\u028b<\u0000\u028c<\u0000\u028d<\u0000\u028e<\u0000" +
-              "\u028f<\u0000\u0290<\u0000\u0291<\u0000\u0292<\u0000\u02a8<\u0000\u02a9<\u0000\u02aa" +
-              "<\u0000\u02ab<\u0000\u02ac<\u0000\u02b2<\u0000\u02b3<\u0000\u02c6<\u0000\u02cb<\u0000" +
-              "\u02cc<\u0000\u02da<\u0000\u02db<\u0000\u02e4<\u0000\u02e5<\u0000\u0320<\u0000\u0321" +
-              "<\u0000\u0322<\u0000\u0323<\u0000\u0324<\u0000\u0325<\u0000\u0326<\u0000\u0327<\u0000" +
-              "\u0328<\u0000\u0329<\u0000\u032a<\u0000\u032b<\u0000\u032c<\u0000\u032d<\u0000\u032e" +
-              "<\u0000\u032f<\u0000\u0330<\u0000\u0331<\u0000\u0332<\u0000\u0333<\u0000\u0334<\u0000" +
-              "\u0335<\u0000\u0336<\u0000\u0337<\u0000\u0338<\u0000\u0339<\u0000\u033a<\u0000\u033b" +
-              "<\u0000\u033c<\u0000\u033d<\u0000\u033e<\u0000\u033f<\u0000\u0340<\u0000\u0341<\u0000" +
-              "\u0342<\u0000\u0343<\u0000";
+              ".<\u0000/<\u00002<\u00003<\u00004<\u00005<\u00006<\u0000<<\u0000=<\u0000><\u0000" +
+              "?<\u0000@<\u0000A<\u0000B<\u0000C<\u0000D<\u0000E<\u0000F<\u0000G<\u0000H<\u0000" +
+              "I<\u0000J<\u0000K<\u0000L<\u0000M<\u0000N<\u0000O<\u0000P<\u0000Q<\u0000R<\u0000" +
+              "S<\u0000T<\u0000U<\u0000Z<\u0000[<\u0000\\<\u0000]<\u0000^<\u0000_<\u0000`<\u0000" +
+              "a<\u0000b<\u0000c<\u0000d<\u0000e<\u0000f<\u0000g<\u0000h<\u0000i<\u0000j<\u0000" +
+              "k<\u0000n<\u0000x<\u0000y<\u0000z<\u0000{<\u0000|<\u0000}<\u0000~<\u0000<\u0000" +
+              "\u0080<\u0000\u0081<\u0000\u0082<\u0000\u0083<\u0000\u0084<\u0000\u0085<\u0000\u0086" +
+              "<\u0000\u0087<\u0000\u0088<\u0000\u008c<\u0000\u008d<\u0000\u0098<\u0000\u0099<\u0000" +
+              "\u009a<\u0000\u009b<\u0000\u009c<\u0000\u00c8<\u0000\u00c9<\u0000\u00ca<\u0000\u00dc" +
+              "<\u0000\u00dd<\u0000\u00de<\u0000\u00df<\u0000\u00e0<\u0000\u00e1<\u0000\u00e2<\u0000" +
+              "\u00f0<\u0000\u00f1<\u0000\u00f2<\u0000\u0104<\u0000\u0105<\u0000\u0106<\u0000\u0107" +
+              "<\u0000\u0108<\u0000\u0109<\u0000\u010a<\u0000\u010b<\u0000\u0122<\u0000\u0123<\u0000" +
+              "\u0154<\u0000\u0155<\u0000\u0156<\u0000\u0157<\u0000\u0158<\u0000\u015e<\u0000\u015f" +
+              "<\u0000\u0160<\u0000\u0161<\u0000\u0162<\u0000\u0179<\u0000\u017c<\u0000\u017d<\u0000" +
+              "\u017e<\u0000\u017f<\u0000\u0192<\u0000\u0193<\u0000\u0194<\u0000\u0195<\u0000\u0196" +
+              "<\u0000\u0197<\u0000\u0198<\u0000\u0199<\u0000\u019a<\u0000\u019b<\u0000\u019c<\u0000" +
+              "\u019d<\u0000\u019e<\u0000\u019f<\u0000\u01a0<\u0000\u01a1<\u0000\u01a2<\u0000\u01c2" +
+              "<\u0000\u01c3<\u0000\u01c4<\u0000\u01d6<\u0000\u01d7<\u0000\u01d8<\u0000\u01d9<\u0000" +
+              "\u026c<\u0000\u026d<\u0000\u026e<\u0000\u026f<\u0000\u0270<\u0000\u0271<\u0000\u0272" +
+              "<\u0000\u0273<\u0000\u0274<\u0000\u0275<\u0000\u0276<\u0000\u0277<\u0000\u0280<\u0000" +
+              "\u0281<\u0000\u0282<\u0000\u0283<\u0000\u0284<\u0000\u0285<\u0000\u0286<\u0000\u0287" +
+              "<\u0000\u0288<\u0000\u0289<\u0000\u028a<\u0000\u028b<\u0000\u028c<\u0000\u028d<\u0000" +
+              "\u028e<\u0000\u028f<\u0000\u0290<\u0000\u0291<\u0000\u0292<\u0000\u02a8<\u0000\u02a9" +
+              "<\u0000\u02aa<\u0000\u02ab<\u0000\u02ac<\u0000\u02b2<\u0000\u02b3<\u0000\u02c6<\u0000" +
+              "\u02cb<\u0000\u02cc<\u0000\u02da<\u0000\u02db<\u0000\u02e4<\u0000\u02e5<\u0000\u0320" +
+              "<\u0000\u0321<\u0000\u0322<\u0000\u0323<\u0000\u0324<\u0000\u0325<\u0000\u0326<\u0000" +
+              "\u0327<\u0000\u0328<\u0000\u0329<\u0000\u032a<\u0000\u032b<\u0000\u032c<\u0000\u032d" +
+              "<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000\u0331<\u0000\u0332<\u0000\u0333<\u0000" +
+              "\u0334<\u0000\u0335<\u0000\u0336<\u0000\u0337<\u0000\u0338<\u0000\u0339<\u0000\u033a" +
+              "<\u0000\u033b<\u0000\u033c<\u0000\u033d<\u0000\u033e<\u0000\u033f<\u0000\u0340<\u0000" +
+              "\u0341<\u0000\u0342<\u0000\u0343<\u0000";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

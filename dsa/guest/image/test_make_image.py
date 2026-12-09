@@ -89,6 +89,27 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn('pub const CPU_PRESSURE: &str = "cpu.pressure";', source)
         self.assertIn('pub const RUN_TRIGGER: &str = "some 1 2000000";', source)
 
+    def test_nfr2_channeld_watches_an_app_group_before_libprocessgroup_hands_it_over(self):
+        # libprocessgroup makes each uid_<uid> and pid_<pid> group as root and gives it its owner
+        # and mode after the mkdir, which the kernel already reported. On Image test 48232230512
+        # (Android 17) the daemon's watch landed in between and the folder's mode refused it
+        # ("cannot watch .../uid_10037: Permission denied") with no SELinux denial. So the watch
+        # is added with CAP_DAC_OVERRIDE in effect, which init gives the daemon and the policy
+        # lets it use, on Android 16 and 17 alike (one rc file and one policy file for both).
+        here = Path(__file__).parent
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        self.assertRegex(cil, r"\(allow dsa_channeld self \(capability \([^)]*\bdac_override\b")
+        self.assertRegex(cil, r"\(allow dsa_channeld cgroup_v2 \(dir \([^)]*\bwatch\b")
+        self.assertRegex(cil, r"\(allow dsa_channeld cgroup_v2 \(file \([^)]*\bwatch\b")
+        rc = (here / "dsa-channeld.rc").read_text()
+        service = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
+        self.assertIn(" DAC_OVERRIDE\n", service)
+        source = (here.parent / "channeld" / "src" / "app_cgroups.rs").read_text()
+        add = source[source.index("fn add(&self, path: &Path, mask: u32)"):]
+        add = add[:add.index("\n        }\n")]
+        self.assertIn("with_capability(CAP_DAC_OVERRIDE", add)
+        self.assertIn("inotify_add_watch", add)
+
     def test_nfr9_data_is_mounted_with_discard_at_its_whole_size(self):
         # The guest's discards reach the host's sparse disk file, which gives the space back,
         # and df shows /data's whole size, the host volume's, on Android 16 and 17 alike (one
