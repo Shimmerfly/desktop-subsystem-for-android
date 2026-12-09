@@ -4,6 +4,7 @@
 //! task window's frame texture, its swapchains, a swapchain made smaller) says so through the
 //! window manager's devices, which ring the trim. These tests check that each of those rings
 //! once, and that nothing rings while the textures and swapchains stay as they are.
+#![cfg(windows)]
 
 use std::sync::Arc;
 use std::time::Instant;
