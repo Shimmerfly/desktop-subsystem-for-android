@@ -1694,10 +1694,11 @@ mod daemon {
                 return 2;
             }
         };
-        // init gives the daemon CAP_DAC_OVERRIDE for one thing alone: the pageout thread opens
-        // each app process group's cpu.pressure, which is root's, to arm a CPU stall trigger.
-        // It is taken out of effect here, before any thread starts, so no thread writes past a
-        // file's mode; that thread puts it in effect only around each of those opens.
+        // init gives the daemon CAP_DAC_OVERRIDE for the apps' cgroups alone: the pageout thread
+        // opens each app process group's cpu.pressure, which is root's, to arm a CPU stall
+        // trigger, and the cgroup watches reach a group libprocessgroup has made but not yet
+        // handed to its owner. It is taken out of effect here, before any thread starts, so no
+        // thread reaches past a file's mode; those calls put it in effect only around each one.
         if let Err(error) = dsa_guest_channeld::app_cgroups::system::lower_capability(
             dsa_guest_channeld::app_cgroups::system::CAP_DAC_OVERRIDE,
         ) {

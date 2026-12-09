@@ -15,8 +15,11 @@ service dsa_channeld /vendor/bin/dsa-channeld
     # grows /data online to its partition (EXT4_IOC_RESIZE_FS), which the kernel asks it of.
     # DAC_OVERRIDE: the pageout hears an app process that runs where it is through a CPU stall
     # trigger it writes to that process's cgroup, /sys/fs/cgroup/.../pid_<pid>/cpu.pressure. zygote
-    # makes the group as root, so the file is root's, mode 0644. The daemon takes the capability
-    # out of effect when it starts and puts it in effect only around each of those opens.
+    # makes the group as root, so the file is root's, mode 0644. The daemon also watches each
+    # app's group and its cgroup.events as the group appears, which is before libprocessgroup
+    # gives the new folder its owner and mode, while it is root's alone. The daemon takes the
+    # capability out of effect when it starts and puts it in effect only around each of those
+    # opens and watches.
     # SYS_ADMIN: once for each build, the daemon trims /data and /metadata (FITRIM), so the
     # host's disk file gives back blocks freed before they were discarded; the kernel asks it
     # of the trim. It too is out of effect but for that one call. The user is system, not

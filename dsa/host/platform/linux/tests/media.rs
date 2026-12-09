@@ -1403,6 +1403,21 @@ fn nfr2_a_refused_watch_of_an_apps_cgroup_events_fails_the_media_check() {
     assert!(cgroup_watch_failures(other).is_empty());
 }
 
+#[test]
+fn nfr2_a_watch_a_new_groups_mode_refused_fails_the_media_check_without_a_denial() {
+    // What Image test 48232230512 (Android 17, 2026-12-09) logged: libprocessgroup reported the
+    // group at its mkdir, the daemon's watch landed before the chown and the chmod, and the
+    // folder's mode refused it. SELinux refused nothing, so no denial came with these lines.
+    let log = "12-09 05:30:35.945  2648  2648 I libprocessgroup: Created cgroup /sys/fs/cgroup/apps/uid_10037\n\
+               12-09 05:30:35.953     0     0 W dsa-channeld: cannot watch /sys/fs/cgroup/apps/uid_10037: Permission denied (os error 13)\n\
+               12-09 05:30:36.901  2766  2766 I libprocessgroup: Created cgroup /sys/fs/cgroup/apps/uid_10030\n\
+               12-09 05:30:36.909     0     0 W dsa-channeld: cannot watch /sys/fs/cgroup/apps/uid_10030/pid_2766/cgroup.events: Permission denied (os error 13)\n";
+    let found = cgroup_watch_failures(log);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].ends_with("uid_10037: Permission denied (os error 13)"));
+    assert!(found[1].contains("pid_2766/cgroup.events"));
+}
+
 fn agent_language_settings() -> (BTreeMap<String, String>, BTreeMap<String, String>) {
     let settings = [
         ("tts_default_synth", AGENT.to_string()),
