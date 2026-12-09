@@ -18,12 +18,16 @@ use dsa_protocol::control::{
 #[derive(Default)]
 struct Recorder {
     frames: Mutex<Vec<Vec<u8>>>,
+    properties: Mutex<Vec<(String, String)>>,
     dead: AtomicBool,
 }
 
 impl Recorder {
     fn frames(&self) -> Vec<Vec<u8>> {
         self.frames.lock().unwrap().clone()
+    }
+    fn properties(&self) -> Vec<(String, String)> {
+        self.properties.lock().unwrap().clone()
     }
     fn die(&self) {
         self.dead.store(true, Ordering::Relaxed);
@@ -36,6 +40,17 @@ impl Listener for Recorder {
             return Delivery::Gone;
         }
         self.frames.lock().unwrap().push(frame.to_vec());
+        Delivery::Delivered
+    }
+
+    fn property(&self, name: &str, value: &str) -> Delivery {
+        if self.dead.load(Ordering::Relaxed) {
+            return Delivery::Gone;
+        }
+        self.properties
+            .lock()
+            .unwrap()
+            .push((name.to_string(), value.to_string()));
         Delivery::Delivered
     }
 }
@@ -606,6 +621,68 @@ fn fr2_a_client_cannot_report_how_far_the_guest_has_got() {
         Err(SendError::NotAllowed(_))
     ));
     assert!(reports(&host).is_empty());
+}
+
+fn told(name: &str, value: &str) -> (String, String) {
+    (name.to_string(), value.to_string())
+}
+
+#[test]
+fn nfr3_the_agent_hears_each_answer_of_its_scripts_once_and_nothing_while_none_changes() {
+    let [trim, compile] = dsa_guest_channeld::agent_properties::WATCHED;
+    let (router, _host) = router();
+    let agent = Arc::new(Recorder::default());
+    let composer = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    router.subscribe(COMPOSER, composer.clone());
+    // What there is before the agent says it is there, it hears when it does.
+    router.agent_property(trim, "0");
+    assert!(agent.properties().is_empty());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    assert_eq!(agent.properties(), vec![told(trim, "0")]);
+
+    // The watch reporting a value that did not change tells the agent nothing.
+    router.agent_property(trim, "0");
+    assert_eq!(agent.properties().len(), 1);
+
+    // Each answer is told once, to the agent alone.
+    router.agent_property(trim, "7 sent");
+    router.agent_property(compile, "9 compiled");
+    router.agent_property(trim, "8 refused it is not running");
+    assert_eq!(
+        agent.properties(),
+        vec![
+            told(trim, "0"),
+            told(trim, "7 sent"),
+            told(compile, "9 compiled"),
+            told(trim, "8 refused it is not running"),
+        ]
+    );
+    assert!(composer.properties().is_empty());
+    assert!(composer.frames().is_empty());
+}
+
+#[test]
+fn nfr3_an_agent_that_starts_again_hears_the_answers_that_came_while_it_was_away() {
+    let [trim, compile] = dsa_guest_channeld::agent_properties::WATCHED;
+    let (router, _host) = router();
+    let agent = Arc::new(Recorder::default());
+    let id = router.subscribe(AGENT, agent.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    router.agent_property(trim, "7 sent");
+    assert!(router.remove(id));
+    router.agent_property(compile, "9 compiled");
+    assert_eq!(agent.properties(), vec![told(trim, "7 sent")]);
+
+    let again = Arc::new(Recorder::default());
+    router.subscribe(AGENT, again.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    let mut heard = again.properties();
+    heard.sort();
+    assert_eq!(
+        heard,
+        vec![told(compile, "9 compiled"), told(trim, "7 sent")]
+    );
 }
 
 #[test]

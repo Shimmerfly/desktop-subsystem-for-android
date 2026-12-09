@@ -595,6 +595,7 @@ pub fn create_user_android(
     // Developer mode's port is attached to the user's own adb server, and advertised over
     // mDNS on the loopback address, so adb finds it without `adb connect`.
     session.set_adb_server(crate::adb_discovery::adb_server_of(sid));
+    session.set_adb_server_starts(crate::adb_discovery::adb_server_starts_of(sid));
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     session.serve_log_port(Box::new(log_listener), build);
     // The user's folders, served with the user's own rights.
@@ -1201,6 +1202,10 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     let program_status = Arc::new(ProgramStatus::default());
     // Every user's Android follows the computer's power.
     let power = Arc::new(PowerHub::new());
+    // The memory log writes a line for each report of a guest's memory, and none while
+    // nothing is reported.
+    let memory_reports = dsa_host_core::queue::Bell::new();
+    power.ring_on_memory_moments(dsa_host_core::memory::LOG_MOMENTS, memory_reports.clone());
     {
         let (power, stop) = (Arc::clone(&power), stop_signal.clone());
         if let Err(error) = thread::Builder::new()
@@ -1371,9 +1376,10 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     {
         let androids = androids.clone();
         let (worker_build, stop) = (build.to_string(), stop_signal.clone());
+        let reports = memory_reports;
         if let Err(error) = thread::Builder::new()
             .name("dsa-memory-log".into())
-            .spawn(move || log_memory(&*androids, &*host_memory, &worker_build, &stop))
+            .spawn(move || log_memory(&*androids, &*host_memory, &worker_build, &stop, &reports))
         {
             eprintln!("{build}: starting the memory log failed: {error}");
         }

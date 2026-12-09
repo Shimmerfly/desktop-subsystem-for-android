@@ -30,4 +30,14 @@ public interface DensityCaptionOrBuilder extends
    * @return The endWidth.
    */
   int getEndWidth();
+
+  /**
+   * <pre>
+   * See SetTaskCaption's `app_drawn_height`; 0 means the same as `height`.
+   * </pre>
+   *
+   * <code>uint32 app_drawn_height = 5;</code>
+   * @return The appDrawnHeight.
+   */
+  int getAppDrawnHeight();
 }

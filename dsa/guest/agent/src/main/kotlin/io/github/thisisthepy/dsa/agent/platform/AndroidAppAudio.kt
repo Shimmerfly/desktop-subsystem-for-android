@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.audiopolicy.AudioMix
 import android.media.audiopolicy.AudioMixingRule
 import android.media.audiopolicy.AudioPolicy
@@ -144,6 +145,20 @@ class AndroidAppAudio(private val context: Context, private val log: Log) : AppA
             }
         }.toSet()
         return uids.filterValues { it in playingUids }.keys
+    }
+
+    /**
+     * Audio policy's playback callback (`AudioManager.registerAudioPlaybackCallback`), which it
+     * calls with the players' configurations whenever one changes state, on the main thread.
+     */
+    override fun followPlaying(changed: () -> Unit): Boolean {
+        audio.registerAudioPlaybackCallback(
+            object : AudioManager.AudioPlaybackCallback() {
+                override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) = changed()
+            },
+            null,
+        )
+        return true
     }
 
     private fun uidOf(packageName: String): Int? = try {

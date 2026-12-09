@@ -27,7 +27,10 @@
 //!   [`WritebackPolicy::target_store_kb`], then at most every [`WritebackPolicy::gap`] (ten
 //!   minutes) for what has newly gone cold. A run that finds less than a MiB to write doubles
 //!   the wait before the next, up to the gap, so a store that cannot get smaller (the pages kept
-//!   in zram, below) is not scanned every half minute;
+//!   in zram, below) is not scanned every half minute. After such a run, the next waits until
+//!   something may have gone cold since: a page zram stored or handed back
+//!   ([`Writeback::note_io`]) is old enough the run's age after it, and a zram nothing touched
+//!   holds nothing a run has not already passed over;
 //! - at most [`WritebackPolicy::run_pages`] a run, at most [`WritebackPolicy::boot_pages`] a
 //!   boot, counted by zram itself (its backing device's writes, `bd_stat`), so a daemon started
 //!   again keeps the count, and at most [`WritebackPolicy::daily_pages`] a day across boots,
@@ -72,9 +75,6 @@ pub const WRITEBACK_DAY_PROPERTY: &str = "persist.vendor.dsa.memory.writeback_da
 
 /// zram's folder in sysfs.
 pub const ZRAM: &str = "/sys/devices/virtual/block/zram0";
-
-/// How often the daemon looks whether a writeback is due.
-pub const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How long the daemon waits for the helper to finish a run before it stops waiting.
 pub const RUN_WAIT_LIMIT: Duration = Duration::from_secs(120);
@@ -372,6 +372,32 @@ impl AgeChange {
     }
 }
 
+/// The reads and writes zram's block device has completed since boot: the first and fifth
+/// numbers of its `stat` (the block layer's counters, which zram keeps for every page it
+/// stores or hands back). `None` when it is not a block device's statistics.
+pub fn zram_io(stat: &str) -> Option<u64> {
+    let fields: Vec<u64> = stat
+        .split_whitespace()
+        .map_while(|f| f.parse().ok())
+        .collect();
+    if fields.len() < 5 {
+        return None;
+    }
+    Some(fields[0].saturating_add(fields[4]))
+}
+
+/// When the writeback next has something to decide, with nothing else happening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Due {
+    /// Only an event can change the decision: an app in use, zram below the size worth a run,
+    /// the boot's budget spent, or nothing that can go cold.
+    Event,
+    /// At this time.
+    At(Duration),
+    /// Once the day changes, which gives a new day's budget.
+    Tomorrow,
+}
+
 /// Decides, each time it is asked, whether a writeback runs now and how much it may write.
 #[derive(Debug, Clone)]
 pub struct Writeback {
@@ -393,6 +419,13 @@ pub struct Writeback {
     /// How many runs in a row wrote less than a MiB.
     quiet_runs: u32,
     age_change: Option<AgeChange>,
+    /// zram's reads and writes at the last look ([`Writeback::note_io`]), and the last time
+    /// they had moved. `None` until the daemon tells: then nothing holds a run back after a
+    /// quiet one but the wait.
+    io_mark: Option<u64>,
+    active_at: Option<Duration>,
+    /// When the last decision changes with nothing happening.
+    due: Due,
 }
 
 impl Writeback {
@@ -419,6 +452,62 @@ impl Writeback {
             run_mark: None,
             quiet_runs: 0,
             age_change: None,
+            io_mark: None,
+            active_at: None,
+            due: Due::Event,
+        }
+    }
+
+    /// Notes zram's reads and writes at `now` ([`zram_io`]): a change since the last note
+    /// means zram stored a page or handed one back, which may go cold the run's age later.
+    /// The first note counts as a change, since what happened before it is unknown.
+    pub fn note_io(&mut self, now: Duration, io: u64) {
+        if self.io_mark != Some(io) {
+            self.active_at = Some(now);
+        }
+        self.io_mark = Some(io);
+    }
+
+    /// Takes zram's reads and writes after a run as the mark the next look compares with: the
+    /// run's own reads and writes are not a page going cold. Then works out when the next run
+    /// may come with zram as `zram` says after it.
+    pub fn ran(&mut self, zram: &ZramStat, io: Option<u64>) {
+        if io.is_some() {
+            self.io_mark = io;
+        }
+        let Some(last) = self.last_run else {
+            return;
+        };
+        self.due = match self.cold_from(last) {
+            Some(cold) => Due::At((last + self.wait(zram)).max(cold)),
+            None => Due::Event,
+        };
+    }
+
+    /// After a run at `last` that found little to write, the earliest time something may have
+    /// gone cold since: the run's age after zram last moved, if that is later than the run.
+    /// `None` when nothing can: zram has not moved since before the run's age. Without notes,
+    /// or after a run that wrote, `last` itself: only the wait holds the next run back.
+    fn cold_from(&self, last: Duration) -> Option<Duration> {
+        if self.quiet_runs == 0 {
+            return Some(last);
+        }
+        let Some(active) = self.active_at else {
+            return Some(last);
+        };
+        let cold = active + self.age;
+        (cold > last).then_some(cold)
+    }
+
+    /// When the decision next changes if nothing happens, `now` being the daemon's clock and
+    /// `until_tomorrow` how long the day has left by the wall clock. `None` when only an event
+    /// can change it (an app in use or closed, zram growing, or memory moving): the daemon then
+    /// waits on those with no limit.
+    pub fn next_due(&self, now: Duration, until_tomorrow: Duration) -> Option<Duration> {
+        match self.due {
+            Due::Event => None,
+            Due::At(at) => Some(at),
+            Due::Tomorrow => Some(now + until_tomorrow),
         }
     }
 
@@ -510,6 +599,7 @@ impl Writeback {
         let read_back = self.note_read_back(backing);
         if tasks > 0 {
             self.idle_since = None;
+            self.due = Due::Event;
             return None;
         }
         let since = *self.idle_since.get_or_insert(now);
@@ -517,15 +607,33 @@ impl Writeback {
             self.today = Day { day, pages: 0 };
         }
         let p = self.policy;
-        let idle_long_enough = now.saturating_sub(since) >= p.idle_after;
+        let idle_end = since + p.idle_after;
         let wait = self.wait(zram);
-        let gap_passed = self
-            .last_run
-            .is_none_or(|last| now.saturating_sub(last) >= wait);
+        // The time holds: idle long enough, the wait after the last run, and after a run that
+        // found little, something gone cold since.
+        let ready_at = match self.last_run {
+            None => Some(idle_end),
+            Some(last) => self
+                .cold_from(last)
+                .map(|cold| idle_end.max(last + wait).max(cold)),
+        };
         let budget = p.run_pages.min(self.left_pages());
-        if !idle_long_enough || !gap_passed || budget == 0 || zram.mem_used_kb < p.min_store_kb {
+        let blocked = if zram.mem_used_kb < p.min_store_kb || self.boot_left_pages() == 0 {
+            Some(Due::Event)
+        } else if budget == 0 {
+            Some(Due::Tomorrow)
+        } else {
+            match ready_at {
+                None => Some(Due::Event),
+                Some(at) if at > now => Some(Due::At(at)),
+                Some(_) => None,
+            }
+        };
+        if let Some(due) = blocked {
+            self.due = due;
             return None;
         }
+        self.due = Due::Event;
         // Nothing came back since the last run, a gap or more ago: older pages were not needed
         // after all, so the age comes down a step.
         let back_since_run = self

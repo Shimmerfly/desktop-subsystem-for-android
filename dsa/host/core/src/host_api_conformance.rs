@@ -111,6 +111,8 @@ pub struct FakeAndroid {
     pub freeze_when_idle: Mutex<Vec<bool>>,
     /// Each word on whether web links open in it, in order.
     pub links_in_android: Mutex<Vec<bool>>,
+    /// Each word that a window manager began (`true`) or stopped watching the tasks, in order.
+    pub window_manager_watching: Waited<Vec<bool>>,
     /// Each word on developer mode (on, and the adb port), in order.
     pub developer_mode: Mutex<Vec<(bool, u16)>>,
     /// Set to refuse developer mode, as when the port is taken.
@@ -360,6 +362,7 @@ impl FakeAndroid {
             tasks_shown: Mutex::new(Vec::new()),
             freeze_when_idle: Mutex::new(Vec::new()),
             links_in_android: Mutex::new(Vec::new()),
+            window_manager_watching: Waited::default(),
             developer_mode: Mutex::new(Vec::new()),
             refuse_developer_mode: Mutex::new(None),
             adb_auto_connect: Mutex::new(Vec::new()),
@@ -669,6 +672,10 @@ impl UserAndroid for FakeAndroid {
         drop(tasks);
         self.told();
         Some(watch)
+    }
+    fn window_manager_watching(&self, watching: bool) {
+        self.window_manager_watching
+            .change(|told| told.push(watching));
     }
     fn freeze_when_idle(&self, on: bool) {
         self.freeze_when_idle.lock().unwrap().push(on);
@@ -1703,6 +1710,12 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr44_dsa_key_reaches_the_window_of_the_apps_focused_task_and_releases_after_the_hold() {
             $crate::host_api_conformance::press_keys_reach_the_apps_window(&mut || $make);
+        }
+        #[test]
+        fn nfr3_a_window_manager_that_comes_or_goes_is_told_to_the_android_once() {
+            $crate::host_api_conformance::window_manager_comings_and_goings_reach_the_android_once_each(
+                &mut || $make,
+            );
         }
         #[test]
         fn fr44_dsa_key_stops_waiting_when_its_caller_goes() {
@@ -2976,6 +2989,37 @@ pub fn silent_window_manager(connector: &mut dyn Connector) -> crate::host_api::
     connect(connector)
         .watch_tasks_as_window_manager()
         .expect("watching as the window manager")
+}
+
+pub fn window_manager_comings_and_goings_reach_the_android_once_each(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    // A client that only watches the tasks is no window manager: the Android hears nothing.
+    let plain = connect(&mut *connector)
+        .watch_tasks()
+        .expect("watching the tasks");
+    drop(plain);
+    let manager = silent_window_manager(&mut *connector);
+    let told = android
+        .window_manager_watching
+        .wait_for(WAIT, |told| (!told.is_empty()).then(|| told.clone()));
+    assert_eq!(
+        told,
+        Some(vec![true]),
+        "a window manager that began watching"
+    );
+    drop(manager);
+    let told = android
+        .window_manager_watching
+        .wait_for(WAIT, |told| (told.len() >= 2).then(|| told.clone()));
+    assert_eq!(
+        told,
+        Some(vec![true, false]),
+        "a window manager that went away was not told once"
+    );
 }
 
 pub fn press_keys_stop_waiting_when_the_caller_goes(make: MakeLocal<'_>) {

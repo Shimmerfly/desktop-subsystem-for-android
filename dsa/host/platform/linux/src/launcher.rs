@@ -27,7 +27,7 @@ use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::host_api::NetworkStatus;
 use dsa_host_core::memory::growth_failed_line;
-use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, PrerequisiteChange};
 use dsa_host_core::start_failure::FailureSide;
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
@@ -1031,6 +1031,20 @@ impl GuestLauncher for LinuxVmLauncher {
             ));
         }
         self.prerequisite.as_mut().and_then(|check| check())
+    }
+
+    /// Nothing but the window manager can go missing while the VM runs, and the session hears
+    /// its comings and goings from the window manager itself. crosvm holds `/dev/kvm` and
+    /// `/dev/vhost-vsock` open, so neither the nodes nor their modules can go while it runs
+    /// (a module in use cannot be unloaded), and the crosvm program is read only at a start,
+    /// which is asked about before it begins.
+    fn notify_prerequisite(&mut self, change: PrerequisiteChange) -> bool {
+        let _ = change;
+        true
+    }
+
+    fn keeps_window_manager(&self) -> bool {
+        self.prerequisite.is_some()
     }
 
     fn explain_stall(&mut self, stall: GuestStall) -> Option<String> {

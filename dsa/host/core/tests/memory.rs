@@ -1106,12 +1106,13 @@ fn nfr1_the_memory_log_ends_as_soon_as_the_service_stops() {
     let setup = setup();
     let stop = dsa_transport::Stop::new();
     stop.stop();
-    // Already stopped: the loop returns at once instead of waiting out its interval.
+    // Already stopped: the loop returns at once instead of waiting for a report.
     dsa_host_core::memory::log_memory(
         &OneUser(Arc::clone(&setup.session)),
         &FakeHost::default(),
         "test",
         &stop,
+        &dsa_host_core::queue::Bell::new(),
     );
     setup.session.stop();
     assert!(setup.session.wait_for(SessionState::Stopped, WAIT));

@@ -1271,6 +1271,9 @@ impl UserAndroid for UpdatingAndroid {
     fn watch_tasks(&self) -> Option<TaskWatch> {
         UserAndroid::watch_tasks(&*self.session)
     }
+    fn window_manager_watching(&self, watching: bool) {
+        UserAndroid::window_manager_watching(&*self.session, watching)
+    }
     fn watch_guest_idle(&self) -> Option<crate::session::GuestIdleWatch> {
         UserAndroid::watch_guest_idle(&*self.session)
     }

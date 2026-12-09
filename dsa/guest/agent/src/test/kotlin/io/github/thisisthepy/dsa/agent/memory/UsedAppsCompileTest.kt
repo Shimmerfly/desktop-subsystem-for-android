@@ -12,6 +12,11 @@ class UsedAppsCompileTest {
     private val log = RecordingLog()
     private val compile = UsedAppsCompile(port, scheduler, log, clock = { scheduler.now }, ownPackage = AGENT)
 
+    init {
+        // The control daemon tells the agent the script's answer on the agent's thread.
+        port.compileAnswered = { answer -> scheduler.post { compile.compileAnswered(answer) } }
+    }
+
     private fun open(vararg packages: String) {
         compile.tasks(packages.toSet())
         compile.tasks(emptySet())
@@ -43,14 +48,12 @@ class UsedAppsCompileTest {
         port.compileResult = null
         scheduler.advance(1)
         assertEquals(listOf(MUSIC), port.compiled())
-        scheduler.advance(UsedAppsCompile.POLL_MILLIS * 3)
-        assertEquals(listOf(MUSIC), port.compiled())
         port.compileResult = "compiled"
-        // The fake answers the request it was given; answer the one in flight.
-        port.requestCompile(port.compiles.removeAt(0))
-        scheduler.advance(UsedAppsCompile.POLL_MILLIS)
+        // The daemon tells the answer as the script sets it, and the next goes at once.
+        compile.compileAnswered("${port.compiles[0].substringBefore(' ')} compiled")
+        scheduler.runDue()
         assertEquals(listOf(MUSIC, NOTES), port.compiled())
-        scheduler.advance(UsedAppsCompile.POLL_MILLIS)
+        scheduler.advance(UsedAppsCompile.COMPILE_TIMEOUT_MILLIS)
         assertEquals(listOf(MUSIC, NOTES), port.compiled())
         // What was compiled is kept, with the update it compiled.
         assertEquals(CompileRecord(opens = 2, compiledUpdate = 100, result = "compiled", compiledAtMillis = port.wallMillis()), port.saved[MUSIC])
@@ -82,7 +85,6 @@ class UsedAppsCompileTest {
         open(MUSIC)
         idle()
         assertEquals(listOf(MUSIC), port.compiled())
-        scheduler.advance(UsedAppsCompile.POLL_MILLIS)
         // Idle again later: already compiled, nothing runs.
         compile.screen(true)
         idle()
@@ -93,8 +95,51 @@ class UsedAppsCompileTest {
         compile.screen(true)
         idle()
         assertEquals(listOf(MUSIC, MUSIC), port.compiled())
-        scheduler.advance(UsedAppsCompile.POLL_MILLIS)
         assertEquals(900L, port.saved[MUSIC]!!.compiledUpdate)
+    }
+
+    @Test
+    fun nfr3_a_compile_answer_is_taken_when_the_daemon_tells_it_and_nothing_looks_meanwhile() {
+        port.packages[MUSIC] = InstalledPackage(updatedAt = 100, apkBytes = 1L shl 20)
+        port.packages[NOTES] = InstalledPackage(updatedAt = 200, apkBytes = 1L shl 20)
+        open(MUSIC, NOTES)
+        open(MUSIC)
+        port.compileResult = null
+        idle()
+        assertEquals(listOf(MUSIC), port.compiled())
+        // While the compile runs, only its time limit waits: nothing looks for the answer.
+        assertEquals(1, scheduler.waiting)
+        scheduler.advance(UsedAppsCompile.COMPILE_TIMEOUT_MILLIS - 1)
+        assertEquals(1, scheduler.waiting)
+        assertEquals(listOf(MUSIC), port.compiled())
+        // Another request's answer, and the start value init gives the answer, let nothing go.
+        compile.compileAnswered("0")
+        compile.compileAnswered("1 compiled")
+        assertEquals(listOf(MUSIC), port.compiled())
+        // Its own answer is taken at once: the time limit goes, and the next app's starts.
+        compile.compileAnswered("${port.compiles[0].substringBefore(' ')} compiled")
+        assertEquals(listOf(MUSIC, NOTES), port.compiled())
+        assertEquals(1, scheduler.waiting)
+        compile.compileAnswered("${port.compiles[1].substringBefore(' ')} compiled")
+        assertEquals(0, scheduler.waiting)
+        assertEquals(100L, port.saved[MUSIC]!!.compiledUpdate)
+        assertEquals(200L, port.saved[NOTES]!!.compiledUpdate)
+    }
+
+    @Test
+    fun nfr1_a_compile_with_no_answer_is_given_up_once_its_time_is_up() {
+        port.packages[MUSIC] = InstalledPackage(updatedAt = 100, apkBytes = 1L shl 20)
+        port.packages[NOTES] = InstalledPackage(updatedAt = 200, apkBytes = 1L shl 20)
+        open(MUSIC, NOTES)
+        open(MUSIC)
+        port.compileResult = null
+        idle()
+        scheduler.advance(UsedAppsCompile.COMPILE_TIMEOUT_MILLIS)
+        assertEquals(listOf(MUSIC, NOTES), port.compiled())
+        assertTrue(log.lines.any { it.startsWith("warn: compiling $MUSIC gave no answer in 30 min") })
+        // A late answer for the request given up does nothing.
+        compile.compileAnswered("${port.compiles[0].substringBefore(' ')} compiled")
+        assertEquals(0L, port.saved[MUSIC]!!.compiledUpdate)
     }
 
     @Test

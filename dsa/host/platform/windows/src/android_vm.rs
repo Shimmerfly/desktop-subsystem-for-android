@@ -22,7 +22,9 @@ use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::disk::space::{DiskFacts, GuestSpace};
 use dsa_host_core::memory::growth_failed_line;
-use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, MemoryResizer};
+use dsa_host_core::session::{
+    GuestExit, GuestLauncher, GuestStall, MemoryResizer, PrerequisiteChange,
+};
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
 use crate::console_log::{boot_header, ConsoleLog, BOOT_WORDS};
@@ -1585,9 +1587,24 @@ impl GuestLauncher for AndroidVmLauncher {
         self.print_section.as_ref().map(|section| section.region())
     }
 
+    /// The window manager the service keeps is the only prerequisite that can go while the VM
+    /// runs, and the session hears its comings and goings from the window manager itself.
+    /// Following the host's network is done here too, so the launcher tells the session when
+    /// Windows reports a change of the host's routes or interfaces, or a move is ready.
+    fn notify_prerequisite(&mut self, change: PrerequisiteChange) -> bool {
+        match &mut self.networking {
+            Some(networking) => networking.notify(change),
+            None => true,
+        }
+    }
+
+    fn keeps_window_manager(&self) -> bool {
+        self.prerequisite.is_some()
+    }
+
     fn prerequisite(&mut self) -> Option<String> {
-        // Asked about once a second while the VM runs: the time to keep an advanced network
-        // on the adapter the host uses now.
+        // Asked when the host's network changed (or about once a second when Windows would
+        // not say): the time to keep an advanced network on the adapter the host uses now.
         if let (Some(networking), Some(system)) = (&mut self.networking, &self.system) {
             networking.follow(&self.id, &|request: &str| {
                 system

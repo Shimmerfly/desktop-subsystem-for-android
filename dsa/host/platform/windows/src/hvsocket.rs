@@ -55,7 +55,7 @@ fn sockaddr(vm_id: Guid, service_id: Guid) -> SockaddrHv {
     }
 }
 
-fn winsock_startup() -> io::Result<()> {
+pub(crate) fn winsock_startup() -> io::Result<()> {
     static RESULT: OnceLock<i32> = OnceLock::new();
     let result = *RESULT.get_or_init(|| {
         // SAFETY: WSADATA is plain data that WSAStartup fills in.

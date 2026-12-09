@@ -12,18 +12,14 @@ import io.github.thisisthepy.dsa.agent.memory.InstalledPackage
 import java.io.File
 
 /**
- * The request and answer properties of the image's app memory scripts (dsa-app-memory.rc),
- * which init lets the agent set and read (sepolicy/app-memory.cil); SystemProperties is not in
- * the SDK and is called by reflection. The records of the apps the user opens are kept in the
- * agent's own preferences, one line per package.
+ * The request properties of the image's app memory scripts (dsa-app-memory.rc), which init
+ * lets the agent set (sepolicy/app-memory.cil); SystemProperties is not in the SDK and is
+ * called by reflection. The scripts' answers come from the control daemon, which waits on them.
+ * The records of the apps the user opens are kept in the agent's own preferences, one line per
+ * package.
  */
 class AndroidAppMemory(private val context: Context) : AppMemoryPort {
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-
-    private fun get(name: String): String =
-        Class.forName("android.os.SystemProperties")
-            .getMethod("get", String::class.java)
-            .invoke(null, name) as String
 
     private fun set(name: String, value: String) {
         Class.forName("android.os.SystemProperties")
@@ -32,8 +28,6 @@ class AndroidAppMemory(private val context: Context) : AppMemoryPort {
     }
 
     override fun requestTrim(value: String) = set(TRIM, value)
-
-    override fun trimDone(): String = get("$TRIM.done")
 
     /**
      * Asks the activity manager's dsa-hidden-trim shell command, which DSA's framework adds, to
@@ -60,8 +54,6 @@ class AndroidAppMemory(private val context: Context) : AppMemoryPort {
     }
 
     override fun requestCompile(value: String) = set(COMPILE, value)
-
-    override fun compileDone(): String = get("$COMPILE.done")
 
     override fun installed(packageName: String): InstalledPackage? {
         val info = try {

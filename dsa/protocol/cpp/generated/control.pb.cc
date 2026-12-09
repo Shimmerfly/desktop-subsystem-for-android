@@ -131,6 +131,7 @@ PROTOBUF_CONSTEXPR TaskUpdated::TaskUpdated(
   , /*decltype(_impl_.handles_density_change_)*/false
   , /*decltype(_impl_.forced_density_available_)*/false
   , /*decltype(_impl_.below_title_bar_)*/false
+  , /*decltype(_impl_.title_bar_contract_forced_)*/false
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct TaskUpdatedDefaultTypeInternal {
   PROTOBUF_CONSTEXPR TaskUpdatedDefaultTypeInternal()
@@ -192,6 +193,7 @@ PROTOBUF_CONSTEXPR DensityCaption::DensityCaption(
   , /*decltype(_impl_.height_)*/0u
   , /*decltype(_impl_.start_width_)*/0u
   , /*decltype(_impl_.end_width_)*/0u
+  , /*decltype(_impl_.app_drawn_height_)*/0u
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct DensityCaptionDefaultTypeInternal {
   PROTOBUF_CONSTEXPR DensityCaptionDefaultTypeInternal()
@@ -351,6 +353,7 @@ PROTOBUF_CONSTEXPR SetTaskCaption::SetTaskCaption(
   , /*decltype(_impl_.height_)*/0u
   , /*decltype(_impl_.start_width_)*/0u
   , /*decltype(_impl_.end_width_)*/0u
+  , /*decltype(_impl_.app_drawn_height_)*/0u
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct SetTaskCaptionDefaultTypeInternal {
   PROTOBUF_CONSTEXPR SetTaskCaptionDefaultTypeInternal()
@@ -9280,6 +9283,7 @@ TaskUpdated::TaskUpdated(const TaskUpdated& from)
     , decltype(_impl_.handles_density_change_){}
     , decltype(_impl_.forced_density_available_){}
     , decltype(_impl_.below_title_bar_){}
+    , decltype(_impl_.title_bar_contract_forced_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
@@ -9306,8 +9310,8 @@ TaskUpdated::TaskUpdated(const TaskUpdated& from)
     _this->_impl_.overlay_ = new ::dsa::control::v1::OverlayWindow(*from._impl_.overlay_);
   }
   ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
-    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.below_title_bar_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.below_title_bar_));
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.title_bar_contract_forced_) -
+    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.title_bar_contract_forced_));
   // @@protoc_insertion_point(copy_constructor:dsa.control.v1.TaskUpdated)
 }
 
@@ -9339,6 +9343,7 @@ inline void TaskUpdated::SharedCtor(
     , decltype(_impl_.handles_density_change_){false}
     , decltype(_impl_.forced_density_available_){false}
     , decltype(_impl_.below_title_bar_){false}
+    , decltype(_impl_.title_bar_contract_forced_){false}
     , /*decltype(_impl_._cached_size_)*/{}
   };
   _impl_.package_name_.InitDefault();
@@ -9391,8 +9396,8 @@ void TaskUpdated::Clear() {
   }
   _impl_.overlay_ = nullptr;
   ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
-      reinterpret_cast<char*>(&_impl_.below_title_bar_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.below_title_bar_));
+      reinterpret_cast<char*>(&_impl_.title_bar_contract_forced_) -
+      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.title_bar_contract_forced_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -9598,6 +9603,14 @@ const char* TaskUpdated::_InternalParse(const char* ptr, ::_pbi::ParseContext* c
         } else
           goto handle_unusual;
         continue;
+      // bool title_bar_contract_forced = 41;
+      case 41:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 72)) {
+          _impl_.title_bar_contract_forced_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
       default:
         goto handle_unusual;
     }  // switch
@@ -9780,6 +9793,12 @@ uint8_t* TaskUpdated::_InternalSerialize(
     target = ::_pbi::WireFormatLite::WriteBoolToArray(40, this->_internal_below_title_bar(), target);
   }
 
+  // bool title_bar_contract_forced = 41;
+  if (this->_internal_title_bar_contract_forced() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteBoolToArray(41, this->_internal_title_bar_contract_forced(), target);
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -9924,6 +9943,11 @@ size_t TaskUpdated::ByteSizeLong() const {
     total_size += 2 + 1;
   }
 
+  // bool title_bar_contract_forced = 41;
+  if (this->_internal_title_bar_contract_forced() != 0) {
+    total_size += 2 + 1;
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
   }
@@ -10014,6 +10038,9 @@ void TaskUpdated::MergeFrom(const TaskUpdated& from) {
   if (from._internal_below_title_bar() != 0) {
     _this->_internal_set_below_title_bar(from._internal_below_title_bar());
   }
+  if (from._internal_title_bar_contract_forced() != 0) {
+    _this->_internal_set_title_bar_contract_forced(from._internal_title_bar_contract_forced());
+  }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
 
@@ -10043,8 +10070,8 @@ void TaskUpdated::InternalSwap(TaskUpdated* other) {
       &other->_impl_.label_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(TaskUpdated, _impl_.below_title_bar_)
-      + sizeof(TaskUpdated::_impl_.below_title_bar_)
+      PROTOBUF_FIELD_OFFSET(TaskUpdated, _impl_.title_bar_contract_forced_)
+      + sizeof(TaskUpdated::_impl_.title_bar_contract_forced_)
       - PROTOBUF_FIELD_OFFSET(TaskUpdated, _impl_.bounds_)>(
           reinterpret_cast<char*>(&_impl_.bounds_),
           reinterpret_cast<char*>(&other->_impl_.bounds_));
@@ -10832,12 +10859,13 @@ DensityCaption::DensityCaption(const DensityCaption& from)
     , decltype(_impl_.height_){}
     , decltype(_impl_.start_width_){}
     , decltype(_impl_.end_width_){}
+    , decltype(_impl_.app_drawn_height_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
   ::memcpy(&_impl_.density_dpi_, &from._impl_.density_dpi_,
-    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.end_width_) -
-    reinterpret_cast<char*>(&_impl_.density_dpi_)) + sizeof(_impl_.end_width_));
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.app_drawn_height_) -
+    reinterpret_cast<char*>(&_impl_.density_dpi_)) + sizeof(_impl_.app_drawn_height_));
   // @@protoc_insertion_point(copy_constructor:dsa.control.v1.DensityCaption)
 }
 
@@ -10850,6 +10878,7 @@ inline void DensityCaption::SharedCtor(
     , decltype(_impl_.height_){0u}
     , decltype(_impl_.start_width_){0u}
     , decltype(_impl_.end_width_){0u}
+    , decltype(_impl_.app_drawn_height_){0u}
     , /*decltype(_impl_._cached_size_)*/{}
   };
 }
@@ -10878,8 +10907,8 @@ void DensityCaption::Clear() {
   (void) cached_has_bits;
 
   ::memset(&_impl_.density_dpi_, 0, static_cast<size_t>(
-      reinterpret_cast<char*>(&_impl_.end_width_) -
-      reinterpret_cast<char*>(&_impl_.density_dpi_)) + sizeof(_impl_.end_width_));
+      reinterpret_cast<char*>(&_impl_.app_drawn_height_) -
+      reinterpret_cast<char*>(&_impl_.density_dpi_)) + sizeof(_impl_.app_drawn_height_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -10917,6 +10946,14 @@ const char* DensityCaption::_InternalParse(const char* ptr, ::_pbi::ParseContext
       case 4:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 32)) {
           _impl_.end_width_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 app_drawn_height = 5;
+      case 5:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 40)) {
+          _impl_.app_drawn_height_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -10974,6 +11011,12 @@ uint8_t* DensityCaption::_InternalSerialize(
     target = ::_pbi::WireFormatLite::WriteUInt32ToArray(4, this->_internal_end_width(), target);
   }
 
+  // uint32 app_drawn_height = 5;
+  if (this->_internal_app_drawn_height() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(5, this->_internal_app_drawn_height(), target);
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -11010,6 +11053,11 @@ size_t DensityCaption::ByteSizeLong() const {
     total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_end_width());
   }
 
+  // uint32 app_drawn_height = 5;
+  if (this->_internal_app_drawn_height() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_app_drawn_height());
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
   }
@@ -11043,6 +11091,9 @@ void DensityCaption::MergeFrom(const DensityCaption& from) {
   if (from._internal_end_width() != 0) {
     _this->_internal_set_end_width(from._internal_end_width());
   }
+  if (from._internal_app_drawn_height() != 0) {
+    _this->_internal_set_app_drawn_height(from._internal_app_drawn_height());
+  }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
 
@@ -11061,8 +11112,8 @@ void DensityCaption::InternalSwap(DensityCaption* other) {
   using std::swap;
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(DensityCaption, _impl_.end_width_)
-      + sizeof(DensityCaption::_impl_.end_width_)
+      PROTOBUF_FIELD_OFFSET(DensityCaption, _impl_.app_drawn_height_)
+      + sizeof(DensityCaption::_impl_.app_drawn_height_)
       - PROTOBUF_FIELD_OFFSET(DensityCaption, _impl_.density_dpi_)>(
           reinterpret_cast<char*>(&_impl_.density_dpi_),
           reinterpret_cast<char*>(&other->_impl_.density_dpi_));
@@ -13303,12 +13354,13 @@ SetTaskCaption::SetTaskCaption(const SetTaskCaption& from)
     , decltype(_impl_.height_){}
     , decltype(_impl_.start_width_){}
     , decltype(_impl_.end_width_){}
+    , decltype(_impl_.app_drawn_height_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
   ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
-    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.end_width_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.end_width_));
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.app_drawn_height_) -
+    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.app_drawn_height_));
   // @@protoc_insertion_point(copy_constructor:dsa.control.v1.SetTaskCaption)
 }
 
@@ -13321,6 +13373,7 @@ inline void SetTaskCaption::SharedCtor(
     , decltype(_impl_.height_){0u}
     , decltype(_impl_.start_width_){0u}
     , decltype(_impl_.end_width_){0u}
+    , decltype(_impl_.app_drawn_height_){0u}
     , /*decltype(_impl_._cached_size_)*/{}
   };
 }
@@ -13349,8 +13402,8 @@ void SetTaskCaption::Clear() {
   (void) cached_has_bits;
 
   ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
-      reinterpret_cast<char*>(&_impl_.end_width_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.end_width_));
+      reinterpret_cast<char*>(&_impl_.app_drawn_height_) -
+      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.app_drawn_height_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -13388,6 +13441,14 @@ const char* SetTaskCaption::_InternalParse(const char* ptr, ::_pbi::ParseContext
       case 4:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 32)) {
           _impl_.end_width_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 app_drawn_height = 5;
+      case 5:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 40)) {
+          _impl_.app_drawn_height_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -13445,6 +13506,12 @@ uint8_t* SetTaskCaption::_InternalSerialize(
     target = ::_pbi::WireFormatLite::WriteUInt32ToArray(4, this->_internal_end_width(), target);
   }
 
+  // uint32 app_drawn_height = 5;
+  if (this->_internal_app_drawn_height() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(5, this->_internal_app_drawn_height(), target);
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -13481,6 +13548,11 @@ size_t SetTaskCaption::ByteSizeLong() const {
     total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_end_width());
   }
 
+  // uint32 app_drawn_height = 5;
+  if (this->_internal_app_drawn_height() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_app_drawn_height());
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
   }
@@ -13514,6 +13586,9 @@ void SetTaskCaption::MergeFrom(const SetTaskCaption& from) {
   if (from._internal_end_width() != 0) {
     _this->_internal_set_end_width(from._internal_end_width());
   }
+  if (from._internal_app_drawn_height() != 0) {
+    _this->_internal_set_app_drawn_height(from._internal_app_drawn_height());
+  }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
 
@@ -13532,8 +13607,8 @@ void SetTaskCaption::InternalSwap(SetTaskCaption* other) {
   using std::swap;
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(SetTaskCaption, _impl_.end_width_)
-      + sizeof(SetTaskCaption::_impl_.end_width_)
+      PROTOBUF_FIELD_OFFSET(SetTaskCaption, _impl_.app_drawn_height_)
+      + sizeof(SetTaskCaption::_impl_.app_drawn_height_)
       - PROTOBUF_FIELD_OFFSET(SetTaskCaption, _impl_.task_id_)>(
           reinterpret_cast<char*>(&_impl_.task_id_),
           reinterpret_cast<char*>(&other->_impl_.task_id_));

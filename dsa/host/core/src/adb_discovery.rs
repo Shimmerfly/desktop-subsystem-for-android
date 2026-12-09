@@ -16,8 +16,20 @@
 //! server also sends its device list on it each time the list changes. A thread waits on the
 //! connection and wakes the watch for each, so while a server runs the host looks only when
 //! something changed: the list, the server's end, developer mode, the setting, or Android's
-//! state. Only while no server runs does it look again after a pause: no operating system
-//! tells when a program starts listening on a loopback port.
+//! state.
+//!
+//! While no server runs, the host hears one start. No operating system tells when a program
+//! starts listening on a loopback port, but an adb server that starts connects to the ports
+//! emulators use for adb, once each: the odd ports from 5555 to 5585 on `127.0.0.1`, unless the
+//! user's `ADB_EMU` is `0` or `ADB_LOCAL_TRANSPORT_MAX_PORT` ends the scan earlier (adb's
+//! `client/main.cpp`, which starts the scan before the server listens, and its
+//! `client/transport_emulator.cpp`). So while it waits for a server, the platform listens on
+//! [`SERVER_START_PROBE_PORT`] and turns each connection away as a closed port would, which
+//! rings the watch ([`AdbServerStarts`]). The port is held only while no server runs, so an
+//! emulator started next to a running server keeps its usual port. Where the platform cannot
+//! listen there (the port is taken, the user turned the scan off, or the platform cannot turn a
+//! connection away without accepting it), the host looks again after a pause instead
+//! ([`SERVER_LOOK_INTERVAL`]), and says why once.
 //!
 //! A user who runs `adb disconnect` means it. When DSA was attached as a ready device, the
 //! same server instance still runs, and DSA is gone from its list, the host leaves it alone
@@ -47,10 +59,47 @@ pub const DEFAULT_ADB_SERVER_PORT: u16 = 5037;
 /// The environment variable adb reads for its server's port.
 pub const ADB_SERVER_PORT_VARIABLE: &str = "ANDROID_ADB_SERVER_PORT";
 
-/// How long the host waits before it looks for an adb server again while none runs: a look is
-/// one loopback connection that is refused. While a server runs nothing is looked at on a
-/// timer.
+/// How long the host waits before it looks for an adb server again while none runs and the
+/// platform cannot hear one start ([`AdbServerStarts`]): a look is one loopback connection that
+/// is refused. While a server runs nothing is looked at on a timer.
 pub const SERVER_LOOK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The loopback port the host listens on, while no adb server runs, to hear one start: the
+/// adb port of the second emulator. A starting server connects to the emulator ports in
+/// order, and on Windows each one nothing listens on takes it about two seconds, so this port
+/// is reached about two seconds after the server starts, long after it listens itself. The
+/// first emulator's port (5555) would be reached before the server listens, and is the one an
+/// emulator most often uses. When an emulator answers on 5555, this port is reached at once,
+/// while the server may not listen yet; the look that the connection starts still finds it,
+/// because Windows tries a refused loopback connection again within the look's second, and
+/// the server listens a few milliseconds after its scan starts.
+pub const SERVER_START_PROBE_PORT: u16 = 5557;
+
+/// The variable that turns the adb server's emulator scan off when it is `0`.
+pub const ADB_EMU_VARIABLE: &str = "ADB_EMU";
+
+/// The variable that names the last port of the adb server's emulator scan.
+pub const ADB_SCAN_END_VARIABLE: &str = "ADB_LOCAL_TRANSPORT_MAX_PORT";
+
+/// The first and the last port the adb server's emulator scan connects to by default.
+const EMULATOR_SCAN_FIRST: u32 = 5555;
+const EMULATOR_SCAN_LAST: u32 = EMULATOR_SCAN_FIRST + 16 * 2 - 1;
+
+/// Whether an adb server started with these values of `ADB_EMU` and
+/// `ADB_LOCAL_TRANSPORT_MAX_PORT` connects to `port`, as adb decides: no scan when `ADB_EMU`
+/// is `0`; the scan's end moved when the other is a number below 65536, and kept otherwise;
+/// the odd ports from 5555 to that end.
+pub fn emulator_scan_reaches(adb_emu: Option<&str>, scan_end: Option<&str>, port: u16) -> bool {
+    if adb_emu == Some("0") {
+        return false;
+    }
+    let last = scan_end
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|last| *last < 65_536)
+        .unwrap_or(EMULATOR_SCAN_LAST);
+    let port = u32::from(port);
+    port >= EMULATOR_SCAN_FIRST && port <= last && (port - EMULATOR_SCAN_FIRST) % 2 == 0
+}
 
 /// The mDNS service type adb browses for.
 pub const MDNS_SERVICE_TYPE: &str = "_adb._tcp";
@@ -151,6 +200,12 @@ impl Drop for Instance {
 
 /// Opens a connection to the user's adb server. It fails when no server listens.
 pub type AdbServerLink = Arc<dyn Fn() -> io::Result<Box<dyn AdbServerStream>> + Send + Sync>;
+
+/// Rings the bell it is given each time an adb server starts on this computer, for as long as
+/// the value it returns is kept: the platform listens on [`SERVER_START_PROBE_PORT`] and turns
+/// each connection away as a closed port would, so the starting server sees nothing there.
+/// `Err` says why it cannot, and the watch then looks on [`SERVER_LOOK_INTERVAL`].
+pub type AdbServerStarts = Arc<dyn Fn(Bell) -> Result<Box<dyn Send>, String> + Send + Sync>;
 
 /// Advertises developer mode's port over mDNS as an `_adb._tcp` service on `127.0.0.1` only.
 /// The advertisement lasts until the value it returns is dropped. `None` when the platform
@@ -582,6 +637,8 @@ struct WatchShared {
     /// Told each time `state` changes ([`AutoConnectWatcher::on_change`]).
     #[allow(clippy::type_complexity)]
     on_change: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// How the platform hears an adb server start ([`AutoConnectWatcher::hear_server_starts`]).
+    server_starts: Mutex<Option<AdbServerStarts>>,
 }
 
 /// Runs [`AutoConnect`] on a thread of its own, looking when something rings its bell: developer
@@ -614,6 +671,7 @@ impl AutoConnectWatcher {
             wake: Bell::new(),
             state: Mutex::new(AutoConnectState::Off),
             on_change: Mutex::new(None),
+            server_starts: Mutex::new(None),
         });
         let thread = {
             let shared = Arc::clone(&shared);
@@ -640,6 +698,17 @@ impl AutoConnectWatcher {
     /// The user's auto-connect setting.
     pub fn set_auto_connect(&self, on: bool) {
         self.change(|inputs| inputs.auto_connect = on);
+    }
+
+    /// Hears each adb server that starts through `starts` while none runs, instead of looking
+    /// for one every `server_look`.
+    pub fn hear_server_starts(&self, starts: AdbServerStarts) {
+        *self
+            .shared
+            .server_starts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(starts);
+        self.change(|_| {});
     }
 
     /// Where auto-connect stands after its last look.
@@ -687,6 +756,10 @@ fn watch(
     // waits on it; the watch waits on one bell for everything.
     auto.bell = shared.wake.clone();
     let mut seen = 0;
+    // What hears an adb server start, held only while none runs, and why it could not be had
+    // when it could not (said once for each reason).
+    let mut hearing: Option<Box<dyn Send>> = None;
+    let mut not_heard: Option<String> = None;
     loop {
         let (wanted, stop) = {
             let mut inputs = shared.inputs.lock().unwrap_or_else(|e| e.into_inner());
@@ -734,9 +807,44 @@ fn watch(
         if stop {
             return;
         }
-        // No event says when an adb server starts listening, so only then is there a pause.
-        let deadline =
-            (state == AutoConnectState::WaitingForServer).then(|| Instant::now() + server_look);
+        if state != AutoConnectState::WaitingForServer {
+            // A server runs (or none is wanted): its port is let go, for an emulator to take.
+            hearing = None;
+        } else if hearing.is_none() {
+            let starts = shared
+                .server_starts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(starts) = starts {
+                match starts(shared.wake.clone()) {
+                    Ok(heard) => {
+                        hearing = Some(heard);
+                        not_heard = None;
+                        eprintln!(
+                            "adb auto-connect: listening on 127.0.0.1:{SERVER_START_PROBE_PORT} \
+                             for an adb server to start"
+                        );
+                        // A server that started before the port listened rang nothing: one
+                        // more look finds it.
+                        continue;
+                    }
+                    Err(why) => {
+                        if not_heard.as_deref() != Some(why.as_str()) {
+                            eprintln!(
+                                "adb auto-connect: cannot hear an adb server start ({why}); \
+                                 looking for one every {} s",
+                                server_look.as_secs()
+                            );
+                        }
+                        not_heard = Some(why);
+                    }
+                }
+            }
+        }
+        // Only while no server runs and none can be heard starting is there a pause.
+        let deadline = (state == AutoConnectState::WaitingForServer && hearing.is_none())
+            .then(|| Instant::now() + server_look);
         if !shared.wake.wait_until(&mut seen, deadline) {
             return;
         }

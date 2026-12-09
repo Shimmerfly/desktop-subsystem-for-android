@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api_conformance::Waited;
 use dsa_host_core::session::{
-    GuestExit, GuestLauncher, Session, SessionConfig, SessionState, StopReason,
+    GuestExit, GuestLauncher, PrerequisiteChange, Session, SessionConfig, SessionState, StopReason,
 };
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{envelope::Body, Envelope, GuestBoot, Role};
@@ -34,13 +34,42 @@ struct Guest {
     /// without.
     exit_asks: usize,
     prerequisite_asks: usize,
+    /// The session's notice for a change of what the guest needs.
+    prerequisite_notice: Option<PrerequisiteChange>,
+    /// Whether the launcher keeps the user's window manager running, as the services do.
+    keeps_window_manager: bool,
 }
 
-/// A launcher that says when its guest ends, as Hyper-V and crosvm do.
+/// A launcher that says when its guest ends, as Hyper-V and crosvm do, and when what the guest
+/// needs may have changed.
 #[derive(Clone, Default)]
 struct TellingLauncher(Arc<Waited<Guest>>);
 
 impl TellingLauncher {
+    fn keeping_window_manager() -> TellingLauncher {
+        let launcher = TellingLauncher::default();
+        launcher.0.change(|guest| guest.keeps_window_manager = true);
+        launcher
+    }
+
+    /// Says what the guest needs may have changed, as a launcher does when the host's network
+    /// changes.
+    fn prerequisite_changed(&self) {
+        let notice = self.0.lock().prerequisite_notice.clone();
+        notice
+            .expect("the session asked to hear of a change")
+            .changed();
+    }
+
+    /// Waits until the session has asked for the prerequisite `asks` times in all.
+    fn wait_for_prerequisite_asks(&self, asks: usize) -> bool {
+        self.0
+            .wait_for(WAIT, |guest| {
+                (guest.prerequisite_asks >= asks).then_some(())
+            })
+            .is_some()
+    }
+
     /// The secret of the boot, once the session has started the guest.
     fn secret(&self) -> BootSecret {
         self.0
@@ -95,8 +124,17 @@ impl GuestLauncher for TellingLauncher {
     }
 
     fn prerequisite(&mut self) -> Option<String> {
-        self.0.lock().prerequisite_asks += 1;
+        self.0.change(|guest| guest.prerequisite_asks += 1);
         None
+    }
+
+    fn notify_prerequisite(&mut self, change: PrerequisiteChange) -> bool {
+        self.0.lock().prerequisite_notice = Some(change);
+        true
+    }
+
+    fn keeps_window_manager(&self) -> bool {
+        self.0.lock().keeps_window_manager
     }
 }
 
@@ -166,17 +204,109 @@ fn nfr3_an_idle_session_wakes_for_nothing_but_its_deadlines() {
         exit_asks_after, exit_asks,
         "the session asked whether the guest ended although the launcher tells it"
     );
-    // The launcher is asked for what the guest cannot run without once a second, the one
-    // deadline an idle session keeps besides the disk's every few seconds; nothing else wakes
-    // it, where it used to wake fifty times a second.
-    assert!(
-        prerequisite_looks <= 3,
-        "the prerequisite was asked for {prerequisite_looks} times in {watched:?}"
+    // The launcher says when what the guest needs may have changed, so it is not asked on the
+    // clock; nothing else wakes the session, where it used to wake fifty times a second and
+    // then once a second for the prerequisite.
+    assert_eq!(
+        prerequisite_looks, 0,
+        "the prerequisite was asked for {prerequisite_looks} times in {watched:?} although \
+         the launcher tells of its changes"
     );
     assert!(
-        woke <= prerequisite_looks + 1,
-        "an idle session woke {woke} times in {watched:?}, {prerequisite_looks} of them for \
-         its prerequisite"
+        woke <= 1,
+        "an idle session woke {woke} times in {watched:?}"
+    );
+}
+
+#[test]
+fn nfr3_each_change_the_launcher_tells_of_asks_for_the_prerequisite_once() {
+    let launcher = TellingLauncher::default();
+    let (session, mut connector) = session(launcher.clone(), SessionConfig::default());
+    session.start();
+    let _daemon = connect_guest(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    thread::sleep(Duration::from_millis(300));
+
+    for _ in 0..3 {
+        let (_, before) = launcher.asks();
+        launcher.prerequisite_changed();
+        assert!(
+            launcher.wait_for_prerequisite_asks(before + 1),
+            "a change the launcher told of was not looked at"
+        );
+        thread::sleep(Duration::from_millis(300));
+        let (_, after) = launcher.asks();
+        assert_eq!(
+            after,
+            before + 1,
+            "one change was looked at {} times",
+            after - before
+        );
+    }
+}
+
+#[test]
+fn nfr3_a_window_manager_that_comes_or_goes_asks_for_the_prerequisite_once() {
+    let launcher = TellingLauncher::keeping_window_manager();
+    let (session, mut connector) = session(launcher.clone(), SessionConfig::default());
+    // The user's window manager watches the tasks before Android starts, as it does once the
+    // user is signed in.
+    session.window_manager_watching(true);
+    session.start();
+    let _daemon = connect_guest(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    thread::sleep(Duration::from_millis(300));
+
+    // While it watches, nothing asks.
+    let (_, before) = launcher.asks();
+    thread::sleep(Duration::from_millis(2500));
+    let (_, after) = launcher.asks();
+    assert_eq!(
+        after, before,
+        "the prerequisite was asked for while the window manager watched and nothing changed"
+    );
+
+    // Another one comes and goes: each asks once.
+    session.window_manager_watching(true);
+    assert!(launcher.wait_for_prerequisite_asks(before + 1));
+    session.window_manager_watching(false);
+    assert!(launcher.wait_for_prerequisite_asks(before + 2));
+    thread::sleep(Duration::from_millis(300));
+    let (_, after) = launcher.asks();
+    assert_eq!(
+        after,
+        before + 2,
+        "two changes of the window managers were looked at {} times",
+        after - before
+    );
+}
+
+#[test]
+fn nfr3_with_no_window_manager_watching_the_one_kept_is_looked_at_on_the_clock() {
+    let launcher = TellingLauncher::keeping_window_manager();
+    let (session, mut connector) = session(launcher.clone(), SessionConfig::default());
+    session.window_manager_watching(true);
+    session.start();
+    let _daemon = connect_guest(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    thread::sleep(Duration::from_millis(300));
+
+    // The last one goes: one that ends before it ever watches again is still started, so the
+    // launcher is asked about once a second until one watches.
+    let (_, before) = launcher.asks();
+    session.window_manager_watching(false);
+    assert!(
+        launcher.wait_for_prerequisite_asks(before + 3),
+        "with no window manager watching, the one kept was not looked at again"
+    );
+    session.window_manager_watching(true);
+    thread::sleep(Duration::from_millis(300));
+    let (_, settled) = launcher.asks();
+    thread::sleep(Duration::from_millis(2500));
+    let (_, after) = launcher.asks();
+    assert_eq!(
+        after, settled,
+        "the prerequisite was asked for on the clock once a window manager watched again"
     );
 }
 

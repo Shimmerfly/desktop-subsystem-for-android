@@ -166,6 +166,122 @@ fn nfr1_a_run_that_finds_little_to_write_makes_the_next_wait_longer() {
 }
 
 #[test]
+fn nfr3_the_writeback_asks_for_no_look_while_only_an_event_can_change_its_decision() {
+    let policy = WritebackPolicy::default();
+    let none = backing(0);
+    let day_left = secs(5000);
+    let mut writeback = Writeback::new(policy, TODAY, None);
+    // An app in use: only the tasks changing can let a run come.
+    assert_eq!(writeback.decide(secs(0), TODAY, 1, &zram(70), &none), None);
+    assert_eq!(writeback.next_due(secs(0), day_left), None);
+    // Idle from 100 s: the moment idle_after has passed.
+    assert_eq!(
+        writeback.decide(secs(100), TODAY, 0, &zram(70), &none),
+        None
+    );
+    assert_eq!(
+        writeback.next_due(secs(100), day_left),
+        Some(secs(100) + policy.idle_after)
+    );
+    // zram too small to be worth a run: only zram growing changes that.
+    assert_eq!(writeback.decide(secs(200), TODAY, 0, &zram(4), &none), None);
+    assert_eq!(writeback.next_due(secs(200), day_left), None);
+    // The day's budget spent: the next day.
+    let mut spent = Writeback::new(
+        policy,
+        TODAY,
+        Some(Day {
+            day: TODAY,
+            pages: policy.daily_pages,
+        }),
+    );
+    assert_eq!(spent.decide(secs(0), TODAY, 0, &zram(70), &none), None);
+    assert_eq!(
+        spent.decide(policy.idle_after, TODAY, 0, &zram(70), &none),
+        None
+    );
+    assert_eq!(
+        spent.next_due(policy.idle_after, day_left),
+        Some(policy.idle_after + day_left)
+    );
+}
+
+#[test]
+fn nfr3_after_a_run_that_found_little_the_writeback_waits_until_something_can_have_gone_cold() {
+    let policy = WritebackPolicy::default();
+    let none = backing(0);
+    let day_left = secs(80_000);
+    let mut writeback = Writeback::new(policy, TODAY, None);
+    writeback.note_io(secs(0), 1000);
+    assert_eq!(writeback.decide(secs(0), TODAY, 0, &zram(40), &none), None);
+    let first = policy.idle_after;
+    writeback.note_io(first, 1000);
+    assert!(writeback
+        .decide(first, TODAY, 0, &zram(40), &none)
+        .is_some());
+    // It found less than a MiB; its own reads and writes are not a page going cold.
+    writeback.wrote(10, &none);
+    writeback.ran(&zram(40), Some(1200));
+    // zram last moved at 0 s, a run's age before the run: everything that could go cold had,
+    // and the run passed over it. Nothing wakes the writeback.
+    assert_eq!(writeback.next_due(first, day_left), None);
+    let quiet = first + secs(300);
+    writeback.note_io(quiet, 1200);
+    assert_eq!(writeback.decide(quiet, TODAY, 0, &zram(40), &none), None);
+    assert_eq!(writeback.next_due(quiet, day_left), None);
+    // zram stored or handed back a page: it may go cold a run's age later, and the run comes
+    // then.
+    let moved = first + secs(400);
+    writeback.note_io(moved, 1300);
+    assert_eq!(writeback.decide(moved, TODAY, 0, &zram(40), &none), None);
+    let cold = moved + policy.age;
+    assert_eq!(writeback.next_due(moved, day_left), Some(cold));
+    writeback.note_io(cold, 1300);
+    assert!(writeback.decide(cold, TODAY, 0, &zram(40), &none).is_some());
+}
+
+#[test]
+fn nfr3_an_idle_hour_with_nothing_moving_in_zram_runs_the_writeback_once() {
+    // As the hour below, but the daemon says what zram did: with nothing stored or handed back,
+    // the first run finds what there is and no later run is asked for.
+    let policy = WritebackPolicy::default();
+    let mut writeback = Writeback::new(policy, TODAY, None);
+    let none = backing(0);
+    writeback.note_io(secs(0), 500);
+    writeback.decide(secs(0), TODAY, 0, &zram(14), &none);
+    let mut runs = 0;
+    let mut looks = 0;
+    let mut now = policy.idle_after;
+    let end = policy.idle_after + secs(3600);
+    while now < end {
+        looks += 1;
+        writeback.note_io(now, 500);
+        if writeback.decide(now, TODAY, 0, &zram(14), &none).is_some() {
+            runs += 1;
+            writeback.wrote(0, &none);
+            writeback.ran(&zram(14), Some(500));
+        }
+        match writeback.next_due(now, secs(80_000)) {
+            Some(at) => now = at,
+            None => break,
+        }
+    }
+    assert_eq!(runs, 1);
+    assert_eq!(looks, 1);
+}
+
+#[test]
+fn nfr3_zram_io_is_read_from_its_block_statistics() {
+    use dsa_guest_channeld::writeback::zram_io;
+    assert_eq!(
+        zram_io("    1520        0    12160       12     8770        0    70160       64        0       96       76        0        0        0        0        0        0\n"),
+        Some(1520 + 8770)
+    );
+    assert_eq!(zram_io("1 2 3"), None);
+    assert_eq!(zram_io(""), None);
+}
+
+#[test]
 fn nfr1_an_idle_hour_writes_no_more_than_six_runs_once_the_store_is_down() {
     // Once the store is down, only what newly goes cold is written, at most a run every ten
     // minutes: 384 MiB an idle hour at the very most, and in practice the few MiB the

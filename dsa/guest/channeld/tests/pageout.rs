@@ -741,7 +741,7 @@ impl Wakes for FakeKernel {
                 Step::Elapse(at) => {
                     assert!(timeout.is_some(), "the wait had no limit, so no time is up");
                     *self.now.borrow_mut() = at;
-                    return Some(Wake::Any);
+                    return Some(Wake::Due);
                 }
                 Step::Stall(at, group, stall_us) => {
                     *self.now.borrow_mut() = at;
@@ -806,7 +806,7 @@ fn run(kernel: &mut FakeKernel) -> (Vec<Read>, Vec<(Duration, u64)>) {
                     .collect();
                 pageout.ran(now, &ran, &no_windows());
             }
-            Wake::Any => {
+            Wake::Any | Wake::Due => {
                 reads.push(Read::All(now));
                 for target in pageout.look(now, &[gms_at(now)], &no_windows()) {
                     paged.push((now, target.grown_kb));

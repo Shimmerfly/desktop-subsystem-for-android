@@ -15,8 +15,9 @@ package io.github.thisisthepy.dsa.control.v1;
  * or their scales change, and the list replaces the one before. Each entry is the band a
  * window shows at `density_dpi` (the density the host gives a task on a monitor of that scale),
  * in that density's pixels: its height, how far the icon cell reaches in from the band's left
- * end (`start_width`), and how far the caption buttons reach in from its right end
- * (`end_width`), as SetTaskCaption says them for a window.
+ * end (`start_width`), how far the caption buttons reach in from its right end (`end_width`),
+ * and the height of the band of a window whose app draws its own title bar
+ * (`app_drawn_height`), as SetTaskCaption says them for a window.
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.CaptionGeometry}
@@ -216,8 +217,9 @@ public  final class CaptionGeometry extends
    * or their scales change, and the list replaces the one before. Each entry is the band a
    * window shows at `density_dpi` (the density the host gives a task on a monitor of that scale),
    * in that density's pixels: its height, how far the icon cell reaches in from the band's left
-   * end (`start_width`), and how far the caption buttons reach in from its right end
-   * (`end_width`), as SetTaskCaption says them for a window.
+   * end (`start_width`), how far the caption buttons reach in from its right end (`end_width`),
+   * and the height of the band of a window whose app draws its own title bar
+   * (`app_drawn_height`), as SetTaskCaption says them for a window.
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.CaptionGeometry}

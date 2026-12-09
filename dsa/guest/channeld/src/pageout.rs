@@ -472,9 +472,12 @@ impl Pageout {
 /// What woke the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wake {
-    /// An app's process started, exited, froze or thawed, or the wait's time is up: every app
-    /// process is looked at ([`Pageout::look`]).
+    /// An app's process started, exited, froze or thawed, or the kernel's events are missing
+    /// and the wait's time is up: every app process is looked at ([`Pageout::look`]).
     Any,
+    /// The wait's time is up with the kernel's events working: nothing happened, but a pageout
+    /// fell due. Every app process is looked at, as for [`Wake::Any`].
+    Due,
     /// Only these processes ran where they were: the CPU stall trigger on each one's group fired
     /// and nothing else happened. Only they are read ([`Pageout::ran`]).
     Ran(Vec<i32>),
@@ -812,7 +815,12 @@ pub mod system {
                     return None;
                 }
                 if n == 0 {
-                    return Some(super::Wake::Any);
+                    // Without some of the kernel's events, the time being up stands for them.
+                    return Some(if self.degraded {
+                        super::Wake::Any
+                    } else {
+                        super::Wake::Due
+                    });
                 }
                 // The triggers are taken in before the cgroups' events, which may close some.
                 let revents: Vec<libc::c_short> = fds[1..].iter().map(|fd| fd.revents).collect();
