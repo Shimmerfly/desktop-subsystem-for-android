@@ -917,7 +917,7 @@ fn start_renderer(
         Box::new(UnixLauncher::installed(fds)),
         Arc::clone(&client) as Arc<dyn RendererHandler>,
         format!("dsa-compositor {BUILD}"),
-        stop.shared_flag(),
+        stop.clone(),
         presence,
     ) {
         log(&format!(

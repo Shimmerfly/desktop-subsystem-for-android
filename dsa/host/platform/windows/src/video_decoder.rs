@@ -886,7 +886,15 @@ mod system {
                     Ok(()) => {}
                     Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(out),
                     Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                        let before = self.output.coded;
                         self.output = choose_output(&decoder)?;
+                        // A new picture size: the decoder let its surfaces of the old size go,
+                        // and the slots of the old size hold no picture any more, so the trim
+                        // gives back what the driver and the shared picture memory keep of
+                        // them. A change that keeps the size lets nothing go.
+                        if before != (0, 0) && before != self.output.coded {
+                            (self.let_go)();
+                        }
                         // A new size may come with samples of a new size, or from the
                         // decoder's own pool where it gave none before: an output sample made
                         // for the old size would be too small for the first new picture.
@@ -938,8 +946,11 @@ mod system {
                     return Some(staging.texture.clone());
                 }
             }
-            // A new size lets the old texture go first.
-            self.staging = None;
+            // A new size lets the old texture go first, and the trim gives back what the driver
+            // keeps of it.
+            if self.staging.take().is_some() {
+                (self.let_go)();
+            }
             let device = self.platform.device()?;
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: width,

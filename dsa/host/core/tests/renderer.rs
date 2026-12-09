@@ -22,7 +22,9 @@ use dsa_protocol::renderer::types::{
     envelope::Body, FrameDone, Start, Started, Target, TargetRequest,
 };
 use dsa_protocol::renderer::{decode_body, send};
-use dsa_transport::{memory, Closer, Connector, Listener, TransportError};
+use dsa_transport::{
+    memory, Closer, Connection, Connector, FrameSender, Listener, Stop, TransportError,
+};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -256,12 +258,12 @@ fn nfr5_a_renderer_that_ends_is_started_again_and_frames_resume() {
     let launcher = FakeLauncher::default();
     let lives = Arc::clone(&launcher.lives);
     let window = Arc::new(Window::default());
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let supervisor = spawn_supervisor(
         Box::new(launcher),
         Arc::clone(&window) as Arc<dyn RendererHandler>,
         "dsa-wm test".into(),
-        Arc::clone(&stop),
+        stop.clone(),
     )
     .unwrap();
 
@@ -292,7 +294,7 @@ fn nfr5_a_renderer_that_ends_is_started_again_and_frames_resume() {
     assert!(log.contains("restart 1"), "{log}");
 
     // The window manager stops: the renderer is told to, and ends.
-    stop.store(true, Ordering::SeqCst);
+    stop.stop();
     supervisor.join().unwrap();
     assert!(second.stopped_by_window_manager.load(Ordering::SeqCst));
     assert!(second.exited.load(Ordering::SeqCst));
@@ -303,14 +305,14 @@ fn nfr1_the_renderer_runs_only_while_android_runs() {
     let launcher = FakeLauncher::default();
     let lives = Arc::clone(&launcher.lives);
     let window = Arc::new(Window::default());
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let presence = SharedPresence::with_linger(Duration::from_millis(200));
     presence.observe(Some(SessionState::Stopped));
     let supervisor = spawn_supervisor_for(
         Box::new(launcher),
         Arc::clone(&window) as Arc<dyn RendererHandler>,
         "dsa-wm test".into(),
-        Arc::clone(&stop),
+        stop.clone(),
         Arc::clone(&presence),
     )
     .unwrap();
@@ -355,8 +357,127 @@ fn nfr1_the_renderer_runs_only_while_android_runs() {
         window.connected.load(Ordering::SeqCst) == 3
     });
 
-    stop.store(true, Ordering::SeqCst);
+    stop.stop();
     supervisor.join().unwrap();
+}
+
+/// The window manager's reads on a renderer's connection: how many it made, and how many of
+/// them were given a time limit (a read that ends on a timer, not on a message).
+#[derive(Default)]
+struct Reads {
+    all: AtomicUsize,
+    timed: AtomicUsize,
+}
+
+/// A renderer's connection that counts the window manager's reads on it.
+struct Counted {
+    inner: Box<dyn Connection>,
+    reads: Arc<Reads>,
+}
+
+impl Connection for Counted {
+    fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+        self.inner.send(frame)
+    }
+    fn recv(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, TransportError> {
+        self.reads.all.fetch_add(1, Ordering::SeqCst);
+        if timeout.is_some() {
+            self.reads.timed.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.recv(timeout)
+    }
+    fn close(&mut self) {
+        self.inner.close()
+    }
+    fn try_clone_sender(&self) -> Option<Box<dyn FrameSender>> {
+        self.inner.try_clone_sender()
+    }
+    fn closer(&self) -> Result<Closer, TransportError> {
+        self.inner.closer()
+    }
+}
+
+/// [`FakeLauncher`], with each renderer's connection counted.
+struct CountingLauncher {
+    inner: FakeLauncher,
+    reads: Arc<Reads>,
+}
+
+impl RendererLauncher for CountingLauncher {
+    fn launch(&mut self) -> Result<Launched, String> {
+        let launched = self.inner.launch()?;
+        Ok(Launched {
+            process: launched.process,
+            connection: Box::new(Counted {
+                inner: launched.connection,
+                reads: Arc::clone(&self.reads),
+            }),
+        })
+    }
+}
+
+#[test]
+fn nfr3_the_renderer_supervisor_sleeps_while_the_renderer_is_quiet() {
+    let launcher = CountingLauncher {
+        inner: FakeLauncher::default(),
+        reads: Arc::default(),
+    };
+    let lives = Arc::clone(&launcher.inner.lives);
+    let reads = Arc::clone(&launcher.reads);
+    let window = Arc::new(Window::default());
+    let stop = Stop::new();
+    let linger = Duration::from_millis(300);
+    let presence = SharedPresence::with_linger(linger);
+    presence.observe(Some(SessionState::Starting));
+    presence.observe(Some(SessionState::Dozing));
+    let supervisor = spawn_supervisor_for(
+        Box::new(launcher),
+        Arc::clone(&window) as Arc<dyn RendererHandler>,
+        "dsa-wm test".into(),
+        stop.clone(),
+        Arc::clone(&presence),
+    )
+    .unwrap();
+    wait_until("the renderer's frame", || {
+        window.frames.lock().unwrap().len() == 1
+    });
+
+    // Android dozes and the renderer sends nothing: the window manager waits in one read with
+    // no time limit, and makes no other. (A read every 100 ms made about ten here.)
+    let quiet = (
+        reads.all.load(Ordering::SeqCst),
+        reads.timed.load(Ordering::SeqCst),
+    );
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        reads.all.load(Ordering::SeqCst),
+        quiet.0,
+        "the window manager read again while the renderer sent nothing"
+    );
+    assert_eq!(reads.timed.load(Ordering::SeqCst), quiet.1);
+
+    // Android stops: the renderer is told to stop when the linger ends, not before, and the
+    // read that waits ends with its connection.
+    let running = Arc::clone(&lives.lock().unwrap()[0]);
+    let stopped = Instant::now();
+    presence.observe(Some(SessionState::Stopped));
+    wait_until("the renderer to end", || {
+        running.exited.load(Ordering::SeqCst)
+    });
+    assert!(
+        stopped.elapsed() >= linger,
+        "it was stopped before the linger ended"
+    );
+    assert!(running.stopped_by_window_manager.load(Ordering::SeqCst));
+    assert_eq!(reads.timed.load(Ordering::SeqCst), quiet.1);
+
+    // While Android stays stopped nothing runs, and the window manager's stop still ends the
+    // supervisor at once.
+    let asked = Instant::now();
+    stop.stop();
+    supervisor.join().unwrap();
+    assert!(asked.elapsed() < Duration::from_secs(2));
+    assert_eq!(lives.lock().unwrap().len(), 1);
 }
 
 /// A launcher whose renderer cannot start.
@@ -374,16 +495,16 @@ impl RendererLauncher for Broken {
 fn nfr5_a_renderer_that_cannot_start_is_tried_again_later_and_says_why() {
     let tries = Arc::new(AtomicUsize::new(0));
     let window = Arc::new(Window::default());
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let supervisor = spawn_supervisor(
         Box::new(Broken(Arc::clone(&tries))),
         Arc::clone(&window) as Arc<dyn RendererHandler>,
         "dsa-wm test".into(),
-        Arc::clone(&stop),
+        stop.clone(),
     )
     .unwrap();
     wait_until("a second try", || tries.load(Ordering::SeqCst) >= 2);
-    stop.store(true, Ordering::SeqCst);
+    stop.stop();
     supervisor.join().unwrap();
     let log = window.log.lock().unwrap().join("\n");
     assert!(
@@ -791,12 +912,12 @@ fn nfr5_the_window_manager_says_it_took_over_a_renderer_that_kept_running() {
     };
     let lives = Arc::clone(&launcher.lives);
     let window = Arc::new(Window::default());
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let supervisor = spawn_supervisor(
         Box::new(launcher),
         Arc::clone(&window) as Arc<dyn RendererHandler>,
         "dsa-wm test".into(),
-        Arc::clone(&stop),
+        stop.clone(),
     )
     .unwrap();
     wait_until("the renderer's frame", || {
@@ -805,7 +926,7 @@ fn nfr5_the_window_manager_says_it_took_over_a_renderer_that_kept_running() {
     let log = window.log.lock().unwrap().join("\n");
     assert!(log.contains(&adopted_line(100)), "{log}");
     assert!(log.contains("this window manager took it over"), "{log}");
-    stop.store(true, Ordering::SeqCst);
+    stop.stop();
     supervisor.join().unwrap();
     assert!(lives.lock().unwrap()[0]
         .stopped_by_window_manager

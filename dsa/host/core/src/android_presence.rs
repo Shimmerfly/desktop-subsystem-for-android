@@ -139,6 +139,26 @@ impl Presence {
         }
     }
 
+    /// When [`renderer_wanted`](Self::renderer_wanted) next turns false with nothing observed
+    /// meanwhile: the end of the linger after Android stopped while it ran. `None` when only
+    /// something observed (a start, a stop, a probe) can change it, so a thread that follows it
+    /// sleeps until then.
+    pub fn wanted_changes_at(&self, now: Instant) -> Option<Instant> {
+        if self.probing {
+            return None;
+        }
+        match self.phase {
+            Phase::Stopped {
+                since,
+                after_running: true,
+            } => {
+                let end = since + self.linger;
+                (now < end).then_some(end)
+            }
+            _ => None,
+        }
+    }
+
     /// Whether Android is stopped for good at `now`: stopped, and past the linger.
     pub fn settled_stopped(&self, now: Instant) -> bool {
         matches!(self.phase, Phase::Stopped { .. }) && !self.renderer_wanted(now)
@@ -248,6 +268,11 @@ impl SharedPresence {
     /// [`Presence::renderer_wanted`], now.
     pub fn renderer_wanted(&self) -> bool {
         self.lock().renderer_wanted(Instant::now())
+    }
+
+    /// [`Presence::wanted_changes_at`], now.
+    pub fn wanted_changes_at(&self) -> Option<Instant> {
+        self.lock().wanted_changes_at(Instant::now())
     }
 
     /// [`Presence::settled_stopped`], now.

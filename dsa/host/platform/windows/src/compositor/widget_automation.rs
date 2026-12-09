@@ -5,13 +5,22 @@
 //! with Enter, Space, the menu key or Shift+F10, as a right click opens it at the pointer.
 //! Nothing is drawn over the widget for it: the widget's own buttons stay free in every corner.
 //!
-//! The nodes come the way a task window's do. A client that reads the window sends it
-//! `WM_GETOBJECT`; that first request starts a thread that watches the widget's tree through
-//! the service's local API (`HostApiClient::watch_widget_accessibility`): the service asks the
-//! agent in Android to read the views of the widget, which the agent hosts, and their tree and
-//! its changes come back here. Until a client asks, nothing runs and Android reads nothing;
-//! once no client has asked for a while and none listens for events, the thread ends and
-//! Android stops reading the widget ([`ClientPresence`]).
+//! The nodes come the way a task window's do, through the service's local API
+//! (`HostApiClient::watch_widget_accessibility`): the service asks the agent in Android to read
+//! the views of the widget, which the agent hosts, and their tree comes back here. How long
+//! it is read depends on the client, as for a task window ([`ClientDemand`]):
+//!
+//! - While a screen reader is on (`SPI_GETSCREENREADER`) or a client subscribed to the
+//!   widget's focus changes, the client's request (`WM_GETOBJECT`) starts a thread that
+//!   watches the tree and its changes, until no such client is left, or no client has asked
+//!   for a while and none listens.
+//! - Any other client gets the tree read once when it reads the window, at most every few
+//!   seconds, and once for each action it asks for; the thread then ends by itself. A client
+//!   that only subscribed to events (a feature of the desktop that listens to every window)
+//!   keeps nothing running: Android would otherwise read the widget's views at each of their
+//!   changes for as long as Windows runs, while nobody reads them.
+//!
+//! Until a client asks, nothing runs and Android reads nothing.
 //!
 //! Each node gets the control type of its role, its name and its bounds on the screen: the
 //! widget's image is shown unscaled from the widget's top left, so a node is where the image
@@ -26,20 +35,21 @@
 // UI Automation's constants keep their Windows names, which are matched on below.
 #![allow(non_upper_case_globals)]
 
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::mpsc::TryRecvError;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::accessibility::{
-    from_screen, to_screen, ActionRequest, Changes, ClientPresence, GuestAccessibility, Node,
-    NodeAction, PresenceChange, Tree, TreeError,
+    from_screen, to_screen, ActionRequest, Changes, ClientDemand, Demand, DemandReason,
+    GuestAccessibility, Node, NodeAction, PresenceChange, Tree, TreeError,
 };
 use dsa_host_core::follower::Reconnect;
 use dsa_host_core::host_api::{HostApiClient, TreeTurn};
 use dsa_host_core::input::WindowGeometry;
-use dsa_host_core::queue::{Bell, Receiver, Sender};
+use dsa_host_core::queue::Bell;
 use dsa_transport::{Connector, Stop};
 use windows::core::{
     implement, Error, IUnknown, IUnknownImpl, Interface, BOOL, BSTR, HRESULT, PCWSTR,
@@ -51,7 +61,8 @@ use windows::Win32::UI::Accessibility::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::app_window::accessibility::{
-    none, not_available, safe_array, variant_bool, variant_empty, variant_i4, variant_str,
+    none, not_available, safe_array, screen_reader_on, variant_bool, variant_empty, variant_i4,
+    variant_str, ACTION_LINGER, SNAPSHOT_TIMEOUT,
 };
 use crate::compositor::log::{note, CompositorLogger};
 use crate::ui_automation::{
@@ -66,8 +77,9 @@ pub const WM_WIDGET_FOCUS: u32 = WM_APP + 0x51;
 pub const WM_WIDGET_TREE: u32 = WM_APP + 0x52;
 
 /// Posted to a widget window when something its tree's watch waits on happened: the first
-/// client subscribed to its events or the last one went, or the watch ended by itself. The
-/// window then looks whether the watch goes on ([`WidgetTree::tick`]).
+/// client subscribed to its events or the last one went, a client asked for an action while
+/// no watch ran, or the watch ended by itself. The window then looks whether a watch starts or
+/// goes on ([`WidgetTree::tick`]).
 pub const WM_WIDGET_LOOK: u32 = WM_APP + 0x53;
 
 /// Dials the service's local API for a widget's tree, one connection at a time: a watch holds
@@ -98,15 +110,25 @@ pub struct WidgetView {
     pub margin: i32,
     /// The widget's tree, as the watch last applied it.
     pub tree: Tree,
-    /// Where actions go while the watch runs; each one wakes the watch.
-    actions: Option<Sender<ActionRequest>>,
+    /// Actions asked for and not yet sent: the watch sends them, and one asked while no watch
+    /// runs starts a watch for it.
+    queued: Vec<ActionRequest>,
+    /// Whether a watch runs, and the bell that wakes it while it does.
+    watching: bool,
+    bell: Option<Bell>,
+    /// An action came while no watch ran: the window starts one when it looks.
+    wants_action: bool,
     next_request: u32,
     /// Changes waiting for the window's thread to raise their events, each with the tree's
     /// names from before it.
     pending: Vec<(Changes, Vec<(u32, String)>)>,
     /// How many event subscriptions clients hold on the window (AdviseEventAdded less
-    /// AdviseEventRemoved): while any does, a client listens, which keeps the watch.
+    /// AdviseEventRemoved): while any does, a client listens, which keeps a watch an assistive
+    /// technology started.
     listeners: i32,
+    /// How many of them are for focus changes: a client that follows the focus is an
+    /// assistive technology, whose watch follows the tree as it changes.
+    focus_listeners: i32,
 }
 
 fn lock(view: &Mutex<WidgetView>) -> MutexGuard<'_, WidgetView> {
@@ -137,8 +159,8 @@ impl WidgetView {
         )
     }
 
-    /// Asks Android to do `action` on node `id` of `epoch`. An error when nothing watches
-    /// the tree, or the node is gone.
+    /// Asks Android to do `action` on node `id` of `epoch`: the watch sends it, or, while none
+    /// runs, the window starts one for it. An error when the node is gone.
     fn perform(
         &mut self,
         epoch: u32,
@@ -160,11 +182,26 @@ impl WidgetView {
             progress: 0.0,
             position: (0, 0),
         };
-        match &self.actions {
-            Some(actions) if actions.send(request).is_ok() => Ok(()),
-            _ => Err(not_available()),
+        if !self.alive {
+            return Err(not_available());
         }
+        self.queued.push(request);
+        match (&self.bell, self.watching) {
+            (Some(bell), true) => bell.ring(),
+            _ => {
+                self.wants_action = true;
+                // SAFETY: posts to the widget's window, which may have gone; then it fails.
+                unsafe { PostMessageW(self.hwnd as _, WM_WIDGET_LOOK, 0, 0) };
+            }
+        }
+        Ok(())
     }
+}
+
+/// Whether an assistive technology uses the widget's window: Windows says a screen reader is
+/// on, or a client subscribed to the window's focus changes.
+fn assistive(view: &Mutex<WidgetView>) -> bool {
+    screen_reader_on() || lock(view).focus_listeners > 0
 }
 
 /// The geometry a widget's nodes are shown with: its image, `size` pixels, unscaled in a
@@ -426,9 +463,13 @@ impl IRawElementProviderFragmentRoot_Impl for PaneProvider_Impl {
 }
 
 impl IRawElementProviderAdviseEvents_Impl for PaneProvider_Impl {
-    fn AdviseEventAdded(&self, _: UIA_EVENT_ID, _: *const SAFEARRAY) -> windows::core::Result<()> {
-        // The first listener keeps the watch: the window looks then.
-        if listeners_changed(&self.view, 1) {
+    fn AdviseEventAdded(
+        &self,
+        event: UIA_EVENT_ID,
+        _: *const SAFEARRAY,
+    ) -> windows::core::Result<()> {
+        // The first listener, or the first that follows the focus: the window looks then.
+        if listeners_changed(&self.view, event, 1) {
             let _ = post(&self.view, WM_WIDGET_LOOK);
         }
         Ok(())
@@ -436,25 +477,32 @@ impl IRawElementProviderAdviseEvents_Impl for PaneProvider_Impl {
 
     fn AdviseEventRemoved(
         &self,
-        _: UIA_EVENT_ID,
+        event: UIA_EVENT_ID,
         _: *const SAFEARRAY,
     ) -> windows::core::Result<()> {
-        // The last listener going starts the watch's grace: the window looks then.
-        if listeners_changed(&self.view, -1) {
+        // The last listener going starts the watch's grace, and the last that followed the
+        // focus going ends a watch for it: the window looks then.
+        if listeners_changed(&self.view, event, -1) {
             let _ = post(&self.view, WM_WIDGET_LOOK);
         }
         Ok(())
     }
 }
 
-/// Counts a subscription in (`by` 1) or out (-1) of the window's listeners. True when it was
-/// the first in or the last out. A removal UI Automation reports twice never leaves the count
-/// below none, nor says the last went twice.
-fn listeners_changed(view: &Mutex<WidgetView>, by: i32) -> bool {
+/// Counts a subscription to `event` in (`by` 1) or out (-1) of the window's listeners, and of
+/// those that follow the focus. True when it was the first in or the last out of either. A
+/// removal UI Automation reports twice never leaves a count below none, nor says the last went
+/// twice.
+fn listeners_changed(view: &Mutex<WidgetView>, event: UIA_EVENT_ID, by: i32) -> bool {
     let mut view = lock(view);
-    let before = view.listeners;
-    view.listeners = (before + by).max(0);
-    (before == 0) != (view.listeners == 0)
+    let count = |count: &mut i32| {
+        let before = *count;
+        *count = (before + by).max(0);
+        (before == 0) != (*count == 0)
+    };
+    let any = count(&mut view.listeners);
+    let focus = event == UIA_AutomationFocusChangedEventId && count(&mut view.focus_listeners);
+    any || focus
 }
 
 impl NodeProvider {
@@ -719,15 +767,18 @@ impl IScrollProvider_Impl for NodeProvider_Impl {
 /// The watch thread of a widget window, while it runs.
 struct Watch {
     stop: Stop,
+    /// Whether the watch is for one read and ends by itself; cleared when an assistive
+    /// technology comes while it runs, which keeps it.
+    once: Arc<AtomicBool>,
     thread: JoinHandle<()>,
 }
 
-/// When a widget window reads its widget's tree from Android, kept by the window on its own
-/// thread: from the first time a client asks for the window's tree until none has asked for a
-/// while and none listens for events.
+/// When and how a widget window reads its widget's tree from Android, kept by the window on its
+/// own thread ([`ClientDemand`], as a task window's): continuously while an assistive
+/// technology uses the window, and otherwise once for each request, at most every few seconds.
 pub struct WidgetTree {
     widget_id: i32,
-    presence: ClientPresence,
+    demand: ClientDemand,
     watch: Option<Watch>,
     connect: Option<TreeConnect>,
     logger: Option<Arc<CompositorLogger>>,
@@ -736,8 +787,8 @@ pub struct WidgetTree {
 }
 
 impl WidgetTree {
-    /// The tree of widget `widget_id`'s window, which watches nothing until a client asks for
-    /// it. Without `connect` the window answers clients with its pane alone.
+    /// The tree of widget `widget_id`'s window, which reads nothing until a client asks for it.
+    /// Without `connect` the window answers clients with its pane alone.
     pub fn new(
         widget_id: i32,
         connect: Option<TreeConnect>,
@@ -745,7 +796,7 @@ impl WidgetTree {
     ) -> WidgetTree {
         WidgetTree {
             widget_id,
-            presence: ClientPresence::default(),
+            demand: ClientDemand::default(),
             watch: None,
             connect,
             logger,
@@ -753,32 +804,52 @@ impl WidgetTree {
         }
     }
 
-    /// A client asked for the window's tree: Android is asked for the widget's nodes, if no
-    /// watch runs yet.
+    /// A client asked for the window's tree: Android is asked for the widget's nodes, for good
+    /// while an assistive technology uses the window, once otherwise.
     pub fn asked(&mut self, view: &Arc<Mutex<WidgetView>>) {
-        if self.presence.asked(Instant::now()) == Some(PresenceChange::Start) {
-            self.start(view);
+        let reading = self.watch.is_some();
+        if let Some((demand, why)) = self.demand.asked(Instant::now(), assistive(view), reading) {
+            self.start(view, demand, why);
         }
     }
 
-    fn start(&mut self, view: &Arc<Mutex<WidgetView>>) {
+    /// Starts the watch `demand` asks for, saying `why` in the log. A watch for one read that
+    /// runs already becomes continuous when an assistive technology came.
+    fn start(&mut self, view: &Arc<Mutex<WidgetView>>, demand: Demand, why: DemandReason) {
+        let widget_id = self.widget_id;
+        if let Some(watch) = &self.watch {
+            if demand == Demand::Continuous && watch.once.swap(false, Ordering::Relaxed) {
+                // The read's time limit is gone: the watch waits with none from now on.
+                if let Some(bell) = &lock(view).bell {
+                    bell.ring();
+                }
+                note(
+                    self.logger.as_deref(),
+                    &format!(
+                        "widget {widget_id}: {why}; watching its accessibility tree from now on"
+                    ),
+                );
+            }
+            return;
+        }
         let Some(connect) = self.connect.clone() else {
             return;
         };
-        if self.watch.is_some() {
-            return;
-        }
-        let (tx, actions) = dsa_host_core::queue::channel();
-        lock(view).actions = Some(tx);
+        lock(view).watching = true;
         let stop = Stop::new();
-        let widget_id = self.widget_id;
+        let once = Arc::new(AtomicBool::new(demand == Demand::Snapshot));
         let thread_view = Arc::clone(view);
         let thread_stop = stop.clone();
+        let thread_once = Arc::clone(&once);
         let logger = self.logger.clone();
         note(
             self.logger.as_deref(),
             &format!(
-                "widget {widget_id}: a UI Automation client reads the window; watching its accessibility tree"
+                "widget {widget_id}: {why}; {}",
+                match demand {
+                    Demand::Continuous => "watching its accessibility tree",
+                    Demand::Snapshot => "reading its accessibility tree once",
+                }
             ),
         );
         let spawned = thread::Builder::new()
@@ -789,80 +860,122 @@ impl WidgetTree {
                     widget_id,
                     connect,
                     thread_view,
-                    actions,
                     thread_stop,
+                    thread_once,
                     logger,
                 );
                 // Ended by itself or stopped: the window looks, and lets a finished watch go.
                 let _ = post(&view, WM_WIDGET_LOOK);
             });
         match spawned {
-            Ok(thread) => self.watch = Some(Watch { stop, thread }),
+            Ok(thread) => self.watch = Some(Watch { stop, once, thread }),
             Err(why) => {
                 note(
                     self.logger.as_deref(),
                     &format!("could not watch a widget's accessibility tree: {why}"),
                 );
-                lock(view).actions = None;
-                self.presence.end();
+                lock(view).watching = false;
+                self.demand.end();
             }
         }
     }
 
-    fn stop(&mut self, view: &Arc<Mutex<WidgetView>>) {
+    /// Ends the watch. A continuous watch forgets the tree, since nothing keeps it current any
+    /// more; one that read the tree once leaves it for the next read to replace.
+    fn stop(&mut self, view: &Arc<Mutex<WidgetView>>, why: Option<DemandReason>) {
+        let mut once = false;
         if let Some(watch) = self.watch.take() {
             watch.stop.stop();
+            once = watch.once.load(Ordering::Relaxed);
             let _ = watch.thread.join();
-            note(
-                self.logger.as_deref(),
-                &format!(
-                    "widget {}: no UI Automation client reads the window; stopped watching its accessibility tree",
-                    self.widget_id
-                ),
-            );
+            if let Some(why) = why {
+                note(
+                    self.logger.as_deref(),
+                    &format!(
+                        "widget {}: {why}; stopped watching its accessibility tree",
+                        self.widget_id
+                    ),
+                );
+            }
         }
         let mut view = lock(view);
-        view.actions = None;
-        let names = names_of(&view.tree);
-        let changes = view.tree.clear();
-        view.pending.push((changes, names));
+        view.watching = false;
+        view.bell = None;
+        if !once {
+            view.queued.clear();
+            let names = names_of(&view.tree);
+            let changes = view.tree.clear();
+            view.pending.push((changes, names));
+        }
     }
 
-    /// Looks, on the window's thread, whether clients have gone (Android stops reading the
-    /// widget once they have) and whether the watch ended by itself, and returns when it is due
-    /// to look again: when a watch kept for clients that no longer listen has been quiet for
-    /// the grace. It is asked when something it waits on happens (a client asks for the tree,
-    /// the first client subscribes to the window's events or the last one goes, the watch
-    /// ends: [`WM_WIDGET_LOOK`]) and at that time, never on a schedule. `None` while nothing
-    /// is due: no watch runs, or a client listens.
+    /// Starts a read for actions a client asked for while no watch ran.
+    fn serve(&mut self, view: &Arc<Mutex<WidgetView>>) {
+        let action = std::mem::take(&mut lock(view).wants_action);
+        if !action {
+            return;
+        }
+        let reading = self.watch.is_some();
+        if let Some((demand, why)) = self.demand.acted(Instant::now(), reading) {
+            self.start(view, demand, why);
+        }
+    }
+
+    /// Looks, on the window's thread, whether an action waits for a watch, whether clients have
+    /// gone (Android stops reading the widget once they have) and whether the watch ended by
+    /// itself, and returns when it is due to look again: when a watch kept for clients that no
+    /// longer listen has been quiet for the grace. It is asked when something it waits on
+    /// happens (a client asks for the tree or an action, the first client subscribes to the
+    /// window's events or the last one goes, the watch ends: [`WM_WIDGET_LOOK`]) and at that
+    /// time, never on a schedule. `None` while nothing is due: no watch runs, or a client
+    /// listens.
     pub fn tick(&mut self, view: &Arc<Mutex<WidgetView>>) -> Option<Instant> {
+        self.serve(view);
         let listening = lock(view).listeners > 0;
+        let assistive = assistive(view);
         let now = Instant::now();
         if self.was_listening && !listening {
             // The last listener went just now: the grace starts from here.
-            let _ = self.presence.poll(now, true);
+            let _ = self.demand.poll(now, true, assistive);
         }
         self.was_listening = listening;
-        if self.presence.poll(now, listening) == Some(PresenceChange::Stop) {
-            self.stop(view);
+        if let Some((PresenceChange::Stop, why)) = self.demand.poll(now, listening, assistive) {
+            self.stop(view, Some(why));
             let _ = post(view, WM_WIDGET_TREE);
         }
-        // A watch that ended by itself lets a later request start a new one.
+        // A watch that ended by itself (one read done, or the service went away for good) lets
+        // a later request start a new one.
         if self
             .watch
             .as_ref()
             .is_some_and(|watch| watch.thread.is_finished())
         {
-            self.stop(view);
-            self.presence.end();
+            let once = self
+                .watch
+                .as_ref()
+                .is_some_and(|watch| watch.once.load(Ordering::Relaxed));
+            self.stop(view, None);
+            if !once {
+                self.demand.end();
+            }
+            // Actions that came as the read ended start the next one.
+            let waiting = {
+                let mut view = lock(view);
+                let waiting = !view.queued.is_empty();
+                view.wants_action |= waiting;
+                waiting
+            };
+            if waiting {
+                self.serve(view);
+            }
         }
-        self.presence.due(listening)
+        self.demand.due(listening)
     }
 
     /// The window is closing: the watch stops.
     fn close(&mut self, view: &Arc<Mutex<WidgetView>>) {
-        self.stop(view);
-        self.presence.end();
+        self.stop(view, None);
+        self.demand.end();
     }
 }
 
@@ -1017,19 +1130,38 @@ fn raise_changes(
 }
 
 /// The watch thread: watches the widget's tree through the service until told to stop, and
-/// starts over when the connection ends or a tree cannot be taken.
+/// starts over when the connection ends or a tree cannot be taken. While `once` holds, the
+/// watch is for one read: it ends once a tree has come and no action it sent is younger than
+/// [`ACTION_LINGER`], or after [`SNAPSHOT_TIMEOUT`] without a tree.
 ///
 /// It sleeps on a bell ([`dsa_host_core::host_api::AccessibilityStream::follow`]) that rings when
-/// Android sends something, a client asks for an action, or the stop comes; nothing wakes it on a
-/// timer.
+/// Android sends something, a client asks for an action, or the stop comes. Only a read for one
+/// client has a time limit, the one above; nothing else wakes it.
 fn watch(
     widget_id: i32,
     connect: TreeConnect,
     view: Arc<Mutex<WidgetView>>,
-    actions: Receiver<ActionRequest>,
     stop: Stop,
+    once: Arc<AtomicBool>,
     logger: Option<Arc<CompositorLogger>>,
 ) {
+    let started = Instant::now();
+    let got_tree = Cell::new(false);
+    let last_action: Cell<Option<Instant>> = Cell::new(None);
+    // When a read for one client is over; a watch for good has no such time.
+    let due = || -> Option<Instant> {
+        if !once.load(Ordering::Relaxed) {
+            return None;
+        }
+        Some(if got_tree.get() {
+            last_action
+                .get()
+                .map_or_else(Instant::now, |at| at + ACTION_LINGER)
+        } else {
+            started + SNAPSHOT_TIMEOUT
+        })
+    };
+    let done = || due().is_some_and(|due| Instant::now() >= due);
     let reset = |view: &Arc<Mutex<WidgetView>>| {
         let mut state = lock(view);
         let names = names_of(&state.tree);
@@ -1042,6 +1174,9 @@ fn watch(
     let mut starts = crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME);
     let mut reach = Reconnect::new(&mut starts);
     while reach.next(&stop) {
+        if done() {
+            return;
+        }
         let client = {
             let mut connector = connect.lock().unwrap_or_else(|e| e.into_inner());
             HostApiClient::connect(&mut **connector, BUILD, CONNECT)
@@ -1065,78 +1200,75 @@ fn watch(
         failures = 0;
         reach.ended();
         let bell = Bell::new();
-        actions.ring(&bell);
-        let turned = stream.follow(
-            &stop,
-            &bell,
-            || None,
-            |sender, event| {
-                let Some(event) = event else {
-                    loop {
-                        match actions.try_recv() {
-                            Ok(action) => {
-                                if sender.perform(&action).is_err() {
-                                    return TreeTurn::Again;
-                                }
-                            }
-                            Err(TryRecvError::Empty) => return TreeTurn::Wait,
-                            // The window closed.
-                            Err(TryRecvError::Disconnected) => return TreeTurn::End,
-                        }
+        lock(&view).bell = Some(bell.clone());
+        // Actions asked for before the bell was there are sent at once.
+        bell.ring();
+        let turned = stream.follow(&stop, &bell, &due, |sender, event| {
+            let Some(event) = event else {
+                if done() {
+                    return TreeTurn::End;
+                }
+                let queued = std::mem::take(&mut lock(&view).queued);
+                for action in &queued {
+                    if sender.perform(action).is_err() {
+                        return TreeTurn::Again;
                     }
-                };
-                match event {
-                    Ok(GuestAccessibility::Tree(update)) => {
-                        let mut state = lock(&view);
-                        let names = names_of(&state.tree);
-                        match state.tree.apply(update) {
-                            Ok(changes) => {
-                                if !changes.is_empty() {
-                                    state.pending.push((changes, names));
-                                    drop(state);
-                                    let _ = post(&view, WM_WIDGET_TREE);
-                                }
-                                TreeTurn::Wait
-                            }
-                            // A change that missed its tree: watch again, for a full tree.
-                            Err(TreeError::Epoch { .. }) => TreeTurn::Again,
-                            Err(TreeError::Malformed(why)) => {
+                    last_action.set(Some(Instant::now()));
+                }
+                return TreeTurn::Wait;
+            };
+            match event {
+                Ok(GuestAccessibility::Tree(update)) => {
+                    got_tree.set(true);
+                    let mut state = lock(&view);
+                    let names = names_of(&state.tree);
+                    match state.tree.apply(update) {
+                        Ok(changes) => {
+                            if !changes.is_empty() {
+                                state.pending.push((changes, names));
                                 drop(state);
-                                note(
-                                    logger.as_deref(),
-                                    &format!(
-                                        "widget {widget_id}: dropped an accessibility tree: {why}"
-                                    ),
-                                );
-                                reset(&view);
-                                TreeTurn::Again
+                                let _ = post(&view, WM_WIDGET_TREE);
                             }
+                            TreeTurn::Wait
                         }
-                    }
-                    Ok(GuestAccessibility::ActionResult(result)) => {
-                        if let Err(why) = result.outcome {
+                        // A change that missed its tree: watch again, for a full tree.
+                        Err(TreeError::Epoch { .. }) => TreeTurn::Again,
+                        Err(TreeError::Malformed(why)) => {
+                            drop(state);
                             note(
                                 logger.as_deref(),
                                 &format!(
-                                "widget {widget_id}: an accessibility action was not done: {why}"
-                            ),
+                                    "widget {widget_id}: dropped an accessibility tree: {why}"
+                                ),
                             );
+                            reset(&view);
+                            TreeTurn::Again
                         }
-                        TreeTurn::Wait
-                    }
-                    // Announcements go to tasks; a widget's watch never carries one.
-                    Ok(GuestAccessibility::Announcement(_)) => TreeTurn::Wait,
-                    Err(why) => {
-                        note(
-                            logger.as_deref(),
-                            &format!("widget {widget_id}: the accessibility watch ended: {why}"),
-                        );
-                        reset(&view);
-                        TreeTurn::Again
                     }
                 }
-            },
-        );
+                Ok(GuestAccessibility::ActionResult(result)) => {
+                    if let Err(why) = result.outcome {
+                        note(
+                            logger.as_deref(),
+                            &format!(
+                                "widget {widget_id}: an accessibility action was not done: {why}"
+                            ),
+                        );
+                    }
+                    TreeTurn::Wait
+                }
+                // Announcements go to tasks; a widget's watch never carries one.
+                Ok(GuestAccessibility::Announcement(_)) => TreeTurn::Wait,
+                Err(why) => {
+                    note(
+                        logger.as_deref(),
+                        &format!("widget {widget_id}: the accessibility watch ended: {why}"),
+                    );
+                    reset(&view);
+                    TreeTurn::Again
+                }
+            }
+        });
         match turned {
             Ok(TreeTurn::Again) | Ok(TreeTurn::Wait) => {}
             Ok(TreeTurn::End) => return,
@@ -1240,30 +1372,95 @@ mod tests {
         assert_eq!(tree.name(2), "10:42");
     }
 
-    /// An Invoke goes to the watch as an action on the node, for the tree's epoch; once the
-    /// watch is gone, or for a node that is gone, it is refused.
+    /// An Invoke goes to the watch as an action on the node, for the tree's epoch, and wakes
+    /// it; with no watch running it waits for the one the window starts for it. For a node
+    /// that is gone, or a window that closed, it is refused.
     #[test]
     fn fr18_invoke_on_a_widget_button_asks_android_to_press_it() {
-        let mut view = WidgetView::default();
+        let mut view = WidgetView {
+            alive: true,
+            ..WidgetView::default()
+        };
         view.tree.apply(clock_tree()).unwrap();
-        let (tx, rx) = dsa_host_core::queue::channel();
-        view.actions = Some(tx);
+        let bell = Bell::new();
+        view.bell = Some(bell.clone());
+        view.watching = true;
+        let mut seen = 0;
         view.perform(1, 3, NodeAction::Click, String::new())
             .unwrap();
-        let sent = rx.try_recv().unwrap();
+        assert!(bell.wait_until(&mut seen, Some(Instant::now())));
+        assert_eq!(seen, 1, "the watch was not woken");
+        let sent = std::mem::take(&mut view.queued);
+        assert_eq!(sent.len(), 1);
         assert_eq!(
-            (sent.epoch, sent.node_id, sent.action),
+            (sent[0].epoch, sent[0].node_id, sent[0].action),
             (1, 3, NodeAction::Click)
         );
+        assert!(!view.wants_action);
         assert!(view
             .perform(2, 3, NodeAction::Click, String::new())
             .is_err());
         assert!(view
             .perform(1, 9, NodeAction::Click, String::new())
             .is_err());
-        view.actions = None;
+        // No watch runs: the action waits, and the window is asked to start one for it.
+        view.watching = false;
+        view.bell = None;
+        view.perform(1, 3, NodeAction::Click, String::new())
+            .unwrap();
+        assert_eq!(view.queued.len(), 1);
+        assert!(view.wants_action);
+        view.alive = false;
         assert!(view
             .perform(1, 3, NodeAction::Click, String::new())
             .is_err());
+    }
+
+    /// A client that only subscribes to a widget window's events (a feature of the desktop
+    /// that listens to every window) is no assistive technology: its asking reads the tree once
+    /// and keeps no watch, so Android does not follow the widget's views for as long as it
+    /// listens. One that follows the focus is one, and gets the watch.
+    #[test]
+    fn nfr3_a_client_that_only_listens_to_a_widget_keeps_no_watch() {
+        let view = Mutex::new(WidgetView::default());
+        assert!(listeners_changed(&view, UIA_StructureChangedEventId, 1));
+        assert!(!listeners_changed(
+            &view,
+            UIA_AutomationPropertyChangedEventId,
+            1
+        ));
+        assert_eq!(lock(&view).focus_listeners, 0);
+        let mut demand = ClientDemand::default();
+        let now = Instant::now();
+        if !screen_reader_on() {
+            assert!(!assistive(&view));
+            assert_eq!(
+                demand.asked(now, assistive(&view), false),
+                Some((Demand::Snapshot, DemandReason::Read))
+            );
+            assert!(!demand.continuous());
+            // Nothing keeps running for it, so nothing is due later either.
+            assert_eq!(demand.due(true), None);
+        }
+        // A client that follows the focus comes, and goes again.
+        assert!(listeners_changed(
+            &view,
+            UIA_AutomationFocusChangedEventId,
+            1
+        ));
+        assert!(assistive(&view));
+        assert_eq!(
+            demand
+                .asked(now + Duration::from_secs(10), true, false)
+                .map(|(demand, _)| demand),
+            Some(Demand::Continuous)
+        );
+        assert!(listeners_changed(
+            &view,
+            UIA_AutomationFocusChangedEventId,
+            -1
+        ));
+        assert_eq!(lock(&view).focus_listeners, 0);
+        assert_eq!(lock(&view).listeners, 2);
     }
 }

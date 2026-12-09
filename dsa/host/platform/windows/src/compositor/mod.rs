@@ -155,9 +155,9 @@ pub struct Compositor {
     /// Binds the video port, where the guest's codec HAL has its streams decoded. None in
     /// tests, which have no GPU decoders.
     bind_video: Option<BindFn>,
-    /// Set when the last video decoder closed and its device was let go, so the idle trim
-    /// gives back the memory that freed.
-    video_let_go: Arc<AtomicBool>,
+    /// Set when the last video decoder closed and its device was let go, or a widget's window
+    /// was removed, so the idle trim gives back the memory that freed.
+    trim_let_go: Arc<AtomicBool>,
     /// Rings the idle trim where what it follows changes: a task, the windows shown or the
     /// windows that exist, a video decoder let go of.
     trim_wake: Arc<dsa_host_core::queue::Bells>,
@@ -357,7 +357,7 @@ impl Compositor {
             renderer,
             tracker: Arc::new(StreamTracker::new()),
             vm_id_slot: VmIdSlot::default(),
-            video_let_go: Arc::new(AtomicBool::new(false)),
+            trim_let_go: Arc::new(AtomicBool::new(false)),
             trim_wake: Arc::new(dsa_host_core::queue::Bells::default()),
             local_api_connector,
             bind_command: Some(bind_command),
@@ -407,7 +407,7 @@ impl Compositor {
             renderer,
             tracker: Arc::new(StreamTracker::new()),
             vm_id_slot: VmIdSlot::default(),
-            video_let_go: Arc::new(AtomicBool::new(false)),
+            trim_let_go: Arc::new(AtomicBool::new(false)),
             trim_wake: Arc::new(dsa_host_core::queue::Bells::default()),
             local_api_connector,
             bind_command: Some(bind_command),
@@ -928,7 +928,7 @@ impl Compositor {
         let listener = VmBoundListener::new(self.vm_id_slot.clone(), bind);
         let stop = stop.clone();
         let logger = self.logger.clone();
-        let let_go = Arc::clone(&self.video_let_go);
+        let let_go = Arc::clone(&self.trim_let_go);
         let trim_wake = Arc::clone(&self.trim_wake);
         thread::Builder::new()
             .name("dsa-wm-video".into())
@@ -1253,10 +1253,19 @@ impl Compositor {
         let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
+        let let_go = Arc::clone(&self.trim_let_go);
+        let trim_wake = Arc::clone(&self.trim_wake);
+        // The trim gives back what a removed widget's window and images freed a few seconds
+        // later.
+        let removed: widgets::Removed = Box::new(move || {
+            let_go.store(true, Ordering::SeqCst);
+            trim_wake.ring();
+        });
         thread::Builder::new()
             .name("dsa-wm-widgets".into())
             .spawn(move || {
-                let opened = widgets::WindowsWidgetWindows::open(logger.clone(), Some(trees));
+                let opened =
+                    widgets::WindowsWidgetWindows::open(logger.clone(), Some(trees), Some(removed));
                 let mut windows = match opened {
                     Ok(windows) => windows,
                     Err(why) => {
@@ -1775,7 +1784,7 @@ impl Compositor {
                 })
             },
             wake_on_next_frame: Box::new(move |bell| quiet_router.wake_on_next_frame(bell)),
-            let_go: Arc::clone(&self.video_let_go),
+            let_go: Arc::clone(&self.trim_let_go),
         };
         let trim_stop = manager_stop.clone();
         let trim_logger = self.logger.clone();

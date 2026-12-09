@@ -17,7 +17,7 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -196,7 +196,7 @@ fn window_manager_log() -> String {
 /// The window manager under test: the renderer client, its supervisor and the VM slot.
 struct WindowManager {
     client: Arc<RendererClient>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     supervisor: Option<thread::JoinHandle<()>>,
 }
 
@@ -209,12 +209,12 @@ impl WindowManager {
             Arc::clone(&process),
             Some(logger),
         );
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = dsa_transport::Stop::new();
         let supervisor = spawn_supervisor(
             Box::new(launcher(process, with_renderer)),
             Arc::clone(&client) as Arc<dyn RendererHandler>,
             "dsa-wm test".into(),
-            Arc::clone(&stop),
+            stop.clone(),
         )
         .unwrap();
         // The guest is this computer, over Hyper-V loopback.
@@ -236,7 +236,7 @@ impl WindowManager {
 
 impl Drop for WindowManager {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.stop();
         if let Some(supervisor) = self.supervisor.take() {
             let _ = supervisor.join();
         }

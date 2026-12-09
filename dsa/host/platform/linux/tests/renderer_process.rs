@@ -112,7 +112,7 @@ struct Compositor {
     log: Arc<Mutex<Vec<String>>>,
     /// Rung at each renderer start and each frame delivered.
     changed: Bell,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     supervisor: Option<thread::JoinHandle<()>>,
     sockets: PathBuf,
 }
@@ -155,12 +155,12 @@ impl Compositor {
             "DSA_GRAPHICS_SOCKET_DIR".into(),
             sockets.display().to_string(),
         ));
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = dsa_transport::Stop::new();
         let supervisor = spawn_supervisor(
             Box::new(launcher),
             Arc::clone(&client) as Arc<dyn RendererHandler>,
             "dsa-compositor test".into(),
-            Arc::clone(&stop),
+            stop.clone(),
         )
         .unwrap();
         Compositor {
@@ -186,7 +186,7 @@ impl Compositor {
 
 impl Drop for Compositor {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.stop();
         if let Some(supervisor) = self.supervisor.take() {
             let _ = supervisor.join();
         }

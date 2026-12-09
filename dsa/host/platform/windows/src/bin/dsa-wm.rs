@@ -318,7 +318,7 @@ fn main() {
         Box::new(ProgramLauncher::installed(process)),
         client.clone(),
         format!("dsa-wm {}", dsa_host_windows::VERSION),
-        stop.shared_flag(),
+        stop.clone(),
         Arc::clone(&presence),
     );
     if let Err(why) = &supervisor {

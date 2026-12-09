@@ -385,7 +385,7 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
         Box::new(launcher),
         Arc::clone(&client) as Arc<dyn RendererHandler>,
         BUILD.to_string(),
-        Arc::clone(&stop),
+        stop_signal.clone(),
         Arc::clone(&presence),
     ) {
         log(&format!(

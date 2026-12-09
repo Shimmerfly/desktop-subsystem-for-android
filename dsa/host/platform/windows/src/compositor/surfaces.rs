@@ -30,8 +30,8 @@ use dsa_host_core::compositor::caption::{
     band_points, band_reading_owed, band_sample, describe_band_sample, BandSample, BAND_SAMPLES,
 };
 use dsa_host_core::compositor::frame_buffers::{
-    copy_extent, image_bytes, sample_points, swapchain_change, uniform_colour, upload_problem,
-    SwapchainChange, SAMPLE_GRID,
+    buffers_shrank, copy_extent, image_bytes, sample_points, swapchain_change, uniform_colour,
+    upload_problem, SwapchainChange, SAMPLE_GRID,
 };
 use dsa_host_core::compositor::splash;
 use dsa_host_core::compositor::surface_calls::{
@@ -314,6 +314,14 @@ pub struct WindowSurfaces {
 // its link's map, under that map's lock; the immediate context is used under its own lock.
 unsafe impl Send for WindowSurfaces {}
 
+impl Drop for WindowSurfaces {
+    /// The window closed or its window program's connection ended: its swapchains go, and the
+    /// trim hears that they did.
+    fn drop(&mut self) {
+        self.drop_all();
+    }
+}
+
 impl WindowSurfaces {
     pub fn new(
         task_id: i32,
@@ -351,8 +359,20 @@ impl WindowSurfaces {
         })
     }
 
-    /// Lets every swapchain and copy go, as when the devices they were made on are gone.
+    /// Lets every swapchain and copy go, as when the devices they were made on are gone, and
+    /// tells the trim when that let anything go.
     fn drop_all(&mut self) {
+        let held = self.frame.is_some()
+            || self.caption.is_some()
+            || self.splash.is_some()
+            || self.fill.is_some()
+            || self.band_probe.is_some()
+            || self.samples.is_some()
+            || self.last_frame.is_some()
+            || self.readback.is_some();
+        if held {
+            self.gpu.let_go();
+        }
         self.frame = None;
         self.shown = (0, 0);
         self.caption = None;
@@ -556,17 +576,23 @@ impl WindowSurfaces {
                 upload(&self.devices, chain, (1, 1), &pixel)
             }
             SURFACE_OP_RELEASE_FRAME => {
-                self.frame = None;
+                let held = self.frame.take().is_some()
+                    | self.last_frame.take().is_some()
+                    | self.readback.take().is_some()
+                    | self.samples.take().is_some();
                 self.shown = (0, 0);
-                self.last_frame = None;
-                self.readback = None;
-                self.samples = None;
-                // The driver keeps what the swapchain held until asked to give it back.
+                // The driver keeps what the swapchain held until asked to give it back, and
+                // the heaps what went with it: the trim gives that back too.
                 self.gpu.trim();
+                if held {
+                    self.gpu.let_go();
+                }
                 Ok(())
             }
             SURFACE_OP_RELEASE_SPLASH => {
-                self.splash = None;
+                if self.splash.take().is_some() {
+                    self.gpu.let_go();
+                }
                 Ok(())
             }
             SURFACE_OP_RELEASE_ALL => {
@@ -594,9 +620,11 @@ impl WindowSurfaces {
                 // A still window's copy of its last frame goes as soon as the input trace is
                 // off, not at its next frame.
                 if !input_trace_on() {
-                    self.last_frame = None;
-                    self.readback = None;
+                    let held = self.last_frame.take().is_some() | self.readback.take().is_some();
                     self.watch = None;
+                    if held {
+                        self.gpu.let_go();
+                    }
                 }
                 self.band = call.band;
                 if let Some(sample) = self.settle_band() {
@@ -639,7 +667,11 @@ impl WindowSurfaces {
                     DXGI_SWAP_CHAIN_FLAG(0),
                 )
                 .map_err(|e| failed("resizing a task window's surface", e))?;
+            let smaller = buffers_shrank((chain.size, chain.count), (size, chain.count));
             chain.size = size;
+            if smaller {
+                self.gpu.let_go();
+            }
             return Ok(false);
         }
         let chain = make_chain(
@@ -722,8 +754,14 @@ impl WindowSurfaces {
                             DXGI_SWAP_CHAIN_FLAG(0),
                         )
                         .map_err(|e| failed("resizing a task window's swapchain", e))?;
+                    let smaller = buffers_shrank((chain.size, chain.count), (size, wanted));
                     chain.size = size;
                     chain.count = wanted;
+                    if smaller {
+                        // What the larger buffers held stays with the driver until the trim
+                        // gives it back.
+                        self.gpu.let_go();
+                    }
                 }
             }
             SwapchainChange::Keep => {}
