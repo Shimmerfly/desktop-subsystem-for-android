@@ -2543,6 +2543,15 @@ fn nfr1_the_session_tells_the_idle_vm_trim_when_the_guest_settles() {
         GuestIdleEvent::MemoryReported { stall_percent: 0.5 }
     );
 
+    // An alarm woke the guest in deep idle, and the agent says the wake ended there: once per
+    // message, and the session stays Dozing.
+    send_body(
+        &mut agent,
+        Body::DozeWakeEnded(dsa_protocol::control::DozeWakeEnded {}),
+    );
+    assert_eq!(next(&watch), GuestIdleEvent::DozeWakeEnded);
+    assert_eq!(session.state(), SessionState::Dozing);
+
     // A window is shown: the screen comes on, and the device is out of deep idle at once.
     session
         .request(TaskRequest::WindowsShown { shown: true })

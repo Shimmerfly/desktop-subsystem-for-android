@@ -880,7 +880,8 @@ What keeps the number small:
   VM's `vmmem` process each time the guest settles, and at no other time: when Android goes
   into Doze or ends a Doze maintenance window, when the guest reports calm memory after giving
   some back (a reclaim or trim, an app ending, a woken background app paged out again, a zram
-  writeback), and when the guest is frozen. It does not empty it the moment the last window
+  writeback), when a wake that an alarm or a push began in Doze ends there (Android's power
+  manager lets go of its last wake lock, and the agent says so), and when the guest is frozen. It does not empty it the moment the last window
   closes, so the guest frees what it can by itself first. Android keeps running; what it
   touches again comes back by itself, and what it does not goes to the page file. A window that
   opens stops it at once. The log has one `idle VM trim:` line for each trim, with what it

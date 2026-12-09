@@ -234,6 +234,11 @@ pub enum GuestIdleEvent {
     /// background paged back out, a zram writeback run), and while tasks wait on memory.
     /// `stall_percent` is the share of the last 10 seconds some task waited for memory.
     MemoryReported { stall_percent: f64 },
+    /// A wake that began while the guest's device was in deep idle (an alarm, a push) ended
+    /// there: its power manager let go of the last wake lock, as its agent says. Said once per
+    /// such wake, at its end; not for a wake that began outside deep idle or ended in a
+    /// maintenance window, whose end is a `DeepIdle(true)`.
+    DozeWakeEnded,
 }
 
 /// Whether the guest's device is in deep idle now, and what the guest says from now on
@@ -3479,8 +3484,9 @@ impl Session {
         rx
     }
 
-    /// Whether the guest's device is in deep idle now, and from now on each change of that and
-    /// each report of the guest's memory ([`GuestIdleEvent`]). The watch lasts across restarts
+    /// Whether the guest's device is in deep idle now, and from now on each change of that, each
+    /// report of the guest's memory and each wake in deep idle that ended
+    /// ([`GuestIdleEvent`]). The watch lasts across restarts
     /// of the guest; a guest that starts again is out of deep idle until its agent says.
     pub fn watch_guest_idle(&self) -> GuestIdleWatch {
         let (tx, events) = crate::queue::channel();
@@ -8926,6 +8932,9 @@ impl Worker {
                 self.guest_memory_pressure(pressure)
             }
             Some(Body::DeviceIdle(idle)) => self.guest_idle(idle.idle),
+            Some(Body::DozeWakeEnded(_)) => self
+                .shared
+                .publish_guest_idle(GuestIdleEvent::DozeWakeEnded),
             Some(Body::GuestSleepReady(_)) => self.guest_sleep_ready(),
             Some(Body::GuestDiskSpace(space)) => self.guest_disk_space(space),
             Some(Body::OpenLink(link)) => self.guest_link(link.url),

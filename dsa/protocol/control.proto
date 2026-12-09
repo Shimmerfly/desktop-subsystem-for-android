@@ -1381,6 +1381,15 @@ message DeviceIdle {
   bool idle = 1;
 }
 
+// Guest to host, from the agent: a wake that began while the guest's device was in Doze has
+// ended, and the device is still in Doze. An alarm or a push woke the guest; the power manager
+// has just let go of the last wake lock that kept its CPU up. The work may have read back memory
+// the host had taken, so while no app window is open the host takes this as the guest having
+// settled again. Sent once per such wake, at its end, and never while the guest sleeps. A wake
+// that began outside Doze, or that ends in a Doze maintenance window, is not sent: the window's
+// end is a DeviceIdle.
+message DozeWakeEnded {}
+
 // Host to guest, for the control daemon alone: the host has just started listening on one of
 // the guest's device ports (sound, video decoding, sensors, cameras). The host sends it each
 // time it starts listening on one, as when its window manager or device lender starts or binds
@@ -4373,6 +4382,7 @@ message Envelope {
     AddonImageRead addon_image_read = 414;
     AddonImagePart addon_image_part = 415;
     DeviceIdle device_idle = 42;
+    DozeWakeEnded doze_wake_ended = 47;
     HostMemory host_memory = 43;
     HostSleep host_sleep = 44;
     GuestSleepReady guest_sleep_ready = 45;

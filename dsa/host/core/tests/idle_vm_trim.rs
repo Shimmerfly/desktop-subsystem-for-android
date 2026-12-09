@@ -166,6 +166,12 @@ impl FakeAndroid {
     fn report(&self, stall_percent: f64) {
         self.say(GuestIdleEvent::MemoryReported { stall_percent });
     }
+
+    /// The agent says a wake that began in deep idle (an alarm, a push) ended there: the
+    /// guest's power manager let go of the last wake lock.
+    fn wake_ended(&self) {
+        self.say(GuestIdleEvent::DozeWakeEnded);
+    }
 }
 
 impl UserAndroid for FakeAndroid {
@@ -345,6 +351,150 @@ fn nfr1_each_settling_event_runs_the_idle_vm_trim_once() {
 }
 
 #[test]
+fn nfr1_a_wake_that_ends_in_doze_runs_the_idle_vm_trim_once() {
+    let start = Instant::now();
+    let android = FakeAndroid::new(SessionState::Dozing, "vm-1");
+    let androids = androids_of_one("alice", &android);
+    let vm = FakeVm::new(400, 150);
+    let mut trims = IdleVmTrims::new();
+    tick_seconds(&mut trims, &*androids, &vm, start, 0, 10);
+    android.deep_idle();
+    tick_seconds(&mut trims, &*androids, &vm, start, 11, 100);
+    assert_eq!(vm.trims(), 1);
+
+    // An alarm wakes the guest; its work reads back memory the trim took, and gives none
+    // back, so the daemon reports nothing. The wake's end alone is one trim, with its own line.
+    vm.set(260, 0);
+    android.wake_ended();
+    let lines = tick_seconds(&mut trims, &*androids, &vm, start, 101, 400);
+    assert_eq!(vm.trims(), 2);
+    assert_eq!(
+        trims_of(&lines, "after a wake in Doze ended"),
+        0,
+        "the line of a trim is written when its stretch ends: {lines:?}"
+    );
+
+    // A push later: one more, however long the ticks go on.
+    android.wake_ended();
+    let lines = tick_seconds(&mut trims, &*androids, &vm, start, 401, 3600);
+    assert_eq!(vm.trims(), 3);
+    assert_eq!(
+        trims_of(&lines, "after a wake in Doze ended"),
+        1,
+        "{lines:?}"
+    );
+
+    // Two wakes that end before the thread wakes, or a wake that ends with the daemon's report
+    // of what it gave back: one trim.
+    android.wake_ended();
+    android.wake_ended();
+    tick_seconds(&mut trims, &*androids, &vm, start, 3601, 3700);
+    assert_eq!(vm.trims(), 4);
+    android.report(CALM);
+    android.wake_ended();
+    tick_seconds(&mut trims, &*androids, &vm, start, 3701, 3800);
+    assert_eq!(vm.trims(), 5);
+
+    // A wake whose end comes during a maintenance window waits for the window's end, which is
+    // one trim.
+    android.maintenance();
+    android.wake_ended();
+    tick_seconds(&mut trims, &*androids, &vm, start, 3801, 3900);
+    assert_eq!(vm.trims(), 5);
+    android.deep_idle();
+    tick_seconds(&mut trims, &*androids, &vm, start, 3901, 4000);
+    assert_eq!(vm.trims(), 6);
+
+    // The summary counts them by cause when a window opens.
+    android.open_window(1);
+    let lines = tick_seconds(&mut trims, &*androids, &vm, start, 4001, 4001);
+    assert!(
+        lines.iter().any(|line| line.contains(
+            "(2 after the guest went into Doze, 1 after it gave memory \
+                 back, 3 after a wake in Doze ended, 0 after it was frozen)"
+        )),
+        "{lines:?}"
+    );
+}
+
+/// How many of `lines` are the line of a trim that ran for `cause`.
+fn trims_of(lines: &[String], cause: &str) -> usize {
+    lines
+        .iter()
+        .filter(|line| line.contains(&format!("idle VM trim: {cause}, emptying")))
+        .count()
+}
+
+#[test]
+fn nfr1_with_no_wake_the_idle_vm_trim_does_not_run() {
+    let start = Instant::now();
+    let android = FakeAndroid::new(SessionState::Dozing, "vm-1");
+    let androids = androids_of_one("alice", &android);
+    let vm = FakeVm::new(400, 150);
+    let mut trims = IdleVmTrims::new();
+    tick_seconds(&mut trims, &*androids, &vm, start, 0, 10);
+    android.deep_idle();
+    tick_seconds(&mut trims, &*androids, &vm, start, 11, 20);
+    assert_eq!(vm.trims(), 1);
+
+    // The guest sleeps in Doze for a day: no alarm, no push, so nothing ends and nothing runs,
+    // whatever the VM holds.
+    vm.set(400, 0);
+    tick_seconds(&mut trims, &*androids, &vm, start, 21, 24 * 3600);
+    assert_eq!(vm.trims(), 1);
+
+    // A wake's end said while Android is not ready, or while its device is not in deep idle,
+    // runs nothing either.
+    let starting = FakeAndroid::new(SessionState::Starting, "vm-2");
+    let androids = androids_of_one("bob", &starting);
+    let vm = FakeVm::new(400, 150);
+    let mut trims = IdleVmTrims::new();
+    tick_seconds(&mut trims, &*androids, &vm, start, 0, 10);
+    starting.wake_ended();
+    tick_seconds(&mut trims, &*androids, &vm, start, 11, 100);
+    starting.set_state(SessionState::Active);
+    starting.wake_ended();
+    tick_seconds(&mut trims, &*androids, &vm, start, 101, 600);
+    assert_eq!(vm.trims(), 0);
+}
+
+#[test]
+fn nfr1_wakes_while_a_window_is_open_run_no_idle_vm_trim() {
+    let start = Instant::now();
+    let android = FakeAndroid::new(SessionState::Dozing, "vm-1");
+    android.open_window(1);
+    let androids = androids_of_one("alice", &android);
+    let vm = FakeVm::new(400, 150);
+    let mut trims = IdleVmTrims::new();
+    tick_seconds(&mut trims, &*androids, &vm, start, 0, 10);
+
+    // A window is open (minimized, so the device may doze): its wakes run nothing.
+    android.deep_idle();
+    android.wake_ended();
+    tick_seconds(&mut trims, &*androids, &vm, start, 11, 600);
+    android.wake_ended();
+    tick_seconds(&mut trims, &*androids, &vm, start, 601, 1200);
+    assert_eq!(vm.trims(), 0);
+
+    // A wake that ends right before the window opens: the window wins, as it opened before the
+    // thread woke.
+    android.close_window(1);
+    tick_seconds(&mut trims, &*androids, &vm, start, 1201, 1300);
+    assert_eq!(vm.trims(), 0);
+    android.wake_ended();
+    android.open_window(2);
+    tick_seconds(&mut trims, &*androids, &vm, start, 1301, 2000);
+    assert_eq!(vm.trims(), 0);
+
+    // And with the window closed again, the next wake's end is one trim.
+    android.close_window(2);
+    tick_seconds(&mut trims, &*androids, &vm, start, 2001, 2100);
+    android.wake_ended();
+    tick_seconds(&mut trims, &*androids, &vm, start, 2101, 2200);
+    assert_eq!(vm.trims(), 1);
+}
+
+#[test]
 fn nfr1_the_idle_vm_trim_waits_for_the_guest_to_settle_after_the_last_window_closes() {
     let start = Instant::now();
     let android = FakeAndroid::new(SessionState::Active, "vm-1");
@@ -504,8 +654,9 @@ fn nfr1_each_idle_vm_trim_logs_its_working_set_and_page_file_writes() {
              came back to 300 MiB and the host wrote 20 MiB to its page file (counted for all of \
              the host's processes)",
             "idle VM trim: 2 trims in 90 s with no app window open (1 after the guest went into \
-             Doze, 1 after it gave memory back, 0 after it was frozen); the host wrote 200 MiB to \
-             its page file meanwhile (counted for all of the host's processes)",
+             Doze, 1 after it gave memory back, 0 after a wake in Doze ended, 0 after it was \
+             frozen); the host wrote 200 MiB to its page file meanwhile (counted for all of the \
+             host's processes)",
         ]
     );
     // Nothing more until it is idle again and the guest settles.

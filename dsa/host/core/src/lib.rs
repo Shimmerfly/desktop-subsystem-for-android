@@ -71,7 +71,8 @@
 //!   system as an erofs image.
 //! - [`memory`]: how much memory a user's Android takes, in the guest and on the host.
 //! - [`idle_vm_trim`]: emptying the working set of a VM that has no app window open each time
-//!   its guest settles (into Doze, after giving memory back, when frozen), so what the idle
+//!   its guest settles (into Doze, after giving memory back, when a wake in Doze ends, when
+//!   frozen), so what the idle
 //!   guest does not touch leaves the host's RAM.
 //! - [`host_memory`]: the computer's physical memory, which Google Play sees as the device's.
 //! - [`window_manager`]: keeping a user's window manager running while their Android runs.
