@@ -79,6 +79,15 @@ import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
  * monitor scale. The host's own height replaces it when it comes, by at most a few pixels on
  * a monitor of another scale.
  *
+ * The band of a task whose app draws in the title bar (it asked for the transparent caption,
+ * gets the desktop caption insets, or has the contract forced) is higher than the others' on a
+ * monitor where the host's caption is lower than Chrome's tab strip: the host says both heights
+ * for every window ([setHeight]'s `appDrawnHeight`) and every density ([hostGeometry]), and
+ * such a task gets the higher one, its expected band included. So a task's height does not
+ * change when the host's window hears later that its app draws in the title bar (Chrome's
+ * window opens before Chrome asks for the transparent caption), and the first Chrome window
+ * after DSA starts has the band from its first screen.
+ *
  * A window that fills the screen has no title bar, and the host says so with a height of 0.
  * When the task is back in a window ([update]'s `awaiting` holds it again), that 0 no longer
  * says anything: the task gets the band it is expected to have until the host says how high
@@ -93,8 +102,15 @@ class CaptionInsets(
     private val actions: TaskActions,
     private val log: Log,
 ) {
-    /** What the host said of a task's band: its height and how far its icon and buttons reach. */
-    private data class Band(val height: Int, val startWidth: Int, val endWidth: Int)
+    /**
+     * What the host said of a task's band: its height, how far its icon and buttons reach, and
+     * its height while the task's app draws in the title bar ([appDrawnHeight], 0 for the same
+     * as [height]).
+     */
+    private data class Band(val height: Int, val startWidth: Int, val endWidth: Int, val appDrawnHeight: Int = 0) {
+        /** The band's height for a task whose app draws in the title bar ([appDrawn]) or not. */
+        fun heightFor(appDrawn: Boolean) = if (appDrawn && height > 0) maxOf(height, appDrawnHeight) else height
+    }
 
     /**
      * What a task was last given: the inset's frame, its bounding rectangles, whether the app
@@ -124,6 +140,12 @@ class CaptionInsets(
      */
     private var reachAt: Map<Int, Pair<Int, Int>> = emptyMap()
 
+    /**
+     * The band's height for an app that draws in the title bar at each density the host's
+     * monitors have, as the host said ([hostGeometry]).
+     */
+    private var appDrawnAt: Map<Int, Int> = emptyMap()
+
     /** The tasks whose apps draw their own title bar. */
     private val drawing = HashSet<Int>()
 
@@ -141,23 +163,34 @@ class CaptionInsets(
     private var warned = false
 
     /**
-     * The host's window draws its title bar over the task's top [height] pixels, its icon's
-     * cell [startWidth] pixels in from the left end and its caption buttons [endWidth] pixels
-     * in from the right end.
-     */
-    /**
      * The host says how far its windows' icon cell and caption buttons reach in from the band's
-     * ends at each density its monitors have ([reaches]: density to start and end width), which
-     * replaces what it said before. A task given the desktop caption insets that the host has
-     * said nothing of yet expects them where they are at its density.
+     * ends at each density its monitors have ([reaches]: density to start and end width), and
+     * how high the band of an app that draws in the title bar is there ([appDrawnHeights]:
+     * density to height), which replaces what it said before. A task given the desktop caption
+     * insets that the host has said nothing of yet expects the icon and the buttons where they
+     * are at its density, and a task whose app draws in the title bar expects that height.
      */
-    fun hostGeometry(reaches: Map<Int, Pair<Int, Int>>) {
+    fun hostGeometry(reaches: Map<Int, Pair<Int, Int>>, appDrawnHeights: Map<Int, Int> = emptyMap()) {
         reachAt = reaches.filterKeys { it > 0 }
             .mapValues { (_, reach) -> reach.first.coerceAtLeast(0) to reach.second.coerceAtLeast(0) }
+        appDrawnAt = appDrawnHeights.filter { (density, height) -> density > 0 && height > 0 }
     }
 
-    fun setHeight(taskId: Int, height: Int, bounds: TaskBounds?, startWidth: Int = 0, endWidth: Int = 0) {
-        val band = Band(height, startWidth.coerceAtLeast(0), endWidth.coerceAtLeast(0))
+    /**
+     * The host's window draws its title bar over the task's top [height] pixels, its icon's
+     * cell [startWidth] pixels in from the left end and its caption buttons [endWidth] pixels
+     * in from the right end; over [appDrawnHeight] pixels (0 for [height]) while the task's app
+     * draws in the title bar.
+     */
+    fun setHeight(
+        taskId: Int,
+        height: Int,
+        bounds: TaskBounds?,
+        startWidth: Int = 0,
+        endWidth: Int = 0,
+        appDrawnHeight: Int = 0,
+    ) {
+        val band = Band(height, startWidth.coerceAtLeast(0), endWidth.coerceAtLeast(0), appDrawnHeight.coerceAtLeast(0))
         bands[taskId] = band
         expected.remove(taskId)
         val density = titled[taskId]
@@ -214,11 +247,15 @@ class CaptionInsets(
             // Back in a window: the 0 of its full screen goes, until the host speaks again.
             if (density != null && taskId !in titled && bands[taskId]?.height == 0) bands.remove(taskId)
             if (taskId in bands) continue
-            val height = if (density == null) 0 else expectedHeight(taskId, density)
+            val band = density?.let { expectedBand(taskId, it) }
             // A task given the desktop caption insets expects the icon and the buttons where
             // the host's windows draw them at its density, so its app finds its room at once.
             val (start, end) = density?.takeIf { taskId in this.desktop }?.let(reachAt::get) ?: (0 to 0)
-            if (height > 0) expected[taskId] = Band(height, start, end) else expected.remove(taskId)
+            if (band != null && band.height > 0) {
+                expected[taskId] = band.copy(startWidth = start, endWidth = end)
+            } else {
+                expected.remove(taskId)
+            }
         }
         titled.clear()
         for ((taskId, density) in awaiting) if (taskId in bounds) titled[taskId] = density
@@ -238,29 +275,41 @@ class CaptionInsets(
     fun controls(taskId: Int, bounds: TaskBounds, appDrawn: Boolean, exclusion: List<TaskBounds>): List<TaskBounds> {
         if (!appDrawn) return emptyList()
         val band = bands[taskId] ?: return emptyList()
-        return controlsIn(bounds, band.height, band.startWidth, band.endWidth, exclusion)
+        return controlsIn(bounds, band.heightFor(appDrawn = true), band.startWidth, band.endWidth, exclusion)
     }
 
     /**
      * The title bar band over task [taskId] at [bounds], in display pixels: as wide as the task
-     * and as high as the host said, or as the band it is expected to have before the host says.
-     * Null while the task has no band (it fills the screen, or nothing is known of it). It is
-     * known whether or not the task was given an inset for it.
+     * and as high as the host said, or as the band it is expected to have before the host says,
+     * the higher band for a task whose app draws in the title bar. Null while the task has no
+     * band (it fills the screen, or nothing is known of it). It is known whether or not the task
+     * was given an inset for it.
      */
     fun bandOf(taskId: Int, bounds: TaskBounds): TaskBounds? {
         val band = bands[taskId] ?: expected[taskId] ?: return null
-        if (band.height <= 0 || bounds.isEmpty()) return null
-        return TaskBounds(bounds.left, bounds.top, bounds.right, bounds.top + band.height)
+        val height = band.heightFor(drawsInTitleBar(taskId))
+        if (height <= 0 || bounds.isEmpty()) return null
+        return TaskBounds(bounds.left, bounds.top, bounds.right, bounds.top + height)
     }
 
     /**
-     * The band a task drawing at [densityDpi] is expected to have before the host says: the
-     * host's last height, when the task drew at this density then, else the framework's status
-     * bar at this density.
+     * Whether task [taskId]'s app draws in the title bar: it asked for the transparent caption,
+     * gets the desktop caption insets, or has the contract forced. A task that starts below the
+     * title bar never does.
      */
-    private fun expectedHeight(taskId: Int, densityDpi: Int): Int {
-        val (band, at) = lastHeight[taskId] ?: return actions.statusBarHeight(densityDpi)
-        return if (at == densityDpi) band.height else actions.statusBarHeight(densityDpi)
+    private fun drawsInTitleBar(taskId: Int) =
+        taskId !in below && (taskId in drawing || taskId in desktop || taskId in forced)
+
+    /**
+     * The band a task drawing at [densityDpi] is expected to have before the host says: the
+     * host's last band, when the task drew at this density then, else the framework's status
+     * bar at this density with the height the host said an app drawing in the title bar has
+     * there.
+     */
+    private fun expectedBand(taskId: Int, densityDpi: Int): Band {
+        val (band, at) = lastHeight[taskId] ?: (null to 0)
+        if (band != null && at == densityDpi) return band.copy(startWidth = 0, endWidth = 0)
+        return Band(actions.statusBarHeight(densityDpi), 0, 0, appDrawnAt[densityDpi] ?: 0)
     }
 
     private fun apply(taskId: Int, bounds: TaskBounds?) {
@@ -302,9 +351,10 @@ class CaptionInsets(
 
     private fun given(bounds: TaskBounds, band: Band, appDrawn: Boolean): Given {
         if (!appDrawn) return Given(frameOf(bounds, band.height), emptyList())
+        val height = band.heightFor(appDrawn = true)
         return Given(
-            TaskBounds(bounds.left, bounds.top, bounds.right, bounds.top + band.height),
-            boundingRectsOf(bounds.right - bounds.left, band.height, band.startWidth, band.endWidth),
+            TaskBounds(bounds.left, bounds.top, bounds.right, bounds.top + height),
+            boundingRectsOf(bounds.right - bounds.left, height, band.startWidth, band.endWidth),
         )
     }
 

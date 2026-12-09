@@ -1206,6 +1206,7 @@ class Agent(
                     reporter.reportedBounds(result.taskId),
                     result.startWidth,
                     result.endWidth,
+                    result.appDrawnHeight,
                 )
                 // A task that draws in the title bar with the contract forced tells its windows
                 // the band's new height, where they find their controls.
@@ -1263,10 +1264,14 @@ class Agent(
             is RequestResult.CaptionGeometry -> {
                 log.info(
                     "the title bar is " + result.bands.entries.sortedBy { it.key }.joinToString("; ") { (density, band) ->
-                        "${band.height} pixels high at $density dpi, its icon ${band.startWidth} and its buttons ${band.endWidth} in"
+                        "${band.height} pixels high at $density dpi (${band.appDrawnHeight} over an app drawing in it), " +
+                            "its icon ${band.startWidth} and its buttons ${band.endWidth} in"
                     },
                 )
-                captions.hostGeometry(result.bands.mapValues { (_, band) -> band.startWidth to band.endWidth })
+                captions.hostGeometry(
+                    result.bands.mapValues { (_, band) -> band.startWidth to band.endWidth },
+                    result.bands.mapValues { (_, band) -> band.appDrawnHeight },
+                )
                 // A task still waiting for its window takes the icon and buttons of its density.
                 requestRefresh()
             }
@@ -1686,9 +1691,15 @@ class Agent(
             }
             if (moved.taskId in forced) {
                 // Drawn as if the app had asked: its controls are what its windows found in the
-                // band and reported as their system gesture exclusion there.
+                // band and reported as their system gesture exclusion there. The host is told the
+                // contract is forced: the app draws its top bar from the window's left edge, so
+                // the window leaves out its icon's cell.
                 val controls = captions.controls(moved.taskId, moved.bounds, true, exclusion)
-                return@map moved.copy(transparentCaption = true, captionInteractive = controls)
+                return@map moved.copy(
+                    transparentCaption = true,
+                    titleBarContractForced = true,
+                    captionInteractive = controls,
+                )
             }
             val controls = captions.controls(moved.taskId, moved.bounds, moved.transparentCaption, exclusion)
             if (controls.isEmpty()) moved else moved.copy(captionInteractive = controls)

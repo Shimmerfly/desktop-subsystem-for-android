@@ -236,7 +236,11 @@ pub struct LaunchPlacement {
 ///
 /// `start_width` and `end_width` are how far the window's icon and its caption buttons reach
 /// into the band from its left and right ends, in Android display pixels, which an app that
-/// draws its own title bar keeps its controls out of.
+/// draws its own title bar keeps its controls out of; 0 for `start_width` when the window draws
+/// no icon cell (Task.title_bar_contract_forced).
+///
+/// `app_drawn_height` is the band's height while the task's app draws its own title bar, at
+/// least `height` (see the control protocol's SetTaskCaption); 0 means the same as `height`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetTaskCaption {
     #[prost(int32, tag = "1")]
@@ -247,6 +251,8 @@ pub struct SetTaskCaption {
     pub start_width: u32,
     #[prost(uint32, tag = "4")]
     pub end_width: u32,
+    #[prost(uint32, tag = "5")]
+    pub app_drawn_height: u32,
 }
 /// Tells the caller's Android which apps start below the title bar: the packages whose
 /// AppWindowSettings.below_title_bar is on. The list replaces the one before, and counts for
@@ -283,7 +289,8 @@ pub struct SetCaptionGeometry {
     pub caption: ::prost::alloc::vec::Vec<DensityCaption>,
 }
 /// One density's title bar band, in that density's pixels: its height, how far the icon cell
-/// reaches in from its left end and the caption buttons from its right end.
+/// reaches in from its left end and the caption buttons from its right end, and its height while
+/// the task's app draws its own title bar (`app_drawn_height`, 0 for the same as `height`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DensityCaption {
     #[prost(uint32, tag = "1")]
@@ -294,6 +301,8 @@ pub struct DensityCaption {
     pub start_width: u32,
     #[prost(uint32, tag = "4")]
     pub end_width: u32,
+    #[prost(uint32, tag = "5")]
+    pub app_drawn_height: u32,
 }
 /// Where a task's window shows a clear full screen request of its app: asks the caller's
 /// Android to keep a task that leaves freeform for fullscreen inside its window, at the bounds
@@ -1917,6 +1926,11 @@ pub struct Task {
     /// content begins under it.
     #[prost(bool, tag = "40")]
     pub below_title_bar: bool,
+    /// Whether the task's app has the title bar contract forced on it, as Android settled it when
+    /// the task started (see the control protocol's TaskUpdated.title_bar_contract_forced): the
+    /// window draws no icon cell, and that place is the app's controls or the drag area.
+    #[prost(bool, tag = "41")]
+    pub title_bar_contract_forced: bool,
 }
 /// An app overlay window: a window an app adds over other apps with Android's "display over
 /// other apps" permission, such as floating lyrics or a chat head. A window manager shows it in

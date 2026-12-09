@@ -1890,6 +1890,7 @@ fn task_to_wire(task: Task) -> types::Task {
             density_dpi: overlay.density_dpi,
         }),
         below_title_bar: task.below_title_bar,
+        title_bar_contract_forced: task.title_bar_contract_forced,
     }
 }
 
@@ -1952,6 +1953,7 @@ fn task_from_wire(task: types::Task) -> Task {
             density_dpi: overlay.density_dpi,
         }),
         below_title_bar: task.below_title_bar,
+        title_bar_contract_forced: task.title_bar_contract_forced,
     }
 }
 
@@ -7243,6 +7245,7 @@ impl HostApiService {
                             height: band.height,
                             start_width: band.start_width,
                             end_width: band.end_width,
+                            app_drawn_height: band.app_drawn_height,
                         })
                         .collect(),
                 },
@@ -7254,6 +7257,7 @@ impl HostApiService {
                     height: caption.height,
                     start_width: caption.start_width,
                     end_width: caption.end_width,
+                    app_drawn_height: caption.app_drawn_height,
                 },
             ),
             Some(request::Body::SetTaskFullScreen(full)) => self.request(
@@ -10863,6 +10867,7 @@ impl HostApiClient {
                         height: band.height,
                         start_width: band.start_width,
                         end_width: band.end_width,
+                        app_drawn_height: band.app_drawn_height,
                     })
                     .collect(),
             },
@@ -10870,19 +10875,22 @@ impl HostApiClient {
     }
 
     /// Asks the caller's Android to give a task a top inset of `height` pixels, which its
-    /// window's title bar covers.
+    /// window's title bar covers, or of `app_drawn_height` pixels while the task's app draws
+    /// its own title bar.
     pub fn set_task_caption(
         &mut self,
         task_id: i32,
         height: u32,
         start_width: u32,
         end_width: u32,
+        app_drawn_height: u32,
     ) -> Result<(), ClientError> {
         self.done(request::Body::SetTaskCaption(types::SetTaskCaption {
             task_id,
             height,
             start_width,
             end_width,
+            app_drawn_height,
         }))
     }
 
@@ -10967,7 +10975,14 @@ impl HostApiClient {
                 height,
                 start_width,
                 end_width,
-            } => self.set_task_caption(*task_id, *height, *start_width, *end_width),
+                app_drawn_height,
+            } => self.set_task_caption(
+                *task_id,
+                *height,
+                *start_width,
+                *end_width,
+                *app_drawn_height,
+            ),
             TaskRequest::SetFullScreen { task_id, in_window } => {
                 self.set_task_full_screen(*task_id, *in_window)
             }

@@ -1422,8 +1422,14 @@ class AgentTest {
         )
         .build().toByteArray()
 
-    /** The host's windows draw a title bar band [bands] (density to height, start and end) on its monitors. */
-    private fun captionGeometry(vararg bands: Pair<Int, Triple<Int, Int, Int>>) = Envelope.newBuilder()
+    /**
+     * The host's windows draw a title bar band [bands] (density to height, start and end) on its
+     * monitors, [appDrawn] (density to height) high over an app that draws in it.
+     */
+    private fun captionGeometry(
+        vararg bands: Pair<Int, Triple<Int, Int, Int>>,
+        appDrawn: Map<Int, Int> = emptyMap(),
+    ) = Envelope.newBuilder()
         .setCaptionGeometry(
             io.github.thisisthepy.dsa.control.v1.CaptionGeometry.newBuilder().addAllCaption(
                 bands.map { (density, band) ->
@@ -1432,22 +1438,168 @@ class AgentTest {
                         .setHeight(band.first)
                         .setStartWidth(band.second)
                         .setEndWidth(band.third)
+                        .setAppDrawnHeight(appDrawn[density] ?: 0)
                         .build()
                 },
             ),
         )
         .build().toByteArray()
 
-    /** The host's window over task [taskId] draws a title bar [height] pixels high. */
-    private fun titleBar(taskId: Int, height: Int, startWidth: Int, endWidth: Int) = Envelope.newBuilder()
-        .setSetTaskCaption(
-            io.github.thisisthepy.dsa.control.v1.SetTaskCaption.newBuilder()
-                .setTaskId(taskId)
-                .setHeight(height)
-                .setStartWidth(startWidth)
-                .setEndWidth(endWidth),
+    /**
+     * The host's window over task [taskId] draws a title bar [height] pixels high,
+     * [appDrawnHeight] (0 for [height]) over an app that draws in it.
+     */
+    private fun titleBar(taskId: Int, height: Int, startWidth: Int, endWidth: Int, appDrawnHeight: Int = 0) =
+        Envelope.newBuilder()
+            .setSetTaskCaption(
+                io.github.thisisthepy.dsa.control.v1.SetTaskCaption.newBuilder()
+                    .setTaskId(taskId)
+                    .setHeight(height)
+                    .setStartWidth(startWidth)
+                    .setEndWidth(endWidth)
+                    .setAppDrawnHeight(appDrawnHeight),
+            )
+            .build().toByteArray()
+
+    @Test
+    fun fr22_an_app_drawn_task_gets_the_app_drawn_band_height() {
+        started()
+        val browser = appTask(1, packageName = "com.example.browser", densityDpi = 262, bounds = TaskBounds(100, 50, 1100, 750))
+            .copy(transparentCaption = true)
+        val notes = appTask(2, packageName = "com.example.notes", densityDpi = 262, bounds = TaskBounds(100, 50, 1100, 750))
+        tasks.change(listOf(browser, notes))
+        scheduler.runDue()
+        val at = taskUpdates().last { it.taskId == 1 }.bounds
+        val width = at.right - at.left
+        fun lastInset(taskId: Int) = actions.captionInsets.indexOfLast { it.first == taskId }
+
+        // At 200% the host's caption is 58 pixels and Chrome's tab strip 69: both windows say both.
+        daemon.deliver(titleBar(1, 58, 70, 200, appDrawnHeight = 69))
+        daemon.deliver(titleBar(2, 58, 70, 200, appDrawnHeight = 69))
+        scheduler.runDue()
+        // The app that draws its own title bar gets the tab strip's height, its icon cell and
+        // caption buttons as high.
+        val drawn = lastInset(1)
+        assertEquals(TaskBounds(at.left, at.top, at.right, at.top + 69), actions.captionInsets[drawn].second)
+        assertEquals(listOf(TaskBounds(0, 0, 70, 69), TaskBounds(width - 200, 0, width, 69)), actions.captionBoundingRects[drawn])
+        // The other app keeps the caption's height.
+        val other = actions.captionInsets[lastInset(2)].second!!
+        assertEquals(58, other.bottom - other.top)
+        // An older host that says no second height gives every task the one it says.
+        daemon.deliver(titleBar(1, 58, 70, 200))
+        scheduler.runDue()
+        assertEquals(TaskBounds(at.left, at.top, at.right, at.top + 58), actions.captionInsets[lastInset(1)].second)
+    }
+
+    @Test
+    fun fr22_a_desktop_caption_task_keeps_its_inset_when_it_asks_for_the_transparent_caption() {
+        actions.statusBarHeights = mapOf(262 to 58)
+        started()
+        daemon.deliver(captionLists(desktop = listOf("com.android.chrome")))
+        scheduler.runDue()
+        val chromeTask = appTask(1, packageName = "com.android.chrome", densityDpi = 262, bounds = TaskBounds(100, 50, 1100, 750))
+        tasks.change(listOf(chromeTask))
+        scheduler.runDue()
+        val at = taskUpdates().last { it.taskId == 1 }.bounds
+        val width = at.right - at.left
+
+        // Chrome's window opens before Chrome asks for anything, and already gives it the tab
+        // strip's height.
+        daemon.deliver(titleBar(1, 58, 70, 200, appDrawnHeight = 69))
+        scheduler.runDue()
+        val given = actions.captionInsets.indexOfLast { it.first == 1 }
+        assertEquals(TaskBounds(at.left, at.top, at.right, at.top + 69), actions.captionInsets[given].second)
+        assertEquals(listOf(TaskBounds(0, 0, 70, 69), TaskBounds(width - 200, 0, width, 69)), actions.captionBoundingRects[given])
+
+        // Chrome asks for the transparent caption: its inset does not move.
+        val before = actions.captionInsets.size
+        tasks.change(listOf(chromeTask.copy(transparentCaption = true)))
+        scheduler.runDue()
+        assertTrue(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+        assertTrue(actions.captionInsets.drop(before).none { it.first == 1 })
+    }
+
+    @Test
+    fun fr22_the_first_chrome_window_after_dsa_starts_gets_the_app_drawn_band() {
+        actions.statusBarHeights = mapOf(262 to 58)
+        started()
+        // When the agent connects the host says, for each density, the band over an app that
+        // draws in the title bar next to the caption's.
+        daemon.deliver(captionGeometry(262 to Triple(58, 70, 200), 130 to Triple(31, 40, 138), appDrawn = mapOf(262 to 69, 130 to 35)))
+        daemon.deliver(captionLists(desktop = listOf("com.android.chrome")))
+        scheduler.runDue()
+
+        // The first Chrome task, before its window has opened: the tab strip's height, with the
+        // icon cell and the caption buttons as high, from its first screen.
+        tasks.change(
+            listOf(
+                appTask(1, packageName = "com.android.chrome", densityDpi = 262, bounds = TaskBounds(100, 50, 1100, 750)),
+                appTask(2, packageName = "com.example.notes", densityDpi = 262, bounds = TaskBounds(100, 50, 1100, 750)),
+            ),
         )
-        .build().toByteArray()
+        scheduler.runDue()
+        val at = taskUpdates().last { it.taskId == 1 }.bounds
+        val width = at.right - at.left
+        val given = actions.captionInsets.indexOfLast { it.first == 1 }
+        assertEquals(TaskBounds(at.left, at.top, at.right, at.top + 69), actions.captionInsets[given].second)
+        assertEquals(listOf(TaskBounds(0, 0, 70, 69), TaskBounds(width - 200, 0, width, 69)), actions.captionBoundingRects[given])
+        // Another app expects the caption's height, as before.
+        val notes = actions.captionInsets[actions.captionInsets.indexOfLast { it.first == 2 }].second!!
+        assertEquals(58, notes.bottom - notes.top)
+        // Its window then says the same: nothing is given again.
+        val before = actions.captionInsets.size
+        daemon.deliver(titleBar(1, 58, 70, 200, appDrawnHeight = 69))
+        scheduler.runDue()
+        assertEquals(before, actions.captionInsets.size)
+    }
+
+    @Test
+    fun fr22_a_forced_task_is_reported_forced_and_keeps_its_controls_at_the_left_end() {
+        var exclusionChanged: ((List<TaskBounds>) -> Unit)? = null
+        locator.up = daemon
+        Agent(
+            AGENT, tasks, actions, locator, windowing, injector, scheduler, log,
+            editor = { editor },
+            inputMethods = { hostInputMethodSelected++ },
+            accessibility = io.github.thisisthepy.dsa.agent.accessibility.FakeAccessibility(),
+            clock = { scheduler.now },
+            gestureExclusion = { onChange ->
+                exclusionChanged = onChange
+                true
+            },
+        ).start()
+        scheduler.runDue()
+        daemon.deliver(captionLists(drawIn = listOf("org.mozilla.firefox")))
+        scheduler.runDue()
+        val firefox = appTask(1, packageName = "org.mozilla.firefox", bounds = TaskBounds(100, 50, 1100, 750))
+        val chrome = appTask(2, packageName = "com.android.chrome").copy(transparentCaption = true)
+        val notes = appTask(3, packageName = "com.example.notes")
+        tasks.change(listOf(firefox, chrome, notes))
+        scheduler.runDue()
+
+        // Only the task the agent forced is reported forced: not an app that asked itself, nor
+        // one that draws nothing in the title bar.
+        assertTrue(taskUpdates().last { it.taskId == 1 }.titleBarContractForced)
+        assertTrue(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+        assertFalse(taskUpdates().last { it.taskId == 2 }.titleBarContractForced)
+        assertFalse(taskUpdates().last { it.taskId == 3 }.titleBarContractForced)
+
+        // Told so, the window leaves out its icon's cell and says nothing reaches in from the
+        // left end: Firefox's first tab, at the window's left edge, is its control, and the band
+        // is the tab strip's height.
+        val at = taskUpdates().last { it.taskId == 1 }.bounds
+        daemon.deliver(titleBar(1, 31, 0, 138, appDrawnHeight = 35))
+        scheduler.runDue()
+        assertEquals(1 to 35, actions.captionBands.last())
+        exclusionChanged!!.invoke(listOf(TaskBounds(at.left, at.top, at.left + 240, at.top + 35)))
+        scheduler.runDue()
+        val update = taskUpdates().last { it.taskId == 1 }
+        assertTrue(update.titleBarContractForced)
+        assertEquals(
+            listOf(listOf(0, 0, 240, 35)),
+            update.captionInteractiveList.map { listOf(it.left, it.top, it.right, it.bottom) },
+        )
+    }
 
     @Test
     fun fr22_a_task_with_the_contract_forced_gets_no_top_inset_and_draws_its_own_title_bar() {

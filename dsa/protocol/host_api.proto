@@ -288,12 +288,17 @@ message LaunchPlacement {
 //
 // `start_width` and `end_width` are how far the window's icon and its caption buttons reach
 // into the band from its left and right ends, in Android display pixels, which an app that
-// draws its own title bar keeps its controls out of.
+// draws its own title bar keeps its controls out of; 0 for `start_width` when the window draws
+// no icon cell (Task.title_bar_contract_forced).
+//
+// `app_drawn_height` is the band's height while the task's app draws its own title bar, at
+// least `height` (see the control protocol's SetTaskCaption); 0 means the same as `height`.
 message SetTaskCaption {
   int32 task_id = 1;
   uint32 height = 2;
   uint32 start_width = 3;
   uint32 end_width = 4;
+  uint32 app_drawn_height = 5;
 }
 
 // Tells the caller's Android which apps start below the title bar: the packages whose
@@ -326,12 +331,14 @@ message SetCaptionGeometry {
 }
 
 // One density's title bar band, in that density's pixels: its height, how far the icon cell
-// reaches in from its left end and the caption buttons from its right end.
+// reaches in from its left end and the caption buttons from its right end, and its height while
+// the task's app draws its own title bar (`app_drawn_height`, 0 for the same as `height`).
 message DensityCaption {
   uint32 density_dpi = 1;
   uint32 height = 2;
   uint32 start_width = 3;
   uint32 end_width = 4;
+  uint32 app_drawn_height = 5;
 }
 
 // Where a task's window shows a clear full screen request of its app: asks the caller's
@@ -1796,6 +1803,10 @@ message Task {
   // as it was when the task started): the window paints its band itself, and the app's
   // content begins under it.
   bool below_title_bar = 40;
+  // Whether the task's app has the title bar contract forced on it, as Android settled it when
+  // the task started (see the control protocol's TaskUpdated.title_bar_contract_forced): the
+  // window draws no icon cell, and that place is the app's controls or the drag area.
+  bool title_bar_contract_forced = 41;
 }
 
 // An app overlay window: a window an app adds over other apps with Android's "display over

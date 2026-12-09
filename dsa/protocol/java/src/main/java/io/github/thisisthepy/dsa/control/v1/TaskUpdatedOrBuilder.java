@@ -384,4 +384,21 @@ public interface TaskUpdatedOrBuilder extends
    * @return The belowTitleBar.
    */
   boolean getBelowTitleBar();
+
+  /**
+   * <pre>
+   * Whether the task's app has the title bar contract forced on it (CaptionCompat's
+   * `title_bar_contract`), settled when the task starts: it is reported with
+   * `transparent_caption` set although it never asked. Such an app is given no top inset, so it
+   * cannot know where the host's window would draw the app's icon and lays its top bar out from
+   * the window's left edge. The host's window then draws no icon cell (no icon, no back arrow)
+   * and leaves that place to the app's controls and the drag area like the rest of the band,
+   * and its SetTaskCaption says `start_width` 0. The agent says it, rather than the host reading
+   * it from its own list, because a task keeps what it started with after the list changes.
+   * </pre>
+   *
+   * <code>bool title_bar_contract_forced = 41;</code>
+   * @return The titleBarContractForced.
+   */
+  boolean getTitleBarContractForced();
 }

@@ -178,6 +178,16 @@ pub struct TaskUpdated {
     /// `transparent_caption` is not and `caption_interactive` is empty: the band is the host's.
     #[prost(bool, tag = "40")]
     pub below_title_bar: bool,
+    /// Whether the task's app has the title bar contract forced on it (CaptionCompat's
+    /// `title_bar_contract`), settled when the task starts: it is reported with
+    /// `transparent_caption` set although it never asked. Such an app is given no top inset, so it
+    /// cannot know where the host's window would draw the app's icon and lays its top bar out from
+    /// the window's left edge. The host's window then draws no icon cell (no icon, no back arrow)
+    /// and leaves that place to the app's controls and the drag area like the rest of the band,
+    /// and its SetTaskCaption says `start_width` 0. The agent says it, rather than the host reading
+    /// it from its own list, because a task keeps what it started with after the list changes.
+    #[prost(bool, tag = "41")]
+    pub title_bar_contract_forced: bool,
 }
 /// An app overlay window: a window an app adds over other apps with the "display over other
 /// apps" permission (SYSTEM_ALERT_WINDOW), such as floating lyrics, a chat head or a screen
@@ -292,8 +302,9 @@ pub struct CaptionCompat {
 /// or their scales change, and the list replaces the one before. Each entry is the band a
 /// window shows at `density_dpi` (the density the host gives a task on a monitor of that scale),
 /// in that density's pixels: its height, how far the icon cell reaches in from the band's left
-/// end (`start_width`), and how far the caption buttons reach in from its right end
-/// (`end_width`), as SetTaskCaption says them for a window.
+/// end (`start_width`), how far the caption buttons reach in from its right end (`end_width`),
+/// and the height of the band of a window whose app draws its own title bar
+/// (`app_drawn_height`), as SetTaskCaption says them for a window.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct CaptionGeometry {
     #[prost(message, repeated, tag = "1")]
@@ -310,6 +321,9 @@ pub struct DensityCaption {
     pub start_width: u32,
     #[prost(uint32, tag = "4")]
     pub end_width: u32,
+    /// See SetTaskCaption's `app_drawn_height`; 0 means the same as `height`.
+    #[prost(uint32, tag = "5")]
+    pub app_drawn_height: u32,
 }
 /// Guest to host, from the agent: the task ended; the host closes its window.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -475,7 +489,18 @@ pub struct LaunchPlacement {
 /// from its left end (the app's icon) and from its right end (the caption buttons), in guest
 /// display pixels. An app that draws its own title bar (TaskUpdated.transparent_caption)
 /// receives them as the bounding rectangles of its caption bar inset
-/// (WindowInsets.getBoundingRects), so it keeps its controls out of them.
+/// (WindowInsets.getBoundingRects), so it keeps its controls out of them. A window whose task
+/// has the title bar contract forced (TaskUpdated.title_bar_contract_forced) draws no icon cell
+/// and says `start_width` 0.
+///
+/// `app_drawn_height` is the band's height while the task's app draws its own title bar: at
+/// least `height`, and at least as high as Chrome's tab strip (40 dp and its 2 dp top padding
+/// at the task's density), which Chrome never lays out lower, so the window's icon and caption
+/// buttons stand in the middle of the tabs' row. The agent gives it to the tasks it treats as
+/// drawing their own title bar (an app that asked for the transparent caption, a task given the
+/// desktop caption insets, a task with the contract forced) and `height` to the others, so the
+/// band such a task gets does not change when its app's request reaches the host. 0 means the
+/// same as `height`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetTaskCaption {
     #[prost(int32, tag = "1")]
@@ -486,6 +511,8 @@ pub struct SetTaskCaption {
     pub start_width: u32,
     #[prost(uint32, tag = "4")]
     pub end_width: u32,
+    #[prost(uint32, tag = "5")]
+    pub app_drawn_height: u32,
 }
 /// Host to guest: where the task's window shows a clear request of its app to fill the screen,
 /// as the user's setting for the app says. With `in_window`, a task whose app leaves the

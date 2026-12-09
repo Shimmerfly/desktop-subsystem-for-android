@@ -198,6 +198,15 @@ message TaskUpdated {
   // paints the band itself. Settled when the task starts. While it is set,
   // `transparent_caption` is not and `caption_interactive` is empty: the band is the host's.
   bool below_title_bar = 40;
+  // Whether the task's app has the title bar contract forced on it (CaptionCompat's
+  // `title_bar_contract`), settled when the task starts: it is reported with
+  // `transparent_caption` set although it never asked. Such an app is given no top inset, so it
+  // cannot know where the host's window would draw the app's icon and lays its top bar out from
+  // the window's left edge. The host's window then draws no icon cell (no icon, no back arrow)
+  // and leaves that place to the app's controls and the drag area like the rest of the band,
+  // and its SetTaskCaption says `start_width` 0. The agent says it, rather than the host reading
+  // it from its own list, because a task keeps what it started with after the list changes.
+  bool title_bar_contract_forced = 41;
 }
 
 // An app overlay window: a window an app adds over other apps with the "display over other
@@ -305,8 +314,9 @@ message CaptionCompat {
 // or their scales change, and the list replaces the one before. Each entry is the band a
 // window shows at `density_dpi` (the density the host gives a task on a monitor of that scale),
 // in that density's pixels: its height, how far the icon cell reaches in from the band's left
-// end (`start_width`), and how far the caption buttons reach in from its right end
-// (`end_width`), as SetTaskCaption says them for a window.
+// end (`start_width`), how far the caption buttons reach in from its right end (`end_width`),
+// and the height of the band of a window whose app draws its own title bar
+// (`app_drawn_height`), as SetTaskCaption says them for a window.
 message CaptionGeometry {
   repeated DensityCaption caption = 1;
 }
@@ -317,6 +327,8 @@ message DensityCaption {
   uint32 height = 2;
   uint32 start_width = 3;
   uint32 end_width = 4;
+  // See SetTaskCaption's `app_drawn_height`; 0 means the same as `height`.
+  uint32 app_drawn_height = 5;
 }
 
 // How a task's app asks to fill the screen.
@@ -495,12 +507,24 @@ message LaunchPlacement {
 // from its left end (the app's icon) and from its right end (the caption buttons), in guest
 // display pixels. An app that draws its own title bar (TaskUpdated.transparent_caption)
 // receives them as the bounding rectangles of its caption bar inset
-// (WindowInsets.getBoundingRects), so it keeps its controls out of them.
+// (WindowInsets.getBoundingRects), so it keeps its controls out of them. A window whose task
+// has the title bar contract forced (TaskUpdated.title_bar_contract_forced) draws no icon cell
+// and says `start_width` 0.
+//
+// `app_drawn_height` is the band's height while the task's app draws its own title bar: at
+// least `height`, and at least as high as Chrome's tab strip (40 dp and its 2 dp top padding
+// at the task's density), which Chrome never lays out lower, so the window's icon and caption
+// buttons stand in the middle of the tabs' row. The agent gives it to the tasks it treats as
+// drawing their own title bar (an app that asked for the transparent caption, a task given the
+// desktop caption insets, a task with the contract forced) and `height` to the others, so the
+// band such a task gets does not change when its app's request reaches the host. 0 means the
+// same as `height`.
 message SetTaskCaption {
   int32 task_id = 1;
   uint32 height = 2;
   uint32 start_width = 3;
   uint32 end_width = 4;
+  uint32 app_drawn_height = 5;
 }
 
 // Host to guest: where the task's window shows a clear request of its app to fill the screen,

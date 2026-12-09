@@ -1883,6 +1883,36 @@ fn fr3_closing_a_task_and_launching_an_app_reach_the_guest() {
 }
 
 #[test]
+fn fr22_the_host_hears_which_task_has_the_contract_forced() {
+    let (session, mut agent, _launcher) = active_session();
+    let watch = session.watch_tasks();
+    let forced = |task_id| match task_updated(task_id, "Firefox") {
+        Body::TaskUpdated(update) => Body::TaskUpdated(dsa_protocol::control::TaskUpdated {
+            transparent_caption: true,
+            title_bar_contract_forced: true,
+            ..update
+        }),
+        other => other,
+    };
+    send_body(&mut agent, forced(4));
+    send_body(&mut agent, task_updated(5, "Clock"));
+    let events: Vec<TaskEvent> = (0..2)
+        .map(|_| watch.events.recv_timeout(WAIT).expect("a task event"))
+        .collect();
+    assert_eq!(
+        events,
+        vec![
+            TaskEvent::Updated(Task {
+                transparent_caption: true,
+                title_bar_contract_forced: true,
+                ..clock(4, "Firefox")
+            }),
+            TaskEvent::Updated(clock(5, "Clock")),
+        ]
+    );
+}
+
+#[test]
 fn fr22_a_windows_caption_height_reaches_the_guest() {
     let (session, mut agent, _launcher) = active_session();
     session
@@ -1891,6 +1921,7 @@ fn fr22_a_windows_caption_height_reaches_the_guest() {
             height: 62,
             start_width: 48,
             end_width: 138,
+            app_drawn_height: 69,
         })
         .expect("the caption height is sent");
     let sent = dsa_protocol::decode(&agent.recv(Some(WAIT)).unwrap()).unwrap();
@@ -1902,6 +1933,7 @@ fn fr22_a_windows_caption_height_reaches_the_guest() {
                 height: 62,
                 start_width: 48,
                 end_width: 138,
+                app_drawn_height: 69,
             }
         ))
     );
@@ -3318,11 +3350,13 @@ fn next_caption_geometry(daemon: &mut Box<dyn Connection>) -> Body {
 
 #[test]
 fn fr22_the_guest_is_told_the_title_bar_band_at_each_density_when_it_connects_and_on_each_change() {
+    // The band an app drawing its own title bar gets goes with each density's band.
     let band = |density_dpi, height, start_width, end_width| dsa_host_core::tasks::DensityCaption {
         density_dpi,
         height,
         start_width,
         end_width,
+        app_drawn_height: height + 5,
     };
     let geometry = |bands: &[dsa_host_core::tasks::DensityCaption]| {
         Body::CaptionGeometry(dsa_protocol::control::CaptionGeometry {
@@ -3333,6 +3367,7 @@ fn fr22_the_guest_is_told_the_title_bar_band_at_each_density_when_it_connects_an
                     height: band.height,
                     start_width: band.start_width,
                     end_width: band.end_width,
+                    app_drawn_height: band.app_drawn_height,
                 })
                 .collect(),
         })

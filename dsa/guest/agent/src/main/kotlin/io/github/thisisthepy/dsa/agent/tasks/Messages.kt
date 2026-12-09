@@ -58,6 +58,7 @@ object Messages {
         )
         update.setPictureInPicture(task.pictureInPicture)
         update.setTransparentCaption(task.transparentCaption)
+        update.setTitleBarContractForced(task.transparentCaption && task.titleBarContractForced)
         if (task.transparentCaption) {
             for (area in task.captionInteractive) {
                 update.addCaptionInteractive(

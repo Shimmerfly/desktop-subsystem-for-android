@@ -3352,6 +3352,7 @@ impl Session {
                         height: band.height,
                         start_width: band.start_width,
                         end_width: band.end_width,
+                        app_drawn_height: band.app_drawn_height,
                     })
                     .collect(),
             }))
@@ -4356,11 +4357,13 @@ impl Session {
                 height,
                 start_width,
                 end_width,
+                app_drawn_height,
             } => Body::SetTaskCaption(control::SetTaskCaption {
                 task_id,
                 height,
                 start_width,
                 end_width,
+                app_drawn_height,
             }),
             TaskRequest::SetFullScreen { task_id, in_window } => {
                 Body::SetTaskFullScreen(control::SetTaskFullScreen { task_id, in_window })
@@ -8934,6 +8937,7 @@ impl Worker {
                         density_dpi: overlay.density_dpi,
                     }),
                     below_title_bar: update.below_title_bar,
+                    title_bar_contract_forced: update.title_bar_contract_forced,
                 }));
             }
             Some(Body::TaskRemoved(removed)) => {

@@ -3455,6 +3455,7 @@ class TaskUpdated final :
     kHandlesDensityChangeFieldNumber = 26,
     kForcedDensityAvailableFieldNumber = 29,
     kBelowTitleBarFieldNumber = 40,
+    kTitleBarContractForcedFieldNumber = 41,
   };
   // repeated .dsa.control.v1.Rect caption_interactive = 24;
   int caption_interactive_size() const;
@@ -3700,6 +3701,15 @@ class TaskUpdated final :
   void _internal_set_below_title_bar(bool value);
   public:
 
+  // bool title_bar_contract_forced = 41;
+  void clear_title_bar_contract_forced();
+  bool title_bar_contract_forced() const;
+  void set_title_bar_contract_forced(bool value);
+  private:
+  bool _internal_title_bar_contract_forced() const;
+  void _internal_set_title_bar_contract_forced(bool value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.TaskUpdated)
  private:
   class _Internal;
@@ -3731,6 +3741,7 @@ class TaskUpdated final :
     bool handles_density_change_;
     bool forced_density_available_;
     bool below_title_bar_;
+    bool title_bar_contract_forced_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -4370,6 +4381,7 @@ class DensityCaption final :
     kHeightFieldNumber = 2,
     kStartWidthFieldNumber = 3,
     kEndWidthFieldNumber = 4,
+    kAppDrawnHeightFieldNumber = 5,
   };
   // uint32 density_dpi = 1;
   void clear_density_dpi();
@@ -4407,6 +4419,15 @@ class DensityCaption final :
   void _internal_set_end_width(uint32_t value);
   public:
 
+  // uint32 app_drawn_height = 5;
+  void clear_app_drawn_height();
+  uint32_t app_drawn_height() const;
+  void set_app_drawn_height(uint32_t value);
+  private:
+  uint32_t _internal_app_drawn_height() const;
+  void _internal_set_app_drawn_height(uint32_t value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.DensityCaption)
  private:
   class _Internal;
@@ -4419,6 +4440,7 @@ class DensityCaption final :
     uint32_t height_;
     uint32_t start_width_;
     uint32_t end_width_;
+    uint32_t app_drawn_height_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -5986,6 +6008,7 @@ class SetTaskCaption final :
     kHeightFieldNumber = 2,
     kStartWidthFieldNumber = 3,
     kEndWidthFieldNumber = 4,
+    kAppDrawnHeightFieldNumber = 5,
   };
   // int32 task_id = 1;
   void clear_task_id();
@@ -6023,6 +6046,15 @@ class SetTaskCaption final :
   void _internal_set_end_width(uint32_t value);
   public:
 
+  // uint32 app_drawn_height = 5;
+  void clear_app_drawn_height();
+  uint32_t app_drawn_height() const;
+  void set_app_drawn_height(uint32_t value);
+  private:
+  uint32_t _internal_app_drawn_height() const;
+  void _internal_set_app_drawn_height(uint32_t value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.SetTaskCaption)
  private:
   class _Internal;
@@ -6035,6 +6067,7 @@ class SetTaskCaption final :
     uint32_t height_;
     uint32_t start_width_;
     uint32_t end_width_;
+    uint32_t app_drawn_height_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -57949,6 +57982,26 @@ inline void TaskUpdated::set_below_title_bar(bool value) {
   // @@protoc_insertion_point(field_set:dsa.control.v1.TaskUpdated.below_title_bar)
 }
 
+// bool title_bar_contract_forced = 41;
+inline void TaskUpdated::clear_title_bar_contract_forced() {
+  _impl_.title_bar_contract_forced_ = false;
+}
+inline bool TaskUpdated::_internal_title_bar_contract_forced() const {
+  return _impl_.title_bar_contract_forced_;
+}
+inline bool TaskUpdated::title_bar_contract_forced() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.TaskUpdated.title_bar_contract_forced)
+  return _internal_title_bar_contract_forced();
+}
+inline void TaskUpdated::_internal_set_title_bar_contract_forced(bool value) {
+  
+  _impl_.title_bar_contract_forced_ = value;
+}
+inline void TaskUpdated::set_title_bar_contract_forced(bool value) {
+  _internal_set_title_bar_contract_forced(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.TaskUpdated.title_bar_contract_forced)
+}
+
 // -------------------------------------------------------------------
 
 // OverlayWindow
@@ -58463,6 +58516,26 @@ inline void DensityCaption::_internal_set_end_width(uint32_t value) {
 inline void DensityCaption::set_end_width(uint32_t value) {
   _internal_set_end_width(value);
   // @@protoc_insertion_point(field_set:dsa.control.v1.DensityCaption.end_width)
+}
+
+// uint32 app_drawn_height = 5;
+inline void DensityCaption::clear_app_drawn_height() {
+  _impl_.app_drawn_height_ = 0u;
+}
+inline uint32_t DensityCaption::_internal_app_drawn_height() const {
+  return _impl_.app_drawn_height_;
+}
+inline uint32_t DensityCaption::app_drawn_height() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.DensityCaption.app_drawn_height)
+  return _internal_app_drawn_height();
+}
+inline void DensityCaption::_internal_set_app_drawn_height(uint32_t value) {
+  
+  _impl_.app_drawn_height_ = value;
+}
+inline void DensityCaption::set_app_drawn_height(uint32_t value) {
+  _internal_set_app_drawn_height(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.DensityCaption.app_drawn_height)
 }
 
 // -------------------------------------------------------------------
@@ -59107,6 +59180,26 @@ inline void SetTaskCaption::_internal_set_end_width(uint32_t value) {
 inline void SetTaskCaption::set_end_width(uint32_t value) {
   _internal_set_end_width(value);
   // @@protoc_insertion_point(field_set:dsa.control.v1.SetTaskCaption.end_width)
+}
+
+// uint32 app_drawn_height = 5;
+inline void SetTaskCaption::clear_app_drawn_height() {
+  _impl_.app_drawn_height_ = 0u;
+}
+inline uint32_t SetTaskCaption::_internal_app_drawn_height() const {
+  return _impl_.app_drawn_height_;
+}
+inline uint32_t SetTaskCaption::app_drawn_height() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.SetTaskCaption.app_drawn_height)
+  return _internal_app_drawn_height();
+}
+inline void SetTaskCaption::_internal_set_app_drawn_height(uint32_t value) {
+  
+  _impl_.app_drawn_height_ = value;
+}
+inline void SetTaskCaption::set_app_drawn_height(uint32_t value) {
+  _internal_set_app_drawn_height(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.SetTaskCaption.app_drawn_height)
 }
 
 // -------------------------------------------------------------------

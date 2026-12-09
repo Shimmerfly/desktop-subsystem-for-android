@@ -356,7 +356,14 @@ pub struct WindowRoom {
 ///
 /// `start_width` and `end_width` are how far the app's icon (with the space around it) and
 /// the caption buttons reach into the band from its left and right ends, in client pixels. An
-/// app that draws its own title bar is told them, so it keeps its controls out of them.
+/// app that draws its own title bar is told them, so it keeps its controls out of them. A
+/// window that draws no icon cell (SetCaptionMode's `forced`) says `start_width` 0.
+///
+/// `app_drawn_height` is the band's height while the app draws its own title bar, in client
+/// pixels: the larger of `height` and Chrome's tab strip at the window's monitor density. The
+/// window sends it with every report, whether or not the app draws its own title bar now, so
+/// Android can give a task that does the right band before the window hears of it. 0 means the
+/// same as `height`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowCaption {
     #[prost(int32, tag = "1")]
@@ -367,6 +374,8 @@ pub struct WindowCaption {
     pub start_width: u32,
     #[prost(uint32, tag = "4")]
     pub end_width: u32,
+    #[prost(uint32, tag = "5")]
+    pub app_drawn_height: u32,
 }
 /// A rectangle in client pixels: left and top inclusive, right and bottom exclusive.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -390,6 +399,11 @@ pub struct ClientRect {
 /// `below` says the task's app starts below the title bar (the user's setting for the app):
 /// the app draws nothing of its own in the band, and the window paints the band opaque, in
 /// the color the app's frame has there. `app_drawn` is never set with it.
+///
+/// `forced` says, with `app_drawn`, that the app has the title bar contract forced on it and so
+/// cannot know the icon cell: the window draws no icon cell (no icon, no back arrow), that place
+/// is the app's controls or the drag area like the rest of the band, and the window's
+/// WindowCaption says `start_width` 0.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SetCaptionMode {
     #[prost(int32, tag = "1")]
@@ -400,6 +414,8 @@ pub struct SetCaptionMode {
     pub interactive: ::prost::alloc::vec::Vec<ClientRect>,
     #[prost(bool, tag = "4")]
     pub below: bool,
+    #[prost(bool, tag = "5")]
+    pub forced: bool,
 }
 /// Window manager to window host: whether the task has somewhere to go back to (it is past
 /// its first screen). While it has, the title bar shows a back arrow in the place of the app's

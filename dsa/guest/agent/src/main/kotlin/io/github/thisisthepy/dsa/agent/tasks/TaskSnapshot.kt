@@ -68,6 +68,13 @@ data class TaskSnapshot(
      */
     val transparentCaption: Boolean = false,
     /**
+     * Whether the task is reported with [transparentCaption] because the agent forced the title
+     * bar contract on its app ([io.github.thisisthepy.dsa.agent.windowing.TitleBarContract]):
+     * filled in by the agent. Such an app never asked and is given no inset, so it draws its top
+     * bar from the window's left edge, and the host's window draws no icon cell there.
+     */
+    val titleBarContractForced: Boolean = false,
+    /**
      * Whether the task's app starts below the title bar, as the host's user chose for the app:
      * filled in by the agent ([io.github.thisisthepy.dsa.agent.windowing.BelowTitleBar]). Such
      * a task is never reported with [transparentCaption]: the band is the host's.

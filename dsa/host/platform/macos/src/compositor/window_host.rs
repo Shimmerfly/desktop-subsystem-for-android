@@ -669,12 +669,14 @@ fn handle(message: ToHost) {
             }
         }),
         // An app that starts below the title bar gets the standard one; every other window
-        // has the unified title bar, whose name is hidden while the app draws its own.
+        // has the unified title bar, whose name is hidden while the app draws its own. A forced
+        // window changes nothing here: this title bar has no icon cell to leave out.
         ToHost::CaptionMode {
             task_id,
             app_drawn,
             interactive,
             below,
+            forced: _,
         } => STATE.with(|state| {
             if let Some(window) = state.borrow_mut().windows.get_mut(&task_id) {
                 window.set_title_bar(app_drawn, below, interactive);

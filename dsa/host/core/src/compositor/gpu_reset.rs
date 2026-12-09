@@ -409,11 +409,13 @@ impl GpuResetWindows {
                 app_drawn,
                 interactive,
                 below,
+                forced,
             } => WindowChange::CaptionMode {
                 task_id: window(task_id),
                 app_drawn,
                 interactive,
                 below,
+                forced,
             },
             WindowChange::CaptionBack { task_id, back } => WindowChange::CaptionBack {
                 task_id: window(task_id),

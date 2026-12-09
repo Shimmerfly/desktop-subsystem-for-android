@@ -121,6 +121,44 @@ public  final class DensityCaption extends
     endWidth_ = 0;
   }
 
+  public static final int APP_DRAWN_HEIGHT_FIELD_NUMBER = 5;
+  private int appDrawnHeight_;
+  /**
+   * <pre>
+   * See SetTaskCaption's `app_drawn_height`; 0 means the same as `height`.
+   * </pre>
+   *
+   * <code>uint32 app_drawn_height = 5;</code>
+   * @return The appDrawnHeight.
+   */
+  @java.lang.Override
+  public int getAppDrawnHeight() {
+    return appDrawnHeight_;
+  }
+  /**
+   * <pre>
+   * See SetTaskCaption's `app_drawn_height`; 0 means the same as `height`.
+   * </pre>
+   *
+   * <code>uint32 app_drawn_height = 5;</code>
+   * @param value The appDrawnHeight to set.
+   */
+  private void setAppDrawnHeight(int value) {
+    
+    appDrawnHeight_ = value;
+  }
+  /**
+   * <pre>
+   * See SetTaskCaption's `app_drawn_height`; 0 means the same as `height`.
+   * </pre>
+   *
+   * <code>uint32 app_drawn_height = 5;</code>
+   */
+  private void clearAppDrawnHeight() {
+    
+    appDrawnHeight_ = 0;
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.DensityCaption parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -332,6 +370,46 @@ public  final class DensityCaption extends
       return this;
     }
 
+    /**
+     * <pre>
+     * See SetTaskCaption's `app_drawn_height`; 0 means the same as `height`.
+     * </pre>
+     *
+     * <code>uint32 app_drawn_height = 5;</code>
+     * @return The appDrawnHeight.
+     */
+    @java.lang.Override
+    public int getAppDrawnHeight() {
+      return instance.getAppDrawnHeight();
+    }
+    /**
+     * <pre>
+     * See SetTaskCaption's `app_drawn_height`; 0 means the same as `height`.
+     * </pre>
+     *
+     * <code>uint32 app_drawn_height = 5;</code>
+     * @param value The appDrawnHeight to set.
+     * @return This builder for chaining.
+     */
+    public Builder setAppDrawnHeight(int value) {
+      copyOnWrite();
+      instance.setAppDrawnHeight(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * See SetTaskCaption's `app_drawn_height`; 0 means the same as `height`.
+     * </pre>
+     *
+     * <code>uint32 app_drawn_height = 5;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearAppDrawnHeight() {
+      copyOnWrite();
+      instance.clearAppDrawnHeight();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.DensityCaption)
   }
   @java.lang.Override
@@ -352,10 +430,11 @@ public  final class DensityCaption extends
             "height_",
             "startWidth_",
             "endWidth_",
+            "appDrawnHeight_",
           };
           java.lang.String info =
-              "\u0000\u0004\u0000\u0000\u0001\u0004\u0004\u0000\u0000\u0000\u0001\u000b\u0002\u000b" +
-              "\u0003\u000b\u0004\u000b";
+              "\u0000\u0005\u0000\u0000\u0001\u0005\u0005\u0000\u0000\u0000\u0001\u000b\u0002\u000b" +
+              "\u0003\u000b\u0004\u000b\u0005\u000b";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

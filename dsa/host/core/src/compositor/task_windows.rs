@@ -137,11 +137,16 @@ pub enum WindowChange {
     /// `below` says the task's app starts below the title bar, as the user chose for the app:
     /// the window paints its band itself, opaque, in the color the app's frame has there
     /// ([`super::caption::below_title_bar_sample`]). Such a window is never `app_drawn`.
+    ///
+    /// `forced` says, only with `app_drawn`, that the task's app has the title bar contract
+    /// forced on it, as the guest said ([`Task::title_bar_contract_forced`]): the window draws
+    /// no icon cell ([`super::caption::AppTitleBar::forced`]).
     CaptionMode {
         task_id: i32,
         app_drawn: bool,
         interactive: Vec<Bounds>,
         below: bool,
+        forced: bool,
     },
     /// Whether the task has somewhere to go back to, so the title bar shows a back arrow in
     /// the place of the app's icon. Comes with a window that opens past its first screen, and
@@ -365,32 +370,52 @@ fn tone_of(task: &Task) -> Option<CaptionTone> {
     reported_tone(task.status_bar, task.status_bar_color)
 }
 
-/// Whether `task`'s app draws its own title bar, where its controls are in the band, and
-/// whether the app starts below the title bar. The controls count only while it draws its
-/// own, and an app that starts below the title bar never does: the user's switch wins over
-/// the app's request, and the whole band is the window's.
-fn caption_mode_of(task: &Task) -> (bool, Vec<Bounds>, bool) {
+/// What `task`'s title bar band is to its window ([`caption_mode_of`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CaptionModeOf {
+    app_drawn: bool,
+    interactive: Vec<Bounds>,
+    below: bool,
+    forced: bool,
+}
+
+/// Whether `task`'s app draws its own title bar, where its controls are in the band, whether
+/// the app starts below the title bar, and whether it draws in the band with the contract
+/// forced on it. The controls count only while it draws its own, and an app that starts below
+/// the title bar never does: the user's switch wins over the app's request, and the whole band
+/// is the window's. The contract counts only while the app draws in the band.
+fn caption_mode_of(task: &Task) -> CaptionModeOf {
     if task.below_title_bar {
-        (false, Vec::new(), true)
+        CaptionModeOf {
+            below: true,
+            ..CaptionModeOf::default()
+        }
     } else if task.transparent_caption {
-        (true, task.caption_interactive.clone(), false)
+        CaptionModeOf {
+            app_drawn: true,
+            interactive: task.caption_interactive.clone(),
+            below: false,
+            forced: task.title_bar_contract_forced,
+        }
     } else {
-        (false, Vec::new(), false)
+        CaptionModeOf::default()
     }
 }
 
 /// The change that tells `task`'s window whether its app draws its own title bar, with the
 /// app's controls in the window's pixels at `scale`.
 fn caption_mode_change(task: &Task, scale: Scale) -> WindowChange {
-    let (app_drawn, interactive, below) = caption_mode_of(task);
+    let mode = caption_mode_of(task);
     WindowChange::CaptionMode {
         task_id: task.task_id,
-        app_drawn,
-        interactive: interactive
+        app_drawn: mode.app_drawn,
+        interactive: mode
+            .interactive
             .into_iter()
             .map(|rect| to_window_rect(rect, scale))
             .collect(),
-        below,
+        below: mode.below,
+        forced: mode.forced,
     }
 }
 
@@ -400,7 +425,7 @@ fn caption_mode_change(task: &Task, scale: Scale) -> WindowChange {
 fn caption_changes(previous: Option<&Task>, task: &Task, scale: Scale) -> Vec<WindowChange> {
     let mut changes = Vec::new();
     let mode = caption_mode_of(task);
-    let was = previous.map_or((false, Vec::new(), false), caption_mode_of);
+    let was = previous.map_or_else(CaptionModeOf::default, caption_mode_of);
     if mode != was {
         changes.push(caption_mode_change(task, scale));
     }
@@ -636,13 +661,14 @@ fn given_band(band: CaptionBand, cleared: bool) -> CaptionBand {
 }
 
 /// The caption inset of a task whose window draws `band` (window pixels) and shows the task
-/// at `scale`: the same band in the task's pixels.
+/// at `scale`: the same band in the task's pixels, both of its heights.
 fn caption_request(task_id: i32, band: CaptionBand, scale: Scale) -> TaskRequest {
     TaskRequest::SetCaption {
         task_id,
         height: to_task_length(band.height, scale),
         start_width: to_task_length(band.start_width, scale),
         end_width: to_task_length(band.end_width, scale),
+        app_drawn_height: to_task_length(band.app_drawn_height, scale),
     }
 }
 
@@ -2057,6 +2083,7 @@ impl TaskWindows {
                 height: band.height,
                 start_width: band.start_width,
                 end_width: band.end_width,
+                app_drawn_height: band.app_drawn_height,
             });
         }
         let bands: Vec<DensityCaption> = bands.into_values().collect();
@@ -2634,6 +2661,7 @@ mod tests {
             below: false,
             app_drawn: true,
             interactive: vec![tabs],
+            forced: false,
         }));
         // The same again changes nothing; new controls are passed on.
         assert!(windows
@@ -2649,6 +2677,7 @@ mod tests {
                 below: false,
                 app_drawn: true,
                 interactive: vec![wider],
+                forced: false,
             }));
         // Withdrawn, the window takes its own title bar back, and the controls no longer count.
         drawing.transparent_caption = false;
@@ -2659,6 +2688,7 @@ mod tests {
                 below: false,
                 app_drawn: false,
                 interactive: Vec::new(),
+                forced: false,
             }));
         // A window of an app that never asked hears nothing about it.
         assert!(windows
@@ -2687,6 +2717,7 @@ mod tests {
             app_drawn: false,
             interactive: Vec::new(),
             below: true,
+            forced: false,
         }));
         // Told once.
         assert!(windows
@@ -2707,6 +2738,7 @@ mod tests {
             height,
             start_width,
             end_width,
+            app_drawn_height: 0,
         };
         let geometry = |bands: &[(u32, u32, u32, u32)]| TaskRequest::CaptionGeometry {
             bands: bands
@@ -2717,6 +2749,7 @@ mod tests {
                         height,
                         start_width,
                         end_width,
+                        app_drawn_height: 0,
                     },
                 )
                 .collect(),
@@ -2754,6 +2787,83 @@ mod tests {
         assert_eq!(
             windows.reconfigures(now),
             vec![geometry(&[(262, 64, 96, 276)])]
+        );
+    }
+
+    #[test]
+    fn fr22_the_guest_is_told_the_app_drawn_band_of_each_window_and_each_density() {
+        use crate::compositor::caption::window_band;
+        let now = Instant::now();
+        let mut windows = TaskWindows::new();
+        // Each density's band carries the height an app drawing its own title bar gets there
+        // (Chrome's tab strip), next to the standard caption's.
+        windows.set_caption_geometry([
+            (96, window_band(31, 96, false)),
+            (144, window_band(45, 144, false)),
+            (192, window_band(58, 192, false)),
+        ]);
+        let heights: Vec<(u32, u32, u32)> = match windows.reconfigures(now).as_slice() {
+            [TaskRequest::CaptionGeometry { bands }] => bands
+                .iter()
+                .map(|band| (band.density_dpi, band.height, band.app_drawn_height))
+                .collect(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(heights, vec![(130, 31, 35), (196, 45, 51), (262, 58, 69)]);
+        // A window says both heights whatever its app does now, and its task is given both:
+        // the guest picks the one the task needs, before the window hears of it.
+        windows.apply(&updated(1, "Chrome"));
+        let band = window_band(58, 192, false);
+        assert_eq!(
+            windows.window_caption(1, band),
+            vec![TaskRequest::SetCaption {
+                task_id: 1,
+                height: 58,
+                start_width: band.start_width,
+                end_width: band.end_width,
+                app_drawn_height: 69,
+            }]
+        );
+    }
+
+    #[test]
+    fn fr22_a_window_hears_that_its_task_has_the_contract_forced() {
+        let mut windows = TaskWindows::new();
+        let mut firefox = task(1, "Firefox", 1280, 800);
+        firefox.transparent_caption = true;
+        firefox.title_bar_contract_forced = true;
+        let forced = |changes: &[WindowChange]| {
+            changes.iter().find_map(|change| match change {
+                WindowChange::CaptionMode { forced, .. } => Some(*forced),
+                _ => None,
+            })
+        };
+        // A forced task's window hears it with the app-drawn title bar.
+        assert_eq!(
+            forced(&windows.apply(&TaskEvent::Updated(firefox.clone()))),
+            Some(true)
+        );
+        // An app that asked for the transparent caption itself is not forced.
+        let mut chrome = task(2, "Chrome", 1280, 800);
+        chrome.transparent_caption = true;
+        assert_eq!(
+            forced(&windows.apply(&TaskEvent::Updated(chrome))),
+            Some(false)
+        );
+        // The flag alone changing is told, and counts only while the app draws in the band:
+        // a task that starts below the title bar is never forced.
+        firefox.title_bar_contract_forced = false;
+        assert_eq!(
+            forced(&windows.apply(&TaskEvent::Updated(firefox.clone()))),
+            Some(false)
+        );
+        let mut below = task(3, "Player", 720, 1280);
+        below.transparent_caption = true;
+        below.title_bar_contract_forced = true;
+        below.below_title_bar = true;
+        assert_eq!(
+            forced(&windows.apply(&TaskEvent::Updated(below))),
+            Some(false)
         );
     }
 
@@ -2978,12 +3088,14 @@ mod tests {
     ) {
         // The guest reports a forced task as one whose app asked for the transparent caption,
         // with what its windows found pressable in the band as its controls: the window treats
-        // it exactly so.
+        // it exactly so, and is told the contract is forced, so it leaves out the icon's cell
+        // where the app's first tab starts.
         let mut windows = TaskWindows::new();
         let mut firefox = task(1, "Firefox", 1280, 800);
         firefox.transparent_caption = true;
+        firefox.title_bar_contract_forced = true;
         let tab = Bounds {
-            left: 48,
+            left: 0,
             top: 0,
             right: 300,
             bottom: 31,
@@ -3002,6 +3114,7 @@ mod tests {
                 below: false,
                 app_drawn: true,
                 interactive: vec![tab, new_tab],
+                forced: true,
             }));
         // A tab closed: the space it left drags the window.
         firefox.caption_interactive = vec![Bounds {
@@ -3124,6 +3237,7 @@ mod tests {
             height,
             start_width: 96,
             end_width: 276,
+            app_drawn_height: 0,
         };
         assert!(
             windows.window_caption(1, band(62)).is_empty(),
@@ -3137,6 +3251,7 @@ mod tests {
                 height: 62,
                 start_width: 96,
                 end_width: 276,
+                app_drawn_height: 0,
             }]
         );
         windows.user_closed(1);
@@ -3154,6 +3269,7 @@ mod tests {
             height: 58,
             start_width: 0,
             end_width: 0,
+            app_drawn_height: 0,
         };
         let inset = |task_id, height| {
             vec![TaskRequest::SetCaption {
@@ -3161,6 +3277,7 @@ mod tests {
                 height,
                 start_width: 0,
                 end_width: 0,
+                app_drawn_height: 0,
             }]
         };
         // An app that takes the monitor's density (262 dpi) draws one pixel per window pixel:
@@ -3837,7 +3954,8 @@ mod tests {
                 CaptionBand {
                     height: 64,
                     start_width: 96,
-                    end_width: 276
+                    end_width: 276,
+                    app_drawn_height: 70,
                 }
             ),
             vec![TaskRequest::SetCaption {
@@ -3845,6 +3963,7 @@ mod tests {
                 height: 32,
                 start_width: 48,
                 end_width: 137,
+                app_drawn_height: 35,
             }]
         );
         // The editor's cursor is shown where the scaled window shows it.
@@ -4192,6 +4311,7 @@ mod tests {
             height: 50,
             start_width: 60,
             end_width: 172,
+            app_drawn_height: 0,
         };
         assert_eq!(
             windows.window_caption(1, band),
@@ -4200,6 +4320,7 @@ mod tests {
                 height: 50,
                 start_width: 60,
                 end_width: 172,
+                app_drawn_height: 0,
             }]
         );
         // The size the task turns to for an activity of the other orientation goes out with
@@ -4216,6 +4337,7 @@ mod tests {
                 height: 40,
                 start_width: 48,
                 end_width: 136,
+                app_drawn_height: 0,
             }]
         );
         // Once.
@@ -4228,6 +4350,7 @@ mod tests {
                 height: 40,
                 start_width: 48,
                 end_width: 136,
+                app_drawn_height: 0,
             }]
         );
         assert_eq!(but_turn_sizes(windows.reconfigures(now)), vec![]);
@@ -4629,12 +4752,14 @@ mod tests {
             height: 32,
             start_width: 48,
             end_width: 138,
+            app_drawn_height: 0,
         };
         let given = |band: CaptionBand| TaskRequest::SetCaption {
             task_id: 1,
             height: band.height,
             start_width: band.start_width,
             end_width: band.end_width,
+            app_drawn_height: band.app_drawn_height,
         };
         assert_eq!(windows.window_caption(1, band), vec![given(band)]);
         // Hiding both bars alone stays in the window by default: an ordinary window, which
@@ -5678,6 +5803,7 @@ mod tests {
                     height: 32,
                     start_width: 40,
                     end_width: 138,
+                    app_drawn_height: 0,
                 }
             )
             .is_empty());
