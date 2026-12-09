@@ -32,6 +32,14 @@ class HandlerScheduler(looper: Looper) : Scheduler {
         handler.postAtFrontOfQueue(guarded(work))
     }
 
+    override fun postDelayed(delayMillis: Long, token: Any, work: () -> Unit) {
+        handler.postDelayed(guarded(work), token, delayMillis)
+    }
+
+    override fun cancel(token: Any) {
+        handler.removeCallbacksAndMessages(token)
+    }
+
     // An exception that escaped would end the agent's process; it is logged instead.
     private fun guarded(work: () -> Unit) = Runnable {
         val started = watch.started(work)

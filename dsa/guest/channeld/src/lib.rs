@@ -37,6 +37,7 @@
 //! reads the connection, so the answer carries the guest's clock as close to the probe's
 //! arrival as the daemon can read it.
 
+pub mod agent_properties;
 pub mod aidl;
 pub mod android_files;
 pub mod app_cgroups;

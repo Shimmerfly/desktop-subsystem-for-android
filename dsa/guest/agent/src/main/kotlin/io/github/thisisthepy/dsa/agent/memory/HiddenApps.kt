@@ -35,8 +35,10 @@ import io.github.thisisthepy.dsa.agent.Scheduler
  * every [RECHECK_MILLIS] while it stays hidden. The agent itself is never trimmed.
  *
  * Requests go one at a time through [AppMemoryPort.requestTrim]: the next is sent once the
- * last is carried out, or after [REQUEST_TIMEOUT_MILLIS]. When the activity manager does not
- * send a trim, its reason is logged as the trim script passed it on.
+ * last is carried out, which the control daemon tells as the trim script answers
+ * ([trimAnswered]), or after [REQUEST_TIMEOUT_MILLIS] without an answer. Nothing looks for the
+ * answer meanwhile. When the activity manager does not send a trim, its reason is logged as the
+ * trim script passed it on.
  *
  * Android refuses a background trim level to the process of a task it shows, which a hidden
  * app's task still is. DSA's framework sends it all the same to an app it was told the host
@@ -75,7 +77,6 @@ class HiddenApps(
     private val queue = ArrayDeque<Request>()
     private var inFlight: Long? = null
     private var inFlightRequest: Request? = null
-    private var sentAt = 0L
 
     /** Whether the framework sends a trim to an app the host hides; null until asked. */
     private var hiddenTrim: Boolean? = null
@@ -84,7 +85,6 @@ class HiddenApps(
     private var toldHidden: Set<String>? = null
     private var tellFailed = false
     private var lastNumber = 0L
-    private var pollPending = false
     private var recheckPending = false
 
     /** Takes the app of each task the host is told of, by task. */
@@ -272,21 +272,37 @@ class HiddenApps(
         return if (working) "it runs a foreground service" else null
     }
 
+    /**
+     * The trim script's answer, as the control daemon tells it whenever it changes (and once
+     * each time the agent connects): "<number> <result>", or the number alone from a script
+     * from before the result. The answer to the request in flight lets the next one go; any
+     * other is an old one.
+     */
+    fun trimAnswered(answer: String) {
+        val waiting = inFlight ?: return
+        val text = answer.trim()
+        if (text.substringBefore(' ') != waiting.toString()) return
+        scheduler.cancel(timeLimit)
+        inFlight = null
+        val asked = inFlightRequest
+        inFlightRequest = null
+        if (asked != null) report(asked, text.substringAfter(' ', ""))
+        sendNext()
+    }
+
+    /** The request [number] had no answer in [REQUEST_TIMEOUT_MILLIS]: the next goes anyway. */
+    private fun timedOut(number: Long) {
+        if (inFlight != number) return
+        inFlight = null
+        inFlightRequest = null
+        sendNext()
+    }
+
+    /** What the time limit of the request in flight is posted with, to cancel it. */
+    private val timeLimit = Any()
+
     private fun sendNext() {
-        val waiting = inFlight
-        if (waiting != null) {
-            // "<number> <result>"; a script from before the result answers the number alone.
-            val answer = port.trimDone().trim()
-            val done = answer.substringBefore(' ') == waiting.toString()
-            if (!done && clock() - sentAt < REQUEST_TIMEOUT_MILLIS) {
-                poll()
-                return
-            }
-            inFlight = null
-            val asked = inFlightRequest
-            inFlightRequest = null
-            if (done && asked != null) report(asked, answer.substringAfter(' ', ""))
-        }
+        if (inFlight != null) return
         val request = queue.removeFirstOrNull() ?: return
         // A request asked for before the app was seen again is dropped.
         if (request.process !in hidden) {
@@ -304,14 +320,13 @@ class HiddenApps(
         }
         inFlight = number
         inFlightRequest = request
-        sentAt = clock()
+        scheduler.postDelayed(REQUEST_TIMEOUT_MILLIS, timeLimit) { timedOut(number) }
         val what = if (request.compact) {
             "${levelName(request.level)} and a full compaction"
         } else {
             levelName(request.level)
         }
         log.info("trimming ${request.process}, which the user cannot see (${request.why}): $what")
-        poll()
     }
 
     /**
@@ -333,16 +348,6 @@ class HiddenApps(
 
     private fun levelName(level: String) = if (level == "BACKGROUND") "TRIM_MEMORY_BACKGROUND" else "TRIM_MEMORY_UI_HIDDEN"
 
-    /** Looks for the answer to the request in flight again shortly; once, however often asked. */
-    private fun poll() {
-        if (pollPending) return
-        pollPending = true
-        scheduler.postDelayed(POLL_MILLIS) {
-            pollPending = false
-            sendNext()
-        }
-    }
-
     companion object {
         /** How long an app stays hidden before TRIM_MEMORY_UI_HIDDEN: past a quick look elsewhere. */
         const val HIDDEN_AFTER_MILLIS = 10_000L
@@ -352,9 +357,6 @@ class HiddenApps(
 
         /** How often an app kept untrimmed because it was busy is looked at again. */
         const val RECHECK_MILLIS = 60_000L
-
-        /** How often the answer to a trim request is looked for. */
-        const val POLL_MILLIS = 500L
 
         /** How long a trim request may take before the next is sent anyway. */
         const val REQUEST_TIMEOUT_MILLIS = 15_000L

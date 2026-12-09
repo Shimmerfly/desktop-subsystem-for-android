@@ -294,6 +294,7 @@ class Agent(
         onConnected = ::onConnected,
         intercept = ::interceptFrame,
         onLost = ::onLost,
+        onProperty = ::onProperty,
     )
     private val reporter = TaskReporter(ownPackage, apps) { frame -> channel.send(frame) }
     private val requests = HostRequests(
@@ -1114,6 +1115,14 @@ class Agent(
         bluetoothUse.disconnected()
     }
 
+    /** A property the control daemon watches for the agent holds [value] now. */
+    private fun onProperty(name: String, value: String) {
+        when (name) {
+            TRIM_ANSWER -> hiddenApps.trimAnswered(value)
+            COMPILE_ANSWER -> usedAppsCompile.compileAnswered(value)
+        }
+    }
+
     private fun onFrame(frame: ByteArray) {
         if (input(frame)) return
         if (memoryRequest(frame)) return
@@ -1744,6 +1753,10 @@ class Agent(
 
     private companion object {
         const val RETRY_MILLIS = 1000L
+
+        /** The trim script's and the compile script's answers, which the daemon tells as they change. */
+        const val TRIM_ANSWER = "vendor.dsa.app.trim.done"
+        const val COMPILE_ANSWER = "vendor.dsa.app.compile.done"
 
         /** How long the thread that draws widget previews waits for more before it ends. */
         const val PREVIEW_THREAD_IDLE_SECONDS = 30L

@@ -20,6 +20,15 @@
 #
 # A request that comes while its script runs is seen at the script's end, and carried out then:
 # init does not start a service that is running.
+#
+# The agent does not read the answers itself: the control daemon (dsa-channeld) waits on each
+# and tells the agent its new value. Each answer has a value from the start, so the daemon waits
+# on that property alone rather than on every property until a script first answers. No request
+# number is 0.
+on post-fs-data
+    setprop vendor.dsa.app.trim.done 0
+    setprop vendor.dsa.app.compile.done 0
+
 service dsa_app_trim /system/bin/sh /system/etc/dsa/app-trim.sh
     user shell
     group shell

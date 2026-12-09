@@ -8,11 +8,13 @@ import org.junit.Test
 
 /**
  * The image's app memory scripts as the agent sees them: each request is recorded, and the
- * trim script answers with the request's number and [trimResult] as soon as it is set (the
- * number alone when [trimResult] is null, as an older script does), or never when [answers] is
- * off. [hiddenTrim] is whether the framework has the activity manager's dsa-hidden-trim,
- * [takesHidden] whether it takes the apps the host hides, and [hiddenSets] what it was told.
- * Installed packages and the records are kept in memory.
+ * trim script answers with the request's number and [trimResult] (the number alone when
+ * [trimResult] is null, as an older script does), or never when [answers] is off. The answer
+ * goes to [trimAnswered] as the control daemon would tell the agent it; the compile script's
+ * to [compileAnswered], unless [compileResult] is null. [hiddenTrim] is whether the framework
+ * has the activity manager's dsa-hidden-trim, [takesHidden] whether it takes the apps the host
+ * hides, and [hiddenSets] what it was told. Installed packages and the records are kept in
+ * memory.
  */
 class FakeAppMemory : AppMemoryPort {
     val trims = mutableListOf<String>()
@@ -26,8 +28,12 @@ class FakeAppMemory : AppMemoryPort {
     var compileResult: String? = "compiled"
     val packages = mutableMapOf<String, InstalledPackage>()
     val saved = mutableMapOf<String, CompileRecord>()
-    private var trimAnswer = ""
-    private var compileAnswer = ""
+
+    /** Where the daemon tells the agent the trim script's answer. */
+    var trimAnswered: (String) -> Unit = {}
+
+    /** Where the daemon tells the agent the compile script's answer. */
+    var compileAnswered: (String) -> Unit = {}
 
     /** The trim requests without their numbers. */
     fun trimmed(): List<String> = trims.map { it.substringAfter(' ') }
@@ -37,7 +43,7 @@ class FakeAppMemory : AppMemoryPort {
 
     override fun requestTrim(value: String) {
         trims += value
-        if (answers) trimAnswer = value.substringBefore(' ') + (trimResult?.let { " $it" } ?: "")
+        if (answers) trimAnswered(value.substringBefore(' ') + (trimResult?.let { " $it" } ?: ""))
     }
 
     override fun hiddenTrimSupported(): Boolean {
@@ -50,14 +56,10 @@ class FakeAppMemory : AppMemoryPort {
         return takesHidden
     }
 
-    override fun trimDone() = trimAnswer
-
     override fun requestCompile(value: String) {
         compiles += value
-        compileResult?.let { compileAnswer = "${value.substringBefore(' ')} $it" }
+        compileResult?.let { compileAnswered("${value.substringBefore(' ')} $it") }
     }
-
-    override fun compileDone() = compileAnswer
 
     override fun installed(packageName: String) = packages[packageName]
 
@@ -183,6 +185,45 @@ class HiddenAppsTest {
         },
     )
 
+    init {
+        // The control daemon tells the agent the script's answer on the agent's thread, after
+        // the request was set.
+        port.trimAnswered = { answer ->
+            scheduler.post {
+                apps.trimAnswered(answer)
+                following.trimAnswered(answer)
+            }
+        }
+    }
+
+    @Test
+    fun nfr3_a_trim_answer_is_taken_when_the_daemon_tells_it_and_nothing_looks_meanwhile() {
+        port.answers = false
+        apps.tasks(mapOf(3 to NOTES, 5 to MUSIC))
+        apps.shown(emptySet())
+        scheduler.advance(HiddenApps.HIDDEN_AFTER_MILLIS)
+        assertEquals(listOf("HIDDEN 0 $MUSIC"), port.trimmed())
+        // While the answer is awaited, only the two apps' next trims and the request's time limit
+        // are due: nothing looks for the answer.
+        assertEquals(3, scheduler.waiting)
+        scheduler.advance(HiddenApps.REQUEST_TIMEOUT_MILLIS - 1)
+        assertEquals(3, scheduler.waiting)
+        assertEquals(1, port.trims.size)
+        // An old answer lets nothing go; the request's own sends the next at once.
+        apps.trimAnswered("1 sent")
+        assertEquals(1, port.trims.size)
+        apps.trimAnswered("${port.trims[0].substringBefore(' ')} sent")
+        assertEquals(listOf("HIDDEN 0 $MUSIC", "HIDDEN 0 $NOTES"), port.trimmed())
+        // The answered request's time limit went with it; the next request has its own.
+        assertEquals(3, scheduler.waiting)
+        apps.trimAnswered("${port.trims[1].substringBefore(' ')} sent")
+        assertEquals(2, scheduler.waiting)
+        // The same answer told again, as when the agent connects again, does nothing.
+        apps.trimAnswered("${port.trims[1].substringBefore(' ')} sent")
+        assertEquals(2, port.trims.size)
+        assertEquals(2, scheduler.waiting)
+    }
+
     @Test
     fun nfr3_a_busy_hidden_app_is_not_looked_at_while_nothing_changes() {
         following.tasks(mapOf(3 to NOTES, 5 to MUSIC))
@@ -190,9 +231,8 @@ class HiddenAppsTest {
         following.screen(false)
         scheduler.advance(HiddenApps.BACKGROUND_AFTER_MILLIS)
         assertEquals(listOf("HIDDEN 0 $MUSIC", "HIDDEN 0 $NOTES", "BACKGROUND 1 $NOTES"), port.trimmed())
-        // The last trim's answer is read; then nothing waits on the clock for the busy app, and
-        // an hour passes with no look.
-        scheduler.advance(HiddenApps.POLL_MILLIS)
+        // The last trim was answered; nothing waits on the clock for the busy app, and an hour
+        // passes with no look.
         assertEquals(0, scheduler.waiting)
         scheduler.advance(60 * 60_000L)
         assertEquals(3, port.trims.size)
@@ -276,7 +316,6 @@ class HiddenAppsTest {
         assertEquals(setOf(MUSIC), port.hiddenSets.last())
         scheduler.advance(HiddenApps.HIDDEN_AFTER_MILLIS)
         assertEquals(listOf("HIDDEN 0 $MUSIC"), port.trimmed())
-        scheduler.advance(HiddenApps.POLL_MILLIS)
         assertTrue(log.lines.toString(), log.lines.none { it.startsWith("warn:") })
         assertEquals(1, log.lines.count { "the framework sends the apps the host hides their memory trims" in it })
         // The same word again tells the framework nothing new; seen again, the app leaves the set.
@@ -297,7 +336,6 @@ class HiddenAppsTest {
         apps.tasks(mapOf(3 to NOTES, 5 to MUSIC))
         apps.shown(setOf(3))
         scheduler.advance(HiddenApps.HIDDEN_AFTER_MILLIS)
-        scheduler.advance(HiddenApps.POLL_MILLIS)
         val refused = "warn: the activity manager did not send $MUSIC TRIM_MEMORY_UI_HIDDEN: " +
             "Unable to set a background trim level on a foreground process"
         assertEquals(log.lines.toString(), 1, log.lines.count { it == refused })
@@ -342,7 +380,6 @@ class HiddenAppsTest {
         apps.tasks(mapOf(3 to NOTES, 5 to MUSIC))
         apps.shown(emptySet())
         scheduler.advance(HiddenApps.HIDDEN_AFTER_MILLIS)
-        scheduler.advance(HiddenApps.POLL_MILLIS)
         assertEquals(listOf("HIDDEN 0 $MUSIC", "HIDDEN 0 $NOTES"), port.trimmed())
         assertTrue(log.lines.toString(), log.lines.none { it.startsWith("warn:") })
     }

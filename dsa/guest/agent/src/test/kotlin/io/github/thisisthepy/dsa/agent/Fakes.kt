@@ -38,7 +38,7 @@ fun decode(frame: ByteArray): Envelope = Envelope.parseFrom(frame)
 
 /** A single thread in a test: work runs when the test says, delayed work when time passes. */
 class FakeScheduler : Scheduler {
-    private data class Item(val at: Long, val order: Long, val work: () -> Unit)
+    private data class Item(val at: Long, val order: Long, val work: () -> Unit, val token: Any? = null)
 
     private val queue = mutableListOf<Item>()
     private var order = 0L
@@ -54,6 +54,14 @@ class FakeScheduler : Scheduler {
 
     override fun postDelayed(delayMillis: Long, work: () -> Unit) {
         queue += Item(now + delayMillis, order++, work)
+    }
+
+    override fun postDelayed(delayMillis: Long, token: Any, work: () -> Unit) {
+        queue += Item(now + delayMillis, order++, work, token)
+    }
+
+    override fun cancel(token: Any) {
+        queue.removeAll { it.token === token }
     }
 
     /** Ahead of everything waiting, in the order such work was posted. */
@@ -101,6 +109,7 @@ class FakeEndpoint : ChannelEndpoint {
     /** The key map's touches given to the daemon's touchscreen: pointer, action, x and y. */
     val touches = mutableListOf<List<Number>>()
     var subscriber: ((ByteArray) -> Unit)? = null
+    var propertySubscriber: ((String, String) -> Unit)? = null
     private var gone: (() -> Unit)? = null
     var dead = false
 
@@ -111,9 +120,15 @@ class FakeEndpoint : ChannelEndpoint {
         sent += frame
     }
 
-    override fun subscribe(onFrame: (ByteArray) -> Unit) {
+    override fun subscribe(onFrame: (ByteArray) -> Unit, onProperty: (String, String) -> Unit) {
         if (dead) throw IllegalStateException("dead object")
         subscriber = onFrame
+        propertySubscriber = onProperty
+    }
+
+    /** The daemon telling the agent a property it watches for it holds [value] now. */
+    fun property(name: String, value: String) {
+        propertySubscriber!!.invoke(name, value)
     }
 
     override fun touch(pointerId: Int, action: Int, x: Float, y: Float) {

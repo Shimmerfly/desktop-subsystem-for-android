@@ -424,6 +424,33 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn watch_boot(_router: Arc<Router>) {}
 
+    /// Tells the agent each value the property `name` takes (`agent_properties`), waking only
+    /// when it changes.
+    #[cfg(target_os = "android")]
+    fn watch_agent_property(router: Arc<Router>, name: &'static str) {
+        let Ok(c_name) = std::ffi::CString::new(name) else {
+            return;
+        };
+        let mut last = read_property(name);
+        router.agent_property(name, &last);
+        loop {
+            let seen = std::cell::RefCell::new(String::new());
+            wait_for_property(&c_name, |value| {
+                let changed = value != last;
+                if changed {
+                    *seen.borrow_mut() = value.to_string();
+                }
+                changed
+            });
+            last = seen.into_inner();
+            router.agent_property(name, &last);
+        }
+    }
+
+    /// A Linux system other than Android has no such properties.
+    #[cfg(not(target_os = "android"))]
+    fn watch_agent_property(_router: Arc<Router>, _name: &'static str) {}
+
     /// Has init start adbd (developer mode on) or stop it (`dsa-channeld.rc`). Only init may
     /// start a service; the daemon sets the property it watches.
     #[cfg(target_os = "android")]
@@ -2119,6 +2146,10 @@ mod daemon {
         {
             let router = Arc::clone(&router);
             thread::spawn(move || watch_boot(router));
+        }
+        for name in dsa_guest_channeld::agent_properties::WATCHED {
+            let router = Arc::clone(&router);
+            thread::spawn(move || watch_agent_property(router, name));
         }
         start_device_port_count();
         thread::spawn(name_host_memory_apps);
