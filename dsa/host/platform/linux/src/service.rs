@@ -910,7 +910,8 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
             eprintln!("{build}: starting the memory log failed: {error}");
         }
     }
-    // While a user's Android has no app window open, its VM's memory is paged out every minute.
+    // While a user's Android has no app window open, its VM's memory is paged out each time
+    // the guest settles.
     {
         let androids = androids.clone();
         let (worker_build, stop) = (build.to_string(), stop_signal.clone());

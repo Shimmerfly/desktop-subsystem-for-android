@@ -115,7 +115,7 @@ use crate::print::{
     PrintRequest,
 };
 use crate::resize_trace::{self, detail_requested, ResizeTrace, DETAIL_ENV};
-use crate::session::{BackgroundRequest, Session, SessionError, SessionState};
+use crate::session::{BackgroundRequest, GuestIdleWatch, Session, SessionError, SessionState};
 use crate::settings::{Settings, SettingsStore};
 use crate::share::{ShareOutcome, ShareRequest};
 use crate::system_settings::SystemSettings;
@@ -237,6 +237,12 @@ pub trait UserAndroid: Send + Sync {
     /// The app tasks of this Android now, and every change to them from now on. `None` when
     /// this Android does not report its tasks.
     fn watch_tasks(&self) -> Option<TaskWatch> {
+        None
+    }
+    /// Whether this Android's device is in deep idle (Doze) now, and from now on each change of
+    /// that and each report of its memory: what the idle VM trim waits on. `None` when this
+    /// Android does not tell.
+    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
         None
     }
     /// Asks this Android to close a task or to launch an app.
@@ -1068,6 +1074,9 @@ impl UserAndroid for Session {
     }
     fn watch_tasks(&self) -> Option<TaskWatch> {
         Some(Session::watch_tasks(self))
+    }
+    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
+        Some(Session::watch_guest_idle(self))
     }
     fn watch_log(&self, filter: LogFilter) -> Option<LogWatch> {
         Some(Session::watch_log(self, filter))
