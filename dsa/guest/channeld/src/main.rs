@@ -1494,10 +1494,15 @@ mod daemon {
     /// again whenever one is installed or removed. Every other app sees the memory the VM may
     /// grow to. init hands the lists to the kernel (`dsa-memory.rc`), and the framework reads
     /// the kernel's parameters itself.
+    ///
+    /// The list is read again only when it changes: an inotify watch on it wakes the thread
+    /// when the package manager writes a new one. A first boot writes the list while it boots,
+    /// so a list that is not there yet is looked for again once Android has booted. Only when
+    /// it cannot be watched is it read every [`POLL`](dsa_guest_channeld::host_memory::POLL).
     #[cfg(target_os = "android")]
     fn name_host_memory_apps() {
         use dsa_guest_channeld::host_memory::{
-            HostMemoryApps, APPS, POLL, PROPERTY, REAL_SIZE_APPS, REAL_SIZE_PROPERTY,
+            HostMemoryApps, ListWatch, APPS, POLL, PROPERTY, REAL_SIZE_APPS, REAL_SIZE_PROPERTY,
         };
         use dsa_guest_channeld::su_relay::PACKAGES_LIST;
         let mut lists = [
@@ -1514,7 +1519,31 @@ mod daemon {
                 "the agent reports the memory the VM may grow to as the guest's",
             ),
         ];
+        let path = std::path::Path::new(PACKAGES_LIST);
+        let mut watch: Option<ListWatch> = None;
+        // Whether the list was looked for after the boot, and whether the clock was said.
+        let (mut booted, mut told) = (false, false);
         loop {
+            // The watch goes on before the list is read, so a change in between wakes it.
+            if watch.is_none() {
+                match ListWatch::new(path) {
+                    Ok(made) => watch = Some(made),
+                    Err(why) if why.kind() == std::io::ErrorKind::NotFound && !booted => {
+                        wait_for_property(c"vendor.dsa.boot_completed", |value| value == "1");
+                        booted = true;
+                        continue;
+                    }
+                    Err(why) if !told => {
+                        say!(
+                            "cannot watch {PACKAGES_LIST} ({why}); it is read every {} seconds \
+                             instead",
+                            POLL.as_secs()
+                        );
+                        told = true;
+                    }
+                    Err(_) => {}
+                }
+            }
             let text = std::fs::read_to_string(PACKAGES_LIST).ok();
             for (apps, property, what, otherwise) in &mut lists {
                 if let Some(value) = apps.look(text.as_deref()) {
@@ -1527,7 +1556,15 @@ mod daemon {
                     }
                 }
             }
-            thread::sleep(POLL);
+            match watch.as_mut().map(|watch| watch.wait(None)) {
+                Some(Ok(_)) => {}
+                // Watched again from the top; one that cannot be made falls back to the clock.
+                Some(Err(why)) => {
+                    say!("the watch on {PACKAGES_LIST} ended ({why}); watching it again");
+                    watch = None;
+                }
+                None => thread::sleep(POLL),
+            }
         }
     }
 
