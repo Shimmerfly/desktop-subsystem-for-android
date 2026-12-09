@@ -376,6 +376,15 @@ impl DataDisk {
                     // Before the answer, so the use it reports is the trimmed disk's.
                     if let Some(build) = trim.take() {
                         trim_once(volume.as_mut(), &build, &log);
+                        // Said once a boot: every report then counts the inode tables ext4
+                        // never wrote as written, so the host keeps a disk file that holds
+                        // more than Android uses.
+                        if let Err(e) = volume.unwritten_metadata_bytes() {
+                            log(&format!(
+                                "disk: /data's group descriptors could not be read, so the use \
+                                 the host is told counts every inode table as written: {e}"
+                            ));
+                        }
                     }
                     let told = match body {
                         Body::GuestDiskSpaceQuery(_) => Some(report(volume.as_mut())),
