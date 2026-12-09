@@ -53,6 +53,12 @@ interface AppAudioPort {
     /** The packages whose sound plays now. */
     fun playing(): Set<String>
 
+    /**
+     * Calls [changed], on any thread, whenever what [playing] says may have changed: a player
+     * started, paused, stopped or was released. True when it will.
+     */
+    fun followPlaying(changed: () -> Unit): Boolean = false
+
     companion object {
         val NONE = object : AppAudioPort {
             override fun start(onMediaVolumeChanged: () -> Unit) = 0

@@ -1,6 +1,7 @@
 package io.github.thisisthepy.dsa.agent.platform
 
 import android.app.ActivityManager
+import android.app.IProcessObserver
 import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.DeviceConfig
@@ -34,6 +35,36 @@ class AndroidAppProcesses(context: Context) : AppProcesses {
     override fun hasForegroundService(packageName: String): Boolean =
         activities.getRunningServices(Int.MAX_VALUE).orEmpty()
             .any { it.foreground && it.service.packageName == packageName }
+
+    /**
+     * The activity manager's process callbacks (`registerProcessObserver`, under
+     * SET_ACTIVITY_WATCHER, which the platform-signed agent holds): it calls
+     * `onForegroundServicesChanged` whenever a process's foreground services change, and
+     * `onProcessDied` when a process ends with whatever it ran.
+     */
+    override fun followForegroundServices(changed: () -> Unit): Boolean {
+        val observer = object : IProcessObserver.Stub() {
+            override fun onProcessStarted(
+                pid: Int,
+                processUid: Int,
+                packageUid: Int,
+                packageName: String?,
+                processName: String?,
+            ) = Unit
+
+            override fun onForegroundActivitiesChanged(pid: Int, uid: Int, foregroundActivities: Boolean) = Unit
+
+            override fun onForegroundServicesChanged(pid: Int, uid: Int, serviceTypes: Int) = changed()
+
+            override fun onProcessDied(pid: Int, uid: Int) = changed()
+        }
+        val manager = ActivityManager::class.java.getMethod("getService").invoke(null)
+            ?: throw IllegalStateException("the activity manager is not there")
+        manager.javaClass
+            .getMethod("registerProcessObserver", IProcessObserver::class.java)
+            .invoke(manager, observer)
+        return true
+    }
 
     /**
      * A process of the package whose importance is foreground or visible: the activity

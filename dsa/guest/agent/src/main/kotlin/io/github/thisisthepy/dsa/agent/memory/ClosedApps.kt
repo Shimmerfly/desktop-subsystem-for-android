@@ -23,6 +23,12 @@ interface AppProcesses {
     fun hasForegroundService(packageName: String): Boolean
 
     /**
+     * Calls [changed], on any thread, whenever an app's foreground services may have changed
+     * (one started or stopped, or the process that ran it ended). True when it will.
+     */
+    fun followForegroundServices(changed: () -> Unit): Boolean = false
+
+    /**
      * Whether a process of the app is visible to the user or in front: one of its activities
      * shows, in whichever task, even behind a dialog.
      */

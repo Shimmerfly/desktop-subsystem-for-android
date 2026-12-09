@@ -670,6 +670,12 @@ class Agent(
         playing = { appAudio.playing() },
         hasForegroundService = appProcesses::hasForegroundService,
         ownPackage = ownPackage,
+        // Both must tell, or a busy app is looked at on the clock.
+        followBusy = { changed ->
+            val players = appAudio.followPlaying(changed)
+            val services = appProcesses.followForegroundServices(changed)
+            players && services
+        },
     )
     private val usedAppsCompile = UsedAppsCompile(appMemory, scheduler, log, clock, ownPackage)
     private val networkLocation = NetworkLocation({ frame -> channel.send(frame) }, log, isConnected = { channel.connected })

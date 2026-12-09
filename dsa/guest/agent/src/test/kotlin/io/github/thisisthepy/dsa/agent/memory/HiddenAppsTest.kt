@@ -167,6 +167,68 @@ class HiddenAppsTest {
         assertTrue(log.lines.any { "trimming $MUSIC, which the user cannot see" in it && "a full compaction" in it })
     }
 
+    /** HiddenApps whose players and foreground services Android tells of, and the notice it gave. */
+    private var busyChanged: (() -> Unit)? = null
+    private val following = HiddenApps(
+        port,
+        scheduler,
+        log,
+        clock = { scheduler.now },
+        playing = { playing },
+        hasForegroundService = { it in foreground },
+        ownPackage = AGENT,
+        followBusy = { changed ->
+            busyChanged = changed
+            true
+        },
+    )
+
+    @Test
+    fun nfr3_a_busy_hidden_app_is_not_looked_at_while_nothing_changes() {
+        following.tasks(mapOf(3 to NOTES, 5 to MUSIC))
+        playing += MUSIC
+        following.screen(false)
+        scheduler.advance(HiddenApps.BACKGROUND_AFTER_MILLIS)
+        assertEquals(listOf("HIDDEN 0 $MUSIC", "HIDDEN 0 $NOTES", "BACKGROUND 1 $NOTES"), port.trimmed())
+        // The last trim's answer is read; then nothing waits on the clock for the busy app, and
+        // an hour passes with no look.
+        scheduler.advance(HiddenApps.POLL_MILLIS)
+        assertEquals(0, scheduler.waiting)
+        scheduler.advance(60 * 60_000L)
+        assertEquals(3, port.trims.size)
+    }
+
+    @Test
+    fun nfr3_each_change_of_the_players_or_services_looks_at_a_busy_app_once() {
+        following.tasks(mapOf(5 to MUSIC, 7 to MAPS))
+        playing += MUSIC
+        foreground += MAPS
+        following.screen(false)
+        scheduler.advance(HiddenApps.BACKGROUND_AFTER_MILLIS + 1)
+        val kept = "from TRIM_MEMORY_BACKGROUND and its compaction"
+        // A change that leaves them busy logs nothing more and sends nothing.
+        busyChanged!!()
+        scheduler.advance(1)
+        assertEquals(1, log.lines.count { it == "info: kept hidden $MUSIC $kept: it plays audio" })
+        assertEquals(2, port.trims.size)
+        // The music stops: Android says so, and the app is sent the background level at once.
+        playing.clear()
+        busyChanged!!()
+        scheduler.advance(1)
+        assertEquals("BACKGROUND 1 $MUSIC", port.trimmed().last())
+        assertEquals(3, port.trims.size)
+        // The foreground service ends.
+        foreground.clear()
+        busyChanged!!()
+        scheduler.advance(1)
+        assertEquals("BACKGROUND 1 $MAPS", port.trimmed().last())
+        assertEquals(4, port.trims.size)
+        // Nothing is kept now: a change looks at nothing.
+        busyChanged!!()
+        scheduler.advance(60 * 60_000L)
+        assertEquals(4, port.trims.size)
+    }
+
     @Test
     fun nfr1_trims_go_one_at_a_time_and_the_agent_is_never_trimmed() {
         port.answers = false

@@ -28,9 +28,11 @@ import io.github.thisisthepy.dsa.agent.Scheduler
  * foreground service is doing work the user asked for. It is sent TRIM_MEMORY_UI_HIDDEN all the
  * same, which only lets go of what it holds to draw, but neither TRIM_MEMORY_BACKGROUND nor the
  * compaction, which would page its decoder and buffers out and could break up the sound. An app
- * whose state cannot be looked up counts as busy. A busy app is looked at again every
- * [RECHECK_MILLIS] while it stays hidden, and once it is no longer busy it is sent the background
- * level and compacted at that look. The agent itself is never trimmed.
+ * whose state cannot be looked up counts as busy. A busy app is looked at again when Android
+ * says a player started, paused or stopped, or an app's foreground services changed
+ * ([followBusy]), and once it is no longer busy it is sent the background level and compacted at
+ * that look; nothing looks while nothing changes. Only where Android cannot say is it looked at
+ * every [RECHECK_MILLIS] while it stays hidden. The agent itself is never trimmed.
  *
  * Requests go one at a time through [AppMemoryPort.requestTrim]: the next is sent once the
  * last is carried out, or after [REQUEST_TIMEOUT_MILLIS]. When the activity manager does not
@@ -52,7 +54,15 @@ class HiddenApps(
     private val playing: () -> Set<String>,
     private val hasForegroundService: (String) -> Boolean,
     private val ownPackage: String,
+    /**
+     * Calls its argument, on any thread, whenever what [playing] or [hasForegroundService] says
+     * may have changed; true when it will. Asked once, when an app is first kept busy.
+     */
+    private val followBusy: (changed: () -> Unit) -> Boolean = { false },
 ) {
+    /** Whether [followBusy] tells of changes; null until asked. */
+    private var following: Boolean? = null
+    private var busyLookPosted = false
     /** How far a hidden app's trim has gone. */
     private class Hidden(val since: Long, var step: Int = 0, var keptFor: String? = null)
 
@@ -205,7 +215,7 @@ class HiddenApps(
             }
             state.step = due
         }
-        if (recheck && !recheckPending) {
+        if (recheck && !follows() && !recheckPending) {
             recheckPending = true
             scheduler.postDelayed(RECHECK_MILLIS) {
                 recheckPending = false
@@ -213,6 +223,37 @@ class HiddenApps(
             }
         }
         sendNext()
+    }
+
+    /**
+     * Whether Android tells of the changes that end an app's being busy, asking it to the first
+     * time. A change between the look that found the app busy and the start of the following is
+     * looked at once more.
+     */
+    private fun follows(): Boolean = following ?: run {
+        val follows = try {
+            followBusy { scheduler.post(::busyChanged) }
+        } catch (e: Exception) {
+            log.warn("could not follow the apps' players and foreground services", e)
+            false
+        }
+        following = follows
+        if (follows) {
+            scheduler.post(::busyChanged)
+        } else {
+            log.info("an app kept from its trim because it is busy is looked at again every ${RECHECK_MILLIS / 1000} s")
+        }
+        follows
+    }
+
+    /** A player or an app's foreground services changed: a hidden app kept busy is looked at. */
+    private fun busyChanged() {
+        if (hidden.values.none { it.keptFor != null } || busyLookPosted) return
+        busyLookPosted = true
+        scheduler.post {
+            busyLookPosted = false
+            check()
+        }
     }
 
     /** Why [packageName] is not to be trimmed now, or null. */
