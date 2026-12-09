@@ -1093,6 +1093,7 @@ class Agent(
         shortcutReporter.resend()
         pinRequests.disconnected()
         memoryReporter?.connected()
+        cachedProcesses?.connected()
         links.connected()
         files.connected()
         accessibilityExport.connected()

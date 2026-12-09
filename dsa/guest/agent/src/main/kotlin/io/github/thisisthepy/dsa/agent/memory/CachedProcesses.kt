@@ -61,6 +61,21 @@ interface BackgroundProcesses {
      * them.
      */
     fun endBackground(packageName: String)
+
+    /**
+     * Calls [changed] from now on, from any thread, whenever an app process starts or ends, its
+     * foreground activities or services change, or an app's uid moves across the service or the
+     * perceptible level, with the uid concerned (-1 when not known). False when the activity
+     * manager's changes cannot be followed, and then nothing calls it.
+     */
+    fun follow(changed: (uid: Int) -> Unit): Boolean = false
+
+    /**
+     * Calls the [follow] callback also when the process group of one of [processes] freezes or
+     * thaws, which the activity manager does a few seconds after a process becomes cached:
+     * for processes whose state the uid events do not show. Replaces the processes given last.
+     */
+    fun watchFreezes(processes: List<AppProcess>) = Unit
 }
 
 /**
@@ -139,8 +154,16 @@ object ProcessRecords {
  * manager's own records are read, and the package is ended only when everything that call
  * would reach (with a margin, everything scoring [REACH_ADJ] or more) is a process this policy
  * would end anyway.
- * When something else would be reached, the process is kept and looked at again after
- * [BLOCKED_RETRY_MILLIS].
+ * When something else would be reached, the process is kept and looked at again at the first
+ * change of the processes after [BLOCKED_RETRY_MILLIS], or at once when its own uid changes.
+ *
+ * Nothing looks on a timer. The processes are looked at when the activity manager says they
+ * changed ([BackgroundProcesses.follow]: a process started or ended, its foreground activities
+ * or services changed, an app's uid crossed the service or the perceptible level), when a
+ * process whose state no uid event shows froze or thawed ([BackgroundProcesses.watchFreezes]),
+ * when the tasks change, on each connection, and at the moment the first process followed
+ * becomes due to end. While nothing changes and nothing is due, nothing wakes. Only when the
+ * activity manager's changes cannot be followed does it look every [FALLBACK_INTERVAL_MILLIS].
  *
  * Each process ended is logged with its memory: `ended cached <name> (pid N, cached T s, no
  * task window): PSS P MiB, R MiB resident and S MiB swapped out to zram`.
@@ -168,7 +191,6 @@ class CachedProcesses(
     private val clock: () -> Long,
     private val isConnected: () -> Boolean,
     private val ownPackage: String,
-    private val intervalMillis: Long = INTERVAL_MILLIS,
     private val idleMillis: Long = IDLE_MILLIS,
     /** The packages the user sees: a notification shown, or a widget placed on the desktop. */
     private val shownPackages: () -> Set<String> = { emptySet() },
@@ -197,28 +219,149 @@ class CachedProcesses(
 
     private var unreadable = false
 
-    /** Starts looking at the processes every [intervalMillis], the first time after [firstDelayMillis]. */
+    /** Whether the activity manager tells of the processes' changes. */
+    private var following = false
+
+    /** Whether boot has settled, after which changes are looked at. */
+    private var settled = false
+
+    /** Whether a look is posted for changes and has not run yet. */
+    private var lookPosted = false
+
+    /** When the look posted for the first process due to end runs, if one is posted. */
+    private var dueAt: Long? = null
+
+    /** The app processes as the last look listed them. */
+    private var lastRunning: List<AppProcess> = emptyList()
+
+    /**
+     * Follows the processes' changes from now on, and looks at them for the first time after
+     * [firstDelayMillis], when boot has settled; after that, at each change and when a process
+     * falls due.
+     */
     fun start(firstDelayMillis: Long = FIRST_DELAY_MILLIS) {
+        following = try {
+            processes.follow { uid -> scheduler.post { changed(uid) } }
+        } catch (e: Exception) {
+            log.warn("could not follow the activity manager's process changes", e)
+            false
+        }
+        val looks = if (following) {
+            "a look at each change of the processes and when one falls due"
+        } else {
+            "a look every ${FALLBACK_INTERVAL_MILLIS / 1000} s, since the processes' changes cannot be followed"
+        }
         log.info(
             "ending app processes left cached (after ${idleMillis / 1000} s) or running only services " +
-                "(after ${serviceIdleMillis / 1000} s) with no task window: a look every ${intervalMillis / 1000} s, " +
+                "(after ${serviceIdleMillis / 1000} s) with no task window: $looks, " +
                 "the first in ${firstDelayMillis / 1000} s",
         )
-        scheduler.postDelayed(firstDelayMillis) { tick() }
+        scheduler.postDelayed(firstDelayMillis) {
+            settled = true
+            look()
+        }
     }
 
-    private fun tick() {
+    /** The agent connected: which processes have a window is known again. */
+    fun connected() = lookSoon()
+
+    /** The activity manager says [uid]'s processes changed (any, when -1). */
+    private fun changed(uid: Int) {
+        // A process kept because its app ran a foreground service or played is looked at again
+        // when its own uid changes, which is when that can have ended.
+        if (uid >= 0) {
+            val pids = lastRunning.filter { it.uid == uid }.map { it.pid }.toSet()
+            blocked.keys.removeAll(pids)
+        }
+        lookSoon()
+    }
+
+    /** Looks once, right after whatever else is waiting; changes in a burst share one look. */
+    private fun lookSoon() {
+        if (!settled || !following || lookPosted) return
+        lookPosted = true
+        scheduler.post {
+            lookPosted = false
+            look()
+        }
+    }
+
+    /** Looks at the processes, then sets the next look: the first process due, if any. */
+    private fun look() {
         try {
             check()
         } catch (e: Exception) {
             log.warn("looking for idle cached processes failed", e)
         }
-        scheduler.postDelayed(intervalMillis) { tick() }
+        val now = clock()
+        if (following) {
+            try {
+                processes.watchFreezes(hidden(lastRunning))
+            } catch (e: Exception) {
+                log.warn("could not watch the process groups of processes the uid events do not show", e)
+            }
+        }
+        val next = if (following) nextDue(now) else now + FALLBACK_INTERVAL_MILLIS
+        val posted = dueAt
+        if (next == null) {
+            // A look posted for a process that is gone does nothing when its time comes.
+            dueAt = null
+            return
+        }
+        if (posted != null && posted in (now + 1)..next) return
+        dueAt = next
+        scheduler.postDelayed(next - now) {
+            // A look set for later than one posted since does nothing.
+            if (dueAt != next) return@postDelayed
+            dueAt = null
+            look()
+        }
+    }
+
+    /**
+     * When the first process followed falls due to end: one cached or running only services,
+     * not kept for now, whose time comes after [now]. Null when none does, or without the host.
+     * One whose time has passed and that was not ended is looked at again on the next change.
+     */
+    private fun nextDue(now: Long): Long? {
+        if (!isConnected()) return null
+        var next: Long? = null
+        for (process in lastRunning) {
+            if ((blocked[process.pid] ?: Long.MIN_VALUE) > now) continue
+            val at = when {
+                endable(process) -> cached[process.pid]?.let { it.since + idleFor(process.name, now) }
+                serviceEndable(process) -> serving[process.pid]?.let {
+                    it.since + idleFor(process.name, now, serviceIdleMillis, MAX_SERVICE_IDLE_MILLIS)
+                }
+                else -> null
+            } ?: continue
+            if (at > now && (next == null || at < next)) next = at
+        }
+        return next
+    }
+
+    /**
+     * The processes the policy could come to end whose state the uid events do not show: another
+     * process of the same uid is at least as important, so the uid's state stays when this one's
+     * falls, and processes between the service level and the cached states, whose fall into the
+     * cached states crosses neither level the uid events are asked at.
+     */
+    private fun hidden(running: List<AppProcess>): List<AppProcess> = running.filter { process ->
+        process.state < STATE_CACHED_ACTIVITY &&
+            !process.persistent &&
+            process.packages.isNotEmpty() &&
+            process.name != SYSTEM_PROCESS &&
+            process.name !in KEPT_PROCESSES &&
+            process.packages.none { it == ownPackage || it in withTasks } &&
+            (process.state > STATE_SERVICE ||
+                running.any { it.pid != process.pid && it.uid == process.uid && it.state <= process.state })
     }
 
     /** Takes the packages that have a task now. */
     fun tasks(packages: Set<String>) {
+        if (packages == withTasks) return
         withTasks = packages
+        lookSoon()
     }
 
     /** Looks at the processes once, and ends those that have been cached long enough. */
@@ -233,6 +376,7 @@ class CachedProcesses(
             warnOnce("could not list the app processes", e)
             return
         }
+        lastRunning = running
         follow(running, now)
         val idleCached = running.filter { endable(it) && cachedFor(it, now) >= idleFor(it.name, now) }
         val idleServing = running.filter {
@@ -266,7 +410,7 @@ class CachedProcesses(
                 } else {
                     "its app plays audio, shows a notification or has a widget"
                 }
-                log.info("kept background ${process.name} (pid ${process.pid}): $why; looked at again in ${BLOCKED_RETRY_MILLIS / 1000} s")
+                log.info("kept background ${process.name} (pid ${process.pid}): $why; looked at again when its app changes")
             }
             blocked[process.pid] = now + BLOCKED_RETRY_MILLIS
         }
@@ -484,8 +628,11 @@ class CachedProcesses(
     }
 
     companion object {
-        /** How often the processes are looked at. */
-        const val INTERVAL_MILLIS = 15_000L
+        /**
+         * How often the processes are looked at when the activity manager's changes cannot be
+         * followed: with nothing to wake on, a look on the clock is all that finds an idle one.
+         */
+        const val FALLBACK_INTERVAL_MILLIS = 15_000L
 
         /**
          * How long a process stays cached before it is ended: past the quiet spell after a

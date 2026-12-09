@@ -1,9 +1,11 @@
 package io.github.thisisthepy.dsa.agent.platform
 
 import android.app.ActivityManager
+import android.app.IProcessObserver
 import android.content.Context
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
+import android.os.FileObserver
 import android.os.ParcelFileDescriptor
 import android.os.ServiceManager
 import io.github.thisisthepy.dsa.agent.memory.AppProcess
@@ -11,8 +13,10 @@ import io.github.thisisthepy.dsa.agent.memory.BackgroundProcesses
 import io.github.thisisthepy.dsa.agent.memory.ProcessPss
 import io.github.thisisthepy.dsa.agent.memory.ProcessRecord
 import io.github.thisisthepy.dsa.agent.memory.ProcessRecords
+import java.io.File
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -96,6 +100,113 @@ class AndroidBackgroundProcesses(context: Context) : BackgroundProcesses {
         activities.killBackgroundProcesses(packageName)
     }
 
+    /** What [follow] was given, for the freezes [watchFreezes] hears. */
+    @Volatile
+    private var changed: ((Int) -> Unit)? = null
+
+    /** The process groups watched for a freeze, by pid and uid. */
+    private val watches = HashMap<Pair<Int, Int>, FileObserver>()
+
+    private var groupsUnreadable = false
+
+    /**
+     * Follows the activity manager's process callbacks (`registerProcessObserver`: a process
+     * started or died, its foreground activities or services changed; SET_ACTIVITY_WATCHER,
+     * which the platform-signed agent holds) and two of its uid importance listeners
+     * (`addOnUidImportanceListener`, a system API the SDK hides, under PACKAGE_USAGE_STATS):
+     * one for an app's uid crossing the perceptible level, one for crossing the service level,
+     * which is how an app's processes become ones that only serve or cached ones. No callback
+     * tells of a single process's state: the uid's state is its most important process's.
+     */
+    override fun follow(changed: (uid: Int) -> Unit): Boolean {
+        this.changed = changed
+        val observer = object : IProcessObserver.Stub() {
+            override fun onProcessStarted(
+                pid: Int,
+                processUid: Int,
+                packageUid: Int,
+                packageName: String?,
+                processName: String?,
+            ) = changed(processUid)
+
+            override fun onForegroundActivitiesChanged(pid: Int, uid: Int, foregroundActivities: Boolean) =
+                changed(uid)
+
+            override fun onForegroundServicesChanged(pid: Int, uid: Int, serviceTypes: Int) = changed(uid)
+
+            override fun onProcessDied(pid: Int, uid: Int) = changed(uid)
+        }
+        val manager = ActivityManager::class.java.getMethod("getService").invoke(null)
+            ?: throw IllegalStateException("the activity manager is not there")
+        manager.javaClass
+            .getMethod("registerProcessObserver", IProcessObserver::class.java)
+            .invoke(manager, observer)
+        val listenerClass = Class.forName("android.app.ActivityManager\$OnUidImportanceListener")
+        val add = ActivityManager::class.java.getMethod(
+            "addOnUidImportanceListener",
+            listenerClass,
+            Int::class.javaPrimitiveType,
+        )
+        for (cutpoint in listOf(
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_PERCEPTIBLE,
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE,
+        )) {
+            // Each cutpoint needs a listener of its own: the activity manager keys them by the
+            // listener.
+            val listener = Proxy.newProxyInstance(listenerClass.classLoader, arrayOf(listenerClass)) { proxy, method, args ->
+                when (method.name) {
+                    "onUidImportance" -> {
+                        changed(args?.getOrNull(0) as? Int ?: -1)
+                        null
+                    }
+                    "equals" -> proxy === args?.getOrNull(0)
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "toString" -> "dsa-agent uid importance at $cutpoint"
+                    else -> null
+                }
+            }
+            add.invoke(activities, listener, cutpoint)
+        }
+        return true
+    }
+
+    /**
+     * Watches each of [processes]' process group's `cgroup.events` with inotify
+     * ([FileObserver]), which changes when the group freezes or thaws: the activity manager
+     * freezes a process a few seconds after it becomes cached. Android makes the groups as
+     * `/sys/fs/cgroup[/apps|/system]/uid_<uid>/pid_<pid>`.
+     */
+    override fun watchFreezes(processes: List<AppProcess>) {
+        val wanted = processes.associateBy { it.pid to it.uid }
+        val stale = watches.keys - wanted.keys
+        for (key in stale) watches.remove(key)?.stopWatching()
+        for ((key, process) in wanted) {
+            if (key in watches) continue
+            val events = GROUP_ROOTS
+                .map { File("$it/uid_${process.uid}/pid_${process.pid}/cgroup.events") }
+                .firstOrNull { it.exists() }
+            if (events == null) {
+                if (!groupsUnreadable) {
+                    groupsUnreadable = true
+                    android.util.Log.w(
+                        "dsa-agent",
+                        "the process group of ${process.name} (pid ${process.pid}) was not found; " +
+                            "it is looked at again when another process changes",
+                    )
+                }
+                continue
+            }
+            val uid = process.uid
+            val observer = object : FileObserver(events, FileObserver.MODIFY) {
+                override fun onEvent(event: Int, path: String?) {
+                    changed?.invoke(uid)
+                }
+            }
+            observer.startWatching()
+            watches[key] = observer
+        }
+    }
+
     /**
      * What the [service]'s dump prints for [args], as `dumpsys` shows it; null when the service
      * is not up or the dump does not finish within [DUMP_WAIT_MILLIS]. The dump is asked for
@@ -131,6 +242,9 @@ class AndroidBackgroundProcesses(context: Context) : BackgroundProcesses {
 
     private companion object {
         const val DUMP_WAIT_MILLIS = 3000L
+
+        /** Where Android makes the process groups, in the cgroup v2 hierarchy. */
+        val GROUP_ROOTS = listOf("/sys/fs/cgroup", "/sys/fs/cgroup/apps", "/sys/fs/cgroup/system")
 
         // RunningAppProcessInfo.FLAG_PERSISTENT and FLAG_HAS_ACTIVITIES, hidden from the SDK.
         const val FLAG_PERSISTENT = 1 shl 1

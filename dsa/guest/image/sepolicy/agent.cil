@@ -51,3 +51,14 @@
 ; store's verifier does. It only reads.
 (allow platform_app apk_tmp_file (dir (search getattr)))
 (allow platform_app apk_tmp_file (file (open read getattr map)))
+
+; The agent ends app processes left cached, and looks at them only when they change. No
+; callback of the activity manager tells of one process's state (its uid callbacks give the
+; uid's most important process's), so for a process whose fall into the cached states no uid
+; callback shows, the agent watches its process group's cgroup.events with inotify: the
+; activity manager freezes a process a few seconds after it becomes cached, which changes the
+; file. The groups are /sys/fs/cgroup[/apps|/system]/uid_<uid>/pid_<pid>, all cgroup_v2 in
+; Android 16 and 17. The agent looks the file up (getattr) and watches it; inotify_add_watch
+; asks read of what it watches as well as watch. It never opens or writes anything there.
+(allow platform_app cgroup_v2 (dir (search getattr)))
+(allow platform_app cgroup_v2 (file (getattr read watch)))
