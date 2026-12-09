@@ -166,6 +166,13 @@
 ; runs as system.
 (allow dsa_channeld proc_pressure_mem (file (write)))
 ;
+; The reclaim sleeps until something can have changed what it decides by, never on a clock: one
+; of the waits is an I/O stall trigger ("some 1 2000000") it writes to /proc/pressure/io and
+; polls for POLLPRI, since cache read back from the disks shows there first. The kernel makes the
+; file writable by everyone (0666) and lets an unprivileged trigger use a two second window.
+; proc_pressure_io is Android's own label for the file (genfs_contexts) in 16 and 17.
+(allow dsa_channeld proc_pressure_io (file (read open getattr write)))
+;
 ; The pageout after a wake and the pressure reports learn that an app's process started,
 ; exited, froze or thawed from the cgroup v2 groups Android makes for each
 ; (/sys/fs/cgroup[/apps|/system]/uid_<uid>/pid_<pid>): the daemon lists the uid folders and

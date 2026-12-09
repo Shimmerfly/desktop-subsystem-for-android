@@ -325,6 +325,18 @@ mod daemon {
     /// a timer.
     #[cfg(target_os = "android")]
     fn wait_for_property(name: &std::ffi::CStr, done: impl Fn(&str) -> bool) {
+        wait_for_property_until(name, done, None);
+    }
+
+    /// As [`wait_for_property`], but gives up once `limit` has passed: `true` when `done`
+    /// held, `false` when the time ran out first. A change of the property ends the wait at
+    /// once; nothing wakes it in between.
+    #[cfg(target_os = "android")]
+    fn wait_for_property_until(
+        name: &std::ffi::CStr,
+        done: impl Fn(&str) -> bool,
+        limit: Option<std::time::Duration>,
+    ) -> bool {
         use std::ffi::{c_char, c_void};
         extern "C" {
             fn __system_property_find(name: *const c_char) -> *const c_void;
@@ -338,6 +350,7 @@ mod daemon {
             ) -> bool;
         }
         let text = name.to_string_lossy();
+        let deadline = limit.map(|limit| std::time::Instant::now() + limit);
         loop {
             // The serial is taken before the value is read, so a change in between still ends
             // the wait at once. While the property does not exist, its creation changes the
@@ -352,11 +365,25 @@ mod daemon {
                 unsafe { __system_property_serial(info) }
             };
             if done(&read_property(&text)) {
-                return;
+                return true;
             }
+            let left = match deadline {
+                None => None,
+                Some(at) => match at.checked_duration_since(std::time::Instant::now()) {
+                    Some(left) if !left.is_zero() => Some(libc::timespec {
+                        tv_sec: left.as_secs() as libc::time_t,
+                        tv_nsec: left.subsec_nanos() as libc::c_long,
+                    }),
+                    _ => return false,
+                },
+            };
+            let timeout = left.as_ref().map_or(std::ptr::null(), |left| {
+                left as *const libc::timespec as *const c_void
+            });
             let mut changed = 0u32;
-            // SAFETY: a null `info` waits on the area's serial; no timeout waits until a change.
-            unsafe { __system_property_wait(info, serial, &mut changed, std::ptr::null()) };
+            // SAFETY: a null `info` waits on the area's serial; a null timeout waits until a
+            // change, and otherwise `timeout` points at a timespec that outlives the call.
+            unsafe { __system_property_wait(info, serial, &mut changed, timeout) };
         }
     }
 
@@ -582,15 +609,20 @@ mod daemon {
     /// kernel's memory controls; the daemon only asks.
     #[cfg(target_os = "android")]
     fn reclaim_idle_memory(router: Arc<Router>) {
+        use dsa_guest_channeld::reclaim::system::MemoryWakes;
         use dsa_guest_channeld::reclaim::{
-            file_refaults_kb, memory_pressure, package_running, reclaim_outcome_line,
+            file_refaults_kb, memory_pressure, next_look, package_running, reclaim_outcome_line,
             trim_counters_line, MemInfo, ReadFailures, Reason, ReclaimPolicy, Reclaimer,
-            VmCounters, CHECK_INTERVAL, EXIT_POLL, EXIT_WAIT_LIMIT, OUTCOME_WAIT_LIMIT,
-            RECLAIM_PROPERTY, RECLAIM_STEP_PROPERTY, TRIM_PROPERTY, TRIM_SIZE_PROPERTY,
-            TRIM_SWAPPINESS_PROPERTY,
+            VmCounters, EXIT_WAIT_LIMIT, OUTCOME_WAIT_LIMIT, RECLAIM_PROPERTY,
+            RECLAIM_STEP_PROPERTY, TRIM_PROPERTY, TRIM_SIZE_PROPERTY, TRIM_SWAPPINESS_PROPERTY,
         };
-        // The command lines of the guest's processes, for whether a closed app's are gone.
-        fn command_lines(failures: &mut ReadFailures) -> Vec<String> {
+        // The processes of `packages` that run now, each as a pidfd that becomes readable the
+        // moment the process exits.
+        fn package_processes(
+            failures: &mut ReadFailures,
+            packages: &[String],
+        ) -> Vec<std::os::fd::OwnedFd> {
+            use std::os::fd::FromRawFd;
             let listing = std::fs::read_dir("/proc");
             if let Some(line) = failures.note(
                 "/proc",
@@ -604,20 +636,69 @@ mod daemon {
             };
             entries
                 .flatten()
-                .filter(|e| {
-                    e.file_name()
-                        .to_string_lossy()
-                        .bytes()
-                        .all(|b| b.is_ascii_digit())
+                .filter_map(|e| e.file_name().to_str()?.parse::<libc::pid_t>().ok())
+                .filter(|pid| {
+                    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|bytes| {
+                        let line = [String::from_utf8_lossy(&bytes).into_owned()];
+                        packages.iter().any(|p| package_running(&line, p))
+                    })
                 })
-                .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .filter_map(|pid| {
+                    // pidfd_open's number, the same on every architecture since Linux 5.1.
+                    const SYS_PIDFD_OPEN: libc::c_long = 434;
+                    // SAFETY: pidfd_open takes a pid and flags and returns a new descriptor.
+                    let fd = unsafe { libc::syscall(SYS_PIDFD_OPEN, pid, 0) };
+                    if fd < 0 {
+                        // ESRCH: it has exited already.
+                        let error = std::io::Error::last_os_error();
+                        if error.raw_os_error() != Some(libc::ESRCH) {
+                            say!(
+                                "cannot watch process {pid} for its exit ({error}): the reclaim \
+                                 does not wait for it"
+                            );
+                        }
+                        return None;
+                    }
+                    // SAFETY: the descriptor was just made and nothing else owns it.
+                    Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
+                })
                 .collect()
+        }
+        // Waits until every one of `processes` has exited, or `limit` has passed.
+        fn wait_for_exits(mut processes: Vec<std::os::fd::OwnedFd>, limit: std::time::Duration) {
+            use std::os::fd::AsRawFd;
+            let deadline = std::time::Instant::now() + limit;
+            while !processes.is_empty() {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return;
+                }
+                let mut fds: Vec<libc::pollfd> = processes
+                    .iter()
+                    .map(|fd| libc::pollfd {
+                        fd: fd.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    })
+                    .collect();
+                let millis = left.as_millis().clamp(1, i32::MAX as u128) as i32;
+                // SAFETY: the vector lives through the call and its length is passed with it.
+                let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) };
+                if n < 0 {
+                    if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    return;
+                }
+                let exited: Vec<bool> = fds.iter().map(|fd| fd.revents != 0).collect();
+                let mut exited = exited.into_iter();
+                processes.retain(|_| !exited.next().unwrap_or(false));
+            }
         }
         // SAFETY: sysconf has no preconditions.
         let page_kb = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64) / 1024;
         let start = std::time::Instant::now();
-        let mut reclaimer = Reclaimer::new(ReclaimPolicy::default());
+        let mut reclaimer = Reclaimer::new(ReclaimPolicy::default()).paced_by_events();
         let mut failures = ReadFailures::default();
         let mut closed = router.apps_closed();
         // The second zram device's size last asked for, so init is asked only on a change.
@@ -629,11 +710,63 @@ mod daemon {
         // look let a due trim wait (logged once a stretch).
         let mut loops_logged = false;
         let mut trim_waiting = false;
+        // Between looks the thread sleeps on the router's events and the kernel's I/O stall
+        // trigger, without a limit unless a decision waits for time (see `next_look`).
+        let mut wait: Box<dyn FnMut(Option<std::time::Duration>) -> bool> =
+            match MemoryWakes::open(&router) {
+                Ok(mut wakes) => {
+                    for note in wakes.take_notes() {
+                        say!("{note}");
+                    }
+                    Box::new(move |timeout| {
+                        let event = wakes.wait(timeout);
+                        for note in wakes.take_notes() {
+                            say!("{note}");
+                        }
+                        event
+                    })
+                }
+                Err(error) => {
+                    say!(
+                        "WARNING: cannot make the reclaim's eventfd ({error}): it waits on the \
+                         router's events alone, and cache the system's own processes read waits \
+                         for the next task or app event"
+                    );
+                    let router = Arc::clone(&router);
+                    let mut seen = router.memory_changes();
+                    Box::new(move |timeout| {
+                        let now = router.wait_for_memory_change(
+                            seen,
+                            dsa_guest_channeld::router::MemoryFollow::Memory,
+                            timeout,
+                        );
+                        let event = now != seen;
+                        seen = now;
+                        event
+                    })
+                }
+            };
+        let mut last_look: Option<std::time::Duration> = None;
+        // The first look comes at once.
+        let mut event = true;
         loop {
-            let now_closed = router.wait_for_closed_app(closed, CHECK_INTERVAL);
-            let app_closed = now_closed != closed;
+            let now = start.elapsed();
+            let app_closed = router.apps_closed() != closed;
+            // An app's last window closing is looked at the moment it comes; anything else at
+            // the reclaim's pace, and only when something happened or a decision is due.
+            if !app_closed {
+                let next = next_look(now, last_look, event, reclaimer.next_due());
+                if next.is_none_or(|at| at > now) {
+                    if wait(next.map(|at| at - now)) {
+                        event = true;
+                    }
+                    continue;
+                }
+            }
+            event = false;
+            last_look = Some(now);
             if app_closed {
-                closed = now_closed;
+                closed = router.apps_closed();
                 // An app's last window closed: the agent ends its processes, and what they
                 // held and the cache they read go back to the host now, not at the next look.
                 // The reclaim starts the moment the processes have exited, so it frees what
@@ -641,13 +774,7 @@ mod daemon {
                 // it back by EXIT_WAIT_LIMIT at most.
                 let packages = router.take_closed_packages();
                 let waited = std::time::Instant::now();
-                while waited.elapsed() < EXIT_WAIT_LIMIT {
-                    let lines = command_lines(&mut failures);
-                    if !packages.iter().any(|p| package_running(&lines, p)) {
-                        break;
-                    }
-                    thread::sleep(EXIT_POLL);
-                }
+                wait_for_exits(package_processes(&mut failures, &packages), EXIT_WAIT_LIMIT);
                 say!(
                     "{} closed: returning its memory to the host ({} ms after its window)",
                     packages.join(", "),
@@ -866,9 +993,16 @@ mod daemon {
                     continue;
                 }
                 // init sets the property back to 0 once every step has run; then what each
-                // step returned shows in the numbers.
-                while read_property(property) == "1" && asked.elapsed() < OUTCOME_WAIT_LIMIT {
-                    thread::sleep(EXIT_POLL);
+                // step returned shows in the numbers. The property's change ends the wait.
+                match std::ffi::CString::new(property) {
+                    Ok(name) => {
+                        wait_for_property_until(
+                            &name,
+                            |value| value != "1",
+                            Some(OUTCOME_WAIT_LIMIT),
+                        );
+                    }
+                    Err(why) => say!("cannot wait for {property}: {why}"),
                 }
                 let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
                     continue;
@@ -886,6 +1020,8 @@ mod daemon {
                 // The memory is back with the guest's free memory: the host hears it now, and
                 // may take back what it added.
                 report_memory_now(&router);
+                // What went to zram may go on to its backing device: the writeback looks again.
+                router.reclaimed();
             } else if app_closed {
                 // A closed app's processes have exited and nothing more is reclaimed: what
                 // they held is free now.
@@ -1028,9 +1164,7 @@ mod daemon {
         unsafe {
             libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 10);
         }
-        while read_property("vendor.dsa.boot_completed") != "1" {
-            thread::sleep(SAMPLE_INTERVAL);
-        }
+        wait_for_property(c"vendor.dsa.boot_completed", |value| value == "1");
         let start = std::time::Instant::now();
         let mut pageout = Pageout::new(PageoutPolicy::default());
         let mut unreadable = false;
@@ -1042,6 +1176,12 @@ mod daemon {
                     unreadable: &mut bool,
                     wake: &Wake|
          -> ControlFlow<(), Option<std::time::Duration>> {
+            // An app's process started, exited, froze, thawed or ran: what it did may have
+            // grown the guest's memory, so the reclaim and the writeback look again. A wake
+            // for a decision falling due here moved nothing.
+            if !matches!(wake, Wake::Due) {
+                router.memory_changed();
+            }
             if let Wake::Ran(pids) = wake {
                 // Only these processes ran where they were: read them alone. Their quiet period
                 // starts now, and the look it falls due at pages them out.
@@ -1147,11 +1287,12 @@ mod daemon {
     /// when zram has no backing device.
     #[cfg(target_os = "android")]
     fn write_back_cold_zram(router: Arc<Router>) {
+        use dsa_guest_channeld::router::MemoryFollow;
         use dsa_guest_channeld::writeback::{
             day_of, describe_backing, has_backing_device, BackingStat, Day, Run, Writeback,
-            WritebackPolicy, ZramStat, CHECK_INTERVAL, PAGE_KB, RUN_WAIT_LIMIT,
-            WRITEBACK_AFTER_PROPERTY, WRITEBACK_AGE_PROPERTY, WRITEBACK_DAY_PROPERTY,
-            WRITEBACK_PAGES_PROPERTY, WRITEBACK_PROPERTY, WRITEBACK_RUN_AGE_PROPERTY, ZRAM,
+            WritebackPolicy, ZramStat, PAGE_KB, RUN_WAIT_LIMIT, WRITEBACK_AFTER_PROPERTY,
+            WRITEBACK_AGE_PROPERTY, WRITEBACK_DAY_PROPERTY, WRITEBACK_PAGES_PROPERTY,
+            WRITEBACK_PROPERTY, WRITEBACK_RUN_AGE_PROPERTY, ZRAM,
         };
         fn today() -> u64 {
             day_of(
@@ -1166,9 +1307,19 @@ mod daemon {
         fn backing_stat() -> Option<BackingStat> {
             BackingStat::parse(&std::fs::read_to_string(format!("{ZRAM}/bd_stat")).ok()?)
         }
-        while read_property("vendor.dsa.boot_completed") != "1" {
-            thread::sleep(CHECK_INTERVAL);
+        fn io() -> Option<u64> {
+            dsa_guest_channeld::writeback::zram_io(
+                &std::fs::read_to_string(format!("{ZRAM}/stat")).ok()?,
+            )
         }
+        // How long the day has left by the wall clock, when the next day's budget starts.
+        fn until_tomorrow() -> std::time::Duration {
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            std::time::Duration::from_secs(86_400 - secs % 86_400)
+        }
+        wait_for_property(c"vendor.dsa.boot_completed", |value| value == "1");
         match std::fs::read_to_string(format!("{ZRAM}/backing_dev")) {
             Ok(name) if has_backing_device(&name) => say!("{}", describe_backing(&name)),
             Ok(name) => {
@@ -1221,11 +1372,35 @@ mod daemon {
         );
         // What the backing device had read back when the last run ended.
         let mut last_reads = backing_stat().map_or(0, |stat| stat.read_kb);
+        // Between looks the thread sleeps until a task changes, the guest's memory moves (an
+        // app's process, a stall, a reclaim) or a decision falls due, and without a limit while
+        // none is. While an app is in use only a task's change can let a run come.
+        let mut seen = router.memory_changes();
+        let mut looked = false;
         loop {
-            thread::sleep(CHECK_INTERVAL);
+            let tasks = router.tasks_in_use();
+            if looked {
+                let now = start.elapsed();
+                let timeout = writeback
+                    .next_due(now, until_tomorrow())
+                    .map(|at| at.saturating_sub(now));
+                if timeout != Some(std::time::Duration::ZERO) {
+                    let follow = if tasks > 0 {
+                        MemoryFollow::Tasks
+                    } else {
+                        MemoryFollow::All
+                    };
+                    seen = router.wait_for_memory_change(seen, follow, timeout);
+                }
+            }
+            looked = true;
             let Some(before) = zram_stat() else {
-                continue;
+                say!("cannot read zram's statistics, so what stays cold in zram stays in memory");
+                return;
             };
+            if let Some(io) = io() {
+                writeback.note_io(start.elapsed(), io);
+            }
             let backing_before = backing_stat().unwrap_or_default();
             let plan = writeback.decide(
                 start.elapsed(),
@@ -1246,16 +1421,22 @@ mod daemon {
                 })
             {
                 say!("could not give the zram writeback its budget: {why}");
+                // The run counts as tried: the next comes after the wait.
+                writeback.ran(&before, None);
                 continue;
             }
             let began = std::time::Instant::now();
             if let Err(why) = set_property(WRITEBACK_PROPERTY, "1") {
                 say!("could not ask init for the zram writeback: {why}");
+                writeback.ran(&before, None);
                 continue;
             }
-            while read_property(WRITEBACK_PROPERTY) == "1" && began.elapsed() < RUN_WAIT_LIMIT {
-                thread::sleep(std::time::Duration::from_millis(100));
-            }
+            // The helper sets the property back to 0 when it is done; its change ends the wait.
+            wait_for_property_until(
+                c"vendor.dsa.memory.writeback",
+                |value| value != "1",
+                Some(RUN_WAIT_LIMIT),
+            );
             // A helper that never said it was done leaves the property set, and setting it to
             // 1 again would start nothing: it goes back to 0 here.
             if read_property(WRITEBACK_PROPERTY) == "1" {
@@ -1266,9 +1447,10 @@ mod daemon {
                 let _ = set_property(WRITEBACK_PROPERTY, "0");
             }
             let backing_after = backing_stat().unwrap_or(backing_before);
+            let after = zram_stat().unwrap_or(before);
             let run = Run {
                 before,
-                after: zram_stat().unwrap_or(before),
+                after,
                 backing_before,
                 backing_after,
                 took: began.elapsed(),
@@ -1286,6 +1468,7 @@ mod daemon {
                 router.disk_written_elsewhere();
             }
             let day = writeback.wrote(run.written_pages(), &backing_after);
+            writeback.ran(&after, io());
             if let Err(why) = set_property(WRITEBACK_DAY_PROPERTY, &day.to_property()) {
                 say!("could not keep what the zram writeback wrote today: {why}");
             }
@@ -1407,7 +1590,12 @@ mod daemon {
                 };
                 say!("memory pressure: the kernel wakes the daemon on a stall ({armed} on /proc/pressure/memory)");
                 let mut events = KernelEvents::new(trigger, exits);
-                watch(&mut events, |sample| router.to_host(sample.frame()));
+                watch(&mut events, |sample| {
+                    router.to_host(sample.frame());
+                    // A stall or an app's exit moved the guest's memory: the reclaim and the
+                    // writeback look again.
+                    router.memory_changed();
+                });
                 say!("memory pressure: the kernel took the stall trigger away; sampling every {} s instead", dsa_guest_channeld::pressure::SAMPLE_INTERVAL.as_secs());
             }
             Err(error) => say!(
