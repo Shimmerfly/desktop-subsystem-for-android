@@ -81,6 +81,7 @@ INTENT D33이 허물기로 한 경계를 하나씩 줄인다. 순서는 소유�
 | Q18 | WebAssembly 호스트가 항상 켜져 있지 못하는 것을 받아들일지, 받아들이면 그 호스트의 목표는 무엇인지 | RESEARCH R76, INTENT D33 |
 | Q19 | WebAssembly에서 Vulkan을 WebGPU 위에서 실행하는 것이 D4에 맞는지 | RESEARCH R76, INTENT D4 |
 | Q20 | Android, iOS, WebAssembly 호스트와 폰 VM 백엔드(D26)의 순서 | RESEARCH R76 |
+| Q21 | 쉬는 VM 비우기에 이벤트를 하나 더할지: Doze 중 알람이나 푸시로 깨어난 게스트가 이미 가진 메모리만 만지고 다시 가라앉을 때는 메모리 반환 보고도 Doze 변화도 없어, 그동안 만진 페이지가 다음 이벤트까지 호스트 RAM에 남는다. 게스트의 `android.system.suspend`가 잡힌 wake lock이 없어지는 순간을 호스트에 알리면 이 경우도 이벤트로 비운다. PC 측정(10분 평균)에서 이 경우가 남기는 크기를 보고 정한다 | SPEC NFR-1 |
 
 ## 지난 마일스톤
 
