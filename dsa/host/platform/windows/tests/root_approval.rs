@@ -19,6 +19,7 @@ use dsa_host_windows::root_approval::{
 };
 use dsa_host_windows::ui_language::UiLanguage;
 use dsa_transport::local::{self, Peer};
+use dsa_transport::TransportError;
 
 /// A window program that ends with `code` after `after`, or runs until it is ended.
 struct FakeProgram {
@@ -399,29 +400,70 @@ fn named(sid: &str) -> String {
     }
 }
 
-/// Delivers `said` on the pipe as `peer`, and returns what the service read.
-fn delivered_as(peer: Peer, said: Vec<u8>) -> Result<Delivered, PromptAnswer> {
-    let (mut listener, connector) = local::pair();
+/// Delivers `said` on the pipe as `peer`, and returns what the service read within `limit`.
+///
+/// The client speaks before the service looks, as a pipe keeps what a client wrote until it is
+/// read. The order is then fixed: no client thread races the service, which may turn a client
+/// away before it would have spoken. The client hears [`RECEIVED`] exactly when the service
+/// took the delivery, and otherwise finds the pipe closed.
+fn delivered_as(peer: Peer, said: Vec<u8>, limit: Duration) -> Result<Delivered, PromptAnswer> {
+    let (mut listener, mut connector) = local::pair();
     let pipe = secret();
-    let sender = {
-        let mut connector = connector.clone();
-        thread::spawn(move || {
-            let mut client = connector.connect_as(peer).unwrap();
-            client.send(&said).unwrap();
-            let _ = client.recv(Some(Duration::from_secs(5)));
-        })
-    };
+    let mut client = connector.connect_as(peer).unwrap();
+    client.send(&said).unwrap();
     let mut program = FakeProgram::running();
     let got = wait_for_delivery(
         &mut listener,
         pipe.as_bytes(),
         &mut program,
-        Duration::from_secs(5),
+        limit,
         &|peer| peer.administrator,
     );
-    sender.join().unwrap();
-    drop(connector);
+    // The service has answered or closed the pipe by the time it returns.
+    let heard = client.recv(Some(Duration::ZERO));
+    if got.is_ok() {
+        assert_eq!(
+            heard.as_deref(),
+            Ok(RECEIVED),
+            "the client is told it arrived"
+        );
+    } else {
+        assert_eq!(
+            heard,
+            Err(TransportError::Closed),
+            "the client is turned away"
+        );
+    }
     got
+}
+
+#[test]
+fn fr35_a_client_without_administrator_rights_is_turned_away_unread() {
+    // The service closes the pipe of a client Windows does not call an administrator without
+    // reading it, whenever that client speaks. One that writes only afterwards finds the pipe
+    // closed, and nothing it could have said approves.
+    let pipe = secret();
+    let (mut listener, mut connector) = local::pair();
+    let mut late = connector
+        .connect_as(Peer {
+            user: SESSION_USER.into(),
+            administrator: false,
+        })
+        .unwrap();
+    let mut program = FakeProgram::running();
+    let got = wait_for_delivery(
+        &mut listener,
+        pipe.as_bytes(),
+        &mut program,
+        Duration::from_millis(400),
+        &|peer| peer.administrator,
+    );
+    assert_eq!(got, Err(PromptAnswer::TimedOut));
+    assert_eq!(
+        late.send(&[pipe.as_bytes(), NO_DIALOG].concat()),
+        Err(TransportError::Closed)
+    );
+    assert_eq!(late.recv(Some(Duration::ZERO)), Err(TransportError::Closed));
 }
 
 #[test]
@@ -434,6 +476,7 @@ fn fr35_the_elevated_tokens_account_decides_whether_the_owner_is_checked() {
             administrator: true,
         },
         pipe.as_bytes().to_vec(),
+        Duration::from_secs(5),
     )
     .unwrap();
     assert_eq!(own.sid, SESSION_USER);
@@ -446,7 +489,12 @@ fn fr35_the_elevated_tokens_account_decides_whether_the_owner_is_checked() {
 
     // Another administrator's credentials: the elevated token is theirs, so the owner check
     // follows, and both accounts are named.
-    let other = delivered_as(administrator(), pipe.as_bytes().to_vec()).unwrap();
+    let other = delivered_as(
+        administrator(),
+        pipe.as_bytes().to_vec(),
+        Duration::from_secs(5),
+    )
+    .unwrap();
     let approval = admin_approval(&other, SESSION_USER, &named);
     assert!(approval.needs_owner_check());
     assert_eq!(approval.approver_shown(), "PC\\admin (S-1-5-21-1-2-3-500)");
@@ -463,6 +511,7 @@ fn fr35_with_uac_off_the_approval_says_no_dialog_was_shown() {
             administrator: true,
         },
         said,
+        Duration::from_secs(5),
     )
     .unwrap();
     assert!(delivered.no_dialog);
@@ -470,15 +519,16 @@ fn fr35_with_uac_off_the_approval_says_no_dialog_was_shown() {
     assert_eq!(approval.approver, Approver::NoDialog);
     // No dialog means the owner check is the one check.
     assert!(approval.needs_owner_check());
-    // Without administrator rights, saying it approves nothing.
+    // Without administrator rights, saying it approves nothing: the wait runs to its limit.
     let refused = delivered_as(
         Peer {
             user: SESSION_USER.into(),
             administrator: false,
         },
         [pipe.as_bytes(), NO_DIALOG].concat(),
+        Duration::from_millis(400),
     );
-    assert!(refused.is_err());
+    assert_eq!(refused, Err(PromptAnswer::TimedOut));
 }
 
 #[test]
@@ -624,6 +674,7 @@ fn fr35_silent_elevation_asks_the_owner_check() {
             administrator: true,
         },
         pipe.as_bytes().to_vec(),
+        Duration::from_secs(5),
     )
     .unwrap();
     let silent = admin_approval_with(
@@ -654,7 +705,12 @@ fn fr35_silent_elevation_asks_the_owner_check() {
 
     // Another administrator's password typed for a standard user went through a dialog of its
     // own, so it stays that account's, and the owner check follows as it always does.
-    let other = delivered_as(administrator(), pipe.as_bytes().to_vec()).unwrap();
+    let other = delivered_as(
+        administrator(),
+        pipe.as_bytes().to_vec(),
+        Duration::from_secs(5),
+    )
+    .unwrap();
     let theirs = admin_approval_with(
         &other,
         SESSION_USER,
