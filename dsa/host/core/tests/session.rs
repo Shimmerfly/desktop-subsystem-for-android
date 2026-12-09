@@ -25,8 +25,8 @@ use dsa_host_core::power::{PowerHub, PowerState};
 use dsa_host_core::power_hints::{mode, PowerHint};
 use dsa_host_core::print::{Duplex, PrintEvent, PrintLayout, PrintOutcome, PrintRequest};
 use dsa_host_core::session::{
-    BackgroundRequest, BootProblem, GuestLauncher, GuestPower, GuestStall, MemoryResizer, Session,
-    SessionConfig, SessionError, SessionEvent, SessionState, StopReason,
+    BackgroundRequest, BootProblem, GuestIdleEvent, GuestLauncher, GuestPower, GuestStall,
+    MemoryResizer, Session, SessionConfig, SessionError, SessionEvent, SessionState, StopReason,
 };
 use dsa_host_core::tasks::{Bounds, StatusBarAppearance, Task, TaskEvent, TaskRequest};
 use dsa_host_core::widgets::{self, Placement, Widget, WidgetEvent, WidgetSize};
@@ -2502,6 +2502,65 @@ fn fr10_with_every_window_closed_the_session_dozes_once_the_guest_is_idle() {
     assert_eq!(session.state(), SessionState::Active);
     send_body(&mut agent, device_idle(true));
     assert!(session.wait_for(SessionState::Dozing, WAIT));
+}
+
+#[test]
+fn nfr1_the_session_tells_the_idle_vm_trim_when_the_guest_settles() {
+    let (session, mut agent, _launcher) = lifecycle_session(None);
+    let watch = session.watch_guest_idle();
+    assert!(!watch.deep_idle);
+    let next = |watch: &dsa_host_core::session::GuestIdleWatch| {
+        watch
+            .events
+            .recv_timeout(WAIT)
+            .expect("the guest's word on its idleness")
+    };
+
+    // The guest dozes; the session is Dozing by the time the watch hears of it.
+    dozing(&session, &mut agent);
+    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(true));
+    assert_eq!(session.state(), SessionState::Dozing);
+
+    // A maintenance window, and its end.
+    send_body(&mut agent, device_idle(false));
+    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(false));
+    send_body(&mut agent, device_idle(true));
+    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(true));
+    // A watch that begins now finds the device in deep idle.
+    assert!(session.watch_guest_idle().deep_idle);
+
+    // The control daemon reports its memory, as it does after giving some back.
+    send_body(
+        &mut agent,
+        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
+            mem_total_kb: 1_572_864,
+            mem_available_kb: 1_048_576,
+            stall_centipercent: 50,
+        }),
+    );
+    assert_eq!(
+        next(&watch),
+        GuestIdleEvent::MemoryReported { stall_percent: 0.5 }
+    );
+
+    // An alarm woke the guest in deep idle, and the agent says the wake ended there: once per
+    // message, and the session stays Dozing.
+    send_body(
+        &mut agent,
+        Body::DozeWakeEnded(dsa_protocol::control::DozeWakeEnded {}),
+    );
+    assert_eq!(next(&watch), GuestIdleEvent::DozeWakeEnded);
+    assert_eq!(session.state(), SessionState::Dozing);
+
+    // A window is shown: the screen comes on, and the device is out of deep idle at once.
+    session
+        .request(TaskRequest::WindowsShown { shown: true })
+        .expect("the word is taken");
+    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(false));
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    // The agent's own word that it left deep idle changes nothing more.
+    send_body(&mut agent, device_idle(false));
+    assert!(watch.events.recv_timeout(DOZE_DELAY).is_err());
 }
 
 #[test]

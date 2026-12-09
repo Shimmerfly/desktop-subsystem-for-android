@@ -62,6 +62,17 @@ class FakePower : DevicePower {
         onIdle = onChange
     }
 
+    private var onWakeEnded: (() -> Unit)? = null
+
+    override fun listenDozeWakeEnded(onEnded: () -> Unit) {
+        onWakeEnded = onEnded
+    }
+
+    /** The power manager let go of the last wake lock of a wake that began in deep idle. */
+    fun dozeWakeEnded() {
+        onWakeEnded?.invoke()
+    }
+
     val times = mutableListOf<Long>()
 
     override fun setTime(unixTimeMillis: Long) {
@@ -200,6 +211,29 @@ class LifecycleTest {
         power.idleChanged(true)
         scheduler.runDue()
         assertEquals(listOf(true, false, true), idleReports())
+    }
+
+    @Test
+    fun nfr1_each_wake_that_ends_in_doze_is_told_to_the_host_once() {
+        started()
+        screen(false)
+        fun wakesEnded() = daemon.sentMessages().count { it.hasDozeWakeEnded() }
+
+        // No wake, nothing told.
+        scheduler.runDue()
+        assertEquals(0, wakesEnded())
+
+        // Two alarms, each ending its wake: one message each, on the agent's thread.
+        power.dozeWakeEnded()
+        assertEquals(0, wakesEnded())
+        scheduler.runDue()
+        assertEquals(1, wakesEnded())
+        power.dozeWakeEnded()
+        scheduler.runDue()
+        assertEquals(2, wakesEnded())
+
+        // Nothing else is said for it: the Doze the host knows of stays as it was.
+        assertEquals(listOf(true), idleReports())
     }
 
     @Test

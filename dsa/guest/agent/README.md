@@ -105,8 +105,12 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   deep idle (the `deviceidle force-idle deep` shell command). `ScreenState` on lets the
   device out (`deviceidle unforce`) and wakes it (`PowerManager.wakeUp`). The agent reports
   each change of the deep idle state (`DeviceIdle`), from which the host knows the guest
-  is dozing. A new connection turns a screen left off back on, since the host takes the
-  screen to be on.
+  is dozing. When an alarm or a push wakes the guest in deep idle, the guest's power manager
+  (framework patch 0029) tells the agent the moment the last wake lock of that wake is gone,
+  with a broadcast only a holder of `DEVICE_POWER` receives, and the agent tells the host
+  (`DozeWakeEnded`), once per wake. With no app window open, the host then takes back the
+  memory the wake read again. A new connection turns a screen left off back on, since the
+  host takes the screen to be on.
 - **Clipboard.** Text copied on the host arrives as `ClipboardText` and becomes the primary
   clip; text copied in the guest goes to the host the same way. The agent reads the
   clipboard as the guest's default input method, which Android 10 and later allow whichever

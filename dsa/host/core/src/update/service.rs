@@ -1274,6 +1274,9 @@ impl UserAndroid for UpdatingAndroid {
     fn window_manager_watching(&self, watching: bool) {
         UserAndroid::window_manager_watching(&*self.session, watching)
     }
+    fn watch_guest_idle(&self) -> Option<crate::session::GuestIdleWatch> {
+        UserAndroid::watch_guest_idle(&*self.session)
+    }
     fn watch_log(&self, filter: crate::guest_log::LogFilter) -> Option<crate::guest_log::LogWatch> {
         UserAndroid::watch_log(&*self.session, filter)
     }

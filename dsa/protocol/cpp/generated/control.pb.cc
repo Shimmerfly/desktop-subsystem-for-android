@@ -1189,6 +1189,18 @@ struct DeviceIdleDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 DeviceIdleDefaultTypeInternal _DeviceIdle_default_instance_;
+PROTOBUF_CONSTEXPR DozeWakeEnded::DozeWakeEnded(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_._cached_size_)*/{}} {}
+struct DozeWakeEndedDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR DozeWakeEndedDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~DozeWakeEndedDefaultTypeInternal() {}
+  union {
+    DozeWakeEnded _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 DozeWakeEndedDefaultTypeInternal _DozeWakeEnded_default_instance_;
 PROTOBUF_CONSTEXPR DevicePortListening::DevicePortListening(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.port_)*/0u
@@ -28675,6 +28687,154 @@ void DeviceIdle::InternalSwap(DeviceIdle* other) {
 
 std::string DeviceIdle::GetTypeName() const {
   return "dsa.control.v1.DeviceIdle";
+}
+
+
+// ===================================================================
+
+class DozeWakeEnded::_Internal {
+ public:
+};
+
+DozeWakeEnded::DozeWakeEnded(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.DozeWakeEnded)
+}
+DozeWakeEnded::DozeWakeEnded(const DozeWakeEnded& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  DozeWakeEnded* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.DozeWakeEnded)
+}
+
+inline void DozeWakeEnded::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      /*decltype(_impl_._cached_size_)*/{}
+  };
+}
+
+DozeWakeEnded::~DozeWakeEnded() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.DozeWakeEnded)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void DozeWakeEnded::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+}
+
+void DozeWakeEnded::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void DozeWakeEnded::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.DozeWakeEnded)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* DozeWakeEnded::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* DozeWakeEnded::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.DozeWakeEnded)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.DozeWakeEnded)
+  return target;
+}
+
+size_t DozeWakeEnded::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.DozeWakeEnded)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void DozeWakeEnded::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const DozeWakeEnded*>(
+      &from));
+}
+
+void DozeWakeEnded::MergeFrom(const DozeWakeEnded& from) {
+  DozeWakeEnded* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.DozeWakeEnded)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void DozeWakeEnded::CopyFrom(const DozeWakeEnded& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.DozeWakeEnded)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool DozeWakeEnded::IsInitialized() const {
+  return true;
+}
+
+void DozeWakeEnded::InternalSwap(DozeWakeEnded* other) {
+  using std::swap;
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+}
+
+std::string DozeWakeEnded::GetTypeName() const {
+  return "dsa.control.v1.DozeWakeEnded";
 }
 
 
@@ -88620,6 +88780,7 @@ class Envelope::_Internal {
   static const ::dsa::control::v1::AddonImageRead& addon_image_read(const Envelope* msg);
   static const ::dsa::control::v1::AddonImagePart& addon_image_part(const Envelope* msg);
   static const ::dsa::control::v1::DeviceIdle& device_idle(const Envelope* msg);
+  static const ::dsa::control::v1::DozeWakeEnded& doze_wake_ended(const Envelope* msg);
   static const ::dsa::control::v1::HostMemory& host_memory(const Envelope* msg);
   static const ::dsa::control::v1::HostSleep& host_sleep(const Envelope* msg);
   static const ::dsa::control::v1::GuestSleepReady& guest_sleep_ready(const Envelope* msg);
@@ -89056,6 +89217,10 @@ Envelope::_Internal::addon_image_part(const Envelope* msg) {
 const ::dsa::control::v1::DeviceIdle&
 Envelope::_Internal::device_idle(const Envelope* msg) {
   return *msg->_impl_.body_.device_idle_;
+}
+const ::dsa::control::v1::DozeWakeEnded&
+Envelope::_Internal::doze_wake_ended(const Envelope* msg) {
+  return *msg->_impl_.body_.doze_wake_ended_;
 }
 const ::dsa::control::v1::HostMemory&
 Envelope::_Internal::host_memory(const Envelope* msg) {
@@ -90736,6 +90901,21 @@ void Envelope::set_allocated_device_idle(::dsa::control::v1::DeviceIdle* device_
     _impl_.body_.device_idle_ = device_idle;
   }
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.device_idle)
+}
+void Envelope::set_allocated_doze_wake_ended(::dsa::control::v1::DozeWakeEnded* doze_wake_ended) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (doze_wake_ended) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(doze_wake_ended);
+    if (message_arena != submessage_arena) {
+      doze_wake_ended = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, doze_wake_ended, submessage_arena);
+    }
+    set_has_doze_wake_ended();
+    _impl_.body_.doze_wake_ended_ = doze_wake_ended;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.doze_wake_ended)
 }
 void Envelope::set_allocated_host_memory(::dsa::control::v1::HostMemory* host_memory) {
   ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
@@ -93979,6 +94159,11 @@ Envelope::Envelope(const Envelope& from)
           from._internal_device_idle());
       break;
     }
+    case kDozeWakeEnded: {
+      _this->_internal_mutable_doze_wake_ended()->::dsa::control::v1::DozeWakeEnded::MergeFrom(
+          from._internal_doze_wake_ended());
+      break;
+    }
     case kHostMemory: {
       _this->_internal_mutable_host_memory()->::dsa::control::v1::HostMemory::MergeFrom(
           from._internal_host_memory());
@@ -95353,6 +95538,12 @@ void Envelope::clear_body() {
     case kDeviceIdle: {
       if (GetArenaForAllocation() == nullptr) {
         delete _impl_.body_.device_idle_;
+      }
+      break;
+    }
+    case kDozeWakeEnded: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.doze_wake_ended_;
       }
       break;
     }
@@ -96850,6 +97041,14 @@ const char* Envelope::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
       case 46:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 114)) {
           ptr = ctx->ParseMessage(_internal_mutable_tasks_shown(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;
+      case 47:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 122)) {
+          ptr = ctx->ParseMessage(_internal_mutable_doze_wake_ended(), ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -98885,6 +99084,13 @@ uint8_t* Envelope::_InternalSerialize(
         _Internal::tasks_shown(this).GetCachedSize(), target, stream);
   }
 
+  // .dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;
+  if (_internal_has_doze_wake_ended()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(47, _Internal::doze_wake_ended(this),
+        _Internal::doze_wake_ended(this).GetCachedSize(), target, stream);
+  }
+
   // .dsa.control.v1.OpenLink open_link = 50;
   if (_internal_has_open_link()) {
     target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
@@ -100841,6 +101047,13 @@ size_t Envelope::ByteSizeLong() const {
           *_impl_.body_.device_idle_);
       break;
     }
+    // .dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;
+    case kDozeWakeEnded: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.doze_wake_ended_);
+      break;
+    }
     // .dsa.control.v1.HostMemory host_memory = 43;
     case kHostMemory: {
       total_size += 2 +
@@ -102532,6 +102745,11 @@ void Envelope::MergeFrom(const Envelope& from) {
           from._internal_device_idle());
       break;
     }
+    case kDozeWakeEnded: {
+      _this->_internal_mutable_doze_wake_ended()->::dsa::control::v1::DozeWakeEnded::MergeFrom(
+          from._internal_doze_wake_ended());
+      break;
+    }
     case kHostMemory: {
       _this->_internal_mutable_host_memory()->::dsa::control::v1::HostMemory::MergeFrom(
           from._internal_host_memory());
@@ -103837,6 +104055,10 @@ Arena::CreateMaybeMessage< ::dsa::control::v1::ShareResult >(Arena* arena) {
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::DeviceIdle*
 Arena::CreateMaybeMessage< ::dsa::control::v1::DeviceIdle >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::DeviceIdle >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::DozeWakeEnded*
+Arena::CreateMaybeMessage< ::dsa::control::v1::DozeWakeEnded >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::DozeWakeEnded >(arena);
 }
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::DevicePortListening*
 Arena::CreateMaybeMessage< ::dsa::control::v1::DevicePortListening >(Arena* arena) {

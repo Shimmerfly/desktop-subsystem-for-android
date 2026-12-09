@@ -3,17 +3,44 @@
 //! While a user's Android has no app window open, the guest keeps running (push messages,
 //! alarms and sync go on as before), but it touches little of its memory. The host still keeps
 //! all of what the guest once touched in RAM: an operating system takes a process's pages out of
-//! RAM only when it runs short. So every minute while no app window is open, the host empties
-//! the VM process's working set. What the guest touches again comes straight back (from RAM when
-//! the host has not written it out yet, from the page file when it has); what it does not touch
-//! goes to the page file and leaves the RAM to the rest of the host. On the owner's PC
-//! (1.0.1-dev.39) this took an idle VM from about 400 MiB to 135 MiB on average over ten minutes,
-//! and Settings opened right after a trim showed its first frame no later than without one.
+//! RAM only when it runs short. So the host empties the VM process's working set once the guest
+//! has settled, and again each time the guest says it has settled after touching its memory
+//! again. What the guest touches again comes straight back (from RAM when the host has not
+//! written it out yet, from the page file when it has); what it does not goes to the page file
+//! and leaves the RAM to the rest of the host.
+//!
+//! Nothing here runs on a period. A guest that has said nothing since the last trim has touched
+//! nothing worth a trim, so with no word from it nothing is emptied again, and the thread sleeps.
+//! The guest settles, as the trims hear it ([`TrimCause`]):
+//!
+//! - Its device goes into deep idle (Doze), as its agent says: once its screen is off after the
+//!   last window closed, and again each time a maintenance window of Doze (deferred jobs and
+//!   syncs) ends.
+//! - While it is in deep idle, its control daemon reports its memory calm. It does so after each
+//!   thing that gave memory back: its own reclaims and trims, an app's processes ending, an app
+//!   that a push or an alarm woke in the background paged back out to zram, a zram writeback
+//!   run. A report during a maintenance window, or while tasks wait on memory, is not one: the
+//!   guest is still at work.
+//! - While it is in deep idle, a wake that an alarm or a push began there ends: the guest's power
+//!   manager let go of the last wake lock, as its agent says. The wake may have read back memory
+//!   the host had taken without giving any back, so neither of the above would say it.
+//! - It is frozen.
+//!
+//! The first trim after the last window closes waits for the first of these. The guest gives
+//! back what it can by itself first (the closed app's processes end, its reclaim runs, and at
+//! Doze the agent ends the cached apps), and what it frees then reaches the host as free pages,
+//! which the host drops without writing anything; a trim before that would write those pages to
+//! the page file only for the guest to free them a moment later.
+//!
+//! On the owner's PC (1.0.1-dev.39) a trim every minute took an idle VM from about 400 MiB to
+//! 135 MiB on average over ten minutes, and Settings opened right after a trim showed its first
+//! frame no later than without one. One trim alone came back to about 260 MiB within five
+//! minutes: what the guest touched after it.
 //!
 //! - [`IdleVmTrim`] decides for one boot of one VM: when to empty its working set, and what the
 //!   log says of it.
 //! - [`IdleVmTrims`] follows every user's Android: whether it runs, whether any of its app windows
-//!   is open, and which VM it runs in.
+//!   is open, what its guest says, and which VM it runs in.
 //! - [`run`] drives it on a thread of the service's own.
 //!
 //! The platform supplies [`VmWorkingSet`]: what the VM's process holds in RAM, how much the host
@@ -22,39 +49,19 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::mpsc::TryRecvError;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use dsa_transport::Stop;
 
 use crate::host_api::{UserAndroid, UserAndroids};
 use crate::memory::mib;
 use crate::queue::Bell;
-use crate::session::SessionState;
+use crate::session::{GuestIdleEvent, GuestIdleWatch, SessionState};
 use crate::tasks::{TaskEvent, TaskWatch};
 
-/// How long Android must have had no app window open, while running and ready, before the first
-/// trim. The guest gives back what it can by itself first, and what it frees then reaches the
-/// host as free pages, which the host drops without writing anything; a trim before that would
-/// write those pages to the page file only for the guest to free them a moment later. After the
-/// last window closes, the agent ends the closed app's processes within about 4 s, the control
-/// daemon's idle reclaim runs on its next look (every 5 s) and takes up to 15 s, free page
-/// reporting hands the freed pages over a second later, the guest's screen goes off and it dozes
-/// after 30 s, and the agent ends cached processes that have been idle for 30 s on its next look
-/// (every 15 s), so by 45 s. A minute is past all of them.
-pub const IDLE_VM_TRIM_SETTLE: Duration = Duration::from_secs(60);
-
-/// How often the VM's working set is emptied while no app window is open: what the guest touched
-/// since the trim before is what stays in RAM. On the owner's PC a trim every minute kept an idle
-/// VM at 135 MiB on average over ten minutes; one trim alone came back to about 260 MiB within
-/// five.
-pub const IDLE_VM_TRIM_INTERVAL: Duration = Duration::from_secs(60);
-
-/// How often the VM's memory in RAM is looked at while the trims run, for the average the summary
-/// line gives. A look is one process counter.
-pub const IDLE_VM_LOOK_INTERVAL: Duration = Duration::from_secs(10);
-
-/// How often the log sums up the trims while they run: as often as the memory log.
-pub const IDLE_VM_SUMMARY_INTERVAL: Duration = crate::memory::LOG_INTERVAL;
+/// A memory report from the guest whose stall share is under this, in percent, says the guest
+/// is calm. It is where the guest's control daemon itself takes a stall to have died down.
+pub const CALM_STALL_PERCENT: f64 = 1.0;
 
 /// What the platform can tell about a VM's memory at one moment; `None` for what it cannot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -76,7 +83,8 @@ pub enum EmptyRefused {
     /// This host has no way to take another process's memory out of RAM, and why. It is said once
     /// and not tried again.
     Unsupported(String),
-    /// It has one, but it did not work this time, and why. It is tried again a minute later.
+    /// It has one, but it did not work this time, and why. It is tried again the next time the
+    /// guest settles.
     Failed(String),
 }
 
@@ -112,10 +120,40 @@ impl VmActivity {
     }
 }
 
-/// The last trim of a VM: when, and what the VM held in RAM just before and just after, in KiB.
+/// What said the guest had settled, so its VM's working set was emptied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrimCause {
+    /// The guest's device went into deep idle (Doze), or back into it after a maintenance
+    /// window.
+    Doze,
+    /// The guest's control daemon reported its memory calm while the guest was in deep idle,
+    /// after something gave memory back.
+    GaveBack,
+    /// A wake that began while the guest's device was in deep idle (an alarm, a push) ended
+    /// there.
+    WakeEnded,
+    /// The guest was frozen.
+    Frozen,
+}
+
+impl TrimCause {
+    /// The cause, for the trim's log line.
+    fn said(self) -> &'static str {
+        match self {
+            TrimCause::Doze => "the guest went into Doze",
+            TrimCause::GaveBack => "the guest gave memory back",
+            TrimCause::WakeEnded => "a wake in Doze ended",
+            TrimCause::Frozen => "the guest was frozen",
+        }
+    }
+}
+
+/// The last trim of a VM: when, why, and what the VM held in RAM just before and just after, in
+/// KiB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LastTrim {
     pub at: Instant,
+    pub cause: TrimCause,
     pub before_kb: Option<u64>,
     pub after_kb: Option<u64>,
 }
@@ -125,6 +163,7 @@ pub struct LastTrim {
 #[derive(Debug, Clone, Copy)]
 struct OpenTrim {
     at: Instant,
+    cause: TrimCause,
     before_kb: Option<u64>,
     after_kb: Option<u64>,
     paged_out_kb: Option<u64>,
@@ -146,9 +185,10 @@ impl OpenTrim {
     /// as `look` found it.
     fn line(&self, now: Instant, look: VmMemoryLook, ended_by: &str) -> String {
         format!(
-            "idle VM trim: emptying the VM's working set took its memory in RAM from {} to {} \
-             MiB; in the {} s until {ended_by}, it came back to {} MiB and the host wrote {} MiB \
-             to its page file (counted for all of the host's processes)",
+            "idle VM trim: after {}, emptying the VM's working set took its memory in RAM from {} \
+             to {} MiB; in the {} s until {ended_by}, it came back to {} MiB and the host wrote \
+             {} MiB to its page file (counted for all of the host's processes)",
+            self.cause.said(),
             show_mib(self.before_kb),
             show_mib(self.after_kb),
             now.saturating_duration_since(self.at).as_secs(),
@@ -158,109 +198,104 @@ impl OpenTrim {
     }
 }
 
-/// What the trims did since the last summary line.
+/// What the trims did in one stretch with no app window open, for the line that sums it up when
+/// it ends.
 #[derive(Debug, Clone, Default)]
-struct Period {
+struct Stretch {
     started: Option<Instant>,
     first_paged_out_kb: Option<u64>,
     last_paged_out_kb: Option<u64>,
-    trims: u32,
+    /// Trims after the guest went into Doze, after it gave memory back, after a wake in Doze
+    /// ended, after it was frozen.
+    doze: u32,
+    gave_back: u32,
+    wake_ended: u32,
+    frozen: u32,
     failures: u32,
-    looks: u32,
-    resident_sum_kb: u64,
-    least_kb: Option<u64>,
-    most_kb: Option<u64>,
 }
 
-impl Period {
-    /// Takes in a look at the VM while the trims run.
-    fn look(&mut self, now: Instant, look: VmMemoryLook) {
+impl Stretch {
+    /// A trim is tried at `now`, with the VM as `look` found it just before.
+    fn tried(&mut self, now: Instant, look: VmMemoryLook) {
         if self.started.is_none() {
             self.started = Some(now);
             self.first_paged_out_kb = look.paged_out_kb;
         }
-        if look.paged_out_kb.is_some() {
-            self.last_paged_out_kb = look.paged_out_kb;
-        }
-        if let Some(kb) = look.resident_kb {
-            self.looks += 1;
-            self.resident_sum_kb += kb;
-            self.least_kb = Some(self.least_kb.map_or(kb, |least| least.min(kb)));
-            self.most_kb = Some(self.most_kb.map_or(kb, |most| most.max(kb)));
-        }
+        self.seen(look);
     }
 
-    /// Takes in only the page file's count from a look taken after the trims stopped, so the
-    /// writes the last trim caused are in the summary and the average is not.
-    fn look_counters(&mut self, look: VmMemoryLook) {
+    /// The page file's count from a look after the trims.
+    fn seen(&mut self, look: VmMemoryLook) {
         if self.started.is_some() && look.paged_out_kb.is_some() {
             self.last_paged_out_kb = look.paged_out_kb;
         }
     }
 
-    fn due(&self, now: Instant) -> bool {
-        self.started
-            .is_some_and(|at| now.saturating_duration_since(at) >= IDLE_VM_SUMMARY_INTERVAL)
+    fn count(&mut self, cause: TrimCause) {
+        match cause {
+            TrimCause::Doze => self.doze += 1,
+            TrimCause::GaveBack => self.gave_back += 1,
+            TrimCause::WakeEnded => self.wake_ended += 1,
+            TrimCause::Frozen => self.frozen += 1,
+        }
     }
 
-    /// When the summary is due, while a period runs.
-    fn due_at(&self) -> Option<Instant> {
-        self.started.map(|at| at + IDLE_VM_SUMMARY_INTERVAL)
-    }
-
-    /// The summary line, if anything was tried since the last; the period starts again after it.
+    /// The summary line, if anything was tried in the stretch; the next stretch starts empty.
     fn close(&mut self, now: Instant) -> Option<String> {
-        let started = self.started?;
-        let line = (self.trims > 0 || self.failures > 0).then(|| {
-            let average = (self.looks > 0).then(|| self.resident_sum_kb / u64::from(self.looks));
-            let mut line = format!(
-                "idle VM trim: {} {} in {} s; the VM's memory in RAM averaged {} MiB ({} to {} \
-                 MiB, {} looks every {} s), and the host wrote {} MiB to its page file (counted \
-                 for all of the host's processes)",
-                self.trims,
-                if self.trims == 1 { "trim" } else { "trims" },
-                now.saturating_duration_since(started).as_secs(),
-                show_mib(average),
-                show_mib(self.least_kb),
-                show_mib(self.most_kb),
-                self.looks,
-                IDLE_VM_LOOK_INTERVAL.as_secs(),
-                show_mib(growth(self.first_paged_out_kb, self.last_paged_out_kb)),
-            );
-            if self.failures > 0 {
-                line.push_str(&format!("; {} failed", self.failures));
-            }
-            line
-        });
-        let last = self.last_paged_out_kb;
-        *self = Period::default();
-        // The next period counts the page file's writes on from where this one stopped.
-        self.last_paged_out_kb = last;
-        line
+        let stretch = std::mem::take(self);
+        let started = stretch.started?;
+        let trims = stretch.doze + stretch.gave_back + stretch.wake_ended + stretch.frozen;
+        if trims == 0 && stretch.failures == 0 {
+            return None;
+        }
+        let mut line = format!(
+            "idle VM trim: {trims} {} in {} s with no app window open ({} after the guest went \
+             into Doze, {} after it gave memory back, {} after a wake in Doze ended, {} after it \
+             was frozen); the host wrote {} MiB to its page file meanwhile (counted for all of \
+             the host's processes)",
+            if trims == 1 { "trim" } else { "trims" },
+            now.saturating_duration_since(started).as_secs(),
+            stretch.doze,
+            stretch.gave_back,
+            stretch.wake_ended,
+            stretch.frozen,
+            show_mib(growth(
+                stretch.first_paged_out_kb,
+                stretch.last_paged_out_kb
+            )),
+        );
+        if stretch.failures > 0 {
+            line.push_str(&format!("; {} failed", stretch.failures));
+        }
+        Some(line)
     }
 }
 
 /// Decides when the host empties the working set of one boot of one VM, and what the log says of
 /// it.
 ///
-/// Once Android has had no app window open for [`IDLE_VM_TRIM_SETTLE`], running and ready, the
-/// VM's working set is emptied, and again every [`IDLE_VM_TRIM_INTERVAL`] while that lasts. An
-/// app window that opens, shown or minimized, stops it at once, and so does Android leaving its
-/// running states; the wait starts again from the next time it is idle. Never while a window is
-/// open.
+/// While Android is running and ready with no app window open, the VM's working set is emptied
+/// once for each time the guest settles ([`TrimCause`]): its device goes into deep idle
+/// ([`IdleVmTrim::guest`] with [`GuestIdleEvent::DeepIdle`]), it reports its memory calm while in
+/// deep idle ([`GuestIdleEvent::MemoryReported`]), a wake that began in deep idle ends there
+/// ([`GuestIdleEvent::DozeWakeEnded`]), or it is frozen ([`IdleVmTrim::frozen`]).
+/// Nothing else empties it, and nothing waits for a time. An app window that opens, shown or
+/// minimized, stops it at once, and so does Android leaving its running states. Never while a
+/// window is open.
 ///
-/// Each trim has one log line: what the VM held in RAM just before and just after, and at the end
-/// of its stretch (the next trim, or what stopped the trims) what had come back and how much the
-/// host wrote to its page file meanwhile. Every [`IDLE_VM_SUMMARY_INTERVAL`] while the trims run,
-/// and when they stop, a summary line gives the average the VM held in RAM.
+/// Each trim has one log line: why it ran, what the VM held in RAM just before and just after,
+/// and at the end of its stretch (the next trim, or what stopped the trims) what had come back
+/// and how much the host wrote to its page file meanwhile. When the stretch with no window open
+/// ends, a line sums up its trims.
 #[derive(Debug, Clone)]
 pub struct IdleVmTrim {
     activity: VmActivity,
-    idle_since: Option<Instant>,
-    last_trim: Option<Instant>,
-    next_look: Option<Instant>,
+    /// Whether the guest's device is in deep idle, as it last said.
+    deep_idle: bool,
+    /// The trim the guest's word has made due.
+    due: Option<TrimCause>,
     open: Option<OpenTrim>,
-    period: Period,
+    stretch: Stretch,
     unsupported: Option<String>,
     /// A failure was logged in this idle stretch; the rest are counted in the summary.
     failure_told: bool,
@@ -274,35 +309,80 @@ impl Default for IdleVmTrim {
 }
 
 impl IdleVmTrim {
-    /// For a VM that has just been seen, not yet idle.
+    /// For a VM that has just been seen, not yet idle, whose device is not in deep idle.
     pub fn new() -> IdleVmTrim {
         IdleVmTrim {
             activity: VmActivity::NotReady,
-            idle_since: None,
-            last_trim: None,
-            next_look: None,
+            deep_idle: false,
+            due: None,
             open: None,
-            period: Period::default(),
+            stretch: Stretch::default(),
             unsupported: None,
             failure_told: false,
             last: None,
         }
     }
 
-    /// Takes in where the VM stands at `now`. Idle starts the wait for the first trim, unless it
-    /// already runs; anything else ends the trims at once.
-    pub fn set_activity(&mut self, activity: VmActivity, now: Instant) {
-        if activity == VmActivity::Idle {
-            if self.activity != VmActivity::Idle || self.idle_since.is_none() {
-                self.idle_since = Some(now);
-            }
-        } else {
-            self.idle_since = None;
-            self.last_trim = None;
-            self.next_look = None;
+    /// Takes in whether the guest's device is in deep idle when the VM is first seen. It makes no
+    /// trim due: only a change the guest reports does.
+    pub fn set_deep_idle(&mut self, deep_idle: bool) {
+        self.deep_idle = deep_idle;
+    }
+
+    /// Takes in where the VM stands. Becoming idle makes no trim due by itself: the guest settles
+    /// first. Anything else ends the trims at once.
+    pub fn set_activity(&mut self, activity: VmActivity) {
+        if activity != VmActivity::Idle {
+            self.due = None;
             self.failure_told = false;
         }
         self.activity = activity;
+    }
+
+    /// Takes in what the guest said. Going into deep idle makes a trim due, and so does a calm
+    /// report of its memory or the end of a wake while it is in deep idle, as long as no app
+    /// window is open. Words that come while a trim is already due add none. Leaving deep idle
+    /// (a maintenance window began) puts off a trim that was due until it ends.
+    pub fn guest(&mut self, event: GuestIdleEvent) {
+        match event {
+            GuestIdleEvent::DeepIdle(true) => {
+                if !self.deep_idle && self.activity == VmActivity::Idle {
+                    self.due = Some(TrimCause::Doze);
+                }
+                self.deep_idle = true;
+            }
+            GuestIdleEvent::DeepIdle(false) => {
+                self.deep_idle = false;
+                self.due = None;
+            }
+            GuestIdleEvent::MemoryReported { stall_percent } => {
+                if self.deep_idle
+                    && self.activity == VmActivity::Idle
+                    && stall_percent < CALM_STALL_PERCENT
+                    && self.due.is_none()
+                {
+                    self.due = Some(TrimCause::GaveBack);
+                }
+            }
+            GuestIdleEvent::DozeWakeEnded => {
+                if self.deep_idle && self.activity == VmActivity::Idle && self.due.is_none() {
+                    self.due = Some(TrimCause::WakeEnded);
+                }
+            }
+        }
+    }
+
+    /// The guest was frozen: nothing in it touches its memory until it thaws, so a trim is due
+    /// while no app window is open.
+    pub fn frozen(&mut self) {
+        if self.activity == VmActivity::Idle {
+            self.due = Some(TrimCause::Frozen);
+        }
+    }
+
+    /// Whether a trim is due, for [`IdleVmTrim::tick`].
+    pub fn due(&self) -> Option<TrimCause> {
+        self.due.filter(|_| self.unsupported.is_none())
     }
 
     /// The last trim, if this VM has had one.
@@ -315,95 +395,60 @@ impl IdleVmTrim {
         self.unsupported.as_deref()
     }
 
-    /// When [`IdleVmTrim::tick`] next has something to do, seen at `now`, while nothing about
-    /// the VM changes: the end of the settling time, the next look, the next trim or the next
-    /// summary. `None` when nothing is due until the VM's activity changes.
-    pub fn next_due(&self, now: Instant) -> Option<Instant> {
-        if self.activity != VmActivity::Idle || self.unsupported.is_some() {
-            return None;
-        }
-        let settled = self.idle_since? + IDLE_VM_TRIM_SETTLE;
-        if now < settled {
-            return Some(settled);
-        }
-        let look = self.next_look.unwrap_or(now);
-        let trim = self.last_trim.map_or(now, |at| at + IDLE_VM_TRIM_INTERVAL);
-        Some(
-            [Some(look), Some(trim), self.period.due_at()]
-                .into_iter()
-                .flatten()
-                .min()
-                .unwrap_or(now),
-        )
-    }
-
-    /// Does what is due at `now` to the VM `vm_id` through `vm`, and returns the log lines it
-    /// wrote. It looks at the VM only when something is due ([`IdleVmTrim::next_due`]).
+    /// Does what the VM's state and the guest's word have made due at `now` to the VM `vm_id`
+    /// through `vm`, and returns the log lines it wrote. It looks at the VM only for a trim or the
+    /// end of a stretch.
     pub fn tick(&mut self, now: Instant, vm_id: &str, vm: &dyn VmWorkingSet) -> Vec<String> {
         let mut lines = Vec::new();
         if self.activity != VmActivity::Idle {
             let ended_by = self.activity.ended_by();
             if let Some(open) = self.open.take() {
                 let look = vm.look(vm_id);
-                self.period.look_counters(look);
+                self.stretch.seen(look);
                 lines.push(open.line(now, look, ended_by));
             }
-            lines.extend(self.period.close(now));
+            lines.extend(self.stretch.close(now));
             return lines;
         }
-        let settled = self
-            .idle_since
-            .is_some_and(|since| now.saturating_duration_since(since) >= IDLE_VM_TRIM_SETTLE);
-        if !settled || self.unsupported.is_some() {
+        let Some(cause) = self.due() else {
             return lines;
+        };
+        self.due = None;
+        let before = vm.look(vm_id);
+        self.stretch.tried(now, before);
+        if let Some(open) = self.open.take() {
+            lines.push(open.line(now, before, VmActivity::Idle.ended_by()));
         }
-        // A summary that is due covers the trims before this moment, not the one due with it.
-        if self.period.due(now) {
-            lines.extend(self.period.close(now));
-        }
-        // The regular look comes before the trim, so the average is not taken just after one.
-        if self.next_look.is_none_or(|at| now >= at) {
-            self.next_look = Some(now + IDLE_VM_LOOK_INTERVAL);
-            self.period.look(now, vm.look(vm_id));
-        }
-        let due = self
-            .last_trim
-            .is_none_or(|at| now.saturating_duration_since(at) >= IDLE_VM_TRIM_INTERVAL);
-        if due {
-            self.last_trim = Some(now);
-            let before = vm.look(vm_id);
-            if let Some(open) = self.open.take() {
-                lines.push(open.line(now, before, VmActivity::Idle.ended_by()));
+        match vm.empty(vm_id) {
+            Ok(()) => {
+                let after = vm.look(vm_id);
+                self.stretch.count(cause);
+                self.open = Some(OpenTrim {
+                    at: now,
+                    cause,
+                    before_kb: before.resident_kb,
+                    after_kb: after.resident_kb,
+                    paged_out_kb: before.paged_out_kb.or(after.paged_out_kb),
+                });
+                self.last = Some(LastTrim {
+                    at: now,
+                    cause,
+                    before_kb: before.resident_kb,
+                    after_kb: after.resident_kb,
+                });
             }
-            match vm.empty(vm_id) {
-                Ok(()) => {
-                    let after = vm.look(vm_id);
-                    self.period.trims += 1;
-                    self.open = Some(OpenTrim {
-                        at: now,
-                        before_kb: before.resident_kb,
-                        after_kb: after.resident_kb,
-                        paged_out_kb: before.paged_out_kb.or(after.paged_out_kb),
-                    });
-                    self.last = Some(LastTrim {
-                        at: now,
-                        before_kb: before.resident_kb,
-                        after_kb: after.resident_kb,
-                    });
-                }
-                Err(EmptyRefused::Unsupported(why)) => {
-                    self.unsupported = Some(why);
-                }
-                Err(EmptyRefused::Failed(why)) => {
-                    self.period.failures += 1;
-                    if !self.failure_told {
-                        self.failure_told = true;
-                        lines.push(format!(
-                            "idle VM trim: emptying the VM's working set failed ({why}); it is \
-                             tried again every minute while no app window is open, and the \
-                             summary counts the failures"
-                        ));
-                    }
+            Err(EmptyRefused::Unsupported(why)) => {
+                self.unsupported = Some(why);
+            }
+            Err(EmptyRefused::Failed(why)) => {
+                self.stretch.failures += 1;
+                if !self.failure_told {
+                    self.failure_told = true;
+                    lines.push(format!(
+                        "idle VM trim: emptying the VM's working set failed ({why}); it is \
+                         tried again the next time the guest settles while no app window is \
+                         open, and the summary counts the failures"
+                    ));
                 }
             }
         }
@@ -486,15 +531,85 @@ impl OpenTasks {
     }
 }
 
+/// What one user's guest says about its idleness, from its watch.
+struct GuestWord {
+    watch: Option<GuestIdleWatch>,
+    /// Whether the guest's device is in deep idle, as of the last word taken in.
+    deep_idle: bool,
+    /// Rung at each word, for whoever waits for one.
+    changed: Option<Bell>,
+}
+
+impl GuestWord {
+    fn new(android: &dyn UserAndroid, changed: Option<Bell>) -> GuestWord {
+        let mut word = GuestWord {
+            watch: None,
+            deep_idle: false,
+            changed,
+        };
+        word.rewatch(android);
+        word
+    }
+
+    fn rewatch(&mut self, android: &dyn UserAndroid) {
+        self.watch = android.watch_guest_idle();
+        if let Some(watch) = &self.watch {
+            if let Some(changed) = &self.changed {
+                watch.events.ring(changed);
+            }
+            self.deep_idle = watch.deep_idle;
+        }
+    }
+
+    /// Whether the guest's device was in deep idle before the words that came since the last
+    /// call, and those words. A watch that ended is begun again; what was missed in between is
+    /// in its current state, not in words.
+    fn take(&mut self, android: &dyn UserAndroid) -> (bool, Vec<GuestIdleEvent>) {
+        let before = self.deep_idle;
+        let mut events = Vec::new();
+        let mut lost = self.watch.is_none();
+        if let Some(watch) = &self.watch {
+            loop {
+                match watch.events.try_recv() {
+                    Ok(event) => events.push(event),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        lost = true;
+                        break;
+                    }
+                }
+            }
+        }
+        for event in &events {
+            if let GuestIdleEvent::DeepIdle(idle) = event {
+                self.deep_idle = *idle;
+            }
+        }
+        if lost {
+            self.rewatch(android);
+        }
+        (before, events)
+    }
+}
+
+/// One user's Android, as the trims follow it.
+struct Followed {
+    tasks: OpenTasks,
+    guest: GuestWord,
+    /// Its state at the last look, so freezing is seen once.
+    state: Option<SessionState>,
+}
+
 /// Follows every user's Android and empties the working set of each VM that has no app window
 /// open, as [`IdleVmTrim`] decides.
 #[derive(Default)]
 pub struct IdleVmTrims {
     vms: HashMap<(String, String), IdleVmTrim>,
-    tasks: HashMap<String, OpenTasks>,
+    followed: HashMap<String, Followed>,
     /// The platform said it cannot, and the log has said so.
     unsupported: bool,
-    /// Rung at each change of a followed Android's tasks ([`IdleVmTrims::ring_on_change`]).
+    /// Rung at each change of a followed Android's tasks and at each word of its guest
+    /// ([`IdleVmTrims::ring_on_change`]).
     changed: Option<Bell>,
 }
 
@@ -504,19 +619,10 @@ impl IdleVmTrims {
     }
 
     /// Rings `bell` whenever an app window of an Android followed from now on opens or closes,
-    /// so the caller sleeps until then, or until [`IdleVmTrims::next_due`].
+    /// and whenever its guest says something about its idleness, so the caller sleeps until
+    /// then.
     pub fn ring_on_change(&mut self, bell: &Bell) {
         self.changed = Some(bell.clone());
-    }
-
-    /// When [`IdleVmTrims::tick`] next has something to do, seen at `now`, while no Android
-    /// changes: the earliest of every VM's [`IdleVmTrim::next_due`]. `None` when nothing is due
-    /// until one changes.
-    pub fn next_due(&self, now: Instant) -> Option<Instant> {
-        self.vms
-            .values()
-            .filter_map(|trim| trim.next_due(now))
-            .min()
     }
 
     /// Whether the platform has said it cannot empty a VM's working set; nothing is tried after.
@@ -524,8 +630,8 @@ impl IdleVmTrims {
         self.unsupported
     }
 
-    /// Does what is due at `now` for every user's Android in `androids`, through `vm`, and
-    /// returns the log lines, each after the user it is about.
+    /// Takes in every user's Android in `androids` at `now`, does what that has made due through
+    /// `vm`, and returns the log lines, each after the user it is about.
     pub fn tick(
         &mut self,
         androids: &dyn UserAndroids,
@@ -539,11 +645,18 @@ impl IdleVmTrims {
                 continue;
             };
             let changed = self.changed.clone();
-            let tasks = self
-                .tasks
+            let followed = self
+                .followed
                 .entry(user.clone())
-                .or_insert_with(|| OpenTasks::new(&*android, changed));
-            let any_open = tasks.any_open(&*android);
+                .or_insert_with(|| Followed {
+                    tasks: OpenTasks::new(&*android, changed.clone()),
+                    guest: GuestWord::new(&*android, changed),
+                    state: None,
+                });
+            let any_open = followed.tasks.any_open(&*android);
+            let (deep_idle_before, words) = followed.guest.take(&*android);
+            let froze = state == SessionState::Frozen && followed.state != Some(state);
+            followed.state = Some(state);
             let Some(vm_id) = android.vm_id() else {
                 continue;
             };
@@ -558,8 +671,19 @@ impl IdleVmTrims {
             };
             let key = (user.clone(), vm_id.clone());
             running.insert(key.clone());
-            let trim = self.vms.entry(key).or_default();
-            trim.set_activity(activity, now);
+            let trim = self.vms.entry(key).or_insert_with(|| {
+                let mut trim = IdleVmTrim::new();
+                trim.set_deep_idle(deep_idle_before);
+                trim
+            });
+            // Where the VM stands first, so the guest's word is weighed against it.
+            trim.set_activity(activity);
+            for word in words {
+                trim.guest(word);
+            }
+            if froze {
+                trim.frozen();
+            }
             if self.unsupported {
                 continue;
             }
@@ -585,7 +709,7 @@ impl IdleVmTrims {
             .collect();
         for key in gone {
             if let Some(mut trim) = self.vms.remove(&key) {
-                trim.set_activity(VmActivity::NotReady, now);
+                trim.set_activity(VmActivity::NotReady);
                 let (user, vm_id) = key;
                 lines.extend(
                     trim.tick(now, &vm_id, vm)
@@ -601,8 +725,9 @@ impl IdleVmTrims {
 /// Empties the working set of every idle VM of `androids` through `vm` until `stop` is set, as
 /// [`IdleVmTrims`] decides, and writes what it did to the service's log (standard error) after
 /// `build`. It runs on a thread of its own, until the platform says it cannot empty a working
-/// set at all. Between its looks it sleeps until an Android changes (its state or VM, or an app
-/// window opening or closing), the next thing due ([`IdleVmTrims::next_due`]), or the stop.
+/// set at all. Between its looks it sleeps, with no time limit, until an Android changes (its
+/// state or VM, an app window opening or closing, or its guest's word on its idleness), or the
+/// stop.
 pub fn run(androids: &dyn UserAndroids, vm: &dyn VmWorkingSet, build: &str, stop: &Stop) {
     let changed = Bell::new();
     androids.ring_on_change(&changed);
@@ -617,8 +742,7 @@ pub fn run(androids: &dyn UserAndroids, vm: &dyn VmWorkingSet, build: &str, stop
         if trims.unsupported() {
             break;
         }
-        let next = trims.next_due(Instant::now());
-        if !changed.wait_until(&mut seen, next) {
+        if !changed.wait(&mut seen) {
             break;
         }
     }
@@ -628,12 +752,13 @@ pub fn run(androids: &dyn UserAndroids, vm: &dyn VmWorkingSet, build: &str, stop
 
 #[cfg(test)]
 mod tests {
-    //! [`run`] once looked at every Android every second. It now sleeps until an Android changes,
-    //! something is due, or the stop.
+    //! [`run`] once looked at every Android every second, and then woke for a trim every minute.
+    //! It now sleeps until an Android changes or the stop.
 
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc};
     use std::thread;
+    use std::time::Duration;
 
     use super::*;
     use crate::host_api_conformance::FakeAndroids;
@@ -706,7 +831,7 @@ mod tests {
         assert_eq!(
             looks(&androids),
             1,
-            "the trims looked again while no Android changed and nothing was due"
+            "the trims looked again while no Android changed"
         );
 
         // A user's Android is made: the trims look at once.

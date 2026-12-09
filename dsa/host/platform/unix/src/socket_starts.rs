@@ -1,7 +1,9 @@
 //! What tells a client of the local API that the service has begun listening on its socket:
 //! the socket appearing in its folder, which the kernel reports (inotify on Linux, a kqueue
 //! vnode filter on the folder on macOS). A service binds its socket anew each time it starts,
-//! after removing one an earlier run left, so the name is created again with every start.
+//! under a name of its own, and renames it into place once it listens, over one an earlier run
+//! left ([`crate::socket::UnixLocalListener::bind`]): the name appears again with every start,
+//! and a client it wakes is never refused because the socket does not listen yet.
 //!
 //! While the socket's folder does not exist yet, the nearest folder above it that does is
 //! watched instead, for the next folder on the way being made; the next try then arms on the

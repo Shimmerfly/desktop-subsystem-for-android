@@ -115,7 +115,7 @@ use crate::print::{
     PrintRequest,
 };
 use crate::resize_trace::{self, detail_requested, ResizeTrace, DETAIL_ENV};
-use crate::session::{BackgroundRequest, Session, SessionError, SessionState};
+use crate::session::{BackgroundRequest, GuestIdleWatch, Session, SessionError, SessionState};
 use crate::settings::{Settings, SettingsStore};
 use crate::share::{ShareOutcome, ShareRequest};
 use crate::system_settings::SystemSettings;
@@ -243,6 +243,12 @@ pub trait UserAndroid: Send + Sync {
     /// the tasks. An Android that keeps the window manager running looks at it again then.
     fn window_manager_watching(&self, watching: bool) {
         let _ = watching;
+    }
+    /// Whether this Android's device is in deep idle (Doze) now, and from now on each change of
+    /// that and each report of its memory: what the idle VM trim waits on. `None` when this
+    /// Android does not tell.
+    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
+        None
     }
     /// Asks this Android to close a task or to launch an app.
     fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
@@ -1076,6 +1082,9 @@ impl UserAndroid for Session {
     }
     fn window_manager_watching(&self, watching: bool) {
         Session::window_manager_watching(self, watching)
+    }
+    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
+        Some(Session::watch_guest_idle(self))
     }
     fn watch_log(&self, filter: LogFilter) -> Option<LogWatch> {
         Some(Session::watch_log(self, filter))

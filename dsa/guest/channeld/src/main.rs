@@ -1233,10 +1233,12 @@ mod daemon {
             };
             let windows = router.task_packages();
             let now = start.elapsed();
+            let mut paged = false;
             for target in pageout.look(now, &looked, &windows) {
                 let resident = is_resident_service(&target.name);
                 match page_out(&target) {
                     Ok(done) => {
+                        paged = true;
                         pageout.paged(target.pid, done.after.rss_anon_kb);
                         // The wait grows while each wake reads back all a pageout took.
                         let wait = pageout
@@ -1285,6 +1287,11 @@ mod daemon {
                         return ControlFlow::Break(());
                     }
                 }
+            }
+            if paged {
+                // What woke settled and went back to zram: the host hears the memory that came
+                // free, and may empty the idle VM's working set of what the wake touched.
+                report_memory_now(&router);
             }
             ControlFlow::Continue(pageout.next_look(now))
         };
@@ -1493,6 +1500,9 @@ mod daemon {
                 // zram's backing disk is a file on the host's volume, beside the guest's disk:
                 // what the run wrote is room /data's reserve did not count.
                 router.disk_written_elsewhere();
+                // What it wrote left zram's memory: the host hears the memory that came free,
+                // and may empty the idle VM's working set of what the run read.
+                report_memory_now(&router);
             }
             let day = writeback.wrote(run.written_pages(), &backing_after);
             writeback.ran(&after, io());
@@ -1671,8 +1681,11 @@ mod daemon {
         sample_memory_pressure(&router);
     }
 
-    /// Reads the guest's memory now and reports it to the host: the reclaim calls it once it
-    /// has returned memory, the moment the host may take it back.
+    /// Reads the guest's memory now and reports it to the host: everything that returns memory
+    /// calls it once it has (the reclaim and the trim, an app closing, a pageout after a wake, a
+    /// zram writeback run), the moment the host may take it back. The host also takes such a
+    /// report, while the guest dozes with no app window open, as the guest having settled, and
+    /// empties the VM's working set of what it touched meanwhile.
     #[cfg(target_os = "android")]
     fn report_memory_now(router: &Router) {
         let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
@@ -1946,10 +1959,11 @@ mod daemon {
                 return 2;
             }
         };
-        // init gives the daemon CAP_DAC_OVERRIDE for one thing alone: the pageout thread opens
-        // each app process group's cpu.pressure, which is root's, to arm a CPU stall trigger.
-        // It is taken out of effect here, before any thread starts, so no thread writes past a
-        // file's mode; that thread puts it in effect only around each of those opens.
+        // init gives the daemon CAP_DAC_OVERRIDE for the apps' cgroups alone: the pageout thread
+        // opens each app process group's cpu.pressure, which is root's, to arm a CPU stall
+        // trigger, and the cgroup watches reach a group libprocessgroup has made but not yet
+        // handed to its owner. It is taken out of effect here, before any thread starts, so no
+        // thread reaches past a file's mode; those calls put it in effect only around each one.
         if let Err(error) = dsa_guest_channeld::app_cgroups::system::lower_capability(
             dsa_guest_channeld::app_cgroups::system::CAP_DAC_OVERRIDE,
         ) {
