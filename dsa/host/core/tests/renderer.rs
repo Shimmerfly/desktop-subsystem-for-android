@@ -4,7 +4,7 @@
 //! standing in for `dsa-gfx`.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -124,16 +124,25 @@ fn fake_renderer(connector: &mut dyn Connector, life: Arc<Life>, pid: u32) {
     // The presentation thread: one frame for display 3.
     let asking = Arc::clone(&link);
     let asked_life = Arc::clone(&life);
+    // Dropped as the renderer ends, which lets the presentation thread finish.
+    let (ending, ended) = mpsc::channel::<()>();
     let presenter = thread::spawn(move || {
         if let Some(target) = asking.target(3, 640, 480, true, Vec::new()) {
+            let texture_id = target.texture_id;
+            // What it was given is kept before it says the frame is done, as a renderer opens
+            // a texture before it draws into it. A test that has seen the frame reads it.
+            asked_life.targets.lock().unwrap().push(target);
+            changed().ring();
             asking.send(Body::FrameDone(FrameDone {
                 display_id: 3,
-                texture_id: target.texture_id,
+                texture_id,
                 width: 640,
                 height: 480,
             }));
-            asked_life.targets.lock().unwrap().push(target);
-            changed().ring();
+            // It keeps showing that frame until it ends. Anything it did after saying the
+            // frame is done would come only then, so a test that read it on seeing the frame
+            // fails every time instead of on the runner whose thread happened to be late.
+            let _ = ended.recv();
         }
     });
     // A kill closes the connection, which ends this wait.
@@ -150,6 +159,7 @@ fn fake_renderer(connector: &mut dyn Connector, life: Arc<Life>, pid: u32) {
         }
     }
     link.close();
+    drop(ending);
     let _ = presenter.join();
     connection.close();
     life.exit();
