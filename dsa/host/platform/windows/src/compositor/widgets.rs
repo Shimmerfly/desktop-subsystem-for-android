@@ -124,12 +124,32 @@ pub fn z_place(desktop: Option<isize>, above_desktop: Option<isize>, own: isize)
 /// the wallpaper, and an Explorer restart shows a new desktop. A widget window that fixed its
 /// place only when it moved itself stayed under them, drawn but hidden behind the desktop. These
 /// events are how Windows says any of that happened; nothing is checked while none comes.
+///
+/// The first three come from a user's action and are heard from every process
+/// ([`restack_hooks`]). Windows shown, hidden and put in another order are heard only from the
+/// shell's process, whose windows are the ones that restack the desktop: every other process
+/// shows and hides top-level windows all the time (each tooltip, menu and pop-up is one), and
+/// hearing them all woke the widgets' thread for each.
 pub const RESTACK_EVENTS: [(u32, u32); 4] = [
     (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
     (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
     (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
     (EVENT_OBJECT_SHOW, EVENT_OBJECT_REORDER),
 ];
+
+/// The hooks the widgets' thread sets for [`RESTACK_EVENTS`], as `(first, last, process)` with
+/// process 0 for every process: a user's actions from every process, and the windows shown,
+/// hidden or reordered only from the shell's process `shell`. With no shell (0) those come from
+/// every process too, as they did before the shell was known.
+pub fn restack_hooks(shell: u32) -> Vec<(u32, u32, u32)> {
+    RESTACK_EVENTS
+        .iter()
+        .map(|&(first, last)| {
+            let process = if first == EVENT_OBJECT_SHOW { shell } else { 0 };
+            (first, last, process)
+        })
+        .collect()
+}
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_SYSTEM_MOVESIZEEND: u32 = 0x000B;
@@ -478,10 +498,10 @@ mod win {
         appear_progress, context_menu_at, draw_edited, edit_layout, edit_look, edit_margin,
         frame_check_at, frame_overdue, hit_test, hold_timer_ms, keep_clickable, key_of_vk, key_use,
         max_window_size, menu_anchor, menu_closed_by, min_window_size, placed_report, placement_of,
-        press_threshold, reachable_origin, restack_wanted, right_above_desktop, to_frame,
-        window_size, window_styles, z_place, Below, Cursor, Gesture, Hit, KeyUse, MenuAt,
+        press_threshold, reachable_origin, restack_hooks, restack_wanted, right_above_desktop,
+        to_frame, window_size, window_styles, z_place, Below, Cursor, Gesture, Hit, KeyUse, MenuAt,
         MenuClosed, Press, ResizePoll, ResizeReports, Step, WindowCommand, WindowReport, ZPlace,
-        HOLD_TO_MOVE, NO_FRAME, RESIZE_POLL, RESTACK_EVENTS,
+        HOLD_TO_MOVE, NO_FRAME, RESIZE_POLL,
     };
     use crate::compositor::fluent::{read_theme, Theme};
     use crate::compositor::log::{note, CompositorLogger};
@@ -493,7 +513,8 @@ mod win {
     use windows::Win32::UI::Accessibility::IRawElementProviderSimple;
     use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetAncestor, GetDesktopWindow, GA_PARENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+        GetAncestor, GetDesktopWindow, GetShellWindow, GetWindowThreadProcessId, GA_PARENT,
+        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
     };
 
     /// The message that tells the controller window commands are waiting.
@@ -1112,37 +1133,8 @@ mod win {
         }
         CONTROLLER.with(|cell| cell.set(controller as isize));
         // The window events that can leave a widget window under the desktop or above an
-        // app's window. Out of context, they come through this thread's message loop; this
-        // process's own events (the widget windows placing themselves) are left out.
-        let hooks: Vec<HWINEVENTHOOK> = RESTACK_EVENTS
-            .iter()
-            .filter_map(|&(first, last)| {
-                // SAFETY: an out-of-context hook with a callback of this module, on this
-                // thread, unhooked below before the thread ends.
-                let hook = unsafe {
-                    SetWinEventHook(
-                        first,
-                        last,
-                        null_mut(),
-                        Some(restack_event),
-                        0,
-                        0,
-                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                    )
-                };
-                if hook.is_null() {
-                    note(
-                        with_state(|s| s.logger.clone()).flatten().as_deref(),
-                        &format!(
-                            "the widgets cannot hear window events {first:#x} to {last:#x}: {}; \
-                             after those, a widget may stay under the desktop until it moves",
-                            std::io::Error::last_os_error()
-                        ),
-                    );
-                }
-                (!hook.is_null()).then_some(hook)
-            })
-            .collect();
+        // app's window.
+        hook_restacks();
         slot.store(controller as isize, Ordering::SeqCst);
         let _ = ready.send(Ok(()));
         // SAFETY: the usual message loop of this thread's windows.
@@ -1154,13 +1146,82 @@ mod win {
                 check_holds();
             }
         }
-        for hook in hooks {
-            // SAFETY: a hook this thread set.
-            unsafe { UnhookWinEvent(hook) };
-        }
+        HOOKS.with(|hooks| {
+            for (hook, _) in hooks.borrow_mut().drain(..) {
+                // SAFETY: a hook this thread set.
+                unsafe { UnhookWinEvent(hook) };
+            }
+        });
         CONTROLLER.with(|cell| cell.set(0));
         slot.store(0, Ordering::SeqCst);
         STATE.with(|state| *state.borrow_mut() = None);
+    }
+
+    thread_local! {
+        /// The window event hooks this thread set, each with the process it hears (0: every
+        /// process).
+        static HOOKS: RefCell<Vec<(HWINEVENTHOOK, u32)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// The shell's process: the one that owns the desktop's window. 0 when there is no shell.
+    fn shell_process() -> u32 {
+        // SAFETY: plain reads of the window tree; no shell answers null and 0.
+        unsafe {
+            let shell = GetShellWindow();
+            if shell.is_null() {
+                return 0;
+            }
+            let mut process = 0u32;
+            GetWindowThreadProcessId(shell, &mut process);
+            process
+        }
+    }
+
+    /// Sets the window event hooks [`restack_hooks`] asks for, for the shell that runs now,
+    /// unless they are set for it already: at start, and when the shell restarted. Out of
+    /// context, the events come through this thread's message loop; this process's own events
+    /// (the widget windows placing themselves) are left out.
+    fn hook_restacks() {
+        let wanted = restack_hooks(shell_process());
+        let set: Vec<u32> = HOOKS.with(|hooks| hooks.borrow().iter().map(|h| h.1).collect());
+        let same =
+            set.len() == wanted.len() && wanted.iter().zip(&set).all(|(want, has)| want.2 == *has);
+        if same {
+            return;
+        }
+        HOOKS.with(|hooks| {
+            for (hook, _) in hooks.borrow_mut().drain(..) {
+                // SAFETY: a hook this thread set.
+                unsafe { UnhookWinEvent(hook) };
+            }
+        });
+        for (first, last, process) in wanted {
+            // SAFETY: an out-of-context hook with a callback of this module, on this thread,
+            // unhooked before the thread ends or when the shell changes.
+            let hook = unsafe {
+                SetWinEventHook(
+                    first,
+                    last,
+                    null_mut(),
+                    Some(restack_event),
+                    process,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                )
+            };
+            if hook.is_null() {
+                note(
+                    with_state(|s| s.logger.clone()).flatten().as_deref(),
+                    &format!(
+                        "the widgets cannot hear window events {first:#x} to {last:#x}: {}; \
+                         after those, a widget may stay under the desktop until it moves",
+                        std::io::Error::last_os_error()
+                    ),
+                );
+                continue;
+            }
+            HOOKS.with(|hooks| hooks.borrow_mut().push((hook, process)));
+        }
     }
 
     /// A window event, on this thread: a look at the windows' place is posted once for the
@@ -2757,7 +2818,10 @@ mod win {
                 }
             }
             m if m != 0 && with_state(|s| s.taskbar_created).unwrap_or(0) == m => {
-                // The shell restarted: the window belongs to its new desktop.
+                // The shell restarted: its windows are heard from its new process (the first
+                // widget window to hear it sets the hooks, the others find them set), and the
+                // window belongs to its new desktop.
+                hook_restacks();
                 // SAFETY: a window of this thread.
                 unsafe {
                     SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, desktop_owner() as isize);
@@ -5213,6 +5277,40 @@ mod tests {
             false
         ));
         assert!(!restack_wanted(0x8005, 0, 0, true, false));
+    }
+
+    /// Windows shown, hidden and put in another order are heard only from the shell's
+    /// process, whose windows restack the desktop: every other process shows and hides a
+    /// top-level window for each tooltip, menu and pop-up, and hearing those woke the widgets'
+    /// thread for each. A user's actions (a window to the front, a move ended, a window
+    /// minimized or restored) are heard from every process. Without a shell, every event is.
+    #[test]
+    fn nfr3_windows_shown_by_other_apps_do_not_wake_the_widgets() {
+        const SHELL: u32 = 4242;
+        let hooks = restack_hooks(SHELL);
+        let covered = |event: u32, process: u32| {
+            hooks
+                .iter()
+                .any(|&(first, last, from)| (first..=last).contains(&event) && from == process)
+        };
+        for event in [0x0003, 0x000B, 0x0016, 0x0017] {
+            assert!(covered(event, 0), "{event:#x} from every process");
+        }
+        for event in [0x8002, 0x8003, 0x8004] {
+            assert!(covered(event, SHELL), "{event:#x} from the shell");
+            assert!(!covered(event, 0), "{event:#x} not from every process");
+        }
+        // Every event of the list is still heard from somewhere, and only once.
+        for &(first, last) in &RESTACK_EVENTS {
+            for event in first..=last {
+                let hooked = hooks
+                    .iter()
+                    .filter(|&&(f, l, _)| (f..=l).contains(&event))
+                    .count();
+                assert_eq!(hooked, 1, "{event:#x}");
+            }
+        }
+        assert!(restack_hooks(0).iter().all(|&(_, _, process)| process == 0));
     }
 
     /// With the widgets' images unchanged, the widget windows draw nothing and keep no timer:
