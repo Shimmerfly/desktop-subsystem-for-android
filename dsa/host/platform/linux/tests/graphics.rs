@@ -671,6 +671,26 @@ fn memory_flags_text(flags: u64) -> String {
     }
 }
 
+/// A number as `cmd gpu vkjson` writes it. vkjson hands every 32-bit field to jsoncpp as a
+/// double, which jsoncpp writes with a fraction (`11.0`), and writes a 64-bit field (a heap's
+/// size) as a hexadecimal string (`"0x0000000200000000"`), so neither is a JSON integer. A plain
+/// integer is taken too.
+fn vkjson_number(value: &serde_json::Value) -> Option<u64> {
+    if let Some(number) = value.as_u64() {
+        return Some(number);
+    }
+    if let Some(number) = value.as_f64() {
+        // Whole and within what a double holds exactly.
+        return (number >= 0.0 && number.fract() == 0.0 && number <= 9_007_199_254_740_992.0)
+            .then_some(number as u64);
+    }
+    let text = value.as_str()?;
+    let digits = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))?;
+    u64::from_str_radix(digits, 16).ok()
+}
+
 /// Reads the memory types and heaps of the first device in `cmd gpu vkjson`'s answer, which
 /// is what an app's Vulkan sees, and says what is wrong with them: no device (the driver did
 /// not reach the host renderer), no device-local type an app need not map (its images would
@@ -704,14 +724,11 @@ fn memory_types_report(vkjson: &str) -> Result<String, String> {
         .map(|heaps| {
             heaps
                 .iter()
-                .map(|heap| heap.get("size").and_then(|size| size.as_u64()).unwrap_or(0))
+                .map(|heap| heap.get("size").and_then(vkjson_number).unwrap_or(0))
                 .collect()
         })
         .unwrap_or_default();
-    if let Some(count) = memory
-        .get("memoryTypeCount")
-        .and_then(|count| count.as_u64())
-    {
+    if let Some(count) = memory.get("memoryTypeCount").and_then(vkjson_number) {
         if count != types.len() as u64 {
             return Err(format!(
                 "cmd gpu vkjson says {count} memory types and lists {}",
@@ -723,14 +740,15 @@ fn memory_types_report(vkjson: &str) -> Result<String, String> {
     let mut device_only = false;
     let mut coherent = false;
     for (index, kind) in types.iter().enumerate() {
-        let flags = kind
-            .get("propertyFlags")
-            .and_then(|flags| flags.as_u64())
-            .unwrap_or(0);
-        let heap = kind
-            .get("heapIndex")
-            .and_then(|heap| heap.as_u64())
-            .unwrap_or(u64::MAX);
+        let (Some(flags), Some(heap)) = (
+            kind.get("propertyFlags").and_then(vkjson_number),
+            kind.get("heapIndex").and_then(vkjson_number),
+        ) else {
+            return Err(format!(
+                "cmd gpu vkjson lists memory type {index} without flags and a heap it can be read \
+                 by: {kind}"
+            ));
+        };
         let size = usize::try_from(heap)
             .ok()
             .and_then(|heap| heaps.get(heap))
@@ -780,13 +798,17 @@ fn check_vulkan_memory(adb: &Adb, dir: &Path) -> Result<String, String> {
 #[test]
 fn pr3_vkjson_lists_the_memory_types_an_app_sees() {
     // Lavapipe's one type, as the renderer reports it: a device-only type before it, the type
-    // itself without coherence, and the guest driver's coherent twin after it.
-    let vkjson = r#"{"apiVersion": 4206592, "devices": [{"properties": {"deviceName": "x"},
-        "memory": {"memoryTypeCount": 3, "memoryTypes": [
-            {"propertyFlags": 1, "heapIndex": 0},
-            {"propertyFlags": 11, "heapIndex": 0},
-            {"propertyFlags": 15, "heapIndex": 0}],
-          "memoryHeapCount": 1, "memoryHeaps": [{"size": 8589934592, "flags": 1}]}}]}"#;
+    // itself without coherence, and the guest driver's coherent twin after it. Written as
+    // vkjson writes it: every 32-bit number with a fraction and a heap's size in hexadecimal.
+    // Read as JSON integers, this list failed Image test 48232230512 (Android 17) with "memory
+    // type 0 (none) is in heap 18446744073709551615, which vkjson lists with no size".
+    let vkjson = r#"{"apiVersion": 4206592.0, "devices": [{"properties": {"deviceName": "x"},
+        "memory": {"memoryTypeCount": 3.0, "memoryTypes": [
+            {"propertyFlags": 1.0, "heapIndex": 0.0},
+            {"propertyFlags": 11.0, "heapIndex": 0.0},
+            {"propertyFlags": 15.0, "heapIndex": 0.0}],
+          "memoryHeapCount": 1.0,
+          "memoryHeaps": [{"size": "0x0000000200000000", "flags": 1.0}]}}]}"#;
     let report = memory_types_report(vkjson).expect("a good list fails");
     assert!(report.contains("3 memory types"), "{report}");
     assert!(
@@ -824,6 +846,14 @@ fn pr7_vkjson_without_a_device_only_type_fails_the_memory_check() {
           "memoryHeaps": [{"size": 2147483648, "flags": 1}]}}]}"#;
     let why = memory_types_report(vkjson).expect_err("a missing heap passes");
     assert!(why.contains("heap 1"), "{why}");
+    // A type whose heap cannot be read as a number says so, not a heap that is not there.
+    let vkjson = r#"{"devices": [{"memory": {"memoryTypes": [{"propertyFlags": 1.0}],
+          "memoryHeaps": [{"size": "0x80000000", "flags": 1.0}]}}]}"#;
+    let why = memory_types_report(vkjson).expect_err("a type without a heap passes");
+    assert!(
+        why.contains("memory type 0 without flags and a heap"),
+        "{why}"
+    );
 }
 
 fn run_cts(adb: &Adb, results: &Path, limit: Duration) -> Result<String, String> {

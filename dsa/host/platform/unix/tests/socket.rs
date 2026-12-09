@@ -131,6 +131,72 @@ fn pr5_a_stale_socket_is_replaced_but_another_file_is_never_deleted() {
     assert_eq!(std::fs::read(&regular).unwrap(), b"keep me");
 }
 
+/// The kernel's events for `name` in the folder `events` watches, read without waiting.
+#[cfg(target_os = "linux")]
+fn events_for(events: &std::os::fd::OwnedFd, name: &[u8]) -> Vec<u32> {
+    use std::os::fd::AsRawFd;
+    let header = std::mem::size_of::<libc::inotify_event>();
+    let mut buffer = vec![0u8; 64 * 1024];
+    // SAFETY: the buffer is valid for its length and the descriptor is the test's own.
+    let read = unsafe { libc::read(events.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+    let mut masks = Vec::new();
+    let mut at = 0;
+    while read > 0 && at + header <= read as usize {
+        // SAFETY: the kernel wrote a whole event header at `at`.
+        let event: libc::inotify_event =
+            unsafe { std::ptr::read_unaligned(buffer[at..].as_ptr().cast()) };
+        let named = &buffer[at + header..at + header + event.len as usize];
+        if named.split(|b| *b == 0).next() == Some(name) {
+            masks.push(event.mask);
+        }
+        at += header + event.len as usize;
+    }
+    masks
+}
+
+/// The kernel makes a socket's file at bind and lets clients connect only after listen. A
+/// client that waits for the local API's socket to appear is woken inside bind, so a name made
+/// by bind let it try before the socket listened: on Image test 48232230512 the window
+/// manager's followers were refused ("Connection refused") after the service restarted, then
+/// waited for a name that was already there, and Android's next start never reached them. The
+/// name now appears only by a rename once the socket listens.
+#[cfg(target_os = "linux")]
+#[test]
+fn pr1_the_local_api_socket_listens_before_its_name_appears() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let path = socket_path();
+    let folder = std::ffi::CString::new(path.parent().unwrap().as_os_str().as_bytes()).unwrap();
+    // SAFETY: inotify_init1 takes flags and returns a new descriptor or -1.
+    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: the descriptor was just made and is owned here alone.
+    let events = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: the descriptor is valid and the folder a valid C string.
+    let watched = unsafe {
+        libc::inotify_add_watch(fd, folder.as_ptr(), libc::IN_CREATE | libc::IN_MOVED_TO)
+    };
+    assert!(watched >= 0, "{}", std::io::Error::last_os_error());
+    let name = path.file_name().unwrap().as_bytes().to_vec();
+
+    // A stale socket from a run that ended is replaced the same way.
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    assert_eq!(events_for(&events, &name), vec![libc::IN_CREATE]);
+    let listener = UnixLocalListener::bind(&path, 0o600).unwrap();
+    let masks = events_for(&events, &name);
+    assert_eq!(
+        masks,
+        vec![libc::IN_MOVED_TO],
+        "the socket's name must appear by the rename after listen, never by bind"
+    );
+    std::os::unix::net::UnixStream::connect(&path).expect("the named socket listens");
+    // The rename keeps the permissions set before it.
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    drop(listener);
+    assert!(!path.exists());
+}
+
 #[test]
 fn pr5_the_socket_file_is_removed_when_the_listener_goes() {
     let path = socket_path();

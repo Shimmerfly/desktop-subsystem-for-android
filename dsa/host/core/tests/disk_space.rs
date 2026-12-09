@@ -443,10 +443,11 @@ fn nfr9_the_measured_disk_is_compacted() {
 fn nfr9_the_reason_says_the_use_counts_the_metadata_ext4_wrote() {
     // The owner's PC on 2026-12-09 (Development build 85): the file held 48,201 MiB and the
     // guest reported 43,815 MiB, of which about 29 GiB were inode tables an older build had
-    // zeroed and the guest had not given back. Those are held in the file, so nothing is
-    // compacted, and the log must not call them Android's use.
+    // zeroed and the guest had not given back. Those are in the guest's count, so the file is
+    // compared with it: 4,386 MiB above it is more than COMPACT_SLACK, and the file is
+    // compacted. The log must not call the inode tables Android's use.
     let decision = compact_decision(48_201 * MIB, Some(&using(43_815 * MIB)));
-    assert!(!decision.compact, "{}", decision.why);
+    assert!(decision.compact, "{}", decision.why);
     assert!(!decision.why.contains("Android uses"), "{}", decision.why);
     assert!(decision.why.contains("metadata"), "{}", decision.why);
 }
