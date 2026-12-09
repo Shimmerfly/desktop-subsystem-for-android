@@ -46,6 +46,21 @@ class FakeBackupManager : BackupManagerPort {
     override fun restore(token: Long, packages: List<String>, done: (String?) -> Unit) {
         restores += Triple(token, packages, done)
     }
+
+    /** Whether Android's changes can be followed, and who follows them. */
+    var followable = true
+    private var follower: (() -> Unit)? = null
+
+    override fun follow(changed: () -> Unit): Boolean {
+        if (!followable) return false
+        follower = changed
+        return true
+    }
+
+    /** Android says a backup setting changed, or the backup manager registered the transport. */
+    fun changed() {
+        follower?.invoke()
+    }
 }
 
 class BackupRunsTest {
@@ -80,9 +95,10 @@ class BackupRunsTest {
         assertEquals(1, manager.turnedOff)
         assertFalse(manager.backingUp)
         assertFalse(runs.enabled)
-        // Kept off, in case something turns it on meanwhile.
-        assertEquals(BackupRuns.CHECK_MILLIS, later.single().first)
-        later.removeAt(0).second()
+        // Kept off, when something changes Android's backup settings meanwhile.
+        assertTrue("a check is set on the clock", later.isEmpty())
+        manager.changed()
+        runPosted()
         assertEquals(2, manager.turnedOff)
         // The host's runs are refused while it is off, and Android is not asked.
         runs.handle(run(5))
@@ -101,14 +117,48 @@ class BackupRunsTest {
         assertTrue(runs.handle(setting(true)))
         assertTrue(runs.enabled)
         assertEquals(1, manager.selections)
-        assertEquals(BackupRuns.RETRY_MILLIS, later.single().first)
+        // The transport is not registered yet: tried again when the backup manager registers it.
+        assertTrue(later.isEmpty())
         manager.transportReady = true
-        later.removeAt(0).second()
+        manager.changed()
+        runPosted()
         assertEquals(2, manager.selections)
         assertTrue(manager.backingUp)
-        // Checked again later, in case another app selected its own transport meanwhile.
-        assertEquals(BackupRuns.CHECK_MILLIS, later.single().first)
+        // Checked again when another app selects its own transport.
+        manager.changed()
+        runPosted()
+        assertEquals(3, manager.selections)
+        assertTrue(later.isEmpty())
         assertTrue(log.lines.any { it.contains("backed up to the host") })
+    }
+
+    @Test
+    fun nfr3_backup_settings_are_checked_only_when_android_says_they_changed() {
+        manager.transportReady = true
+        runs.start()
+        runs.handle(setting(true))
+        val checks = manager.selections + manager.turnedOff
+        // Nothing changes: nothing is checked, and nothing waits on the clock.
+        runPosted()
+        assertTrue(later.isEmpty())
+        assertEquals(checks, manager.selections + manager.turnedOff)
+        // Each change: one check.
+        repeat(3) { n ->
+            manager.changed()
+            runPosted()
+            assertEquals(checks + n + 1, manager.selections + manager.turnedOff)
+        }
+    }
+
+    @Test
+    fun nfr3_without_androids_changes_the_settings_are_checked_on_the_clock() {
+        manager.followable = false
+        runs.start()
+        assertEquals(BackupRuns.CHECK_MILLIS, later.single().first)
+        later.removeAt(0).second()
+        assertEquals(2, manager.turnedOff)
+        runs.handle(setting(true))
+        assertEquals(BackupRuns.RETRY_MILLIS, later.last().first)
     }
 
     @Test
@@ -124,6 +174,8 @@ class BackupRunsTest {
         // The checks of the earlier setting end: only the new chain goes on.
         val selections = manager.selections
         later.toList().forEach { it.second() }
+        manager.changed()
+        runPosted()
         assertEquals(selections, manager.selections)
         assertFalse(manager.backingUp)
     }
