@@ -5489,7 +5489,9 @@ const PROGRESS_POLL: Duration = Duration::from_millis(500);
 /// milliseconds; this long means the agent is stuck or gone.
 const PROGRESS_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How often the session asks the launcher for what the guest cannot run without.
+/// How often the session asks the launcher for what the guest cannot run without, while it is
+/// asked on the clock at all ([`Worker::prerequisite_on_clock`]): something is missing, no
+/// window manager watches, or the launcher cannot say when the answer changes.
 const PREREQUISITE_POLL: Duration = Duration::from_secs(1);
 
 /// How often a running session asks the launcher whether the guest has ended by itself. A VM
