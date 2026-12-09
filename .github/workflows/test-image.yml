@@ -1444,6 +1444,7 @@ jobs:
               /tmp/graphics-test-*/cts/
               /tmp/graphics-test-*/*.png
               /tmp/graphics-test-*/*.log
+              /tmp/graphics-test-*/vkjson.json
           # Settings resized at sizes across Android's size classes while a host accessibility
           # client watches it, as on a desktop: each new size must reach the agent at once and
           # its frame must come within the runner's budget.
