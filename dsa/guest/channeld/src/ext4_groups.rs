@@ -25,9 +25,17 @@
 //! takes them out of the use it reports to the host, which compares it with what the disk file
 //! holds.
 //!
-//! The layout comes from the superblock and the group descriptor table, as ext4 lays them out
-//! on disk (little-endian). A file system with `meta_bg` (descriptors spread over the disk) is
-//! not read; one without group descriptor checksums has no uninitialized groups at all.
+//! The layout comes from the superblock and the group descriptor blocks, as ext4 lays them out
+//! on disk (little-endian). One without group descriptor checksums has no uninitialized groups
+//! at all.
+//!
+//! The descriptor blocks are where the kernel looks for them (`descriptor_loc`): one after
+//! another after the superblock, or with `meta_bg`, from block `s_first_meta_bg` on, each at the
+//! start of the first group it describes. A disk made by an older DSA can have `meta_bg`: its
+//! `/data` was made at 64 GiB, and when the guest grows it online to the host volume past the
+//! descriptor blocks it has and those reserved for growth (`resize_inode`), the kernel turns it
+//! into `meta_bg` to place the descriptors of the groups it adds. Its zeroed tables are the
+//! largest of all, since every group the growth added had its table zeroed.
 
 use std::io;
 
@@ -48,6 +56,10 @@ const INCOMPAT_JOURNAL_DEV: u32 = 0x0008;
 const INCOMPAT_META_BG: u32 = 0x0010;
 const INCOMPAT_64BIT: u32 = 0x0080;
 const INCOMPAT_CSUM_SEED: u32 = 0x2000;
+/// `COMPAT_SPARSE_SUPER2`: superblock backups only in the two groups `s_backup_bgs` names.
+const COMPAT_SPARSE_SUPER2: u32 = 0x0200;
+/// `RO_COMPAT_SPARSE_SUPER`: superblock backups only in groups 0, 1 and powers of 3, 5 and 7.
+const RO_COMPAT_SPARSE_SUPER: u32 = 0x0001;
 const RO_COMPAT_GDT_CSUM: u32 = 0x0010;
 const RO_COMPAT_METADATA_CSUM: u32 = 0x0400;
 
@@ -96,6 +108,23 @@ pub struct Layout {
     /// Unmounted cleanly, with no errors and no journal to replay.
     pub clean: bool,
     pub meta_bg: bool,
+    /// With `meta_bg`, the first descriptor block placed in the group it describes; the ones
+    /// before it follow the superblock.
+    pub first_meta_bg: u64,
+    /// Which groups hold a superblock backup.
+    backups: Backups,
+}
+
+/// Which groups hold a copy of the superblock, which comes before a `meta_bg` descriptor block
+/// in the same group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Backups {
+    /// Every group.
+    All,
+    /// Groups 0 and 1 and the powers of 3, 5 and 7 (`sparse_super`).
+    Sparse,
+    /// Group 0 and the two groups named (`sparse_super2`).
+    Two([u64; 2]),
 }
 
 /// One group's descriptor, the parts this reads.
@@ -171,6 +200,17 @@ impl Layout {
             Checksum::None
         };
         let state = u16_at(sb, 0x3A);
+        let compat = u32_at(sb, 0x5C);
+        let backups = if compat & COMPAT_SPARSE_SUPER2 != 0 {
+            Backups::Two([u64::from(u32_at(sb, 0x24C)), u64::from(u32_at(sb, 0x250))])
+        } else if ro_compat & RO_COMPAT_SPARSE_SUPER != 0 {
+            Backups::Sparse
+        } else {
+            Backups::All
+        };
+        if block_bytes < desc_bytes as u64 {
+            return Err("a group descriptor is larger than a block".into());
+        }
         Ok(Layout {
             block_bytes,
             blocks_count,
@@ -186,17 +226,80 @@ impl Layout {
                 && state & STATE_ERROR == 0
                 && incompat & INCOMPAT_RECOVER == 0,
             meta_bg: incompat & INCOMPAT_META_BG != 0,
+            first_meta_bg: u64::from(u32_at(sb, 0x104)),
+            backups,
         })
     }
 
-    /// Where the group descriptor table starts on the device: the block after the superblock's.
+    /// Where the group descriptors start on the device: the block after the superblock's. Without
+    /// `meta_bg` the whole table follows from here; with it, see [`Layout::desc_block_offset`].
     pub fn table_offset(&self) -> u64 {
         (self.first_data_block + 1) * self.block_bytes
     }
 
-    /// The table's size in bytes.
+    /// The descriptors' size in bytes, all groups together, as [`read_layout`] returns them.
     pub fn table_bytes(&self) -> usize {
         self.groups as usize * self.desc_bytes
+    }
+
+    /// How many descriptors one block holds.
+    pub fn descs_per_block(&self) -> u64 {
+        self.block_bytes / self.desc_bytes as u64
+    }
+
+    /// How many blocks the descriptors take.
+    pub fn desc_blocks(&self) -> u64 {
+        u64::from(self.groups).div_ceil(self.descs_per_block())
+    }
+
+    /// Whether group `group` holds a copy of the superblock (the kernel's `ext4_bg_has_super`).
+    pub fn has_super(&self, group: u64) -> bool {
+        fn power_of(mut a: u64, b: u64) -> bool {
+            loop {
+                if a < b {
+                    return false;
+                }
+                if a == b {
+                    return true;
+                }
+                if a % b != 0 {
+                    return false;
+                }
+                a /= b;
+            }
+        }
+        if group == 0 {
+            return true;
+        }
+        match self.backups {
+            Backups::Two(groups) => groups.contains(&group),
+            Backups::All => true,
+            Backups::Sparse => {
+                group == 1
+                    || (group & 1 == 1
+                        && (power_of(group, 3) || power_of(group, 5) || power_of(group, 7)))
+            }
+        }
+    }
+
+    /// Where the primary copy of descriptor block `n` is on the device, as the kernel's
+    /// `descriptor_loc` places it: right after the superblock's block, or with `meta_bg` from
+    /// `s_first_meta_bg` on, in the first block of group `n` times [`Layout::descs_per_block`],
+    /// after that group's superblock backup when it has one.
+    pub fn desc_block_offset(&self, n: u64) -> u64 {
+        let block = if !self.meta_bg || n < self.first_meta_bg {
+            self.first_data_block + 1 + n
+        } else {
+            let group = n * self.descs_per_block();
+            let mut skip = u64::from(self.has_super(group));
+            // With 1 KiB blocks and no block before the first group, group 0's descriptors
+            // still come after the boot block and the superblock.
+            if self.block_bytes == 1024 && n == 0 && self.first_data_block == 0 {
+                skip += 1;
+            }
+            self.first_data_block + group * self.blocks_per_group + skip
+        };
+        block * self.block_bytes
     }
 
     /// The blocks of one group's inode table.
@@ -330,8 +433,7 @@ pub struct Release {
 
 /// Plans giving back the zeroed, unused part of every inode table in `table`. `None` when no
 /// group has one. A file system this cannot safely change is an error, and nothing is planned:
-/// one not unmounted cleanly, one with `meta_bg`, and one whose descriptors' checksums are not
-/// what this reckons.
+/// one not unmounted cleanly, and one whose descriptors' checksums are not what this reckons.
 pub fn plan_release(layout: &Layout, table: &[u8]) -> Result<Option<Release>, String> {
     if layout.checksum == Checksum::None {
         // Without group checksums every table is initialized, and used past any count.
@@ -341,9 +443,6 @@ pub fn plan_release(layout: &Layout, table: &[u8]) -> Result<Option<Release>, St
         return Err(
             "the file system was not unmounted cleanly; it is left for the mount to recover".into(),
         );
-    }
-    if layout.meta_bg {
-        return Err("the file system spreads its group descriptors (meta_bg)".into());
     }
     if table.len() < layout.table_bytes() {
         return Err("the group descriptor table is short".into());
@@ -399,20 +498,39 @@ pub trait BlockDevice {
     fn flush(&mut self) -> io::Result<()>;
 }
 
-/// Reads the layout and the group descriptor table from `device`.
+/// Reads the layout and every group's descriptor from `device`: the descriptors of all groups
+/// one after another, wherever their blocks are ([`Layout::desc_block_offset`]).
 pub fn read_layout(device: &mut dyn BlockDevice) -> Result<(Layout, Vec<u8>), String> {
     let mut sb = vec![0u8; SUPERBLOCK_BYTES];
     device
         .read_at(SUPERBLOCK_OFFSET, &mut sb)
         .map_err(|e| format!("the superblock could not be read: {e}"))?;
     let layout = Layout::parse(&sb)?;
-    if layout.meta_bg {
-        return Err("the file system spreads its group descriptors (meta_bg)".into());
+    let block = layout.block_bytes as usize;
+    let mut table = vec![0u8; layout.desc_blocks() as usize * block];
+    let mut n = 0u64;
+    while n < layout.desc_blocks() {
+        // Blocks that follow one another on the device are read at once: the whole table
+        // without meta_bg, and the blocks before s_first_meta_bg with it.
+        let at = layout.desc_block_offset(n);
+        let mut run = 1;
+        while n + run < layout.desc_blocks()
+            && layout.desc_block_offset(n + run) == at + run * layout.block_bytes
+        {
+            run += 1;
+        }
+        let start = n as usize * block;
+        device
+            .read_at(at, &mut table[start..start + run as usize * block])
+            .map_err(|e| {
+                format!(
+                    "group descriptor block {n} could not be read at {} MiB: {e}",
+                    at >> 20
+                )
+            })?;
+        n += run;
     }
-    let mut table = vec![0u8; layout.table_bytes()];
-    device
-        .read_at(layout.table_offset(), &mut table)
-        .map_err(|e| format!("the group descriptor table could not be read: {e}"))?;
+    table.truncate(layout.table_bytes());
     Ok((layout, table))
 }
 
@@ -458,8 +576,10 @@ pub fn release_zeroed_tables(device: &mut dyn BlockDevice) -> Result<Released, S
         .enumerate()
     {
         if old != new {
+            // The primary copy, which the kernel and e2fsck read; a backup is read only when
+            // the primary is damaged, and its INODE_ZEROED mark then only zeroes a table again.
             device
-                .write_at(layout.table_offset() + (n * block) as u64, new)
+                .write_at(layout.desc_block_offset(n as u64), new)
                 .map_err(|e| format!("a group descriptor block could not be written: {e}"))?;
         }
     }
