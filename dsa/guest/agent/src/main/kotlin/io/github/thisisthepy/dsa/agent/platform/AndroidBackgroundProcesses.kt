@@ -2,10 +2,10 @@ package io.github.thisisthepy.dsa.agent.platform
 
 import android.app.ActivityManager
 import android.app.IProcessObserver
+import android.app.IUidObserver
 import android.content.Context
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
-import android.os.FileObserver
 import android.os.ParcelFileDescriptor
 import android.os.ServiceManager
 import io.github.thisisthepy.dsa.agent.memory.AppProcess
@@ -13,7 +13,6 @@ import io.github.thisisthepy.dsa.agent.memory.BackgroundProcesses
 import io.github.thisisthepy.dsa.agent.memory.ProcessPss
 import io.github.thisisthepy.dsa.agent.memory.ProcessRecord
 import io.github.thisisthepy.dsa.agent.memory.ProcessRecords
-import java.io.File
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
@@ -42,6 +41,7 @@ class AndroidBackgroundProcesses(context: Context) : BackgroundProcesses {
     private val activities = context.getSystemService(ActivityManager::class.java)
     private val audio: AudioManager? = context.getSystemService(AudioManager::class.java)
     private val packageManager = context.packageManager
+    private val ownPackage = context.packageName
 
     override fun running(): List<AppProcess> =
         activities.runningAppProcesses.orEmpty().map { info ->
@@ -100,26 +100,23 @@ class AndroidBackgroundProcesses(context: Context) : BackgroundProcesses {
         activities.killBackgroundProcesses(packageName)
     }
 
-    /** What [follow] was given, for the freezes [watchFreezes] hears. */
-    @Volatile
-    private var changed: ((Int) -> Unit)? = null
-
-    /** The process groups watched for a freeze, by pid and uid. */
-    private val watches = HashMap<Pair<Int, Int>, FileObserver>()
-
-    private var groupsUnreadable = false
-
     /**
      * Follows the activity manager's process callbacks (`registerProcessObserver`: a process
      * started or died, its foreground activities or services changed; SET_ACTIVITY_WATCHER,
-     * which the platform-signed agent holds) and two of its uid importance listeners
+     * which the platform-signed agent holds), two of its uid importance listeners
      * (`addOnUidImportanceListener`, a system API the SDK hides, under PACKAGE_USAGE_STATS):
      * one for an app's uid crossing the perceptible level, one for crossing the service level,
-     * which is how an app's processes become ones that only serve or cached ones. No callback
-     * tells of a single process's state: the uid's state is its most important process's.
+     * and a uid observer for the out-of-memory score of each process (`registerUidObserver`
+     * with UID_OBSERVER_PROC_OOM_ADJ, under the same permission).
+     *
+     * The uid's state is its most important process's, so another process of the same uid
+     * falling to the service level or into the cached states changes nothing the importance
+     * listeners hear. Its score changes, though: the activity manager notes a change of any
+     * process's applied score on its uid's record (`applyOomAdjLSP` sets `procAdjChanged` in
+     * Android 16 and 17) and reports it as `onUidProcAdjChanged` with that uid, and it scores
+     * a process that only serves at the service level or below and a cached one at 900 or more.
      */
     override fun follow(changed: (uid: Int) -> Unit): Boolean {
-        this.changed = changed
         val observer = object : IProcessObserver.Stub() {
             override fun onProcessStarted(
                 pid: Int,
@@ -141,6 +138,28 @@ class AndroidBackgroundProcesses(context: Context) : BackgroundProcesses {
         manager.javaClass
             .getMethod("registerProcessObserver", IProcessObserver::class.java)
             .invoke(manager, observer)
+        val scores = object : IUidObserver.Stub() {
+            override fun onUidGone(uid: Int, disabled: Boolean) = Unit
+
+            override fun onUidActive(uid: Int) = Unit
+
+            override fun onUidIdle(uid: Int, disabled: Boolean) = Unit
+
+            override fun onUidStateChanged(uid: Int, procState: Int, procStateSeq: Long, capability: Int) = Unit
+
+            override fun onUidProcAdjChanged(uid: Int, adj: Int) = changed(uid)
+
+            override fun onUidCachedChanged(uid: Int, cached: Boolean) = Unit
+        }
+        manager.javaClass
+            .getMethod(
+                "registerUidObserver",
+                IUidObserver::class.java,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                String::class.java,
+            )
+            .invoke(manager, scores, UID_OBSERVER_PROC_OOM_ADJ, PROCESS_STATE_UNKNOWN, ownPackage)
         val listenerClass = Class.forName("android.app.ActivityManager\$OnUidImportanceListener")
         val add = ActivityManager::class.java.getMethod(
             "addOnUidImportanceListener",
@@ -168,43 +187,6 @@ class AndroidBackgroundProcesses(context: Context) : BackgroundProcesses {
             add.invoke(activities, listener, cutpoint)
         }
         return true
-    }
-
-    /**
-     * Watches each of [processes]' process group's `cgroup.events` with inotify
-     * ([FileObserver]), which changes when the group freezes or thaws: the activity manager
-     * freezes a process a few seconds after it becomes cached. Android makes the groups as
-     * `/sys/fs/cgroup[/apps|/system]/uid_<uid>/pid_<pid>`.
-     */
-    override fun watchFreezes(processes: List<AppProcess>) {
-        val wanted = processes.associateBy { it.pid to it.uid }
-        val stale = watches.keys - wanted.keys
-        for (key in stale) watches.remove(key)?.stopWatching()
-        for ((key, process) in wanted) {
-            if (key in watches) continue
-            val events = GROUP_ROOTS
-                .map { File("$it/uid_${process.uid}/pid_${process.pid}/cgroup.events") }
-                .firstOrNull { it.exists() }
-            if (events == null) {
-                if (!groupsUnreadable) {
-                    groupsUnreadable = true
-                    android.util.Log.w(
-                        "dsa-agent",
-                        "the process group of ${process.name} (pid ${process.pid}) was not found; " +
-                            "it is looked at again when another process changes",
-                    )
-                }
-                continue
-            }
-            val uid = process.uid
-            val observer = object : FileObserver(events, FileObserver.MODIFY) {
-                override fun onEvent(event: Int, path: String?) {
-                    changed?.invoke(uid)
-                }
-            }
-            observer.startWatching()
-            watches[key] = observer
-        }
     }
 
     /**
@@ -243,8 +225,10 @@ class AndroidBackgroundProcesses(context: Context) : BackgroundProcesses {
     private companion object {
         const val DUMP_WAIT_MILLIS = 3000L
 
-        /** Where Android makes the process groups, in the cgroup v2 hierarchy. */
-        val GROUP_ROOTS = listOf("/sys/fs/cgroup", "/sys/fs/cgroup/apps", "/sys/fs/cgroup/system")
+        // ActivityManager.UID_OBSERVER_PROC_OOM_ADJ and PROCESS_STATE_UNKNOWN (no cutpoint),
+        // hidden from the SDK; the same in Android 16 and 17.
+        const val UID_OBSERVER_PROC_OOM_ADJ = 1 shl 6
+        const val PROCESS_STATE_UNKNOWN = -1
 
         // RunningAppProcessInfo.FLAG_PERSISTENT and FLAG_HAS_ACTIVITIES, hidden from the SDK.
         const val FLAG_PERSISTENT = 1 shl 1

@@ -29,19 +29,12 @@ class FakeBackgroundProcesses : BackgroundProcesses {
     /** How many times the processes were listed: one for each look. */
     var lists = 0
 
-    /** The pids whose process groups are watched for a freeze. */
-    var watched: Set<Int> = emptySet()
-
     override fun playingPackages(): Set<String>? = playing
 
     override fun follow(changed: (uid: Int) -> Unit): Boolean {
         if (!followable) return false
         follower = changed
         return true
-    }
-
-    override fun watchFreezes(processes: List<AppProcess>) {
-        watched = processes.map { it.pid }.toSet()
     }
 
     /** The activity manager says [uid]'s processes changed. */
@@ -453,25 +446,36 @@ class CachedProcessesTest {
     }
 
     @Test
-    fun nfr3_processes_whose_state_no_uid_event_shows_are_watched_for_their_freeze() {
+    fun nfr3_a_process_that_falls_while_its_uid_stays_is_seen_when_its_score_changes() {
         // Google Play's processes share one uid, which its persistent process keeps in front:
-        // the uid's state never shows another of them becoming cached. A process between the
-        // service level and the cached states crosses no level the uid events are asked at.
+        // the uid's state never shows another of them falling to the service level. The score
+        // the activity manager applies to that process changes, and it says so for the uid.
         processes.processes += AppProcess(7000, 10110, "com.google.android.gms.persistent", listOf(GMS), state = 1, persistent = true)
         processes.processes += AppProcess(7529, 10110, "com.google.android.gms.unstable", listOf(GMS), state = 5)
-        processes.processes += AppProcess(7600, 10140, "org.example.mail", listOf("org.example.mail"), state = 15)
-        processes.processes += AppProcess(7700, 10150, "org.example.player", listOf("org.example.player"), state = 4)
-        processes.processes += cachedEmpty(7800, 10160, "org.example.cached", "org.example.cached")
         policy.start()
         scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
-        assertEquals(setOf(7529, 7600), processes.watched)
-        // Its group froze: it became cached, and is ended when its time comes.
-        processes.processes[1] = processes.processes[1].copy(state = CACHED_EMPTY)
+        val looks = processes.lists
+        // With no word from the activity manager nothing looks, however long it waits.
+        processes.processes[1] = processes.processes[1].copy(state = CachedProcesses.STATE_SERVICE)
+        scheduler.advance(day)
+        assertEquals("the policy looked with no change told", looks, processes.lists)
+        // The score change wakes one look, and the process is ended when its time comes.
         processes.changed(10110)
         scheduler.runDue()
-        assertEquals(setOf(7600), processes.watched)
-        scheduler.advance(CachedProcesses.IDLE_MILLIS)
-        assertTrue(processes.ended.contains(GMS))
+        assertEquals(looks + 1, processes.lists)
+        scheduler.advance(CachedProcesses.SERVICE_IDLE_MILLIS)
+        assertEquals(listOf(GMS), processes.ended)
+        assertEquals("one more look when it fell due", looks + 2, processes.lists)
+        // Then the cached ones as well: the same process, started again and cached.
+        processes.processes += AppProcess(7530, 10110, "com.google.android.gms.unstable", listOf(GMS), state = 5)
+        processes.changed(10110)
+        scheduler.runDue()
+        processes.processes[1] = processes.processes[1].copy(state = CACHED_EMPTY)
+        scheduler.advance(day)
+        assertEquals(looks + 3, processes.lists)
+        processes.changed(10110)
+        scheduler.runDue()
+        assertEquals(looks + 4, processes.lists)
     }
 
     @Test

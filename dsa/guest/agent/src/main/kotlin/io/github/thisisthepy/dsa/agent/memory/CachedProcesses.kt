@@ -64,18 +64,14 @@ interface BackgroundProcesses {
 
     /**
      * Calls [changed] from now on, from any thread, whenever an app process starts or ends, its
-     * foreground activities or services change, or an app's uid moves across the service or the
-     * perceptible level, with the uid concerned (-1 when not known). False when the activity
-     * manager's changes cannot be followed, and then nothing calls it.
+     * foreground activities or services change, an app's uid moves across the service or the
+     * perceptible level, or the out-of-memory score the activity manager applies to any one
+     * process changes (which it does when that process falls to the service level or into the
+     * cached states, even while another process keeps its uid's state), with the uid concerned
+     * (-1 when not known). False when the activity manager's changes cannot be followed, and
+     * then nothing calls it.
      */
     fun follow(changed: (uid: Int) -> Unit): Boolean = false
-
-    /**
-     * Calls the [follow] callback also when the process group of one of [processes] freezes or
-     * thaws, which the activity manager does a few seconds after a process becomes cached:
-     * for processes whose state the uid events do not show. Replaces the processes given last.
-     */
-    fun watchFreezes(processes: List<AppProcess>) = Unit
 }
 
 /**
@@ -159,10 +155,9 @@ object ProcessRecords {
  *
  * Nothing looks on a timer. The processes are looked at when the activity manager says they
  * changed ([BackgroundProcesses.follow]: a process started or ended, its foreground activities
- * or services changed, an app's uid crossed the service or the perceptible level), when a
- * process whose state no uid event shows froze or thawed ([BackgroundProcesses.watchFreezes]),
- * when the tasks change, on each connection, and at the moment the first process followed
- * becomes due to end. While nothing changes and nothing is due, nothing wakes. Only when the
+ * or services changed, an app's uid crossed the service or the perceptible level, or one
+ * process's score changed), when the tasks change, on each connection, and at the moment the
+ * first process followed becomes due to end. While nothing changes and nothing is due, nothing wakes. Only when the
  * activity manager's changes cannot be followed does it look every [FALLBACK_INTERVAL_MILLIS].
  *
  * Each process ended is logged with its memory: `ended cached <name> (pid N, cached T s, no
@@ -294,13 +289,6 @@ class CachedProcesses(
             log.warn("looking for idle cached processes failed", e)
         }
         val now = clock()
-        if (following) {
-            try {
-                processes.watchFreezes(hidden(lastRunning))
-            } catch (e: Exception) {
-                log.warn("could not watch the process groups of processes the uid events do not show", e)
-            }
-        }
         val next = if (following) nextDue(now) else now + FALLBACK_INTERVAL_MILLIS
         val posted = dueAt
         if (next == null) {
@@ -338,23 +326,6 @@ class CachedProcesses(
             if (at > now && (next == null || at < next)) next = at
         }
         return next
-    }
-
-    /**
-     * The processes the policy could come to end whose state the uid events do not show: another
-     * process of the same uid is at least as important, so the uid's state stays when this one's
-     * falls, and processes between the service level and the cached states, whose fall into the
-     * cached states crosses neither level the uid events are asked at.
-     */
-    private fun hidden(running: List<AppProcess>): List<AppProcess> = running.filter { process ->
-        process.state < STATE_CACHED_ACTIVITY &&
-            !process.persistent &&
-            process.packages.isNotEmpty() &&
-            process.name != SYSTEM_PROCESS &&
-            process.name !in KEPT_PROCESSES &&
-            process.packages.none { it == ownPackage || it in withTasks } &&
-            (process.state > STATE_SERVICE ||
-                running.any { it.pid != process.pid && it.uid == process.uid && it.state <= process.state })
     }
 
     /** Takes the packages that have a task now. */
