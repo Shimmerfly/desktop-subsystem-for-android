@@ -2731,6 +2731,14 @@ mod win {
                 // An edit's frame follows the theme and high contrast as they
                 // change.
                 with_state(|s| s.theme = read_theme());
+                // A screen reader turned on or off decides whether the widget's tree is
+                // watched for good or read once per request.
+                if msg == WM_SETTINGCHANGE
+                    && wparam as u32
+                        == windows_sys::Win32::UI::WindowsAndMessaging::SPI_SETSCREENREADER
+                {
+                    look_at_tree(hwnd);
+                }
                 // SAFETY: the default handling of the message.
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
