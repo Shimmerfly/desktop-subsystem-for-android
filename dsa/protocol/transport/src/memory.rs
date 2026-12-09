@@ -15,8 +15,15 @@ use crate::{
     check_frame_len, Closer, Connection, Connector, FrameSender, Listener, TransportError,
 };
 
-/// How many times the thread waiting on one in-memory listener or connection was woken
-/// without returning, so a test can show that a waiting thread sleeps while nothing happens.
+/// How many times the thread waiting on one in-memory listener or connection was woken, by
+/// something sent to it or by its time limit, so a test can show that a waiting thread sleeps
+/// while nothing happens.
+///
+/// A return of the condition variable that neither came with a notification nor ended a time
+/// limit is not counted: the OS may end a wait spuriously (Windows' `WaitOnAddress`, which
+/// the standard library's condition variable waits in, says so), nothing in the program asked
+/// for it, and the thread goes back to sleep at once. Counting it made an idle accept look
+/// woken now and then on Windows.
 #[derive(Clone)]
 pub struct Wakeups(Arc<AtomicUsize>);
 
@@ -32,6 +39,9 @@ pub(crate) struct Mailbox<T> {
     state: Mutex<MailboxState<T>>,
     changed: Condvar,
     wakeups: Arc<AtomicUsize>,
+    /// Told each time the reader is about to wait, so a unit test knows it sleeps.
+    #[cfg(test)]
+    waiting: Condvar,
 }
 
 struct MailboxState<T> {
@@ -40,6 +50,12 @@ struct MailboxState<T> {
     writers: usize,
     /// Set by the reader's closer: everything waiting or later reports the end.
     closed: bool,
+    /// Counts the notifications of `changed`, so a waiting reader can tell a return that one
+    /// caused from a spurious one.
+    notified: u64,
+    /// The waits the reader began, for a unit test.
+    #[cfg(test)]
+    waits: usize,
 }
 
 impl<T> Mailbox<T> {
@@ -50,9 +66,14 @@ impl<T> Mailbox<T> {
                 items: VecDeque::new(),
                 writers: 1,
                 closed: false,
+                notified: 0,
+                #[cfg(test)]
+                waits: 0,
             }),
             changed: Condvar::new(),
             wakeups: Arc::default(),
+            #[cfg(test)]
+            waiting: Condvar::new(),
         })
     }
 
@@ -67,8 +88,7 @@ impl<T> Mailbox<T> {
     pub(crate) fn remove_writer(&self) {
         let mut state = self.lock();
         state.writers = state.writers.saturating_sub(1);
-        drop(state);
-        self.changed.notify_all();
+        self.notify(state);
     }
 
     /// Queues `item`, or gives it back when the reader closed the mailbox.
@@ -78,8 +98,7 @@ impl<T> Mailbox<T> {
             return Err(item);
         }
         state.items.push_back(item);
-        drop(state);
-        self.changed.notify_all();
+        self.notify(state);
         Ok(())
     }
 
@@ -88,6 +107,12 @@ impl<T> Mailbox<T> {
         let mut state = self.lock();
         state.closed = true;
         state.items.clear();
+        self.notify(state);
+    }
+
+    /// Wakes the reader after `state` changed, noting that it was woken.
+    fn notify(&self, mut state: std::sync::MutexGuard<'_, MailboxState<T>>) {
+        state.notified = state.notified.wrapping_add(1);
         drop(state);
         self.changed.notify_all();
     }
@@ -96,6 +121,9 @@ impl<T> Mailbox<T> {
     pub(crate) fn take(&self, timeout: Option<Duration>) -> Result<T, TransportError> {
         let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
         let mut state = self.lock();
+        // Whether the last wait returned with nothing sent: the time limit, or the OS (see
+        // `Wakeups`). Only a time limit that then turns out to have ended counts.
+        let mut unsent_return = false;
         loop {
             if state.closed {
                 return Err(TransportError::Closed);
@@ -106,22 +134,42 @@ impl<T> Mailbox<T> {
             if state.writers == 0 {
                 return Err(TransportError::Closed);
             }
-            state = match (timeout, deadline) {
-                (None, _) | (Some(_), None) => {
-                    self.changed.wait(state).unwrap_or_else(|e| e.into_inner())
-                }
-                (Some(_), Some(deadline)) => {
+            let left = match deadline {
+                Some(deadline) => {
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
+                        if unsent_return {
+                            // The timer woke the last wait.
+                            self.wakeups.fetch_add(1, Ordering::SeqCst);
+                        }
                         return Err(TransportError::Timeout);
                     }
+                    Some(left)
+                }
+                // No limit, or one too far away to name as an instant.
+                None => None,
+            };
+            let seen = state.notified;
+            #[cfg(test)]
+            {
+                state.waits += 1;
+                self.waiting.notify_all();
+            }
+            state = match left {
+                None => self.changed.wait(state).unwrap_or_else(|e| e.into_inner()),
+                Some(left) => {
                     self.changed
                         .wait_timeout(state, left)
                         .unwrap_or_else(|e| e.into_inner())
                         .0
                 }
             };
-            self.wakeups.fetch_add(1, Ordering::SeqCst);
+            // A notification since the wait began woke the reader. A return without one is the
+            // time limit's or the OS's, which the next turn tells apart by the clock.
+            unsent_return = state.notified == seen;
+            if !unsent_return {
+                self.wakeups.fetch_add(1, Ordering::SeqCst);
+            }
         }
     }
 
@@ -335,5 +383,59 @@ impl FrameSender for MemorySender {
 impl Drop for MemorySender {
     fn drop(&mut self) {
         self.outgoing.remove_writer();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl<T> Mailbox<T> {
+        /// Holds the lock once the reader has begun `waits` waits. The reader says so under the
+        /// lock just before it waits, and only the wait gives the lock back, so the reader is
+        /// asleep in its wait when this returns.
+        fn reader_asleep(&self, waits: usize) -> std::sync::MutexGuard<'_, MailboxState<T>> {
+            let mut state = self.lock();
+            while state.waits < waits {
+                state = self.waiting.wait(state).unwrap_or_else(|e| e.into_inner());
+            }
+            state
+        }
+    }
+
+    /// The OS may end a wait with nothing sent to it (a spurious wakeup). The reader sleeps
+    /// again at once, and that return is not counted: nothing in the program woke it.
+    #[test]
+    fn nfr3_a_wait_the_os_ends_with_nothing_sent_is_no_wakeup() {
+        let mailbox: Arc<Mailbox<u32>> = Mailbox::new();
+        let wakeups = mailbox.wakeups();
+        let reader = {
+            let mailbox = Arc::clone(&mailbox);
+            std::thread::spawn(move || mailbox.take(None))
+        };
+        drop(mailbox.reader_asleep(1));
+        // What a spurious wakeup looks like to the reader: its wait returns, nothing changed.
+        mailbox.changed.notify_all();
+        drop(mailbox.reader_asleep(2));
+        assert_eq!(wakeups.count(), 0, "a spurious return was counted");
+        mailbox.put(7).unwrap();
+        assert_eq!(reader.join().unwrap(), Ok(7));
+        assert_eq!(wakeups.count(), 1, "the item that came is one wakeup");
+    }
+
+    /// A time limit that ends is a wakeup: a reader that waits with a limit and gets nothing is
+    /// woken by its timer, once, however often the OS ended its wait before.
+    #[test]
+    fn nfr3_a_wait_its_time_limit_ends_is_a_wakeup() {
+        let mailbox: Arc<Mailbox<u32>> = Mailbox::new();
+        let wakeups = mailbox.wakeups();
+        assert_eq!(
+            mailbox.take(Some(Duration::from_millis(20))),
+            Err(TransportError::Timeout)
+        );
+        // No wait at all only when the limit had passed before the first one began.
+        let waits = mailbox.lock().waits;
+        let expected = usize::from(waits > 0);
+        assert_eq!(wakeups.count(), expected, "after {waits} waits");
     }
 }

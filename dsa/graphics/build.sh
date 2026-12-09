@@ -29,6 +29,11 @@ out_dir="$(cd "$out_arg" && pwd)"
 # Ensure source trees and dependencies are fetched
 "$root/dsa/graphics/fetch.sh" "$scratch/gfxstream"
 
+# A buffer the driver describes in another format than its host ColorBuffer's cannot be
+# imported, and SurfaceFlinger ends on one it cannot wrap, so the build stops here instead of
+# an image that restarts Android's user space at every boot.
+uv run -q "$root/dsa/graphics/check-hardware-buffer-formats.py" "$scratch/mesa3d"
+
 ndk_dir="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 if [[ -z "$ndk_dir" && -d "/usr/local/lib/android/sdk/ndk" ]]; then
     ndk_dir="$(find /usr/local/lib/android/sdk/ndk -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
