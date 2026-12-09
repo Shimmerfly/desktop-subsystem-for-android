@@ -2178,21 +2178,27 @@ pub fn gpu_process_memory_line(processes: &[GpuMemoryOf]) -> String {
 /// list on their own.
 pub const IDLE_TRIM_DELAY: Duration = Duration::ZERO;
 
-/// How long after a give-back the window manager gives memory back again while still no task
-/// window is shown. While Android dozes the window manager keeps working (task and memory
-/// events, the guest's notifications), and what that touches stays in its working set until
-/// Windows runs short; one give-back per idle stretch left it there for hours. Five minutes
-/// keeps the cost (a working set emptied and a few log lines) small.
-pub const IDLE_TRIM_REPEAT: Duration = Duration::from_secs(5 * 60);
+/// How often the windows shown give back the GPU driver's spare memory and the heap's free
+/// memory while they keep drawing ([`IdleTrim::spare_due`]): windows that animate never get
+/// the quiet trim, so without the round the memory any freed allocation left behind would stay
+/// for as long as an animating window is open. Only while windows are shown: with none shown
+/// the give-back comes on events alone ([`IdleTrim::due`]).
+pub const SHOWN_TRIM_ROUND: Duration = Duration::from_secs(5 * 60);
 
 /// Decides when a host process that serves task windows (the window manager) should give
-/// back the memory it is not using: each time no task window has been open for a while, and
-/// again every [`IDLE_TRIM_REPEAT`] while none is.
+/// back the memory it is not using: once each time no task window is shown any more, and
+/// again only when something makes more memory free to give or wanted back: the process let go
+/// of something large ([`let_go`](Self::let_go), a video decoder or a widget gone), or the host
+/// runs short of memory ([`memory_low`](Self::memory_low)).
 ///
 /// While windows are open its memory is in use (the renderer, each task's frames); once the
 /// last one closes, most of it is not, but the system takes it back only under pressure, so
 /// the process shows it as its own until then. Giving it back when idle is what makes the
-/// host's memory for an idle Android small.
+/// host's memory for an idle Android small. It is not given back again on a timer: while
+/// Android dozes the window manager touches only the few pages its event handling needs, which
+/// a give-back would only page out for the next event to fault back in (on the owner's PC each
+/// five-minute round gave back 13 MiB of working set and no commit), and a host short of
+/// memory says so ([`memory_low`](Self::memory_low)).
 #[derive(Debug, Clone)]
 pub struct IdleTrim {
     delay: Duration,
@@ -2201,9 +2207,8 @@ pub struct IdleTrim {
     all_hidden: bool,
     idle_since: Option<Instant>,
     trimmed: bool,
-    /// When the current idle stretch last gave memory back.
-    last_trim: Option<Instant>,
-    repeat: Duration,
+    /// The host said it runs short of memory, and no give-back has answered it yet.
+    low: bool,
     /// The current quiet stretch (windows shown, no new frame) has had its trim.
     quiet_trimmed: bool,
     /// When the process last let go of something large (its video decoders), not yet
@@ -2249,8 +2254,7 @@ impl IdleTrim {
             all_hidden: false,
             idle_since: Some(now),
             trimmed: false,
-            last_trim: None,
-            repeat: IDLE_TRIM_REPEAT,
+            low: false,
             quiet_trimmed: false,
             let_go_at: None,
             shown_trim_at: None,
@@ -2284,21 +2288,27 @@ impl IdleTrim {
     }
 
     /// Takes in that the process let go of something large, such as its video decoders once
-    /// the last video closed. Their memory goes back to the heaps and the GPU driver, which
-    /// keep it committed for the next allocation, so it stays the process's until a
-    /// give-back ([`spare_due`](Self::spare_due)) returns it.
+    /// the last video closed, or a widget's window and its images once the widget was removed.
+    /// Their memory goes back to the heaps and the GPU driver, which keep it committed for the
+    /// next allocation, so it stays the process's until a give-back
+    /// ([`spare_due`](Self::spare_due)) returns it.
     pub fn let_go(&mut self, now: Instant) {
         self.let_go_at = Some(now);
     }
 
+    /// Takes in that the host runs short of memory (on Windows, its low-memory resource
+    /// notification): what the process touched since its last give-back goes back at the next
+    /// look, with windows shown or not.
+    pub fn memory_low(&mut self) {
+        self.low = true;
+    }
+
     /// Whether to give back the heaps' free memory and the GPU driver's spare memory now
     /// while windows may be shown (the working set stays, so shown windows lose nothing):
-    /// [`LET_GO_TRIM_DELAY`] after the process let go of something large, and every
-    /// [`IDLE_TRIM_REPEAT`] while windows are shown, whether or not their frames keep
-    /// coming. Windows that animate never get the quiet trim ([`quiet_due`](Self::quiet_due)),
-    /// so without the round the memory any freed allocation left behind would stay for as
-    /// long as an animating window is open. With no window shown the idle give-back
-    /// ([`due`](Self::due)) covers both.
+    /// [`LET_GO_TRIM_DELAY`] after the process let go of something large, when the host runs
+    /// short of memory, and every [`SHOWN_TRIM_ROUND`] while windows are shown, whether or not
+    /// their frames keep coming. With no window shown the idle give-back ([`due`](Self::due))
+    /// covers the low memory, and the let-go when it has not run yet.
     pub fn spare_due(&mut self, now: Instant) -> bool {
         let shown = !self.open.is_empty() && !self.all_hidden;
         let let_go = self
@@ -2311,19 +2321,20 @@ impl IdleTrim {
                 return false;
             }
             self.let_go_at = None;
-            // Once the idle give-back has run it runs again only every repeat, so the memory
-            // let go since goes back now rather than then; before it has run, it takes it.
+            // Once the idle give-back has run it does not run again by itself, so the memory
+            // let go since goes back now; before it has run, it takes it.
             return self.trimmed;
         }
         let round = match self.shown_trim_at {
-            Some(at) => now.saturating_duration_since(at) >= self.repeat,
+            Some(at) => now.saturating_duration_since(at) >= SHOWN_TRIM_ROUND,
             None => {
                 self.shown_trim_at = Some(now);
                 false
             }
         };
-        if let_go || round {
+        if let_go || round || self.low {
             self.let_go_at = None;
+            self.low = false;
             self.shown_trim_at = Some(now);
             return true;
         }
@@ -2376,7 +2387,6 @@ impl IdleTrim {
         if !self.open.is_empty() && !self.all_hidden {
             self.idle_since = None;
             self.trimmed = false;
-            self.last_trim = None;
         } else if self.idle_since.is_none() {
             self.idle_since = Some(now);
         }
@@ -2397,19 +2407,18 @@ impl IdleTrim {
         due
     }
 
-    /// Whether to give memory back now: once the idle stretch is `delay` old, and again every
-    /// [`IDLE_TRIM_REPEAT`] after that until a window is shown.
+    /// Whether to give memory back now while no window is shown: once the idle stretch is
+    /// `delay` old, and again only when the host says it runs short of memory
+    /// ([`memory_low`](Self::memory_low)). Nothing else makes it due again until a window has
+    /// been shown and gone.
     pub fn due(&mut self, now: Instant) -> bool {
         let idle = self
             .idle_since
             .is_some_and(|since| now.saturating_duration_since(since) >= self.delay);
-        let again = self
-            .last_trim
-            .is_some_and(|at| now.saturating_duration_since(at) >= self.repeat);
-        let due = idle && (!self.trimmed || again);
+        let due = idle && (!self.trimmed || self.low);
         if due {
             self.trimmed = true;
-            self.last_trim = Some(now);
+            self.low = false;
         }
         due
     }
@@ -2422,8 +2431,9 @@ impl IdleTrim {
     /// [`crate::still_frames`]), so the still screen is left out and frames that keep coming
     /// wake nothing. The trim sleeps
     /// until then, or until something it follows changes. `None` when none of them can come
-    /// without a change (a task, the windows shown, a let-go, or a frame after a quiet trim,
-    /// [`waits_for_a_frame`](Self::waits_for_a_frame)).
+    /// without a change (a task, the windows shown, a let-go, the host short of memory, or a
+    /// frame after a quiet trim, [`waits_for_a_frame`](Self::waits_for_a_frame)): with no
+    /// window shown and the idle give-back done, that is always the case.
     pub fn next_due(&self, now: Instant, quiet_for: Option<Duration>) -> Option<Instant> {
         let shown = !self.open.is_empty() && !self.all_hidden;
         let mut next: Option<Instant> = None;
@@ -2438,15 +2448,17 @@ impl IdleTrim {
                 }
             }
             // The round starts with the first look while windows are shown.
-            take(self.shown_trim_at.map_or(now, |at| at + self.repeat));
+            take(self.shown_trim_at.map_or(now, |at| at + SHOWN_TRIM_ROUND));
+            if self.low {
+                take(now);
+            }
             if let Some(quiet_for) = quiet_for.filter(|_| !self.quiet_trimmed) {
                 take(now + QUIET_TRIM_DELAY.saturating_sub(quiet_for));
             }
         } else if let Some(since) = self.idle_since {
-            take(match (self.trimmed, self.last_trim) {
-                (true, Some(at)) => at + self.repeat,
-                _ => since + self.delay,
-            });
+            if !self.trimmed || self.low {
+                take(since + self.delay);
+            }
         }
         next
     }

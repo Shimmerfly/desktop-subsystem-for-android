@@ -1342,25 +1342,59 @@ fn nfr2_memory_given_is_the_vms_size_when_the_host_set_it_below_the_online_block
 }
 
 #[test]
-fn nfr2_the_window_manager_gives_memory_back_again_while_no_window_is_shown() {
-    use dsa_host_core::memory::{IDLE_TRIM_DELAY, IDLE_TRIM_REPEAT};
+fn nfr3_the_idle_give_back_runs_on_an_event_and_not_again_without_one() {
+    use dsa_host_core::memory::{IDLE_TRIM_DELAY, LET_GO_TRIM_DELAY};
     let start = Instant::now();
+    let hours = |h: u64| start + Duration::from_secs(h * 3600);
     let mut trim = IdleTrim::new(IDLE_TRIM_DELAY, start);
     assert!(trim.due(start));
-    // What the idle window manager touches meanwhile goes back on the next round, not hours
-    // later.
-    assert!(!trim.due(start + IDLE_TRIM_REPEAT - Duration::from_secs(1)));
-    assert!(trim.due(start + IDLE_TRIM_REPEAT));
-    assert!(!trim.due(start + IDLE_TRIM_REPEAT + Duration::from_secs(1)));
-    assert!(trim.due(start + IDLE_TRIM_REPEAT * 2));
-    // A shown window ends the rounds; closing it starts a new stretch at once.
-    let shown = start + IDLE_TRIM_REPEAT * 2 + Duration::from_secs(10);
-    trim.sync(&[opened(1)], shown);
-    assert!(!trim.due(shown + IDLE_TRIM_REPEAT * 3));
-    let closed = shown + IDLE_TRIM_REPEAT * 3;
-    trim.task_event(Some(&TaskEvent::Removed { task_id: 1 }), closed);
-    assert!(trim.due(closed));
-    assert!(IDLE_TRIM_REPEAT <= Duration::from_secs(5 * 60));
+    // While Android dozes with no window shown, nothing makes it due again, however long the
+    // stretch: the trim has no moment to wake for (once every five minutes, it gave back 13 MiB
+    // of working set the next event faulted back in, and no commit).
+    assert!(!trim.due(hours(1)));
+    assert!(!trim.due(hours(24)));
+    assert_eq!(trim.next_due(hours(24), Some(Duration::ZERO)), None);
+    assert_eq!(trim.next_due(hours(24), None), None);
+
+    // The host runs short of memory: one give-back, at the next look, and then none again.
+    trim.memory_low();
+    assert_eq!(trim.next_due(hours(25), None), Some(start));
+    assert!(trim.due(hours(25)));
+    assert!(!trim.due(hours(25)));
+    assert_eq!(trim.next_due(hours(25), None), None);
+
+    // Something large let go (a widget removed, a video decoder closed): what it freed goes
+    // back once, a few seconds later.
+    trim.let_go(hours(26));
+    assert_eq!(
+        trim.next_due(hours(26), None),
+        Some(hours(26) + LET_GO_TRIM_DELAY)
+    );
+    assert!(trim.spare_due(hours(26) + LET_GO_TRIM_DELAY));
+    assert!(!trim.spare_due(hours(27)));
+    assert!(!trim.due(hours(27)));
+    assert_eq!(trim.next_due(hours(27), None), None);
+
+    // A window shown and closed starts a new idle stretch: its give-back comes at once.
+    trim.sync(&[opened(1)], hours(28));
+    assert!(!trim.due(hours(28)));
+    trim.task_event(Some(&TaskEvent::Removed { task_id: 1 }), hours(29));
+    assert!(trim.due(hours(29)));
+    assert!(!trim.due(hours(30)));
+}
+
+#[test]
+fn nfr2_shown_windows_give_back_spare_memory_when_the_host_runs_short() {
+    use dsa_host_core::memory::IDLE_TRIM_DELAY;
+    let start = Instant::now();
+    let mut trim = IdleTrim::new(IDLE_TRIM_DELAY, start);
+    trim.sync(&[opened(1)], start);
+    assert!(!trim.spare_due(start));
+    let low = start + Duration::from_secs(30);
+    trim.memory_low();
+    assert!(trim.next_due(low, None).is_some_and(|at| at <= low));
+    assert!(trim.spare_due(low));
+    assert!(!trim.spare_due(low + Duration::from_secs(1)));
 }
 
 #[test]
@@ -1394,15 +1428,15 @@ fn nfr2_the_window_manager_gives_back_what_the_last_video_left_while_windows_sta
 
 #[test]
 fn nfr2_shown_windows_that_keep_drawing_still_get_a_give_back_every_round() {
-    use dsa_host_core::memory::{IDLE_TRIM_DELAY, IDLE_TRIM_REPEAT};
+    use dsa_host_core::memory::{IDLE_TRIM_DELAY, SHOWN_TRIM_ROUND};
     let start = Instant::now();
     let mut trim = IdleTrim::new(IDLE_TRIM_DELAY, start);
     trim.sync(&[opened(1)], start);
     assert!(!trim.spare_due(start));
-    assert!(!trim.spare_due(start + IDLE_TRIM_REPEAT - Duration::from_secs(1)));
-    assert!(trim.spare_due(start + IDLE_TRIM_REPEAT));
-    assert!(!trim.spare_due(start + IDLE_TRIM_REPEAT + Duration::from_secs(1)));
-    assert!(trim.spare_due(start + IDLE_TRIM_REPEAT * 2));
+    assert!(!trim.spare_due(start + SHOWN_TRIM_ROUND - Duration::from_secs(1)));
+    assert!(trim.spare_due(start + SHOWN_TRIM_ROUND));
+    assert!(!trim.spare_due(start + SHOWN_TRIM_ROUND + Duration::from_secs(1)));
+    assert!(trim.spare_due(start + SHOWN_TRIM_ROUND * 2));
 }
 
 #[test]
@@ -1414,7 +1448,7 @@ fn nfr2_with_no_window_shown_the_idle_give_back_takes_what_a_video_let_go() {
     trim.let_go(start);
     assert!(!trim.spare_due(start + LET_GO_TRIM_DELAY));
     assert!(trim.due(start + LET_GO_TRIM_DELAY));
-    // After it ran, the next one is minutes away: the let-go gets its own.
+    // After it ran, it does not come again by itself: the let-go gets its own.
     let later = start + Duration::from_secs(30);
     trim.let_go(later);
     assert!(trim.spare_due(later + LET_GO_TRIM_DELAY));
@@ -2040,18 +2074,15 @@ fn nfr1_each_process_line_says_how_much_of_it_is_the_system_disk_mapped_in_place
 #[test]
 fn nfr3_the_trim_knows_when_it_is_next_due_and_waits_for_nothing_else() {
     use dsa_host_core::memory::{
-        IDLE_TRIM_REPEAT, LET_GO_TRIM_DELAY, QUIET_TRIM_DELAY, SETTLED_TRIM_DELAY,
+        LET_GO_TRIM_DELAY, QUIET_TRIM_DELAY, SETTLED_TRIM_DELAY, SHOWN_TRIM_ROUND,
     };
     let start = Instant::now();
     let at = |s: u64| start + Duration::from_secs(s);
     let mut trim = IdleTrim::new(Duration::ZERO, start);
-    // Idle from the start: due at once, then once every repeat.
+    // Idle from the start: due at once, and then not until something changes.
     assert_eq!(trim.next_due(start, Some(Duration::ZERO)), Some(start));
     assert!(trim.due(start));
-    assert_eq!(
-        trim.next_due(at(1), Some(Duration::ZERO)),
-        Some(start + IDLE_TRIM_REPEAT)
-    );
+    assert_eq!(trim.next_due(at(1), Some(Duration::ZERO)), None);
 
     // A window opens: the round of spare give-backs starts at the first look.
     trim.sync(&[opened(1)], at(10));
@@ -2078,7 +2109,7 @@ fn nfr3_the_trim_knows_when_it_is_next_due_and_waits_for_nothing_else() {
     assert!(trim.settled_due(at(10) + SETTLED_TRIM_DELAY));
     assert_eq!(
         trim.next_due(at(30), Some(Duration::from_secs(20))),
-        Some(at(10) + IDLE_TRIM_REPEAT)
+        Some(at(10) + SHOWN_TRIM_ROUND)
     );
 
     // A video decoder let go: its memory goes a few seconds later.

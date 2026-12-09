@@ -341,13 +341,20 @@ pub struct WindowsWidgetWindows {
     thread: Option<thread::JoinHandle<()>>,
 }
 
+/// Told on the widgets' thread each time a widget's window is removed: what it held is free
+/// to give back.
+#[cfg(windows)]
+pub type Removed = Box<dyn Fn() + Send>;
+
 #[cfg(windows)]
 impl WindowsWidgetWindows {
     /// Starts the windows' thread. `trees` dials the service for the widgets' accessibility
     /// trees, which a window watches while a UI Automation client reads it; None reads none.
+    /// `removed` is told each time a widget's window is removed.
     pub fn open(
         logger: Option<Arc<CompositorLogger>>,
         trees: Option<super::widget_automation::TreeConnect>,
+        removed: Option<Removed>,
     ) -> Result<WindowsWidgetWindows, String> {
         let (commands, command_rx) = std::sync::mpsc::channel();
         let (report_tx, reports) = dsa_host_core::queue::channel();
@@ -356,7 +363,11 @@ impl WindowsWidgetWindows {
         let slot = Arc::clone(&controller);
         let thread = thread::Builder::new()
             .name("dsa-wm-widget-windows".into())
-            .spawn(move || win::run(slot, command_rx, report_tx, ready_tx, logger, trees))
+            .spawn(move || {
+                win::run(
+                    slot, command_rx, report_tx, ready_tx, logger, trees, removed,
+                )
+            })
             .map_err(|e| format!("could not start the widgets' thread: {e}"))?;
         match ready.recv() {
             Ok(Ok(())) => Ok(WindowsWidgetWindows {
@@ -626,6 +637,8 @@ mod win {
         /// The position dots under each widget stack, by stack.
         dots: HashMap<u32, Dots>,
         dots_class: Vec<u16>,
+        /// Told each time a widget's window is removed, with its images.
+        removed: Option<super::Removed>,
     }
 
     thread_local! {
@@ -1012,6 +1025,7 @@ mod win {
         ready: Sender<Result<(), String>>,
         logger: Option<Arc<CompositorLogger>>,
         trees: Option<TreeConnect>,
+        removed: Option<super::Removed>,
     ) {
         // Every window of this thread follows its monitor's scale.
         // SAFETY: changes this thread's DPI awareness only.
@@ -1069,6 +1083,7 @@ mod win {
                 trees,
                 dots: HashMap::new(),
                 dots_class,
+                removed,
             })
         });
         // SAFETY: a message-only window, never shown.
@@ -1354,6 +1369,13 @@ mod win {
                         }
                         // SAFETY: a window of this thread.
                         unsafe { DestroyWindow(hwnd as HWND) };
+                        // Its images and bitmaps are freed into the heap, which keeps them
+                        // committed until the trim gives them back.
+                        with_state(|s| {
+                            if let Some(removed) = &s.removed {
+                                removed();
+                            }
+                        });
                     }
                     sync_dots();
                 }
@@ -4939,7 +4961,7 @@ mod tests {
         let _only = REAL_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
         win::PRESENTED.lock().unwrap().clear();
         let mut windows =
-            WindowsWidgetWindows::open(None, None).expect("opening the widget windows");
+            WindowsWidgetWindows::open(None, None, None).expect("opening the widget windows");
         let placement = Placement {
             x: 40,
             y: 40,
@@ -5197,8 +5219,16 @@ mod tests {
         let _only = REAL_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
         win::PRESENTED.lock().unwrap().clear();
         win::ARMED.lock().unwrap().clear();
-        let mut windows =
-            WindowsWidgetWindows::open(None, None).expect("opening the widget windows");
+        let removed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let told = Arc::clone(&removed);
+        let mut windows = WindowsWidgetWindows::open(
+            None,
+            None,
+            Some(Box::new(move || {
+                told.fetch_add(1, Ordering::SeqCst);
+            })),
+        )
+        .expect("opening the widget windows");
         windows.command(WindowCommand::Place(Widget {
             widget_id: 4343,
             provider: clock(),
@@ -5270,7 +5300,17 @@ mod tests {
             "a change of the widget's image drew it more than once"
         );
         assert!(armed().is_empty(), "{:?}", armed());
+
+        // The widget is removed: the trim hears once that its window and images were let go,
+        // which is when the memory they held can go back; nothing told it before.
+        assert_eq!(removed.load(Ordering::SeqCst), 0);
         windows.command(WindowCommand::Remove(4343));
+        let gone = Instant::now() + Duration::from_secs(10);
+        while removed.load(Ordering::SeqCst) == 0 && Instant::now() < gone {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(removed.load(Ordering::SeqCst), 1);
     }
 
     /// The window's next drawing after the first `seen` ones.
