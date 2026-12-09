@@ -100,6 +100,138 @@ fn file_system(groups: &[(u64, u16)], clean: bool) -> Memory {
     disk
 }
 
+/// Groups in [`grown_file_system`]: three descriptor blocks of 128 descriptors (4 KiB blocks of
+/// 32-byte descriptors).
+const GROWN_GROUPS: u32 = 300;
+
+/// A file system like `/data` on a disk an older DSA made and the guest then grew online: 32-byte
+/// descriptors with `uninit_bg` (no 64-bit feature), grown from one descriptor block's groups
+/// into `meta_bg` (`s_first_meta_bg` 1), so descriptor block 0 follows the superblock and blocks
+/// 1 and 2 are at the start of groups 128 and 256, after a superblock backup where the group has
+/// one (every group without `sparse_super`). Group 0 has 20 inodes in use; the groups the growth
+/// added have none. Every table was zeroed (`INODE_ZEROED`), as the online resize and the lazy
+/// init thread of those builds left them. Returns the disk and where its descriptor blocks are.
+fn grown_file_system(sparse_super: bool) -> (Memory, [u64; 3]) {
+    let mut sb = vec![0u8; 1024];
+    let put32 = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let put16 = |b: &mut [u8], at: usize, v: u16| b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    put32(&mut sb, 0x00, GROWN_GROUPS * INODES_PER_GROUP as u32);
+    put32(&mut sb, 0x04, GROWN_GROUPS * BLOCKS_PER_GROUP as u32);
+    put32(&mut sb, 0x14, 0);
+    put32(&mut sb, 0x18, 2);
+    put32(&mut sb, 0x20, BLOCKS_PER_GROUP as u32);
+    put32(&mut sb, 0x28, INODES_PER_GROUP as u32);
+    put16(&mut sb, 0x38, 0xEF53);
+    put16(&mut sb, 0x3A, 1);
+    put32(&mut sb, 0x4C, 1);
+    put16(&mut sb, 0x58, INODE_BYTES as u16);
+    // INCOMPAT_META_BG; RO_COMPAT_GDT_CSUM, and SPARSE_SUPER when asked.
+    put32(&mut sb, 0x60, 0x0010);
+    put32(&mut sb, 0x64, 0x0010 | u32::from(sparse_super));
+    put32(&mut sb, 0x104, 1);
+    sb[0x68..0x78].copy_from_slice(b"dsa-test-uuid-16");
+    let layout = Layout::parse(&sb).unwrap();
+    assert!(layout.meta_bg);
+    let mut table = vec![0u8; GROWN_GROUPS as usize * 32];
+    for g in 0..GROWN_GROUPS as usize {
+        let (used, flags) = if g == 0 {
+            (20, BG_INODE_ZEROED)
+        } else {
+            (0, BG_INODE_UNINIT | BG_INODE_ZEROED)
+        };
+        let d = &mut table[g * 32..g * 32 + 32];
+        // Each group's table a little into the group, past its bitmaps.
+        put32(d, 0x08, (g as u64 * BLOCKS_PER_GROUP + 16) as u32);
+        put16(d, 0x12, flags);
+        put16(d, 0x1C, (INODES_PER_GROUP - used) as u16);
+        let sum = layout.desc_checksum(d, g as u32);
+        put16(d, 0x1E, sum);
+    }
+    let backup = u64::from(!sparse_super);
+    let places = [
+        BLOCK,
+        (128 * BLOCKS_PER_GROUP + backup) * BLOCK,
+        (256 * BLOCKS_PER_GROUP + backup) * BLOCK,
+    ];
+    let mut disk = Memory::default();
+    disk.write_at(SUPERBLOCK_OFFSET, &sb).unwrap();
+    for (n, &at) in places.iter().enumerate() {
+        let start = n * BLOCK as usize;
+        let end = (start + BLOCK as usize).min(table.len());
+        disk.write_at(at, &table[start..end]).unwrap();
+    }
+    disk.writes.clear();
+    (disk, places)
+}
+
+#[test]
+fn nfr9_a_disk_grown_into_meta_bg_reads_its_descriptors_where_the_kernel_does() {
+    for sparse_super in [true, false] {
+        let (mut disk, places) = grown_file_system(sparse_super);
+        let (layout, table) = read_layout(&mut disk).unwrap();
+        assert_eq!(layout.desc_blocks(), 3);
+        for (n, &at) in places.iter().enumerate() {
+            assert_eq!(layout.desc_block_offset(n as u64), at, "block {n}");
+        }
+        // Read from the wrong place, the checksums would not hold and group 128 would have no
+        // table.
+        layout.checksums_hold(&table).unwrap();
+        assert_eq!(
+            layout.group(&table, 128).inode_table,
+            128 * BLOCKS_PER_GROUP + 16
+        );
+        // Zeroed tables are held; only the inode bitmaps of the 299 groups never used were
+        // never written.
+        assert_eq!(unwritten_bytes(&layout, &table), 299 * BLOCK);
+    }
+}
+
+#[test]
+fn nfr9_a_disk_grown_into_meta_bg_gives_back_its_zeroed_tables() {
+    for sparse_super in [true, false] {
+        let (mut disk, places) = grown_file_system(sparse_super);
+        let done = release_zeroed_tables(&mut disk).unwrap();
+        let bytes = (u64::from(GROWN_GROUPS) * ITABLE_BLOCKS - 2) * BLOCK;
+        assert_eq!(
+            done,
+            Released::Released {
+                groups: GROWN_GROUPS,
+                bytes
+            }
+        );
+        // Each group's table is a range of its own, the first past group 0's used inodes.
+        assert_eq!(disk.discards.len(), GROWN_GROUPS as usize);
+        assert_eq!(
+            disk.discards[0],
+            ((16 + 2) * BLOCK, (ITABLE_BLOCKS - 2) * BLOCK)
+        );
+        assert_eq!(
+            disk.discards[299],
+            ((299 * BLOCKS_PER_GROUP + 16) * BLOCK, ITABLE_BLOCKS * BLOCK)
+        );
+        // The descriptors went back where they came from, and nowhere else: not after the
+        // first block, where a table without meta_bg would go on.
+        let mut written = disk.writes.clone();
+        written.sort_unstable();
+        assert_eq!(written, places);
+        assert!(disk.flushed);
+        let (layout, table) = read_layout(&mut disk).unwrap();
+        layout.checksums_hold(&table).unwrap();
+        for g in 0..GROWN_GROUPS {
+            assert_eq!(
+                layout.group(&table, g).flags & BG_INODE_ZEROED,
+                0,
+                "group {g}"
+            );
+        }
+        // The tables now count as not held, so the use the host is told leaves them out.
+        assert_eq!(unwritten_bytes(&layout, &table), 299 * BLOCK + bytes);
+        disk.discards.clear();
+        assert_eq!(release_zeroed_tables(&mut disk).unwrap(), Released::Nothing);
+        assert!(disk.discards.is_empty());
+    }
+}
+
 #[test]
 fn nfr9_the_checksums_are_the_kernels() {
     // The check values of CRC-32C and of CRC-16/ARC over "123456789".
@@ -235,9 +367,21 @@ fn nfr9_a_disk_mke2fs_made_is_released_and_stays_clean() {
         return;
     }
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    for (name, features) in [
-        ("metadata_csum", "metadata_csum,64bit"),
-        ("uninit_bg", "^metadata_csum,^64bit,uninit_bg"),
+    // The meta_bg ones have 1024 blocks per group, so their 512 groups take several descriptor
+    // blocks, each at the start of a group as a grown /data has them.
+    for (name, features, groups) in [
+        ("metadata_csum", "metadata_csum,64bit", None),
+        ("uninit_bg", "^metadata_csum,^64bit,uninit_bg", None),
+        (
+            "meta_bg",
+            "metadata_csum,64bit,meta_bg,^resize_inode",
+            Some("1024"),
+        ),
+        (
+            "meta_bg-uninit_bg",
+            "^metadata_csum,^64bit,uninit_bg,meta_bg,^resize_inode",
+            Some("1024"),
+        ),
     ] {
         let path = dir.join(format!("ext4-groups-{name}-{}.img", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -246,6 +390,7 @@ fn nfr9_a_disk_mke2fs_made_is_released_and_stays_clean() {
             .args([
                 "-q", "-F", "-t", "ext4", "-b", "4096", "-I", "512", "-O", features,
             ])
+            .args(groups.map(|g| ["-g", g]).into_iter().flatten())
             .args(["-E", "lazy_itable_init=0,nodiscard"])
             .arg(&path)
             .status()
@@ -260,6 +405,10 @@ fn nfr9_a_disk_mke2fs_made_is_released_and_stays_clean() {
         let (layout, table) = read_layout(&mut image).unwrap();
         layout.checksums_hold(&table).unwrap();
         assert_eq!(layout.inode_bytes, 512);
+        if groups.is_some() {
+            assert!(layout.meta_bg, "{name}");
+            assert!(layout.desc_blocks() > 1, "{name}");
+        }
         let before = unwritten_bytes(&layout, &table);
         let Released::Released { groups, bytes } = release_zeroed_tables(&mut image).unwrap()
         else {

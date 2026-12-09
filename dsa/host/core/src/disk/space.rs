@@ -209,9 +209,13 @@ pub fn compact_decision(held_bytes: u64, guest: Option<&GuestSpace>) -> CompactD
             let limit = guest.used_bytes.saturating_add(COMPACT_SLACK);
             CompactDecision {
                 compact: held_bytes > limit,
+                // used_bytes is Android's files and the metadata its file systems wrote (the
+                // journal, bitmaps, the inode table blocks that hold inodes); the blocks ext4
+                // counts as in use but never wrote are not in it.
                 why: format!(
-                    "it holds {} MiB and Android uses {} MiB; it is compacted when it holds \
-                     more than {} MiB above that",
+                    "it holds {} MiB and Android's file systems have {} MiB written, its files \
+                     and the metadata ext4 wrote for them; it is compacted when it holds more \
+                     than {} MiB above that",
                     mib(held_bytes),
                     mib(guest.used_bytes),
                     mib(COMPACT_SLACK)
