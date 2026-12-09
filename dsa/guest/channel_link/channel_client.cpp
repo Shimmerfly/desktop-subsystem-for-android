@@ -6,6 +6,7 @@
 #include <android/log.h>
 
 #include <memory>
+#include <string>
 #include <utility>
 
 #include <aidl/io/github/thisisthepy/dsa/channel/BnChannelListener.h>
@@ -33,6 +34,12 @@ class Listener : public channel::BnChannelListener {
 
     ndk::ScopedAStatus onFrame(const std::vector<uint8_t>& frame) override {
         mOnFrame(frame);
+        return ndk::ScopedAStatus::ok();
+    }
+
+    // The daemon calls this on the agent's listener alone; a HAL is never told a property.
+    ndk::ScopedAStatus onProperty(const std::string& /*name*/,
+                                  const std::string& /*value*/) override {
         return ndk::ScopedAStatus::ok();
     }
 

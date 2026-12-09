@@ -623,8 +623,13 @@ struct BinderListener {
 unsafe impl Send for BinderListener {}
 unsafe impl Sync for BinderListener {}
 
-impl Listener for BinderListener {
-    fn deliver(&self, frame: &[u8]) -> Delivery {
+impl BinderListener {
+    /// Makes the one-way call `code`, whose arguments `write` puts in the parcel.
+    fn call(
+        &self,
+        code: u32,
+        write: impl FnOnce(&Ndk, *mut AParcel) -> binder_status_t,
+    ) -> Delivery {
         let Some(service) = SERVICE.get() else {
             return Delivery::Failed;
         };
@@ -635,13 +640,12 @@ impl Listener for BinderListener {
             let mut input: *mut AParcel = std::ptr::null_mut();
             let mut status = (ndk.AIBinder_prepareTransaction)(self.binder, &mut input);
             if status == STATUS_OK {
-                status =
-                    (ndk.AParcel_writeByteArray)(input, frame.as_ptr().cast(), frame.len() as i32);
+                status = write(ndk, input);
                 if status == STATUS_OK {
                     let mut output: *mut AParcel = std::ptr::null_mut();
                     status = (ndk.AIBinder_transact)(
                         self.binder,
-                        aidl::ON_FRAME,
+                        code,
                         &mut input,
                         &mut output,
                         FLAG_ONEWAY | FLAG_PRIVATE_VENDOR,
@@ -661,6 +665,32 @@ impl Listener for BinderListener {
                 _ => Delivery::Failed,
             }
         }
+    }
+}
+
+impl Listener for BinderListener {
+    fn deliver(&self, frame: &[u8]) -> Delivery {
+        self.call(aidl::ON_FRAME, |ndk, input| {
+            // SAFETY: a parcel prepareTransaction made, and a slice that outlives the call.
+            unsafe {
+                (ndk.AParcel_writeByteArray)(input, frame.as_ptr().cast(), frame.len() as i32)
+            }
+        })
+    }
+
+    fn property(&self, name: &str, value: &str) -> Delivery {
+        self.call(aidl::ON_PROPERTY, |ndk, input| {
+            // SAFETY: a parcel prepareTransaction made; each string is UTF-8 of the length
+            // given, which libbinder_ndk writes as the String the Java client reads.
+            unsafe {
+                let status =
+                    (ndk.AParcel_writeString)(input, name.as_ptr().cast(), name.len() as i32);
+                if status != STATUS_OK {
+                    return status;
+                }
+                (ndk.AParcel_writeString)(input, value.as_ptr().cast(), value.len() as i32)
+            }
+        })
     }
 }
 

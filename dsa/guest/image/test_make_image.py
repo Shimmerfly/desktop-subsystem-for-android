@@ -9631,6 +9631,23 @@ class AppMemoryTests(unittest.TestCase):
         self.assertEqual(setters, {"platform_app", "shell"})
         self.assertIn("(allow platform_app dsa_app_memory_prop (file (read open getattr map)))", policy)
 
+    def test_nfr3_the_daemon_waits_on_each_answer_alone_and_reads_it_for_the_agent(self):
+        # Each answer has a value from the start, so the daemon's wait is on that property and
+        # no other change wakes it; 0 is no request's number.
+        sections = dict(GoogleAppsCompileTests._sections(self.RC.read_text()))
+        self.assertEqual(sections["on post-fs-data"], [
+            "setprop vendor.dsa.app.trim.done 0",
+            "setprop vendor.dsa.app.compile.done 0",
+        ])
+        # The daemon only reads them, and its rule goes with its own domain's policy, which
+        # declares dsa_channeld; app-memory.cil goes in every image and must not name it.
+        here = Path(__file__).parent
+        channeld = (here / "sepolicy" / "channeld.cil").read_text()
+        app_memory = (here / make_image.APP_MEMORY_POLICY_FILE).read_text()
+        self.assertIn("(allow dsa_channeld dsa_app_memory_prop (file (read open getattr map)))", channeld)
+        self.assertNotIn("(allow dsa_channeld dsa_app_memory_prop (property_service", channeld)
+        self.assertNotIn("dsa_channeld", app_memory)
+
     def _run(self, script, request, tools):
         """Runs `script` with the request property set to `request`, fake `getprop`, `setprop`
         and `log`, and `tools` (name to shell text, with {s} the state folder). Returns the

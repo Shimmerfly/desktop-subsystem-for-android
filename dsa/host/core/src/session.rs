@@ -11,7 +11,8 @@
 //! subscribers. When the guest goes away, every task it had is removed.
 //!
 //! It also keeps the guest's last memory report ([`Session::guest_memory`]), which the agent
-//! sends every few minutes and when the host asks ([`Session::request_guest_memory`]).
+//! sends when the guest's memory changed and when the host asks
+//! ([`Session::request_guest_memory`]).
 //!
 //! The states are those of the lifecycle: `Stopped`, `Starting`, `Active`, `Dozing`,
 //! `Frozen` and `Stopping`, and `Stalled` for a guest that runs but has taken too long to be
@@ -485,6 +486,30 @@ impl fmt::Debug for GuestExit {
     }
 }
 
+/// Tells the session that what the launcher's [`GuestLauncher::prerequisite`] answers may have
+/// changed, from any thread ([`GuestLauncher::notify_prerequisite`]). Clones tell the same
+/// session; telling it again does no harm.
+#[derive(Clone)]
+pub struct PrerequisiteChange(Arc<dyn Fn() + Send + Sync>);
+
+impl PrerequisiteChange {
+    /// A notice that runs `tell`. For a launcher's own tests; the session makes the real one.
+    pub fn new(tell: impl Fn() + Send + Sync + 'static) -> PrerequisiteChange {
+        PrerequisiteChange(Arc::new(tell))
+    }
+
+    /// Says something the guest needs may have changed. It never blocks.
+    pub fn changed(&self) {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for PrerequisiteChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PrerequisiteChange")
+    }
+}
+
 /// Starts and stops the guest container. Implemented per platform.
 pub trait GuestLauncher: Send + 'static {
     /// Starts the container. Returns once it has been started; the agent connects later.
@@ -613,10 +638,31 @@ pub trait GuestLauncher: Send + 'static {
 
     /// What the guest cannot run without and is missing now, as a sentence saying so and what
     /// to do; `None` when nothing is. The launcher tries to provide it each time it is asked.
-    /// The session asks before it starts the guest, and about once a second while the guest
-    /// runs, so it must not take long.
+    /// The session asks before it starts the guest, and while the guest runs: when the launcher
+    /// says it may have changed ([`notify_prerequisite`](Self::notify_prerequisite)), and about
+    /// once a second while something is missing or when the launcher cannot say. It must not
+    /// take long.
     fn prerequisite(&mut self) -> Option<String> {
         None
+    }
+
+    /// Uses `change` from now on, for the guest just started, whenever what
+    /// [`prerequisite`](Self::prerequisite) answers may have changed (or what it does besides,
+    /// such as following the host's network), and returns true. While the launcher says so
+    /// and nothing is missing, the session asks only then, and when the user's window manager
+    /// comes or goes ([`Session::window_manager_watching`]). A launcher that cannot tell
+    /// returns false, and is asked about once a second instead.
+    fn notify_prerequisite(&mut self, change: PrerequisiteChange) -> bool {
+        let _ = change;
+        false
+    }
+
+    /// Whether [`prerequisite`](Self::prerequisite) keeps the user's window manager running.
+    /// The window manager tells the session when it begins and stops watching the tasks, which
+    /// is when the answer changes; until one watches, the session asks about once a second, so
+    /// one that ends before it ever watches is still started again.
+    fn keeps_window_manager(&self) -> bool {
+        false
     }
 
     /// What the launcher can tell about a running guest that is late, such as what its console
@@ -903,6 +949,10 @@ enum Command {
     ChannelLost(u64, String),
     /// The launcher says the guest may have ended ([`GuestLauncher::notify_exit`]).
     GuestExited,
+    /// What the launcher's prerequisite answers may have changed.
+    PrerequisiteChanged,
+    /// A window manager of the user began (`true`) or stopped (`false`) watching the tasks.
+    WindowManager(bool),
     /// Something a deadline of the session depends on changed on another thread, so the
     /// session works out when it next has to wake.
     Recheck,
@@ -2129,6 +2179,9 @@ impl Session {
             agent_lost_at: None,
             prerequisite_missing: None,
             next_prerequisite_check: Instant::now(),
+            prerequisite_notified: false,
+            prerequisite_told: false,
+            window_managers: 0,
             next_exit_check: Instant::now(),
             next_diagnosis: Instant::now(),
             guest_is_idle: false,
@@ -2280,6 +2333,19 @@ impl Session {
             Err(error) => {
                 eprintln!("adb auto-connect: cannot watch the adb server ({error}); adb connect still works")
             }
+        }
+    }
+
+    /// Lets the watch of the user's adb server hear one start through `starts` while none runs,
+    /// instead of looking for one on a clock. Called after [`Session::set_adb_server`].
+    pub fn set_adb_server_starts(&self, starts: crate::adb_discovery::AdbServerStarts) {
+        if let Some(watcher) = self
+            .adb_watcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            watcher.hear_server_starts(starts);
         }
     }
 
@@ -3198,6 +3264,13 @@ impl Session {
             .send(Command::Send(frame, reply_tx))
             .map_err(|_| SessionError::Gone)?;
         reply_rx.recv().map_err(|_| SessionError::Gone)?
+    }
+
+    /// A window manager of the user began (`true`) or stopped (`false`) watching the tasks.
+    /// The launcher may keep one running, so what the guest needs is looked at again then,
+    /// rather than on the clock.
+    pub fn window_manager_watching(&self, watching: bool) {
+        let _ = self.commands.send(Command::WindowManager(watching));
     }
 
     /// The guest's tasks now, and every change to them from now on. The watch lasts across
@@ -5495,7 +5568,9 @@ const PROGRESS_POLL: Duration = Duration::from_millis(500);
 /// milliseconds; this long means the agent is stuck or gone.
 const PROGRESS_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How often the session asks the launcher for what the guest cannot run without.
+/// How often the session asks the launcher for what the guest cannot run without, while it is
+/// asked on the clock at all ([`Worker::prerequisite_on_clock`]): something is missing, no
+/// window manager watches, or the launcher cannot say when the answer changes.
 const PREREQUISITE_POLL: Duration = Duration::from_secs(1);
 
 /// How often a running session asks the launcher whether the guest has ended by itself. A VM
@@ -5701,7 +5776,15 @@ struct Worker {
     agent_lost_at: Option<Instant>,
     /// Since when a prerequisite is missing, and what the launcher says about it.
     prerequisite_missing: Option<(Instant, String)>,
+    /// When the launcher is next asked on the clock, which it is only while
+    /// [`Worker::prerequisite_on_clock`] says so.
     next_prerequisite_check: Instant,
+    /// Whether the running guest's launcher says when its prerequisite may have changed.
+    prerequisite_notified: bool,
+    /// Set when the launcher or a window manager said so, until the launcher is asked.
+    prerequisite_told: bool,
+    /// How many window managers of the user watch the tasks now.
+    window_managers: usize,
     /// When the session next asks the launcher whether the guest has ended by itself.
     next_exit_check: Instant,
     next_diagnosis: Instant,
@@ -5892,8 +5975,34 @@ impl Worker {
                 eprintln!("control channel: the listener failed ({why}); it tries again at the next start");
                 self.accept_failed = true;
             }
+            // Asked when the next start begins, whatever happens before it.
+            Command::PrerequisiteChanged => {}
+            Command::WindowManager(joined) => self.window_manager_changed(joined),
             _ => {}
         }
+    }
+
+    /// A window manager of the user began (`true`) or stopped (`false`) watching the tasks. The
+    /// launcher may keep one running, so the guest's prerequisite is looked at again.
+    fn window_manager_changed(&mut self, joined: bool) {
+        self.window_managers = if joined {
+            self.window_managers.saturating_add(1)
+        } else {
+            self.window_managers.saturating_sub(1)
+        };
+        self.prerequisite_told = true;
+    }
+
+    /// The notice the launcher gives when what the guest needs may have changed
+    /// ([`GuestLauncher::notify_prerequisite`]).
+    fn prerequisite_notice(&self) -> PrerequisiteChange {
+        let commands = Mutex::new(self.own_commands.clone());
+        PrerequisiteChange::new(move || {
+            let _ = commands
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .send(Command::PrerequisiteChanged);
+        })
     }
 
     /// The notice the launcher gives when the guest ends ([`GuestLauncher::notify_exit`]).
@@ -6068,6 +6177,15 @@ impl Worker {
                 }
                 self.channel_lost(error);
                 false
+            }
+            Command::PrerequisiteChanged => {
+                // Asked at the next look at the boot, which a frozen guest waits for.
+                self.prerequisite_told = true;
+                true
+            }
+            Command::WindowManager(joined) => {
+                self.window_manager_changed(joined);
+                true
             }
             Command::GuestExited => {
                 // Asked at the next look at the boot, which a frozen guest waits for.
@@ -7858,9 +7976,22 @@ impl Worker {
         self.shared.agent_changed.ring();
     }
 
-    /// Asks the launcher, every so often, for what the guest cannot run without.
+    /// Whether the launcher is asked about once a second: when it cannot say that its answer
+    /// changed, while something is missing (a start it made is retried on the clock), and
+    /// while it keeps a window manager that no window manager watching the tasks stands for
+    /// yet. Otherwise it is asked only when told.
+    fn prerequisite_on_clock(&self) -> bool {
+        !self.prerequisite_notified
+            || self.prerequisite_missing.is_some()
+            || (self.window_managers == 0 && self.launcher.keeps_window_manager())
+    }
+
+    /// Asks the launcher for what the guest cannot run without, when it said that may have
+    /// changed or when it is time to on the clock.
     fn check_prerequisite(&mut self, now: Instant) {
-        if now < self.next_prerequisite_check {
+        let told = std::mem::take(&mut self.prerequisite_told);
+        let due = self.prerequisite_on_clock() && now >= self.next_prerequisite_check;
+        if !told && !due {
             return;
         }
         self.next_prerequisite_check = now + PREREQUISITE_POLL;
@@ -8160,6 +8291,11 @@ impl Worker {
             approval.restart();
         }
         self.next_prerequisite_check = started + PREREQUISITE_POLL;
+        // So does a change of what the guest needs.
+        self.prerequisite_told = false;
+        self.prerequisite_notified = self
+            .launcher
+            .notify_prerequisite(self.prerequisite_notice());
         // The guest's end comes as a notice when the launcher can give one; otherwise the
         // launcher is asked every so often.
         self.exit_told = false;
@@ -8532,7 +8668,10 @@ impl Worker {
             if !self.exit_notified {
                 at(Some(self.next_exit_check));
             }
-            at(Some(self.next_prerequisite_check));
+            // A notice is acted on at the look that follows each command.
+            if self.prerequisite_on_clock() {
+                at(Some(self.next_prerequisite_check));
+            }
             if let Some((since, _)) = &self.prerequisite_missing {
                 at(fresh(later(*since, self.config.prerequisite_grace)));
                 at(fresh(later(*since, self.config.prerequisite_stop_after)));

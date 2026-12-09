@@ -24,7 +24,9 @@ import io.github.thisisthepy.dsa.agent.Scheduler
  * script leaves a package already compiled with speed alone.
  *
  * What was compiled, when and how it ended is kept ([AppMemoryPort.save]) and logged:
- * `compiled <package> with speed (opened N times, M MiB of APKs): <result>`.
+ * `compiled <package> with speed (opened N times, M MiB of APKs): <result>`. The compile
+ * script's answer comes from the control daemon as the script sets it ([compileAnswered]);
+ * nothing looks for it on a clock, and one with none in [COMPILE_TIMEOUT_MILLIS] is given up.
  *
  * Not thread safe: every method runs on the agent's scheduler thread.
  */
@@ -41,7 +43,12 @@ class UsedAppsCompile(
     private var screenOffAt = 0L
     private var powerAllows = true
     private var inFlight: Pair<Long, String>? = null
-    private var sentAt = 0L
+
+    /** The package as it was installed when the compile in flight was asked for. */
+    private var inFlightInstall: InstalledPackage? = null
+
+    /** What the time limit of the compile in flight is posted with, to cancel it. */
+    private val timeLimit = Any()
     private var lastNumber = 0L
     private val lookedAt = HashSet<String>()
     private val toldTooLarge = HashSet<String>()
@@ -140,37 +147,40 @@ class UsedAppsCompile(
             return false
         }
         inFlight = number to packageName
-        sentAt = clock()
+        inFlightInstall = installed
         log.info(
             "compiling $packageName with speed while the guest is idle (opened ${record.opens} times, " +
                 "${installed.apkBytes / MIB} MiB of APKs)",
         )
-        scheduler.postDelayed(POLL_MILLIS) { answer(installed) }
+        scheduler.postDelayed(COMPILE_TIMEOUT_MILLIS, timeLimit) { timedOut(number) }
         return true
     }
 
-    private fun answer(installed: InstalledPackage) {
-        val (number, packageName) = inFlight ?: return
-        val done = try {
-            port.compileDone().trim()
-        } catch (e: Exception) {
-            ""
-        }
-        val result = done.takeIf { it.startsWith("$number ") }?.substringAfter(' ')
-        if (result == null) {
-            if (clock() - sentAt < COMPILE_TIMEOUT_MILLIS) {
-                scheduler.postDelayed(POLL_MILLIS) { answer(installed) }
-                return
-            }
-            log.warn(
-                "compiling $packageName gave no answer in ${COMPILE_TIMEOUT_MILLIS / 60_000} min; " +
-                    "it is looked at again after the next boot",
-            )
-            inFlight = null
-            next()
-            return
-        }
+    /** The compile in flight had no answer in [COMPILE_TIMEOUT_MILLIS]: the next app is looked at. */
+    private fun timedOut(number: Long) {
+        val (waiting, packageName) = inFlight ?: return
+        if (waiting != number) return
+        log.warn(
+            "compiling $packageName gave no answer in ${COMPILE_TIMEOUT_MILLIS / 60_000} min; " +
+                "it is looked at again after the next boot",
+        )
         inFlight = null
+        inFlightInstall = null
+        next()
+    }
+
+    /**
+     * The compile script's answer, "<number> <result>", as the control daemon tells it whenever
+     * it changes (and once each time the agent connects). Only the answer to the compile in
+     * flight counts; nothing looks for it meanwhile.
+     */
+    fun compileAnswered(answer: String) {
+        val (number, packageName) = inFlight ?: return
+        val installed = inFlightInstall ?: return
+        val result = answer.trim().takeIf { it.startsWith("$number ") }?.substringAfter(' ') ?: return
+        scheduler.cancel(timeLimit)
+        inFlight = null
+        inFlightInstall = null
         val record = records()[packageName] ?: CompileRecord()
         val compiled = result == "compiled" || result == "current"
         keep(
@@ -206,9 +216,6 @@ class UsedAppsCompile(
 
         /** How many times a large app must have been opened to be compiled. */
         const val OFTEN_OPENS = 5
-
-        /** How often the compile's answer is looked for. */
-        const val POLL_MILLIS = 5_000L
 
         /** How long one compile may take before the next app is looked at. */
         const val COMPILE_TIMEOUT_MILLIS = 30 * 60_000L

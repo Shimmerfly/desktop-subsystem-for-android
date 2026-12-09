@@ -146,7 +146,7 @@ import io.github.thisisthepy.dsa.control.v1.PointerAction
  * guest's at boot, and the editor's cursor goes back to the host. The apps a launcher lists
  * go to the host too, on each connection and whenever one is installed, updated or removed,
  * so the host's start menu can show them. With a [MemorySource], it also reports the guest's
- * memory every few minutes and whenever the host asks. When the host says no task window is
+ * memory when it changed and whenever the host asks. When the host says no task window is
  * shown the agent turns the screen off and puts the device into Doze, and the host's battery
  * saver becomes the guest's ([Lifecycle]). Text and images copied on the host become the guest's
  * clip, and those copied in the guest go to the host, while the user shares the clipboard
@@ -294,6 +294,7 @@ class Agent(
         onConnected = ::onConnected,
         intercept = ::interceptFrame,
         onLost = ::onLost,
+        onProperty = ::onProperty,
     )
     private val reporter = TaskReporter(ownPackage, apps) { frame -> channel.send(frame) }
     private val requests = HostRequests(
@@ -429,7 +430,13 @@ class Agent(
         reportedTasks = { reporter.reported },
         packageOf = reporter::reportedPackage,
     )
-    private val lifecycle = Lifecycle(power, { frame -> channel.send(frame) }, log, { reporter.reported.isNotEmpty() })
+    private val lifecycle = Lifecycle(
+        power,
+        { frame -> channel.send(frame) },
+        log,
+        { reporter.reported.isNotEmpty() },
+        memoryChanged = { memoryReporter?.changed() },
+    )
     private val memoryReporter = memory?.let {
         MemoryReporter(
             it,
@@ -573,6 +580,7 @@ class Agent(
         scheduler = scheduler,
         log = log,
         clock = clock,
+        ended = { memoryReporter?.changed() },
     )
     private val cachedProcesses = backgroundProcesses?.let {
         CachedProcesses(
@@ -663,6 +671,12 @@ class Agent(
         playing = { appAudio.playing() },
         hasForegroundService = appProcesses::hasForegroundService,
         ownPackage = ownPackage,
+        // Both must tell, or a busy app is looked at on the clock.
+        followBusy = { changed ->
+            val players = appAudio.followPlaying(changed)
+            val services = appProcesses.followForegroundServices(changed)
+            players && services
+        },
     )
     private val usedAppsCompile = UsedAppsCompile(appMemory, scheduler, log, clock, ownPackage)
     private val networkLocation = NetworkLocation({ frame -> channel.send(frame) }, log, isConnected = { channel.connected })
@@ -1086,6 +1100,7 @@ class Agent(
         shortcutReporter.resend()
         pinRequests.disconnected()
         memoryReporter?.connected()
+        cachedProcesses?.connected()
         links.connected()
         files.connected()
         accessibilityExport.connected()
@@ -1098,6 +1113,14 @@ class Agent(
     private fun onLost() {
         // What Android's Bluetooth stack holds is heard only from the daemon.
         bluetoothUse.disconnected()
+    }
+
+    /** A property the control daemon watches for the agent holds [value] now. */
+    private fun onProperty(name: String, value: String) {
+        when (name) {
+            TRIM_ANSWER -> hiddenApps.trimAnswered(value)
+            COMPILE_ANSWER -> usedAppsCompile.compileAnswered(value)
+        }
     }
 
     private fun onFrame(frame: ByteArray) {
@@ -1730,6 +1753,10 @@ class Agent(
 
     private companion object {
         const val RETRY_MILLIS = 1000L
+
+        /** The trim script's and the compile script's answers, which the daemon tells as they change. */
+        const val TRIM_ANSWER = "vendor.dsa.app.trim.done"
+        const val COMPILE_ANSWER = "vendor.dsa.app.compile.done"
 
         /** How long the thread that draws widget previews waits for more before it ends. */
         const val PREVIEW_THREAD_IDLE_SECONDS = 30L

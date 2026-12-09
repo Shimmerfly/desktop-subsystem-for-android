@@ -246,10 +246,13 @@ fun guestMemory(
 }
 
 /**
- * Reports the guest's memory to the host: every [intervalMillis] while connected, and at once
- * when the host asks with RequestGuestMemory. A source that fails gives a report without what
- * it could not read, rather than none: the host still sees what the kernel says when the
- * activity manager does not answer.
+ * Reports the guest's memory to the host when it changed and when asked: once after each
+ * connection, once boot has settled; whenever the agent itself changes how much memory the
+ * guest uses ([changed]: a closed app has ended, the guest went into Doze and ended its cached
+ * apps, the host's shortage ended them); and at once when the host asks with
+ * RequestGuestMemory. Nothing reports on a timer, so an idle guest reads nothing and wakes no
+ * one. A source that fails gives a report without what it could not read, rather than none:
+ * the host still sees what the kernel says when the activity manager does not answer.
  *
  * The reading runs through [background], off the scheduler's thread, and the report goes out
  * from the scheduler's thread once it is read. Reading every process's memory asks the
@@ -264,7 +267,6 @@ class MemoryReporter(
     private val log: Log,
     private val isConnected: () -> Boolean,
     private val send: (ByteArray) -> Unit,
-    private val intervalMillis: Long = INTERVAL_MILLIS,
     /** Runs a reading off the scheduler's thread. */
     private val background: (() -> Unit) -> Unit = { work -> work() },
 ) {
@@ -274,19 +276,22 @@ class MemoryReporter(
     private var reading = false
     private var again = false
 
-    /** Starts the periodic reports on a new connection; the first follows after [firstDelayMillis]. */
+    /** Sends one report on a new connection, [firstDelayMillis] later; none follows by itself. */
     fun connected(firstDelayMillis: Long = FIRST_DELAY_MILLIS) {
         val mine = ++generation
-        schedule(mine, firstDelayMillis)
-    }
-
-    private fun schedule(mine: Int, delay: Long) {
-        scheduler.postDelayed(delay) {
-            // A newer connection has its own schedule; this one ends.
+        scheduler.postDelayed(firstDelayMillis) {
+            // A newer connection sends its own.
             if (mine != generation || !isConnected()) return@postDelayed
             report()
-            schedule(mine, intervalMillis)
         }
+    }
+
+    /**
+     * The agent changed how much memory the guest uses: an app it ended is gone, or it ended
+     * the cached apps. Reports the memory now, while connected. Scheduler's thread only.
+     */
+    fun changed() {
+        if (isConnected()) report()
     }
 
     /**
@@ -368,10 +373,6 @@ class MemoryReporter(
 
     companion object {
         const val TOP_PROCESSES = 10
-
-        // Often enough for the host's log to show a trend, rare enough that reading every
-        // process's memory costs nothing that shows.
-        const val INTERVAL_MILLIS = 5 * 60 * 1000L
 
         // After a connection, boot is still settling; the first report waits for it.
         const val FIRST_DELAY_MILLIS = 60 * 1000L

@@ -239,6 +239,11 @@ pub trait UserAndroid: Send + Sync {
     fn watch_tasks(&self) -> Option<TaskWatch> {
         None
     }
+    /// A window manager of this Android's user began (`true`) or stopped (`false`) watching
+    /// the tasks. An Android that keeps the window manager running looks at it again then.
+    fn window_manager_watching(&self, watching: bool) {
+        let _ = watching;
+    }
     /// Whether this Android's device is in deep idle (Doze) now, and from now on each change of
     /// that and each report of its memory: what the idle VM trim waits on. `None` when this
     /// Android does not tell.
@@ -1074,6 +1079,9 @@ impl UserAndroid for Session {
     }
     fn watch_tasks(&self) -> Option<TaskWatch> {
         Some(Session::watch_tasks(self))
+    }
+    fn window_manager_watching(&self, watching: bool) {
+        Session::window_manager_watching(self, watching)
     }
     fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
         Some(Session::watch_guest_idle(self))
@@ -3966,14 +3974,15 @@ impl HostApiService {
     ) {
         let watch = match self.androids.android(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
-            Ok(android) => android.watch_tasks().ok_or_else(|| {
-                error(
+            Ok(android) => match android.watch_tasks() {
+                Some(watch) => Ok((watch, android)),
+                None => Err(error(
                     ErrorCode::Unavailable,
                     "this Android does not report its tasks".into(),
-                )
-            }),
+                )),
+            },
         };
-        let watch = match watch {
+        let (watch, android) = match watch {
             Ok(watch) => watch,
             Err(body) => {
                 let _ = send(
@@ -3999,6 +4008,9 @@ impl HostApiService {
         // answer finds it.
         if window_manager {
             self.key_presses.join(&peer.user);
+            // The Android that keeps a window manager running hears that it is up, and below
+            // that it went away, rather than asking about it on the clock.
+            android.window_manager_watching(true);
         }
         let answer = Response {
             id,
@@ -4011,6 +4023,7 @@ impl HostApiService {
         if !told {
             if window_manager {
                 self.key_presses.leave(&peer.user);
+                android.window_manager_watching(false);
             }
             return;
         }
@@ -4043,6 +4056,7 @@ impl HostApiService {
         // A press that waits for this window manager's answer gets none now.
         if window_manager {
             self.key_presses.leave(&peer.user);
+            android.window_manager_watching(false);
         }
     }
 

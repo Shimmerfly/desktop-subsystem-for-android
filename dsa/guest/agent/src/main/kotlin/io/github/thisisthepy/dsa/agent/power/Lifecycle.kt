@@ -43,6 +43,8 @@ class Lifecycle(
     private val send: (ByteArray) -> Boolean,
     private val log: Log,
     private val hasOpenTasks: () -> Boolean = { true },
+    /** Told when the guest went into Doze or ended its cached apps, which changes its memory. */
+    private val memoryChanged: () -> Unit = {},
 ) {
     private var screenOn = true
     private var reported = false
@@ -100,6 +102,7 @@ class Lifecycle(
         }
         screenOn = on
         report()
+        if (!on) attempt("reporting the guest's memory") { memoryChanged() }
     }
 
     private fun hostMemory(memory: HostMemory) {
@@ -109,6 +112,7 @@ class Lifecycle(
         }
         log.info("the host is short of memory: ending cached apps")
         attempt("ending cached apps") { power.killCachedApps() }
+        attempt("reporting the guest's memory") { memoryChanged() }
     }
 
     /**

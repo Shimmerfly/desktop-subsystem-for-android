@@ -34,7 +34,7 @@ use dsa_host_core::boot_signs::{
 use dsa_host_core::bootconfig;
 use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
 use dsa_host_core::memory::growth_failed_line;
-use dsa_host_core::session::{GuestLauncher, GuestStall};
+use dsa_host_core::session::{GuestLauncher, GuestStall, PrerequisiteChange};
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
 use crate::host_memory::{vm_processes, VmProcess};
@@ -687,6 +687,17 @@ impl GuestLauncher for MacVmLauncher {
 
     fn prerequisite(&mut self) -> Option<String> {
         self.prerequisite.as_mut().and_then(|check| check())
+    }
+
+    /// The only prerequisite is the window manager the service keeps, whose comings and goings
+    /// the session hears from the window manager itself.
+    fn notify_prerequisite(&mut self, change: PrerequisiteChange) -> bool {
+        let _ = change;
+        true
+    }
+
+    fn keeps_window_manager(&self) -> bool {
+        self.prerequisite.is_some()
     }
 
     fn explain_stall(&mut self, stall: GuestStall) -> Option<String> {

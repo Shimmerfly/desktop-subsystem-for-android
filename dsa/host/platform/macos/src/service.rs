@@ -784,6 +784,10 @@ pub fn serve(
     if let Err(why) = crate::power::watch(Arc::clone(&power), Arc::clone(&stop)) {
         eprintln!("{build}: {why}");
     }
+    // The memory log writes a line for each report of the guest's memory, and none while
+    // nothing is reported.
+    let memory_reports = dsa_host_core::queue::Bell::new();
+    power.ring_on_memory_moments(dsa_host_core::memory::LOG_MOMENTS, memory_reports.clone());
     let shared = Arc::new(Shared {
         config: config.clone(),
         user: user.clone(),
@@ -899,13 +903,15 @@ pub fn serve(
                     })
             })
         });
-    // The memory of the user's Android is logged every few minutes, as on the other hosts.
+    // The memory of the user's Android is logged at each report of the guest's memory, as on
+    // the other hosts, and not while nothing is reported.
     {
         let androids = androids.clone();
         let (worker_build, stop) = (build.to_string(), stop_signal.clone());
+        let reports = memory_reports;
         if let Err(error) = thread::Builder::new()
             .name("dsa-memory-log".into())
-            .spawn(move || log_memory(&*androids, &*host_memory, &worker_build, &stop))
+            .spawn(move || log_memory(&*androids, &*host_memory, &worker_build, &stop, &reports))
         {
             eprintln!("{build}: starting the memory log failed: {error}");
         }

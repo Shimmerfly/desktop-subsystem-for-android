@@ -51,6 +51,7 @@ fn fr3_the_channel_service_matches_its_aidl_definition() {
 fn fr3_the_listener_matches_its_aidl_definition() {
     let (package, name, methods) = interface("IChannelListener");
     assert_eq!(format!("{package}.{name}"), aidl::LISTENER_DESCRIPTOR);
-    assert_eq!(methods, ["onFrame"]);
+    assert_eq!(methods, ["onFrame", "onProperty"]);
     assert_eq!(aidl::ON_FRAME, aidl::FIRST_CALL_TRANSACTION);
+    assert_eq!(aidl::ON_PROPERTY, aidl::FIRST_CALL_TRANSACTION + 1);
 }

@@ -32,11 +32,24 @@ import java.io.FileOutputStream
  * not exported: only the system, which may bind any service, reaches it.
  */
 class HostBackupTransportService : Service() {
-    override fun onBind(intent: Intent): IBinder? = transport(this).binder
+    override fun onBind(intent: Intent): IBinder? {
+        val binder = transport(this).binder
+        // The backup manager is registering the transport.
+        changed?.invoke()
+        return binder
+    }
 
     companion object {
         @Volatile
         private var instance: HostBackupTransport? = null
+
+        /**
+         * Told when the backup manager binds the transport and reads its description, which
+         * it registers the transport with, and when it initializes the transport, which it does
+         * to every registered transport when backup is turned off.
+         */
+        @Volatile
+        var changed: (() -> Unit)? = null
 
         fun transport(context: Context): HostBackupTransport =
             instance ?: synchronized(this) {
@@ -69,11 +82,19 @@ class HostBackupTransport(private val context: Context) : BackupTransport() {
 
     override fun dataManagementIntent(): Intent? = null
 
-    override fun dataManagementIntentLabel(): CharSequence? = null
+    override fun dataManagementIntentLabel(): CharSequence? {
+        // The last of the description the backup manager registers the transport with.
+        HostBackupTransportService.changed?.invoke()
+        return null
+    }
 
     override fun dataManagementLabel(): String? = null
 
-    override fun initializeDevice(): Int = TRANSPORT_OK
+    override fun initializeDevice(): Int {
+        // Backup was turned off (or the device is set up afresh): look at what is in place.
+        HostBackupTransportService.changed?.invoke()
+        return TRANSPORT_OK
+    }
 
     override fun requestBackupTime(): Long = 0
 

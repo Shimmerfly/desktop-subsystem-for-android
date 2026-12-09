@@ -7,7 +7,9 @@ import android.app.backup.IRestoreObserver
 import android.app.backup.IRestoreSession
 import android.app.backup.RestoreSet
 import android.content.Context
+import android.database.ContentObserver
 import android.os.ServiceManager
+import android.provider.Settings
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.agent.backup.BackupManagerPort
 import io.github.thisisthepy.dsa.agent.backup.BackupOutcome
@@ -45,9 +47,34 @@ class AndroidBackupManager(private val context: Context, private val log: Log) :
             log.info("backups go to the host now (instead of ${previous ?: "no transport"})")
         }
         if (!manager.isBackupEnabled) manager.setBackupEnabled(true)
-        // An app installed later gets its data back from the host's backup at once.
-        manager.setAutoRestore(true)
+        // An app installed later gets its data back from the host's backup at once. Set only
+        // when it is not: each write is a change [follow] hears, which would check again.
+        if (autoRestore() != true) manager.setAutoRestore(true)
         return manager.currentTransport == transport && manager.isBackupEnabled
+    }
+
+    /** Whether automatic restore is on, as the backup manager keeps it; null when unread. */
+    private fun autoRestore(): Boolean? = try {
+        Settings.Secure.getInt(context.contentResolver, AUTO_RESTORE, 1) != 0
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * Follows the secure settings the backup manager keeps its choices in (the transport,
+     * whether backup is on, automatic restore) with a content observer, and the agent's
+     * transport: the backup manager binds it and reads its description to register it, and
+     * initializes it when backup is turned off ([HostBackupTransportService.changed]).
+     */
+    override fun follow(changed: () -> Unit): Boolean {
+        val observer = object : ContentObserver(null) {
+            override fun onChange(selfChange: Boolean) = changed()
+        }
+        for (name in listOf(TRANSPORT_SETTING, ENABLED_SETTING, AUTO_RESTORE)) {
+            context.contentResolver.registerContentObserver(Settings.Secure.getUriFor(name), false, observer)
+        }
+        HostBackupTransportService.changed = changed
+        return true
     }
 
     override fun keepOff(): Boolean {
@@ -64,7 +91,7 @@ class AndroidBackupManager(private val context: Context, private val log: Log) :
             manager.setBackupEnabled(false)
             log.info("Android's backup manager is off, as backup to the host is")
         }
-        manager.setAutoRestore(false)
+        if (autoRestore() != false) manager.setAutoRestore(false)
         return !manager.isBackupEnabled
     }
 
@@ -153,6 +180,17 @@ class AndroidBackupManager(private val context: Context, private val log: Log) :
 
         /** Context.BACKUP_SERVICE, the backup manager's service name; the SDK hides it. */
         private const val BACKUP_SERVICE = "backup"
+
+        /**
+         * Settings.Secure.BACKUP_TRANSPORT, BACKUP_ENABLED and BACKUP_AUTO_RESTORE, which the
+         * SDK hides. The backup manager writes the transport it selects and the automatic
+         * restore setting there. Whether backup is on it keeps in a file of its own, and the
+         * setting only where a version still writes it; turning backup off also initializes
+         * every registered transport, which the agent's hears.
+         */
+        private const val TRANSPORT_SETTING = "backup_transport"
+        private const val ENABLED_SETTING = "backup_enabled"
+        private const val AUTO_RESTORE = "backup_auto_restore"
 
         /** The transport AOSP's backup manager starts with, which keeps backups on the guest. */
         const val LOCAL_TRANSPORT = "com.android.localtransport/.LocalTransport"

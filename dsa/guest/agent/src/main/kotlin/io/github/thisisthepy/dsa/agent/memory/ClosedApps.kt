@@ -23,6 +23,12 @@ interface AppProcesses {
     fun hasForegroundService(packageName: String): Boolean
 
     /**
+     * Calls [changed], on any thread, whenever an app's foreground services may have changed
+     * (one started or stopped, or the process that ran it ended). True when it will.
+     */
+    fun followForegroundServices(changed: () -> Unit): Boolean = false
+
+    /**
      * Whether a process of the app is visible to the user or in front: one of its activities
      * shows, in whichever task, even behind a dialog.
      */
@@ -90,6 +96,11 @@ class ClosedApps(
     private val log: Log,
     private val clock: () -> Long,
     private val settleMillis: Long = SETTLE_MILLIS,
+    /**
+     * Told when an app this ended has settled and its line is logged, so the guest's memory is
+     * reported with what the end gave back.
+     */
+    private val ended: () -> Unit = {},
 ) {
     private var open: Set<String> = emptySet()
 
@@ -220,6 +231,11 @@ class ClosedApps(
                         log.warn("closed $packageName: its processes could not be ended again", e)
                     }
                 }
+            }
+            try {
+                ended()
+            } catch (e: Exception) {
+                log.warn("closed $packageName: reporting the guest's memory failed", e)
             }
         }
         return true

@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use dsa_protocol::control;
 
+use crate::queue::Bell;
 use crate::session::Session;
 
 /// The host's power at one moment.
@@ -340,10 +341,18 @@ pub const SLEEP_WAIT: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub struct PowerHub {
     inner: Mutex<HubState>,
-    /// What the platform does at a [`MemoryMoment`], once it has said. Shared with every
-    /// attached session, which looks it up at each moment, so a session attached before the
-    /// platform has said still reaches it.
-    moments: Arc<Mutex<Option<MemoryMomentHook>>>,
+    /// What the platform does at a [`MemoryMoment`], once it has said, and the bells that ring
+    /// at some of them. Shared with every attached session, which looks them up at each
+    /// moment, so a session attached before the platform has said still reaches them.
+    moments: Arc<Moments>,
+}
+
+/// What happens at each [`MemoryMoment`]: the platform's hook ([`PowerHub::on_memory_moment`])
+/// and the bells that follow some of the moments ([`PowerHub::ring_on_memory_moments`]).
+#[derive(Default)]
+struct Moments {
+    hook: Mutex<Option<MemoryMomentHook>>,
+    bells: Mutex<Vec<(Vec<MemoryMoment>, Bell)>>,
 }
 
 #[derive(Default)]
@@ -467,7 +476,18 @@ impl PowerHub {
     /// What the platform does at each [`MemoryMoment`] from now on: ask for a reading of the
     /// host's memory, without waiting for it.
     pub fn on_memory_moment(&self, hook: impl Fn(MemoryMoment) + Send + Sync + 'static) {
-        *self.moments.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(hook));
+        *self.moments.hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(hook));
+    }
+
+    /// Rings `bell` at each of `moments` from now on, for a thread that acts on them besides
+    /// the platform's hook (the service's memory log). A closed bell is let go at the next
+    /// moment.
+    pub fn ring_on_memory_moments(&self, moments: &[MemoryMoment], bell: Bell) {
+        self.moments
+            .bells
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((moments.to_vec(), bell));
     }
 
     /// Says that DSA changed how much memory it uses, so the platform reads the host's memory.
@@ -503,10 +523,24 @@ impl PowerHub {
     }
 }
 
-/// Hands `moment` to the platform's hook, if it has given one. The hook runs outside the lock,
-/// so it may take its time without holding up another moment.
-fn ask(moments: &Mutex<Option<MemoryMomentHook>>, moment: MemoryMoment) {
-    let hook = moments.lock().unwrap_or_else(|e| e.into_inner()).clone();
+/// Hands `moment` to the platform's hook, if it has given one, and rings the bells that follow
+/// it. The hook runs outside the lock, so it may take its time without holding up another
+/// moment.
+fn ask(moments: &Moments, moment: MemoryMoment) {
+    {
+        let mut bells = moments.bells.lock().unwrap_or_else(|e| e.into_inner());
+        bells.retain(|(_, bell)| !bell.is_closed());
+        for (followed, bell) in bells.iter() {
+            if followed.contains(&moment) {
+                bell.ring();
+            }
+        }
+    }
+    let hook = moments
+        .hook
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     if let Some(hook) = hook {
         hook(moment);
     }

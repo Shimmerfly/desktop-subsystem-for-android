@@ -855,7 +855,9 @@ Android (0 s ago): 2048 of 4096 MiB in use, 3000 MiB available
   ...
 ```
 
-The service also logs one line for each running Android every five minutes:
+The service also logs one line for each running Android each time the guest reports its
+memory: once boot has settled, when a closed app has ended, when the guest goes into Doze or
+the host runs short of memory, and when asked. Nothing is logged while nothing changes:
 
 ```text
 dsa-hostd 0.1.0: S-1-5-21-...: memory: host 820 MiB (vm 600, window manager 120, 2 app windows 100); guest 2048/4096 MiB used, cache 910, apps 700, swap 100 (zram 30), pss 650 MiB, 42 s ago

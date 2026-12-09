@@ -9,14 +9,19 @@
 
 use std::ffi::c_void;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use dsa_host_core::session::PrerequisiteChange;
 use windows_sys::core::{GUID, HRESULT, PCWSTR, PWSTR};
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    FreeMibTable, GetAdaptersAddresses, GetIpNetTable2, GAA_FLAG_INCLUDE_GATEWAYS,
-    GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IPNET_TABLE2,
+    CancelMibChangeNotify2, FreeMibTable, GetAdaptersAddresses, GetIpNetTable2,
+    NotifyIpInterfaceChange, NotifyRouteChange2, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST,
+    GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW,
+    MIB_IPNET_TABLE2, MIB_NOTIFICATION_TYPE,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{
@@ -620,8 +625,108 @@ pub type AdvancedWanted = Box<dyn FnMut() -> bool + Send>;
 /// The running VM's network, which the settings read the status of.
 pub type SharedNetwork = Arc<Mutex<Option<VmNetwork>>>;
 
-/// How often a running VM's advanced network checks that it is on the adapter the host uses.
+/// How often a running VM's advanced network checks that it is on the adapter the host uses,
+/// when Windows would not report the changes of its routes and interfaces.
 const FOLLOW_INTERVAL: Duration = Duration::from_secs(5);
+
+/// What the callbacks of Windows' network notifications reach: whether something changed
+/// since the last look, and the session to tell.
+struct NetworkChanges {
+    changed: AtomicBool,
+    notice: PrerequisiteChange,
+}
+
+/// Windows' notifications of changes to the host's routes and IP interfaces, which are what
+/// decides the adapter advanced networking follows ([`advanced_adapter`]): an adapter that
+/// comes up or goes down adds or removes its routes and changes its interface, a default
+/// gateway is a route, and the order of the adapters follows their interface metrics. Windows
+/// runs the callbacks on its own thread pool; nothing of ours waits for them.
+struct NetworkWatch {
+    handles: Vec<HANDLE>,
+    changes: Arc<NetworkChanges>,
+}
+
+// SAFETY: the handles are only passed back to CancelMibChangeNotify2, from any thread.
+unsafe impl Send for NetworkWatch {}
+
+impl NetworkWatch {
+    fn start(notice: PrerequisiteChange) -> Result<NetworkWatch, String> {
+        let changes = Arc::new(NetworkChanges {
+            changed: AtomicBool::new(false),
+            notice,
+        });
+        let mut watch = NetworkWatch {
+            handles: Vec::new(),
+            changes,
+        };
+        let context = Arc::as_ptr(&watch.changes) as *const c_void;
+        let mut handle: HANDLE = std::ptr::null_mut();
+        // SAFETY: a callback of the right type, a context the watch keeps alive until both
+        // notifications are cancelled in its drop, and an out pointer.
+        let result = unsafe {
+            NotifyRouteChange2(AF_UNSPEC, Some(route_changed), context, false, &mut handle)
+        };
+        if result != 0 {
+            return Err(format!("NotifyRouteChange2 failed ({result})"));
+        }
+        watch.handles.push(handle);
+        let mut handle: HANDLE = std::ptr::null_mut();
+        // SAFETY: as above.
+        let result = unsafe {
+            NotifyIpInterfaceChange(
+                AF_UNSPEC,
+                Some(interface_changed),
+                context,
+                false,
+                &mut handle,
+            )
+        };
+        if result != 0 {
+            return Err(format!("NotifyIpInterfaceChange failed ({result})"));
+        }
+        watch.handles.push(handle);
+        Ok(watch)
+    }
+
+    /// Whether something changed since the last call.
+    fn take_changed(&self) -> bool {
+        self.changes.changed.swap(false, Ordering::AcqRel)
+    }
+}
+
+impl Drop for NetworkWatch {
+    fn drop(&mut self) {
+        for handle in self.handles.drain(..) {
+            // SAFETY: a handle a notification gave. The call waits for a callback that runs,
+            // so none uses the context after this.
+            unsafe { CancelMibChangeNotify2(handle) };
+        }
+    }
+}
+
+fn network_changed(context: *const c_void) {
+    // SAFETY: the context is the watch's NetworkChanges, alive until its notifications are
+    // cancelled.
+    let changes = unsafe { &*(context as *const NetworkChanges) };
+    changes.changed.store(true, Ordering::Release);
+    changes.notice.changed();
+}
+
+unsafe extern "system" fn route_changed(
+    context: *const c_void,
+    _row: *const MIB_IPFORWARD_ROW2,
+    _kind: MIB_NOTIFICATION_TYPE,
+) {
+    network_changed(context);
+}
+
+unsafe extern "system" fn interface_changed(
+    context: *const c_void,
+    _row: *const MIB_IPINTERFACE_ROW,
+    _kind: MIB_NOTIFICATION_TYPE,
+) {
+    network_changed(context);
+}
 
 /// The network of one user's VM across its starts: made at each start, followed while the VM
 /// runs, removed when it stops. Every failure is logged and leaves the VM without a network
@@ -633,6 +738,10 @@ pub struct VmNetworking {
     moving: Option<Receiver<Result<VmNetwork, String>>>,
     checked: Option<Instant>,
     moves: u32,
+    /// Windows' word that the host's network changed, for the running VM.
+    watch: Option<NetworkWatch>,
+    /// Who hears that a move is ready, for the running VM.
+    notice: Option<PrerequisiteChange>,
 }
 
 impl VmNetworking {
@@ -643,6 +752,40 @@ impl VmNetworking {
             moving: None,
             checked: None,
             moves: 0,
+            watch: None,
+            notice: None,
+        }
+    }
+
+    /// Tells `notice` whenever the running VM's network should be followed: when the host's
+    /// routes or interfaces change, and when a move is ready. True when it will, so nothing
+    /// has to ask on the clock: always for a network that does not follow the host (NAT,
+    /// or none), which never moves.
+    pub fn notify(&mut self, notice: PrerequisiteChange) -> bool {
+        self.watch = None;
+        self.notice = Some(notice.clone());
+        let advanced = self
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|network| network.mode == NetworkMode::Advanced);
+        if !advanced {
+            return true;
+        }
+        match NetworkWatch::start(notice) {
+            Ok(watch) => {
+                self.watch = Some(watch);
+                true
+            }
+            Err(why) => {
+                eprintln!(
+                    "network: the host's network changes are not reported ({why}); the \
+                     advanced network looks at the host's adapters every {} seconds",
+                    FOLLOW_INTERVAL.as_secs()
+                );
+                false
+            }
         }
     }
 
@@ -683,10 +826,13 @@ impl VmNetworking {
                 }
             }
         }
-        if self
-            .checked
-            .is_some_and(|at| at.elapsed() < FOLLOW_INTERVAL)
-        {
+        let look = match &self.watch {
+            Some(watch) => watch.take_changed(),
+            None => self
+                .checked
+                .is_none_or(|at| at.elapsed() >= FOLLOW_INTERVAL),
+        };
+        if !look {
             return;
         }
         self.checked = Some(Instant::now());
@@ -701,14 +847,22 @@ impl VmNetworking {
         self.moves += 1;
         let (send, receive) = mpsc::channel();
         let (vm, label) = (vm_name.to_string(), format!("{vm_name} {}", self.moves));
+        let notice = self.notice.clone();
         let spawned = std::thread::Builder::new()
             .name("dsa-network-move".into())
             .spawn(move || {
                 let made = std::panic::catch_unwind(|| VmNetwork::connect_as(&vm, &label, true))
                     .unwrap_or_else(|_| Err("making the network panicked".into()));
                 // The VM stopped while the network was made: nothing will use it.
-                if let Err(mpsc::SendError(Ok(unused))) = send.send(made) {
-                    unused.remove();
+                match send.send(made) {
+                    Err(mpsc::SendError(Ok(unused))) => unused.remove(),
+                    Err(_) => {}
+                    // The adapter moves at the next look, which this asks for.
+                    Ok(()) => {
+                        if let Some(notice) = notice {
+                            notice.changed();
+                        }
+                    }
                 }
             });
         match spawned {
@@ -755,6 +909,8 @@ impl VmNetworking {
     pub fn detach(&mut self) {
         self.moving = None;
         self.checked = None;
+        self.watch = None;
+        self.notice = None;
         let current = self
             .current
             .lock()

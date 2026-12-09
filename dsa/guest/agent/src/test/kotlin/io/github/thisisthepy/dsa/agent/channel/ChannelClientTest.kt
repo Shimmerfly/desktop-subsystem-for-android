@@ -14,6 +14,7 @@ class ChannelClientTest {
     private val scheduler = FakeScheduler()
     private val locator = FakeLocator()
     private val frames = mutableListOf<String>()
+    private val properties = mutableListOf<Pair<String, String>>()
     private var connections = 0
     private var losses = 0
     private val log = RecordingLog()
@@ -24,7 +25,32 @@ class ChannelClientTest {
         onFrame = { frames += String(it) },
         onConnected = { connections++ },
         onLost = { losses++ },
+        onProperty = { name, value -> properties += name to value },
     )
+
+    @Test
+    fun nfr3_each_property_value_the_daemon_tells_reaches_the_agent_once_on_its_thread() {
+        scheduler.post { client.start() }
+        val daemon = FakeEndpoint()
+        locator.up = daemon
+        scheduler.runDue()
+        // Nothing is waiting while the daemon tells nothing.
+        assertEquals(0, scheduler.waiting)
+        assertEquals(emptyList<Pair<String, String>>(), properties)
+
+        daemon.property("vendor.dsa.app.trim.done", "7 sent")
+        assertEquals("on the scheduler's thread, not the binder's", emptyList<Pair<String, String>>(), properties)
+        scheduler.runDue()
+        assertEquals(listOf("vendor.dsa.app.trim.done" to "7 sent"), properties)
+        assertEquals(0, scheduler.waiting)
+
+        // A value an old connection told after the daemon died is not taken.
+        daemon.die()
+        scheduler.runDue()
+        daemon.property("vendor.dsa.app.trim.done", "8 sent")
+        scheduler.runDue()
+        assertEquals(1, properties.size)
+    }
 
     @Test
     fun fr3_the_agent_waits_for_the_control_daemon() {
