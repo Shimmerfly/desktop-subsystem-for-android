@@ -712,6 +712,10 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         });
     // Every user's Android follows the computer's power and sleep.
     let power = Arc::new(PowerHub::new());
+    // The memory log writes a line for each report of a guest's memory, and none while
+    // nothing is reported.
+    let memory_reports = dsa_host_core::queue::Bell::new();
+    power.ring_on_memory_moments(dsa_host_core::memory::LOG_MOMENTS, memory_reports.clone());
     {
         let (power, stop) = (Arc::clone(&power), Arc::clone(&stop));
         if let Err(error) = thread::Builder::new()
@@ -903,9 +907,10 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     {
         let androids = androids.clone();
         let (worker_build, stop) = (build.to_string(), stop_signal.clone());
+        let reports = memory_reports;
         if let Err(error) = thread::Builder::new()
             .name("dsa-memory-log".into())
-            .spawn(move || log_memory(&*androids, &*host_memory, &worker_build, &stop))
+            .spawn(move || log_memory(&*androids, &*host_memory, &worker_build, &stop, &reports))
         {
             eprintln!("{build}: starting the memory log failed: {error}");
         }

@@ -146,7 +146,7 @@ import io.github.thisisthepy.dsa.control.v1.PointerAction
  * guest's at boot, and the editor's cursor goes back to the host. The apps a launcher lists
  * go to the host too, on each connection and whenever one is installed, updated or removed,
  * so the host's start menu can show them. With a [MemorySource], it also reports the guest's
- * memory every few minutes and whenever the host asks. When the host says no task window is
+ * memory when it changed and whenever the host asks. When the host says no task window is
  * shown the agent turns the screen off and puts the device into Doze, and the host's battery
  * saver becomes the guest's ([Lifecycle]). Text and images copied on the host become the guest's
  * clip, and those copied in the guest go to the host, while the user shares the clipboard
@@ -429,7 +429,13 @@ class Agent(
         reportedTasks = { reporter.reported },
         packageOf = reporter::reportedPackage,
     )
-    private val lifecycle = Lifecycle(power, { frame -> channel.send(frame) }, log, { reporter.reported.isNotEmpty() })
+    private val lifecycle = Lifecycle(
+        power,
+        { frame -> channel.send(frame) },
+        log,
+        { reporter.reported.isNotEmpty() },
+        memoryChanged = { memoryReporter?.changed() },
+    )
     private val memoryReporter = memory?.let {
         MemoryReporter(
             it,
@@ -573,6 +579,7 @@ class Agent(
         scheduler = scheduler,
         log = log,
         clock = clock,
+        ended = { memoryReporter?.changed() },
     )
     private val cachedProcesses = backgroundProcesses?.let {
         CachedProcesses(

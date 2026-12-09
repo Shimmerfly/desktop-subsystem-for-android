@@ -11,7 +11,8 @@
 //! subscribers. When the guest goes away, every task it had is removed.
 //!
 //! It also keeps the guest's last memory report ([`Session::guest_memory`]), which the agent
-//! sends every few minutes and when the host asks ([`Session::request_guest_memory`]).
+//! sends when the guest's memory changed and when the host asks
+//! ([`Session::request_guest_memory`]).
 //!
 //! The states are those of the lifecycle: `Stopped`, `Starting`, `Active`, `Dozing`,
 //! `Frozen` and `Stopping`, and `Stalled` for a guest that runs but has taken too long to be

@@ -26,8 +26,16 @@ use crate::image_files::GuestArch;
 use crate::session::SessionState;
 use crate::tasks::TaskEvent;
 
-/// How often the service logs each running Android's memory: as often as the guest reports.
+/// The least time between two lines that sum up a stretch of the guest's memory (the
+/// direct-mapped disk's pages, the idle VM's trims), as the guest's reports used to come. The
+/// service's line for each Android's memory comes with each report instead ([`log_memory`]).
 pub const LOG_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+/// The moments the service logs each running Android's memory at ([`log_memory`]): each report
+/// of the guest's memory, which the guest sends when its memory has changed (an app closed and
+/// was reclaimed, Doze began) and when asked.
+pub const LOG_MOMENTS: &[crate::power::MemoryMoment] =
+    &[crate::power::MemoryMoment::GuestMemoryReport];
 
 /// One guest process's share of the guest's memory, in KiB, as the guest counts it:
 /// `swap_pss_kb` is the part of `pss_kb` swapped out to zram, at its size before compression.
@@ -1218,7 +1226,7 @@ pub fn snapshot_from_wire(memory: types::Memory) -> MemorySnapshot {
 
 /// One line for each running Android of `androids`, for the service's log: the user, then
 /// the summary of its memory on the host and in the guest. The guest is not asked for a new
-/// report; it sends one every few minutes by itself.
+/// report; it sends one by itself when its memory changed.
 pub fn summary_lines(androids: &dyn UserAndroids, host: &dyn HostMemory) -> Vec<String> {
     androids
         .running()
@@ -1236,13 +1244,23 @@ pub fn summary_lines(androids: &dyn UserAndroids, host: &dyn HostMemory) -> Vec<
         .collect()
 }
 
-/// Logs the memory of every running user's Android every [`LOG_INTERVAL`] until `stop` is set:
-/// on the host, the VM and window processes, and in the guest, what it last reported
-/// ([`summary_lines`]). Each line is written to the service's log (standard error) after
-/// `build`. It runs on a thread of its own and sleeps between lines until the next is due or
-/// the stop comes, which ends it at once.
-pub fn log_memory(androids: &dyn UserAndroids, host: &dyn HostMemory, build: &str, stop: &Stop) {
-    while !stop.wait_timeout(LOG_INTERVAL) {
+/// Logs the memory of every running user's Android each time `moments` rings, until `stop` is
+/// set: on the host, the VM and window processes, and in the guest, what it last reported
+/// ([`summary_lines`]). The service rings it at [`LOG_MOMENTS`]
+/// ([`crate::power::PowerHub::ring_on_memory_moments`]). Each line is written to the service's
+/// log (standard error) after `build`. It runs on a thread of its own and sleeps between lines
+/// until the bell rings or the stop comes, which ends it at once; with nothing reported it
+/// never wakes.
+pub fn log_memory(
+    androids: &dyn UserAndroids,
+    host: &dyn HostMemory,
+    build: &str,
+    stop: &Stop,
+    moments: &crate::queue::Bell,
+) {
+    let _closing = stop.close_on_stop(moments.closer());
+    let mut seen = 0;
+    while moments.wait(&mut seen) {
         for line in summary_lines(androids, host) {
             eprintln!("{build}: {line}");
         }
@@ -2519,18 +2537,36 @@ mod tests {
     }
 
     #[test]
-    fn nfr3_the_memory_log_sleeps_until_its_next_line_or_the_stop() {
+    fn nfr3_the_memory_log_writes_a_line_at_each_report_and_never_without_one() {
         let androids = Arc::new(NoneRun::default());
         let stop = Stop::new();
+        let moments = crate::queue::Bell::new();
         let (done, ended) = mpsc::channel();
-        let (logged, stopping) = (Arc::clone(&androids), stop.clone());
+        let (logged, stopping, rung) = (Arc::clone(&androids), stop.clone(), moments.clone());
         thread::spawn(move || {
-            log_memory(&*logged, &NoProcesses, "test", &stopping);
+            log_memory(&*logged, &NoProcesses, "test", &stopping, &rung);
             let _ = done.send(());
         });
 
-        // Long enough for the thread to be asleep, shorter than the one-second look it took.
+        // Nothing reported: the thread sleeps and looks at nothing.
+        assert!(ended.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(androids.looks.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            moments.wakeups(),
+            0,
+            "the memory log woke with nothing rung"
+        );
+        // Each report: one look.
+        for report in 1..=3 {
+            moments.ring();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while androids.looks.load(Ordering::SeqCst) < report && Instant::now() < deadline {
+                thread::yield_now();
+            }
+            assert_eq!(androids.looks.load(Ordering::SeqCst), report);
+        }
         assert!(ended.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(androids.looks.load(Ordering::SeqCst), 3);
         let stopped = Instant::now();
         stop.stop();
         ended
@@ -2543,8 +2579,45 @@ mod tests {
         );
         assert_eq!(
             androids.looks.load(Ordering::SeqCst),
-            0,
-            "the memory log looked before its interval was up"
+            3,
+            "the memory log looked without a report"
         );
+        assert_eq!(
+            moments.wakeups(),
+            0,
+            "the memory log woke with nothing rung"
+        );
+    }
+
+    #[test]
+    fn nfr3_the_hub_rings_the_memory_log_at_each_guest_report_and_no_other_moment() {
+        use crate::power::{MemoryMoment, PowerHub};
+        let hub = PowerHub::new();
+        let bell = crate::queue::Bell::new();
+        hub.ring_on_memory_moments(LOG_MOMENTS, bell.clone());
+        let mut seen = 0;
+        for moment in [
+            MemoryMoment::WindowOpened,
+            MemoryMoment::WindowClosed,
+            MemoryMoment::GuestGrew,
+            MemoryMoment::GuestShrank,
+            MemoryMoment::DozeEntered,
+            MemoryMoment::DozeLeft,
+            MemoryMoment::VmStarted,
+            MemoryMoment::VmStopped,
+            MemoryMoment::HostWoke,
+        ] {
+            hub.memory_moment(moment);
+        }
+        assert!(
+            bell.wait_until(&mut seen, Some(Instant::now())) && seen == 0,
+            "a moment other than a report rang the memory log"
+        );
+        hub.memory_moment(MemoryMoment::GuestMemoryReport);
+        assert!(bell.wait_until(&mut seen, Some(Instant::now())));
+        assert_eq!(seen, 1);
+        // A closed bell is let go.
+        bell.close();
+        hub.memory_moment(MemoryMoment::GuestMemoryReport);
     }
 }

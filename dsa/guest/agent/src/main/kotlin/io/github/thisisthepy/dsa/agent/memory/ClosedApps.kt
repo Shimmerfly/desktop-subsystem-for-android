@@ -90,6 +90,11 @@ class ClosedApps(
     private val log: Log,
     private val clock: () -> Long,
     private val settleMillis: Long = SETTLE_MILLIS,
+    /**
+     * Told when an app this ended has settled and its line is logged, so the guest's memory is
+     * reported with what the end gave back.
+     */
+    private val ended: () -> Unit = {},
 ) {
     private var open: Set<String> = emptySet()
 
@@ -220,6 +225,11 @@ class ClosedApps(
                         log.warn("closed $packageName: its processes could not be ended again", e)
                     }
                 }
+            }
+            try {
+                ended()
+            } catch (e: Exception) {
+                log.warn("closed $packageName: reporting the guest's memory failed", e)
             }
         }
         return true

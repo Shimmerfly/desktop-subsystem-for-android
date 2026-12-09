@@ -11,7 +11,9 @@ import io.github.thisisthepy.dsa.agent.FakeTasks
 import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.control.v1.HostMemory
 import io.github.thisisthepy.dsa.control.v1.RequestGuestMemory
+import io.github.thisisthepy.dsa.control.v1.ScreenState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -208,13 +210,43 @@ Hugepagesize:       2048 kB
     }
 
     @Test
-    fun nfr1_the_agent_reports_memory_periodically_while_connected() {
+    fun nfr3_the_agent_reports_memory_once_after_connecting_and_then_only_on_a_change() {
         started()
         assertEquals(0, memoryReports().size)
         scheduler.advance(MemoryReporter.FIRST_DELAY_MILLIS)
         assertEquals(1, memoryReports().size)
-        scheduler.advance(MemoryReporter.INTERVAL_MILLIS)
+        // A day with nothing changing: no report, and nothing left to run on the agent's thread.
+        scheduler.advance(24 * 60 * 60 * 1000L)
+        assertEquals(1, memoryReports().size)
+        // Each change: one report.
+        val screen = { on: Boolean ->
+            daemon.deliver(Envelope.newBuilder().setScreenState(ScreenState.newBuilder().setOn(on)).build().toByteArray())
+            scheduler.runDue()
+        }
+        screen(false)
         assertEquals(2, memoryReports().size)
+        screen(true)
+        assertEquals(2, memoryReports().size)
+        daemon.deliver(Envelope.newBuilder().setHostMemory(HostMemory.newBuilder().setLow(true)).build().toByteArray())
+        scheduler.runDue()
+        assertEquals(3, memoryReports().size)
+        scheduler.advance(24 * 60 * 60 * 1000L)
+        assertEquals(3, memoryReports().size)
+    }
+
+    @Test
+    fun nfr3_a_closed_app_that_ended_reports_the_memory_it_gave_back() {
+        val processes = object : AppProcesses by AppProcesses.NONE {}
+        var reports = 0
+        val closed = ClosedApps(processes, { false }, scheduler, log, { scheduler.now }, ended = { reports++ })
+        closed.tasks(setOf("com.example.app"))
+        closed.closing("com.example.app")
+        closed.tasks(emptySet())
+        assertEquals(0, reports)
+        scheduler.advance(ClosedApps.SETTLE_MILLIS)
+        assertEquals(1, reports)
+        scheduler.advance(24 * 60 * 60 * 1000L)
+        assertEquals(1, reports)
     }
 
     @Test
