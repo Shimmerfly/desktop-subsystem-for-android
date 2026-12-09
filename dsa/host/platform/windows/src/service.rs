@@ -595,6 +595,7 @@ pub fn create_user_android(
     // Developer mode's port is attached to the user's own adb server, and advertised over
     // mDNS on the loopback address, so adb finds it without `adb connect`.
     session.set_adb_server(crate::adb_discovery::adb_server_of(sid));
+    session.set_adb_server_starts(crate::adb_discovery::adb_server_starts_of(sid));
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     session.serve_log_port(Box::new(log_listener), build);
     // The user's folders, served with the user's own rights.

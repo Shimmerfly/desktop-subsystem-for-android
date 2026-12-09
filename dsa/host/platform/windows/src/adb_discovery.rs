@@ -1,6 +1,7 @@
 //! How adb on this computer finds a user's developer mode port, the Windows part: where the
-//! user's adb server listens, and the port's mDNS advertisement through the DNS client
-//! service (`DnsServiceRegister`).
+//! user's adb server listens, hearing one start (a loopback listener that turns connections
+//! away with `SO_CONDITIONAL_ACCEPT`), and the port's mDNS advertisement through the DNS
+//! client service (`DnsServiceRegister`).
 //!
 //! The service runs as SYSTEM, so its own environment says nothing of the user's adb. adb
 //! reads `ANDROID_ADB_SERVER_PORT` from the environment of the user who runs it, which
@@ -9,18 +10,31 @@
 
 use std::ffi::c_void;
 use std::sync::mpsc::{self, SyncSender};
+use std::sync::Arc;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Networking::WinSock::{
+    bind, closesocket, listen, setsockopt, WSAAccept, WSAEnumNetworkEvents, WSAEventSelect,
+    WSAGetLastError, WSASocketW, AF_INET, FD_ACCEPT, INVALID_SOCKET, IN_ADDR, IN_ADDR_0,
+    IPPROTO_TCP, QOS, SOCKADDR, SOCKADDR_IN, SOCKET, SOCKET_ERROR, SOCK_STREAM, SOL_SOCKET,
+    SO_CONDITIONAL_ACCEPT, WSABUF, WSAECONNREFUSED, WSAEVENT, WSANETWORKEVENTS,
+    WSA_FLAG_NO_HANDLE_INHERIT,
+};
 use windows_sys::Win32::System::Registry::{
     RegGetValueW, HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ,
     RRF_RT_REG_SZ,
 };
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, RegisterWaitForSingleObject, UnregisterWaitEx, INFINITE, WT_EXECUTEDEFAULT,
+};
 
 use dsa_host_core::adb_discovery::{
-    adb_server_port, mdns_instance_name, AdbAdvertise, AdbServerLink, ADB_SERVER_PORT_VARIABLE,
-    MDNS_SERVICE_TYPE,
+    adb_server_port, emulator_scan_reaches, mdns_instance_name, AdbAdvertise, AdbServerLink,
+    AdbServerStarts, ADB_EMU_VARIABLE, ADB_SCAN_END_VARIABLE, ADB_SERVER_PORT_VARIABLE,
+    MDNS_SERVICE_TYPE, SERVER_START_PROBE_PORT,
 };
+use dsa_host_core::queue::Bell;
 
 /// The machine's environment, which every user's programs start with.
 const MACHINE_ENVIRONMENT: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
@@ -84,6 +98,234 @@ pub fn adb_server_port_of(sid: &str) -> u16 {
 pub fn adb_server_of(sid: &str) -> AdbServerLink {
     let sid = sid.to_string();
     dsa_host_core::adb_discovery::loopback_link(move || adb_server_port_of(&sid))
+}
+
+/// The value of the environment variable `name` adb sees for the user with `sid`: theirs,
+/// else the machine's.
+fn user_variable(sid: &str, name: &str) -> Option<String> {
+    text(HKEY_USERS, &format!(r"{sid}\Environment"), name)
+        .or_else(|| text(HKEY_LOCAL_MACHINE, MACHINE_ENVIRONMENT, name))
+}
+
+/// Hears each adb server of the user with `sid` start, while auto-connect waits for one: it
+/// listens on [`SERVER_START_PROBE_PORT`], which a starting server connects to, unless the
+/// user's `ADB_EMU` or `ADB_LOCAL_TRANSPORT_MAX_PORT` keeps the server from it.
+pub fn adb_server_starts_of(sid: &str) -> AdbServerStarts {
+    let sid = sid.to_string();
+    Arc::new(move |bell: Bell| {
+        let adb_emu = user_variable(&sid, ADB_EMU_VARIABLE);
+        let scan_end = user_variable(&sid, ADB_SCAN_END_VARIABLE);
+        if !emulator_scan_reaches(
+            adb_emu.as_deref(),
+            scan_end.as_deref(),
+            SERVER_START_PROBE_PORT,
+        ) {
+            return Err(format!(
+                "the user's {ADB_EMU_VARIABLE} or {ADB_SCAN_END_VARIABLE} keeps a starting adb \
+                 server from port {SERVER_START_PROBE_PORT}"
+            ));
+        }
+        StartProbe::open(SERVER_START_PROBE_PORT, bell)
+            .map(|probe| Box::new(probe) as Box<dyn Send>)
+            .map_err(|error| format!("port {SERVER_START_PROBE_PORT}: {error}"))
+    })
+}
+
+/// `CF_REJECT`: a condition function's answer that turns the connection away.
+const CF_REJECT: i32 = 1;
+
+/// Turns every connection away, before it is accepted.
+unsafe extern "system" fn reject(
+    _caller_id: *mut WSABUF,
+    _caller_data: *mut WSABUF,
+    _sqos: *mut QOS,
+    _gqos: *mut QOS,
+    _callee_id: *mut WSABUF,
+    _callee_data: *mut WSABUF,
+    _group: *mut u32,
+    _context: usize,
+) -> i32 {
+    CF_REJECT
+}
+
+/// What the thread pool's callback reaches.
+struct ProbeContext {
+    socket: SOCKET,
+    event: HANDLE,
+    bell: Bell,
+}
+
+/// A loopback listener whose connections are turned away before Windows completes them
+/// (`SO_CONDITIONAL_ACCEPT`), so the client sees a refused connection, as from a port nothing
+/// listens on, and the bell rings. The thread pool waits on its `FD_ACCEPT` event: no thread of
+/// DSA's waits, and nothing runs until a connection comes.
+struct StartProbe {
+    wait: HANDLE,
+    context: *mut ProbeContext,
+}
+
+// SAFETY: the handles and the context are used from any thread; the context is freed only
+// after its wait is unregistered.
+unsafe impl Send for StartProbe {}
+
+impl StartProbe {
+    fn open(port: u16, bell: Bell) -> std::io::Result<StartProbe> {
+        crate::hvsocket::winsock_startup()?;
+        let last = || std::io::Error::from_raw_os_error(unsafe { WSAGetLastError() });
+        // SAFETY: plain socket creation.
+        let socket = unsafe {
+            WSASocketW(
+                AF_INET as i32,
+                SOCK_STREAM,
+                IPPROTO_TCP,
+                std::ptr::null(),
+                0,
+                WSA_FLAG_NO_HANDLE_INHERIT,
+            )
+        };
+        if socket == INVALID_SOCKET {
+            return Err(last());
+        }
+        let close = |error: std::io::Error| {
+            // SAFETY: the socket created above, closed once.
+            unsafe { closesocket(socket) };
+            error
+        };
+        let on: i32 = 1;
+        // SAFETY: an owned socket and a BOOL that outlives the call. Set before listen, so no
+        // connection is completed before the condition function sees it.
+        if unsafe {
+            setsockopt(
+                socket,
+                SOL_SOCKET,
+                SO_CONDITIONAL_ACCEPT,
+                (&on as *const i32).cast(),
+                std::mem::size_of::<i32>() as i32,
+            )
+        } == SOCKET_ERROR
+        {
+            return Err(close(last()));
+        }
+        let address = SOCKADDR_IN {
+            sin_family: AF_INET,
+            sin_port: port.to_be(),
+            sin_addr: IN_ADDR {
+                S_un: IN_ADDR_0 {
+                    S_addr: u32::from_ne_bytes([127, 0, 0, 1]),
+                },
+            },
+            sin_zero: [0; 8],
+        };
+        // SAFETY: an owned socket and an address that outlives the call.
+        if unsafe {
+            bind(
+                socket,
+                (&address as *const SOCKADDR_IN).cast::<SOCKADDR>(),
+                std::mem::size_of::<SOCKADDR_IN>() as i32,
+            )
+        } == SOCKET_ERROR
+        {
+            return Err(close(last()));
+        }
+        // SAFETY: a bound socket.
+        if unsafe { listen(socket, 4) } == SOCKET_ERROR {
+            return Err(close(last()));
+        }
+        // SAFETY: an unnamed auto-reset event: the satisfied wait resets it, so one connection
+        // runs the callback once.
+        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        if event.is_null() {
+            return Err(close(std::io::Error::last_os_error()));
+        }
+        // SAFETY: an owned socket and event; the socket is closed before the event.
+        if unsafe { WSAEventSelect(socket, event as WSAEVENT, FD_ACCEPT as i32) } == SOCKET_ERROR {
+            let error = last();
+            // SAFETY: the event created above.
+            unsafe { CloseHandle(event) };
+            return Err(close(error));
+        }
+        let context = Box::into_raw(Box::new(ProbeContext {
+            socket,
+            event,
+            bell,
+        }));
+        let mut wait: HANDLE = std::ptr::null_mut();
+        // SAFETY: the event outlives the wait, and the context too (freed in Drop, after the
+        // wait is unregistered).
+        let registered = unsafe {
+            RegisterWaitForSingleObject(
+                &mut wait,
+                event,
+                Some(connection_came),
+                context as *const c_void,
+                INFINITE,
+                WT_EXECUTEDEFAULT,
+            )
+        } != 0;
+        if !registered {
+            let error = std::io::Error::last_os_error();
+            // SAFETY: nothing else holds the context when the registration failed.
+            let context = unsafe { Box::from_raw(context) };
+            // SAFETY: the socket and the event opened above.
+            unsafe {
+                closesocket(context.socket);
+                CloseHandle(context.event);
+            }
+            return Err(error);
+        }
+        Ok(StartProbe { wait, context })
+    }
+}
+
+/// The thread pool's callback when the probe's event is set: each connection waiting is turned
+/// away, and the bell rings once.
+unsafe extern "system" fn connection_came(context: *mut c_void, _timed_out: bool) {
+    // SAFETY: the context StartProbe::open boxed, alive until the wait is unregistered.
+    let context = unsafe { &*(context as *const ProbeContext) };
+    // SAFETY: zeroed is a valid WSANETWORKEVENTS, which the call fills; it clears the socket's
+    // recorded events.
+    let mut events: WSANETWORKEVENTS = unsafe { std::mem::zeroed() };
+    unsafe { WSAEnumNetworkEvents(context.socket, context.event as WSAEVENT, &mut events) };
+    // Each call takes one connection request and turns it away (WSAECONNREFUSED); the socket is
+    // non-blocking, so WSAEWOULDBLOCK says none is left. FD_ACCEPT is set again for the next.
+    for _ in 0..64 {
+        // SAFETY: an open listening socket and a condition function that touches nothing.
+        let accepted = unsafe {
+            WSAAccept(
+                context.socket,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                Some(reject),
+                0,
+            )
+        };
+        if accepted != INVALID_SOCKET {
+            // A connection completed in spite of the condition: closed, as nothing serves it.
+            // SAFETY: the socket WSAAccept returned.
+            unsafe { closesocket(accepted) };
+            continue;
+        }
+        // SAFETY: no preconditions.
+        if unsafe { WSAGetLastError() } != WSAECONNREFUSED {
+            break;
+        }
+    }
+    context.bell.ring();
+}
+
+impl Drop for StartProbe {
+    fn drop(&mut self) {
+        // SAFETY: the wait this registered; INVALID_HANDLE_VALUE returns only after a callback
+        // in progress has finished, so the context and its handles are free.
+        unsafe { UnregisterWaitEx(self.wait, INVALID_HANDLE_VALUE) };
+        // SAFETY: boxed in open, and no callback can use it any more.
+        let context = unsafe { Box::from_raw(self.context) };
+        // SAFETY: the socket and the event open opened.
+        unsafe {
+            closesocket(context.socket);
+            CloseHandle(context.event);
+        }
+    }
 }
 
 type RegisterComplete =

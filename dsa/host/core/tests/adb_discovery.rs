@@ -334,3 +334,168 @@ fn nfr3_with_an_adb_server_running_the_watcher_looks_only_when_something_changes
     server.stop();
     assert!(wait_for(&watcher, AutoConnectState::WaitingForServer));
 }
+
+/// A platform's way of hearing an adb server start, which the test rings itself: it keeps the
+/// bell it is given while the watcher holds what it returned, and counts how often it was
+/// opened.
+#[derive(Clone, Default)]
+struct FakeStarts {
+    bell: std::sync::Arc<std::sync::Mutex<Option<Bell>>>,
+    held: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    opened: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// What [`FakeStarts`] hands out: its port, let go when dropped.
+struct Held(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl FakeStarts {
+    fn starts(&self) -> dsa_host_core::adb_discovery::AdbServerStarts {
+        let me = self.clone();
+        std::sync::Arc::new(move |bell| {
+            me.opened.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            me.held.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *me.bell.lock().unwrap() = Some(bell);
+            Ok(Box::new(Held(std::sync::Arc::clone(&me.held))) as Box<dyn Send>)
+        })
+    }
+
+    /// An adb server connected to the port.
+    fn server_started(&self) {
+        if let Some(bell) = self.bell.lock().unwrap().as_ref() {
+            bell.ring();
+        }
+    }
+
+    fn held(&self) -> usize {
+        self.held.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn opened(&self) -> usize {
+        self.opened.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// A link to `server` that counts each time it is used, a look at the server included.
+fn counted(
+    server: &FakeAdbServer,
+) -> (
+    dsa_host_core::adb_discovery::AdbServerLink,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let inner = server.link();
+    let tries = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = std::sync::Arc::clone(&tries);
+    let link: dsa_host_core::adb_discovery::AdbServerLink = std::sync::Arc::new(move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        inner()
+    });
+    (link, tries)
+}
+
+/// Waits up to 10 s for `done`.
+fn eventually(done: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if done() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    done()
+}
+
+#[test]
+fn nfr3_with_no_adb_server_the_watcher_looks_only_when_one_starts() {
+    let server = FakeAdbServer::start();
+    server.stop();
+    let (link, tries) = counted(&server);
+    // A short pause: a watcher that looked on the clock would look many times below.
+    let watcher = AutoConnectWatcher::start(
+        link,
+        std::sync::Arc::new(|| true),
+        Duration::from_millis(20),
+    )
+    .unwrap();
+    let starts = FakeStarts::default();
+    watcher.hear_server_starts(starts.starts());
+    watcher.set_developer_mode(Some(PORT));
+    assert!(wait_for(&watcher, AutoConnectState::WaitingForServer));
+    assert!(
+        eventually(|| starts.held() == 1),
+        "it listens while no server runs"
+    );
+    // The look that follows opening the port, for a server that started just before.
+    thread::sleep(Duration::from_millis(100));
+    let before = tries.load(std::sync::atomic::Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        tries.load(std::sync::atomic::Ordering::SeqCst),
+        before,
+        "with no server starting, nothing looks"
+    );
+
+    // A server starts and connects to the port: one look finds it.
+    server.restart();
+    starts.server_started();
+    assert!(wait_for(&watcher, AutoConnectState::Attached));
+    assert!(
+        eventually(|| starts.held() == 0),
+        "the port is let go while a server runs"
+    );
+
+    // It ends: the port is listened on again, from a new opening.
+    server.stop();
+    assert!(wait_for(&watcher, AutoConnectState::WaitingForServer));
+    assert!(eventually(|| starts.held() == 1));
+    assert_eq!(starts.opened(), 2);
+}
+
+#[test]
+fn nfr3_a_platform_that_cannot_hear_a_server_start_looks_for_one_on_the_clock() {
+    let server = FakeAdbServer::start();
+    server.stop();
+    let (link, tries) = counted(&server);
+    let watcher = AutoConnectWatcher::start(
+        link,
+        std::sync::Arc::new(|| true),
+        Duration::from_millis(20),
+    )
+    .unwrap();
+    watcher.hear_server_starts(std::sync::Arc::new(
+        |_| Err("the port is taken".to_string()),
+    ));
+    watcher.set_developer_mode(Some(PORT));
+    assert!(wait_for(&watcher, AutoConnectState::WaitingForServer));
+    let before = tries.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(eventually(|| tries
+        .load(std::sync::atomic::Ordering::SeqCst)
+        > before + 3));
+    server.restart();
+    assert!(wait_for(&watcher, AutoConnectState::Attached));
+}
+
+#[test]
+fn nfr3_the_probe_port_is_one_a_starting_adb_server_connects_to() {
+    use dsa_host_core::adb_discovery::{emulator_scan_reaches, SERVER_START_PROBE_PORT};
+    assert!(emulator_scan_reaches(None, None, SERVER_START_PROBE_PORT));
+    // The odd ports from 5555 to 5585, the emulators' adb ports.
+    assert!(emulator_scan_reaches(None, None, 5555));
+    assert!(emulator_scan_reaches(None, None, 5585));
+    assert!(!emulator_scan_reaches(None, None, 5556));
+    assert!(!emulator_scan_reaches(None, None, 5587));
+    assert!(!emulator_scan_reaches(None, None, 5037));
+    // ADB_EMU=0 turns the scan off; any other value leaves it on.
+    assert!(!emulator_scan_reaches(Some("0"), None, 5557));
+    assert!(emulator_scan_reaches(Some("1"), None, 5557));
+    // ADB_LOCAL_TRANSPORT_MAX_PORT moves its end; a value adb ignores leaves it.
+    assert!(!emulator_scan_reaches(None, Some("5555"), 5557));
+    assert!(emulator_scan_reaches(None, Some("5557"), 5557));
+    assert!(emulator_scan_reaches(None, Some("70000"), 5557));
+    assert!(emulator_scan_reaches(None, Some("many"), 5557));
+}

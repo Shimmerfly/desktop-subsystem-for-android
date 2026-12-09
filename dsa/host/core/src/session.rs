@@ -2288,6 +2288,19 @@ impl Session {
         }
     }
 
+    /// Lets the watch of the user's adb server hear one start through `starts` while none runs,
+    /// instead of looking for one on a clock. Called after [`Session::set_adb_server`].
+    pub fn set_adb_server_starts(&self, starts: crate::adb_discovery::AdbServerStarts) {
+        if let Some(watcher) = self
+            .adb_watcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            watcher.hear_server_starts(starts);
+        }
+    }
+
     /// Lets developer mode advertise its port over mDNS through `advertise`, while it is on.
     pub fn set_adb_advertise(&self, advertise: AdbAdvertise) {
         *self.adb_advertise.lock().unwrap_or_else(|e| e.into_inner()) = Some(advertise);
