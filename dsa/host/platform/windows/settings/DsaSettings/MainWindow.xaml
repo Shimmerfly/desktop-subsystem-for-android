@@ -15,6 +15,7 @@
     ExtendsContentIntoTitleBar="True"
     WindowBackdropType="Mica"
     WindowCornerPreference="Round"
+    l:SmoothScroll.IsEnabled="True"
     AllowDrop="True"
     DragOver="OnDragOver"
     Drop="OnDrop">
