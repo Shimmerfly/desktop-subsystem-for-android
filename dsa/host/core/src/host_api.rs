@@ -2141,6 +2141,9 @@ fn event_to_wire(event: TaskEvent) -> types::TaskEvent {
             down: keys.down,
             press_id: keys.press_id,
         }),
+        TaskEvent::Launched { package_name } => {
+            Event::AppLaunched(types::AppLaunched { package_name })
+        }
     };
     types::TaskEvent { body: Some(body) }
 }
@@ -2186,6 +2189,9 @@ fn event_from_wire(event: types::TaskEvent) -> Option<TaskEvent> {
             down: keys.down,
             press_id: keys.press_id,
         }),
+        Event::AppLaunched(launched) => TaskEvent::Launched {
+            package_name: launched.package_name,
+        },
     })
 }
 
@@ -2210,7 +2216,8 @@ fn tasks_to_wire(events: Vec<TaskEvent>) -> types::Tasks {
             | TaskEvent::ImeEditor { .. }
             | TaskEvent::PinShortcut(_)
             | TaskEvent::PointerCapture { .. }
-            | TaskEvent::WindowKeys(_) => {}
+            | TaskEvent::WindowKeys(_)
+            | TaskEvent::Launched { .. } => {}
         }
     }
     tasks
@@ -4039,8 +4046,11 @@ impl HostApiService {
             bell,
             |out| {
                 pass_on(&events, |event| {
-                    // Only a window manager shows windows to press keys in.
-                    if matches!(event, TaskEvent::WindowKeys(_)) && !window_manager {
+                    // Only a window manager shows windows to press keys in, or to open for
+                    // an app that was opened.
+                    if matches!(event, TaskEvent::WindowKeys(_) | TaskEvent::Launched { .. })
+                        && !window_manager
+                    {
                         return true;
                     }
                     out.send(Body::TaskEvent(event_to_wire(event)))
@@ -13437,5 +13447,21 @@ impl InputStream {
                 send(&mut *self.connection, event.to_wire()).map_err(ClientError::Transport)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod task_event_tests {
+    use super::*;
+
+    #[test]
+    fn fr7_an_app_that_was_opened_reaches_the_window_manager_as_it_was_said() {
+        let launched = TaskEvent::Launched {
+            package_name: "com.example.clock".into(),
+        };
+        assert_eq!(
+            event_from_wire(event_to_wire(launched.clone())),
+            Some(launched)
+        );
     }
 }

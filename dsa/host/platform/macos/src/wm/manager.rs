@@ -324,6 +324,11 @@ impl<P: Platform> Manager<P> {
             }
             TaskEvent::Installed(apps) => self.platform.installed(apps),
             TaskEvent::PinShortcut(request) => self.platform.pin_requested(request),
+            // An app opened again opens its windows that never showed.
+            TaskEvent::Launched { package_name } => {
+                let actions = self.hosts.launched(package_name);
+                self.carry_out(actions);
+            }
             _ => {}
         }
     }
@@ -524,6 +529,18 @@ impl<P: Platform> Manager<P> {
                     self.platform
                         .log(&format!("closing an app window program: {why}"));
                     self.platform.disconnect(host);
+                }
+                HostAction::Reopen { window } => {
+                    // A window kept through a GPU reset waits for its app's next task instead.
+                    let Some(task_id) = self.resets.task_of(window) else {
+                        continue;
+                    };
+                    self.platform.log(&format!(
+                        "task {task_id}'s window never showed, as its window program could not \
+                         start; its app was opened again, so the window opens now"
+                    ));
+                    let changes = self.windows.reopen(task_id);
+                    self.change(changes, Instant::now());
                 }
             }
         }

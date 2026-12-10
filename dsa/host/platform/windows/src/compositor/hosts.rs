@@ -1442,6 +1442,11 @@ impl Manager {
                     let actions = self.hosts.app(app, now);
                     self.carry_out(actions);
                 }
+                // An app opened again opens its windows that never showed.
+                if let TaskEvent::Launched { package_name } = &*event {
+                    let actions = self.hosts.launched(package_name);
+                    self.carry_out(actions);
+                }
                 self.note_opening_monitors(std::slice::from_ref(&*event));
                 let changes = self.windows.apply(&event);
                 for note in self.windows.take_notes() {
@@ -2118,6 +2123,18 @@ impl Manager {
                         }
                         keep
                     });
+                }
+                HostAction::Reopen { window } => {
+                    // A window kept through a GPU reset waits for its app's next task instead.
+                    let Some(task_id) = self.resets.task_of(window) else {
+                        continue;
+                    };
+                    self.log(&format!(
+                        "task {task_id}'s window never showed, as its window program could not \
+                         start; its app was opened again, so the window opens now"
+                    ));
+                    let changes = self.windows.reopen(task_id);
+                    self.change(changes, Instant::now());
                 }
             }
         }

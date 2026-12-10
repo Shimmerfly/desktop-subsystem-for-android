@@ -4275,6 +4275,14 @@ impl Session {
     /// active session, except for the words on shown windows and tasks and on the apps that
     /// start below the title bar, which are always taken.
     pub fn request(&self, request: TaskRequest) -> Result<(), SessionError> {
+        // The window manager hears that an app was asked to open: Android brings a task the
+        // app has forward rather than starting one, and a window of it that never showed
+        // (its window program could not start) opens then.
+        let launched = match &request {
+            TaskRequest::Launch { package_name }
+            | TaskRequest::LaunchShortcut { package_name, .. } => Some(package_name.clone()),
+            _ => None,
+        };
         let body = match request {
             TaskRequest::WindowsShown { shown } => return self.windows_shown(shown),
             TaskRequest::TasksShown { task_ids } => return self.tasks_shown(task_ids),
@@ -4395,7 +4403,12 @@ impl Session {
         };
         self.send(dsa_protocol::encode(&control::Envelope {
             body: Some(body),
-        }))
+        }))?;
+        if let Some(package_name) = launched {
+            self.shared
+                .publish_task(TaskEvent::Launched { package_name });
+        }
+        Ok(())
     }
 
     /// Sends a step of a task window's resize, and holds the guest's refresh rate down while

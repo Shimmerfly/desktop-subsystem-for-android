@@ -425,6 +425,12 @@ pub enum TaskEvent {
     /// its app's key map as the keyboard's keys. Passed on as it comes, and not part of the
     /// tasks a late watcher starts from.
     WindowKeys(crate::keys::WindowKeys),
+    /// The app was asked to open (`dsa launch`, the APK Installer, a shortcut). Android brings
+    /// a task the app has forward rather than starting one, which no other event says, so the
+    /// window manager hears this to open a window of the app's that never showed. Like the
+    /// cursor it is passed on as it comes and is not part of the tasks a late watcher starts
+    /// from.
+    Launched { package_name: String },
 }
 
 impl TaskEvent {
@@ -438,7 +444,10 @@ impl TaskEvent {
             | TaskEvent::ImeEditor { task_id, .. }
             | TaskEvent::PointerCapture { task_id, .. } => Some(*task_id),
             TaskEvent::WindowKeys(keys) => Some(keys.task_id),
-            TaskEvent::App(_) | TaskEvent::Installed(_) | TaskEvent::PinShortcut(_) => None,
+            TaskEvent::App(_)
+            | TaskEvent::Installed(_)
+            | TaskEvent::PinShortcut(_)
+            | TaskEvent::Launched { .. } => None,
         }
     }
 }
@@ -1063,6 +1072,8 @@ impl TaskTable {
             TaskEvent::WindowKeys(keys) => {
                 self.tasks.contains_key(&keys.task_id) && !keys.key_codes.is_empty()
             }
+            // Passed on as it comes; nothing of it is kept.
+            TaskEvent::Launched { package_name } => !package_name.is_empty(),
         }
     }
 
