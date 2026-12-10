@@ -35,7 +35,7 @@ service dsa_channeld /vendor/bin/dsa-channeld
     priority -10
 
 # /data's inode tables. They take a fixed share of /data, which is as large as the host volume
-# (about 1.5% of it, 14 GiB on a 933 GiB volume), but ext4 writes only the part that holds used
+# (about 3.1% of it with 512-byte inodes, 29 GiB on a 933 GiB volume), but ext4 writes only the part that holds used
 # inodes. The rest was written with zeros after mount by the kernel's lazy init thread, or by an
 # online resize for the groups it added, and those zeros took room in the host's disk file.
 # /data is mounted with noinit_itable (fstab.dsa), so nothing zeroes them any more. Before /data is

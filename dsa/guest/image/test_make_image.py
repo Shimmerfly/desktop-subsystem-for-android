@@ -128,6 +128,26 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn(" ".join(data), mapped)
         self.assertIn(" ".join(metadata), mapped)
 
+    # The releases whose fs_mgr sets /data's reserved blocks from fstab's reserved_size at each
+    # mount (tune_reserved_size: tune2fs -r and -g reserved_disk, at most 2% of the file system).
+    # AOSP's fs_mgr has had the flag since Android 10, and 16 and 17 still parse it.
+    RESERVED_SIZE_BY_ANDROID = {"16": True, "17": True}
+
+    def test_nfr9_data_reserves_a_fixed_128_mib(self):
+        # The blocks only root and the reserved_disk group may take are 128 MiB, as on devices
+        # built from AOSP's own configuration, not mke2fs's 1% (9.3 GiB of a 933 GiB volume),
+        # which apps never saw as free. One mount table for Android 16 and 17.
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.RESERVED_SIZE_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "say whether every supported Android release's fs_mgr knows reserved_size")
+        fstab = Path(__file__).with_name("fstab.dsa").read_text()
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
+        self.assertIn("reserved_size=128M", data[4].split(","))
+        self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
+        for android, known in self.RESERVED_SIZE_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertTrue(known, f"Android {android}'s fs_mgr would ignore reserved_size")
+
     # The types the trim names, which AOSP's platform policy has declared since Android 9 and
     # each supported release still does: /metadata is metadata_file, /data/vendor is
     # vendor_data_file, and an ext4 with labels is labeledfs.
@@ -177,7 +197,7 @@ class ImageLayoutTests(unittest.TestCase):
     }
 
     def test_nfr9_data_inode_tables_are_never_zeroed_and_older_ones_given_back(self):
-        # /data's inode tables take about 1.5% of the host volume. The kernel no longer zeroes
+        # /data's inode tables take about 3.1% of its size (512-byte inodes, one per 16 KiB). The kernel no longer zeroes
         # their unused part (noinit_itable), a helper gives back what an older disk zeroed before
         # /data is mounted, and the daemon reads the group descriptors to leave what was never
         # written out of the use it reports. One mount table and one rc for Android 16 and 17.

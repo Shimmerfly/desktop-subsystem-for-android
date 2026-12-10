@@ -3,8 +3,8 @@
 //!
 //! `/data` is as large as the host volume (933 GiB on the owner's PC). Its inode tables take a
 //! fixed share of that size: one inode for every 16 KiB of the file system (mke2fs's default
-//! inode ratio) at 256 or 512 bytes each, so 1.5 to 3% of the volume, whether Android uses a
-//! hundred files or a million. ext4 leaves most of them uninitialized: a group's descriptor
+//! inode ratio) at 512 bytes each (Android's `-I 512`), so about 3.1% of the volume, 29 GiB of
+//! 933 GiB, whether Android uses a hundred files or a million. ext4 leaves most of them uninitialized: a group's descriptor
 //! says how many of its inodes were never used (`bg_itable_unused`), and the kernel and e2fsck
 //! never read past that point. The blocks past it are written only to fill them with zeros:
 //! by the kernel's lazy init thread after mount, or by an online resize for the groups it adds,

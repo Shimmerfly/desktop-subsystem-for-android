@@ -562,7 +562,7 @@ class AndroidKernelConfigTests(unittest.TestCase):
     def test_nfr9_an_online_resize_leaves_new_inode_tables_unzeroed(self):
         # /data grows online to the host volume. Under noinit_itable (fstab.dsa) the upstream
         # resize zeroed every new group's whole inode table at once, which the host's sparse disk
-        # file then held in full: about 1.5% of the growth. The patch leaves the new tables
+        # file then held in full: about 3.1% of the growth (512-byte inodes, one per 16 KiB). The patch leaves the new tables
         # uninitialized, as mke2fs's lazy init does, without the zeroed mark.
         patch = (PATCHES / "ext4-resize-itable-uninit.patch").read_text()
         self.assertIn("+++ b/fs/ext4/resize.c", patch)

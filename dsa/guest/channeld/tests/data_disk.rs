@@ -186,8 +186,8 @@ fn nfr9_the_reported_use_is_the_file_systems_used_blocks_with_minixdf() {
 
 #[test]
 fn nfr9_the_reported_use_leaves_out_the_inode_tables_never_written() {
-    // ext4 counts every group's whole inode table as in use (about 14 GiB on the owner's
-    // 933 GiB /data), but writes only the part that holds used inodes. What it never wrote
+    // ext4 counts every group's whole inode table as in use (about 29 GiB on the owner's
+    // 933 GiB /data, with 512-byte inodes), but writes only the part that holds used inodes. What it never wrote
     // the host's disk file does not hold, so the use the host compares the file with leaves it
     // out.
     let mut volume = fake(933 * GIB, 30 * GIB, 600 * GIB);
