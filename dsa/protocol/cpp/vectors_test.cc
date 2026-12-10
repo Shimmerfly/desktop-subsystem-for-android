@@ -705,16 +705,17 @@ std::map<std::string, v1::Envelope> Cases() {
     v1::GuestDiskSpace* space = cases["guest_disk_space"].mutable_guest_disk_space();
     space->set_total_bytes(1ULL << 40);
     space->set_free_bytes(500ULL << 30);
-    space->set_reserve_bytes(200ULL << 30);
     space->set_unwritten_bytes(64ULL << 20);
     space->set_used_bytes(12ULL << 30);
   }
   cases["guest_disk_space_error"].mutable_guest_disk_space()->set_error(
       "/data could not be read: Permission denied");
   {
-    v1::GuestDiskReserve* reserve = cases["guest_disk_reserve"].mutable_guest_disk_reserve();
-    reserve->set_reserve_bytes(200ULL << 30);
-    reserve->set_data_partition_bytes((1ULL << 40) + (4ULL << 20));
+    v1::GuestDiskRoom* room = cases["guest_disk_room"].mutable_guest_disk_room();
+    room->set_volume_bytes(1ULL << 40);
+    room->set_room_bytes(300ULL << 30);
+    room->set_grow_below_bytes(4ULL << 30);
+    room->set_grow_step_bytes(64ULL << 30);
   }
   cases["clock_probe"].mutable_clock_probe()->set_host_sent_ns(1234567890123ULL);
   {
