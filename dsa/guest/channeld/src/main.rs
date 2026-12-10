@@ -7,6 +7,7 @@
 //!     dsa-channeld --memory-report
 //!     dsa-channeld --page-cache-files
 //!     dsa-channeld --data-itable
+//!     dsa-channeld --data-template <host numbers>
 //!     dsa-channeld --data-space <host numbers>
 //!
 //! It reads the boot's secret from the kernel's bootconfig, connects to the host over
@@ -23,9 +24,11 @@
 //! when the shell asks) and exits. With `--page-cache-files`, which the memory report runs, it
 //! only writes to standard output what the page cache holds of each file and loop device, and
 //! exits. With `--data-itable` (as root, before `/data` is mounted) it only gives back the
-//! zeroed, unused part of `/data`'s inode tables (`ext4_groups`) and exits. With `--data-space`
-//! (at `post-fs-data`) it only hands the host's numbers for `/data` to its ext4
-//! (`data_disk::data_space`) and exits.
+//! zeroed, unused part of `/data`'s inode tables (`ext4_groups`) and exits. With
+//! `--data-template` (as root, before `/data` is mounted) it only lays the small ext4 the image
+//! carries on a wiped `/data` partition, when the host gave its numbers for `/data`
+//! (`data_template`), and exits. With `--data-space` (at `post-fs-data`) it only hands the
+//! host's numbers for `/data` to its ext4 (`data_disk::data_space`) and exits.
 //! Messages go to standard error, which init sends to the kernel log.
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -1928,6 +1931,18 @@ mod daemon {
                 Ok(mut device) => ext4_groups::run(Ok(&mut device), &say_line),
                 Err(e) => ext4_groups::run(Err(e), &say_line),
             };
+        }
+        if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::data_template::MODE) {
+            use dsa_guest_channeld::data_template;
+            use dsa_guest_channeld::ext4_groups::system::{Device, USERDATA};
+            // Runs before /data is mounted (dsa-channeld.rc); the open fails while it is.
+            let numbers = std::env::args().nth(2).unwrap_or_default();
+            return data_template::run(
+                &numbers,
+                || std::fs::File::open(data_template::TEMPLATE),
+                || Device::open_unmounted(USERDATA),
+                &say_line,
+            );
         }
         if std::env::args().nth(1).as_deref()
             == Some(dsa_guest_channeld::data_disk::DATA_SPACE_MODE)

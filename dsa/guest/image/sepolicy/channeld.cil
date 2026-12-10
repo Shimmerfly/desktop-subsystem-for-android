@@ -335,7 +335,16 @@
 (allow dsa_data_itable block_device (dir (search)))
 (allow dsa_data_itable block_device (lnk_file (read getattr)))
 (allow dsa_data_itable userdata_block_device (blk_file (open read write getattr ioctl)))
-(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277)))
+(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277 0x1272)))
+;
+; A new /data made small (dsa-channeld --data-template, dsa-channeld.rc): the same helper, in
+; this domain, reads the ext4 template the vendor image carries (/vendor/etc/dsa, which the
+; platform labels vendor_configs_file under vendor_file) and lays it on a wiped /data partition,
+; after reading the partition's size (BLKGETSIZE64, 0x1272). It makes the file system's UUID
+; with getrandom, which asks for no rule.
+(allow dsa_data_itable vendor_file (dir (search)))
+(allow dsa_data_itable vendor_configs_file (dir (search)))
+(allow dsa_data_itable vendor_configs_file (file (read open getattr)))
 ;
 ; Before the helper, init replays /data's journal with /system/bin/e2fsck (dsa-channeld.rc), in
 ; the platform's fsck domain, which may already read and write userdata_block_device and search

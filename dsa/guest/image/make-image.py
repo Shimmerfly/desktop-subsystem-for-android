@@ -3693,6 +3693,60 @@ def edit_wifi_rc(text):
     return "".join(out)
 
 
+# A new /data made small (dsa-channeld --data-template, dsa-channeld.rc): an 8 GiB ext4 the
+# guest lays on a wiped /data partition when the host gives its numbers for /data, so fs_mgr
+# mounts it instead of formatting the whole partition, as large as the host volume; the guest's
+# kernel grows it as it fills. It is made as fs_mgr's format_ext4 makes /data (fs_mgr_format.cpp):
+# this build's mke2fs with its mke2fs.conf (which Android 16 and 17 share), "-t ext4 -b 4096",
+# and "-I 512" because fstab.dsa's /data entry has quota (project IDs need the wider inodes),
+# then e2fsdroid -e -a /data with the image's file contexts. On top: 8 GiB, a 128 MiB journal
+# (mke2fs's default for 8 GiB, and the size a /data grown to any size keeps), inode tables left
+# for the kernel (lazy_itable_init, which /data's noinit_itable keeps unwritten), and a fixed
+# UUID and hash seed so the image is the same for the same build; the guest gives each install a
+# UUID of its own as it lays it. img2simg makes it sparse: about a megabyte of blocks and the
+# journal's zeros as one fill.
+DATA_TEMPLATE = "VENDOR/etc/dsa/userdata-8g.img"
+DATA_TEMPLATE_FS_CONFIG = "vendor/etc/dsa/userdata-8g.img 0 0 644 capabilities=0x0"
+DATA_TEMPLATE_BYTES = 8 << 30
+DATA_TEMPLATE_JOURNAL_MIB = 128
+DATA_TEMPLATE_UUID = "d5a0da7a-d5a0-4d5a-8d5a-00000000da7a"
+DATA_TEMPLATE_HASH_SEED = "d5a0da7a-d5a0-4d5a-8d5a-0000000005ed"
+DATA_TEMPLATE_MKE2FS_CONF = "SYSTEM/etc/mke2fs.conf"
+
+
+def data_template_commands(otatools, conf, file_contexts, raw, sparse):
+    """The commands that make the /data template (DATA_TEMPLATE) in `sparse`, through the raw
+    image `raw`, with otatools' tools, the mke2fs.conf `conf` and the file contexts
+    `file_contexts`, each with the environment variables it needs."""
+    tools = Path(otatools) / "bin"
+    return [
+        ([tools / "mke2fs", "-t", "ext4", "-b", "4096", "-I", "512",
+          "-J", f"size={DATA_TEMPLATE_JOURNAL_MIB}",
+          "-E", f"lazy_itable_init=1,hash_seed={DATA_TEMPLATE_HASH_SEED}",
+          "-U", DATA_TEMPLATE_UUID, "-F", raw, str(DATA_TEMPLATE_BYTES // 4096)],
+         {"MKE2FS_CONFIG": str(conf)}),
+        ([tools / "e2fsdroid", "-e", "-a", "/data", "-S", file_contexts, raw], {}),
+        ([tools / "img2simg", raw, sparse], {}),
+    ]
+
+
+def make_data_template(otatools, conf, file_contexts):
+    """The /data template (DATA_TEMPLATE), made with otatools from this build's mke2fs.conf
+    `conf` and its compiled file contexts `file_contexts`, as sparse image bytes."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "mke2fs.conf").write_bytes(conf)
+        (tmp / "file_contexts.bin").write_bytes(file_contexts)
+        raw, sparse = tmp / "userdata.raw", tmp / "userdata.img"
+        with open(raw, "wb") as f:
+            f.truncate(DATA_TEMPLATE_BYTES)
+        for cmd, env in data_template_commands(otatools, tmp / "mke2fs.conf", tmp / "file_contexts.bin",
+                                               raw, sparse):
+            Path(cmd[0]).chmod(0o755)
+            run(*cmd, env={**os.environ, **env})
+        return sparse.read_bytes()
+
+
 PROP_FILES = {
     "SYSTEM/build.prop",
     "VENDOR/build.prop",
@@ -8121,6 +8175,15 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                                                    dxg=dxg_payloads)
             file_contexts.append(text if text.endswith("\n") or not text else text + "\n")
         compiled_file_contexts = compile_file_contexts(otatools, "".join(file_contexts))
+        # A new /data made small: the ext4 the guest lays on a wiped /data partition, made with
+        # this build's own mke2fs, its mke2fs.conf and its file contexts, as fs_mgr would.
+        data_template = None
+        if otatools is not None and channeld_payload is not None:
+            if DATA_TEMPLATE_MKE2FS_CONF not in names:
+                raise ValueError(f"target_files has no {DATA_TEMPLATE_MKE2FS_CONF}, which fs_mgr "
+                                 "formats /data with; the /data template needs it")
+            data_template = make_data_template(otatools, zin.read(DATA_TEMPLATE_MKE2FS_CONF),
+                                               compiled_file_contexts)
 
         # Every other variant of a module whose APEX goes: apexd would activate it instead.
         removed_variants = set(replaced_apex_variants(
@@ -8311,6 +8374,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                         if dxg_payloads is not None:
                             text = add_filesystem_config(text, dxg_vendor_fs_config(dxg_payloads)
                                                          + [DXG_UEVENTD_FS_CONFIG])
+                        if otatools is not None and channeld_payload is not None:
+                            text = add_filesystem_config(text, [DATA_TEMPLATE_FS_CONFIG])
                     data = text.encode()
                 elif name == MISC_INFO and uncompressed_erofs:
                     data = uncompressed_erofs_misc_info(data.decode()).encode()
@@ -8348,6 +8413,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(directory + "fstab.dsa", fstab)
             zout.writestr(directory + DIRECT_MAPPED_FSTAB, mapped_fstab)
         zout.writestr(MEMORY_RC, (HERE / "dsa-memory.rc").read_bytes())
+        if data_template is not None:
+            zout.writestr(DATA_TEMPLATE, data_template)
         zout.writestr(DISPLAY_RC, (HERE / "dsa-display.rc").read_bytes())
         zout.writestr(DISPLAY_SETTINGS, display_settings_xml())
         zout.writestr(TRACE_RC, (HERE / "dsa-trace.rc").read_bytes())

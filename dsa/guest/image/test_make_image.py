@@ -339,6 +339,77 @@ class ImageLayoutTests(unittest.TestCase):
                 self.assertIn(f'"{name}"', source)
                 self.assertIn(f"+EXT4_ATTR_FUNC({name}, {mode});", kernel)
 
+    # The types the /data template names, in each supported release's platform policy.
+    TEMPLATE_TYPES_BY_ANDROID = {
+        "16": {"vendor_file", "vendor_configs_file", "userdata_block_device"},
+        "17": {"vendor_file", "vendor_configs_file", "userdata_block_device"},
+    }
+
+    def test_nfr9_the_data_template_matches_fs_mgr(self):
+        # A new /data starts at 8 GiB: the image carries an ext4 made with the same tools and
+        # arguments as fs_mgr's format_ext4 (fs_mgr_format.cpp, the same in Android 16 and 17):
+        # "mke2fs -t ext4 -b 4096", "-I 512" because /data's entry has quota, no metadata_csum
+        # because it lacks ext_meta_csum, the build's mke2fs.conf, then "e2fsdroid -e -a /data"
+        # with the image's file contexts.
+        cmds = make_image.data_template_commands("/ota", "/w/mke2fs.conf", "/w/fc", "/w/raw", "/w/img")
+        (mke2fs, mke2fs_env), (e2fsdroid, _), (img2simg, _) = cmds
+        mke2fs = [str(a) for a in mke2fs]
+        self.assertEqual(mke2fs[0], "/ota/bin/mke2fs")
+        self.assertEqual(mke2fs[1:7], ["-t", "ext4", "-b", "4096", "-I", "512"])
+        self.assertEqual(mke2fs_env, {"MKE2FS_CONFIG": "/w/mke2fs.conf"})
+        self.assertEqual(mke2fs[mke2fs.index("-J") + 1], "size=128")
+        self.assertIn("lazy_itable_init=1", mke2fs[mke2fs.index("-E") + 1].split(","))
+        self.assertNotIn("-O", mke2fs)
+        self.assertEqual(mke2fs[-2:], ["/w/raw", str((8 << 30) // 4096)])
+        self.assertEqual([str(a) for a in e2fsdroid],
+                         ["/ota/bin/e2fsdroid", "-e", "-a", "/data", "-S", "/w/fc", "/w/raw"])
+        self.assertEqual([str(a) for a in img2simg], ["/ota/bin/img2simg", "/w/raw", "/w/img"])
+        fstab = Path(__file__).with_name("fstab.dsa").read_text()
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
+        flags = data[4].split(",")
+        self.assertIn("quota", flags, "-I 512 is fs_mgr's for an entry with quota")
+        self.assertNotIn("ext_meta_csum", flags, "fs_mgr would add metadata_csum")
+        self.assertEqual(make_image.DATA_TEMPLATE, "VENDOR/etc/dsa/userdata-8g.img")
+        self.assertEqual(make_image.DATA_TEMPLATE_FS_CONFIG, "vendor/etc/dsa/userdata-8g.img 0 0 644 capabilities=0x0")
+        self.assertEqual(make_image.DATA_TEMPLATE_MKE2FS_CONF, "SYSTEM/etc/mke2fs.conf")
+        source = (Path(__file__).parent.parent / "channeld" / "src" / "data_template.rs").read_text()
+        self.assertIn('pub const TEMPLATE: &str = "/vendor/etc/dsa/userdata-8g.img";', source)
+
+    def test_nfr9_the_data_template_is_laid_before_data_is_mounted(self):
+        # Only with the host's numbers, before the journal replay and the inode table helper, in
+        # that helper's domain, which may open the partition, read its size and the template.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.TEMPLATE_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        rc = (here / "dsa-channeld.rc").read_text()
+        action = "on post-fs && property:ro.boot.dsa.data_space=*\n    exec_start dsa_data_template\n"
+        self.assertIn(action, rc)
+        self.assertLess(rc.index(action), rc.index("on post-fs\n    exec u:r:fsck:s0"))
+        helper = rc[rc.index("service dsa_data_template"):]
+        helper = helper[:helper.index("\n\n")]
+        self.assertIn("/vendor/bin/dsa-channeld --data-template ${ro.boot.dsa.data_space}", helper)
+        self.assertIn("seclabel u:r:dsa_data_itable:s0", helper)
+        self.assertIn("user root", helper)
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        for rule in [
+            "(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277 0x1272)))",
+            "(allow dsa_data_itable vendor_file (dir (search)))",
+            "(allow dsa_data_itable vendor_configs_file (dir (search)))",
+            "(allow dsa_data_itable vendor_configs_file (file (read open getattr)))",
+        ]:
+            self.assertIn(rule, cil)
+        named = {"vendor_file", "vendor_configs_file", "userdata_block_device"}
+        for android, types in self.TEMPLATE_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        source = (here.parent / "channeld" / "src" / "ext4_groups.rs").read_text()
+        self.assertIn("pub const BLKGETSIZE64: u32 = 0x8008_1272;", source)
+        source = (here.parent / "channeld" / "src" / "data_template.rs").read_text()
+        self.assertIn('pub const MODE: &str = "--data-template";', source)
+        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
+        self.assertIn("Device::open_unmounted(USERDATA)", main)
+
     def test_fr32_a_root_helper_reads_the_android_id_google_play_services_keep(self):
         # Google Play services refuse their gservices provider to the agent and keep the ID in a
         # file of their app user. AOSP's domain.te has a neverallow that forbids dac_read_search
