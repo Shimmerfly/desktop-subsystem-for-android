@@ -57,6 +57,8 @@
 //!   (Windows only).
 //! - [`camera_capture`]: the computer's cameras, through Media Foundation, for the apps in
 //!   the guest.
+//! - [`background_process`]: starting DSA's own helper programs without the busy pointer
+//!   (the starting part on Windows only).
 //! - [`video_decoder`]: the guest's video, decoded with Media Foundation on the GPU (the
 //!   decoding part on Windows only).
 //! - [`picture_region`]: the memory the VM shares with the window manager, where decoded
@@ -87,6 +89,7 @@ pub mod android_vm;
 pub mod app_exe;
 #[cfg(windows)]
 pub mod app_window;
+pub mod background_process;
 pub mod camera_capture;
 pub mod capability_access;
 pub mod child_probe;

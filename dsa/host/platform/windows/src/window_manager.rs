@@ -21,10 +21,10 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTSQueryUserToken, WTS_SESSION_INFOW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessAsUserW, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW,
+    CreateProcessAsUserW, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
 };
 
-use crate::app_window::launch::{pipe_exists, run_program, window_manager_path};
+use crate::app_window::launch::{pipe_exists, run_in_background, window_manager_path};
 use crate::compositor::current_session;
 use crate::compositor::hosts::pipe_name;
 use crate::pipe::{current_user_sid, token_user_sid, OwnedHandle};
@@ -184,9 +184,9 @@ fn start_own(program: &Path, arguments: &str) -> io::Result<OwnedHandle> {
     use windows_sys::Win32::System::Threading::CreateProcessW;
     let application = wide(&program.to_string_lossy());
     let mut command_line = wide(&format!("\"{}\" {arguments}", program.display()));
-    // SAFETY: plain structures, zero is their documented initial state.
-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    // Started in the background, so the pointer does not turn busy while it starts.
+    let startup = crate::background_process::startup_info();
+    // SAFETY: a plain structure, zero is its documented initial state.
     let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: NUL-terminated strings that outlive the call and a writable command line.
     let created = unsafe {
@@ -231,9 +231,9 @@ fn start_in_session(
     if unsafe { CreateEnvironmentBlock(&mut environment, token.0, 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: plain structures, zero is their documented initial state.
-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    // Started in the background, so the pointer does not turn busy in the user's session
+    // while it starts.
+    let mut startup = crate::background_process::startup_info();
     startup.lpDesktop = desktop.as_mut_ptr();
     let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: NUL-terminated strings that outlive the call, a writable command line, and an
@@ -306,7 +306,7 @@ impl WindowManagerHost for UserWindowManager {
         let sessions = match sessions_of(&self.sid) {
             Ok(sessions) => sessions,
             // Not SYSTEM: it can start a program only as itself.
-            Err(_) if self.is_own_user() => return run_program(&program, ""),
+            Err(_) if self.is_own_user() => return run_in_background(&program, ""),
             Err(error) => {
                 return Err(format!(
                     "this service may not start programs in another user's session ({error}); \
