@@ -159,7 +159,8 @@ class ImageLayoutTests(unittest.TestCase):
     def test_nfr9_channeld_trims_data_and_metadata_once_for_each_build(self):
         # FITRIM (_IOWR('X', 121, struct fstrim_range), 0xC0185879) asks CAP_SYS_ADMIN. init
         # gives it to the daemon, which keeps it out of effect but for that call, and the
-        # policy allows the ioctl on the reserve file (/data) and on /metadata's folder, with
+        # policy allows the ioctl on a file on /data (the record of the last trim) and on
+        # /metadata's folder, with
         # types that Android 16 and 17 both declare.
         here = Path(__file__).parent
         supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
@@ -292,27 +293,51 @@ class ImageLayoutTests(unittest.TestCase):
                 self.assertEqual(named - types, set(), f"Android {android} does not declare them")
         source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
         self.assertIn('pub const FREE_WATCH: &str = "free_watch";', source)
-        self.assertIn('Path::new("/sys/fs/ext4")', source)
+        self.assertIn('pub const SYSFS_EXT4: &str = "/sys/fs/ext4";', source)
         self.assertIn('format!("/sys/dev/block/{major}:{minor}")', source)
         kernel = (here.parents[1] / "kernel" / "patches" / "ext4-free-watch.patch").read_text()
         self.assertIn("+EXT4_ATTR_FUNC(free_watch, 0600);", kernel)
 
-    def test_nfr9_channeld_may_grow_data_and_hold_its_reserve(self):
-        # The daemon grows /data online (EXT4_IOC_RESIZE_FS, which asks CAP_SYS_RESOURCE) and
-        # keeps a reserve file in /data/vendor/dsa/disk, which init makes for it as the system
-        # user. Every type named is in both Android 16's and 17's policy.
+    def test_nfr9_channeld_hands_data_the_hosts_space(self):
+        # The daemon hands the host's numbers to /data's ext4 through the files DSA's kernel adds
+        # to /sys/fs/ext4/<device>/: at boot, before Android starts (dsa-channeld --data-space,
+        # in the daemon's domain as the system user), and after each of the host's answers. The
+        # files are root's, mode 0600, so it opens them with DAC_OVERRIDE. A reserve file an
+        # older build left in /data/vendor/dsa/disk goes once the limit is set; nothing grows
+        # /data from user space any more (EXT4_IOC_RESIZE_FS is gone).
         here = Path(__file__).parent
         cil = (here / "sepolicy" / "channeld.cil").read_text()
-        self.assertRegex(cil, r"\(allow dsa_channeld self \(capability \([^)]*\bsys_resource\b")
-        self.assertIn("(allow dsa_channeld labeledfs (filesystem (getattr)))", cil)
-        self.assertIn("(allow dsa_channeld vendor_data_file (file (ioctl)))", cil)
-        self.assertIn("(allowx dsa_channeld vendor_data_file (ioctl file (0x6610)))", cil)
+        policy = re.sub(r";[^\n]*", "", cil)
+        self.assertRegex(policy, r"\(allow dsa_channeld self \(capability \([^)]*\bdac_override\b")
+        self.assertIn("(allow dsa_channeld labeledfs (filesystem (getattr)))", policy)
+        self.assertIn("(allow dsa_channeld dsa_sysfs_ext4 (file (read write open getattr)))", policy)
+        self.assertNotIn("0x6610", policy)
         rc = (here / "dsa-channeld.rc").read_text()
         self.assertIn("    mkdir /data/vendor/dsa 0770 system system\n", rc)
         self.assertIn("    mkdir /data/vendor/dsa/disk 0700 system system\n", rc)
+        # After the folder is made, before the zygote starts, and only when the host gave numbers.
+        self.assertLess(rc.index("    mkdir /data/vendor/dsa/disk 0700 system system\n"),
+                        rc.index("on post-fs-data && property:ro.boot.dsa.data_space=*\n"
+                                 "    exec_start dsa_data_space\n"))
+        helper = rc[rc.index("service dsa_data_space"):]
+        helper = helper[:helper.index("\n\n")]
+        self.assertIn("/vendor/bin/dsa-channeld --data-space ${ro.boot.dsa.data_space}", helper)
+        self.assertIn("user system", helper)
+        self.assertIn("capabilities DAC_OVERRIDE", helper)
+        self.assertNotIn("seclabel", helper, "the daemon's own domain, by its executable's type")
         source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
-        self.assertIn("EXT4_IOC_RESIZE_FS: u32 = 0x4008_6610", source)
+        self.assertNotIn("EXT4_IOC_RESIZE_FS", source)
         self.assertIn('pub const DIR: &str = "/data/vendor/dsa/disk";', source)
+        self.assertIn('pub const DATA_SPACE_MODE: &str = "--data-space";', source)
+        self.assertIn("CAP_DAC_OVERRIDE", source)
+        kernel = "".join((here.parents[1] / "kernel" / "patches" / name).read_text()
+                         for name in ("ext4-host-space.patch", "ext4-on-demand-grow.patch"))
+        for name, mode in [("host_volume_bytes", "0600"), ("use_limit_bytes", "0600"),
+                           ("grow_below_bytes", "0600"), ("grow_step_bytes", "0600"),
+                           ("used_bytes", "0444"), ("fs_free_bytes", "0444")]:
+            with self.subTest(file=name):
+                self.assertIn(f'"{name}"', source)
+                self.assertIn(f"+EXT4_ATTR_FUNC({name}, {mode});", kernel)
 
     def test_fr32_a_root_helper_reads_the_android_id_google_play_services_keep(self):
         # Google Play services refuse their gservices provider to the agent and keep the ID in a
@@ -454,8 +479,9 @@ class ImageLayoutTests(unittest.TestCase):
             ("sysfs_zram", "dir"),
             ("sysfs_zram", "file"),
         ],
-        # /data's free space watch: the ext4 folder named after /data's block device, whose
-        # free_watch the daemon writes a level to, reads and polls (data_disk.rs).
+        # /data's ext4 folder, named after its block device: the files for the host's space the
+        # daemon reads and writes, and free_watch, which it writes a level to, reads and polls
+        # (data_disk.rs).
         "/sys/fs/ext4": [
             ("dsa_sysfs_ext4", "dir"),
             ("dsa_sysfs_ext4", "file"),
@@ -657,7 +683,7 @@ class ImageLayoutTests(unittest.TestCase):
         "/data/media/0": ["system_data_root_file", "media_userdir_file", "media_rw_data_file"],
         "/data/vendor/dsa/arm-translation": ["system_data_root_file", "vendor_data_file"],
         "/data/vendor/dsa/gapps": ["system_data_root_file", "vendor_data_file"],
-        # The reserve file that keeps /data's free space to the host volume's.
+        # /data's space: the record of the last trim, and the reserve file an older build left.
         "/data/vendor/dsa/disk": ["system_data_root_file", "vendor_data_file"],
         # The package manager's list, where root elevation finds each named app's uid.
         "/data/system/packages.list": ["system_data_root_file", "system_data_file"],
