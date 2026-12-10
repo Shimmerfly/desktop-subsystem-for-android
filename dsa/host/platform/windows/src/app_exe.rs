@@ -85,6 +85,85 @@ const MAX_ICON_IMAGES: u16 = 64;
 /// The note in each app's folder that records what its program was made from.
 pub const NOTE_NAME: &str = "made.json";
 
+/// The file in each app's folder that whoever makes its program locks while it does.
+pub const LOCK_NAME: &str = "made.lock";
+
+/// The app's folder, held by one maker of its program at a time: from reading the note to
+/// writing it again, so two makers never write the same files at once and the note always
+/// describes the program beside it. The window manager makes an app's program when its window
+/// opens and when the list of installed apps changes (an app just installed and opened at
+/// once has both), on two threads; an outdated program the user starts is made again by the
+/// installed window host in a process of its own; the service makes one for a prompt. A lock
+/// on a file in the folder holds across all of them, and Windows lets it go when the process
+/// that took it ends, however it ends.
+struct FolderLock(fs::File);
+
+impl FolderLock {
+    /// Waits until no other maker holds the app's folder `folder`, which must exist, and holds
+    /// it until dropped. The wait ends when the holder lets go; nothing is polled.
+    fn take(folder: &Path) -> Result<FolderLock, String> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK};
+        use windows_sys::Win32::System::IO::OVERLAPPED;
+        let path = folder.join(LOCK_NAME);
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("could not open {}: {e}", path.display()))?;
+        // SAFETY: plain data, zero is its documented initial state; the range starts at 0.
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        // SAFETY: a file handle opened above for synchronous I/O, so the call returns once the
+        // lock is held; one byte from the start, which may lie past the end of the file.
+        let locked = unsafe {
+            LockFileEx(
+                file.as_raw_handle() as _,
+                LOCKFILE_EXCLUSIVE_LOCK,
+                0,
+                1,
+                0,
+                &mut overlapped,
+            )
+        } != 0;
+        if !locked {
+            return Err(format!(
+                "could not lock {}: {}",
+                path.display(),
+                io::Error::last_os_error()
+            ));
+        }
+        Ok(FolderLock(file))
+    }
+}
+
+impl Drop for FolderLock {
+    fn drop(&mut self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
+        use windows_sys::Win32::System::IO::OVERLAPPED;
+        // SAFETY: as in `take`.
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle that holds the byte locked in `take`; closing the file after this
+        // would let it go too.
+        unsafe { UnlockFileEx(self.0.as_raw_handle() as _, 0, 1, 0, &mut overlapped) };
+    }
+}
+
+/// Where the program at `program` is written before it takes the program's place:
+/// `<name>.<process>.exe.new` beside it. The name is this process's own, so a copy another
+/// process left behind, or that something still holds open (a virus scanner reading it),
+/// never stands in the way of this one.
+fn fresh_copy(program: &Path) -> PathBuf {
+    let mut name = program
+        .file_stem()
+        .map(std::ffi::OsStr::to_os_string)
+        .unwrap_or_default();
+    name.push(format!(".{}.exe.new", std::process::id()));
+    program.with_file_name(name)
+}
+
 /// The longest file name an app's program gets, in characters, before `.exe`. Paths in the
 /// user's profile stay well under the classic 260-character limit with it.
 const MAX_NAME: usize = 64;
@@ -180,7 +259,8 @@ fn older_programs(keep: &Path) -> Vec<PathBuf> {
 /// Removes what is left of the app's older programs: the ones under another name in its
 /// folder, unfinished copies, and the program and note of the earlier layout, where every
 /// app's program was `<package>.exe` directly in `apps_dir`. A program that still runs
-/// cannot be removed; it is tried again the next time.
+/// cannot be removed; it is tried again the next time. Called with the app's folder held
+/// ([`FolderLock`]), so no copy another maker is still writing is among the unfinished ones.
 fn remove_old(apps_dir: &Path, package: &str, keep: &Path) {
     let _ = fs::remove_file(apps_dir.join(format!("{package}.exe")));
     let _ = fs::remove_file(apps_dir.join(format!("{package}.exe.new")));
@@ -495,6 +575,12 @@ fn make(
         return Err(format!("{package:?} is not an Android package name"));
     }
     let folder = apps_dir.join(package);
+    fs::create_dir_all(&folder)
+        .map_err(|e| format!("could not create {}: {e}", folder.display()))?;
+    // Whatever else makes this app's program now (the list of installed apps while its window
+    // opens, or the installed window host after an update) finishes first, and what it made
+    // is read from its note.
+    let _held = FolderLock::take(&folder)?;
     let note = folder.join(NOTE_NAME);
     let current = read_note(&folder);
     // The window's description never renames a program the list named, so the program it
@@ -575,11 +661,7 @@ fn make(
         carried_caption = caption_icon.map(std::borrow::Cow::Borrowed);
     }
     let (icon, caption_icon) = (carried.as_deref(), carried_caption.as_deref());
-    fs::create_dir_all(&folder)
-        .map_err(|e| format!("could not create {}: {e}", folder.display()))?;
-    let mut fresh = target.clone().into_os_string();
-    fresh.push(".new");
-    let fresh = PathBuf::from(fresh);
+    let fresh = fresh_copy(&target);
     fs::copy(template, &fresh).map_err(|e| {
         format!(
             "could not copy {} to {}: {e}",
@@ -890,6 +972,13 @@ pub fn refresh(template: &Path, program: &Path) -> Result<Refresh, String> {
         .filter(|name| is_valid_package(name))
         .ok_or_else(|| format!("{} is not in an Android app's folder", program.display()))?
         .to_string();
+    // The window manager may be making the same program for a window that opens now. A
+    // folder that is not there has no note, which is said below.
+    let _held = if folder.is_dir() {
+        Some(FolderLock::take(folder)?)
+    } else {
+        None
+    };
     let current = read_note(folder).ok_or_else(|| {
         format!("{package}'s window program has no note of what it was made from")
     })?;
@@ -922,9 +1011,7 @@ pub fn refresh(template: &Path, program: &Path) -> Result<Refresh, String> {
     let icon = carried_icon(program, SPLASH_ICON_ID, &current.icon).map_err(|()| lost("icon"))?;
     let caption_icon = carried_icon(program, CAPTION_ICON_ID, &current.caption_icon)
         .map_err(|()| lost("title bar icon"))?;
-    let mut fresh = program.as_os_str().to_owned();
-    fresh.push(".new");
-    let fresh = PathBuf::from(fresh);
+    let fresh = fresh_copy(program);
     fs::copy(template, &fresh).map_err(|e| {
         format!(
             "could not copy {} to {}: {e}",
