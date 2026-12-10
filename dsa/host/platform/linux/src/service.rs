@@ -366,6 +366,7 @@ pub fn create_user_android(
         let addons = files.addon_disk.clone();
         let apps_memory = Arc::clone(&apps_memory_mb);
         let home = account.home.clone();
+        let data_space = config.test_data_space;
         Box::new(move |image: &ImageFiles| {
             use dsa_host_core::addon_disk::{AddonDisk, Format};
             let dir = image.initrd.as_deref().and_then(Path::parent);
@@ -382,7 +383,9 @@ pub fn create_user_android(
                 *apps_memory.lock().unwrap_or_else(|e| e.into_inner()),
             ) + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
                 &home, None,
-            ))
+            )) + &data_space
+                .map(|space| space.bootconfig())
+                .unwrap_or_default()
         })
     })
     .with_verified_boot({
