@@ -23,6 +23,7 @@
     WindowBackdropType="Mica"
     WindowCornerPreference="Round"
     ResizeMode="CanMinimize"
+    rows:SmoothScroll.IsEnabled="True"
     AllowDrop="True"
     AutomationProperties.AutomationId="ApkInstallWindow">
     <Grid>

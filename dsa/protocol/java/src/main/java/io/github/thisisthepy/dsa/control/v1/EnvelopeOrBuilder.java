@@ -2802,15 +2802,15 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.GuestDiskSpace getGuestDiskSpace();
 
   /**
-   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
-   * @return Whether the guestDiskReserve field is set.
+   * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
+   * @return Whether the guestDiskRoom field is set.
    */
-  boolean hasGuestDiskReserve();
+  boolean hasGuestDiskRoom();
   /**
-   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
-   * @return The guestDiskReserve.
+   * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
+   * @return The guestDiskRoom.
    */
-  io.github.thisisthepy.dsa.control.v1.GuestDiskReserve getGuestDiskReserve();
+  io.github.thisisthepy.dsa.control.v1.GuestDiskRoom getGuestDiskRoom();
 
   /**
    * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>

@@ -9,7 +9,8 @@ public interface GuestDiskSpaceOrBuilder extends
 
   /**
    * <pre>
-   * The file system's size (statfs f_blocks times f_bsize).
+   * The file system's size: what it has in use, its own metadata included, and free
+   * (used_bytes plus fs_free_bytes in /sys/fs/ext4/&lt;device&gt;/). It grows as /data fills.
    * </pre>
    *
    * <code>uint64 total_bytes = 1;</code>
@@ -19,25 +20,14 @@ public interface GuestDiskSpaceOrBuilder extends
 
   /**
    * <pre>
-   * Its free space no write has claimed yet (statfs f_bfree times f_bsize). What the reserve
-   * file holds is not free.
+   * Its free space no write has claimed yet (fs_free_bytes). total_bytes less this is what it
+   * has in use, which the room in GuestDiskRoom is counted from.
    * </pre>
    *
    * <code>uint64 free_bytes = 2;</code>
    * @return The freeBytes.
    */
   long getFreeBytes();
-
-  /**
-   * <pre>
-   * What the reserve file holds now: free space on /data the guest may not use, because the
-   * host volume does not have it.
-   * </pre>
-   *
-   * <code>uint64 reserve_bytes = 3;</code>
-   * @return The reserveBytes.
-   */
-  long getReserveBytes();
 
   /**
    * <pre>
@@ -72,9 +62,9 @@ public interface GuestDiskSpaceOrBuilder extends
 
   /**
    * <pre>
-   * The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
-   * guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
-   * file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+   * The ext4 blocks in use on /data and /metadata that the disk file holds: what the guest's
+   * disk file must hold at least. Each file system's own metadata (bitmaps, journal, the inode
+   * table blocks ext4 wrote) counts as well as the files.
    * </pre>
    *
    * <code>uint64 used_bytes = 6;</code>

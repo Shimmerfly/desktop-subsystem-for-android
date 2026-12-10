@@ -77,6 +77,12 @@
     <Page Include="..\DsaSettings\TitleBarStyle.xaml" Link="TitleBarStyle.xaml" />
   </ItemGroup>
 
+  <!-- The settings app's scrolling: touch panning and wheel scrolling by the message's delta,
+       one source for both apps (SmoothScroll in DsaSettings, its rule in DsaSettings.Core). -->
+  <ItemGroup>
+    <Compile Include="..\DsaSettings\SmoothScroll.cs" Link="SmoothScroll.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <Resource Include="Assets\apk-installer.png" />
     <Resource Include="Assets\apk-installer.ico" />
