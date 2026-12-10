@@ -124,16 +124,26 @@ copies only `setup.exe` itself, because the package is embedded in it.)
 - When the image the service last used has missing or broken files, the service moves to
   a usable installed image, or downloads one when there is none, rather than waiting on
   files that cannot boot.
+- Leaves nothing behind when it is cancelled or fails. The window managers start and
+  virtualization is turned on only in commit actions, once the installation can no longer
+  roll back (as deferred actions when rollback is disabled, since nothing is undone then).
+  A first installation that rolls back also removes the native images it made and the
+  files its service wrote in the data folder.
 - Does not stop when virtualization is off. `setup.exe` reads what it can (Virtual Machine
   Platform; `hypervisorlaunchtype` of the boot entry Windows started from, which needs
   administrator rights to read, so it is usually inferred) and, on its full screens, shows
-  what is off and asks whether to turn it on now. On yes the package's `EnableVirtualization`
+  what is off and offers three buttons: Turn on and install (the default), Install without
+  turning on, and Cancel setup, which installs and changes nothing and ends with 1602 like
+  any cancel. The reading runs on a worker thread from the moment the window opens, so the
+  window never waits on it. On Turn on and install, the package's `EnableVirtualization`
   action runs `dsa virtualization fix` as the system, which reads again and turns on only the
   causes approved that read as off: the feature through the DISM API, the launch type set to
   Auto through the BCD WMI provider. Setup then recommends a restart (it ends with 3010 and
   the last screen offers Restart) and never restarts by itself. Its lines go to
-  `virtualization-fix.log` in the data folder's `logs`. On No, DSA installs anyway and DSA
-  Settings offers [Fix and restart] after the first refused start.
+  `virtualization-fix.log` in the data folder's `logs`. `EnableVirtualization` is a commit
+  action, so a cancelled or failed installation turns nothing on. On Install without turning
+  on, DSA installs anyway and DSA Settings offers [Fix and restart] after the first refused
+  start.
 - An unattended installation (`/quiet`, `/passive`, or `msiexec /quiet`) asks nothing,
   changes none of it and does not fail, unless the command line says
   `DSA_ENABLE_VIRTUALIZATION=1` (or names the causes, such as
@@ -163,7 +173,13 @@ release supports, and x64), and the same footer, with the buttons on the right.
 - **Install**: what setup does, the install location with Change, and the licence. Change
   edits both folders, with Browse buttons that open the Windows folder picker. When
   virtualization is off, Install first asks whether to turn it on (see above).
-- **Progress**: the percentage, a progress bar and what Windows Installer is doing.
+- **Progress**: the percentage, a progress bar and what Windows Installer is doing. Cancel,
+  Escape, the caption's close button and Alt+F4 stop the run at any time after Install:
+  while the engine plans, it is never told to apply; while it applies, "Stop setup?" holds
+  the engine until it is answered, and the window stays open until the engine has stopped.
+  A stop that comes after the package has finished is said on the last screen, which does
+  not start the window manager. Every button pressed is a line in the setup log, with the
+  screen it was on.
 - **Installed**: how to follow Android with `dsa status`.
 - **Installed already**: Repair or Uninstall, then Repaired or Uninstalled.
 - **Did not finish**: Windows Installer's message, if any, and a link to the log file.

@@ -669,6 +669,32 @@
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
+        <!-- A first installation starts the service (StartServices), and the service writes its
+             settings, logs and tmp folder in DATAFOLDER, and may begin downloading an image or an
+             update there. None of that is a file of this package, so a rollback that stops and
+             removes the service leaves it, and DATAFOLDER with it. When a first installation
+             rolls back, these remove it once the service has stopped, as an uninstall does. They
+             run from the package's own dsa-hostd, which is there whatever the rollback has
+             already removed. Not on an upgrade or repair, whose data belongs to the version that
+             stays. -->
+        <CustomAction Id="RollbackMachineData"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="remove-machine-data &quot;[DATAFOLDER]&quot;"
+                      Execute="rollback"
+                      Impersonate="no"
+                      Return="ignore" />
+        <CustomAction Id="RollbackImages"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="remove-images &quot;[IMAGESFOLDER]&quot;"
+                      Execute="rollback"
+                      Impersonate="no"
+                      Return="ignore" />
+        <CustomAction Id="RollbackUpdates"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="remove-updates &quot;[DATAFOLDER]updates&quot;"
+                      Execute="rollback"
+                      Impersonate="no"
+                      Return="ignore" />
         <!-- In each user's profile the window manager made a Start menu shortcut for each
              Android app (only the ones it recorded making are removed), the files in
              %LOCALAPPDATA%\DSA (app window programs, notification icons, logs, its notes),
@@ -726,8 +752,20 @@
                       Impersonate="no"
                       Return="ignore" />
         <!-- Once the old version is gone too: the window manager again, for every signed-in
-             user, as signing in starts it. -->
+             user, as signing in starts it. It runs as a commit action, once the installation can
+             no longer roll back, so a cancelled or failed installation never starts a window
+             manager that its rollback would leave running (with its program file in use) and
+             whose files in each profile it would leave behind. Windows Installer runs no commit
+             action when rollback is disabled (the DisableRollback policy or DISABLEROLLBACK);
+             nothing can be undone then anyway, so StartWindowManagersNow does the same as a
+             deferred action, in the place this one has in the sequence. -->
         <CustomAction Id="StartWindowManagers"
+                      FileRef="HostdExe"
+                      ExeCommand="start-window-managers"
+                      Execute="commit"
+                      Impersonate="no"
+                      Return="ignore" />
+        <CustomAction Id="StartWindowManagersNow"
                       FileRef="HostdExe"
                       ExeCommand="start-window-managers"
                       Execute="deferred"
@@ -740,8 +778,18 @@
              boot entry set to Auto). Its lines go to virtualization-fix.log in the logs folder.
              It never fails the installation: DSA works once virtualization is on, however it
              is turned on later. It runs after the registry values, so it finds the data folder
-             this installation chose. -->
+             this installation chose. It is a commit action: it runs only once the installation
+             has succeeded and can no longer roll back, so a cancelled or failed installation
+             leaves Virtual Machine Platform and the boot configuration as they were. With
+             rollback disabled no commit action runs, and EnableVirtualizationNow does it as a
+             deferred action instead, since nothing would be undone then either. -->
         <CustomAction Id="EnableVirtualization"
+                      FileRef="DsaExe"
+                      ExeCommand="virtualization fix --from-setup &quot;[DSA_ENABLE_VIRTUALIZATION]&quot;"
+                      Execute="commit"
+                      Impersonate="no"
+                      Return="ignore" />
+        <CustomAction Id="EnableVirtualizationNow"
                       FileRef="DsaExe"
                       ExeCommand="virtualization fix --from-setup &quot;[DSA_ENABLE_VIRTUALIZATION]&quot;"
                       Execute="deferred"
@@ -755,7 +803,11 @@
              failure of NGen never fails the installation: its output and exit code go to the
              installation's log (WixQuietExec), and the apps still start, compiled as they run.
              The ARM64 package uses the ARM64 framework's NGen, which .NET Framework 4.8.1
-             brings. -->
+             brings. On a first installation a rollback removes the native images this
+             installation made (NgenRollback*), before the rollback removes the files, so a
+             cancelled or failed installation leaves no NGen root behind. An upgrade or repair
+             that rolls back keeps the roots, which name the same paths the restored files are at,
+             and NGen makes their images again. -->
         <?if $(Arch) = "arm64" ?>
         <?define NgenExe = "[WindowsFolder]Microsoft.NET\FrameworkArm64\v4.0.30319\ngen.exe" ?>
         <?else?>
@@ -765,6 +817,10 @@
                      Value="&quot;$(NgenExe)&quot; install &quot;[#SettingsExe]&quot; /nologo" />
         <SetProperty Id="NgenInstallApkInstaller" Sequence="execute" Before="NgenInstallApkInstaller"
                      Value="&quot;$(NgenExe)&quot; install &quot;[#ApkInstallerExe]&quot; /nologo" />
+        <SetProperty Id="NgenRollbackSettings" Sequence="execute" Before="NgenRollbackSettings"
+                     Value="&quot;$(NgenExe)&quot; uninstall &quot;[#SettingsExe]&quot; /nologo" />
+        <SetProperty Id="NgenRollbackApkInstaller" Sequence="execute" Before="NgenRollbackApkInstaller"
+                     Value="&quot;$(NgenExe)&quot; uninstall &quot;[#ApkInstallerExe]&quot; /nologo" />
         <SetProperty Id="NgenUninstallSettings" Sequence="execute" Before="NgenUninstallSettings"
                      Value="&quot;$(NgenExe)&quot; uninstall &quot;[#SettingsExe]&quot; /nologo" />
         <SetProperty Id="NgenUninstallApkInstaller" Sequence="execute" Before="NgenUninstallApkInstaller"
@@ -773,6 +829,10 @@
                       Execute="deferred" Impersonate="no" Return="ignore" />
         <CustomAction Id="NgenInstallApkInstaller" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
                       Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="NgenRollbackSettings" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="rollback" Impersonate="no" Return="ignore" />
+        <CustomAction Id="NgenRollbackApkInstaller" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="rollback" Impersonate="no" Return="ignore" />
         <CustomAction Id="NgenUninstallSettings" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
                       Execute="deferred" Impersonate="no" Return="ignore" />
         <CustomAction Id="NgenUninstallApkInstaller" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
@@ -799,7 +859,8 @@
             <Custom Action="HoldService" Before="StopServices" Condition="NOT UPGRADINGPRODUCTCODE" />
             <Custom Action="StopPrograms" After="StopServices" Condition="NOT UPGRADINGPRODUCTCODE" />
             <Custom Action="ReleaseService" After="InstallServices" Condition="NOT UPGRADINGPRODUCTCODE AND $HostdExe=3" />
-            <Custom Action="StartWindowManagers" After="RemoveExistingProducts" Condition="$HostdExe=3" />
+            <Custom Action="StartWindowManagers" After="RemoveExistingProducts" Condition="$HostdExe=3 AND NOT RollbackDisabled" />
+            <Custom Action="StartWindowManagersNow" After="StartWindowManagers" Condition="$HostdExe=3 AND RollbackDisabled" />
             <Custom Action="RemoveUserData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveMachineData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveImages" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
@@ -807,8 +868,10 @@
             <!-- Native images: made once the executables are in place (installation, upgrade,
                  repair), removed before the files on a real uninstall. An upgrade removing the
                  version before it leaves them, as the new version has just made its own. -->
-            <Custom Action="NgenInstallSettings" After="InstallFiles" Condition="$SettingsExe=3" />
-            <Custom Action="NgenInstallApkInstaller" After="NgenInstallSettings" Condition="$ApkInstallerExe=3" />
+            <Custom Action="NgenRollbackSettings" After="InstallFiles" Condition="$SettingsExe=3 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+            <Custom Action="NgenInstallSettings" After="NgenRollbackSettings" Condition="$SettingsExe=3" />
+            <Custom Action="NgenRollbackApkInstaller" After="NgenInstallSettings" Condition="$ApkInstallerExe=3 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+            <Custom Action="NgenInstallApkInstaller" After="NgenRollbackApkInstaller" Condition="$ApkInstallerExe=3" />
             <Custom Action="NgenUninstallSettings" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND ?SettingsExe=3 AND $SettingsExe=2" />
             <Custom Action="NgenUninstallApkInstaller" After="NgenUninstallSettings" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND ?ApkInstallerExe=3 AND $ApkInstallerExe=2" />
             <!-- After the old service has stopped, so it cannot register again, and before the
@@ -817,7 +880,14 @@
             <!-- Only when the user or the command line said yes, and dsa is being installed.
                  Then a restart is recommended, never made: REBOOT is ReallySuppress, so the
                  installation ends with 3010 and setup.exe asks. -->
-            <Custom Action="EnableVirtualization" After="WriteRegistryValues" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3" />
+            <Custom Action="EnableVirtualization" After="WriteRegistryValues" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3 AND NOT RollbackDisabled" />
+            <Custom Action="EnableVirtualizationNow" After="EnableVirtualization" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3 AND RollbackDisabled" />
+            <!-- A first installation that rolls back removes what the service it started wrote.
+                 Scheduled just before StartServices, so in the rollback they run after the
+                 service has been stopped and before it is removed. -->
+            <Custom Action="RollbackUpdates" Before="StartServices" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND $HostdExe=3" />
+            <Custom Action="RollbackImages" Before="RollbackUpdates" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND $HostdExe=3" />
+            <Custom Action="RollbackMachineData" Before="RollbackImages" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND $HostdExe=3" />
             <ScheduleReboot After="InstallFinalize" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3" />
         </InstallExecuteSequence>
 

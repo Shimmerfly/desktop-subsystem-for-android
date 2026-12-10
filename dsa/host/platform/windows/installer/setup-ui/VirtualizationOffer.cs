@@ -33,6 +33,20 @@ namespace Dsa.Setup
         private static string Show(bool? value) => value is null ? "not read" : value.Value ? "yes" : "no";
     }
 
+    /// <summary>The three answers to the question setup asks when virtualization is off.</summary>
+    internal enum VirtualizationChoice
+    {
+        /// <summary>Turn on what is listed and install DSA (the default button).</summary>
+        TurnOnAndInstall,
+
+        /// <summary>Install DSA and leave virtualization as it is.</summary>
+        InstallWithoutTurningOn,
+
+        /// <summary>Install nothing and change nothing: setup ends as cancelled. Escape and the
+        /// question's close button answer this too.</summary>
+        CancelSetup,
+    }
+
     /// <summary>Whether setup offers to turn virtualization on, and what it passes to the package
     /// (<c>DSA_ENABLE_VIRTUALIZATION</c>). The package's action, run as the system, reads the
     /// computer again and turns on only the causes named that read as off then.</summary>
@@ -91,6 +105,18 @@ namespace Dsa.Setup
             }
             return string.Join(",", offered);
         }
+
+        /// <summary>Whether the answer lets setup go on to install. Cancelling installs nothing.</summary>
+        public static bool Installs(VirtualizationChoice choice) => choice != VirtualizationChoice.CancelSetup;
+
+        /// <summary>Whether the answer turns on what was offered.</summary>
+        public static bool Agreed(VirtualizationChoice choice) => choice == VirtualizationChoice.TurnOnAndInstall;
+
+        /// <summary>The answer as the log names it.</summary>
+        public static string Describe(VirtualizationChoice choice) =>
+            choice == VirtualizationChoice.TurnOnAndInstall ? "turn on and install"
+            : choice == VirtualizationChoice.InstallWithoutTurningOn ? "install without turning on"
+            : "cancel setup";
 
         /// <summary>The question: what was found, one line each, then whether to turn it on.</summary>
         public static string Question(VirtualizationReading reading, IReadOnlyList<string> offered)
