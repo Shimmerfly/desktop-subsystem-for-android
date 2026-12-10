@@ -678,23 +678,24 @@ unsafe extern "C-unwind" fn move_check(_this: &AnyObject, _: Sel, timer: *mut An
     if pressed != 0 {
         return;
     }
-    let _: () = msg_send![timer, invalidate];
+    // The timer holds the window as its userInfo, and invalidating it lets go of that hold:
+    // read the window and use it before the timer goes, or it can be freed under us.
     let window: *mut AnyObject = msg_send![timer, userInfo];
-    if window.is_null() {
-        return;
-    }
-    let ended = MOVES.with(|moves| {
-        moves
-            .borrow_mut()
-            .get_mut(&(window as usize))
-            .and_then(MoveLoop::exited)
-    });
-    if let Some(dragging) = ended {
-        with_events(window, |events| {
-            events.dragging(dragging);
-            events.view_changed();
+    if !window.is_null() {
+        let ended = MOVES.with(|moves| {
+            moves
+                .borrow_mut()
+                .get_mut(&(window as usize))
+                .and_then(MoveLoop::exited)
         });
+        if let Some(dragging) = ended {
+            with_events(window, |events| {
+                events.dragging(dragging);
+                events.view_changed();
+            });
+        }
     }
+    let _: () = msg_send![timer, invalidate];
 }
 
 unsafe extern "C-unwind" fn full_screen_changed(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
