@@ -13,11 +13,11 @@
 //! wherever DSA ships it the attribution ([`ATTRIBUTION`]) goes with it. It is never DSA's own
 //! logo or app icon.
 
-/// The robot's green, `#3DDC84`, as 0xAARRGGBB.
-pub const GREEN: u32 = 0xFF3D_DC84;
+/// The robot's green, `#2E9E62`, the boot animation's green, as 0xAARRGGBB.
+pub const GREEN: u32 = 0xFF2E_9E62;
 
 /// The robot's green as red, green and blue.
-pub const GREEN_RGB: [u8; 3] = [0x3D, 0xDC, 0x84];
+pub const GREEN_RGB: [u8; 3] = [0x2E, 0x9E, 0x62];
 
 /// The attribution the robot's licence asks for, which the README and every open source
 /// notice DSA shows carry, in two lines so no paragraph of a settings page runs too wide.
@@ -321,9 +321,9 @@ mod tests {
             }
         }
         let svg = svg();
-        assert!(svg.starts_with("<svg") && svg.contains("#3DDC84"));
+        assert!(svg.starts_with("<svg") && svg.contains("#2E9E62"));
         assert!(svg.contains("evenodd") && svg.contains("stroke-linecap=\"round\""));
         assert!(ATTRIBUTION.contains("Creative Commons 3.0 Attribution License"));
-        assert_eq!(GREEN & 0x00FF_FFFF, 0x3D_DC84);
+        assert_eq!(GREEN & 0x00FF_FFFF, 0x2E_9E62);
     }
 }

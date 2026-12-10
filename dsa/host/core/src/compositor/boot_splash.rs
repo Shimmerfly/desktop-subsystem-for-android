@@ -646,7 +646,7 @@ mod tests {
         };
         use crate::compositor::robot_head::{self, GREEN_RGB};
         let [r, g, b] = GREEN_RGB;
-        assert_eq!([r, g, b], [0x3D, 0xDC, 0x84]);
+        assert_eq!([r, g, b], [0x2E, 0x9E, 0x62]);
         for dpi in [96, 120, 144, 192] {
             let band = layout(window_size(dpi), 32 * dpi / 96, dpi).title_bar;
             // The icon has the size and place a task window's app icon has in its band.
