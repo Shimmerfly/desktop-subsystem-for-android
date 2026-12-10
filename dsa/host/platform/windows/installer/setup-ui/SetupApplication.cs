@@ -3,7 +3,9 @@ namespace Dsa.Setup
     using System;
     using System.Diagnostics;
     using System.IO;
+    using System.Collections.Generic;
     using System.Text.RegularExpressions;
+    using System.Threading.Tasks;
     using System.Windows;
     using System.Windows.Interop;
     using System.Windows.Threading;
@@ -44,8 +46,14 @@ namespace Dsa.Setup
         private HwndSource hiddenWindow;
         private IntPtr parentWindow;
 
-        private volatile bool canceled;
-        private volatile bool applying;
+        /// <summary>The cancel of the run, shared by the window's and the engine's threads.</summary>
+        private readonly SetupRun run = new SetupRun();
+
+        /// <summary>The computer's virtualization, read on a worker thread from the moment the
+        /// window shows, so that Install never waits on the window's thread for WMI. Null when
+        /// setup will not ask.</summary>
+        private Task<VirtualizationScan> virtualization;
+
         private bool applied;
         private bool installed;
         private bool newerInstalled;
@@ -128,6 +136,8 @@ namespace Dsa.Setup
                 this.Log("failed: " + e.Exception);
                 this.result = unchecked((int)0x8007064C); // ERROR_INSTALL_FAILURE
                 e.Handled = true;
+                // An engine held on an open question would wait for an answer that never comes.
+                this.run.Finished();
                 this.dispatcher.InvokeShutdown();
             };
 
@@ -157,6 +167,7 @@ namespace Dsa.Setup
                         this.window.Show();
                         this.parentWindow = this.window.Handle;
                         this.Log("window manager answered: " + Palette.BackdropResult);
+                        this.StartReadingVirtualization();
                     }
                     else
                     {
@@ -187,6 +198,7 @@ namespace Dsa.Setup
             }
 
             this.hiddenWindow?.Dispose();
+            this.run.Finished();
             this.engine.Quit(exitCode);
         }
 
@@ -211,15 +223,29 @@ namespace Dsa.Setup
 
         internal void Start(LaunchAction action)
         {
+            this.PlannedAction = action;
+            this.lastError = null;
+            this.run.BeginPreparing();
+            // The progress screen comes first, with Cancel: a cancel from here on stops the run.
+            this.window?.ShowProgress(action);
             if (action == LaunchAction.Install || action == LaunchAction.Repair)
             {
-                this.DecideVirtualization();
+                this.DecideVirtualization(() => this.Plan(action));
+            }
+            else
+            {
+                this.Plan(action);
+            }
+        }
+
+        private void Plan(LaunchAction action)
+        {
+            if (!this.run.BeginPlanning())
+            {
+                this.Log("not planning " + action + ": setup was cancelled before it started");
+                return;
             }
 
-            this.PlannedAction = action;
-            this.canceled = false;
-            this.lastError = null;
-            this.window?.ShowProgress(action);
             try
             {
                 this.engine.Plan(action);
@@ -231,30 +257,112 @@ namespace Dsa.Setup
             }
         }
 
+        /// <summary>What the worker thread read, and the lines it would have logged, which the
+        /// window's thread logs once it has the reading.</summary>
+        private sealed class VirtualizationScan
+        {
+            public VirtualizationReading Reading;
+            public List<string> Lines;
+        }
+
+        /// <summary>Starts reading the computer's virtualization on a worker thread when the full
+        /// screens may ask about it: WMI (Win32_OptionalFeature above all) can take seconds, and
+        /// on the window's thread it froze the window after Install. Nothing is read for quiet,
+        /// passive, layout and help runs, or when the command line already says yes.</summary>
+        private void StartReadingVirtualization()
+        {
+            var action = this.command.Action;
+            if (this.command.Display != Display.Full || action == LaunchAction.Layout || action == LaunchAction.Help
+                || VirtualizationOffer.IsYes(this.ReadVariable(VirtualizationOffer.Variable)))
+            {
+                return;
+            }
+
+            this.virtualization = Task.Run(() =>
+            {
+                var lines = new List<string>();
+                VirtualizationReading reading;
+                try
+                {
+                    reading = VirtualizationCheck.Read(lines.Add);
+                }
+                catch (Exception e)
+                {
+                    lines.Add("virtualization before installing: not read: " + e.Message);
+                    reading = new VirtualizationReading();
+                }
+
+                return new VirtualizationScan { Reading = reading, Lines = lines };
+            });
+        }
+
         /// <summary>Virtualization being off does not stop setup. On the full screens, setup
-        /// reads what it can, shows what is off, and asks whether to turn it on now; the package
-        /// then turns on, as the system, only the causes the user agreed to that read as off.
-        /// A quiet or passive installation asks nothing and changes nothing unless the command
-        /// line says DSA_ENABLE_VIRTUALIZATION=1.</summary>
-        private void DecideVirtualization()
+        /// reads what it can, shows what is off, and lets the user choose: turn it on and install,
+        /// install without turning it on, or cancel setup, which installs and changes nothing.
+        /// The package then turns on, as the system, only the causes the user agreed to that read
+        /// as off. A quiet or passive installation asks nothing and changes nothing unless the
+        /// command line says DSA_ENABLE_VIRTUALIZATION=1. The window stays responsive while the
+        /// reading finishes, and its Cancel ends setup before anything is asked.</summary>
+        private void DecideVirtualization(Action next)
         {
             var commandLine = this.ReadVariable(VirtualizationOffer.Variable);
             bool interactive = this.command.Display == Display.Full && this.window != null;
-            var offered = (System.Collections.Generic.IReadOnlyList<string>)Array.Empty<string>();
-            bool agreed = false;
-            if (interactive && !VirtualizationOffer.IsYes(commandLine))
+            if (!interactive || VirtualizationOffer.IsYes(commandLine) || this.virtualization == null)
             {
-                var reading = VirtualizationCheck.Read(this.Log);
-                offered = VirtualizationOffer.Causes(reading);
-                if (offered.Count > 0)
-                {
-                    agreed = MessageBox.Show(this.window, VirtualizationOffer.Question(reading, offered), Text.Caption,
-                        MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
-                    this.Log("asked whether to turn on " + string.Join(", ", offered) + ": " + (agreed ? "yes" : "no"));
-                }
+                this.SetVirtualization(VirtualizationOffer.PropertyValue(interactive, commandLine, Array.Empty<string>(), false));
+                next();
+                return;
             }
 
-            var value = VirtualizationOffer.PropertyValue(interactive, commandLine, offered, agreed);
+            if (!this.virtualization.IsCompleted)
+            {
+                this.Log("waiting for the virtualization reading, with the window responsive");
+            }
+
+            // The task's completion is the event: its continuation comes back to the window's thread.
+            this.virtualization.ContinueWith(
+                done => this.OnWindowThread(() => this.AfterVirtualizationRead(done.Result, commandLine, next)),
+                TaskContinuationOptions.ExecuteSynchronously);
+        }
+
+        private void AfterVirtualizationRead(VirtualizationScan scan, string commandLine, Action next)
+        {
+            foreach (var line in scan.Lines)
+            {
+                this.Log(line);
+            }
+
+            if (this.run.Phase != RunPhase.Preparing)
+            {
+                this.Log("setup was cancelled before the virtualization reading finished; nothing was asked");
+                return;
+            }
+
+            var offered = VirtualizationOffer.Causes(scan.Reading);
+            var choice = VirtualizationChoice.InstallWithoutTurningOn;
+            if (offered.Count > 0)
+            {
+                choice = VirtualizationQuestion.Ask(this.window.Handle, VirtualizationOffer.Question(scan.Reading, offered), this.Log);
+                this.Log("asked whether to turn on " + string.Join(", ", offered) + ": " + VirtualizationOffer.Describe(choice));
+            }
+
+            if (!VirtualizationOffer.Installs(choice))
+            {
+                // Nothing has been asked of the engine: setup ends here as cancelled, having
+                // installed and changed nothing.
+                this.run.Cancel();
+                this.result = ErrorInstallUserExit;
+                this.Log("setup cancelled at the virtualization question; nothing was installed or changed");
+                this.window.Close();
+                return;
+            }
+
+            this.SetVirtualization(VirtualizationOffer.PropertyValue(true, commandLine, offered, VirtualizationOffer.Agreed(choice)));
+            next();
+        }
+
+        private void SetVirtualization(string value)
+        {
             this.engine.SetVariableString(VirtualizationOffer.Variable, value, false);
             this.Log(VirtualizationOffer.Variable + " is " + value);
         }
@@ -328,36 +436,83 @@ namespace Dsa.Setup
             return true;
         }
 
-        /// <summary>Cancel during apply. Returns false when the user chose to keep going.</summary>
-        internal bool RequestCancel()
+        /// <summary>The Cancel button or Escape on the progress screen, at any time after Install:
+        /// while setup prepares it ends setup, while the engine plans it stops the run before
+        /// anything is applied, and while the engine applies it asks first.</summary>
+        internal void RequestCancel()
         {
-            if (!this.applying)
+            switch (this.run.Cancel())
             {
-                return true;
+                case CancelStep.Ended:
+                    this.Log("cancel before the engine was asked to do anything; setup ends having changed nothing");
+                    this.Finish(HresultUserExit);
+                    break;
+                case CancelStep.Stopping:
+                    this.Log("cancel while the engine plans; it will not apply");
+                    this.window?.ShowCancelling();
+                    break;
+                case CancelStep.Ask:
+                    this.ConfirmCancel();
+                    break;
+                case CancelStep.AlreadyStopping:
+                    this.Log("cancel again; setup is already stopping or asking");
+                    break;
+                case CancelStep.Close:
+                    this.Log("cancel with nothing running");
+                    break;
             }
-
-            if (this.command.Display == Display.Full && this.window != null &&
-                MessageBox.Show(this.window, Text.ConfirmCancel, Text.Caption, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
-            {
-                return false;
-            }
-
-            this.canceled = true;
-            this.window?.ShowCancelling();
-            return true;
         }
 
-        /// <summary>The window is closing. Returns false to keep it open until apply ends.</summary>
+        /// <summary>
+        /// Asks "Stop setup?" while the engine applies. The engine is held from the moment the
+        /// question opens: each of its progress callbacks waits for the answer before it goes on
+        /// (an event the answer sets), so a yes always reaches it and a late one cannot be lost
+        /// while the package finishes behind the question.
+        /// </summary>
+        private void ConfirmCancel()
+        {
+            this.Log("asking whether to stop setup; the engine waits for the answer");
+            bool stop = this.command.Display != Display.Full || this.window == null ||
+                MessageBox.Show(this.window, Text.ConfirmCancel, Text.Caption, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+            this.run.Answer(stop);
+            this.Log("answer to \"stop setup?\": " + (stop ? "yes, stopping" : "no, going on"));
+            if (stop)
+            {
+                this.window?.ShowCancelling();
+            }
+        }
+
+        /// <summary>The window is closing (the caption's close button, Alt+F4, or setup itself).
+        /// Returns false to keep it open while the engine runs: a close after Install is a cancel,
+        /// and the window closes once the engine has stopped.</summary>
         internal bool CanClose()
         {
-            if (this.applying)
+            switch (this.run.Cancel())
             {
-                if (this.RequestCancel())
-                {
+                case CancelStep.Ended:
+                    this.Log("closed before the engine was asked to do anything; setup ends having changed nothing");
+                    this.result = ErrorInstallUserExit;
+                    return true;
+                case CancelStep.Stopping:
+                    this.Log("closed while the engine plans; it will not apply, and the window closes when it has stopped");
                     this.autoClose = true;
-                }
+                    this.window?.ShowCancelling();
+                    return false;
+                case CancelStep.Ask:
+                    this.ConfirmCancel();
+                    if (this.run.Canceled)
+                    {
+                        this.autoClose = true;
+                    }
 
-                return false;
+                    return false;
+                case CancelStep.AlreadyStopping:
+                    if (this.run.Canceled)
+                    {
+                        this.autoClose = true;
+                    }
+
+                    return false;
             }
 
             if (!this.applied && this.result == ErrorSuccess)
@@ -366,6 +521,12 @@ namespace Dsa.Setup
             }
 
             return true;
+        }
+
+        /// <summary>A line from the window: a button pressed, or the window closing.</summary>
+        internal void LogWindow(string line)
+        {
+            this.Log(line);
         }
 
         internal void AcceptRestart()
@@ -501,6 +662,18 @@ namespace Dsa.Setup
 
         // ---- Plan and apply ----
 
+        protected override void OnPlanBegin(PlanBeginEventArgs args)
+        {
+            base.OnPlanBegin(args);
+            args.Cancel = this.run.Canceled;
+        }
+
+        protected override void OnPlanPackageBegin(PlanPackageBeginEventArgs args)
+        {
+            base.OnPlanPackageBegin(args);
+            args.Cancel = this.run.Canceled;
+        }
+
         protected override void OnPlanMsiPackage(PlanMsiPackageEventArgs args)
         {
             base.OnPlanMsiPackage(args);
@@ -518,14 +691,17 @@ namespace Dsa.Setup
         protected override void OnPlanComplete(PlanCompleteEventArgs args)
         {
             base.OnPlanComplete(args);
-            if (args.Status < 0 || this.canceled)
+            // A cancel while planning wins over whatever planning returned: setup never applies
+            // once the user cancelled, and ends as cancelled.
+            if (this.run.Canceled || args.Status < 0 || !this.run.BeginApplying())
             {
-                int status = args.Status < 0 ? args.Status : HresultUserExit;
+                bool cancelled = this.run.Canceled;
+                int status = cancelled ? HresultUserExit : args.Status < 0 ? args.Status : HresultUserExit;
+                this.Log(cancelled ? "cancelled while planning; nothing is applied" : "planning ended with 0x" + status.ToString("X8") + "; nothing is applied");
                 this.OnWindowThread(() => this.Finish(status));
                 return;
             }
 
-            this.applying = true;
             try
             {
                 this.engine.Apply(this.parentWindow);
@@ -534,7 +710,6 @@ namespace Dsa.Setup
             {
                 // An engine that refuses to apply calls back no more, so setup ends here.
                 this.Log("could not apply: " + e.Message);
-                this.applying = false;
                 int status = e.HResult < 0 ? e.HResult : unchecked((int)0x8007064C);
                 this.OnWindowThread(() => this.Finish(status));
             }
@@ -556,28 +731,28 @@ namespace Dsa.Setup
         protected override void OnCacheAcquireProgress(CacheAcquireProgressEventArgs args)
         {
             this.CacheProgress(args.OverallPercentage);
-            args.Cancel = this.canceled;
+            args.Cancel = this.run.Hold();
             base.OnCacheAcquireProgress(args);
         }
 
         protected override void OnCacheContainerOrPayloadVerifyProgress(CacheContainerOrPayloadVerifyProgressEventArgs args)
         {
             this.CacheProgress(args.OverallPercentage);
-            args.Cancel = this.canceled;
+            args.Cancel = this.run.Hold();
             base.OnCacheContainerOrPayloadVerifyProgress(args);
         }
 
         protected override void OnCachePayloadExtractProgress(CachePayloadExtractProgressEventArgs args)
         {
             this.CacheProgress(args.OverallPercentage);
-            args.Cancel = this.canceled;
+            args.Cancel = this.run.Hold();
             base.OnCachePayloadExtractProgress(args);
         }
 
         protected override void OnCacheVerifyProgress(CacheVerifyProgressEventArgs args)
         {
             this.CacheProgress(args.OverallPercentage);
-            args.Cancel = this.canceled;
+            args.Cancel = this.run.Hold();
             base.OnCacheVerifyProgress(args);
         }
 
@@ -597,13 +772,13 @@ namespace Dsa.Setup
             }
 
             this.ShowPercent(percent, null);
-            args.Cancel = this.canceled;
+            args.Cancel = this.run.Hold();
             base.OnExecuteProgress(args);
         }
 
         protected override void OnProgress(ProgressEventArgs args)
         {
-            args.Cancel = this.canceled;
+            args.Cancel = this.run.Hold();
             base.OnProgress(args);
         }
 
@@ -615,7 +790,7 @@ namespace Dsa.Setup
                 this.ShowPercent(null, Text.ProgressPreviousVersion);
             }
 
-            args.Cancel = this.canceled;
+            args.Cancel = this.run.Hold();
             base.OnExecutePackageBegin(args);
         }
 
@@ -630,7 +805,7 @@ namespace Dsa.Setup
                 }
             }
 
-            if (this.canceled)
+            if (this.run.Hold())
             {
                 args.Result = Result.Cancel;
             }
@@ -640,7 +815,7 @@ namespace Dsa.Setup
 
         protected override void OnError(ErrorEventArgs args)
         {
-            if (this.canceled)
+            if (this.run.Canceled)
             {
                 args.Result = Result.Cancel;
             }
@@ -676,7 +851,16 @@ namespace Dsa.Setup
         protected override void OnApplyComplete(ApplyCompleteEventArgs args)
         {
             base.OnApplyComplete(args);
-            this.applying = false;
+            // An open "Stop setup?" holds the end too, so its answer is known before the result
+            // is shown.
+            this.run.Hold();
+            bool tooLate = this.run.CancelTooLate(args.Status);
+            this.run.Finished();
+            if (tooLate)
+            {
+                this.Log("the user asked to stop after setup had finished; it could not be cancelled any more, and setup says so");
+            }
+
             this.applied = true;
             this.result = args.Status;
             this.restartRequired = args.Restart == ApplyRestart.RestartRequired;
@@ -691,14 +875,22 @@ namespace Dsa.Setup
 
             int status = args.Status;
             bool promptRestart = this.restartRequired && !this.restartAccepted && policy == Restart.Prompt;
-            this.OnWindowThread(() => this.AfterApply(status, promptRestart));
+            this.OnWindowThread(() => this.AfterApply(status, promptRestart, tooLate));
         }
 
-        private void AfterApply(int status, bool promptRestart)
+        private void AfterApply(int status, bool promptRestart, bool tooLate)
         {
             if (this.window == null)
             {
                 this.dispatcher.InvokeShutdown();
+                return;
+            }
+
+            // A stop that came too late is said on the screen, even when the window was to close
+            // by itself: closing in silence would leave the user believing it was cancelled.
+            if (tooLate && this.command.Display == Display.Full && !this.restartAccepted)
+            {
+                this.window.ShowCancelTooLate(this.PlannedAction, promptRestart);
                 return;
             }
 
@@ -768,9 +960,15 @@ namespace Dsa.Setup
         private void Finish(int status)
         {
             this.result = status;
+            this.run.Finished();
             if (this.window == null)
             {
                 this.dispatcher.InvokeShutdown();
+            }
+            else if (this.autoClose)
+            {
+                // The window was closed while the engine planned; it closes now that it stopped.
+                this.window.Close();
             }
             else if (status < 0 && this.command.Display == Display.Full)
             {

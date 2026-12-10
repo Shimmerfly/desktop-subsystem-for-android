@@ -55,6 +55,8 @@
        C# with no WMI, compiled in as setup compiles it. -->
   <ItemGroup>
     <Compile Include="..\..\installer\setup-ui\VirtualizationOffer.cs" Link="Linked\SetupVirtualizationOffer.cs" />
+    <!-- The cancel of a run of setup, shared by its window and the engine: plain C#. -->
+    <Compile Include="..\..\installer\setup-ui\SetupRun.cs" Link="Linked\SetupRun.cs" />
   </ItemGroup>
 
   <!-- Whether the ARM64 setup stops for want of .NET Framework 4.8.1: plain C# with no registry

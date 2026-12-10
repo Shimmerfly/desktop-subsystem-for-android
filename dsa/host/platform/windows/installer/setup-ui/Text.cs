@@ -676,20 +676,67 @@ namespace Dsa.Setup
             "Hypervisor tidak berjalan, dan tidak ada hal lain yang dapat dibaca penyiapan yang menjelaskannya. Jika konfigurasi boot mencegahnya berjalan (hypervisorlaunchtype Off), penyiapan menyetelnya ke Auto; penyiapan memeriksanya dulu dan tidak mengubah hal lain.",
             "Hipervizör çalışmıyor ve kurulumun okuyabildiği başka hiçbir şey bunu açıklamıyor. Önyükleme yapılandırması başlamasını engelliyorsa (hypervisorlaunchtype Off), kurulum onu Auto yapar; önce bunu denetler ve başka hiçbir şeyi değiştirmez.");
         public static string VirtualizationAsk => Pick(
-            "Turn these on now? Setup changes only what is listed, then recommends restarting the computer. If you choose No, DSA is installed anyway, and DSA Settings offers to turn them on later.",
-            "지금 켜시겠습니까? 설치 프로그램은 적힌 것만 바꾸고, 그런 다음 컴퓨터를 다시 시작하도록 권합니다. 아니요를 고르면 DSA는 그대로 설치되며, 나중에 DSA 설정에서 켤 수 있습니다.",
-            "今すぐオンにしますか? セットアップは挙げたものだけを変更し、その後コンピューターの再起動をお勧めします。[いいえ] を選んでも DSA はインストールされ、後で DSA の設定からオンにできます。",
-            "现在开启这些吗？安装程序只更改列出的项目，然后建议重新启动电脑。如果选择“否”，仍会安装 DSA，之后可以在 DSA 设置中开启。",
-            "現在要開啟這些嗎？安裝程式只會變更列出的項目，然後建議重新啟動電腦。如果選擇「否」，仍會安裝 DSA，之後可以在 DSA 設定中開啟。",
-            "¿Activarlos ahora? La instalación cambia solo lo indicado y después recomienda reiniciar el equipo. Si eliges No, DSA se instala igualmente, y la configuración de DSA ofrece activarlos más tarde.",
-            "Les activer maintenant ? L'installation ne modifie que ce qui est indiqué, puis recommande de redémarrer l'ordinateur. Si vous choisissez Non, DSA est installé quand même, et les paramètres de DSA proposent de les activer plus tard.",
-            "Jetzt einschalten? Das Setup ändert nur das Aufgeführte und empfiehlt danach einen Neustart des Computers. Wenn Sie Nein wählen, wird DSA trotzdem installiert, und die DSA-Einstellungen bieten später an, sie einzuschalten.",
-            "Ativar agora? A instalação altera somente o que está listado e depois recomenda reiniciar o computador. Se você escolher Não, o DSA é instalado mesmo assim, e as configurações do DSA oferecem ativá-los depois.",
-            "Включить сейчас? Программа установки изменит только перечисленное, а затем порекомендует перезагрузить компьютер. Если выбрать «Нет», DSA всё равно будет установлен, а настройки DSA предложат включить это позже.",
-            "Attivarli adesso? L'installazione modifica solo ciò che è elencato, poi consiglia di riavviare il computer. Se scegli No, DSA viene installato comunque, e le impostazioni di DSA propongono di attivarli più tardi.",
-            "Bật ngay bây giờ? Trình cài đặt chỉ thay đổi những gì được liệt kê, sau đó khuyên bạn khởi động lại máy tính. Nếu chọn Không, DSA vẫn được cài đặt, và Cài đặt DSA sẽ đề nghị bật chúng sau.",
-            "Aktifkan sekarang? Penyiapan hanya mengubah yang tercantum, lalu menyarankan untuk memulai ulang komputer. Jika Anda memilih Tidak, DSA tetap dipasang, dan Pengaturan DSA menawarkan untuk mengaktifkannya nanti.",
-            "Şimdi açılsın mı? Kurulum yalnızca listelenenleri değiştirir, ardından bilgisayarı yeniden başlatmanızı önerir. Hayır'ı seçerseniz DSA yine de yüklenir ve DSA Ayarları bunları daha sonra açmayı önerir.");
+            "Turn these on now? Setup changes only what is listed, then recommends restarting the computer. If you install without turning them on, DSA Settings offers to turn them on later. If you cancel setup, nothing is installed or changed.",
+            "지금 켜시겠습니까? 설치 프로그램은 적힌 것만 바꾸고, 그런 다음 컴퓨터를 다시 시작하도록 권합니다. 켜지 않고 설치하면 나중에 DSA 설정에서 켤 수 있습니다. 설치를 취소하면 아무것도 설치하거나 바꾸지 않습니다.",
+            "今すぐオンにしますか? セットアップは挙げたものだけを変更し、その後コンピューターの再起動をお勧めします。オンにせずにインストールした場合は、後で DSA の設定からオンにできます。セットアップをキャンセルすると、何もインストールも変更もされません。",
+            "现在开启这些吗？安装程序只更改列出的项目，然后建议重新启动电脑。如果不开启直接安装，之后可以在 DSA 设置中开启。如果取消安装，则不会安装或更改任何内容。",
+            "現在要開啟這些嗎？安裝程式只會變更列出的項目，然後建議重新啟動電腦。如果不開啟直接安裝，之後可以在 DSA 設定中開啟。如果取消安裝，則不會安裝或變更任何項目。",
+            "¿Activarlos ahora? La instalación cambia solo lo indicado y después recomienda reiniciar el equipo. Si instala sin activarlos, la configuración de DSA ofrece activarlos más tarde. Si cancela la instalación, no se instala ni se cambia nada.",
+            "Les activer maintenant ? L'installation ne modifie que ce qui est indiqué, puis recommande de redémarrer l'ordinateur. Si vous installez sans les activer, les paramètres de DSA proposent de les activer plus tard. Si vous annulez l'installation, rien n'est installé ni modifié.",
+            "Jetzt einschalten? Das Setup ändert nur das Aufgeführte und empfiehlt danach einen Neustart des Computers. Wenn Sie installieren, ohne sie einzuschalten, bieten die DSA-Einstellungen später an, sie einzuschalten. Wenn Sie das Setup abbrechen, wird nichts installiert oder geändert.",
+            "Ativar agora? A instalação altera somente o que está listado e depois recomenda reiniciar o computador. Se você instalar sem ativá-los, as configurações do DSA oferecem ativá-los depois. Se você cancelar a instalação, nada é instalado nem alterado.",
+            "Включить сейчас? Программа установки изменит только перечисленное, а затем порекомендует перезагрузить компьютер. Если установить, не включая, настройки DSA предложат включить это позже. Если отменить установку, ничего не будет установлено или изменено.",
+            "Attivarli adesso? L'installazione modifica solo ciò che è elencato, poi consiglia di riavviare il computer. Se installi senza attivarli, le impostazioni di DSA propongono di attivarli più tardi. Se annulli l'installazione, non viene installato né modificato nulla.",
+            "Bật ngay bây giờ? Trình cài đặt chỉ thay đổi những gì được liệt kê, sau đó khuyên bạn khởi động lại máy tính. Nếu cài đặt mà không bật, Cài đặt DSA sẽ đề nghị bật chúng sau. Nếu hủy cài đặt, sẽ không có gì được cài đặt hay thay đổi.",
+            "Aktifkan sekarang? Penyiapan hanya mengubah yang tercantum, lalu menyarankan untuk memulai ulang komputer. Jika Anda memasang tanpa mengaktifkannya, Pengaturan DSA menawarkan untuk mengaktifkannya nanti. Jika Anda membatalkan penyiapan, tidak ada yang dipasang atau diubah.",
+            "Şimdi açılsın mı? Kurulum yalnızca listelenenleri değiştirir, ardından bilgisayarı yeniden başlatmanızı önerir. Açmadan yüklerseniz DSA Ayarları bunları daha sonra açmayı önerir. Kurulumu iptal ederseniz hiçbir şey yüklenmez veya değiştirilmez.");
+        // The question's three buttons, the first one the default. Escape and the close button
+        // answer as Cancel setup does.
+        public static string VirtualizationTurnOnButton => Pick(
+            "Turn on and install",
+            "켜고 설치",
+            "オンにしてインストール",
+            "开启并安装",
+            "開啟並安裝",
+            "Activar e instalar",
+            "Activer et installer",
+            "Einschalten und installieren",
+            "Ativar e instalar",
+            "Включить и установить",
+            "Attiva e installa",
+            "Bật và cài đặt",
+            "Aktifkan dan pasang",
+            "Aç ve yükle");
+        public static string VirtualizationInstallWithoutButton => Pick(
+            "Install without turning on",
+            "켜지 않고 설치",
+            "オンにせずにインストール",
+            "不开启直接安装",
+            "不開啟直接安裝",
+            "Instalar sin activar",
+            "Installer sans activer",
+            "Installieren, ohne einzuschalten",
+            "Instalar sem ativar",
+            "Установить, не включая",
+            "Installa senza attivare",
+            "Cài đặt mà không bật",
+            "Pasang tanpa mengaktifkan",
+            "Açmadan yükle");
+        public static string VirtualizationCancelSetupButton => Pick(
+            "Cancel setup",
+            "설치 취소",
+            "セットアップをキャンセル",
+            "取消安装",
+            "取消安裝",
+            "Cancelar la instalación",
+            "Annuler l'installation",
+            "Setup abbrechen",
+            "Cancelar a instalação",
+            "Отменить установку",
+            "Annulla l'installazione",
+            "Hủy cài đặt",
+            "Batalkan penyiapan",
+            "Kurulumu iptal et");
 
         public static string FailureInstall => Pick(
             "Setup did not finish",
@@ -1216,6 +1263,23 @@ namespace Dsa.Setup
             "Thu nhỏ",
             "Minimalkan",
             "Simge durumuna küçült");
+
+        // The result screen when the answer "stop" came after the engine had already finished.
+        public static string CancelTooLate => Pick(
+            "Setup had already finished when you asked to stop it, so it could not be cancelled.",
+            "설치를 멈추라고 했을 때는 이미 설치가 끝나 있어 취소할 수 없었습니다.",
+            "停止を指示したときにはセットアップは既に完了していたため、キャンセルできませんでした。",
+            "你要求停止时安装已经完成，因此无法取消。",
+            "您要求停止時安裝已經完成，因此無法取消。",
+            "La instalación ya había terminado cuando pidió detenerla, por lo que no se pudo cancelar.",
+            "L'installation était déjà terminée quand vous avez demandé de l'arrêter ; elle n'a donc pas pu être annulée.",
+            "Das Setup war bereits abgeschlossen, als Sie es beenden wollten, und konnte daher nicht abgebrochen werden.",
+            "A instalação já tinha terminado quando você pediu para pará-la, então não pôde ser cancelada.",
+            "Установка уже завершилась, когда вы попросили её остановить, поэтому отменить её не удалось.",
+            "L'installazione era già terminata quando hai chiesto di interromperla, quindi non è stato possibile annullarla.",
+            "Cài đặt đã hoàn tất khi bạn yêu cầu dừng, nên không thể hủy.",
+            "Penyiapan sudah selesai saat Anda meminta untuk menghentikannya, jadi tidak dapat dibatalkan.",
+            "Durdurmak istediğinizde kurulum zaten tamamlanmıştı, bu yüzden iptal edilemedi.");
 
         public static string ConfirmCancel => Pick(
             "Stop setup?",
