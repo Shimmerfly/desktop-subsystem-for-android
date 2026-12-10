@@ -174,7 +174,7 @@ class ApkInstallerTest {
     private val abiSplit = ByteArray(3) { (it + 20).toByte() }
     private val obb = ByteArray(4) { (it + 40).toByte() }
 
-    private fun part(name: String, size: Int, obb: Boolean = false) =
+    private fun part(name: String, size: Number, obb: Boolean = false) =
         InstallPart.newBuilder().setName(name).setSize(size.toLong()).setObb(obb)
 
     /** Sends the notes app as a base, an ABI split and an expansion file, in two pieces that each cross a file's end. */
@@ -426,6 +426,32 @@ class ApkInstallerTest {
         val result = results().single()
         assertEquals(InstallStatus.INSTALL_STATUS_OTHER, result.status)
         assertTrue(result.message, result.message.contains("installs no APKs"))
+    }
+
+    @Test
+    fun fr11_an_apk_over_2_gib_opens_a_session_of_its_size() {
+        started()
+        val size = 2546L * 1024 * 1024
+        install(7, "game.apk", size)
+        assertEquals(size, installer.sessions.single().size)
+        assertTrue(results().isEmpty())
+        chunk(7, 0, apk)
+        assertEquals(listOf(apk.size.toLong()), progress().map { it.received })
+    }
+
+    @Test
+    fun fr11_a_bundle_with_an_apk_over_2_gib_opens_a_session_and_one_over_the_limit_does_not() {
+        started()
+        val size = 2546L * 1024 * 1024
+        val install = InstallApk.newBuilder().setTransferId(8).setName("game.xapk").setSize(size)
+        install.addParts(part("base.apk", size))
+        deliver(Envelope.newBuilder().setInstallApk(install))
+        assertEquals(size, installer.sessions.single().size)
+        assertTrue(results().isEmpty())
+        val tooBig = ApkInstaller.MAX_APK_BYTES + 1
+        install(9, "huge.apk", tooBig)
+        assertEquals(1, installer.sessions.size)
+        assertEquals(InstallStatus.INSTALL_STATUS_INVALID_APK, results().single().status)
     }
 
     @Test
