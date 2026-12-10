@@ -1806,6 +1806,12 @@ macro_rules! host_api_conformance {
             $crate::host_api_conformance::wrong_file_is_refused_before_it_is_sent(&mut || $make);
         }
         #[test]
+        fn fr11_an_apk_over_2_gib_is_not_refused_for_its_size() {
+            $crate::host_api_conformance::an_apk_over_2_gib_is_not_refused_for_its_size(&mut || {
+                $make
+            });
+        }
+        #[test]
         fn fr11_an_install_to_an_android_that_is_not_running_says_so() {
             $crate::host_api_conformance::install_needs_a_running_android(&mut || $make);
         }
@@ -3701,6 +3707,22 @@ pub fn wrong_file_is_refused_before_it_is_sent(make: MakeLocal<'_>) {
         .lock()
         .unwrap()
         .is_empty());
+}
+
+/// An APK over 2 GiB, which `adb install` takes, passes the service's size check: it is not
+/// refused for its size, so a stopped Android is what the install is answered with. Nothing is
+/// read, so no 2 GiB of data is made.
+pub fn an_apk_over_2_gib_is_not_refused_for_its_size(make: MakeLocal<'_>) {
+    let (listener, mut connector, _) = make();
+    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let size = 2546 * 1024 * 1024;
+    let mut never = Unread;
+    match connect(&mut *connector).install_apk("game.apk", size, &mut never) {
+        Err(ClientError::Service { code, detail }) => {
+            assert_eq!(code, ErrorCode::NotRunning, "{detail}");
+        }
+        other => panic!("expected the size to pass and Android to be stopped, got {other:?}"),
+    }
 }
 
 /// A reader that must never be read.

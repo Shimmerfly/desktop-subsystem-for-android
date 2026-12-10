@@ -27,18 +27,21 @@ use dsa_protocol::host_api::types;
 
 use crate::native_abi::NativeLibraries;
 
-/// The largest APK that is taken, in bytes: 2 GiB.
+/// The largest APK that is taken, in bytes: 8 GiB, as much as a whole install.
 ///
-/// Apps put at most a few hundred MiB in one APK and ship the rest as asset packs or expansion
-/// files, so this takes any real APK while a file dropped by mistake is refused before it
-/// fills the guest's storage.
-pub const MAX_APK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Android and `adb install` take an APK of any size the file system holds (ZIP64 lifts the
+/// 4 GiB limit of the archive), and games that fuse their assets into the APK are well over
+/// 2 GiB. The path from the file to Android has no 32-bit size in it: the file is read and sent
+/// in chunks, the protocol's sizes and offsets are 64-bit, and the agent writes each chunk into
+/// the install session's stream. So the limit is the install's own, and only a file dropped by
+/// mistake is refused before it fills the guest's storage.
+pub const MAX_APK_BYTES: u64 = MAX_INSTALL_BYTES;
 
 /// The largest install of several files that is taken, in bytes: 8 GiB, all the parts
 /// together.
 ///
-/// Games put gigabytes in their expansion files, which go with the APKs; each APK still has
-/// the limit of [`MAX_APK_BYTES`].
+/// Games put gigabytes in their expansion files, which go with the APKs, or in the APK itself;
+/// one APK may be as large as the whole install ([`MAX_APK_BYTES`]).
 pub const MAX_INSTALL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
 /// The most files one install takes. Real bundles hold a few dozen splits.
@@ -636,7 +639,7 @@ mod tests {
                 "not an expansion file",
             ),
             (vec![part("../base.apk", 1, false)], "not a file name"),
-            (vec![part("base.apk", MAX_APK_BYTES + 1, false)], "2048 MiB"),
+            (vec![part("base.apk", MAX_APK_BYTES + 1, false)], "8192 MiB"),
             (
                 vec![
                     part("base.apk", 1, false),
@@ -659,8 +662,38 @@ mod tests {
     fn fr11_an_apk_larger_than_the_limit_or_empty_is_refused() {
         assert!(check_size(MAX_APK_BYTES).is_ok());
         let refused = check_size(MAX_APK_BYTES + 1).unwrap_err();
-        assert!(refused.contains("2048 MiB"), "{refused}");
+        assert!(refused.contains("8192 MiB"), "{refused}");
         assert!(check_size(0).is_err());
+    }
+
+    /// The size of the APK in issue 1343, which `adb install` takes: 2546 MiB.
+    const OVER_TWO_GIB: u64 = 2546 * 1024 * 1024;
+
+    #[test]
+    fn fr11_an_apk_over_2_gib_is_taken() {
+        assert!(check_size(OVER_TWO_GIB).is_ok());
+        assert!(check_size(2 * 1024 * 1024 * 1024 + 1).is_ok());
+        let parts = [InstallPart {
+            name: "base.apk".into(),
+            size: OVER_TWO_GIB,
+            obb: false,
+        }];
+        assert_eq!(check_parts("game.xapk", &parts), Ok(OVER_TWO_GIB));
+    }
+
+    #[test]
+    fn fr11_a_sparse_apk_over_2_gib_is_opened_whole() {
+        let dir = std::env::temp_dir().join(format!("dsa-apk-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.apk");
+        let file = File::create(&path).unwrap();
+        // Only the length is set; no 2 GiB of data is written.
+        file.set_len(OVER_TWO_GIB).unwrap();
+        drop(file);
+        let opened = ApkFile::open(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        let opened = opened.expect("an APK over 2 GiB is opened");
+        assert_eq!(opened.size, OVER_TWO_GIB);
     }
 
     #[test]

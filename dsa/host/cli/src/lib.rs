@@ -168,7 +168,7 @@
 //! `dsa install` installs an APK from this computer in Android, starting Android first when it
 //! is not running, and says how it went: the app's package once it is installed, or the reason
 //! Android gave for refusing it, with exit code 1. The installed app then appears in the Start
-//! menu like any other. APKs up to 2 GiB can be installed, one at a time; a second install waits
+//! menu like any other. APKs up to 8 GiB can be installed, one at a time; a second install waits
 //! for the first. It also installs an app that comes as a split-APK bundle (`.xapk`, `.apks`,
 //! `.apkm`, told apart by what is in them): the base APK and the splits this computer's Android
 //! needs (its ABI, x86_64 first; the density nearest the screen's; its languages and English;
