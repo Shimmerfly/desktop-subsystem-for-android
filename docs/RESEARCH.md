@@ -5054,3 +5054,14 @@ D26의 부품 가운데 이 호스트가 그대로 쓰는 것: 게스트 커널 
 - 후속 결정(`feat/hal-callback-policy`): 이미지 정책이 공유 클라이언트를 빌드하는 모든 HAL의 도메인에 콜백 규칙을 직접 준다. `power.cil`에 `hal_power_server`(고침)와 `hal_health_server`, `bluetooth.cil`에 `hal_bluetooth_server`, `gnss.cil`에 `hal_gnss_server`. health, 블루투스, GNSS의 줄은 플랫폼 규칙과 겹치지만, 플랫폼 매크로가 어떻게 쓰였는지에 기대지 않으려는 것이다(이번에 매크로를 거쳐 주는 규칙을 놓쳐 판단이 틀렸다). 같은 allow 줄이 두 번 있어도 컴파일된 정책은 받아들인다(AOSP의 202504 정책에도 `(allow servicemanager audioserver (binder (call transfer)))`가 두 번 있다). `make-image.py`의 `CHANNEL_CALLBACK_HALS`가 프로그램, 도메인, 정책 파일을 적고, `test_fr3_fr26_pr4_servicemanager_may_tell_every_channel_hal_the_daemon_is_registered`가 `dsa/guest/*/CMakeLists.txt`에서 공유 클라이언트를 빌드하는 프로그램을 찾아 모두 규칙이 있는지 본다. `check-image.py`는 만든 이미지의 정책에 다섯 줄 중 하나라도 없으면 거절한다.
 - 실기 확인: 전원 HAL의 거부는 `avc: denied { call } ... scontext=u:r:servicemanager:s0 tcontext=u:r:hal_power_default:s0 tclass=binder`로, 데몬이 등록될 때 한 번만 남는다(위 7). Development build 83(Android 17)에서 `dsa-power`가 부팅부터 "the control channel daemon is not there"만 남겼고 logcat에서 그 줄은 찾지 못했다. 한 번뿐인 줄이 logcat 버퍼에서 밀려났는지, 다른 까닭인지는 확인하지 않았다.
 - 실기 확인: 설치한 빌드에서 `logcat -s dsa-hwcomposer`가 `waiting for the service manager to report ...` 뒤 `subscribed to the control channel`을 남기고, `dsa-channeld`를 죽였을 때 1초를 기다리지 않고 다시 구독하며, `avc: denied`에 `servicemanager`가 주체인 `call`이 없는지 본다.
+
+## R78. `/data`의 크기: 볼륨 크기 ext4, 패스스루, 쓰는 만큼 키우는 ext4 (NFR-9, D31)
+
+- 확인한 판: 게스트 커널 `linux-msft-wsl-6.18.64.1`의 `fs/ext4`, AOSP `main`과 `android16-release`의 fs_mgr, vold, `mke2fs.conf`, 프레임워크의 저장소 서비스. 2026-12-10.
+- 방법: 원문을 읽고 온디스크 형식에서 셈했다. PC 측정은 아래 "잴 것"에 남았다.
+- 볼륨 크기 ext4(1.1.0까지): fs_mgr는 늘 `-I 512`로 포맷하고 `inode_ratio`는 16384다. 그래서 inode 표가 블록의 3.1%이고 933 GiB에서 29.13 GiB다. 예약 블록은 `reserved_ratio = 1.0`으로 1%(9.3 GiB)이고, fstab에 `reserved_size`가 없어 그대로 남는다. 볼륨에 없는 공간을 쥐는 예약 파일이 810 GiB였다.
+- 패스스루: fscrypt는 ext4, f2fs, UBIFS, CephFS에만, fs-verity는 ext4, f2fs, btrfs에만 있다(커널 문서). 9P, virtio-fs, HCS `Plan9`은 둘 다 없고 casefold와 프로젝트 쿼터도 없다. 그래서 `/data`를 넘길 수 없다.
+- 쓰는 만큼 키우는 ext4: 모든 블록 할당이 `ext4_has_free_clusters`를 지나고, 실패한 할당은 모두 `ext4_should_retry_alloc`에서 다시 시도하며, 그 호출자는 저널 핸들을 닫은 뒤 부른다(예외 둘: `ea_inode`와 쿼터 파일). `ext4_resize_fs`는 inode 잠금과 `sb_start_write`를 잡지 않는다. 그래서 재시도 자리에서 커널이 키우면 요청 크기와 쓰기 속도에 상관없이 보인 공간을 쓸 수 있다. `fallocate`는 I/O 없이 공간을 잡으므로 쓰기 속도로 여유를 정하는 방법은 성립하지 않는다.
+- 크기를 보이는 길: 설정의 전체 크기는 512 GB 이하면 `statfs`, 넘으면 vold가 읽는 userdata 블록 장치의 크기다. 남은 공간, 할당 판단, 저장 공간 부족 처리는 모두 `f_bavail`이다.
+- 구현(2026-12-10): 커널 패치는 `dsa/kernel/patches/ext4-host-space.patch`(보이는 값과 할당 상한)와 `ext4-on-demand-grow.patch`(키움)다. 패치는 이름 순서로 겹쳐 적용되므로 키움 패치가 상한 패치 뒤에 오도록 설계의 `ext4-grow-on-demand`를 `ext4-on-demand-grow`로 이름 지었다. 확장 중에는 상류 `ext4_update_super`가 예약 블록을 비율로 늘리지 않게 막아 128 MiB를 지킨다.
+- 결정: 대안 C(INTENT D31). 잴 것: 걸음 하나의 확장 시간과 쓰기 대기, 새 설치와 옮긴 디스크의 slab과 버퍼, 첫 부팅 시간, 예약 파일 지우기 시간, 체크포인트 중의 확장, `df`와 설정 화면과 호스트 남은 공간의 차이.
