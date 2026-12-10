@@ -11,7 +11,7 @@ use dsa_host_core::apk::{self, InstallPart, InstallStatus};
 use dsa_host_core::apps::UninstallStatus;
 use dsa_host_core::background::{BackgroundCommand, BackgroundEvent, MediaCommand, Playback};
 use dsa_host_core::disk::space::{
-    reserve_bytes, DiskFacts, GuestSpace, HostVolume, VolumeChanged, GIB,
+    disk_room, DiskFacts, GuestSpace, HostVolume, VolumeChanged, GIB, HOST_MARGIN,
 };
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::ime::{ImeCursor, ImeEvent};
@@ -87,7 +87,7 @@ struct Guest {
     resize_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     /// What the launcher tells about a guest that is late.
     stall: Option<String>,
-    /// The host volume under the guest's disk, and `/data`'s partition; none by default.
+    /// The host volume under the guest's disk; none by default.
     disk: Option<DiskFacts>,
     /// The memory the guest shares for print documents, as the service maps it; none by
     /// default.
@@ -8776,10 +8776,7 @@ fn fr10_a_request_for_the_address_of_android_files_starts_a_stopped_android() {
 fn next_disk_body(daemon: &mut Box<dyn Connection>) -> Body {
     loop {
         let body = next_body(daemon);
-        if matches!(
-            body,
-            Body::GuestDiskSpaceQuery(_) | Body::GuestDiskReserve(_)
-        ) {
+        if matches!(body, Body::GuestDiskSpaceQuery(_) | Body::GuestDiskRoom(_)) {
             return body;
         }
     }
@@ -8798,40 +8795,67 @@ fn disk_bodies(daemon: &mut Box<dyn Connection>, within: Duration) -> Vec<Body> 
             return bodies;
         };
         let body = dsa_protocol::decode(&frame).unwrap().body;
-        if let Some(body @ (Body::GuestDiskSpaceQuery(_) | Body::GuestDiskReserve(_))) = body {
+        if let Some(body @ (Body::GuestDiskSpaceQuery(_) | Body::GuestDiskRoom(_))) = body {
             bodies.push(body);
         }
     }
 }
 
-fn disk_report(total: u64, free: u64, reserve: u64) -> Body {
+/// A report of a `/data` whose file system holds `total` bytes, `free` of them free.
+fn disk_report(total: u64, free: u64) -> Body {
     Body::GuestDiskSpace(dsa_protocol::control::GuestDiskSpace {
         total_bytes: total,
         free_bytes: free,
-        reserve_bytes: reserve,
         unwritten_bytes: 0,
         error: String::new(),
         // The guest's own count; here the files on /data, as it would report them.
-        used_bytes: total - free - reserve,
+        used_bytes: total - free,
     })
 }
 
-fn disk_launcher(volume_total: u64, volume_free: u64, partition: u64) -> FakeLauncher {
+/// What the session handed the launcher for [`disk_report`].
+fn reported(total: u64, free: u64) -> GuestSpace {
+    GuestSpace {
+        total_bytes: total,
+        free_bytes: free,
+        unwritten_bytes: 0,
+        used_bytes: total - free,
+    }
+}
+
+/// The room the guest is sent for a report of `total` and `free` while the host volume of
+/// `volume_total` bytes has `volume_free` free.
+fn room_for(total: u64, free: u64, volume_total: u64, volume_free: u64) -> Body {
+    let room = disk_room(
+        &reported(total, free),
+        &HostVolume {
+            total_bytes: volume_total,
+            free_bytes: volume_free,
+        },
+    );
+    Body::GuestDiskRoom(dsa_protocol::control::GuestDiskRoom {
+        volume_bytes: room.volume_bytes,
+        room_bytes: room.room_bytes,
+        grow_below_bytes: room.grow_below_bytes,
+        grow_step_bytes: room.grow_step_bytes,
+    })
+}
+
+fn disk_launcher(volume_total: u64, volume_free: u64) -> FakeLauncher {
     let launcher = FakeLauncher::default();
     launcher.0.lock().unwrap().disk = Some(DiskFacts {
         volume: HostVolume {
             total_bytes: volume_total,
             free_bytes: volume_free,
         },
-        data_partition_bytes: partition,
     });
     launcher
 }
 
 #[test]
-fn nfr9_the_guest_holds_back_what_the_host_volume_does_not_have() {
-    // A 1000 GiB volume with 300 GiB free; /data already fills its partition.
-    let launcher = disk_launcher(1000 * GIB, 300 * GIB, 1000 * GIB);
+fn nfr9_the_guest_is_given_the_room_the_host_volume_has() {
+    // A 1000 GiB volume with 300 GiB free; /data's ext4 holds 20 GiB, 12 of them in use.
+    let launcher = disk_launcher(1000 * GIB, 300 * GIB);
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     session.windows_shown(true).unwrap();
     session.start();
@@ -8842,23 +8866,22 @@ fn nfr9_the_guest_holds_back_what_the_host_volume_does_not_have() {
         next_disk_body(&mut daemon),
         Body::GuestDiskSpaceQuery(_)
     ));
-    send_body(&mut daemon, disk_report(1000 * GIB, 900 * GIB, 0));
-    let space = GuestSpace {
-        total_bytes: 1000 * GIB,
-        free_bytes: 900 * GIB,
-        reserve_bytes: 0,
-        unwritten_bytes: 0,
-        used_bytes: 100 * GIB,
-    };
+    send_body(&mut daemon, disk_report(20 * GIB, 8 * GIB));
+    // It is given the volume's size, and the volume's free space less the host's margin.
     assert_eq!(
         next_disk_body(&mut daemon),
-        Body::GuestDiskReserve(dsa_protocol::control::GuestDiskReserve {
-            reserve_bytes: reserve_bytes(&space, 300 * GIB),
-            data_partition_bytes: 1000 * GIB,
+        Body::GuestDiskRoom(dsa_protocol::control::GuestDiskRoom {
+            volume_bytes: 1000 * GIB,
+            room_bytes: 300 * GIB - HOST_MARGIN,
+            grow_below_bytes: 4 * GIB,
+            grow_step_bytes: 8 * GIB,
         })
     );
     // The launcher has the report, to decide on compacting the disk file after a stop.
-    assert_eq!(launcher.0.lock().unwrap().disk_reports, [space]);
+    assert_eq!(
+        launcher.0.lock().unwrap().disk_reports,
+        [reported(20 * GIB, 8 * GIB)]
+    );
 }
 
 /// The host volume now has `free` bytes free, and the OS says it changed.
@@ -8875,7 +8898,7 @@ fn volume_changed(launcher: &FakeLauncher, free: u64) {
 
 #[test]
 fn nfr9_the_host_volume_is_followed_by_its_events_not_by_a_timer() {
-    let launcher = disk_launcher(1000 * GIB, 300 * GIB, 1000 * GIB);
+    let launcher = disk_launcher(1000 * GIB, 300 * GIB);
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     session.windows_shown(true).unwrap();
     session.start();
@@ -8886,7 +8909,11 @@ fn nfr9_the_host_volume_is_followed_by_its_events_not_by_a_timer() {
         next_disk_body(&mut daemon),
         Body::GuestDiskSpaceQuery(_)
     ));
-    send_body(&mut daemon, disk_report(1000 * GIB, 299 * GIB, 0));
+    send_body(&mut daemon, disk_report(20 * GIB, 8 * GIB));
+    assert_eq!(
+        next_disk_body(&mut daemon),
+        room_for(20 * GIB, 8 * GIB, 1000 * GIB, 300 * GIB)
+    );
     assert!(launcher.0.lock().unwrap().volume_watch.is_some());
     // With no event, nothing asks again: the session does not look on a period.
     assert_eq!(
@@ -8899,34 +8926,25 @@ fn nfr9_the_host_volume_is_followed_by_its_events_not_by_a_timer() {
         disk_bodies(&mut daemon, Duration::from_secs(1)),
         Vec::<Body>::new()
     );
-    // A host file of 50 GiB: the OS says the volume changed, and the guest is asked.
+    // A host file of 50 GiB: the OS says the volume changed, and the guest is asked, then
+    // given the smaller room.
     volume_changed(&launcher, 250 * GIB);
     assert!(matches!(
         next_disk_body(&mut daemon),
         Body::GuestDiskSpaceQuery(_)
     ));
-    send_body(&mut daemon, disk_report(1000 * GIB, 299 * GIB, 0));
-    let space = GuestSpace {
-        total_bytes: 1000 * GIB,
-        free_bytes: 299 * GIB,
-        reserve_bytes: 0,
-        unwritten_bytes: 0,
-        used_bytes: 701 * GIB,
-    };
+    send_body(&mut daemon, disk_report(20 * GIB, 8 * GIB));
     assert_eq!(
         next_disk_body(&mut daemon),
-        Body::GuestDiskReserve(dsa_protocol::control::GuestDiskReserve {
-            reserve_bytes: reserve_bytes(&space, 250 * GIB),
-            data_partition_bytes: 1000 * GIB,
-        })
+        room_for(20 * GIB, 8 * GIB, 1000 * GIB, 250 * GIB)
     );
 }
 
 #[test]
-fn nfr9_a_report_the_guest_sends_by_itself_gets_the_reserve_for_the_volume_now() {
+fn nfr9_a_report_the_guest_sends_by_itself_gets_the_room_for_the_volume_now() {
     // The guest wrote to the host's volume outside /data (zram's backing disk), which no event
     // on the host reports: it says how /data stands without being asked.
-    let launcher = disk_launcher(1000 * GIB, 300 * GIB, 1000 * GIB);
+    let launcher = disk_launcher(1000 * GIB, 300 * GIB);
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     session.windows_shown(true).unwrap();
     session.start();
@@ -8936,10 +8954,10 @@ fn nfr9_a_report_the_guest_sends_by_itself_gets_the_reserve_for_the_volume_now()
         next_disk_body(&mut daemon),
         Body::GuestDiskSpaceQuery(_)
     ));
-    send_body(&mut daemon, disk_report(1000 * GIB, 299 * GIB, 0));
+    send_body(&mut daemon, disk_report(20 * GIB, 8 * GIB));
     assert_eq!(
-        disk_bodies(&mut daemon, Duration::from_secs(1)),
-        Vec::<Body>::new()
+        next_disk_body(&mut daemon),
+        room_for(20 * GIB, 8 * GIB, 1000 * GIB, 300 * GIB)
     );
     launcher
         .0
@@ -8950,27 +8968,17 @@ fn nfr9_a_report_the_guest_sends_by_itself_gets_the_reserve_for_the_volume_now()
         .unwrap()
         .volume
         .free_bytes = 297 * GIB;
-    send_body(&mut daemon, disk_report(1000 * GIB, 299 * GIB, 0));
-    let space = GuestSpace {
-        total_bytes: 1000 * GIB,
-        free_bytes: 299 * GIB,
-        reserve_bytes: 0,
-        unwritten_bytes: 0,
-        used_bytes: 701 * GIB,
-    };
+    send_body(&mut daemon, disk_report(20 * GIB, 8 * GIB));
     assert_eq!(
         next_disk_body(&mut daemon),
-        Body::GuestDiskReserve(dsa_protocol::control::GuestDiskReserve {
-            reserve_bytes: reserve_bytes(&space, 297 * GIB),
-            data_partition_bytes: 1000 * GIB,
-        })
+        room_for(20 * GIB, 8 * GIB, 1000 * GIB, 297 * GIB)
     );
 }
 
 #[test]
-fn nfr9_a_guest_whose_data_is_smaller_than_its_partition_is_told_to_grow_it() {
-    // A disk made at 64 GiB, grown to a 512 GiB volume that is mostly free.
-    let launcher = disk_launcher(512 * GIB, 500 * GIB, 512 * GIB);
+fn nfr9_a_file_system_that_grew_is_given_its_larger_step() {
+    // /data's ext4 grew to 100 GiB: it grows by a quarter of that from now on.
+    let launcher = disk_launcher(1000 * GIB, 300 * GIB);
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     session.start();
     let mut daemon = connect_agent(&mut connector, &launcher);
@@ -8978,20 +8986,21 @@ fn nfr9_a_guest_whose_data_is_smaller_than_its_partition_is_told_to_grow_it() {
         next_disk_body(&mut daemon),
         Body::GuestDiskSpaceQuery(_)
     ));
-    // Nothing to hold back, but /data is still the old size.
-    send_body(&mut daemon, disk_report(64 * GIB, 52 * GIB, 0));
+    send_body(&mut daemon, disk_report(20 * GIB, 8 * GIB));
     assert_eq!(
         next_disk_body(&mut daemon),
-        Body::GuestDiskReserve(dsa_protocol::control::GuestDiskReserve {
-            reserve_bytes: 0,
-            data_partition_bytes: 512 * GIB,
-        })
+        room_for(20 * GIB, 8 * GIB, 1000 * GIB, 300 * GIB)
     );
+    send_body(&mut daemon, disk_report(100 * GIB, 88 * GIB));
+    let Body::GuestDiskRoom(room) = next_disk_body(&mut daemon) else {
+        panic!("the guest was not sent its room");
+    };
+    assert_eq!(room.grow_step_bytes, 25 * GIB);
 }
 
 #[test]
 fn nfr9_a_guest_that_needs_no_change_is_sent_nothing() {
-    let launcher = disk_launcher(1000 * GIB, 900 * GIB, 1000 * GIB);
+    let launcher = disk_launcher(1000 * GIB, 900 * GIB);
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     session.start();
     let mut daemon = connect_agent(&mut connector, &launcher);
@@ -8999,8 +9008,22 @@ fn nfr9_a_guest_that_needs_no_change_is_sent_nothing() {
         next_disk_body(&mut daemon),
         Body::GuestDiskSpaceQuery(_)
     ));
-    // The guest's free space is what the host has, and it holds nothing back.
-    send_body(&mut daemon, disk_report(1000 * GIB, 899 * GIB, 0));
+    send_body(&mut daemon, disk_report(20 * GIB, 8 * GIB));
+    assert_eq!(
+        next_disk_body(&mut daemon),
+        room_for(20 * GIB, 8 * GIB, 1000 * GIB, 900 * GIB)
+    );
+    // The guest wrote 1 GiB, which the host volume lost too: its limit is where it was.
+    launcher
+        .0
+        .lock()
+        .unwrap()
+        .disk
+        .as_mut()
+        .unwrap()
+        .volume
+        .free_bytes = 899 * GIB;
+    send_body(&mut daemon, disk_report(20 * GIB, 7 * GIB));
     assert_eq!(
         disk_bodies(&mut daemon, Duration::from_secs(1)),
         Vec::<Body>::new()

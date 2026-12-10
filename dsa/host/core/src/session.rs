@@ -51,9 +51,10 @@
 //!   the guest's disk ([`GuestLauncher::watch_disk_volume`]), and reads the volume
 //!   ([`GuestLauncher::disk_facts`]) at that start, at each change the OS reports, when the
 //!   control daemon connects again and when the guest thaws. When its free space has moved, the
-//!   guest's daemon is asked how `/data` stands, and given the reserve that makes the space
-//!   apps see free the volume's own, and the partition `/data` grows to (see
-//!   [`crate::disk::space`]). Nothing looks at the volume on a timer.
+//!   guest's daemon is asked how `/data` stands, and given the volume's size and the room it
+//!   still has, which the guest's kernel shows as `/data`'s size and free space and holds
+//!   `/data` to, and when `/data` grows (see [`crate::disk::space`]). Nothing looks at the
+//!   volume on a timer.
 //! - When the host is about to sleep ([`Session::host_sleeping`]), the guest's screen goes off
 //!   and its daemon puts its pending data on disk and says so. When the host wakes
 //!   ([`Session::host_woke`]), the guest's clock is set to the host's, and its screen comes back
@@ -154,7 +155,7 @@ use crate::background::{
 use crate::bluetooth;
 use crate::clipboard;
 use crate::clock_trace::ClockTrace;
-use crate::disk::space::{self as disk_space, GuestSpace, SpaceFollower};
+use crate::disk::space::{self as disk_space, DiskRoom, GuestSpace, SpaceFollower};
 use crate::drag::{self, DragChunk, DragItem, DragOffer, DragOut, DragRead};
 use crate::file_share::{self, ShareHost, Sharing, SharingNow};
 use crate::files::{self, FileAction, FileTransfer};
@@ -716,8 +717,7 @@ pub trait GuestLauncher: Send + 'static {
         let _ = why;
     }
 
-    /// The host volume that holds the running guest's disk file, and `/data`'s partition size
-    /// this boot (see [`crate::disk::space`]). The session asks at each event that may have
+    /// The host volume that holds the running guest's disk file (see [`crate::disk::space`]). The session asks at each event that may have
     /// moved the volume's free space, so it must not take long. `None`, the default, for a
     /// launcher that cannot tell: the guest's free space is then left as its disk has it.
     fn disk_facts(&mut self) -> Option<crate::disk::space::DiskFacts> {
@@ -2206,6 +2206,7 @@ impl Session {
             disk_follow: SpaceFollower::new(),
             disk_pending: false,
             disk_error_logged: false,
+            disk_room_sent: None,
         };
         let worker = thread::Builder::new()
             .name("dsa-session".into())
@@ -5842,6 +5843,9 @@ struct Worker {
     disk_pending: bool,
     /// Whether the guest's last disk report was an error already logged, so it is logged once.
     disk_error_logged: bool,
+    /// What the guest was last sent for `/data` since its daemon connected, and the limit it
+    /// set from it, so a room that did not move is not sent again.
+    disk_room_sent: Option<(u64, DiskRoom)>,
 }
 
 impl Worker {
@@ -8191,6 +8195,7 @@ impl Worker {
         self.disk_follow.reset();
         self.disk_pending = false;
         self.disk_error_logged = false;
+        self.disk_room_sent = None;
         self.agent_connected = false;
         self.agent_lost_at = None;
         self.prerequisite_missing = None;
@@ -8424,9 +8429,11 @@ impl Worker {
         self.shared.set_sender(Some(sender));
         self.channel = Some(Channel { closer, took });
         self.shared.set_vm_id(self.launcher.vm_id());
-        // A daemon that connects again after Android booted is asked how /data stands anew;
-        // before the boot completes, the boot is what asks.
+        // A daemon that connects again after Android booted is asked how /data stands anew,
+        // and sent its room again: it may have lost what the last daemon set. Before the boot
+        // completes, the boot is what asks.
         self.disk_follow.reset();
+        self.disk_room_sent = None;
         self.follow_disk_space();
         // A new boot's daemon reads no log until it is asked; with readers waiting, it starts
         // with the newest records the boot has logged.
@@ -8772,8 +8779,9 @@ impl Worker {
         self.follow_disk_space();
     }
 
-    /// The guest's daemon says how `/data` stands: it is given the reserve that makes its free
-    /// space the host volume's, and `/data`'s partition to grow to, when either changed.
+    /// The guest's daemon says how `/data` stands: it is given the host volume's size and the
+    /// room the volume still has for `/data`, counted from the use it reported, when the room
+    /// moved since it was last sent.
     fn guest_disk_space(&mut self, report: control::GuestDiskSpace) {
         let facts = self.launcher.disk_facts();
         if let Some(facts) = facts {
@@ -8793,7 +8801,6 @@ impl Worker {
         let space = GuestSpace {
             total_bytes: report.total_bytes,
             free_bytes: report.free_bytes,
-            reserve_bytes: report.reserve_bytes,
             unwritten_bytes: report.unwritten_bytes,
             used_bytes: report.used_bytes,
         };
@@ -8801,23 +8808,16 @@ impl Worker {
         let Some(facts) = facts else {
             return;
         };
-        let reserve = disk_space::reserve_bytes(&space, facts.volume.free_bytes);
-        // /data grows to its partition once, early in the boot; a partition no larger than
-        // the file system (give or take a step) needs nothing.
-        let grow = facts.data_partition_bytes > space.total_bytes + disk_space::RESERVE_STEP;
-        if !grow && !disk_space::reserve_changed(space.reserve_bytes, reserve) {
+        let room = disk_space::disk_room(&space, &facts.volume);
+        if !disk_space::room_changed(self.disk_room_sent, &space, &room) {
             return;
         }
-        if grow {
-            eprintln!(
-                "disk: /data is {} MiB on a partition of {} MiB; the guest grows it",
-                space.total_bytes >> 20,
-                facts.data_partition_bytes >> 20
-            );
-        }
-        self.send_body(Body::GuestDiskReserve(control::GuestDiskReserve {
-            reserve_bytes: reserve,
-            data_partition_bytes: facts.data_partition_bytes,
+        self.disk_room_sent = Some((disk_space::limit_bytes(&space, room.room_bytes), room));
+        self.send_body(Body::GuestDiskRoom(control::GuestDiskRoom {
+            volume_bytes: room.volume_bytes,
+            room_bytes: room.room_bytes,
+            grow_below_bytes: room.grow_below_bytes,
+            grow_step_bytes: room.grow_step_bytes,
         }));
     }
 
@@ -9329,7 +9329,7 @@ impl Worker {
             | Some(Body::HostMemory(_))
             | Some(Body::DevicePortListening(_))
             | Some(Body::GuestDiskSpaceQuery(_))
-            | Some(Body::GuestDiskReserve(_))
+            | Some(Body::GuestDiskRoom(_))
             | Some(Body::HostSleep(_))
             | Some(Body::CloseTask(_))
             | Some(Body::LaunchApp(_))
