@@ -1,6 +1,6 @@
-//! Disk space as Android sees it: the user's disk grown to the host volume, the reserve that
-//! keeps the guest's free space to what the volume has free, when the host asks the guest
-//! again, and when the disk file is compacted. Everything here is the hosts' shared policy,
+//! Disk space as Android sees it: the user's disk grown to the host volume, the room that
+//! keeps the guest's free space to what the volume has free, how `/data` grows, when the host
+//! asks the guest again, and when the disk file is compacted. Everything here is the hosts' shared policy,
 //! tested on numbers and on disks held in memory or in plain files.
 
 use std::fs::{File, OpenOptions};
@@ -9,9 +9,11 @@ use std::path::{Path, PathBuf};
 
 use dsa_host_core::disk::gpt::{grow_last_partition, partitions};
 use dsa_host_core::disk::space::{
-    compact_decision, plan_data_disk, reserve_bytes, reserve_changed, target_disk_bytes,
-    volume_moved, DataDiskPlan, GuestSpace, SpaceFollower, COMPACT_SLACK, DATA_DISK_OVERHEAD,
-    FOLLOW_STEP, GIB, HOST_MARGIN, LARGEST_DATA_DISK, MIB, RESERVE_STEP,
+    compact_decision, data_space_bootconfig, disk_room, grow_step_bytes, limit_bytes,
+    plan_data_disk, room_bytes, room_changed, target_disk_bytes, volume_moved, DataDiskPlan,
+    GuestSpace, HostVolume, SpaceFollower, COMPACT_SLACK, DATA_DISK_OVERHEAD,
+    DATA_SPACE_BOOTCONFIG_KEY, FOLLOW_STEP, GIB, GROW_BELOW, GROW_STEP_MAX, GROW_STEP_MIN,
+    HOST_MARGIN, LARGEST_DATA_DISK, MIB, ROOM_STEP,
 };
 use dsa_host_core::disk::{fit_data_disk, fitted_sizes, DiskBackend, DATA_PARTITION};
 
@@ -313,13 +315,12 @@ fn nfr9_a_fitted_disk_records_its_sizes_beside_it() {
     assert!(!plan.fit_partitions);
 }
 
-fn guest(total: u64, free: u64, reserve: u64, unwritten: u64) -> GuestSpace {
+fn guest(total: u64, free: u64, unwritten: u64) -> GuestSpace {
     GuestSpace {
         total_bytes: total,
         free_bytes: free,
-        reserve_bytes: reserve,
         unwritten_bytes: unwritten,
-        used_bytes: total.saturating_sub(free).saturating_sub(reserve),
+        used_bytes: total.saturating_sub(free),
     }
 }
 
@@ -327,50 +328,45 @@ fn guest(total: u64, free: u64, reserve: u64, unwritten: u64) -> GuestSpace {
 fn using(used: u64) -> GuestSpace {
     GuestSpace {
         used_bytes: used,
-        ..guest(1000 * GIB, 500 * GIB, 0, 0)
+        ..guest(1000 * GIB, 500 * GIB, 0)
     }
 }
 
-/// What apps see free once the guest holds `reserve`.
-fn seen_free(space: &GuestSpace, reserve: u64) -> u64 {
-    (space.free_bytes + space.reserve_bytes).saturating_sub(reserve)
+/// What apps see free (statfs, as the guest's kernel shows it) once the guest has `in_use`
+/// bytes in use under the limit it set from `space` and `room`.
+fn seen_free(space: &GuestSpace, room: u64, in_use: u64) -> u64 {
+    limit_bytes(space, room).saturating_sub(in_use)
 }
 
 #[test]
 fn nfr9_free_space_follows_the_host_volume_within_a_gigabyte() {
-    // /data is as large as a 1 TB volume; the guest uses 12 GB, the host's own files 600 GB.
+    // /data's ext4 holds 20 GiB, 12 in use; the host volume is 1 TB, the host's own files 600 GB.
     let total = 1_000_000_000_000;
-    let space = guest(total, total - 12 * GIB, 0, 0);
+    let space = guest(20 * GIB, 8 * GIB, 0);
     let host_free = total - 600 * GIB - 12 * GIB;
-    let reserve = reserve_bytes(&space, host_free);
-    let free = seen_free(&space, reserve);
+    let room = room_bytes(&space, host_free);
+    let free = seen_free(&space, room, space.in_use_bytes());
     assert!(free <= host_free - HOST_MARGIN);
     assert!(host_free - free < GIB, "{} apart", host_free - free);
 }
 
 #[test]
 fn nfr9_the_guest_never_sees_more_free_than_the_host_can_take() {
-    let total = 2048 * GIB;
-    for used in [0, GIB, 300 * GIB, 1900 * GIB] {
-        for reserve in [0, 64 * MIB, 100 * GIB] {
+    for total in [8 * GIB, 300 * GIB, 2048 * GIB] {
+        for used in [0, GIB, 7 * GIB] {
             for host_free in [0, 100 * MIB, 600 * MIB, 10 * GIB, 1500 * GIB, 4096 * GIB] {
                 for unwritten in [0, 200 * MIB] {
-                    let free = (total - used).saturating_sub(reserve);
-                    let space = guest(total, free, reserve.min(total - used), unwritten);
-                    let wanted = reserve_bytes(&space, host_free);
-                    let seen = seen_free(&space, wanted);
-                    let room = host_free
+                    let space = guest(total, total - used, unwritten);
+                    let room = room_bytes(&space, host_free);
+                    let seen = seen_free(&space, room, space.in_use_bytes());
+                    let can_take = host_free
                         .saturating_sub(HOST_MARGIN)
                         .saturating_sub(unwritten);
-                    assert!(
-                        seen <= room,
-                        "used {used}, reserve {reserve}, host free {host_free}: sees {seen}, \
-                         the host can take {room}"
+                    assert_eq!(
+                        seen, can_take,
+                        "fs {total}, used {used}, host free {host_free}: sees {seen}, the host \
+                         can take {can_take}"
                     );
-                    // And no more than a step below it, while /data has that much free.
-                    let guest_room = space.free_bytes + space.reserve_bytes;
-                    assert!(seen + RESERVE_STEP > room.min(guest_room));
-                    assert!(wanted % RESERVE_STEP == 0 || wanted == guest_room);
                 }
             }
         }
@@ -378,48 +374,174 @@ fn nfr9_the_guest_never_sees_more_free_than_the_host_can_take() {
 }
 
 #[test]
-fn nfr9_data_not_yet_on_disk_counts_against_the_host() {
-    let space = guest(1000 * GIB, 900 * GIB, 0, 0);
-    let pending = guest(1000 * GIB, 900 * GIB, 0, 2 * GIB);
-    let host_free = 50 * GIB;
-    assert!(reserve_bytes(&pending, host_free) >= reserve_bytes(&space, host_free) + 2 * GIB);
+fn nfr9_the_room_leaves_the_host_margin_and_unwritten_data() {
+    // The room is the volume's free space less the margin the host keeps for itself and less
+    // what the guest wrote that is not on its disk yet, never below nothing.
+    let space = guest(20 * GIB, 8 * GIB, 0);
+    let pending = guest(20 * GIB, 8 * GIB, 2 * GIB);
+    assert_eq!(room_bytes(&space, 50 * GIB), 50 * GIB - HOST_MARGIN);
+    assert_eq!(room_bytes(&pending, 50 * GIB), 48 * GIB - HOST_MARGIN);
+    assert_eq!(room_bytes(&pending, GIB), 0);
+    assert_eq!(room_bytes(&space, HOST_MARGIN), 0);
+    assert_eq!(room_bytes(&space, 0), 0);
+}
+
+#[test]
+fn nfr9_the_room_is_anchored_at_the_reported_use() {
+    // The guest reports 12 GiB in use, then writes 3 GiB before the host's room arrives. The
+    // host read its volume after those writes landed, so its free space is 3 GiB smaller; the
+    // guest sets its limit from the use it reported, so the 3 GiB count against it twice, and
+    // it never sees more free than the volume can still take.
+    let space = guest(20 * GIB, 8 * GIB, 0);
+    let written = 3 * GIB;
+    let host_free_then = 100 * GIB;
+    let host_free_now = host_free_then - written;
+    let room = room_bytes(&space, host_free_now);
+    let seen = seen_free(&space, room, space.in_use_bytes() + written);
+    assert!(seen <= host_free_now - HOST_MARGIN);
+    assert_eq!(seen, host_free_now - HOST_MARGIN - written);
+    // Writes still in memory when the host read its volume are in the report's unwritten
+    // data, so they count against the room once they land.
+    let pending = guest(20 * GIB, 8 * GIB, written);
+    let room = room_bytes(&pending, host_free_then);
+    assert!(
+        seen_free(&pending, room, pending.in_use_bytes()) <= host_free_then - HOST_MARGIN - written
+    );
+    // The limit is the reported use plus the room, whatever the file system's size.
+    assert_eq!(limit_bytes(&space, 5 * GIB), 17 * GIB);
+    assert_eq!(
+        limit_bytes(&guest(933 * GIB, 900 * GIB, 0), 5 * GIB),
+        38 * GIB
+    );
 }
 
 #[test]
 fn nfr9_android_runs_low_on_storage_before_the_host_volume_is_full() {
-    let total = 500 * GIB;
-    let space = guest(total, 400 * GIB, 0, 0);
+    let space = guest(20 * GIB, 8 * GIB, 0);
     // The host has 800 MB left: the guest sees less than Android's low storage threshold.
     let host_free = 800_000_000;
-    let seen = seen_free(&space, reserve_bytes(&space, host_free));
+    let seen = seen_free(&space, room_bytes(&space, host_free), space.in_use_bytes());
     assert!(
         seen < ANDROID_LOW_STORAGE,
         "the guest still sees {seen} free"
     );
     // With the volume full, the guest may write nothing more.
-    assert_eq!(seen_free(&space, reserve_bytes(&space, 0)), 0);
-    assert_eq!(seen_free(&space, reserve_bytes(&space, HOST_MARGIN)), 0);
+    assert_eq!(
+        seen_free(&space, room_bytes(&space, 0), space.in_use_bytes()),
+        0
+    );
+    assert_eq!(
+        seen_free(
+            &space,
+            room_bytes(&space, HOST_MARGIN),
+            space.in_use_bytes()
+        ),
+        0
+    );
 }
 
 #[test]
-fn nfr9_the_reserve_follows_the_host_both_ways() {
-    let total = 1000 * GIB;
-    let space = guest(total, 900 * GIB, 0, 0);
-    let held = reserve_bytes(&space, 300 * GIB);
-    // The host frees 200 GB: the guest holds that much less.
-    let after = guest(total, 900 * GIB - held, held, 0);
-    let less = reserve_bytes(&after, 500 * GIB);
-    assert!(less + 199 * GIB < held);
-    assert!(reserve_changed(held, less));
+fn nfr9_the_grow_step_follows_the_file_system_size() {
+    // A quarter of the file system, at least 8 GiB, so a small /data grows rarely, and at
+    // most 64 GiB, so one growth never waits long.
+    assert_eq!(grow_step_bytes(0), GROW_STEP_MIN);
+    assert_eq!(grow_step_bytes(8 * GIB), GROW_STEP_MIN);
+    assert_eq!(grow_step_bytes(40 * GIB), 10 * GIB);
+    assert_eq!(grow_step_bytes(100 * GIB), 25 * GIB);
+    assert_eq!(grow_step_bytes(933 * GIB), GROW_STEP_MAX);
+    assert_eq!(GROW_STEP_MIN, 8 * GIB);
+    assert_eq!(GROW_STEP_MAX, 64 * GIB);
+    assert_eq!(GROW_BELOW, 4 * GIB);
+    // Whole mebibytes.
+    assert_eq!(grow_step_bytes(100 * GIB + 3) % MIB, 0);
+    let volume = HostVolume {
+        total_bytes: 1000 * GIB,
+        free_bytes: 400 * GIB,
+    };
+    let room = disk_room(&guest(100 * GIB, 50 * GIB, 0), &volume);
+    assert_eq!(room.volume_bytes, 1000 * GIB);
+    assert_eq!(room.room_bytes, 400 * GIB - HOST_MARGIN);
+    assert_eq!(room.grow_below_bytes, GROW_BELOW);
+    assert_eq!(room.grow_step_bytes, 25 * GIB);
 }
 
 #[test]
-fn nfr9_the_reserve_is_sent_when_it_must_grow_or_has_moved_a_step() {
-    assert!(reserve_changed(0, RESERVE_STEP));
-    assert!(reserve_changed(10 * RESERVE_STEP, 11 * RESERVE_STEP));
-    assert!(!reserve_changed(10 * RESERVE_STEP, 10 * RESERVE_STEP));
-    assert!(!reserve_changed(10 * RESERVE_STEP + MIB, 10 * RESERVE_STEP));
-    assert!(reserve_changed(10 * RESERVE_STEP, 9 * RESERVE_STEP));
+fn nfr9_the_bootconfig_carries_the_volume_and_room() {
+    // At a start the host knows its volume but not yet /data's size, so the step is the least
+    // one; the guest counts the room from what /data has in use then.
+    let volume = HostVolume {
+        total_bytes: 1_000_204_886_016,
+        free_bytes: 300 * GIB,
+    };
+    assert_eq!(DATA_SPACE_BOOTCONFIG_KEY, "androidboot.dsa.data_space");
+    assert_eq!(
+        data_space_bootconfig(&volume),
+        format!(
+            "androidboot.dsa.data_space = \"1000204886016 {} {} {}\"\n",
+            300 * GIB - HOST_MARGIN,
+            4 * GIB,
+            8 * GIB
+        )
+    );
+    // A volume with less free than the margin gives no room at all.
+    let full = HostVolume {
+        total_bytes: 500 * GIB,
+        free_bytes: 100 * MIB,
+    };
+    assert!(data_space_bootconfig(&full).contains(&format!("\"{} 0 ", 500 * GIB)));
+}
+
+#[test]
+fn nfr9_the_room_follows_the_host_both_ways() {
+    let volume = |free| HostVolume {
+        total_bytes: 1000 * GIB,
+        free_bytes: free,
+    };
+    let space = guest(20 * GIB, 8 * GIB, 0);
+    let first = disk_room(&space, &volume(300 * GIB));
+    let sent = Some((limit_bytes(&space, first.room_bytes), first));
+    // The host frees 200 GB: the guest may take that much more.
+    let more = disk_room(&space, &volume(500 * GIB));
+    assert_eq!(more.room_bytes, first.room_bytes + 200 * GIB);
+    assert!(room_changed(sent, &space, &more));
+    // The host fills 1 GB: the guest may take that much less, and is told at once.
+    let less = disk_room(&space, &volume(299 * GIB));
+    assert!(room_changed(sent, &space, &less));
+}
+
+#[test]
+fn nfr9_the_room_is_sent_when_the_limit_falls_or_rises_a_step() {
+    let volume = |free| HostVolume {
+        total_bytes: 1000 * GIB,
+        free_bytes: free,
+    };
+    let space = guest(20 * GIB, 8 * GIB, 0);
+    let first = disk_room(&space, &volume(100 * GIB));
+    assert!(room_changed(None, &space, &first));
+    let sent = Some((limit_bytes(&space, first.room_bytes), first));
+    assert!(!room_changed(sent, &space, &first));
+    // A rise of less than a step is not sent; a step is.
+    let up = disk_room(&space, &volume(100 * GIB + ROOM_STEP - MIB));
+    assert!(!room_changed(sent, &space, &up));
+    let step = disk_room(&space, &volume(100 * GIB + ROOM_STEP));
+    assert!(room_changed(sent, &space, &step));
+    // Any fall is sent.
+    let down = disk_room(&space, &volume(100 * GIB - MIB));
+    assert!(room_changed(sent, &space, &down));
+    // The guest wrote 1 GiB, which the host volume lost too: its limit stays, nothing is sent.
+    let wrote = guest(20 * GIB, 7 * GIB, 0);
+    assert!(!room_changed(
+        sent,
+        &wrote,
+        &disk_room(&wrote, &volume(99 * GIB))
+    ));
+    // /data grew to a size whose step is larger: the new step is sent.
+    let grown = guest(100 * GIB, 88 * GIB, 0);
+    assert!(room_changed(
+        sent,
+        &grown,
+        &disk_room(&grown, &volume(100 * GIB))
+    ));
 }
 
 #[test]

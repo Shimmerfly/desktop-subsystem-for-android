@@ -7,6 +7,8 @@
 //!     dsa-channeld --memory-report
 //!     dsa-channeld --page-cache-files
 //!     dsa-channeld --data-itable
+//!     dsa-channeld --data-template <host numbers>
+//!     dsa-channeld --data-space <host numbers>
 //!
 //! It reads the boot's secret from the kernel's bootconfig, connects to the host over
 //! vsock, and keeps the connection, connecting again whenever it is lost. While the host
@@ -22,7 +24,11 @@
 //! when the shell asks) and exits. With `--page-cache-files`, which the memory report runs, it
 //! only writes to standard output what the page cache holds of each file and loop device, and
 //! exits. With `--data-itable` (as root, before `/data` is mounted) it only gives back the
-//! zeroed, unused part of `/data`'s inode tables (`ext4_groups`) and exits.
+//! zeroed, unused part of `/data`'s inode tables (`ext4_groups`) and exits. With
+//! `--data-template` (as root, before `/data` is mounted) it only lays the small ext4 the image
+//! carries on a wiped `/data` partition, when the host gave its numbers for `/data`
+//! (`data_template`), and exits. With `--data-space` (at `post-fs-data`) it only hands the
+//! host's numbers for `/data` to its ext4 (`data_disk::data_space`) and exits.
 //! Messages go to standard error, which init sends to the kernel log.
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -1498,7 +1504,7 @@ mod daemon {
             last_reads = backing_after.read_kb;
             if run.written_pages() > 0 {
                 // zram's backing disk is a file on the host's volume, beside the guest's disk:
-                // what the run wrote is room /data's reserve did not count.
+                // what the run wrote is room the host's last word for /data did not count.
                 router.disk_written_elsewhere();
                 // What it wrote left zram's memory: the host hears the memory that came free,
                 // and may empty the idle VM's working set of what the run read.
@@ -1609,8 +1615,8 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn name_host_memory_apps() {}
 
-    /// Waits on /data's free space watch, which the disk thread arms a step below the free
-    /// space after each of the host's messages, and tells the host how /data stands each time
+    /// Waits on /data's free space watch, which the disk thread arms a step below the room
+    /// /data has after each of the host's messages, and tells the host how /data stands each time
     /// the kernel says Android's writes went below it. The thread sleeps in poll until then:
     /// while Android writes nothing, Doze included, it never wakes.
     fn watch_data_free_space(router: Arc<Router>) {
@@ -1925,6 +1931,25 @@ mod daemon {
                 Ok(mut device) => ext4_groups::run(Ok(&mut device), &say_line),
                 Err(e) => ext4_groups::run(Err(e), &say_line),
             };
+        }
+        if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::data_template::MODE) {
+            use dsa_guest_channeld::data_template;
+            use dsa_guest_channeld::ext4_groups::system::{Device, USERDATA};
+            // Runs before /data is mounted (dsa-channeld.rc); the open fails while it is.
+            let numbers = std::env::args().nth(2).unwrap_or_default();
+            return data_template::run(
+                &numbers,
+                || std::fs::File::open(data_template::TEMPLATE),
+                || Device::open_unmounted(USERDATA),
+                &say_line,
+            );
+        }
+        if std::env::args().nth(1).as_deref()
+            == Some(dsa_guest_channeld::data_disk::DATA_SPACE_MODE)
+        {
+            use dsa_guest_channeld::data_disk::{self, system::SystemVolume};
+            let numbers = std::env::args().nth(2).unwrap_or_default();
+            return data_disk::data_space(&mut SystemVolume::of_system(), &numbers, &say_line);
         }
         if std::env::args().nth(1).as_deref() == Some("--zram-backing") {
             return dsa_guest_channeld::zram_backing::setup(&say_line);

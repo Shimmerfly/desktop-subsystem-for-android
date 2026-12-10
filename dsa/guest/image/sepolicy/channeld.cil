@@ -271,18 +271,20 @@
 (allow dsa_channeld vendor_data_file (dir (search read open getattr write add_name remove_name)))
 (allow dsa_channeld vendor_data_file (file (create read write open getattr setattr unlink rename)))
 
-; /data's space (data_disk.rs): the daemon keeps a reserve file in /data/vendor/dsa/disk (made by
-; dsa-channeld.rc), a vendor data file the rules above let it make and write. It reads how full
-; /data is (statfs, which asks getattr of /data's file system), and grows /data online to its
-; partition with the one ioctl, EXT4_IOC_RESIZE_FS, on that file (sys_resource, above).
+; /data's space (data_disk.rs): the daemon hands the host's numbers to /data's ext4 through its
+; files in /sys/fs/ext4 (below), at boot (dsa-channeld --data-space, which init runs in this
+; domain as the system user) and after each of the host's answers. A disk from an older build
+; holds a reserve file in /data/vendor/dsa/disk (made by dsa-channeld.rc), a vendor data file the
+; rules above let it read and remove once the use limit stands in for it. It reads how full
+; /metadata is (statfs, which asks getattr of its file system).
 (allow dsa_channeld labeledfs (filesystem (getattr)))
 (allow dsa_channeld vendor_data_file (file (ioctl)))
-(allowx dsa_channeld vendor_data_file (ioctl file (0x6610)))
 ;
 ; Once for each build the daemon trims both file systems of the guest's disk (FITRIM, which
 ; asks sys_admin), so the host's disk file gives back blocks freed before they were discarded:
 ; /data through the same reserve file, and /metadata through its own folder, which it opens
 ; for that call alone, and whose blocks in use it reads (statfs, the filesystem getattr above).
+; /data is trimmed through the record of the last trim, a file the daemon makes in its folder.
 ; It records the build in /data/vendor/dsa/disk, which the vendor data rules above cover.
 ; sys_admin is in effect only around that call (dsa-channeld.rc).
 (allow dsa_channeld self (capability (sys_admin)))
@@ -296,9 +298,12 @@
 ; device itself, so it gets read and getattr on that one type, and no open, write or ioctl.
 (allow dsa_channeld userdata_block_device (blk_file (read getattr)))
 ;
-; /data's free space watch: after each of the host's messages the daemon writes a level to
-; /sys/fs/ext4/<device>/free_watch (DSA's kernel adds the file) and polls it, and the kernel
-; notifies it once Android's writes leave less free. The folder is named after /data's block
+; /data's ext4 files for the host's space, which DSA's kernel adds to /sys/fs/ext4/<device>/: the
+; daemon reads how the file system stands (used_bytes, fs_free_bytes, use_limit_bytes) and writes
+; the host's numbers (host_volume_bytes, use_limit_bytes, grow_below_bytes, grow_step_bytes). And
+; the free space watch: after each of the host's messages the daemon writes a level to
+; free_watch and polls it, and the kernel notifies it once Android's writes leave less room.
+; The files are root's, mode 0600, so the daemon opens them with dac_override (above). The folder is named after /data's block
 ; device, which the daemon finds by reading the link /sys/dev/block/<major>:<minor> (plain sysfs).
 ; The ext4 folders get a type of their own, so the daemon writes to no other sysfs file; the
 ; platform's longer path for /sys/fs/ext4/features keeps its own type.
@@ -330,7 +335,16 @@
 (allow dsa_data_itable block_device (dir (search)))
 (allow dsa_data_itable block_device (lnk_file (read getattr)))
 (allow dsa_data_itable userdata_block_device (blk_file (open read write getattr ioctl)))
-(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277)))
+(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277 0x1272)))
+;
+; A new /data made small (dsa-channeld --data-template, dsa-channeld.rc): the same helper, in
+; this domain, reads the ext4 template the vendor image carries (/vendor/etc/dsa, which the
+; platform labels vendor_configs_file under vendor_file) and lays it on a wiped /data partition,
+; after reading the partition's size (BLKGETSIZE64, 0x1272). It makes the file system's UUID
+; with getrandom, which asks for no rule.
+(allow dsa_data_itable vendor_file (dir (search)))
+(allow dsa_data_itable vendor_configs_file (dir (search)))
+(allow dsa_data_itable vendor_configs_file (file (read open getattr)))
 ;
 ; Before the helper, init replays /data's journal with /system/bin/e2fsck (dsa-channeld.rc), in
 ; the platform's fsck domain, which may already read and write userdata_block_device and search

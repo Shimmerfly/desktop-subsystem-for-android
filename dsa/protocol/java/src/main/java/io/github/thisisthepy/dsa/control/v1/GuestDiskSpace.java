@@ -6,6 +6,8 @@ package io.github.thisisthepy.dsa.control.v1;
 /**
  * <pre>
  * Guest to host, from the control daemon: how /data stands, the answer to GuestDiskSpaceQuery.
+ * The sizes are the file system's own, from its sysfs files, not statfs's, which shows the host
+ * volume's once the host has given its room.
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.GuestDiskSpace}
@@ -22,7 +24,8 @@ public  final class GuestDiskSpace extends
   private long totalBytes_;
   /**
    * <pre>
-   * The file system's size (statfs f_blocks times f_bsize).
+   * The file system's size: what it has in use, its own metadata included, and free
+   * (used_bytes plus fs_free_bytes in /sys/fs/ext4/&lt;device&gt;/). It grows as /data fills.
    * </pre>
    *
    * <code>uint64 total_bytes = 1;</code>
@@ -34,7 +37,8 @@ public  final class GuestDiskSpace extends
   }
   /**
    * <pre>
-   * The file system's size (statfs f_blocks times f_bsize).
+   * The file system's size: what it has in use, its own metadata included, and free
+   * (used_bytes plus fs_free_bytes in /sys/fs/ext4/&lt;device&gt;/). It grows as /data fills.
    * </pre>
    *
    * <code>uint64 total_bytes = 1;</code>
@@ -46,7 +50,8 @@ public  final class GuestDiskSpace extends
   }
   /**
    * <pre>
-   * The file system's size (statfs f_blocks times f_bsize).
+   * The file system's size: what it has in use, its own metadata included, and free
+   * (used_bytes plus fs_free_bytes in /sys/fs/ext4/&lt;device&gt;/). It grows as /data fills.
    * </pre>
    *
    * <code>uint64 total_bytes = 1;</code>
@@ -60,8 +65,8 @@ public  final class GuestDiskSpace extends
   private long freeBytes_;
   /**
    * <pre>
-   * Its free space no write has claimed yet (statfs f_bfree times f_bsize). What the reserve
-   * file holds is not free.
+   * Its free space no write has claimed yet (fs_free_bytes). total_bytes less this is what it
+   * has in use, which the room in GuestDiskRoom is counted from.
    * </pre>
    *
    * <code>uint64 free_bytes = 2;</code>
@@ -73,8 +78,8 @@ public  final class GuestDiskSpace extends
   }
   /**
    * <pre>
-   * Its free space no write has claimed yet (statfs f_bfree times f_bsize). What the reserve
-   * file holds is not free.
+   * Its free space no write has claimed yet (fs_free_bytes). total_bytes less this is what it
+   * has in use, which the room in GuestDiskRoom is counted from.
    * </pre>
    *
    * <code>uint64 free_bytes = 2;</code>
@@ -86,8 +91,8 @@ public  final class GuestDiskSpace extends
   }
   /**
    * <pre>
-   * Its free space no write has claimed yet (statfs f_bfree times f_bsize). What the reserve
-   * file holds is not free.
+   * Its free space no write has claimed yet (fs_free_bytes). total_bytes less this is what it
+   * has in use, which the room in GuestDiskRoom is counted from.
    * </pre>
    *
    * <code>uint64 free_bytes = 2;</code>
@@ -95,47 +100,6 @@ public  final class GuestDiskSpace extends
   private void clearFreeBytes() {
     
     freeBytes_ = 0L;
-  }
-
-  public static final int RESERVE_BYTES_FIELD_NUMBER = 3;
-  private long reserveBytes_;
-  /**
-   * <pre>
-   * What the reserve file holds now: free space on /data the guest may not use, because the
-   * host volume does not have it.
-   * </pre>
-   *
-   * <code>uint64 reserve_bytes = 3;</code>
-   * @return The reserveBytes.
-   */
-  @java.lang.Override
-  public long getReserveBytes() {
-    return reserveBytes_;
-  }
-  /**
-   * <pre>
-   * What the reserve file holds now: free space on /data the guest may not use, because the
-   * host volume does not have it.
-   * </pre>
-   *
-   * <code>uint64 reserve_bytes = 3;</code>
-   * @param value The reserveBytes to set.
-   */
-  private void setReserveBytes(long value) {
-    
-    reserveBytes_ = value;
-  }
-  /**
-   * <pre>
-   * What the reserve file holds now: free space on /data the guest may not use, because the
-   * host volume does not have it.
-   * </pre>
-   *
-   * <code>uint64 reserve_bytes = 3;</code>
-   */
-  private void clearReserveBytes() {
-    
-    reserveBytes_ = 0L;
   }
 
   public static final int UNWRITTEN_BYTES_FIELD_NUMBER = 4;
@@ -250,9 +214,9 @@ public  final class GuestDiskSpace extends
   private long usedBytes_;
   /**
    * <pre>
-   * The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
-   * guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
-   * file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+   * The ext4 blocks in use on /data and /metadata that the disk file holds: what the guest's
+   * disk file must hold at least. Each file system's own metadata (bitmaps, journal, the inode
+   * table blocks ext4 wrote) counts as well as the files.
    * </pre>
    *
    * <code>uint64 used_bytes = 6;</code>
@@ -264,9 +228,9 @@ public  final class GuestDiskSpace extends
   }
   /**
    * <pre>
-   * The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
-   * guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
-   * file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+   * The ext4 blocks in use on /data and /metadata that the disk file holds: what the guest's
+   * disk file must hold at least. Each file system's own metadata (bitmaps, journal, the inode
+   * table blocks ext4 wrote) counts as well as the files.
    * </pre>
    *
    * <code>uint64 used_bytes = 6;</code>
@@ -278,9 +242,9 @@ public  final class GuestDiskSpace extends
   }
   /**
    * <pre>
-   * The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
-   * guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
-   * file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+   * The ext4 blocks in use on /data and /metadata that the disk file holds: what the guest's
+   * disk file must hold at least. Each file system's own metadata (bitmaps, journal, the inode
+   * table blocks ext4 wrote) counts as well as the files.
    * </pre>
    *
    * <code>uint64 used_bytes = 6;</code>
@@ -374,6 +338,8 @@ public  final class GuestDiskSpace extends
   /**
    * <pre>
    * Guest to host, from the control daemon: how /data stands, the answer to GuestDiskSpaceQuery.
+   * The sizes are the file system's own, from its sysfs files, not statfs's, which shows the host
+   * volume's once the host has given its room.
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.GuestDiskSpace}
@@ -391,7 +357,8 @@ public  final class GuestDiskSpace extends
 
     /**
      * <pre>
-     * The file system's size (statfs f_blocks times f_bsize).
+     * The file system's size: what it has in use, its own metadata included, and free
+     * (used_bytes plus fs_free_bytes in /sys/fs/ext4/&lt;device&gt;/). It grows as /data fills.
      * </pre>
      *
      * <code>uint64 total_bytes = 1;</code>
@@ -403,7 +370,8 @@ public  final class GuestDiskSpace extends
     }
     /**
      * <pre>
-     * The file system's size (statfs f_blocks times f_bsize).
+     * The file system's size: what it has in use, its own metadata included, and free
+     * (used_bytes plus fs_free_bytes in /sys/fs/ext4/&lt;device&gt;/). It grows as /data fills.
      * </pre>
      *
      * <code>uint64 total_bytes = 1;</code>
@@ -417,7 +385,8 @@ public  final class GuestDiskSpace extends
     }
     /**
      * <pre>
-     * The file system's size (statfs f_blocks times f_bsize).
+     * The file system's size: what it has in use, its own metadata included, and free
+     * (used_bytes plus fs_free_bytes in /sys/fs/ext4/&lt;device&gt;/). It grows as /data fills.
      * </pre>
      *
      * <code>uint64 total_bytes = 1;</code>
@@ -431,8 +400,8 @@ public  final class GuestDiskSpace extends
 
     /**
      * <pre>
-     * Its free space no write has claimed yet (statfs f_bfree times f_bsize). What the reserve
-     * file holds is not free.
+     * Its free space no write has claimed yet (fs_free_bytes). total_bytes less this is what it
+     * has in use, which the room in GuestDiskRoom is counted from.
      * </pre>
      *
      * <code>uint64 free_bytes = 2;</code>
@@ -444,8 +413,8 @@ public  final class GuestDiskSpace extends
     }
     /**
      * <pre>
-     * Its free space no write has claimed yet (statfs f_bfree times f_bsize). What the reserve
-     * file holds is not free.
+     * Its free space no write has claimed yet (fs_free_bytes). total_bytes less this is what it
+     * has in use, which the room in GuestDiskRoom is counted from.
      * </pre>
      *
      * <code>uint64 free_bytes = 2;</code>
@@ -459,8 +428,8 @@ public  final class GuestDiskSpace extends
     }
     /**
      * <pre>
-     * Its free space no write has claimed yet (statfs f_bfree times f_bsize). What the reserve
-     * file holds is not free.
+     * Its free space no write has claimed yet (fs_free_bytes). total_bytes less this is what it
+     * has in use, which the room in GuestDiskRoom is counted from.
      * </pre>
      *
      * <code>uint64 free_bytes = 2;</code>
@@ -469,49 +438,6 @@ public  final class GuestDiskSpace extends
     public Builder clearFreeBytes() {
       copyOnWrite();
       instance.clearFreeBytes();
-      return this;
-    }
-
-    /**
-     * <pre>
-     * What the reserve file holds now: free space on /data the guest may not use, because the
-     * host volume does not have it.
-     * </pre>
-     *
-     * <code>uint64 reserve_bytes = 3;</code>
-     * @return The reserveBytes.
-     */
-    @java.lang.Override
-    public long getReserveBytes() {
-      return instance.getReserveBytes();
-    }
-    /**
-     * <pre>
-     * What the reserve file holds now: free space on /data the guest may not use, because the
-     * host volume does not have it.
-     * </pre>
-     *
-     * <code>uint64 reserve_bytes = 3;</code>
-     * @param value The reserveBytes to set.
-     * @return This builder for chaining.
-     */
-    public Builder setReserveBytes(long value) {
-      copyOnWrite();
-      instance.setReserveBytes(value);
-      return this;
-    }
-    /**
-     * <pre>
-     * What the reserve file holds now: free space on /data the guest may not use, because the
-     * host volume does not have it.
-     * </pre>
-     *
-     * <code>uint64 reserve_bytes = 3;</code>
-     * @return This builder for chaining.
-     */
-    public Builder clearReserveBytes() {
-      copyOnWrite();
-      instance.clearReserveBytes();
       return this;
     }
 
@@ -629,9 +555,9 @@ public  final class GuestDiskSpace extends
 
     /**
      * <pre>
-     * The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
-     * guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
-     * file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+     * The ext4 blocks in use on /data and /metadata that the disk file holds: what the guest's
+     * disk file must hold at least. Each file system's own metadata (bitmaps, journal, the inode
+     * table blocks ext4 wrote) counts as well as the files.
      * </pre>
      *
      * <code>uint64 used_bytes = 6;</code>
@@ -643,9 +569,9 @@ public  final class GuestDiskSpace extends
     }
     /**
      * <pre>
-     * The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
-     * guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
-     * file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+     * The ext4 blocks in use on /data and /metadata that the disk file holds: what the guest's
+     * disk file must hold at least. Each file system's own metadata (bitmaps, journal, the inode
+     * table blocks ext4 wrote) counts as well as the files.
      * </pre>
      *
      * <code>uint64 used_bytes = 6;</code>
@@ -659,9 +585,9 @@ public  final class GuestDiskSpace extends
     }
     /**
      * <pre>
-     * The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
-     * guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
-     * file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+     * The ext4 blocks in use on /data and /metadata that the disk file holds: what the guest's
+     * disk file must hold at least. Each file system's own metadata (bitmaps, journal, the inode
+     * table blocks ext4 wrote) counts as well as the files.
      * </pre>
      *
      * <code>uint64 used_bytes = 6;</code>
@@ -691,14 +617,13 @@ public  final class GuestDiskSpace extends
           java.lang.Object[] objects = new java.lang.Object[] {
             "totalBytes_",
             "freeBytes_",
-            "reserveBytes_",
             "unwrittenBytes_",
             "error_",
             "usedBytes_",
           };
           java.lang.String info =
-              "\u0000\u0006\u0000\u0000\u0001\u0006\u0006\u0000\u0000\u0000\u0001\u0003\u0002\u0003" +
-              "\u0003\u0003\u0004\u0003\u0005\u0208\u0006\u0003";
+              "\u0000\u0005\u0000\u0000\u0001\u0006\u0005\u0000\u0000\u0000\u0001\u0003\u0002\u0003" +
+              "\u0004\u0003\u0005\u0208\u0006\u0003";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

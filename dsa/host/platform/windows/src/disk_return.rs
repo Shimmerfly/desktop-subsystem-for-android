@@ -554,9 +554,8 @@ pub fn held_bytes(file: &Path) -> Result<u64, String> {
 
 /// Gets the user's disk `disk` ready for a boot, before the VM opens it: sparse where the host
 /// attaches sparse disk files (`sparse`), grown to its volume, and its partition table fitted
-/// to its size. Returns the size of `/data`'s partition, zero when it is not known. Waits for a
-/// compaction of the disk that is still running.
-pub fn prepare_data_disk(disk: &Path, sparse: bool) -> Result<u64, String> {
+/// to its size. Waits for a compaction of the disk that is still running.
+pub fn prepare_data_disk(disk: &Path, sparse: bool) -> Result<(), String> {
     Compactions::global().wait(disk);
     if sparse {
         make_sparse(disk)?;
@@ -569,8 +568,8 @@ pub fn prepare_data_disk(disk: &Path, sparse: bool) -> Result<u64, String> {
     if let Some(to) = plan.grow_to {
         resize(disk, to)?;
         eprintln!(
-            "disk: {} grew from {} to {} MiB, the size of its volume, so Android sees the \
-             volume's space; it takes no more of the volume than before",
+            "disk: {} grew from {} to {} MiB, the size of its volume, so /data can grow \
+             as far as the volume; it takes no more of the volume than before",
             disk.display(),
             size >> 20,
             to >> 20
@@ -584,9 +583,8 @@ pub fn prepare_data_disk(disk: &Path, sparse: bool) -> Result<u64, String> {
             disk.display(),
             partition >> 20
         );
-        return Ok(partition);
     }
-    Ok(fitted.map_or(0, |(_, partition)| partition))
+    Ok(())
 }
 
 /// The disks being compacted, which a start waits for: the VM cannot open a disk being

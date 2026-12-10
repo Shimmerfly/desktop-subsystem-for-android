@@ -453,9 +453,9 @@ extern GoogleDeviceIdQueryDefaultTypeInternal _GoogleDeviceIdQuery_default_insta
 class GuestBoot;
 struct GuestBootDefaultTypeInternal;
 extern GuestBootDefaultTypeInternal _GuestBoot_default_instance_;
-class GuestDiskReserve;
-struct GuestDiskReserveDefaultTypeInternal;
-extern GuestDiskReserveDefaultTypeInternal _GuestDiskReserve_default_instance_;
+class GuestDiskRoom;
+struct GuestDiskRoomDefaultTypeInternal;
+extern GuestDiskRoomDefaultTypeInternal _GuestDiskRoom_default_instance_;
 class GuestDiskSpace;
 struct GuestDiskSpaceDefaultTypeInternal;
 extern GuestDiskSpaceDefaultTypeInternal _GuestDiskSpace_default_instance_;
@@ -1058,7 +1058,7 @@ template<> ::dsa::control::v1::GetWidgetPreviews* Arena::CreateMaybeMessage<::ds
 template<> ::dsa::control::v1::GoogleDeviceId* Arena::CreateMaybeMessage<::dsa::control::v1::GoogleDeviceId>(Arena*);
 template<> ::dsa::control::v1::GoogleDeviceIdQuery* Arena::CreateMaybeMessage<::dsa::control::v1::GoogleDeviceIdQuery>(Arena*);
 template<> ::dsa::control::v1::GuestBoot* Arena::CreateMaybeMessage<::dsa::control::v1::GuestBoot>(Arena*);
-template<> ::dsa::control::v1::GuestDiskReserve* Arena::CreateMaybeMessage<::dsa::control::v1::GuestDiskReserve>(Arena*);
+template<> ::dsa::control::v1::GuestDiskRoom* Arena::CreateMaybeMessage<::dsa::control::v1::GuestDiskRoom>(Arena*);
 template<> ::dsa::control::v1::GuestDiskSpace* Arena::CreateMaybeMessage<::dsa::control::v1::GuestDiskSpace>(Arena*);
 template<> ::dsa::control::v1::GuestDiskSpaceQuery* Arena::CreateMaybeMessage<::dsa::control::v1::GuestDiskSpaceQuery>(Arena*);
 template<> ::dsa::control::v1::GuestMemory* Arena::CreateMaybeMessage<::dsa::control::v1::GuestMemory>(Arena*);
@@ -12681,7 +12681,6 @@ class GuestDiskSpace final :
     kErrorFieldNumber = 5,
     kTotalBytesFieldNumber = 1,
     kFreeBytesFieldNumber = 2,
-    kReserveBytesFieldNumber = 3,
     kUnwrittenBytesFieldNumber = 4,
     kUsedBytesFieldNumber = 6,
   };
@@ -12717,15 +12716,6 @@ class GuestDiskSpace final :
   void _internal_set_free_bytes(uint64_t value);
   public:
 
-  // uint64 reserve_bytes = 3;
-  void clear_reserve_bytes();
-  uint64_t reserve_bytes() const;
-  void set_reserve_bytes(uint64_t value);
-  private:
-  uint64_t _internal_reserve_bytes() const;
-  void _internal_set_reserve_bytes(uint64_t value);
-  public:
-
   // uint64 unwritten_bytes = 4;
   void clear_unwritten_bytes();
   uint64_t unwritten_bytes() const;
@@ -12755,7 +12745,6 @@ class GuestDiskSpace final :
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr error_;
     uint64_t total_bytes_;
     uint64_t free_bytes_;
-    uint64_t reserve_bytes_;
     uint64_t unwritten_bytes_;
     uint64_t used_bytes_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
@@ -12765,24 +12754,24 @@ class GuestDiskSpace final :
 };
 // -------------------------------------------------------------------
 
-class GuestDiskReserve final :
-    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.GuestDiskReserve) */ {
+class GuestDiskRoom final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.GuestDiskRoom) */ {
  public:
-  inline GuestDiskReserve() : GuestDiskReserve(nullptr) {}
-  ~GuestDiskReserve() override;
-  explicit PROTOBUF_CONSTEXPR GuestDiskReserve(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+  inline GuestDiskRoom() : GuestDiskRoom(nullptr) {}
+  ~GuestDiskRoom() override;
+  explicit PROTOBUF_CONSTEXPR GuestDiskRoom(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
 
-  GuestDiskReserve(const GuestDiskReserve& from);
-  GuestDiskReserve(GuestDiskReserve&& from) noexcept
-    : GuestDiskReserve() {
+  GuestDiskRoom(const GuestDiskRoom& from);
+  GuestDiskRoom(GuestDiskRoom&& from) noexcept
+    : GuestDiskRoom() {
     *this = ::std::move(from);
   }
 
-  inline GuestDiskReserve& operator=(const GuestDiskReserve& from) {
+  inline GuestDiskRoom& operator=(const GuestDiskRoom& from) {
     CopyFrom(from);
     return *this;
   }
-  inline GuestDiskReserve& operator=(GuestDiskReserve&& from) noexcept {
+  inline GuestDiskRoom& operator=(GuestDiskRoom&& from) noexcept {
     if (this == &from) return *this;
     if (GetOwningArena() == from.GetOwningArena()
   #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
@@ -12796,20 +12785,20 @@ class GuestDiskReserve final :
     return *this;
   }
 
-  static const GuestDiskReserve& default_instance() {
+  static const GuestDiskRoom& default_instance() {
     return *internal_default_instance();
   }
-  static inline const GuestDiskReserve* internal_default_instance() {
-    return reinterpret_cast<const GuestDiskReserve*>(
-               &_GuestDiskReserve_default_instance_);
+  static inline const GuestDiskRoom* internal_default_instance() {
+    return reinterpret_cast<const GuestDiskRoom*>(
+               &_GuestDiskRoom_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
     63;
 
-  friend void swap(GuestDiskReserve& a, GuestDiskReserve& b) {
+  friend void swap(GuestDiskRoom& a, GuestDiskRoom& b) {
     a.Swap(&b);
   }
-  inline void Swap(GuestDiskReserve* other) {
+  inline void Swap(GuestDiskRoom* other) {
     if (other == this) return;
   #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
     if (GetOwningArena() != nullptr &&
@@ -12822,7 +12811,7 @@ class GuestDiskReserve final :
       ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
     }
   }
-  void UnsafeArenaSwap(GuestDiskReserve* other) {
+  void UnsafeArenaSwap(GuestDiskRoom* other) {
     if (other == this) return;
     GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
     InternalSwap(other);
@@ -12830,12 +12819,12 @@ class GuestDiskReserve final :
 
   // implements Message ----------------------------------------------
 
-  GuestDiskReserve* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
-    return CreateMaybeMessage<GuestDiskReserve>(arena);
+  GuestDiskRoom* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<GuestDiskRoom>(arena);
   }
   void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
-  void CopyFrom(const GuestDiskReserve& from);
-  void MergeFrom(const GuestDiskReserve& from);
+  void CopyFrom(const GuestDiskRoom& from);
+  void MergeFrom(const GuestDiskRoom& from);
   PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
   bool IsInitialized() const final;
 
@@ -12849,15 +12838,15 @@ class GuestDiskReserve final :
   void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
   void SharedDtor();
   void SetCachedSize(int size) const;
-  void InternalSwap(GuestDiskReserve* other);
+  void InternalSwap(GuestDiskRoom* other);
 
   private:
   friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
   static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
-    return "dsa.control.v1.GuestDiskReserve";
+    return "dsa.control.v1.GuestDiskRoom";
   }
   protected:
-  explicit GuestDiskReserve(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+  explicit GuestDiskRoom(::PROTOBUF_NAMESPACE_ID::Arena* arena,
                        bool is_message_owned = false);
   public:
 
@@ -12868,28 +12857,48 @@ class GuestDiskReserve final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kReserveBytesFieldNumber = 1,
-    kDataPartitionBytesFieldNumber = 2,
+    kVolumeBytesFieldNumber = 1,
+    kRoomBytesFieldNumber = 2,
+    kGrowBelowBytesFieldNumber = 3,
+    kGrowStepBytesFieldNumber = 4,
   };
-  // uint64 reserve_bytes = 1;
-  void clear_reserve_bytes();
-  uint64_t reserve_bytes() const;
-  void set_reserve_bytes(uint64_t value);
+  // uint64 volume_bytes = 1;
+  void clear_volume_bytes();
+  uint64_t volume_bytes() const;
+  void set_volume_bytes(uint64_t value);
   private:
-  uint64_t _internal_reserve_bytes() const;
-  void _internal_set_reserve_bytes(uint64_t value);
+  uint64_t _internal_volume_bytes() const;
+  void _internal_set_volume_bytes(uint64_t value);
   public:
 
-  // uint64 data_partition_bytes = 2;
-  void clear_data_partition_bytes();
-  uint64_t data_partition_bytes() const;
-  void set_data_partition_bytes(uint64_t value);
+  // uint64 room_bytes = 2;
+  void clear_room_bytes();
+  uint64_t room_bytes() const;
+  void set_room_bytes(uint64_t value);
   private:
-  uint64_t _internal_data_partition_bytes() const;
-  void _internal_set_data_partition_bytes(uint64_t value);
+  uint64_t _internal_room_bytes() const;
+  void _internal_set_room_bytes(uint64_t value);
   public:
 
-  // @@protoc_insertion_point(class_scope:dsa.control.v1.GuestDiskReserve)
+  // uint64 grow_below_bytes = 3;
+  void clear_grow_below_bytes();
+  uint64_t grow_below_bytes() const;
+  void set_grow_below_bytes(uint64_t value);
+  private:
+  uint64_t _internal_grow_below_bytes() const;
+  void _internal_set_grow_below_bytes(uint64_t value);
+  public:
+
+  // uint64 grow_step_bytes = 4;
+  void clear_grow_step_bytes();
+  uint64_t grow_step_bytes() const;
+  void set_grow_step_bytes(uint64_t value);
+  private:
+  uint64_t _internal_grow_step_bytes() const;
+  void _internal_set_grow_step_bytes(uint64_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.GuestDiskRoom)
  private:
   class _Internal;
 
@@ -12897,8 +12906,10 @@ class GuestDiskReserve final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    uint64_t reserve_bytes_;
-    uint64_t data_partition_bytes_;
+    uint64_t volume_bytes_;
+    uint64_t room_bytes_;
+    uint64_t grow_below_bytes_;
+    uint64_t grow_step_bytes_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -51222,7 +51233,7 @@ class Envelope final :
     kBluetoothLinkParameters = 829,
     kGuestDiskSpaceQuery = 830,
     kGuestDiskSpace = 831,
-    kGuestDiskReserve = 832,
+    kGuestDiskRoom = 832,
     kDevicePortListening = 833,
     BODY_NOT_SET = 0,
   };
@@ -51550,7 +51561,7 @@ class Envelope final :
     kBluetoothLinkParametersFieldNumber = 829,
     kGuestDiskSpaceQueryFieldNumber = 830,
     kGuestDiskSpaceFieldNumber = 831,
-    kGuestDiskReserveFieldNumber = 832,
+    kGuestDiskRoomFieldNumber = 832,
     kDevicePortListeningFieldNumber = 833,
   };
   // .dsa.control.v1.Hello hello = 1;
@@ -56125,23 +56136,23 @@ class Envelope final :
       ::dsa::control::v1::GuestDiskSpace* guest_disk_space);
   ::dsa::control::v1::GuestDiskSpace* unsafe_arena_release_guest_disk_space();
 
-  // .dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;
-  bool has_guest_disk_reserve() const;
+  // .dsa.control.v1.GuestDiskRoom guest_disk_room = 832;
+  bool has_guest_disk_room() const;
   private:
-  bool _internal_has_guest_disk_reserve() const;
+  bool _internal_has_guest_disk_room() const;
   public:
-  void clear_guest_disk_reserve();
-  const ::dsa::control::v1::GuestDiskReserve& guest_disk_reserve() const;
-  PROTOBUF_NODISCARD ::dsa::control::v1::GuestDiskReserve* release_guest_disk_reserve();
-  ::dsa::control::v1::GuestDiskReserve* mutable_guest_disk_reserve();
-  void set_allocated_guest_disk_reserve(::dsa::control::v1::GuestDiskReserve* guest_disk_reserve);
+  void clear_guest_disk_room();
+  const ::dsa::control::v1::GuestDiskRoom& guest_disk_room() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::GuestDiskRoom* release_guest_disk_room();
+  ::dsa::control::v1::GuestDiskRoom* mutable_guest_disk_room();
+  void set_allocated_guest_disk_room(::dsa::control::v1::GuestDiskRoom* guest_disk_room);
   private:
-  const ::dsa::control::v1::GuestDiskReserve& _internal_guest_disk_reserve() const;
-  ::dsa::control::v1::GuestDiskReserve* _internal_mutable_guest_disk_reserve();
+  const ::dsa::control::v1::GuestDiskRoom& _internal_guest_disk_room() const;
+  ::dsa::control::v1::GuestDiskRoom* _internal_mutable_guest_disk_room();
   public:
-  void unsafe_arena_set_allocated_guest_disk_reserve(
-      ::dsa::control::v1::GuestDiskReserve* guest_disk_reserve);
-  ::dsa::control::v1::GuestDiskReserve* unsafe_arena_release_guest_disk_reserve();
+  void unsafe_arena_set_allocated_guest_disk_room(
+      ::dsa::control::v1::GuestDiskRoom* guest_disk_room);
+  ::dsa::control::v1::GuestDiskRoom* unsafe_arena_release_guest_disk_room();
 
   // .dsa.control.v1.DevicePortListening device_port_listening = 833;
   bool has_device_port_listening() const;
@@ -56420,7 +56431,7 @@ class Envelope final :
   void set_has_bluetooth_link_parameters();
   void set_has_guest_disk_space_query();
   void set_has_guest_disk_space();
-  void set_has_guest_disk_reserve();
+  void set_has_guest_disk_room();
   void set_has_device_port_listening();
 
   inline bool has_body() const;
@@ -56687,7 +56698,7 @@ class Envelope final :
       ::dsa::control::v1::BluetoothLinkParameters* bluetooth_link_parameters_;
       ::dsa::control::v1::GuestDiskSpaceQuery* guest_disk_space_query_;
       ::dsa::control::v1::GuestDiskSpace* guest_disk_space_;
-      ::dsa::control::v1::GuestDiskReserve* guest_disk_reserve_;
+      ::dsa::control::v1::GuestDiskRoom* guest_disk_room_;
       ::dsa::control::v1::DevicePortListening* device_port_listening_;
     } body_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
@@ -63463,26 +63474,6 @@ inline void GuestDiskSpace::set_free_bytes(uint64_t value) {
   // @@protoc_insertion_point(field_set:dsa.control.v1.GuestDiskSpace.free_bytes)
 }
 
-// uint64 reserve_bytes = 3;
-inline void GuestDiskSpace::clear_reserve_bytes() {
-  _impl_.reserve_bytes_ = uint64_t{0u};
-}
-inline uint64_t GuestDiskSpace::_internal_reserve_bytes() const {
-  return _impl_.reserve_bytes_;
-}
-inline uint64_t GuestDiskSpace::reserve_bytes() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestDiskSpace.reserve_bytes)
-  return _internal_reserve_bytes();
-}
-inline void GuestDiskSpace::_internal_set_reserve_bytes(uint64_t value) {
-  
-  _impl_.reserve_bytes_ = value;
-}
-inline void GuestDiskSpace::set_reserve_bytes(uint64_t value) {
-  _internal_set_reserve_bytes(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestDiskSpace.reserve_bytes)
-}
-
 // uint64 unwritten_bytes = 4;
 inline void GuestDiskSpace::clear_unwritten_bytes() {
   _impl_.unwritten_bytes_ = uint64_t{0u};
@@ -63575,46 +63566,86 @@ inline void GuestDiskSpace::set_used_bytes(uint64_t value) {
 
 // -------------------------------------------------------------------
 
-// GuestDiskReserve
+// GuestDiskRoom
 
-// uint64 reserve_bytes = 1;
-inline void GuestDiskReserve::clear_reserve_bytes() {
-  _impl_.reserve_bytes_ = uint64_t{0u};
+// uint64 volume_bytes = 1;
+inline void GuestDiskRoom::clear_volume_bytes() {
+  _impl_.volume_bytes_ = uint64_t{0u};
 }
-inline uint64_t GuestDiskReserve::_internal_reserve_bytes() const {
-  return _impl_.reserve_bytes_;
+inline uint64_t GuestDiskRoom::_internal_volume_bytes() const {
+  return _impl_.volume_bytes_;
 }
-inline uint64_t GuestDiskReserve::reserve_bytes() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestDiskReserve.reserve_bytes)
-  return _internal_reserve_bytes();
+inline uint64_t GuestDiskRoom::volume_bytes() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestDiskRoom.volume_bytes)
+  return _internal_volume_bytes();
 }
-inline void GuestDiskReserve::_internal_set_reserve_bytes(uint64_t value) {
+inline void GuestDiskRoom::_internal_set_volume_bytes(uint64_t value) {
   
-  _impl_.reserve_bytes_ = value;
+  _impl_.volume_bytes_ = value;
 }
-inline void GuestDiskReserve::set_reserve_bytes(uint64_t value) {
-  _internal_set_reserve_bytes(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestDiskReserve.reserve_bytes)
+inline void GuestDiskRoom::set_volume_bytes(uint64_t value) {
+  _internal_set_volume_bytes(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestDiskRoom.volume_bytes)
 }
 
-// uint64 data_partition_bytes = 2;
-inline void GuestDiskReserve::clear_data_partition_bytes() {
-  _impl_.data_partition_bytes_ = uint64_t{0u};
+// uint64 room_bytes = 2;
+inline void GuestDiskRoom::clear_room_bytes() {
+  _impl_.room_bytes_ = uint64_t{0u};
 }
-inline uint64_t GuestDiskReserve::_internal_data_partition_bytes() const {
-  return _impl_.data_partition_bytes_;
+inline uint64_t GuestDiskRoom::_internal_room_bytes() const {
+  return _impl_.room_bytes_;
 }
-inline uint64_t GuestDiskReserve::data_partition_bytes() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestDiskReserve.data_partition_bytes)
-  return _internal_data_partition_bytes();
+inline uint64_t GuestDiskRoom::room_bytes() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestDiskRoom.room_bytes)
+  return _internal_room_bytes();
 }
-inline void GuestDiskReserve::_internal_set_data_partition_bytes(uint64_t value) {
+inline void GuestDiskRoom::_internal_set_room_bytes(uint64_t value) {
   
-  _impl_.data_partition_bytes_ = value;
+  _impl_.room_bytes_ = value;
 }
-inline void GuestDiskReserve::set_data_partition_bytes(uint64_t value) {
-  _internal_set_data_partition_bytes(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestDiskReserve.data_partition_bytes)
+inline void GuestDiskRoom::set_room_bytes(uint64_t value) {
+  _internal_set_room_bytes(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestDiskRoom.room_bytes)
+}
+
+// uint64 grow_below_bytes = 3;
+inline void GuestDiskRoom::clear_grow_below_bytes() {
+  _impl_.grow_below_bytes_ = uint64_t{0u};
+}
+inline uint64_t GuestDiskRoom::_internal_grow_below_bytes() const {
+  return _impl_.grow_below_bytes_;
+}
+inline uint64_t GuestDiskRoom::grow_below_bytes() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestDiskRoom.grow_below_bytes)
+  return _internal_grow_below_bytes();
+}
+inline void GuestDiskRoom::_internal_set_grow_below_bytes(uint64_t value) {
+  
+  _impl_.grow_below_bytes_ = value;
+}
+inline void GuestDiskRoom::set_grow_below_bytes(uint64_t value) {
+  _internal_set_grow_below_bytes(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestDiskRoom.grow_below_bytes)
+}
+
+// uint64 grow_step_bytes = 4;
+inline void GuestDiskRoom::clear_grow_step_bytes() {
+  _impl_.grow_step_bytes_ = uint64_t{0u};
+}
+inline uint64_t GuestDiskRoom::_internal_grow_step_bytes() const {
+  return _impl_.grow_step_bytes_;
+}
+inline uint64_t GuestDiskRoom::grow_step_bytes() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestDiskRoom.grow_step_bytes)
+  return _internal_grow_step_bytes();
+}
+inline void GuestDiskRoom::_internal_set_grow_step_bytes(uint64_t value) {
+  
+  _impl_.grow_step_bytes_ = value;
+}
+inline void GuestDiskRoom::set_grow_step_bytes(uint64_t value) {
+  _internal_set_grow_step_bytes(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestDiskRoom.grow_step_bytes)
 }
 
 // -------------------------------------------------------------------
@@ -108976,77 +109007,77 @@ inline ::dsa::control::v1::GuestDiskSpace* Envelope::mutable_guest_disk_space() 
   return _msg;
 }
 
-// .dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;
-inline bool Envelope::_internal_has_guest_disk_reserve() const {
-  return body_case() == kGuestDiskReserve;
+// .dsa.control.v1.GuestDiskRoom guest_disk_room = 832;
+inline bool Envelope::_internal_has_guest_disk_room() const {
+  return body_case() == kGuestDiskRoom;
 }
-inline bool Envelope::has_guest_disk_reserve() const {
-  return _internal_has_guest_disk_reserve();
+inline bool Envelope::has_guest_disk_room() const {
+  return _internal_has_guest_disk_room();
 }
-inline void Envelope::set_has_guest_disk_reserve() {
-  _impl_._oneof_case_[0] = kGuestDiskReserve;
+inline void Envelope::set_has_guest_disk_room() {
+  _impl_._oneof_case_[0] = kGuestDiskRoom;
 }
-inline void Envelope::clear_guest_disk_reserve() {
-  if (_internal_has_guest_disk_reserve()) {
+inline void Envelope::clear_guest_disk_room() {
+  if (_internal_has_guest_disk_room()) {
     if (GetArenaForAllocation() == nullptr) {
-      delete _impl_.body_.guest_disk_reserve_;
+      delete _impl_.body_.guest_disk_room_;
     }
     clear_has_body();
   }
 }
-inline ::dsa::control::v1::GuestDiskReserve* Envelope::release_guest_disk_reserve() {
-  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.guest_disk_reserve)
-  if (_internal_has_guest_disk_reserve()) {
+inline ::dsa::control::v1::GuestDiskRoom* Envelope::release_guest_disk_room() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.guest_disk_room)
+  if (_internal_has_guest_disk_room()) {
     clear_has_body();
-    ::dsa::control::v1::GuestDiskReserve* temp = _impl_.body_.guest_disk_reserve_;
+    ::dsa::control::v1::GuestDiskRoom* temp = _impl_.body_.guest_disk_room_;
     if (GetArenaForAllocation() != nullptr) {
       temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
     }
-    _impl_.body_.guest_disk_reserve_ = nullptr;
+    _impl_.body_.guest_disk_room_ = nullptr;
     return temp;
   } else {
     return nullptr;
   }
 }
-inline const ::dsa::control::v1::GuestDiskReserve& Envelope::_internal_guest_disk_reserve() const {
-  return _internal_has_guest_disk_reserve()
-      ? *_impl_.body_.guest_disk_reserve_
-      : reinterpret_cast< ::dsa::control::v1::GuestDiskReserve&>(::dsa::control::v1::_GuestDiskReserve_default_instance_);
+inline const ::dsa::control::v1::GuestDiskRoom& Envelope::_internal_guest_disk_room() const {
+  return _internal_has_guest_disk_room()
+      ? *_impl_.body_.guest_disk_room_
+      : reinterpret_cast< ::dsa::control::v1::GuestDiskRoom&>(::dsa::control::v1::_GuestDiskRoom_default_instance_);
 }
-inline const ::dsa::control::v1::GuestDiskReserve& Envelope::guest_disk_reserve() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.guest_disk_reserve)
-  return _internal_guest_disk_reserve();
+inline const ::dsa::control::v1::GuestDiskRoom& Envelope::guest_disk_room() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.guest_disk_room)
+  return _internal_guest_disk_room();
 }
-inline ::dsa::control::v1::GuestDiskReserve* Envelope::unsafe_arena_release_guest_disk_reserve() {
-  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.guest_disk_reserve)
-  if (_internal_has_guest_disk_reserve()) {
+inline ::dsa::control::v1::GuestDiskRoom* Envelope::unsafe_arena_release_guest_disk_room() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.guest_disk_room)
+  if (_internal_has_guest_disk_room()) {
     clear_has_body();
-    ::dsa::control::v1::GuestDiskReserve* temp = _impl_.body_.guest_disk_reserve_;
-    _impl_.body_.guest_disk_reserve_ = nullptr;
+    ::dsa::control::v1::GuestDiskRoom* temp = _impl_.body_.guest_disk_room_;
+    _impl_.body_.guest_disk_room_ = nullptr;
     return temp;
   } else {
     return nullptr;
   }
 }
-inline void Envelope::unsafe_arena_set_allocated_guest_disk_reserve(::dsa::control::v1::GuestDiskReserve* guest_disk_reserve) {
+inline void Envelope::unsafe_arena_set_allocated_guest_disk_room(::dsa::control::v1::GuestDiskRoom* guest_disk_room) {
   clear_body();
-  if (guest_disk_reserve) {
-    set_has_guest_disk_reserve();
-    _impl_.body_.guest_disk_reserve_ = guest_disk_reserve;
+  if (guest_disk_room) {
+    set_has_guest_disk_room();
+    _impl_.body_.guest_disk_room_ = guest_disk_room;
   }
-  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.guest_disk_reserve)
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.guest_disk_room)
 }
-inline ::dsa::control::v1::GuestDiskReserve* Envelope::_internal_mutable_guest_disk_reserve() {
-  if (!_internal_has_guest_disk_reserve()) {
+inline ::dsa::control::v1::GuestDiskRoom* Envelope::_internal_mutable_guest_disk_room() {
+  if (!_internal_has_guest_disk_room()) {
     clear_body();
-    set_has_guest_disk_reserve();
-    _impl_.body_.guest_disk_reserve_ = CreateMaybeMessage< ::dsa::control::v1::GuestDiskReserve >(GetArenaForAllocation());
+    set_has_guest_disk_room();
+    _impl_.body_.guest_disk_room_ = CreateMaybeMessage< ::dsa::control::v1::GuestDiskRoom >(GetArenaForAllocation());
   }
-  return _impl_.body_.guest_disk_reserve_;
+  return _impl_.body_.guest_disk_room_;
 }
-inline ::dsa::control::v1::GuestDiskReserve* Envelope::mutable_guest_disk_reserve() {
-  ::dsa::control::v1::GuestDiskReserve* _msg = _internal_mutable_guest_disk_reserve();
-  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.guest_disk_reserve)
+inline ::dsa::control::v1::GuestDiskRoom* Envelope::mutable_guest_disk_room() {
+  ::dsa::control::v1::GuestDiskRoom* _msg = _internal_mutable_guest_disk_room();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.guest_disk_room)
   return _msg;
 }
 

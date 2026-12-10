@@ -48,7 +48,7 @@ use dsa_protocol::control::{
     VideoPacket,
 };
 use dsa_protocol::control::{
-    DevicePortListening, GuestDiskReserve, GuestDiskSpace, GuestDiskSpaceQuery,
+    DevicePortListening, GuestDiskRoom, GuestDiskSpace, GuestDiskSpaceQuery,
 };
 use dsa_protocol::control::{GuestSharedMemory, VideoSlotReturned};
 use dsa_protocol::control::{NotificationButton, NotificationButtonClicked};
@@ -1127,7 +1127,6 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             wrap(Body::GuestDiskSpace(GuestDiskSpace {
                 total_bytes: 1 << 40,
                 free_bytes: 500 << 30,
-                reserve_bytes: 200 << 30,
                 unwritten_bytes: 64 << 20,
                 error: String::new(),
                 used_bytes: 12 << 30,
@@ -1141,10 +1140,12 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             })),
         ),
         (
-            "guest_disk_reserve",
-            wrap(Body::GuestDiskReserve(GuestDiskReserve {
-                reserve_bytes: 200 << 30,
-                data_partition_bytes: (1 << 40) + (4 << 20),
+            "guest_disk_room",
+            wrap(Body::GuestDiskRoom(GuestDiskRoom {
+                volume_bytes: 1 << 40,
+                room_bytes: 300 << 30,
+                grow_below_bytes: 4 << 30,
+                grow_step_bytes: 64 << 30,
             })),
         ),
         (

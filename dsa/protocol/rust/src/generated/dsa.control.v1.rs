@@ -1183,25 +1183,24 @@ pub struct HostSleep {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestSleepReady {}
 /// Host to guest, to the control daemon: asks how full /data is now, answered with
-/// GuestDiskSpace. /data is as large as the host volume that holds the guest's disk file, and the
-/// guest may write only what that volume still has free; the host asks when its volume's free
-/// space has moved since the last answer, and once after the daemon connects.
+/// GuestDiskSpace. Android sees /data as large as the host volume that holds the guest's disk
+/// file, and the guest may write only what that volume still has free; the host asks when its
+/// volume's free space has moved since the last answer, and once after the daemon connects.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestDiskSpaceQuery {}
 /// Guest to host, from the control daemon: how /data stands, the answer to GuestDiskSpaceQuery.
+/// The sizes are the file system's own, from its sysfs files, not statfs's, which shows the host
+/// volume's once the host has given its room.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestDiskSpace {
-    /// The file system's size (statfs f_blocks times f_bsize).
+    /// The file system's size: what it has in use, its own metadata included, and free
+    /// (used_bytes plus fs_free_bytes in /sys/fs/ext4/<device>/). It grows as /data fills.
     #[prost(uint64, tag = "1")]
     pub total_bytes: u64,
-    /// Its free space no write has claimed yet (statfs f_bfree times f_bsize). What the reserve
-    /// file holds is not free.
+    /// Its free space no write has claimed yet (fs_free_bytes). total_bytes less this is what it
+    /// has in use, which the room in GuestDiskRoom is counted from.
     #[prost(uint64, tag = "2")]
     pub free_bytes: u64,
-    /// What the reserve file holds now: free space on /data the guest may not use, because the
-    /// host volume does not have it.
-    #[prost(uint64, tag = "3")]
-    pub reserve_bytes: u64,
     /// Data the guest has written that is not on its disk yet (Dirty and Writeback in
     /// /proc/meminfo). Once it lands it takes room on the host volume.
     #[prost(uint64, tag = "4")]
@@ -1209,24 +1208,33 @@ pub struct GuestDiskSpace {
     /// Why /data could not be read, when it could not; the other fields are zero then.
     #[prost(string, tag = "5")]
     pub error: ::prost::alloc::string::String,
-    /// The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
-    /// guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
-    /// file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+    /// The ext4 blocks in use on /data and /metadata that the disk file holds: what the guest's
+    /// disk file must hold at least. Each file system's own metadata (bitmaps, journal, the inode
+    /// table blocks ext4 wrote) counts as well as the files.
     #[prost(uint64, tag = "6")]
     pub used_bytes: u64,
 }
-/// Host to guest, to the control daemon: how large /data may be and how much of its free space
-/// the guest must hold back. The daemon grows the file system to `data_partition_bytes` when it is
-/// smaller (online, and never shrinks it), and sizes the reserve file on /data to `reserve_bytes`,
-/// so the space apps see free is what the host volume still has.
+/// Host to guest, to the control daemon: the host volume's size and the room it still has for
+/// /data, which the daemon hands /data's ext4 (sysfs host_volume_bytes, use_limit_bytes,
+/// grow_below_bytes and grow_step_bytes in /sys/fs/ext4/<device>/). The kernel then shows the
+/// volume's size and the room as /data's size and free space, refuses an allocation past the
+/// room, and grows the file system as it fills. Sent after a GuestDiskSpace, when the room moved.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GuestDiskReserve {
-    /// Bytes the reserve file must hold.
+pub struct GuestDiskRoom {
+    /// The host volume's size, which Android sees as /data's.
     #[prost(uint64, tag = "1")]
-    pub reserve_bytes: u64,
-    /// The size of the partition /data is on. Zero leaves the file system's size alone.
+    pub volume_bytes: u64,
+    /// What /data may take beyond what it had in use at the guest's last GuestDiskSpace
+    /// (total_bytes less free_bytes): the host volume's free space less a margin the host keeps
+    /// and less the data not on the disk yet. The guest's limit is that use plus this.
     #[prost(uint64, tag = "2")]
-    pub data_partition_bytes: u64,
+    pub room_bytes: u64,
+    /// The file system grows when fewer bytes than this are free.
+    #[prost(uint64, tag = "3")]
+    pub grow_below_bytes: u64,
+    /// By how much it grows each time.
+    #[prost(uint64, tag = "4")]
+    pub grow_step_bytes: u64,
 }
 /// Guest to host, from the guest's power HAL: the framework turned a power mode on or off, or
 /// asked for a boost. The host runs the guest's processors faster or more frugally to match.
@@ -5201,7 +5209,7 @@ pub mod envelope {
         #[prost(message, tag = "831")]
         GuestDiskSpace(super::GuestDiskSpace),
         #[prost(message, tag = "832")]
-        GuestDiskReserve(super::GuestDiskReserve),
+        GuestDiskRoom(super::GuestDiskRoom),
         #[prost(message, tag = "833")]
         DevicePortListening(super::DevicePortListening),
     }

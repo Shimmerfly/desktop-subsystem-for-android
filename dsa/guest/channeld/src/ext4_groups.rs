@@ -3,8 +3,8 @@
 //!
 //! `/data` is as large as the host volume (933 GiB on the owner's PC). Its inode tables take a
 //! fixed share of that size: one inode for every 16 KiB of the file system (mke2fs's default
-//! inode ratio) at 256 or 512 bytes each, so 1.5 to 3% of the volume, whether Android uses a
-//! hundred files or a million. ext4 leaves most of them uninitialized: a group's descriptor
+//! inode ratio) at 512 bytes each (Android's `-I 512`), so about 3.1% of the volume, 29 GiB of
+//! 933 GiB, whether Android uses a hundred files or a million. ext4 leaves most of them uninitialized: a group's descriptor
 //! says how many of its inodes were never used (`bg_itable_unused`), and the kernel and e2fsck
 //! never read past that point. The blocks past it are written only to fill them with zeros:
 //! by the kernel's lazy init thread after mount, or by an online resize for the groups it adds,
@@ -71,7 +71,11 @@ pub const BG_BLOCK_UNINIT: u16 = 0x0002;
 pub const BG_INODE_ZEROED: u16 = 0x0004;
 
 /// Where the descriptor's checksum is.
-const DESC_CHECKSUM: usize = 0x1E;
+pub const DESC_CHECKSUM: usize = 0x1E;
+/// Where the superblock's UUID is.
+const SB_UUID: usize = 0x68;
+/// Where the superblock's own checksum is (`metadata_csum`).
+const SB_CHECKSUM: usize = 0x3FC;
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([b[at], b[at + 1]])
@@ -393,6 +397,48 @@ impl Layout {
     }
 }
 
+/// Gives the superblock `sb` the UUID `uuid`, and with `metadata_csum` its checksum for it.
+/// A file system whose metadata checksums are seeded from the UUID (`metadata_csum` without
+/// `metadata_csum_seed`) is refused: every checksum in it would change.
+pub fn set_superblock_uuid(sb: &mut [u8], uuid: [u8; 16]) -> Result<(), String> {
+    if sb.len() < SUPERBLOCK_BYTES || u16_at(sb, 0x38) != MAGIC {
+        return Err("there is no ext4 superblock here".into());
+    }
+    let csum = u32_at(sb, 0x64) & RO_COMPAT_METADATA_CSUM != 0;
+    if csum && u32_at(sb, 0x60) & INCOMPAT_CSUM_SEED == 0 {
+        return Err("its metadata checksums are seeded from its UUID".into());
+    }
+    sb[SB_UUID..SB_UUID + 16].copy_from_slice(&uuid);
+    if csum {
+        let sum = crc32c(!0, &sb[..SB_CHECKSUM]);
+        sb[SB_CHECKSUM..SB_CHECKSUM + 4].copy_from_slice(&sum.to_le_bytes());
+    }
+    Ok(())
+}
+
+/// The descriptors `table` of the file system whose superblock is `sb`, with the checksums
+/// they carry once its UUID is `uuid` (`uninit_bg` checksums the UUID into each), and `sb`
+/// given that UUID ([`set_superblock_uuid`]). The descriptors must carry the checksums this
+/// reckons for the old UUID first, the proof that this reads them as the kernel does.
+pub fn with_new_uuid(sb: &mut [u8], table: &[u8], uuid: [u8; 16]) -> Result<Vec<u8>, String> {
+    let old = Layout::parse(sb)?;
+    if table.len() < old.table_bytes() {
+        return Err("the group descriptor table is short".into());
+    }
+    old.checksums_hold(table)?;
+    set_superblock_uuid(sb, uuid)?;
+    let new = Layout::parse(sb)?;
+    let mut out = table[..new.table_bytes()].to_vec();
+    if new.checksum != Checksum::None {
+        for g in 0..new.groups {
+            let at = g as usize * new.desc_bytes;
+            let sum = new.desc_checksum(&out[at..at + new.desc_bytes], g);
+            out[at + DESC_CHECKSUM..at + DESC_CHECKSUM + 2].copy_from_slice(&sum.to_le_bytes());
+        }
+    }
+    Ok(out)
+}
+
 /// The bytes among the blocks ext4 counts as in use that it never wrote, by the descriptors in
 /// `table`: past each group's used inodes, the inode table of a group not marked zeroed, and
 /// the inode and block bitmaps of a group whose bitmap is still uninitialized (mke2fs and an
@@ -496,6 +542,28 @@ pub trait BlockDevice {
     fn discard(&mut self, offset: u64, len: u64) -> io::Result<()>;
     /// Puts what was written on the disk.
     fn flush(&mut self) -> io::Result<()>;
+    /// The device's size in bytes (BLKGETSIZE64).
+    fn size(&mut self) -> io::Result<u64> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
+impl<T: BlockDevice + ?Sized> BlockDevice for &mut T {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        (**self).read_at(offset, buf)
+    }
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
+        (**self).write_at(offset, buf)
+    }
+    fn discard(&mut self, offset: u64, len: u64) -> io::Result<()> {
+        (**self).discard(offset, len)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        (**self).flush()
+    }
+    fn size(&mut self) -> io::Result<u64> {
+        (**self).size()
+    }
 }
 
 /// Reads the layout and every group's descriptor from `device`: the descriptors of all groups
@@ -670,6 +738,9 @@ pub mod system {
     /// `BLKDISCARD`, `_IO(0x12, 119)`: discards a byte range of a block device.
     pub const BLKDISCARD: u32 = 0x1277;
 
+    /// `BLKGETSIZE64`, `_IOR(0x12, 114, size_t)`: a block device's size in bytes.
+    pub const BLKGETSIZE64: u32 = 0x8008_1272;
+
     /// The environment variable init names the descriptor it opened for a service's
     /// `file /dev/block/by-name/userdata r` in: `ANDROID_FILE_` and the path with every
     /// character that is not a letter or a digit made `_`.
@@ -739,6 +810,22 @@ pub mod system {
 
         fn flush(&mut self) -> io::Result<()> {
             self.0.sync_all()
+        }
+
+        fn size(&mut self) -> io::Result<u64> {
+            let mut bytes: u64 = 0;
+            // SAFETY: an open block device and a pointer to the u64 the kernel fills.
+            let done = unsafe {
+                libc::ioctl(
+                    self.0.as_raw_fd(),
+                    BLKGETSIZE64 as _,
+                    &mut bytes as *mut u64,
+                )
+            };
+            if done != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(bytes)
         }
     }
 }

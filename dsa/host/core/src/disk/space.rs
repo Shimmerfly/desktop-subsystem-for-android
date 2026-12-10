@@ -4,27 +4,32 @@
 //! only what the guest writes.
 //!
 //! - **Size.** The user's disk is grown to the size of the host volume it is on, and its
-//!   `userdata` partition with it ([`plan_data_disk`]). The guest's control daemon then grows
-//!   `/data` to the partition, online. So `/data` is as large as the host volume.
-//! - **Free space.** `/data` is as large as the volume, but the volume also holds the host's
-//!   own files. The guest is kept from writing more than the volume has free by a reserve file
-//!   on `/data`, which the daemon sizes as the host says ([`reserve_bytes`]): it holds the part
-//!   of `/data`'s free space the host volume does not have. Apps then see as free what the host
-//!   volume has free, less [`HOST_MARGIN`], and Android's own low storage handling starts
-//!   before the volume is full. The reserve file is allocated but never written, so it takes
-//!   no room in the host's disk file.
+//!   `userdata` partition with it ([`plan_data_disk`]). `/data`'s ext4 is not: a new install
+//!   starts it at 8 GiB, and the guest's kernel grows it online, by itself, as it fills, up to
+//!   the partition, by a step that follows its size ([`grow_step_bytes`]) once fewer than
+//!   [`GROW_BELOW`] are free, and before an allocation would fail. It never shrinks. So its
+//!   inode tables, bitmaps and journal follow what the guest writes, not the volume.
+//! - **What Android sees.** The guest's kernel shows `/data` as large as the host volume, and
+//!   as free what the host volume still has for it, the room ([`room_bytes`]): the volume's
+//!   free space less [`HOST_MARGIN`] and less the guest's data not on its disk yet. It refuses
+//!   an allocation past the room with "no space", so Android's own low storage handling starts
+//!   before the volume is full, and a full volume never shows the guest a disk error. The host
+//!   sends the volume's size and the room when the VM starts, as bootconfig
+//!   ([`data_space_bootconfig`]), and over the control channel after each report of the guest
+//!   ([`DiskRoom`]). The room is counted from the use the guest reported, so what it wrote
+//!   since is counted against it twice at worst, never not at all.
 //! - **When to ask.** The guest's own writes to `/data` take the same room from `/data` and from
-//!   the host volume, and what it frees comes back to both, so they need no new reserve. Only
+//!   the host volume, and what it frees comes back to both, so they need no new room. Only
 //!   what else changes on the volume does, and the host learns it from events, never from a
 //!   look on a timer: Android finished booting (or the control daemon connected again, or the
 //!   guest thawed), the OS said the volume changed ([`VolumeChanged`]), or the guest reported
 //!   without being asked because it wrote to the volume outside `/data`, or because its own
-//!   writes took a step of the free space the host last gave it (the OS reports a host file
-//!   that stays open while it grows only once it closes, so the host's last word may be old;
-//!   the host's answer reads the volume as it is then). At each, the host asks
-//!   the guest how `/data` stands when the volume's free space has moved since the last answer
-//!   ([`SpaceFollower`]), then sends the reserve for the answer. Nothing wakes while the volume
-//!   stands still, Doze included.
+//!   writes took a step of the room the host last gave it (the OS reports a host file that
+//!   stays open while it grows only once it closes, so the host's last word may be old; the
+//!   host's answer reads the volume as it is then). At each, the host asks the guest how
+//!   `/data` stands when the volume's free space has moved since the last answer
+//!   ([`SpaceFollower`]), then sends the room for the answer when it moved ([`room_changed`]).
+//!   Nothing wakes while the volume stands still, Doze included.
 //! - **The disk file.** The guest discards what it frees, and on a host that lets the disk
 //!   file stay sparse the discard frees the file's space at once. Blocks freed before the
 //!   discards (an older disk) are discarded by the guest's trim, once for each build. What is
@@ -52,12 +57,26 @@ pub const LARGEST_DATA_DISK: u64 = (16 << 40) - GIB;
 
 /// How much of the host volume's free space the guest may never take, so the guest's writes
 /// stop (with Android's "storage full", not a disk error) before the volume is full, and the
-/// host keeps room for what it writes before the guest has its new reserve.
+/// host keeps room for what it writes before the guest has its new room.
 pub const HOST_MARGIN: u64 = 512 * MIB;
 
-/// The reserve is sized in steps of this, rounded up, so it changes only when the host volume
-/// moves by at least this much.
-pub const RESERVE_STEP: u64 = 64 * MIB;
+/// How far the guest's limit (its reported use plus the room) may rise before it is sent
+/// again, so the room changes only when the host volume moves by at least this much. A limit
+/// that falls is always sent.
+pub const ROOM_STEP: u64 = 64 * MIB;
+
+/// `/data`'s ext4 grows once fewer than this many bytes are free in it.
+pub const GROW_BELOW: u64 = 4 * GIB;
+
+/// The least `/data`'s ext4 grows by at a time, and its size when a new install makes it.
+pub const GROW_STEP_MIN: u64 = 8 * GIB;
+
+/// The most `/data`'s ext4 grows by at a time.
+pub const GROW_STEP_MAX: u64 = 64 * GIB;
+
+/// The bootconfig key that carries the host volume's size, the room, [`GROW_BELOW`] and the
+/// grow step to the guest, in that order, separated by spaces.
+pub const DATA_SPACE_BOOTCONFIG_KEY: &str = "androidboot.dsa.data_space";
 
 /// How far the host volume's free space may move before the host asks the guest again.
 pub const FOLLOW_STEP: u64 = 256 * MIB;
@@ -68,7 +87,7 @@ pub const FOLLOW_STEP: u64 = 256 * MIB;
 pub type VolumeChanged = Arc<dyn Fn() + Send + Sync>;
 
 /// Whether a host volume's free space moved from `last` to `now` bytes by enough to matter to
-/// the guest's reserve. A host's volume watch passes on only such changes, so the files the host
+/// the guest's room. A host's volume watch passes on only such changes, so the files the host
 /// writes all day wake the session only once they add up.
 pub fn volume_moved(last: u64, now: u64) -> bool {
     last.abs_diff(now) >= FOLLOW_STEP
@@ -87,29 +106,46 @@ pub struct HostVolume {
     pub free_bytes: u64,
 }
 
-/// What the host knows of the running guest's disk: the volume its file is on, and the size of
-/// `/data`'s partition this boot.
+/// What the host knows of the running guest's disk: the volume its file is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiskFacts {
     pub volume: HostVolume,
-    /// `/data`'s partition, which the guest grows `/data` to; zero when not known.
-    pub data_partition_bytes: u64,
 }
 
-/// How `/data` stands, as the guest's control daemon reports it.
+/// How `/data` stands, as the guest's control daemon reports it: the file system's own sizes,
+/// not the host volume's its statfs shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GuestSpace {
-    /// The file system's size.
+    /// The file system's size: what it has in use, its own metadata included, and free.
     pub total_bytes: u64,
-    /// Its free space no write has claimed; the reserve file's space is not in it.
+    /// Its free space no write has claimed.
     pub free_bytes: u64,
-    /// What the reserve file holds now.
-    pub reserve_bytes: u64,
     /// Data written in the guest that is not on its disk yet.
     pub unwritten_bytes: u64,
-    /// The ext4 blocks in use on `/data` and `/metadata`, the reserve file's left out, as the
+    /// The ext4 blocks in use on `/data` and `/metadata` that the disk file holds, as the
     /// guest counts them: what the disk file must hold at least.
     pub used_bytes: u64,
+}
+
+impl GuestSpace {
+    /// What `/data`'s file system has in use, its own metadata included: what the room is
+    /// counted from.
+    pub fn in_use_bytes(&self) -> u64 {
+        self.total_bytes.saturating_sub(self.free_bytes)
+    }
+}
+
+/// What the host sends the guest for `/data` (the control channel's `GuestDiskRoom`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskRoom {
+    /// The host volume's size, which Android sees as `/data`'s.
+    pub volume_bytes: u64,
+    /// What `/data` may take beyond the use the guest reported ([`room_bytes`]).
+    pub room_bytes: u64,
+    /// `/data` grows once fewer than this many bytes are free in it.
+    pub grow_below_bytes: u64,
+    /// By how much it grows each time.
+    pub grow_step_bytes: u64,
 }
 
 /// The size the user's disk is grown to on a host volume of `volume_total` bytes: `/data`'s
@@ -153,32 +189,80 @@ pub fn plan_data_disk(
     }
 }
 
-/// The bytes the reserve file on `/data` must hold, for a guest reporting `guest` while the
-/// host volume has `host_free` bytes free.
-///
-/// The guest may still write the host volume's free space, less [`HOST_MARGIN`] and less the
-/// data the guest has written that is not on its disk yet (it lands on the volume soon). The
-/// reserve holds the rest of `/data`'s free space, rounded up to [`RESERVE_STEP`], so apps see
-/// free at most what the host volume can still take.
-pub fn reserve_bytes(guest: &GuestSpace, host_free: u64) -> u64 {
-    let host_room = host_free
+/// What `/data` may still take beyond the use the guest reported in `guest`, while the host
+/// volume has `host_free` bytes free: that free space less [`HOST_MARGIN`] and less the data
+/// the guest has written that is not on its disk yet, which lands on the volume soon. The
+/// guest's limit is its reported use plus this ([`limit_bytes`]); what it wrote after the
+/// report is in its use then, and in the volume's free space too if it landed before the host
+/// read it, so it counts twice at worst and never not at all.
+pub fn room_bytes(guest: &GuestSpace, host_free: u64) -> u64 {
+    host_free
         .saturating_sub(HOST_MARGIN)
-        .saturating_sub(guest.unwritten_bytes);
-    // What the guest could write if it held no reserve.
-    let guest_room = guest.free_bytes.saturating_add(guest.reserve_bytes);
-    let excess = guest_room.saturating_sub(host_room);
-    excess
-        .div_ceil(RESERVE_STEP)
-        .saturating_mul(RESERVE_STEP)
-        .min(guest_room)
+        .saturating_sub(guest.unwritten_bytes)
 }
 
-/// Whether the guest must be sent `wanted` as its reserve when it holds `current`: always
-/// when it must hold more, since then it may write what the host does not have, and when it
-/// may hold less by at least [`RESERVE_STEP`], so the space comes back without a message for
-/// every small move.
-pub fn reserve_changed(current: u64, wanted: u64) -> bool {
-    wanted > current || current - wanted >= RESERVE_STEP
+/// The most `/data`'s file system may have in use, as the guest sets it for `room`: the use
+/// it reported in `guest` plus the room.
+pub fn limit_bytes(guest: &GuestSpace, room: u64) -> u64 {
+    guest.in_use_bytes().saturating_add(room)
+}
+
+/// By how much `/data`'s ext4 of `fs_bytes` grows at a time: a quarter of its size, so the
+/// growths of a large file system stay few, between [`GROW_STEP_MIN`] and [`GROW_STEP_MAX`],
+/// so one growth never waits long, in whole mebibytes.
+pub fn grow_step_bytes(fs_bytes: u64) -> u64 {
+    (fs_bytes / 4 / MIB * MIB).clamp(GROW_STEP_MIN, GROW_STEP_MAX)
+}
+
+/// What the host sends a guest that reported `guest` while its disk file is on `volume`.
+pub fn disk_room(guest: &GuestSpace, volume: &HostVolume) -> DiskRoom {
+    DiskRoom {
+        volume_bytes: volume.total_bytes,
+        room_bytes: room_bytes(guest, volume.free_bytes),
+        grow_below_bytes: GROW_BELOW,
+        grow_step_bytes: grow_step_bytes(guest.total_bytes),
+    }
+}
+
+/// Whether the guest must be sent `wanted` for its report `guest`, when the host last sent it
+/// `last` (for the limit `last_limit`), `None` when nothing since it connected: always when
+/// its limit falls, since it may then write what the host does not have, when the volume's
+/// size or the grow step changed, and when its limit rises by at least [`ROOM_STEP`], so the
+/// space comes back without a message for every small move.
+pub fn room_changed(last: Option<(u64, DiskRoom)>, guest: &GuestSpace, wanted: &DiskRoom) -> bool {
+    let Some((last_limit, last)) = last else {
+        return true;
+    };
+    let limit = limit_bytes(guest, wanted.room_bytes);
+    limit < last_limit
+        || limit - last_limit >= ROOM_STEP
+        || last.volume_bytes != wanted.volume_bytes
+        || last.grow_below_bytes != wanted.grow_below_bytes
+        || last.grow_step_bytes != wanted.grow_step_bytes
+}
+
+/// The bootconfig line that hands the guest `/data`'s values for a boot whose disk file is on
+/// `volume`: its size, the room, [`GROW_BELOW`] and the grow step. The guest reads them before
+/// it starts its apps and counts the room from what `/data` has in use then, all on the disk;
+/// the step is [`GROW_STEP_MIN`] until the guest's first report gives the file system's size.
+/// A new install's `/data` is made at [`GROW_STEP_MIN`] only when the line is there: without
+/// it, Android formats the whole partition and shows its real size, as a host that does not
+/// follow its volume has it.
+pub fn data_space_bootconfig(volume: &HostVolume) -> String {
+    data_space_line(&DiskRoom {
+        volume_bytes: volume.total_bytes,
+        room_bytes: volume.free_bytes.saturating_sub(HOST_MARGIN),
+        grow_below_bytes: GROW_BELOW,
+        grow_step_bytes: GROW_STEP_MIN,
+    })
+}
+
+/// The bootconfig line that carries `room` ([`DATA_SPACE_BOOTCONFIG_KEY`]).
+pub fn data_space_line(room: &DiskRoom) -> String {
+    format!(
+        "{DATA_SPACE_BOOTCONFIG_KEY} = \"{} {} {} {}\"\n",
+        room.volume_bytes, room.room_bytes, room.grow_below_bytes, room.grow_step_bytes,
+    )
 }
 
 /// Whether to compact the user's disk file after the VM stopped, and why, for the log.

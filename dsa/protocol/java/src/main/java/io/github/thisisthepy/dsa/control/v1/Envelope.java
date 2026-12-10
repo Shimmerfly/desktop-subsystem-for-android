@@ -274,7 +274,7 @@ public  final class Envelope extends
     BLUETOOTH_LINK_PARAMETERS(829),
     GUEST_DISK_SPACE_QUERY(830),
     GUEST_DISK_SPACE(831),
-    GUEST_DISK_RESERVE(832),
+    GUEST_DISK_ROOM(832),
     DEVICE_PORT_LISTENING(833),
     BODY_NOT_SET(0);
     private final int value;
@@ -545,7 +545,7 @@ public  final class Envelope extends
         case 829: return BLUETOOTH_LINK_PARAMETERS;
         case 830: return GUEST_DISK_SPACE_QUERY;
         case 831: return GUEST_DISK_SPACE;
-        case 832: return GUEST_DISK_RESERVE;
+        case 832: return GUEST_DISK_ROOM;
         case 833: return DEVICE_PORT_LISTENING;
         case 0: return BODY_NOT_SET;
         default: return null;
@@ -13268,40 +13268,40 @@ public  final class Envelope extends
     }
   }
 
-  public static final int GUEST_DISK_RESERVE_FIELD_NUMBER = 832;
+  public static final int GUEST_DISK_ROOM_FIELD_NUMBER = 832;
   /**
-   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
    */
   @java.lang.Override
-  public boolean hasGuestDiskReserve() {
+  public boolean hasGuestDiskRoom() {
     return bodyCase_ == 832;
   }
   /**
-   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
    */
   @java.lang.Override
-  public io.github.thisisthepy.dsa.control.v1.GuestDiskReserve getGuestDiskReserve() {
+  public io.github.thisisthepy.dsa.control.v1.GuestDiskRoom getGuestDiskRoom() {
     if (bodyCase_ == 832) {
-       return (io.github.thisisthepy.dsa.control.v1.GuestDiskReserve) body_;
+       return (io.github.thisisthepy.dsa.control.v1.GuestDiskRoom) body_;
     }
-    return io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.getDefaultInstance();
+    return io.github.thisisthepy.dsa.control.v1.GuestDiskRoom.getDefaultInstance();
   }
   /**
-   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
    */
-  private void setGuestDiskReserve(io.github.thisisthepy.dsa.control.v1.GuestDiskReserve value) {
+  private void setGuestDiskRoom(io.github.thisisthepy.dsa.control.v1.GuestDiskRoom value) {
     value.getClass();
   body_ = value;
     bodyCase_ = 832;
   }
   /**
-   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
    */
-  private void mergeGuestDiskReserve(io.github.thisisthepy.dsa.control.v1.GuestDiskReserve value) {
+  private void mergeGuestDiskRoom(io.github.thisisthepy.dsa.control.v1.GuestDiskRoom value) {
     value.getClass();
   if (bodyCase_ == 832 &&
-        body_ != io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.getDefaultInstance()) {
-      body_ = io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.newBuilder((io.github.thisisthepy.dsa.control.v1.GuestDiskReserve) body_)
+        body_ != io.github.thisisthepy.dsa.control.v1.GuestDiskRoom.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.GuestDiskRoom.newBuilder((io.github.thisisthepy.dsa.control.v1.GuestDiskRoom) body_)
           .mergeFrom(value).buildPartial();
     } else {
       body_ = value;
@@ -13309,9 +13309,9 @@ public  final class Envelope extends
     bodyCase_ = 832;
   }
   /**
-   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
    */
-  private void clearGuestDiskReserve() {
+  private void clearGuestDiskRoom() {
     if (bodyCase_ == 832) {
       bodyCase_ = 0;
       body_ = null;
@@ -25672,50 +25672,50 @@ public  final class Envelope extends
     }
 
     /**
-     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
      */
     @java.lang.Override
-    public boolean hasGuestDiskReserve() {
-      return instance.hasGuestDiskReserve();
+    public boolean hasGuestDiskRoom() {
+      return instance.hasGuestDiskRoom();
     }
     /**
-     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
      */
     @java.lang.Override
-    public io.github.thisisthepy.dsa.control.v1.GuestDiskReserve getGuestDiskReserve() {
-      return instance.getGuestDiskReserve();
+    public io.github.thisisthepy.dsa.control.v1.GuestDiskRoom getGuestDiskRoom() {
+      return instance.getGuestDiskRoom();
     }
     /**
-     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
      */
-    public Builder setGuestDiskReserve(io.github.thisisthepy.dsa.control.v1.GuestDiskReserve value) {
+    public Builder setGuestDiskRoom(io.github.thisisthepy.dsa.control.v1.GuestDiskRoom value) {
       copyOnWrite();
-      instance.setGuestDiskReserve(value);
+      instance.setGuestDiskRoom(value);
       return this;
     }
     /**
-     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
      */
-    public Builder setGuestDiskReserve(
-        io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.Builder builderForValue) {
+    public Builder setGuestDiskRoom(
+        io.github.thisisthepy.dsa.control.v1.GuestDiskRoom.Builder builderForValue) {
       copyOnWrite();
-      instance.setGuestDiskReserve(builderForValue.build());
+      instance.setGuestDiskRoom(builderForValue.build());
       return this;
     }
     /**
-     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
      */
-    public Builder mergeGuestDiskReserve(io.github.thisisthepy.dsa.control.v1.GuestDiskReserve value) {
+    public Builder mergeGuestDiskRoom(io.github.thisisthepy.dsa.control.v1.GuestDiskRoom value) {
       copyOnWrite();
-      instance.mergeGuestDiskReserve(value);
+      instance.mergeGuestDiskRoom(value);
       return this;
     }
     /**
-     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
      */
-    public Builder clearGuestDiskReserve() {
+    public Builder clearGuestDiskRoom() {
       copyOnWrite();
-      instance.clearGuestDiskReserve();
+      instance.clearGuestDiskRoom();
       return this;
     }
 
@@ -26037,7 +26037,7 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters.class,
             io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery.class,
             io.github.thisisthepy.dsa.control.v1.GuestDiskSpace.class,
-            io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.class,
+            io.github.thisisthepy.dsa.control.v1.GuestDiskRoom.class,
             io.github.thisisthepy.dsa.control.v1.DevicePortListening.class,
             io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize.class,
             io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize.class,

@@ -130,8 +130,6 @@ pub struct AndroidVmLauncher {
     /// Where that memory is in the running VM, as HCS said once it started, for the guest's
     /// control daemon.
     shared_memory: Vec<dsa_protocol::control::GuestSharedMemory>,
-    /// The size of `/data`'s partition on the running VM's disk, zero when not known.
-    data_partition_bytes: u64,
     /// How `/data` stood at the guest's last report this boot, for compacting the disk file
     /// after the VM stops.
     guest_disk: Option<GuestSpace>,
@@ -372,7 +370,6 @@ impl AndroidVmLauncher {
             copy_left_out: None,
             print_section: None,
             shared_memory: Vec::new(),
-            data_partition_bytes: 0,
             guest_disk: None,
             volume_error_logged: false,
             volume_watch: None,
@@ -402,17 +399,13 @@ impl AndroidVmLauncher {
         // A compaction from the last stop finishes first; it holds the disk's folders too.
         crate::disk_return::Compactions::global().wait(disk);
         let _guard = crate::service::guard_android_disk(self.user_root.as_deref(), disk)?;
-        self.data_partition_bytes = match crate::disk_return::prepare_data_disk(disk, sparse) {
-            Ok(bytes) => bytes,
-            Err(why) => {
-                eprintln!(
-                    "{}: {why}; Android starts with its disk as it is, and its free space is \
-                     still matched to the volume's",
-                    self.id
-                );
-                dsa_host_core::disk::fitted_sizes(disk).map_or(0, |(_, partition)| partition)
-            }
-        };
+        if let Err(why) = crate::disk_return::prepare_data_disk(disk, sparse) {
+            eprintln!(
+                "{}: {why}; Android starts with its disk as it is, and its free space is still \
+                 matched to the volume's",
+                self.id
+            );
+        }
         Ok(())
     }
 
@@ -1182,6 +1175,20 @@ impl GuestLauncher for AndroidVmLauncher {
         if config.zram_disk.is_some() {
             more.push_str(dsa_host_core::disk::zram_backing::BOOTCONFIG_ON);
         }
+        // The host volume's size and its room for /data: the guest's kernel shows them as
+        // /data's size and free space, holds /data to the room, and grows it as it fills. A
+        // new install's /data starts small only with them; without them Android formats the
+        // whole partition and shows its real size.
+        match crate::disk_return::volume(&config.data_disk) {
+            Ok(volume) => {
+                more.push_str(&dsa_host_core::disk::space::data_space_bootconfig(&volume))
+            }
+            Err(why) => eprintln!(
+                "{}: {why}; Android sees /data's own size and free space this boot, not the \
+                 volume's",
+                self.id
+            ),
+        }
         {
             let id = &self.id;
             more.push_str(
@@ -1685,10 +1692,7 @@ impl GuestLauncher for AndroidVmLauncher {
         match crate::disk_return::volume(disk) {
             Ok(volume) => {
                 self.volume_error_logged = false;
-                Some(DiskFacts {
-                    volume,
-                    data_partition_bytes: self.data_partition_bytes,
-                })
+                Some(DiskFacts { volume })
             }
             Err(why) => {
                 if !std::mem::replace(&mut self.volume_error_logged, true) {

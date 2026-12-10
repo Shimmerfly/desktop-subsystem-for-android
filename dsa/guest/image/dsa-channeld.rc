@@ -11,15 +11,16 @@ service dsa_channeld /vendor/bin/dsa-channeld
     # system's resident services (the extension services, the media provider, the network
     # stack), the daemon pages its anonymous memory back to zram (process_madvise with
     # MADV_PAGEOUT). The kernel asks SYS_NICE of a caller that advises another process, and
-    # SYS_PTRACE to read the address space of another user's process. SYS_RESOURCE: the daemon
-    # grows /data online to its partition (EXT4_IOC_RESIZE_FS), which the kernel asks it of.
+    # SYS_PTRACE to read the address space of another user's process. SYS_RESOURCE: the kernel
+    # takes the pageout's stall triggers as privileged ones only with it in effect.
     # DAC_OVERRIDE: the pageout hears an app process that runs where it is through a CPU stall
     # trigger it writes to that process's cgroup, /sys/fs/cgroup/.../pid_<pid>/cpu.pressure. zygote
     # makes the group as root, so the file is root's, mode 0644. The daemon also watches each
     # app's group and its cgroup.events as the group appears, which is before libprocessgroup
-    # gives the new folder its owner and mode, while it is root's alone. The daemon takes the
-    # capability out of effect when it starts and puts it in effect only around each of those
-    # opens and watches.
+    # gives the new folder its owner and mode, while it is root's alone. /data's ext4 files in
+    # /sys/fs/ext4/<device>/ that the daemon reads and writes for the host's space (the use limit,
+    # the free space watch) are root's too, mode 0600. The daemon takes the capability out of
+    # effect when it starts and puts it in effect only around each of those opens and watches.
     # SYS_ADMIN: once for each build, the daemon trims /data and /metadata (FITRIM), so the
     # host's disk file gives back blocks freed before they were discarded; the kernel asks it
     # of the trim. It too is out of effect but for that one call. The user is system, not
@@ -34,9 +35,29 @@ service dsa_channeld /vendor/bin/dsa-channeld
     # behind apps. Only the framework's display and input threads go ahead of it.
     priority -10
 
-# /data's inode tables. They take a fixed share of /data, which is as large as the host volume
-# (about 1.5% of it, 14 GiB on a 933 GiB volume), but ext4 writes only the part that holds used
-# inodes. The rest was written with zeros after mount by the kernel's lazy init thread, or by an
+# A new /data made small. When the host gives its numbers for /data (androidboot.dsa.data_space,
+# which only a host that follows its volume puts in the bootconfig) and /data's partition is wiped
+# (its first 4 KiB all zeros or all ones, as fs_mgr reads it), dsa-channeld --data-template lays
+# the 8 GiB ext4 the image carries (/vendor/etc/dsa/userdata-8g.img, made with fs_mgr's own
+# arguments) on it, with a UUID of its own, before /data is mounted. fs_mgr then finds a file
+# system and mounts it, instead of formatting the whole partition, as large as the host volume;
+# the kernel grows the file system as it fills. A partition with anything on it is never
+# written, and without the host's numbers nothing is opened, so fs_mgr formats a wiped one as
+# before. It runs as root in the inode tables' domain below, which may open the partition and
+# read the template, and opens the partition exclusively. It comes before the journal replay.
+service dsa_data_template /vendor/bin/dsa-channeld --data-template ${ro.boot.dsa.data_space}
+    user root
+    seclabel u:r:dsa_data_itable:s0
+    oneshot
+    disabled
+    stdio_to_kmsg
+
+on post-fs && property:ro.boot.dsa.data_space=*
+    exec_start dsa_data_template
+
+# /data's inode tables. They take a fixed share of /data's size (about 3.1% of it with 512-byte
+# inodes, 29 GiB on a 933 GiB /data, as a disk from an older build has it), but ext4 writes only
+# the part that holds used inodes. The rest was written with zeros after mount by the kernel's lazy init thread, or by an
 # online resize for the groups it added, and those zeros took room in the host's disk file.
 # /data is mounted with noinit_itable (fstab.dsa), so nothing zeroes them any more. Before /data is
 # mounted, dsa-channeld --data-itable gives back what an older disk already zeroed: it discards
@@ -66,12 +87,29 @@ on post-fs
     exec u:r:fsck:s0 root root -- /system/bin/e2fsck -y -E journal_only /dev/block/by-name/userdata
     exec_start dsa_data_itable
 
-# /data's space. The host grows the guest's disk to the size of the host volume it is on, and
-# dsa-channeld grows /data to the disk and keeps a reserve file in this folder, allocated and never
-# written, sized as the host says, so the free space apps see is what the host volume has free.
+# /data's space. The host grows the guest's disk to the size of the host volume it is on, and puts
+# the volume's size, the room it has for /data, and when /data's ext4 grows and by how much in the
+# bootconfig (androidboot.dsa.data_space). Before Android starts, dsa-channeld --data-space hands
+# them to /data's ext4 (/sys/fs/ext4/<device>/), counted from what /data has in use then: the
+# kernel shows the volume's size and its room as /data's size and free space, refuses writes past
+# the room, and grows the file system as it fills. A disk from an older build loses its reserve
+# file in this folder then, once the limit stands in for it. The daemon keeps the numbers current
+# after each of the host's answers. It runs as the system user in the daemon's domain, with
+# DAC_OVERRIDE for the ext4 files, which are root's.
 on post-fs-data
     mkdir /data/vendor/dsa 0770 system system
     mkdir /data/vendor/dsa/disk 0700 system system
+
+on post-fs-data && property:ro.boot.dsa.data_space=*
+    exec_start dsa_data_space
+
+service dsa_data_space /vendor/bin/dsa-channeld --data-space ${ro.boot.dsa.data_space}
+    user system
+    group system
+    capabilities DAC_OVERRIDE
+    oneshot
+    disabled
+    stdio_to_kmsg
 
 # Tells the daemon, which tells the host, that Android has finished booting. A property of the
 # daemon's own, because the policy that lets a vendor process read system properties varies.

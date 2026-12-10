@@ -22,8 +22,9 @@
 //! each writeback.
 //! [`pressure`] tells the host how much memory the guest has, so the VM grows and shrinks.
 //! [`host_memory`] names the apps that see the computer's memory as the device's (Google Play).
-//! [`data_disk`] grows `/data` to the host volume's size and holds back the free space the
-//! volume does not have, as the host says.
+//! [`data_disk`] hands `/data`'s ext4 the host volume's size and the room it has, as the host
+//! says, and [`data_template`] lays a small ext4 on a new `/data`, which the kernel grows as it
+//! fills.
 //! [`logbridge`] sends the guest's log on the log port, only while the host asks for it, and
 //! the guest's diagnostics; [`logd`] reads logd for it.
 //! [`keymint_key`] fetches KeyMint's root key from the host once each boot, for KeyMint alone.
@@ -46,6 +47,7 @@ pub mod arm_translation;
 pub mod binder;
 pub mod cacerts;
 pub mod data_disk;
+pub mod data_template;
 pub mod device_ports;
 pub mod dns_redirect;
 pub mod dns_stub;

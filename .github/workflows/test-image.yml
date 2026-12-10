@@ -55,6 +55,7 @@ on:
   #     - "dsa/host/platform/linux/tests/resize.rs"
   #     - "dsa/host/platform/linux/tests/overlays.rs"
   #     - "dsa/host/platform/linux/tests/dns.rs"
+  #     - "dsa/host/platform/linux/tests/disk.rs"
   #     - "dsa/host/core/src/dns/**"
   #     - "dsa/host/platform/unix/src/dns_resolver.rs"
   #     - "dsa/host/platform/linux/tests/boot_check/**"
@@ -726,7 +727,7 @@ jobs:
         run: |
           renderer="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream"
           DSA_GFX_BACKEND_DIR="$renderer" cargo test -p dsa-host-linux --features gfxstream \
-            --test widgets --test system_screens --test media --test graphics --test resize --test dns --test overlays --no-run \
+            --test widgets --test system_screens --test media --test graphics --test resize --test dns --test disk --test overlays --no-run \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/boot-checks.json"
           DSA_GFX_BACKEND_DIR="$renderer" cargo build -p dsa-host-linux --features gfxstream --bin dsa-compositor \
             --message-format=json-render-diagnostics >> "$RUNNER_TEMP/boot-checks.json"
@@ -742,7 +743,7 @@ jobs:
           while IFS=$'\t' read -r name executable; do
             cp "$executable" "$out/bin/$name"
           done < "$out/bin/programs.tsv"
-          for check in widgets system_screens media graphics resize overlays dns; do
+          for check in widgets system_screens media graphics resize overlays dns disk; do
             test -x "$out/tests/$check" || { echo "cargo built no $check boot check"; exit 1; }
           done
           for program in dsa-linux-hostd dsa-compositor dsa-devices dsa-gfx; do
@@ -1434,6 +1435,19 @@ jobs:
             artifact: dns-check-logs
             logs: |
               /tmp/dns-test-*/*.log
+              ~/.local/share/dsa/logs/android-console.log*
+          # /data in the host's room: with a Windows host's numbers, the small file system laid
+          # on a new disk shows the host volume, grows as writes and small files fill it and as
+          # an allocation outgrows it, keeps its reserved blocks, and stops every write at the
+          # room without a kernel error; a second boot without the numbers shows Android's own
+          # /data.
+          - check: Grow /data within the host's room on the booted image
+            test: disk
+            timeout: 35
+            keep: Keep the /data check's logs
+            artifact: data-check-logs
+            logs: |
+              /tmp/disk-test-*/*.log
               ~/.local/share/dsa/logs/android-console.log*
           - check: Run the Vulkan CTS subset and the graphics test apps on the booted image
             test: graphics

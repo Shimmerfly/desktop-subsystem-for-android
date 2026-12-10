@@ -128,6 +128,26 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn(" ".join(data), mapped)
         self.assertIn(" ".join(metadata), mapped)
 
+    # The releases whose fs_mgr sets /data's reserved blocks from fstab's reserved_size at each
+    # mount (tune_reserved_size: tune2fs -r and -g reserved_disk, at most 2% of the file system).
+    # AOSP's fs_mgr has had the flag since Android 10, and 16 and 17 still parse it.
+    RESERVED_SIZE_BY_ANDROID = {"16": True, "17": True}
+
+    def test_nfr9_data_reserves_a_fixed_128_mib(self):
+        # The blocks only root and the reserved_disk group may take are 128 MiB, as on devices
+        # built from AOSP's own configuration, not mke2fs's 1% (9.3 GiB of a 933 GiB volume),
+        # which apps never saw as free. One mount table for Android 16 and 17.
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.RESERVED_SIZE_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "say whether every supported Android release's fs_mgr knows reserved_size")
+        fstab = Path(__file__).with_name("fstab.dsa").read_text()
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
+        self.assertIn("reserved_size=128M", data[4].split(","))
+        self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
+        for android, known in self.RESERVED_SIZE_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertTrue(known, f"Android {android}'s fs_mgr would ignore reserved_size")
+
     # The types the trim names, which AOSP's platform policy has declared since Android 9 and
     # each supported release still does: /metadata is metadata_file, /data/vendor is
     # vendor_data_file, and an ext4 with labels is labeledfs.
@@ -139,7 +159,8 @@ class ImageLayoutTests(unittest.TestCase):
     def test_nfr9_channeld_trims_data_and_metadata_once_for_each_build(self):
         # FITRIM (_IOWR('X', 121, struct fstrim_range), 0xC0185879) asks CAP_SYS_ADMIN. init
         # gives it to the daemon, which keeps it out of effect but for that call, and the
-        # policy allows the ioctl on the reserve file (/data) and on /metadata's folder, with
+        # policy allows the ioctl on a file on /data (the record of the last trim) and on
+        # /metadata's folder, with
         # types that Android 16 and 17 both declare.
         here = Path(__file__).parent
         supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
@@ -177,7 +198,7 @@ class ImageLayoutTests(unittest.TestCase):
     }
 
     def test_nfr9_data_inode_tables_are_never_zeroed_and_older_ones_given_back(self):
-        # /data's inode tables take about 1.5% of the host volume. The kernel no longer zeroes
+        # /data's inode tables take about 3.1% of its size (512-byte inodes, one per 16 KiB). The kernel no longer zeroes
         # their unused part (noinit_itable), a helper gives back what an older disk zeroed before
         # /data is mounted, and the daemon reads the group descriptors to leave what was never
         # written out of the use it reports. One mount table and one rc for Android 16 and 17.
@@ -272,27 +293,122 @@ class ImageLayoutTests(unittest.TestCase):
                 self.assertEqual(named - types, set(), f"Android {android} does not declare them")
         source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
         self.assertIn('pub const FREE_WATCH: &str = "free_watch";', source)
-        self.assertIn('Path::new("/sys/fs/ext4")', source)
+        self.assertIn('pub const SYSFS_EXT4: &str = "/sys/fs/ext4";', source)
         self.assertIn('format!("/sys/dev/block/{major}:{minor}")', source)
         kernel = (here.parents[1] / "kernel" / "patches" / "ext4-free-watch.patch").read_text()
         self.assertIn("+EXT4_ATTR_FUNC(free_watch, 0600);", kernel)
 
-    def test_nfr9_channeld_may_grow_data_and_hold_its_reserve(self):
-        # The daemon grows /data online (EXT4_IOC_RESIZE_FS, which asks CAP_SYS_RESOURCE) and
-        # keeps a reserve file in /data/vendor/dsa/disk, which init makes for it as the system
-        # user. Every type named is in both Android 16's and 17's policy.
+    def test_nfr9_channeld_hands_data_the_hosts_space(self):
+        # The daemon hands the host's numbers to /data's ext4 through the files DSA's kernel adds
+        # to /sys/fs/ext4/<device>/: at boot, before Android starts (dsa-channeld --data-space,
+        # in the daemon's domain as the system user), and after each of the host's answers. The
+        # files are root's, mode 0600, so it opens them with DAC_OVERRIDE. A reserve file an
+        # older build left in /data/vendor/dsa/disk goes once the limit is set; nothing grows
+        # /data from user space any more (EXT4_IOC_RESIZE_FS is gone).
         here = Path(__file__).parent
         cil = (here / "sepolicy" / "channeld.cil").read_text()
-        self.assertRegex(cil, r"\(allow dsa_channeld self \(capability \([^)]*\bsys_resource\b")
-        self.assertIn("(allow dsa_channeld labeledfs (filesystem (getattr)))", cil)
-        self.assertIn("(allow dsa_channeld vendor_data_file (file (ioctl)))", cil)
-        self.assertIn("(allowx dsa_channeld vendor_data_file (ioctl file (0x6610)))", cil)
+        policy = re.sub(r";[^\n]*", "", cil)
+        self.assertRegex(policy, r"\(allow dsa_channeld self \(capability \([^)]*\bdac_override\b")
+        self.assertIn("(allow dsa_channeld labeledfs (filesystem (getattr)))", policy)
+        self.assertIn("(allow dsa_channeld dsa_sysfs_ext4 (file (read write open getattr)))", policy)
+        self.assertNotIn("0x6610", policy)
         rc = (here / "dsa-channeld.rc").read_text()
         self.assertIn("    mkdir /data/vendor/dsa 0770 system system\n", rc)
         self.assertIn("    mkdir /data/vendor/dsa/disk 0700 system system\n", rc)
+        # After the folder is made, before the zygote starts, and only when the host gave numbers.
+        self.assertLess(rc.index("    mkdir /data/vendor/dsa/disk 0700 system system\n"),
+                        rc.index("on post-fs-data && property:ro.boot.dsa.data_space=*\n"
+                                 "    exec_start dsa_data_space\n"))
+        helper = rc[rc.index("service dsa_data_space"):]
+        helper = helper[:helper.index("\n\n")]
+        self.assertIn("/vendor/bin/dsa-channeld --data-space ${ro.boot.dsa.data_space}", helper)
+        self.assertIn("user system", helper)
+        self.assertIn("capabilities DAC_OVERRIDE", helper)
+        self.assertNotIn("seclabel", helper, "the daemon's own domain, by its executable's type")
         source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
-        self.assertIn("EXT4_IOC_RESIZE_FS: u32 = 0x4008_6610", source)
+        self.assertNotIn("EXT4_IOC_RESIZE_FS", source)
         self.assertIn('pub const DIR: &str = "/data/vendor/dsa/disk";', source)
+        self.assertIn('pub const DATA_SPACE_MODE: &str = "--data-space";', source)
+        self.assertIn("CAP_DAC_OVERRIDE", source)
+        kernel = "".join((here.parents[1] / "kernel" / "patches" / name).read_text()
+                         for name in ("ext4-host-space.patch", "ext4-on-demand-grow.patch"))
+        for name, mode in [("host_volume_bytes", "0600"), ("use_limit_bytes", "0600"),
+                           ("grow_below_bytes", "0600"), ("grow_step_bytes", "0600"),
+                           ("used_bytes", "0444"), ("fs_free_bytes", "0444")]:
+            with self.subTest(file=name):
+                self.assertIn(f'"{name}"', source)
+                self.assertIn(f"+EXT4_ATTR_FUNC({name}, {mode});", kernel)
+
+    # The types the /data template names, in each supported release's platform policy.
+    TEMPLATE_TYPES_BY_ANDROID = {
+        "16": {"vendor_file", "vendor_configs_file", "userdata_block_device"},
+        "17": {"vendor_file", "vendor_configs_file", "userdata_block_device"},
+    }
+
+    def test_nfr9_the_data_template_matches_fs_mgr(self):
+        # A new /data starts at 8 GiB: the image carries an ext4 made with the same tools and
+        # arguments as fs_mgr's format_ext4 (fs_mgr_format.cpp, the same in Android 16 and 17):
+        # "mke2fs -t ext4 -b 4096", "-I 512" because /data's entry has quota, no metadata_csum
+        # because it lacks ext_meta_csum, the build's mke2fs.conf, then "e2fsdroid -e -a /data"
+        # with the image's file contexts.
+        cmds = make_image.data_template_commands("/ota", "/w/mke2fs.conf", "/w/fc", "/w/raw", "/w/img")
+        (mke2fs, mke2fs_env), (e2fsdroid, _), (img2simg, _) = cmds
+        mke2fs = [str(a) for a in mke2fs]
+        self.assertEqual(mke2fs[0], "/ota/bin/mke2fs")
+        self.assertEqual(mke2fs[1:7], ["-t", "ext4", "-b", "4096", "-I", "512"])
+        self.assertEqual(mke2fs_env, {"MKE2FS_CONFIG": "/w/mke2fs.conf"})
+        self.assertEqual(mke2fs[mke2fs.index("-J") + 1], "size=128")
+        self.assertIn("lazy_itable_init=1", mke2fs[mke2fs.index("-E") + 1].split(","))
+        self.assertNotIn("-O", mke2fs)
+        self.assertEqual(mke2fs[-2:], ["/w/raw", str((8 << 30) // 4096)])
+        self.assertEqual([str(a) for a in e2fsdroid],
+                         ["/ota/bin/e2fsdroid", "-e", "-a", "/data", "-S", "/w/fc", "/w/raw"])
+        self.assertEqual([str(a) for a in img2simg], ["/ota/bin/img2simg", "/w/raw", "/w/img"])
+        fstab = Path(__file__).with_name("fstab.dsa").read_text()
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
+        flags = data[4].split(",")
+        self.assertIn("quota", flags, "-I 512 is fs_mgr's for an entry with quota")
+        self.assertNotIn("ext_meta_csum", flags, "fs_mgr would add metadata_csum")
+        self.assertEqual(make_image.DATA_TEMPLATE, "VENDOR/etc/dsa/userdata-8g.img")
+        self.assertEqual(make_image.DATA_TEMPLATE_FS_CONFIG, "vendor/etc/dsa/userdata-8g.img 0 0 644 capabilities=0x0")
+        self.assertEqual(make_image.DATA_TEMPLATE_MKE2FS_CONF, "SYSTEM/etc/mke2fs.conf")
+        source = (Path(__file__).parent.parent / "channeld" / "src" / "data_template.rs").read_text()
+        self.assertIn('pub const TEMPLATE: &str = "/vendor/etc/dsa/userdata-8g.img";', source)
+
+    def test_nfr9_the_data_template_is_laid_before_data_is_mounted(self):
+        # Only with the host's numbers, before the journal replay and the inode table helper, in
+        # that helper's domain, which may open the partition, read its size and the template.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.TEMPLATE_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        rc = (here / "dsa-channeld.rc").read_text()
+        action = "on post-fs && property:ro.boot.dsa.data_space=*\n    exec_start dsa_data_template\n"
+        self.assertIn(action, rc)
+        self.assertLess(rc.index(action), rc.index("on post-fs\n    exec u:r:fsck:s0"))
+        helper = rc[rc.index("service dsa_data_template"):]
+        helper = helper[:helper.index("\n\n")]
+        self.assertIn("/vendor/bin/dsa-channeld --data-template ${ro.boot.dsa.data_space}", helper)
+        self.assertIn("seclabel u:r:dsa_data_itable:s0", helper)
+        self.assertIn("user root", helper)
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        for rule in [
+            "(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277 0x1272)))",
+            "(allow dsa_data_itable vendor_file (dir (search)))",
+            "(allow dsa_data_itable vendor_configs_file (dir (search)))",
+            "(allow dsa_data_itable vendor_configs_file (file (read open getattr)))",
+        ]:
+            self.assertIn(rule, cil)
+        named = {"vendor_file", "vendor_configs_file", "userdata_block_device"}
+        for android, types in self.TEMPLATE_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        source = (here.parent / "channeld" / "src" / "ext4_groups.rs").read_text()
+        self.assertIn("pub const BLKGETSIZE64: u32 = 0x8008_1272;", source)
+        source = (here.parent / "channeld" / "src" / "data_template.rs").read_text()
+        self.assertIn('pub const MODE: &str = "--data-template";', source)
+        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
+        self.assertIn("Device::open_unmounted(USERDATA)", main)
 
     def test_fr32_a_root_helper_reads_the_android_id_google_play_services_keep(self):
         # Google Play services refuse their gservices provider to the agent and keep the ID in a
@@ -434,8 +550,9 @@ class ImageLayoutTests(unittest.TestCase):
             ("sysfs_zram", "dir"),
             ("sysfs_zram", "file"),
         ],
-        # /data's free space watch: the ext4 folder named after /data's block device, whose
-        # free_watch the daemon writes a level to, reads and polls (data_disk.rs).
+        # /data's ext4 folder, named after its block device: the files for the host's space the
+        # daemon reads and writes, and free_watch, which it writes a level to, reads and polls
+        # (data_disk.rs).
         "/sys/fs/ext4": [
             ("dsa_sysfs_ext4", "dir"),
             ("dsa_sysfs_ext4", "file"),
@@ -637,7 +754,7 @@ class ImageLayoutTests(unittest.TestCase):
         "/data/media/0": ["system_data_root_file", "media_userdir_file", "media_rw_data_file"],
         "/data/vendor/dsa/arm-translation": ["system_data_root_file", "vendor_data_file"],
         "/data/vendor/dsa/gapps": ["system_data_root_file", "vendor_data_file"],
-        # The reserve file that keeps /data's free space to the host volume's.
+        # /data's space: the record of the last trim, and the reserve file an older build left.
         "/data/vendor/dsa/disk": ["system_data_root_file", "vendor_data_file"],
         # The package manager's list, where root elevation finds each named app's uid.
         "/data/system/packages.list": ["system_data_root_file", "system_data_file"],

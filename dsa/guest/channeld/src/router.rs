@@ -453,7 +453,7 @@ pub struct Router {
     gamepads: Option<Arc<GamepadDevices>>,
     /// The touchscreen the host's key map touches on.
     key_map_touches: Option<Arc<KeyMapTouchscreen>>,
-    /// Sizes /data and its reserve as the host says, and says how /data stands.
+    /// Hands the host's room to /data, and says how /data stands.
     data_disk: Option<Arc<DataDisk>>,
     /// Drives the kernel's su guard for the host's root elevation config.
     root_elevation: Option<RootElevationSwitch>,
@@ -862,14 +862,14 @@ impl Router {
     }
 
     /// The guest wrote to the host's volume outside /data (zram's backing disk): the host is
-    /// told how /data stands, so it sizes the reserve for what its volume has left.
+    /// told how /data stands, so it gives the room its volume has left.
     pub fn disk_written_elsewhere(&self) {
         if let Some(disk) = &self.data_disk {
             disk.tell_host();
         }
     }
 
-    /// Android's own writes took a step of the free space the host last gave /data (the
+    /// Android's own writes took a step of the room the host last gave /data (the
     /// kernel's free space watch fired): the host is told how /data stands, so its answer
     /// comes from the volume as it is now.
     pub fn disk_free_space_taken(&self) {
@@ -895,7 +895,7 @@ impl Router {
                 }));
                 true
             }
-            Body::GuestDiskReserve(_) => true,
+            Body::GuestDiskRoom(_) => true,
             _ => false,
         }
     }
@@ -1237,7 +1237,7 @@ impl Router {
             if self.gamepad_message(body) {
                 return;
             }
-            // For the daemon alone: it sizes /data and its reserve.
+            // For the daemon alone: it hands the host's room to /data.
             if self.data_disk_message(body) {
                 return;
             }

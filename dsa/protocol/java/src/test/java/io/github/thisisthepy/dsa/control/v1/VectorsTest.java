@@ -701,16 +701,17 @@ public final class VectorsTest {
                 .build());
         cases.put("guest_disk_space", Envelope.newBuilder()
                 .setGuestDiskSpace(GuestDiskSpace.newBuilder().setTotalBytes(1L << 40)
-                        .setFreeBytes(500L << 30).setReserveBytes(200L << 30)
+                        .setFreeBytes(500L << 30)
                         .setUnwrittenBytes(64L << 20).setUsedBytes(12L << 30))
                 .build());
         cases.put("guest_disk_space_error", Envelope.newBuilder()
                 .setGuestDiskSpace(GuestDiskSpace.newBuilder()
                         .setError("/data could not be read: Permission denied"))
                 .build());
-        cases.put("guest_disk_reserve", Envelope.newBuilder()
-                .setGuestDiskReserve(GuestDiskReserve.newBuilder().setReserveBytes(200L << 30)
-                        .setDataPartitionBytes((1L << 40) + (4L << 20)))
+        cases.put("guest_disk_room", Envelope.newBuilder()
+                .setGuestDiskRoom(GuestDiskRoom.newBuilder().setVolumeBytes(1L << 40)
+                        .setRoomBytes(300L << 30).setGrowBelowBytes(4L << 30)
+                        .setGrowStepBytes(64L << 30))
                 .build());
         cases.put("clock_probe", Envelope.newBuilder()
                 .setClockProbe(ClockProbe.newBuilder().setHostSentNs(1_234_567_890_123L))
