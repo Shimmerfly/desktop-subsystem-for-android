@@ -124,6 +124,11 @@ copies only `setup.exe` itself, because the package is embedded in it.)
 - When the image the service last used has missing or broken files, the service moves to
   a usable installed image, or downloads one when there is none, rather than waiting on
   files that cannot boot.
+- Leaves nothing behind when it is cancelled or fails. The window managers start and
+  virtualization is turned on only in commit actions, once the installation can no longer
+  roll back (as deferred actions when rollback is disabled, since nothing is undone then).
+  A first installation that rolls back also removes the native images it made and the
+  files its service wrote in the data folder.
 - Does not stop when virtualization is off. `setup.exe` reads what it can (Virtual Machine
   Platform; `hypervisorlaunchtype` of the boot entry Windows started from, which needs
   administrator rights to read, so it is usually inferred) and, on its full screens, shows
