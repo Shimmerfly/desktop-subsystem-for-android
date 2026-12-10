@@ -275,6 +275,18 @@ TEST(fr26_a_failure_on_every_picture_is_logged_once_in_a_while) {
     EXPECT_EQ(count, 1u);
 }
 
+TEST(pr4_h264_and_hevc_let_in_more_packets_than_a_full_picture_buffer_holds) {
+    // Windows' H.264 decoder without low latency gives its first picture only once its
+    // picture buffer (16 pictures) is full. Declaring 8 let the framework send about 15
+    // packets and then wait for a picture that never came: a black intro video.
+    EXPECT_EQ(kMaxOutputDelay, 16u);
+    EXPECT_EQ(outputDelay(Codec::H264), kMaxOutputDelay);
+    EXPECT_EQ(outputDelay(Codec::Hevc), kMaxOutputDelay);
+    // Formats that never put a picture out of order keep the delay they had.
+    EXPECT_EQ(outputDelay(Codec::Vp9), 8u);
+    EXPECT_EQ(outputDelay(Codec::Av1), 8u);
+}
+
 TEST(fr26_a_surface_mode_configure_takes_the_surfaces_pixel_format) {
     // The pixel formats CCodecConfig sets on a video decoder's output, from the app's color
     // format: COLOR_FormatSurface for a surface, the flexible YUV formats for buffers.
