@@ -628,6 +628,63 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("+\t/* A new limit moves the free space the watch looks at. */\n"
                       "+\text4_free_watch_check(sbi);", patch)
 
+    def test_nfr9_ext4_grows_on_demand_before_an_allocation_fails(self):
+        # /data starts small and the kernel grows it online, by itself, up to its partition,
+        # while the host's room lets it hold more: ahead of the writes when fewer than
+        # grow_below_bytes are free (a work item), and where a failed allocation is retried,
+        # before ENOSPC, so whatever statfs showed free can be written however large the request.
+        patch = (PATCHES / "ext4-on-demand-grow.patch").read_text().replace("\r\n", "\n")
+        for name in ("fs/ext4/ext4.h", "fs/ext4/balloc.c", "fs/ext4/ioctl.c", "fs/ext4/resize.c",
+                     "fs/ext4/super.c", "fs/ext4/sysfs.c"):
+            self.assertIn(f"+++ b/{name}", patch)
+        for attribute in ("grow_below_bytes", "grow_step_bytes"):
+            self.assertIn(f"+EXT4_ATTR_FUNC({attribute}, 0600);", patch)
+            self.assertIn(f"+\tATTR_LIST({attribute}),", patch)
+        # The retry point grows it only without a journal handle (resize starts its own).
+        self.assertIn("+\tif (!ext4_journal_current_handle() && ext4_grow_on_demand(sb, true) > 0)\n"
+                      "+\t\treturn 1;", patch)
+        # Each successful claim checks whether a step is due; the work is queued once.
+        self.assertIn(" \t\text4_free_watch_check(sbi);\n+\t\text4_grow_check(sbi);", patch)
+        self.assertIn("+\tif (!test_and_set_bit(EXT4_GROW_QUEUED, &sbi->s_grow_flags))\n"
+                      "+\t\tqueue_work(system_unbound_wq, &sbi->s_grow_work);", patch)
+        # The work never waits on a frozen file system, and unmount cancels it.
+        self.assertIn("+\tif (!(sb->s_flags & SB_ACTIVE) || !sb_start_write_trylock(sb))", patch)
+        self.assertIn("+\tcancel_work_sync(&sbi->s_grow_work);", patch)
+        # The resize lock: the growth runs without the caller's CAP_SYS_RESOURCE, a growth
+        # waiting for another resize wakes when it ends, and the resize is flushed to the
+        # journal as EXT4_IOC_RESIZE_FS does.
+        self.assertIn("+int __ext4_resize_begin(struct super_block *sb)", patch)
+        self.assertEqual(patch.count("+\twake_up_bit("), 2)
+        self.assertIn("+\t\tif (wait_on_bit(&sbi->s_ext4_flags, EXT4_FLAGS_RESIZING,\n"
+                      "+\t\t\t\tTASK_KILLABLE))", patch)
+        self.assertIn("+\t\terr2 = jbd2_journal_flush(sbi->s_journal, 0);", patch)
+        # Whole groups, at most to the end of the partition, never shrinking.
+        self.assertIn("+\ttarget = first + (target - first) / EXT4_BLOCKS_PER_GROUP(sb) *", patch)
+        self.assertIn("+\tif (target <= blocks) {", patch)
+        # A growth keeps the reserved blocks at fstab's fixed size instead of a share of it.
+        self.assertIn("+\tif (!READ_ONCE(sbi->s_grow_keeps_reserved))\n"
+                      "+\t\text4_r_blocks_count_set(es, ext4_r_blocks_count(es) +", patch)
+        # A failed growth is not tried at every allocation; a new value tries it again.
+        self.assertIn("+\t\tset_bit(EXT4_GROW_FAILED, &sbi->s_grow_flags);", patch)
+        self.assertIn("+\tclear_bit(EXT4_GROW_FAILED, &sbi->s_grow_flags);", patch)
+        # statfs counts the groups it can still grow by as free, up to the host's room.
+        self.assertIn("+\tu64 groups = ext4_growable_groups(sb, &group_blocks);", patch)
+        # The kernel log says each growth, which the boot checks read.
+        self.assertIn('+\text4_msg(sb, KERN_INFO, "grew on demand from %llu to %llu blocks",', patch)
+
+    def test_nfr9_the_growth_patch_applies_after_the_host_space_patch(self):
+        # The patches stack in name order (apply-patches.sh): the growth patch changes lines
+        # the host space patch adds, and the free space watch comes before both.
+        names = sorted(p.name for p in PATCHES.glob("ext4-*.patch"))
+        self.assertLess(names.index("ext4-free-watch.patch"), names.index("ext4-host-space.patch"))
+        self.assertLess(names.index("ext4-host-space.patch"), names.index("ext4-on-demand-grow.patch"))
+
+    def test_nfr9_the_debug_kernel_proves_the_growths_lock_order(self):
+        # The debug kernel (Kernel test's debug input) runs the growth under lockdep once.
+        self.assertIn("CONFIG_PROVE_LOCKING=y", fragment_lines(DEBUG_CONFIG))
+        for shipped in [CONFIG, ARM64_CONFIG, VIRTIO_CONFIG, DXG_CONFIG]:
+            self.assertNotIn("CONFIG_PROVE_LOCKING=y", fragment_lines(shipped), shipped.name)
+
     def test_nfr1_the_ext4_patch_hunks_count_their_lines(self):
         # git apply refuses a hunk whose header miscounts its lines.
         header = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
@@ -635,7 +692,8 @@ class AndroidKernelConfigTests(unittest.TestCase):
         current = None
         lines = []
         for name in ("ext4-rsv-conversion-read-only.patch", "ext4-resize-itable-uninit.patch",
-                     "ext4-free-watch.patch", "ext4-host-space.patch"):
+                     "ext4-free-watch.patch", "ext4-host-space.patch",
+                     "ext4-on-demand-grow.patch"):
             lines += (PATCHES / name).read_text().splitlines()
         for line in lines:
             match = header.match(line)

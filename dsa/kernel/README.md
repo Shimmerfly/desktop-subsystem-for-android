@@ -165,6 +165,20 @@ first allocation that leaves fewer free bytes, and then cleared. Until then noth
 each allocation costs one atomic read. Once `use_limit_bytes` is set, the free bytes it compares
 are what the limit leaves.
 
+`/data` starts at 8 GiB and grows online, by itself, up to its partition, as long as the host's
+room lets it hold more; it never shrinks. `patches/ext4-on-demand-grow.patch` adds
+`grow_below_bytes` and `grow_step_bytes` (0: never grows). Two events grow it by a step, rounded
+to whole groups, and no timer: an allocation that leaves fewer than `grow_below_bytes` free (or
+fewer free inodes than a group has) queues a work item, ahead of the writes; and an allocation
+that failed grows it where ext4 retries it (`ext4_should_retry_alloc`), before the caller gets
+`ENOSPC`, so any request within what statfs shows free succeeds, however large or fast. That
+retry point is reached without a journal handle, which the resize takes for itself; a growth
+already running is waited for. A growth keeps the reserved blocks at fstab's fixed 128 MiB,
+where upstream's resize adds the same share of each new group. statfs counts the groups the
+partition still has room for as free, up to the host's room, so what Android sees does not
+change as the file system grows. The debug kernel (`android-debug.config`) proves the lock order
+of these paths with lockdep.
+
 ## Why the WSL kernel
 
 The WSL kernel is already tuned for this kind of VM: it carries the Hyper-V drivers
