@@ -138,22 +138,32 @@ rescuer thread (`ext4-rsv-conversion`) that stays for the life of the mount, tho
 mount of a read-only device never writes. `patches/ext4-rsv-conversion-read-only.patch` makes
 the workqueue only for a mount that can write, or when a mount is remounted read-write.
 
-`/data` can be as large as the host volume, and its inode tables take about 3.1% of it (512-byte
-inodes, one for every 16 KiB). Android
-mounts it with `noinit_itable`, so the kernel never zeroes the part of a table that holds no
+`/data` could be as large as the host volume (disks made before 1.1.1 grew to it), and its inode
+tables take about 3.1% of it (512-byte inodes, one for every 16 KiB). Android mounts it with `noinit_itable`, so the kernel never zeroes the part of a table that holds no
 used inode, and the host's sparse disk file holds only what ext4 wrote. Upstream, an online
 resize under that option zeroes every new group's whole table at once instead.
 `patches/ext4-resize-itable-uninit.patch` leaves the new tables uninitialized, as mke2fs's lazy
 init does; ext4 and e2fsck never read past a group's count of inodes ever used.
 
-Android's free space on `/data` follows the host volume's: a reserve file holds what the volume
-does not have, sized as the host says when its volume changes. A host program that keeps a file
-open while it grows is reported late by Windows, so the guest also asks the host each time its
-own writes have taken a step of the free space it was last given.
-`patches/ext4-free-watch.patch` gives each ext4 mount a `free_watch` file in
+Android's size and free space on `/data` follow the host volume's, while the file system
+itself is only as large as what the guest wrote and a margin. `patches/ext4-host-space.patch`
+gives each ext4 mount four more files in `/sys/fs/ext4/<device>/`, all 0 (upstream's behaviour)
+until written:
+- `host_volume_bytes`: the size statfs shows, the host volume's;
+- `use_limit_bytes`: the most the file system may have in use, its own metadata included,
+  which is what the guest used when it last reported plus the room the host volume still has.
+  statfs shows what it leaves as free, and no allocation passes it, root's and the reserved
+  blocks' included, so a full host volume ends a write with `ENOSPC` instead of a disk error;
+- `used_bytes` and `fs_free_bytes`: the file system's own use and free space, exact, which the
+  guest reports to the host since statfs shows the host's.
+
+A host program that keeps a file open while it grows is reported late by Windows, so the guest
+also asks the host each time its own writes have taken a step of the free space it was last
+given. `patches/ext4-free-watch.patch` gives each ext4 mount a `free_watch` file in
 `/sys/fs/ext4/<device>/`: a byte count written there is notified once (poll `POLLPRI`) by the
 first allocation that leaves fewer free bytes, and then cleared. Until then nothing wakes, and
-each allocation costs one atomic read.
+each allocation costs one atomic read. Once `use_limit_bytes` is set, the free bytes it compares
+are what the limit leaves.
 
 ## Why the WSL kernel
 

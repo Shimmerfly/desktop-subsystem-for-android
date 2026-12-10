@@ -591,6 +591,43 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn('+\tsbi->s_free_watch_kn = sysfs_get_dirent(sbi->s_kobj.sd, "free_watch");', patch)
         self.assertIn("+\t\tsysfs_put(sbi->s_free_watch_kn);", patch)
 
+    def test_nfr9_ext4_shows_the_host_volume_and_stops_at_the_hosts_room(self):
+        # /data's statfs shows the host volume's size and what the host's room leaves free, and
+        # no allocation takes the file system past that room, root's and the reserved blocks'
+        # included, so a full host volume ends a write with ENOSPC rather than a disk error.
+        # Every value is a sysfs file of the mount, 0 until written, and 0 is upstream's ext4.
+        patch = (PATCHES / "ext4-host-space.patch").read_text().replace("\r\n", "\n")
+        for name in ("fs/ext4/ext4.h", "fs/ext4/balloc.c", "fs/ext4/super.c", "fs/ext4/sysfs.c"):
+            self.assertIn(f"+++ b/{name}", patch)
+        for attribute, mode in (("host_volume_bytes", "0600"), ("use_limit_bytes", "0600"),
+                                ("used_bytes", "0444"), ("fs_free_bytes", "0444")):
+            self.assertIn(f"+EXT4_ATTR_FUNC({attribute}, {mode});", patch)
+            self.assertIn(f"+\tATTR_LIST({attribute}),", patch)
+        # In use is every cluster less the free ones no write claimed, the metadata's too.
+        self.assertIn("+\treturn (s64)EXT4_B2C(sbi, ext4_blocks_count(sbi->s_es)) -\n"
+                      "+\t\tfree_clusters + dirty_clusters;", patch)
+        # The limit is checked in ext4_has_free_clusters, every allocation's one gate, before
+        # the reserved blocks are: root and reserved_disk cannot pass it either. Only metadata
+        # a write in flight must have (EXT4_MB_USE_RESERVED) may use the reserved pool past it.
+        gate = patch[patch.index("static int ext4_has_free_clusters"):]
+        limit_check = gate.index("+\t\tif (ext4_in_use_clusters(sbi, free_clusters, dirty_clusters) +\n"
+                                 "+\t\t    nclusters > limit)\n+\t\t\treturn 0;")
+        self.assertLess(limit_check, gate.index("Check whether we have space after accounting"))
+        self.assertIn("+\t\tif (flags & EXT4_MB_USE_RESERVED)\n+\t\t\tlimit += resv_clusters;", gate)
+        # statfs: free is what the limit leaves, as far as the file system has it or can grow
+        # to it; the size is the host volume's; the reserved blocks come off what is available.
+        self.assertIn("+\tif (!limit)\n+\t\treturn;", patch)
+        self.assertIn("+\troom = min(free + groups * group_blocks, limit > used ? limit - used : 0);", patch)
+        self.assertIn("+\tbuf->f_bavail = room > reserved ? room - reserved : 0;", patch)
+        self.assertIn("+\tbuf->f_blocks = max(volume ? volume : blocks, used + room);", patch)
+        self.assertIn("+\text4_statfs_host(sb, buf, bfree, resv_blocks);", patch)
+        # The growth patch fills in the groups the file system can still grow by.
+        self.assertIn("+\tu64 used, room, reserved, groups = 0, group_blocks = 0;", patch)
+        # The free space watch follows the room once a limit is set, and a new limit checks it.
+        self.assertIn("+\tif (atomic64_read(&sbi->s_use_limit))\n+\t\tfree = ext4_host_room_clusters(sbi);", patch)
+        self.assertIn("+\t/* A new limit moves the free space the watch looks at. */\n"
+                      "+\text4_free_watch_check(sbi);", patch)
+
     def test_nfr1_the_ext4_patch_hunks_count_their_lines(self):
         # git apply refuses a hunk whose header miscounts its lines.
         header = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
@@ -598,7 +635,7 @@ class AndroidKernelConfigTests(unittest.TestCase):
         current = None
         lines = []
         for name in ("ext4-rsv-conversion-read-only.patch", "ext4-resize-itable-uninit.patch",
-                     "ext4-free-watch.patch"):
+                     "ext4-free-watch.patch", "ext4-host-space.patch"):
             lines += (PATCHES / name).read_text().splitlines()
         for line in lines:
             match = header.match(line)
