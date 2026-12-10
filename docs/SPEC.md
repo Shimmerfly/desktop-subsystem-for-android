@@ -1225,11 +1225,23 @@ DSA 설정에 "게임" 페이지를 둔다. 페이지는 게임 컨트롤러, �
 - 디스크도 메모리처럼 다룬다(INTENT D31, 2026-12-04 소유자 결정). 안드로이드에 고정된 디스크 상한을 보이지 않고, 호스트 디스크 파일은 게스트가 실제로 쓰는 만큼만 차지한다.
 - 안드로이드가 보는 `/data`의 전체 크기는 디스크 파일이 놓인 호스트 볼륨의 전체 크기다. 남은 공간은 그 볼륨의 실제 남은 공간을 따라간다. 지금처럼 가상 디스크 크기(64 GB)에서 쓴 만큼을 뺀 값을 보이지 않는다. 호스트 볼륨이 차면 안드로이드도 공간 부족을 알아서, 앱이 호스트 디스크를 다 채우기 전에 안드로이드의 저장 공간 부족 처리가 돈다.
 - 게스트가 지운 블록은 호스트 디스크 파일에서도 빠진다. 게스트의 trim(discard)이 호스트 파일의 빈 공간으로 이어지고, 그렇게 되지 않는 부분은 VM이 쉬거나 멈출 때 압축으로 돌려준다. DSA가 만드는 모든 디스크 파일(`android.vhdx`, 추가 구성 요소 디스크 등)이 대상이다.
+- `/data`의 ext4는 게스트가 쓰는 만큼과 여유만큼만 크다(INTENT D31). 남은 공간이 낮아지면 게스트 커널이 온라인으로 키우고, 할당이 실패하기 전에 키울 수 있으면 키운 뒤 할당을 이어 간다. 그래서 안드로이드가 남았다고 보인 공간 안의 쓰기와 `fallocate`는 파일 시스템 크기 때문에 실패하지 않는다. 호스트 볼륨의 남은 공간을 넘는 할당은 디스크 오류가 아니라 `ENOSPC`로 실패한다.
+- 안드로이드가 보는 전체 크기와 남은 공간(`statfs`)은 게스트 커널이 호스트가 보낸 값으로 보인다. 호스트는 VM 시작 때와 볼륨이 바뀐 이벤트 때 보낸다. 시간을 두고 묻지 않는다.
+- `/data`의 예약 블록은 128 MiB로 고정한다(fstab `reserved_size`). 비율로 정하면 큰 볼륨에서 앱이 보는 남은 공간이 호스트보다 수 GB 적다.
+- 파일 시스템은 줄이지 않는다. 이미 호스트 볼륨 크기로 커진 디스크는 그 크기로 두고, 볼륨에 없는 공간을 쥐던 예약 파일만 첫 부팅에 지운다.
 - 이미 있는 디스크 파일(64 GB로 만든 것)도 사용자 데이터를 지우지 않고 새 방식으로 옮긴다.
 - 측정 바탕(2026-12-04, 소유자 PC, 1.1.1-dev.64, Android 17): `android.vhdx` 파일은 22,104 MB였고 게스트의 실제 사용량은 11.9 GB였다. `sm fstrim`으로 `/data`에서 50 GB를 trim했지만 파일 크기는 줄지 않았다.
 - 수용 기준: 안드로이드 설정의 저장 공간과 `df /data`가 호스트 볼륨의 전체 크기를 보이고, 남은 공간이 호스트 볼륨의 남은 공간과 1 GB 안에서 같다. 호스트에 큰 파일을 만들거나 지우면 몇 분 안에 안드로이드의 남은 공간도 따라 바뀐다. (수동 확인)
 - 수용 기준: 1 GB 넘는 앱을 설치했다 지우면, 정해진 시간 안에(VM이 쉬는 동안 또는 다음 정지 때) 디스크 파일 크기가 설치 전 크기로 1 GB 안에서 돌아온다. 디스크 파일이 차지하는 호스트 공간(할당 크기)은 게스트의 실제 사용량에서 1 GB를 넘게 벗어나지 않는다. (수동 확인, 측정 수치와 환경을 기록한다)
 - 수용 기준: 64 GB로 만든 기존 디스크 파일로 새 버전을 시작하면 앱과 데이터가 그대로 남고, 위 두 기준을 만족한다.
+- 수용 기준: `statfs`가 호스트가 준 전체 크기와 상한에서 셈한 남은 공간을 보이고, 값을 주지 않으면 실제 파일 시스템의 값을 보인다. (boot check `nfr9_statfs_shows_the_host_volume`, `nfr9_statfs_without_host_values_is_upstream`)
+- 수용 기준: 남은 공간보다 큰 `fallocate`(보이는 남은 공간 안)와 그만큼의 연속 쓰기가 `ENOSPC` 없이 끝나고, 그동안 파일 시스템이 커진다. inode를 다 쓰는 작은 파일 쓰기도 같다. (boot check `nfr9_fallocate_beyond_the_file_system_grows_it`, `nfr9_a_write_burst_grows_the_file_system`, `nfr9_running_out_of_inodes_grows_the_file_system`)
+- 수용 기준: 상한에 닿은 쓰기는 `ENOSPC`로 끝나고 커널에 I/O 오류가 없다. root와 `reserved_disk` 그룹도 상한을 넘지 못한다. (boot check `nfr9_writes_stop_at_the_host_room`)
+- 수용 기준: 커지는 동안 예약 블록이 128 MiB로 남는다. (boot check `nfr9_growth_keeps_the_reserved_blocks`, 이미지 시험 `nfr9_data_reserves_a_fixed_128_mib`)
+- 수용 기준: 호스트가 보낸 남은 공간과 게스트가 보고한 사용량에서 셈한 상한이, 보고 뒤의 쓰기에 대해 넘치지 않는 쪽으로 잡힌다. (core 단위 시험 `nfr9_the_room_is_anchored_at_the_reported_use`, `nfr9_the_room_leaves_the_host_margin_and_unwritten_data`)
+- 수용 기준: 새 설치의 `/data`는 8 GiB로 시작하고, fs_mgr가 만드는 것과 같은 기능과 inode 크기를 갖는다. 호스트가 볼륨 값을 주지 않으면 지금처럼 fs_mgr가 파티션 전체로 포맷한다. 이미 파일 시스템이 있는 파티션에는 쓰지 않는다. (이미지 시험 `nfr9_the_data_template_matches_fs_mgr`, channeld 시험 `nfr9_a_wiped_data_gets_the_template`, `nfr9_a_formatted_data_is_never_written`, `nfr9_without_host_values_fs_mgr_formats_data`)
+- 수용 기준: 볼륨 크기로 커진 기존 디스크로 새 버전을 시작하면 앱과 데이터가 남고, 상한을 쓴 뒤에 예약 파일이 지워지며, 위 기준을 만족한다. (channeld 시험 `nfr9_the_reserve_file_goes_only_after_the_limit_is_set`, 수동 확인)
+- 수용 기준: 걸음 하나(8 GiB)를 키우는 시간과 그동안 쓰기가 기다린 가장 긴 시간을 PC에서 재어 기록한다. (수동 확인, 측정 수치와 환경을 기록한다)
 
 ### NFR-10 프로세서 반환 (`Draft`)
 - 프로세서도 메모리처럼 다룬다(INTENT D32, 2026-12-06 소유자 결정). 안드로이드가 쓸 수 있는 프로세서에 고정 상한을 두지 않는다. VM의 가상 프로세서 수는 호스트의 논리 프로세서 수다.
