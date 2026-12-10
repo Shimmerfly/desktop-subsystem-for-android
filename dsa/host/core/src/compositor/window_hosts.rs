@@ -416,6 +416,10 @@ pub enum HostAction {
     },
     /// Close the connection `host`; its window host then exits. `why` is for the log.
     Disconnect { host: HostId, why: String },
+    /// Open the window `window` again, as it first opened: its app's window program could not
+    /// be started, so it never showed, while its task goes on in the guest. The app was opened
+    /// again since, and the window opens with it.
+    Reopen { window: i32 },
 }
 
 /// How long a window host may take to connect after it was started.
@@ -517,6 +521,12 @@ pub struct WindowHosts {
     /// The answers to presses no window host can give, until the window manager takes them
     /// ([`WindowHosts::take_key_answers`]).
     key_answers: Vec<TaskRequest>,
+    /// The windows whose app's window program could not be started, by window, with their
+    /// package: their tasks go on in the guest with no window. Each opens again when its app
+    /// is opened again ([`WindowHosts::launched`], or a window host the user started), since
+    /// a launch only brings the task forward in the guest, and a task brought forward is not
+    /// a new one whose window would open.
+    windowless: BTreeMap<i32, String>,
 }
 
 impl WindowHosts {
@@ -719,6 +729,8 @@ impl WindowHosts {
                 if !is_valid_package(package_name) {
                     return Vec::new();
                 }
+                // A window that never showed opens now, with a window host of its own.
+                self.windowless.remove(task_id);
                 self.packages.insert(*task_id, package_name.clone());
                 let message = ToHost::Show {
                     task_id: *task_id,
@@ -922,6 +934,8 @@ impl WindowHosts {
     }
 
     fn close(&mut self, task_id: i32) -> Vec<HostAction> {
+        // A window that never showed has nothing to open again once its task ends.
+        self.windowless.remove(&task_id);
         let Some(package) = self.packages.remove(&task_id) else {
             return Vec::new();
         };
@@ -975,7 +989,25 @@ impl WindowHosts {
     /// shortcuts (`shortcut`, with `launch`): the shortcut is started rather than the app,
     /// whether the app's window host runs already or not. An ID no command line could carry
     /// starts the app.
+    /// A window of the app that never showed, because its window program could not be started,
+    /// opens now with the window host the user started ([`WindowHosts::launched`]).
     pub fn attached_for(
+        &mut self,
+        host: HostId,
+        package: &str,
+        launch: bool,
+        shortcut: Option<&str>,
+        now: Instant,
+    ) -> Vec<HostAction> {
+        let mut actions = self.attach_host(host, package, launch, shortcut, now);
+        if launch && is_valid_package(package) {
+            // After the window host is recorded, so the windows go to it.
+            actions.extend(self.launched(package));
+        }
+        actions
+    }
+
+    fn attach_host(
         &mut self,
         host: HostId,
         package: &str,
@@ -1121,7 +1153,9 @@ impl WindowHosts {
     }
 
     /// The window host of `package` could not be started. Its windows are dropped; the next
-    /// window of the app tries again. Returns the tasks that got no window.
+    /// window of the app tries again, and so does the next time the app is opened, which
+    /// opens these windows again ([`HostAction::Reopen`]). Returns the tasks that got no
+    /// window.
     pub fn start_failed(&mut self, package: &str) -> Vec<i32> {
         match self.hosts.get(package) {
             Some(AppHost {
@@ -1137,8 +1171,20 @@ impl WindowHosts {
             .unwrap_or_default();
         for task_id in &tasks {
             self.packages.remove(task_id);
+            self.windowless.insert(*task_id, package.to_string());
         }
         tasks.into_iter().collect()
+    }
+
+    /// The app `package` was opened (`dsa launch`, the APK Installer, a shortcut): the guest
+    /// brings its task forward. A window of it whose window program could not be started
+    /// opens now, so the app does not go on without a window.
+    pub fn launched(&self, package: &str) -> Vec<HostAction> {
+        self.windowless
+            .iter()
+            .filter(|(_, of)| of.as_str() == package)
+            .map(|(window, _)| HostAction::Reopen { window: *window })
+            .collect()
     }
 
     /// Gives up on window hosts that did not connect in [`START_TIMEOUT`], and ends the ones
@@ -1277,6 +1323,7 @@ impl WindowHosts {
             .collect();
         self.hosts.clear();
         self.packages.clear();
+        self.windowless.clear();
         actions
     }
 }
@@ -2379,6 +2426,72 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn fr7_opening_an_app_again_opens_the_window_its_program_could_not_start() {
+        // The app was opened right after its install; its window program could not be made,
+        // so its task goes on in Android with no window.
+        let now = Instant::now();
+        let mut hosts = named_hosts(now);
+        assert!(matches!(
+            hosts.change(&open(1, CLOCK), now)[..],
+            [HostAction::Start { .. }]
+        ));
+        assert_eq!(hosts.start_failed(CLOCK), vec![1]);
+        // Another app's launch opens nothing of it.
+        assert!(hosts.launched(MAPS).is_empty());
+        // `dsa launch` or the APK Installer's Open: the window opens again, not only the task
+        // brought forward in Android.
+        assert_eq!(
+            hosts.launched(CLOCK),
+            vec![HostAction::Reopen { window: 1 }]
+        );
+        // Its shortcut or Start menu entry: the window host the user started gets it.
+        let host = HostId(4);
+        let attached = hosts.attached(host, CLOCK, true, now);
+        assert_eq!(
+            attached.last(),
+            Some(&HostAction::Reopen { window: 1 }),
+            "{attached:?}"
+        );
+        assert!(attached.contains(&HostAction::Launch {
+            package: CLOCK.into(),
+            shortcut: None,
+        }));
+        // The window manager opens it again, and it goes to that window host.
+        assert_eq!(
+            hosts.change(&open(1, CLOCK), now),
+            vec![HostAction::Send {
+                host,
+                message: show(1)
+            }]
+        );
+        // It has a window now: the next launch opens nothing more.
+        assert!(hosts.launched(CLOCK).is_empty());
+    }
+
+    #[test]
+    fn fr7_a_window_that_never_showed_is_not_opened_again_once_its_task_ends() {
+        let now = Instant::now();
+        let mut hosts = named_hosts(now);
+        hosts.change(&open(1, CLOCK), now);
+        let (failed, _) = hosts.tick(now + START_TIMEOUT);
+        assert_eq!(failed, vec![(CLOCK.to_string(), vec![1])]);
+        // A window host that never connected leaves its window to open with the next launch.
+        assert_eq!(
+            hosts.launched(CLOCK),
+            vec![HostAction::Reopen { window: 1 }]
+        );
+        assert!(hosts
+            .change(&WindowChange::Close { task_id: 1 }, now)
+            .is_empty());
+        assert!(hosts.launched(CLOCK).is_empty());
+        // A window host the user starts then only asks for the app.
+        assert!(!hosts
+            .attached(HostId(4), CLOCK, true, now)
+            .iter()
+            .any(|action| matches!(action, HostAction::Reopen { .. })));
     }
 
     #[test]

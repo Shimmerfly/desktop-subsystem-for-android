@@ -2095,6 +2095,9 @@ message TaskEvent {
     // Keys `dsa key` presses or releases in the task's window. It is passed on as it comes
     // and is not part of the tasks a late watcher starts from.
     WindowKeys window_keys = 10;
+    // An app was asked to open (LaunchApp, LaunchShortcut). It is passed on as it comes and is
+    // not part of the tasks a late watcher starts from.
+    AppLaunched app_launched = 11;
   }
 }
 
@@ -3677,6 +3680,15 @@ message WindowKeys {
   repeated uint32 key_codes = 2;
   bool down = 3;
   uint64 press_id = 4;
+}
+
+// An app of the caller's Android was asked to open (LaunchApp or LaunchShortcut, from any
+// caller), in a TaskEvent: only on a watch of a window manager (WatchTasks `window_manager`).
+// Android brings a task the app has forward rather than starting a new one, so the window
+// manager opens a window of the app's that never showed (its window program could not start)
+// when it hears this.
+message AppLaunched {
+  string package_name = 1;
 }
 
 // How a window took the keys of a press.

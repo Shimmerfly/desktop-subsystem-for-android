@@ -463,6 +463,89 @@ fn hold(path: &Path) -> std::fs::File {
         .unwrap()
 }
 
+/// The copies in the app's folder `folder` that were begun and never took the program's
+/// place (`*.new`), by name.
+fn unfinished_copies(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.to_ascii_lowercase().ends_with(".new"))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn fr11_an_app_opened_as_it_is_installed_gets_its_window_program() {
+    // "Launch when ready": the app's window opens while the list of installed apps, which
+    // now names the app, makes the same program for its Start menu shortcut. Each used to
+    // copy the window host to the same `<App>.exe.new`, and the one that came second failed
+    // with "being used by another process", so the window never opened.
+    let template = Path::new(TEMPLATE);
+    for round in 0..12 {
+        let dir = fresh_dir(&format!("installed-and-opened-{round}"));
+        let start = std::sync::Barrier::new(2);
+        let (window, listed) = std::thread::scope(|scope| {
+            let window = scope.spawn(|| {
+                start.wait();
+                ensure(template, &dir, "com.example.clock", Some(&clock()))
+            });
+            let listed = scope.spawn(|| {
+                start.wait();
+                ensure_installed(template, &dir, &listed_clock(png(), 1))
+            });
+            (window.join().unwrap(), listed.join().unwrap())
+        });
+        let (program, _) = window.unwrap_or_else(|why| panic!("round {round}, window: {why}"));
+        let (same, _) = listed.unwrap_or_else(|why| panic!("round {round}, list: {why}"));
+        assert_eq!(program, same);
+        assert_eq!(program, dir.join("com.example.clock").join("Clock.exe"));
+        assert_eq!(description(&program), "Clock");
+        // The note describes the program that is there.
+        assert_eq!(note_of(&dir, "com.example.clock")["label"], "Clock");
+        assert_eq!(
+            note_of(&dir, "com.example.clock")["template"],
+            template_stamp(template).unwrap()
+        );
+        assert_eq!(
+            unfinished_copies(&dir.join("com.example.clock")),
+            Vec::<String>::new()
+        );
+    }
+}
+
+#[test]
+fn fr11_a_copy_something_else_holds_never_stops_the_program_being_made() {
+    // The earlier temporary name, held open the way the other maker's copy held it.
+    let dir = fresh_dir("held-copy");
+    let folder = dir.join("com.example.clock");
+    std::fs::create_dir_all(&folder).unwrap();
+    let stale = folder.join("Clock.exe.new");
+    std::fs::write(&stale, "").unwrap();
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&stale)
+            .unwrap()
+    };
+    let (program, _) = ensure(
+        Path::new(TEMPLATE),
+        &dir,
+        "com.example.clock",
+        Some(&clock()),
+    )
+    .expect("the program is made beside a held copy");
+    assert_eq!(description(&program), "Clock");
+    drop(held);
+}
+
 #[test]
 fn fr7_the_start_menu_keeps_the_program_its_window_made_until_the_app_is_updated() {
     let dir = fresh_dir("sources");
@@ -603,7 +686,10 @@ fn fr7_a_program_of_an_older_window_host_is_made_again_at_start_with_its_name_an
         template_stamp(Path::new(TEMPLATE)).unwrap()
     );
     assert_eq!(without_template(after), without_template(before));
-    assert!(!dir.join("com.example.clock").join("Clock.exe.new").exists());
+    assert_eq!(
+        unfinished_copies(&dir.join("com.example.clock")),
+        Vec::<String>::new()
+    );
 
     // The next start has nothing left to do.
     let again = refresh_all(Path::new(TEMPLATE), &dir).unwrap();
@@ -694,7 +780,10 @@ fn fr7_a_running_program_of_an_older_window_host_is_skipped_and_made_again_later
     );
     assert_eq!(note_of(&dir, "com.example.clock")["template"], "1-1");
     assert!(program.exists());
-    assert!(!dir.join("com.example.clock").join("Clock.exe.new").exists());
+    assert_eq!(
+        unfinished_copies(&dir.join("com.example.clock")),
+        Vec::<String>::new()
+    );
 
     // Its windows close: it is made again then, as any outdated program is.
     drop(held);

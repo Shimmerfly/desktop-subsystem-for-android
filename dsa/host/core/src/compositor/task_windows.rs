@@ -1543,6 +1543,9 @@ impl TaskWindows {
             }
             // The window manager asks the user about it apart from the windows.
             TaskEvent::PinShortcut(_) => Vec::new(),
+            // The window hosts open the app's windows that never showed
+            // ([`super::window_hosts::WindowHosts::launched`]); a window that is open stays.
+            TaskEvent::Launched { .. } => Vec::new(),
             // Only a window that is open takes them; nothing of them is kept.
             TaskEvent::WindowKeys(keys) if self.has_window(keys.task_id) => {
                 vec![WindowChange::Keys {

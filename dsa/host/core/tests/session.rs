@@ -1883,6 +1883,48 @@ fn fr3_closing_a_task_and_launching_an_app_reach_the_guest() {
 }
 
 #[test]
+fn fr7_the_window_manager_hears_that_an_app_was_opened() {
+    // `dsa launch` and the APK Installer's Open bring a task the app has forward in Android,
+    // which no task event says; a window of it that never showed opens when this is heard.
+    let (session, mut agent, _launcher) = active_session();
+    let watch = session.watch_tasks();
+    session
+        .request(TaskRequest::Launch {
+            package_name: "com.example.clock".into(),
+        })
+        .expect("the launch is sent");
+    session
+        .request(TaskRequest::LaunchShortcut {
+            package_name: "com.example.chat".into(),
+            shortcut_id: "new-chat".into(),
+        })
+        .expect("the shortcut is sent");
+    for _ in 0..2 {
+        agent
+            .recv(Some(WAIT))
+            .expect("the request reaches the guest");
+    }
+    assert_eq!(
+        watch.events.recv_timeout(WAIT).expect("the first launch"),
+        TaskEvent::Launched {
+            package_name: "com.example.clock".into()
+        }
+    );
+    assert_eq!(
+        watch.events.recv_timeout(WAIT).expect("the second launch"),
+        TaskEvent::Launched {
+            package_name: "com.example.chat".into()
+        }
+    );
+    // It is not part of the tasks a late watcher starts from.
+    assert!(!session
+        .watch_tasks()
+        .current
+        .iter()
+        .any(|event| matches!(event, TaskEvent::Launched { .. })));
+}
+
+#[test]
 fn fr22_the_host_hears_which_task_has_the_contract_forced() {
     let (session, mut agent, _launcher) = active_session();
     let watch = session.watch_tasks();

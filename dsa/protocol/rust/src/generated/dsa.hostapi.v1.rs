@@ -2202,7 +2202,7 @@ pub struct InstalledApps {
 /// A change to the tasks of the caller's Android, sent after the answer to WatchTasks.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TaskEvent {
-    #[prost(oneof = "task_event::Body", tags = "1, 2, 3, 4, 5, 7, 6, 8, 9, 10")]
+    #[prost(oneof = "task_event::Body", tags = "1, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11")]
     pub body: ::core::option::Option<task_event::Body>,
 }
 /// Nested message and enum types in `TaskEvent`.
@@ -2236,6 +2236,10 @@ pub mod task_event {
         /// and is not part of the tasks a late watcher starts from.
         #[prost(message, tag = "10")]
         WindowKeys(super::WindowKeys),
+        /// An app was asked to open (LaunchApp, LaunchShortcut). It is passed on as it comes and is
+        /// not part of the tasks a late watcher starts from.
+        #[prost(message, tag = "11")]
+        AppLaunched(super::AppLaunched),
     }
 }
 /// The answer to ListTasks and WatchTasks: the tasks there are now.
@@ -4117,6 +4121,16 @@ pub struct WindowKeys {
     pub down: bool,
     #[prost(uint64, tag = "4")]
     pub press_id: u64,
+}
+/// An app of the caller's Android was asked to open (LaunchApp or LaunchShortcut, from any
+/// caller), in a TaskEvent: only on a watch of a window manager (WatchTasks `window_manager`).
+/// Android brings a task the app has forward rather than starting a new one, so the window
+/// manager opens a window of the app's that never showed (its window program could not start)
+/// when it hears this.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AppLaunched {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
 }
 /// The window manager's answer to a press of WindowKeys: how its window took the keys. Sent by
 /// the caller's window manager; the service answers Done, and passes it to the PressKeys that
