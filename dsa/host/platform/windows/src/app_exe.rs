@@ -1433,9 +1433,7 @@ impl crate::compositor::hosts::HostLauncher for ProgramLauncher {
 /// Runs `program` as the window host of `package` the window manager started.
 fn spawn(program: &Path, package: &str) -> Result<(), String> {
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{
-        CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
-    };
+    use windows_sys::Win32::System::Threading::{CreateProcessW, PROCESS_INFORMATION};
     let application = wide(&program.to_string_lossy());
     // The package is named too, though the program's folder names it, so the window host
     // never has to tell it from the file's place.
@@ -1445,9 +1443,10 @@ fn spawn(program: &Path, package: &str) -> Result<(), String> {
         crate::app_window::STARTED_BY_WINDOW_MANAGER,
         crate::app_window::PACKAGE_ARGUMENT
     ));
-    // SAFETY: plain structures, zero is their documented initial state.
-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    // Started by the window manager, not by the user, so the pointer does not turn busy while
+    // it starts: the task's window shows once it is ready.
+    let startup = crate::background_process::startup_info();
+    // SAFETY: a plain structure, zero is its documented initial state.
     let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: NUL-terminated strings; the command line buffer is writable, as the call needs.
     let created = unsafe {
