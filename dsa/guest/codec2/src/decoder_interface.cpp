@@ -15,10 +15,6 @@ namespace {
 
 // The smallest input buffer the framework is told to allocate.
 constexpr uint32_t kMinInputBufferSize = 2 * 1024 * 1024;
-// Pictures the host's decoder may hold before the first comes out (the stream's reorder
-// depth), which the framework keeps buffers for.
-constexpr uint32_t kOutputDelay = 8;
-constexpr uint32_t kMaxOutputDelay = 16;
 
 const DecoderInfo kDecoders[] = {
     {Codec::H264, "c2.dsa.avc.decoder", "video/avc"},
@@ -54,7 +50,7 @@ DecoderIntf::DecoderIntf(const std::shared_ptr<C2ReflectorHelper>& helper, const
     noTimeStretch();
 
     addParameter(DefineParam(mActualOutputDelay, C2_PARAMKEY_OUTPUT_DELAY)
-                     .withDefault(new C2PortActualDelayTuning::output(kOutputDelay))
+                     .withDefault(new C2PortActualDelayTuning::output(outputDelay(info.codec)))
                      .withFields({C2F(mActualOutputDelay, value).inRange(0, kMaxOutputDelay)})
                      .withSetter(Setter<decltype(*mActualOutputDelay)>::StrictValueWithNoDeps)
                      .build());
