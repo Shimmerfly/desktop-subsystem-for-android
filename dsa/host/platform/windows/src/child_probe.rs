@@ -20,35 +20,27 @@ pub use system::run_self;
 #[cfg(windows)]
 mod system {
     use std::io::Read;
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::ChildOutput;
-
-    /// No console window for the child.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    use crate::background_process::{spawn, Background, Output};
 
     /// Runs this program with `args`, waits at most `timeout` for it to end, and returns what
-    /// it printed. A child that takes longer is ended, and nothing it printed is used.
+    /// it printed. A child that takes longer is ended, and nothing it printed is used. The
+    /// child starts in the background ([`crate::background_process`]), so the pointer does
+    /// not turn busy while it runs.
     pub fn run_self(args: &[String], timeout: Duration) -> Result<ChildOutput, String> {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
-        let mut child = Command::new(exe)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("the child process did not start: {e}"))?;
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or("the child process has no output")?;
-        let mut stderr = child
-            .stderr
-            .take()
-            .ok_or("the child process has no output")?;
+        let mut child = spawn(&Background {
+            args: args.to_vec(),
+            output: Output::Capture,
+            ..Background::new(exe)
+        })
+        .map_err(|e| format!("the child process did not start: {e}"))?;
+        let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take())
+        else {
+            return Err("the child process has no output".into());
+        };
         // Both pipes are drained while the child runs, so neither fills and stalls it.
         let out = std::thread::spawn(move || {
             let mut text = String::new();
@@ -60,21 +52,16 @@ mod system {
             let _ = stderr.read_to_string(&mut text);
             text
         });
-        let started = Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if started.elapsed() < timeout => {
-                    std::thread::sleep(Duration::from_millis(50))
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!(
-                        "the child process did not finish in {} s",
-                        timeout.as_secs()
-                    ));
-                }
+        // The wait is on the process handle, which Windows signals when the child ends.
+        match child.wait_for(Some(timeout)) {
+            Ok(Some(_)) => {}
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait_for(None);
+                return Err(format!(
+                    "the child process did not finish in {} s",
+                    timeout.as_secs()
+                ));
             }
         }
         let stdout = out

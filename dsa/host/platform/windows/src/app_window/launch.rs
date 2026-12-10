@@ -157,17 +157,37 @@ fn run_value() -> Option<String> {
     Some(String::from_utf16_lossy(&buffer[..end]))
 }
 
-/// Runs `program` with `arguments` and lets it go.
+/// Runs `program` with `arguments` and lets it go: a window the user asked for, so Windows
+/// shows the busy pointer until it is ready.
 pub fn run_program(program: &Path, arguments: &str) -> Result<(), String> {
+    // SAFETY: a plain structure, zero is its documented initial state.
+    let mut startup: windows_sys::Win32::System::Threading::STARTUPINFOW =
+        unsafe { std::mem::zeroed() };
+    startup.cb = std::mem::size_of_val(&startup) as u32;
+    run_with(program, arguments, &startup)
+}
+
+/// Runs `program` with `arguments` in the background and lets it go: a program the user did
+/// not start, such as the window manager, which shows no window and so would leave the busy
+/// pointer spinning while it starts.
+pub fn run_in_background(program: &Path, arguments: &str) -> Result<(), String> {
+    run_with(
+        program,
+        arguments,
+        &crate::background_process::startup_info(),
+    )
+}
+
+fn run_with(
+    program: &Path,
+    arguments: &str,
+    startup: &windows_sys::Win32::System::Threading::STARTUPINFOW,
+) -> Result<(), String> {
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{
-        CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
-    };
+    use windows_sys::Win32::System::Threading::{CreateProcessW, PROCESS_INFORMATION};
     let application = wide(&program.to_string_lossy());
     let mut command_line = wide(&format!("\"{}\" {arguments}", program.display()));
-    // SAFETY: plain structures, zero is their documented initial state.
-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    // SAFETY: a plain structure, zero is its documented initial state.
     let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: NUL-terminated strings; the command line buffer is writable, as the call needs.
     let created = unsafe {
@@ -180,7 +200,7 @@ pub fn run_program(program: &Path, arguments: &str) -> Result<(), String> {
             0,
             std::ptr::null(),
             std::ptr::null(),
-            &startup,
+            startup,
             &mut process,
         )
     };

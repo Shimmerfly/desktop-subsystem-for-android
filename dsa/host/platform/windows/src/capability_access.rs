@@ -4,11 +4,17 @@
 //! Windows keeps each switch as the `Value` of a key under the capability access manager's
 //! consent store, for the user (`HKEY_CURRENT_USER`, with the switch for desktop apps in its
 //! `NonPackaged` subkey) and for the machine (`HKEY_LOCAL_MACHINE`). Those are the values the
-//! device paths read, so a write under either key is exactly the change they need to hear of.
-//! A [`ConsentWatch`] asks Windows to signal an event at each such write
+//! device paths read ([`switch_keys`]), so a write to one of them is exactly the change they
+//! need to hear of. A [`ConsentWatch`] asks Windows to signal an event at each such write
 //! (`RegNotifyChangeKeyValue`) and waits for it in the thread pool, so a device path learns of
 //! a switch the moment it is flipped and never asks again on a timer, and no thread of its own
 //! waits.
+//!
+//! The subkeys below those keys are not followed. Windows keeps one for each app that used
+//! the device, and writes in it each time an app starts or stops using it
+//! (`LastUsedTimeStart`, `LastUsedTimeStop`). DSA itself is such an app: listing the cameras
+//! opens each new one once to read its modes. Following those writes made each list look like
+//! a change of the switches, which listed the cameras again, in a child process each time.
 
 /// The consent store key of `capability` (`webcam`, `location`, `microphone`), under the
 /// user's or the machine's root.
@@ -16,6 +22,24 @@ pub fn consent_key(capability: &str) -> String {
     format!(
         r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{capability}"
     )
+}
+
+/// Which root a key of [`switch_keys`] is under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Root {
+    User,
+    Machine,
+}
+
+/// The keys whose own values are the switches for `capability` under the consent store key
+/// `base`: the user's switch, the user's switch for desktop apps, and the machine's. Each is
+/// followed alone, never with its subkeys, where Windows records each app's use of the device.
+pub fn switch_keys(base: &str) -> [(Root, String); 3] {
+    [
+        (Root::User, base.to_string()),
+        (Root::User, format!(r"{base}\NonPackaged")),
+        (Root::Machine, base.to_string()),
+    ]
 }
 
 #[cfg(windows)]
@@ -28,17 +52,19 @@ mod system {
     use std::ffi::c_void;
     use std::sync::Arc;
 
+    use std::sync::Mutex;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, RegQueryInfoKeyW, HKEY,
-        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET,
-        REG_NOTIFY_THREAD_AGNOSTIC,
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_QUERY_VALUE,
+        REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, REG_NOTIFY_THREAD_AGNOSTIC,
     };
     use windows_sys::Win32::System::Threading::{
         CreateEventW, RegisterWaitForSingleObject, UnregisterWaitEx, INFINITE, WT_EXECUTEDEFAULT,
     };
 
-    use super::consent_key;
+    use super::{consent_key, switch_keys, Root};
 
     /// What the thread pool's callback for one key reaches.
     struct Armed {
@@ -132,16 +158,6 @@ mod system {
         }
     }
 
-    /// Opens `path` under `root` and has the thread pool call `changed` after each write
-    /// under it. `None` when the key is not there or cannot be followed.
-    pub(crate) fn follow(
-        root: HKEY,
-        path: &str,
-        changed: &Arc<dyn Fn() + Send + Sync>,
-    ) -> Option<Followed> {
-        follow_with(root, path, true, REG_NOTIFY_CHANGE_LAST_SET, 0, changed)
-    }
-
     /// Opens `path` under `root`, with `access` beside `KEY_NOTIFY`, and has the thread pool
     /// call `changed` after each change of the kinds `filter` names (`REG_NOTIFY_CHANGE_*`),
     /// in the key and, when `subtree` is set, its subkeys. `None` when the key is not there or
@@ -210,33 +226,119 @@ mod system {
     /// the callback.
     pub struct ConsentWatch {
         _followed: Vec<Followed>,
+        _desktop: Arc<DesktopSwitch>,
     }
 
     // SAFETY: the waits may be unregistered from any thread, and the callback is Send + Sync.
     unsafe impl Send for ConsentWatch {}
 
+    /// The user's switch for desktop apps, followed while its key exists, and again on the key
+    /// that takes its place when it is made or made again. Windows makes the key the first
+    /// time a desktop app uses the device or the user flips that switch, which may come after
+    /// the watch starts.
+    struct DesktopSwitch {
+        root: Root,
+        path: String,
+        changed: Arc<dyn Fn() + Send + Sync>,
+        followed: Mutex<Option<Followed>>,
+    }
+
+    fn hkey(root: Root) -> HKEY {
+        match root {
+            Root::User => HKEY_CURRENT_USER,
+            Root::Machine => HKEY_LOCAL_MACHINE,
+        }
+    }
+
+    impl DesktopSwitch {
+        /// Follows the key as it stands now, unless the key followed is still the one there.
+        /// Returns whether that changed which key is followed.
+        fn follow(&self) -> bool {
+            let mut followed = self
+                .followed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if followed.as_ref().is_some_and(|f| !f.key_deleted()) {
+                return false;
+            }
+            let was = followed.take().is_some();
+            *followed = follow_with(
+                hkey(self.root),
+                &self.path,
+                false,
+                REG_NOTIFY_CHANGE_LAST_SET,
+                KEY_QUERY_VALUE,
+                &self.changed,
+            );
+            was || followed.is_some()
+        }
+    }
+
     impl ConsentWatch {
         /// Calls `changed` from Windows' thread pool each time the user's or the machine's
         /// switch for `capability` (`webcam`, `location`, `microphone`) may have changed. An
-        /// error when neither key can be followed.
+        /// app's use of the device, which Windows records below the switches, is not a change.
+        /// An error when no switch can be followed.
         pub fn start(
             capability: &str,
             changed: impl Fn() + Send + Sync + 'static,
         ) -> Result<ConsentWatch, String> {
-            let changed: Arc<dyn Fn() + Send + Sync> = Arc::new(changed);
-            let path = consent_key(capability);
-            let followed: Vec<Followed> = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
-                .into_iter()
-                .filter_map(|root| follow(root, &path, &changed))
-                .collect();
-            if followed.is_empty() {
-                return Err(format!(
+            ConsentWatch::start_at(&consent_key(capability), Arc::new(changed)).ok_or_else(|| {
+                format!(
                     "Windows' {capability} privacy switches cannot be followed: {}",
                     std::io::Error::last_os_error()
-                ));
+                )
+            })
+        }
+
+        /// Follows the switches of [`switch_keys`] under `base`. `None` when none can be.
+        pub(crate) fn start_at(
+            base: &str,
+            changed: Arc<dyn Fn() + Send + Sync>,
+        ) -> Option<ConsentWatch> {
+            let [(user_root, user), (desktop_root, desktop), (machine_root, machine)] =
+                switch_keys(base);
+            let desktop = Arc::new(DesktopSwitch {
+                root: desktop_root,
+                path: desktop,
+                changed: Arc::clone(&changed),
+                followed: Mutex::new(None),
+            });
+            // The user's key is followed for its own values, and for a subkey made or removed
+            // in it: the desktop apps' key appearing, which is then followed in turn.
+            let on_user: Arc<dyn Fn() + Send + Sync> = {
+                let (desktop, changed) = (Arc::clone(&desktop), Arc::clone(&changed));
+                Arc::new(move || {
+                    desktop.follow();
+                    changed();
+                })
+            };
+            let user = follow_with(
+                hkey(user_root),
+                &user,
+                false,
+                REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME,
+                0,
+                &on_user,
+            );
+            let machine = follow_with(
+                hkey(machine_root),
+                &machine,
+                false,
+                REG_NOTIFY_CHANGE_LAST_SET,
+                0,
+                &changed,
+            );
+            // After the user's key, so the desktop apps' key cannot appear unheard between the
+            // two.
+            let desktop_followed = desktop.follow();
+            let followed: Vec<Followed> = [user, machine].into_iter().flatten().collect();
+            if followed.is_empty() && !desktop_followed {
+                return None;
             }
-            Ok(ConsentWatch {
+            Some(ConsentWatch {
                 _followed: followed,
+                _desktop: desktop,
             })
         }
     }
@@ -252,5 +354,130 @@ mod tests {
             consent_key("webcam"),
             r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam"
         );
+        let base = consent_key("webcam");
+        assert_eq!(
+            switch_keys(&base),
+            [
+                (Root::User, base.clone()),
+                (Root::User, format!(r"{base}\NonPackaged")),
+                (Root::Machine, base.clone()),
+            ]
+        );
+    }
+
+    /// The fault behind the busy pointer: Windows records each app's use of the camera in a
+    /// subkey of the switches (`NonPackaged\<program>` with `LastUsedTimeStart` and
+    /// `LastUsedTimeStop`), and listing the cameras is such a use. A watch that heard those
+    /// writes took each list for a change of the switches and listed again, in a new child
+    /// process each time. Run against a key of its own under the user's root.
+    #[cfg(windows)]
+    #[test]
+    fn fr26_a_use_of_the_camera_is_not_heard_as_a_change_of_its_switches() {
+        use std::sync::mpsc;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use windows_sys::Win32::System::Registry::{
+            RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+            KEY_ALL_ACCESS, REG_OPTION_NON_VOLATILE, REG_QWORD, REG_SZ,
+        };
+
+        const HEARD: Duration = Duration::from_secs(10);
+        const QUIET: Duration = Duration::from_millis(500);
+
+        fn wide(text: &str) -> Vec<u16> {
+            text.encode_utf16().chain([0]).collect()
+        }
+
+        fn set(path: &str, name: &str, data: &[u8], kind: u32) {
+            let mut key: HKEY = std::ptr::null_mut();
+            let path = wide(path);
+            // SAFETY: a NUL-terminated path and a key to fill, closed below.
+            let made = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    path.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_ALL_ACCESS,
+                    std::ptr::null(),
+                    &mut key,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(made, 0, "the test key could not be made");
+            let name = wide(name);
+            // SAFETY: an open key, a NUL-terminated name and data of the length given.
+            let written = unsafe {
+                RegSetValueExW(
+                    key,
+                    name.as_ptr(),
+                    0,
+                    kind,
+                    data.as_ptr(),
+                    data.len() as u32,
+                )
+            };
+            // SAFETY: the key opened above.
+            unsafe { RegCloseKey(key) };
+            assert_eq!(written, 0, "the test value could not be written");
+        }
+
+        fn text(value: &str) -> Vec<u8> {
+            wide(value).iter().flat_map(|c| c.to_le_bytes()).collect()
+        }
+
+        let root = format!(r"Software\DSA tests\consent-{}", std::process::id());
+        let base = format!(r"{root}\webcam");
+        let used = format!(r"{base}\NonPackaged\C:#Program Files#DSA#dsa-wm.exe");
+        set(&base, "Value", &text("Allow"), REG_SZ);
+        set(
+            &format!(r"{base}\NonPackaged"),
+            "Value",
+            &text("Allow"),
+            REG_SZ,
+        );
+        set(&used, "LastUsedTimeStop", &0u64.to_le_bytes(), REG_QWORD);
+
+        let (tx, rx) = mpsc::channel::<()>();
+        let tx = Mutex::new(tx);
+        let watch = ConsentWatch::start_at(
+            &base,
+            Arc::new(move || {
+                let _ = tx.lock().unwrap().send(());
+            }),
+        )
+        .expect("the test switches are followed");
+
+        // The camera is used, as each list of the cameras does: nothing is heard.
+        set(&used, "LastUsedTimeStart", &1u64.to_le_bytes(), REG_QWORD);
+        set(&used, "LastUsedTimeStop", &2u64.to_le_bytes(), REG_QWORD);
+        let heard_use = rx.recv_timeout(QUIET).is_ok();
+
+        // The switch for desktop apps flips: that is heard.
+        set(
+            &format!(r"{base}\NonPackaged"),
+            "Value",
+            &text("Deny"),
+            REG_SZ,
+        );
+        let heard_desktop = rx.recv_timeout(HEARD).is_ok();
+        while rx.try_recv().is_ok() {}
+        // And the user's own switch.
+        set(&base, "Value", &text("Deny"), REG_SZ);
+        let heard_user = rx.recv_timeout(HEARD).is_ok();
+
+        drop(watch);
+        let root_w = wide(&root);
+        // SAFETY: a NUL-terminated path under the user's root that this test made.
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, root_w.as_ptr()) };
+
+        assert!(
+            !heard_use,
+            "a use of the camera was heard as a change of its switches"
+        );
+        assert!(heard_desktop, "the switch for desktop apps was not heard");
+        assert!(heard_user, "the user's switch was not heard");
     }
 }

@@ -177,13 +177,13 @@ mod system {
 
     /// Whether the user's privacy settings keep DSA from the cameras.
     fn consent_blocked() -> bool {
-        let webcam = crate::capability_access::consent_key("webcam");
-        let non_packaged = format!(r"{webcam}\NonPackaged");
-        consent_blocks(&[
-            registry_text(false, &webcam, "Value"),
-            registry_text(true, &webcam, "Value"),
-            registry_text(false, &non_packaged, "Value"),
-        ])
+        use crate::capability_access::{consent_key, switch_keys, Root};
+        // The same keys the watch of the switches follows, so a flip of any is heard.
+        let values: Vec<Option<String>> = switch_keys(&consent_key("webcam"))
+            .iter()
+            .map(|(root, key)| registry_text(*root == Root::Machine, key, "Value"))
+            .collect();
+        consent_blocks(&values)
     }
 
     /// One camera Media Foundation lists.

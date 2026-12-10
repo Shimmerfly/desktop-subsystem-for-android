@@ -24,8 +24,8 @@ fn main() -> std::process::ExitCode {
     use std::sync::Arc;
 
     use dsa_host_windows::app_window::launch::{
-        ensure_android, ensure_window_manager, pipe_exists, prepare_app, run_program, tell_user,
-        window_manager_path, StartingWindow, START_WINDOW_MANAGER,
+        ensure_android, ensure_window_manager, pipe_exists, prepare_app, run_in_background,
+        run_program, tell_user, window_manager_path, StartingWindow, START_WINDOW_MANAGER,
     };
     use dsa_host_windows::app_window::{
         argument, package_of, run, use_app_user_model_id, HostSetup, PACKAGE_ARGUMENT,
@@ -119,7 +119,7 @@ fn main() -> std::process::ExitCode {
                         &mut dsa_host_windows::pipe::PipeStarts::new(&window_manager_pipe),
                         || pipe_exists(&window_manager_pipe),
                         || match window_manager_path(Some(program.as_path())) {
-                            Some(window_manager) => run_program(&window_manager, ""),
+                            Some(window_manager) => run_in_background(&window_manager, ""),
                             None => Err("the DSA Window Manager is not installed".into()),
                         },
                         START_WINDOW_MANAGER,
@@ -196,7 +196,7 @@ fn main() -> std::process::ExitCode {
                         &mut dsa_host_windows::pipe::PipeStarts::new(&window_manager_pipe),
                         || pipe_exists(&window_manager_pipe),
                         || match window_manager_path(Some(program.as_path())) {
-                            Some(window_manager) => run_program(&window_manager, ""),
+                            Some(window_manager) => run_in_background(&window_manager, ""),
                             None => Err("the DSA Window Manager is not installed".into()),
                         },
                         START_WINDOW_MANAGER,
@@ -403,7 +403,7 @@ fn main() -> std::process::ExitCode {
                     &mut dsa_host_windows::pipe::PipeStarts::new(&window_manager_pipe),
                     || pipe_exists(&window_manager_pipe),
                     || match window_manager_path(Some(program.as_path())) {
-                        Some(window_manager) => run_program(&window_manager, ""),
+                        Some(window_manager) => run_in_background(&window_manager, ""),
                         None => Err("the DSA Window Manager is not installed".into()),
                     },
                     START_WINDOW_MANAGER,
