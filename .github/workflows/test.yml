@@ -138,12 +138,12 @@ jobs:
               echo "$2=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          part 'dsa/(Cargo\.(toml|lock)|deny\.toml|protocol/|host/|guest/(transport|channeld)/)' rust
-          part 'dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/unix|platform/linux|cli)/)' unix
-          part 'dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/(unix|macos)|cli)/|kernel/)' macos
-          part 'dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/unix|platform/linux)/)' linux
+          part 'dsa/(Cargo\.(toml|lock)|deny\.toml|protocol/|host/|guest/(transport|channeld|ext4)/)' rust
+          part 'dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/unix|platform/linux|cli)/)' unix
+          part 'dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/(unix|macos)|cli)/|kernel/)' macos
+          part 'dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/unix|platform/linux)/)' linux
           part 'dsa/(guest/agent|protocol)/|\.github/scripts/gradle/' agent
-          part 'dsa/(Cargo\.(toml|lock)|host/(core|cli)/)|\.github/scripts/apk/' apk
+          part 'dsa/(Cargo\.(toml|lock)|guest/ext4/|host/(core|cli)/)|\.github/scripts/apk/' apk
           part 'dsa/protocol/' protocol
           # The generated protocol code is checked on every push to develop whatever the
           # comparison found: it takes a minute, and stale code breaks every host build.

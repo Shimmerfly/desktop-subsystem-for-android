@@ -18,11 +18,13 @@
 //! kernel keeps its last log on, and [`zram_backing`] the disk the guest's zram writes its
 //! coldest pages to. [`space`] holds the rules that keep the user's disk as large as the host
 //! volume and its file as small as what Android uses; [`fit_data_disk`] grows the disk's
-//! partition table to a grown disk.
+//! partition table to a grown disk. [`free_space`] gives back what the disk file holds and Android
+//! does not use.
 
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
+pub mod free_space;
 pub mod gpt;
 pub mod pstore;
 pub mod raw_copy;
@@ -317,6 +319,12 @@ pub fn fitted_sizes(disk: &Path) -> Option<(u64, u64)> {
         (Some(Ok(disk)), Some(Ok(partition))) => Some((disk, partition)),
         _ => None,
     }
+}
+
+/// The file beside the user's `disk` that remembers what giving its space back after a stop
+/// last came to ([`space::Returned`]).
+pub fn returned_file(disk: &Path) -> PathBuf {
+    disk.with_extension("returned-size")
 }
 
 /// Fits the partition table of the user's `disk`, which is now `disk_bytes` long, to its size:

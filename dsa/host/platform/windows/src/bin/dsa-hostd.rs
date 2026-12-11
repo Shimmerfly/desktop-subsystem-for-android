@@ -4,6 +4,17 @@
 //! dsa-hostd <config.json>          one VM, driven from standard input
 //! dsa-hostd serve <config.json>    the local API in the foreground, one VM per user
 //! dsa-hostd service <config.json>  the same, as a Windows service
+//! dsa-hostd disk-check <android.vhdx> [--release | --compact]
+//!                                  what the disk file of a stopped Android takes and would
+//!                                  after its free space is given back, and digests of what is
+//!                                  in use in it, without changing the file; with --release,
+//!                                  gives the free space back and checks nothing
+//!                                  else changed, which does not check that what it takes
+//!                                  for free is; with --compact, for a copy of a disk only,
+//!                                  compacts it first, saying what it takes after each
+//! dsa-hostd disk-check <copy.vhdx> --export <new file>
+//!                                  writes /data of a copy of a disk to a sparse raw image,
+//!                                  for e2fsck, dumpe2fs and e2image to check on their own
 //! dsa-hostd remove-images <folder> removes the downloaded images (the uninstaller runs it)
 //! dsa-hostd remove-updates <folder> removes the downloaded setup files (the same)
 //! dsa-hostd remove-machine-data <folder> removes the settings, logs and tmp folder (the same)
@@ -89,6 +100,7 @@ mod windows_host {
     use dsa_host_core::session::{Session, SessionState};
     use dsa_host_windows::account::current_user_sid;
     use dsa_host_windows::android_vm::AndroidVmLauncher;
+    use dsa_host_windows::disk_return::DiskCheck;
     use dsa_host_windows::guid::Guid;
     use dsa_host_windows::host_config::{expand_locations, HostConfig};
     use dsa_host_windows::hvsocket::HvSocketListener;
@@ -97,6 +109,8 @@ mod windows_host {
     use dsa_transport::Listener;
 
     const USAGE: &str = "usage: dsa-hostd [serve | service] <config.json> | \
+                         dsa-hostd disk-check <android.vhdx> [--release | --compact] | \
+                         dsa-hostd disk-check <copy.vhdx> --export <new file> | \
                          dsa-hostd remove-images <folder> | dsa-hostd remove-updates <folder> | \
                          dsa-hostd remove-machine-data <folder> | dsa-hostd remove-user-data | \
                          dsa-hostd stop-programs <folder> | dsa-hostd start-window-managers | \
@@ -151,6 +165,20 @@ mod windows_host {
         match args.as_slice() {
             [mode, path] if mode == "serve" => serve_in_foreground(read_config(path)?),
             [mode, path] if mode == "service" => run_service(path.clone()),
+            [mode, path] if mode == "disk-check" => disk_check(path, DiskCheck::Look),
+            [mode, path, what] if mode == "disk-check" && what == "--release" => {
+                disk_check(path, DiskCheck::Release)
+            }
+            [mode, path, what] if mode == "disk-check" && what == "--compact" => {
+                disk_check(path, DiskCheck::Compact)
+            }
+            [mode, path, what, to] if mode == "disk-check" && what == "--export" => {
+                dsa_host_windows::disk_return::export_disk(
+                    std::path::Path::new(path),
+                    std::path::Path::new(to),
+                    &mut |line| println!("{line}"),
+                )
+            }
             [mode, path] if mode == "remove-images" => {
                 use dsa_host_windows::uninstall::{installer_folder, remove_downloaded_images};
                 remove_downloaded_images(&installer_folder(path))
@@ -225,6 +253,12 @@ mod windows_host {
             [path] if path != "serve" && path != "service" => one_vm(read_config(path)?),
             _ => Err(USAGE.into()),
         }
+    }
+
+    fn disk_check(disk: &str, what: DiskCheck) -> Result<(), String> {
+        dsa_host_windows::disk_return::check_disk(std::path::Path::new(disk), what, &mut |line| {
+            println!("{line}")
+        })
     }
 
     /// The installed configuration: `dsa-hostd.json` in the data folder the installer

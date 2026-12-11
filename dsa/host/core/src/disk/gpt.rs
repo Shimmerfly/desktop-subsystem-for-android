@@ -102,6 +102,108 @@ pub fn partitions(disk: &mut (impl Read + Seek)) -> io::Result<Vec<Partition>> {
     Ok(found)
 }
 
+/// [`partitions`] for a caller that destroys what the table says nobody uses: everything the
+/// table of a disk of `disk_bytes` says of itself is checked, and anything unexpected is
+/// refused. Both headers and both copies of the entries have to carry their checksums and to
+/// agree, no two partitions may overlap, lie outside what the headers say is usable, or have
+/// one name or identity.
+pub fn checked_partitions(
+    disk: &mut (impl Read + Seek),
+    disk_bytes: u64,
+) -> io::Result<Vec<Partition>> {
+    let (primary, entries) = checked_table(disk, 1)?;
+    let u64_at = |h: &[u8], at: usize| u64::from_le_bytes(h[at..at + 8].try_into().unwrap());
+    let backup_lba = u64_at(&primary, 32);
+    let sectors = disk_bytes / SECTOR;
+    let (first, last) = (u64_at(&primary, 40), u64_at(&primary, 48));
+    let table_end = (entries.len() as u64)
+        .div_ceil(SECTOR)
+        .checked_add(u64_at(&primary, 72));
+    if backup_lba >= sectors
+        || first > last
+        || last >= backup_lba
+        || u64_at(&primary, 72) < 2
+        || table_end.is_none_or(|end| end > first)
+    {
+        return Err(invalid("the partition table is not laid out as one"));
+    }
+    let (backup, copy) = checked_table(disk, backup_lba)?;
+    if entries != copy
+        || u64_at(&backup, 32) != 1
+        || primary[8..16] != backup[8..16]
+        || primary[40..72] != backup[40..72]
+        || primary[80..92] != backup[80..92]
+    {
+        return Err(invalid("the partition table and its copy differ"));
+    }
+    let found = partitions(disk)?;
+    // Where each may be, and that none is twice there.
+    let mut order: Vec<&Partition> = found.iter().collect();
+    order.sort_by_key(|p| p.start);
+    let end = |p: &Partition| (p.start / SECTOR).checked_add(p.len / SECTOR);
+    if !order
+        .iter()
+        .all(|p| p.start / SECTOR >= first && end(p).is_some_and(|end| end <= last + 1))
+    {
+        return Err(invalid("a partition lies outside the disk"));
+    }
+    if order.windows(2).any(|p| p[0].start + p[0].len > p[1].start) {
+        return Err(invalid("two partitions overlap"));
+    }
+    let mut names: Vec<&str> = found.iter().map(|p| p.name.as_str()).collect();
+    names.sort_unstable();
+    let size = u32::from_le_bytes(primary[84..88].try_into().unwrap()) as usize;
+    let mut ids: Vec<&[u8]> = entries
+        .chunks_exact(size)
+        .filter(|entry| entry[0..16].iter().any(|&b| b != 0))
+        .map(|entry| &entry[16..32])
+        .collect();
+    ids.sort_unstable();
+    if names.windows(2).any(|n| n[0] == n[1]) || ids.windows(2).any(|n| n[0] == n[1]) {
+        return Err(invalid("two partitions have one name or identity"));
+    }
+    Ok(found)
+}
+
+/// The header at sector `lba` of `disk` and the entries it names, both with the checksums they
+/// carry.
+fn checked_table(
+    disk: &mut (impl Read + Seek),
+    lba: u64,
+) -> io::Result<([u8; SECTOR as usize], Vec<u8>)> {
+    let offset = |lba: u64| {
+        lba.checked_mul(SECTOR)
+            .ok_or_else(|| invalid("partition table location overflows"))
+    };
+    let mut header = [0u8; SECTOR as usize];
+    disk.seek(SeekFrom::Start(offset(lba)?))?;
+    disk.read_exact(&mut header)?;
+    let u32_at = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
+    let u64_at = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
+    let size = u32_at(12) as usize;
+    if &header[0..8] != b"EFI PART" || !(92..=SECTOR as usize).contains(&size) {
+        return Err(invalid("the disk has no GUID partition table"));
+    }
+    let mut summed = header;
+    summed[16..20].fill(0);
+    if crc32(&summed[..size]) != u32_at(16) || u64_at(24) != lba {
+        return Err(invalid("the partition table's checksum does not hold"));
+    }
+    let (count, entry_size) = (u32_at(80) as usize, u32_at(84) as usize);
+    if !(128..=4096).contains(&entry_size) || count > 1024 {
+        return Err(invalid(
+            "the partition table's entry size or count is not plausible",
+        ));
+    }
+    let mut entries = vec![0u8; count * entry_size];
+    disk.seek(SeekFrom::Start(offset(u64_at(72))?))?;
+    disk.read_exact(&mut entries)?;
+    if crc32(&entries) != u32_at(88) {
+        return Err(invalid("the partition table's checksum does not hold"));
+    }
+    Ok((header, entries))
+}
+
 /// Whether `to` can take the partitions named in `names` from `from`: every one of them on
 /// `from` is on `to` too, at least as large.
 pub fn fits(

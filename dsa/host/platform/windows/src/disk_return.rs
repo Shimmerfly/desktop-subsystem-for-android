@@ -7,26 +7,33 @@
 //!   boot ([`make_sparse`]), as WSL does for its sparse disks. Every host-side open of the disk
 //!   then passes `OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS` ([`user_disk_open_flags`]),
 //!   without which virtdisk refuses a sparse file. The guest mounts `/data` with
-//!   `discard`, so each block it frees is unmapped on the virtual disk, and the VHDX driver
-//!   punches the same range out of the sparse file: the space returns to the volume at once.
-//! - **After Android stops.** What the discards could not give back (a range smaller than the
-//!   file's blocks, a host without sparse disk files) is given back by compacting the file
-//!   ([`compact`], `CompactVirtualDisk`), which moves the blocks still used to the front and
-//!   cuts the file's end off. It runs on a thread of its own once the VM has let go of the disk,
-//!   when the host core says it is worth it, and the next start waits for it
-//!   ([`Compactions`]).
+//!   `discard`, so each block it frees is unmapped on the virtual disk. Hyper-V gives back only
+//!   what covers a whole block of the VHDX, which is 16 MiB in the user's disk.
+//! - **After Android stops.** On a thread of its own, once the VM has let go of the disk, and
+//!   only what the host core says can give something back (`space::after_stop`):
+//!   - the file is compacted ([`compact`], `CompactVirtualDisk`), which drops the blocks that
+//!     are unmapped or zero throughout, moves the rest to the front and cuts the file's end
+//!     off. The next start waits for it. Never again after the next was done once: it would
+//!     write the holes full;
+//!   - the parts of the disk Android does not use, less than a block at a time, are made holes
+//!     of ([`release_free_space`]). The next start does not wait for it: it tells it to stop
+//!     ([`Compactions::wait`]), and the next stop goes on.
 //!
 //! Before each boot the disk is grown to its volume's size ([`resize`], `ResizeVirtualDisk`),
 //! which writes nothing, and its partition table is fitted to the new size by the host core.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io;
 use std::os::windows::io::AsRawHandle;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
-use dsa_host_core::disk::space::{self, GuestSpace, HostVolume};
-use dsa_host_core::disk::{fit_data_disk, fitted_sizes};
+use dsa_host_core::disk::space::{self, GuestSpace, HostVolume, Released, Returned};
+use dsa_host_core::disk::{
+    fit_data_disk, fitted_file, fitted_sizes, free_space, returned_file, version_file,
+};
 
 use windows_sys::Win32::Foundation::{CloseHandle, SetLastError, ERROR_SUCCESS, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -44,6 +51,7 @@ use windows_sys::Win32::Storage::Vhd::{
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
+use crate::locked_disk::{self, LockedDisk};
 use crate::user_disk::VhdxBackend;
 
 /// `FSCTL_SET_SPARSE`: marks a file sparse (no input buffer means "sparse").
@@ -587,124 +595,782 @@ pub fn prepare_data_disk(disk: &Path, sparse: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The disks being compacted, which a start waits for: the VM cannot open a disk being
-/// compacted.
+/// What is remembered of earlier stops for the disk file `disk`, and the identity it is
+/// remembered for.
+fn returned(disk: &Path) -> Result<(Returned, String), String> {
+    let identity = locked_disk::identity(disk)?;
+    let returned = crate::safe_fs::read_plain_file(&returned_file(disk), RETURNED_MOST)?
+        .map(|text| Returned::parse(&String::from_utf8_lossy(&text), &identity))
+        .unwrap_or_default();
+    Ok((returned, identity))
+}
+
+/// Whether the free space of the disk file `disk` was ever given back, by the file itself: what
+/// is remembered beside it is lost with that file, and is not for a copy brought back. An error
+/// says why that cannot be told.
+fn released_before(disk: &Path) -> Result<bool, String> {
+    Ok(locked_disk::is_marked_released(disk)?
+        || free_space::looks_released(&mut LockedDisk::open_to_read(disk)?)?)
+}
+
+/// More than [`Returned::text`] ever is.
+const RETURNED_MOST: u64 = 256;
+
+/// Remembers `returned` for the disk file `disk`.
+fn remember(disk: &Path, returned: &Returned, identity: &str) -> Result<(), String> {
+    crate::safe_fs::write_plain_file(&returned_file(disk), returned.text(identity).as_bytes())
+        .map_err(|e| format!("{e}; the next stop does the same again"))
+}
+
+/// Gives back the space in the file `disk`, which no VM has attached, that nothing in it uses
+/// (see `dsa_host_core::disk::free_space`), until `stop` is set. The file is opened so that
+/// nobody else can open it until this returns; while anything has it open, nothing is done.
+/// `begin` is called before the first hole is made, and none is when it fails.
+pub fn release_free_space(
+    disk: &Path,
+    stop: &AtomicBool,
+    begin: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<free_space::Run, String> {
+    if stop.load(Ordering::Acquire) {
+        return Err("the disk is wanted for something else".into());
+    }
+    let mut file = LockedDisk::open_to_change(disk)?;
+    let run = free_space::release(&mut file, stop, &mut || {
+        locked_disk::mark_released(disk)?;
+        begin()
+    });
+    // The holes are on the disk before the run is remembered as finished.
+    file.flush()
+        .map_err(|e| format!("writing the disk file's holes: {e}"))?;
+    run
+}
+
+/// What a run over the file's free space came to, for the log.
+fn run_line(run: &free_space::Run) -> String {
+    let mib = |bytes: u64| bytes >> 20;
+    format!(
+        "{} MiB of the file are free, of which it held {} MiB{}; it was in {} pieces on its \
+         volume and is in {}",
+        mib(run.free_bytes),
+        mib(run.held_bytes),
+        match (run.finished, run.in_pieces) {
+            (true, _) => "",
+            (_, true) => " as far as this got; the file is in too many pieces to go on",
+            _ => " as far as this got; stopped for Android, the next stop goes on",
+        },
+        run.pieces.0,
+        run.pieces.1
+    )
+}
+
+/// What [`check_disk`] does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskCheck {
+    /// Looks, and changes nothing.
+    Look,
+    /// Gives back the file's free space ([`release_free_space`]).
+    Release,
+    /// Compacts the file ([`compact`]) and then gives back its free space, as the first stop
+    /// does. For a copy of a disk nothing was given back of yet: a user's own is refused.
+    Compact,
+}
+
+/// What [`check_disk`] says of its digests, which is not that the proof of what is free holds.
+const DIGESTS_MEAN: &str = "the digests leave out what the proof calls free. Equal ones say \
+                            that nothing else was changed, not that the proof is right: if it \
+                            calls something free that Android uses, they are equal all the \
+                            same. To check the proof, write /data of a copy to a file before \
+                            and after with --export, and compare those with e2fsprogs";
+
+/// Looks at the disk file `disk`, which nothing may have open, such as a running Android, and
+/// hands `say` what it would take after [`release_free_space`], and digests of everything in
+/// use: in the file, and on the disk in it. Then does what `check` says and takes the digests
+/// again, over the same parts: ones that differ are an error, as is free space that is not
+/// what it was. Equal ones do not prove the proof: they leave out what it calls free, so what
+/// it got wrong is left out too ([`export_disk`] is for that). A release is remembered as a
+/// stop remembers it, and the file is held from the first digest to the last. A compaction moves the file's bytes, so across one only the
+/// disk's are compared, and Windows opens the file for it, so others may then too.
+pub fn check_disk(disk: &Path, check: DiskCheck, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let absolute = std::path::absolute(disk).map_err(|e| format!("{}: {e}", disk.display()))?;
+    let disk = absolute.as_path();
+    let _guard = match check {
+        DiskCheck::Look => Vec::new(),
+        DiskCheck::Release => {
+            let folder = disk
+                .parent()
+                .ok_or_else(|| format!("{} has no folder", disk.display()))?;
+            crate::safe_fs::guard_files(folder, &[disk, &returned_file(disk)])?
+        }
+        DiskCheck::Compact => {
+            refuse_a_users_disk(disk)?;
+            if returned(disk)?.0.released != Released::Never || released_before(disk)? {
+                return Err(format!(
+                    "free space of {} was given back before, so it is not compacted: that would \
+                     undo it. Name a copy made before that",
+                    disk.display()
+                ));
+            }
+            Vec::new()
+        }
+    };
+    let mut file = if check == DiskCheck::Look {
+        LockedDisk::open_to_read(disk)?
+    } else {
+        LockedDisk::open_to_change(disk)?
+    };
+    say(
+        "Android cannot start from this disk until this ends. Ctrl+C ends it at any time, and \
+         what Android has on the disk stays either way.",
+    );
+    let held = held_bytes(disk)?;
+    say(&format!(
+        "{} is {} MiB long and takes {} MiB of its volume",
+        disk.display(),
+        file_bytes(disk)? >> 20,
+        held >> 20
+    ));
+    let free = free_of(&mut file)?;
+    let measured = free_space::measure(&mut file, &AtomicBool::new(false))?;
+    say(&run_line(&measured));
+    say(&format!(
+        "expected after giving that back: {} MiB",
+        held.saturating_sub(measured.held_bytes) >> 20
+    ));
+    let before = digests(&mut file, &free, say)?;
+    say(DIGESTS_MEAN);
+    let mut held = held;
+    let before = match check {
+        DiskCheck::Look => return Ok(()),
+        DiskCheck::Release => before,
+        DiskCheck::Compact => {
+            drop(file);
+            let started = std::time::Instant::now();
+            compact(disk)?;
+            say(&format!(
+                "compacted in {:.1} s: it is {} MiB long",
+                started.elapsed().as_secs_f64(),
+                file_bytes(disk)? >> 20
+            ));
+            held = takes_now(disk, held, say)?;
+            // Where things are in the file changed, and what is on the disk did not.
+            file = LockedDisk::open_to_change(disk)?;
+            let free = free_of(&mut file)?;
+            let after = digests(&mut file, &free, say)?;
+            if after.contents != before.contents {
+                return Err("what is on the disk changed".into());
+            }
+            after
+        }
+    };
+    let free = free_of(&mut file)?;
+    let (known, identity) = returned(disk)?;
+    let mut begin = || {
+        locked_disk::mark_released(disk)?;
+        remember(disk, &known.begun(), &identity)
+    };
+    let run = release_and_compare(&mut file, &free, &before, &mut begin, say)?;
+    drop(file);
+    let now = takes_now(disk, held, say)?;
+    let known = if run.held_bytes > 0 {
+        known.begun()
+    } else {
+        known
+    };
+    remember(
+        disk,
+        &known.after(now, None, run.finished, false),
+        &identity,
+    )
+}
+
+/// Writes `/data`'s partition on the disk in the file `disk`, a copy of a user's that nothing
+/// has open, to the new file `to`, as it is: a sparse file of the partition's length, for
+/// another program to read. `disk` is only read.
+///
+/// A user's own disk is refused, as is a file beside one: what this writes is as large as what
+/// the disk holds. A file begun and not finished is removed.
+pub fn export_disk(disk: &Path, to: &Path, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let absolute =
+        |path: &Path| std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()));
+    let (disk, to) = (absolute(disk)?, absolute(to)?);
+    refuse_a_users_disk(&disk)?;
+    let beside = to.with_file_name("android.vhdx");
+    if is_a_users_disk(&beside) {
+        return Err(format!(
+            "{} is in the folder of a user's Android; name another",
+            to.display()
+        ));
+    }
+    let mut file = LockedDisk::open_to_read(&disk)?;
+    let out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&to)
+        .map_err(|e| format!("making {}: {e}", to.display()))?;
+    let exported = make_sparse(&to).and_then(|()| {
+        use std::os::windows::fs::FileExt;
+        let mut write = |at: u64, bytes: &[u8]| {
+            let mut done = 0;
+            while done < bytes.len() {
+                match out.seek_write(&bytes[done..], at + done as u64)? {
+                    0 => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+                    n => done += n,
+                }
+            }
+            Ok(())
+        };
+        let len = free_space::export_data(&mut file, &mut write)?;
+        out.set_len(len)
+            .and_then(|()| out.sync_all())
+            .map_err(|e| format!("writing {}: {e}", to.display()))?;
+        Ok(len)
+    });
+    drop(out);
+    match exported {
+        Ok(len) => {
+            say(&format!(
+                "{} is /data's partition of {}, {} MiB long, and takes {} MiB of its volume",
+                to.display(),
+                disk.display(),
+                len >> 20,
+                held_bytes(&to)? >> 20
+            ));
+            Ok(())
+        }
+        Err(why) => {
+            // Made here, and no use to anybody.
+            let _ = std::fs::remove_file(&to);
+            Err(why)
+        }
+    }
+}
+
+/// What `file` does not use.
+fn free_of(file: &mut LockedDisk) -> Result<free_space::FreeSpace, String> {
+    free_space::FreeSpace::find(file, &AtomicBool::new(false))?
+        .ok_or_else(|| "looking for its free space was stopped".into())
+}
+
+/// The digests [`check_disk`] compares.
+#[derive(PartialEq, Eq)]
+struct Digests {
+    /// Of what is in use in the file.
+    file: String,
+    /// Of what is in use on the disk in it, wherever the file has it.
+    contents: String,
+}
+
+fn digests(
+    file: &mut LockedDisk,
+    free: &free_space::FreeSpace,
+    say: &mut dyn FnMut(&str),
+) -> Result<Digests, String> {
+    let hex = |digest: [u8; 32]| dsa_host_core::hex::encode(&digest);
+    let digests = Digests {
+        file: hex(free_space::in_use_digest(file, free)?),
+        contents: hex(free_space::contents_digest(file, free)?),
+    };
+    say(&format!("in use in the file: {}", digests.file));
+    say(&format!("in use on the disk: {}", digests.contents));
+    Ok(digests)
+}
+
+/// Gives back the free space of `file`, and checks that what is in use, whose digests were
+/// `before`, reads as it did, and that what is free is still `free`.
+fn release_and_compare(
+    file: &mut LockedDisk,
+    free: &free_space::FreeSpace,
+    before: &Digests,
+    begin: &mut dyn FnMut() -> Result<(), String>,
+    say: &mut dyn FnMut(&str),
+) -> Result<free_space::Run, String> {
+    let run = free_space::release(file, &AtomicBool::new(false), begin)?;
+    file.flush()
+        .map_err(|e| format!("writing the disk file's holes: {e}"))?;
+    say(&format!("given back: {}", run_line(&run)));
+    if digests(file, free, say)? != *before {
+        return Err("what is in use on the disk changed".into());
+    }
+    if free_of(file)? != *free {
+        return Err("what is free on the disk changed".into());
+    }
+    Ok(run)
+}
+
+/// Says and returns what `disk` takes of its volume, which was `held`.
+fn takes_now(disk: &Path, held: u64, say: &mut dyn FnMut(&str)) -> Result<u64, String> {
+    let now = held_bytes(disk)?;
+    say(&format!(
+        "it takes {} MiB of its volume (was {} MiB)",
+        now >> 20,
+        held >> 20
+    ));
+    Ok(now)
+}
+
+/// Whether `disk` is, by its name or what is beside it, one a user's Android starts from: it
+/// has that file's name in its folder, or the records a start keeps beside it.
+fn is_a_users_disk(disk: &Path) -> bool {
+    let in_its_place = disk.file_name().is_some_and(|name| {
+        name.eq_ignore_ascii_case("android.vhdx")
+            && disk
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|folder| folder.eq_ignore_ascii_case("DSA"))
+    });
+    let records = [version_file(disk), fitted_file(disk)];
+    in_its_place || records.iter().any(|record| record.exists())
+}
+
+/// Refuses `disk` when it is one a user's Android starts from, rather than a copy
+/// ([`is_a_users_disk`]), or is the same file by another name.
+fn refuse_a_users_disk(disk: &Path) -> Result<(), String> {
+    crate::safe_fs::check_plain_file(disk)?;
+    if is_a_users_disk(disk) {
+        return Err(format!(
+            "{} is the disk of a user's Android. This takes only a copy of one: copy the .vhdx \
+             file alone to another folder, as a sparse file (robocopy /sparse:y), and name that",
+            disk.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The disks whose space is being given back after a stop, which a start waits for: nothing
+/// can open a disk meanwhile.
 pub struct Compactions {
-    busy: Mutex<HashSet<PathBuf>>,
+    list: Mutex<Works>,
     done: Condvar,
+}
+
+#[derive(Default)]
+struct Works {
+    busy: HashMap<PathBuf, Arc<Work>>,
+    /// Nothing more is begun.
+    closed: bool,
+}
+
+/// What is under way for one disk.
+struct Work {
+    /// Set to end what need not finish.
+    stop: AtomicBool,
+    /// A compaction is under way, which cannot be told to.
+    compacting: AtomicBool,
+}
+
+/// One disk taken to give its space back, until this is dropped, however that comes about: a
+/// start waits for it.
+struct Taken {
+    compactions: Arc<Compactions>,
+    disk: PathBuf,
+    work: Arc<Work>,
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        self.compactions.works().busy.remove(&self.disk);
+        self.compactions.done.notify_all();
+    }
+}
+
+impl Taken {
+    /// Does `work` on a thread of its own, and logs what it says went wrong.
+    fn spawn(
+        self,
+        work: impl FnOnce(&Work) -> Result<(), String> + Send + 'static,
+    ) -> io::Result<()> {
+        std::thread::Builder::new()
+            .name("dsa-disk-compact".into())
+            .spawn(move || {
+                // Unwinding drops what `work` had open; the disk is let go of after that.
+                let taken = self;
+                let done = catch_unwind(AssertUnwindSafe(|| work(&taken.work)));
+                let why = match done {
+                    Ok(Ok(())) => return,
+                    Ok(Err(why)) => why,
+                    Err(_) => "giving its space back stopped at a fault in DSA".into(),
+                };
+                eprintln!("disk: {}: {why}", taken.disk.display());
+            })
+            .map(|_| ())
+    }
 }
 
 impl Compactions {
     /// The service's one list.
     pub fn global() -> Arc<Compactions> {
         static ONE: OnceLock<Arc<Compactions>> = OnceLock::new();
-        Arc::clone(ONE.get_or_init(|| {
-            Arc::new(Compactions {
-                busy: Mutex::new(HashSet::new()),
-                done: Condvar::new(),
-            })
-        }))
+        Arc::clone(ONE.get_or_init(|| Arc::new(Compactions::new())))
     }
 
-    /// Waits until `disk` is not being compacted.
-    pub fn wait(&self, disk: &Path) {
-        let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-        while busy.contains(disk) {
-            busy = self.done.wait(busy).unwrap_or_else(|e| e.into_inner());
+    fn new() -> Compactions {
+        Compactions {
+            list: Mutex::new(Works::default()),
+            done: Condvar::new(),
         }
     }
 
-    /// Compacts `disk`, which the VM has let go of, on a thread of its own when the host core
-    /// says it is worth it for a guest that last reported `guest` (see
-    /// `dsa_host_core::disk::space::compact_decision`), by what the file holds on its volume.
-    /// `root` is the user's own folder the disk is in, when it is in one: its folders are held
-    /// while the disk is compacted. The decision, and why a compaction did not run or failed,
-    /// go to the log either way.
+    fn works(&self) -> MutexGuard<'_, Works> {
+        self.list.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits until `disk` is the caller's: until a compaction of it has finished. What need
+    /// not finish is told to stop, and soon does.
+    pub fn wait(&self, disk: &Path) {
+        let mut works = self.works();
+        while let Some(work) = works.busy.get(disk) {
+            work.stop.store(true, Ordering::Release);
+            works = self.done.wait(works).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Begins nothing more, and waits until what need not finish has stopped. A compaction
+    /// goes on until the process ends, which Windows lets end one at any point.
+    pub fn close(&self) {
+        let mut works = self.works();
+        works.closed = true;
+        loop {
+            let mut stopping = false;
+            for work in works.busy.values() {
+                work.stop.store(true, Ordering::Release);
+                stopping |= !work.compacting.load(Ordering::Acquire);
+            }
+            if !stopping {
+                return;
+            }
+            works = self.done.wait(works).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Whether a compaction may begin in `work`: not once it was told to stop. A start waits
+    /// for it from then on.
+    fn may_compact(&self, work: &Work) -> bool {
+        let _works = self.works();
+        let may = !work.stop.load(Ordering::Acquire);
+        work.compacting.store(may, Ordering::Release);
+        may
+    }
+
+    /// Takes `disk`. An error says why not.
+    fn begin(self: &Arc<Self>, disk: &Path) -> Result<Taken, &'static str> {
+        let mut works = self.works();
+        if works.closed {
+            return Err("DSA is stopping, so the next stop of Android gives its space back");
+        }
+        if works.busy.contains_key(disk) {
+            return Err("its space is already being given back; this stop leaves it to that");
+        }
+        let work = Arc::new(Work {
+            stop: AtomicBool::new(false),
+            compacting: AtomicBool::new(false),
+        });
+        works.busy.insert(disk.to_path_buf(), Arc::clone(&work));
+        Ok(Taken {
+            compactions: Arc::clone(self),
+            disk: disk.to_path_buf(),
+            work,
+        })
+    }
+
+    /// Gives back the space of `disk`, which the VM has let go of, on a thread of its own when
+    /// the host core says something can be given back for a guest that last reported `guest`
+    /// (see `dsa_host_core::disk::space::after_stop`), by what the file holds on its volume and
+    /// what earlier stops came to. `root` is the user's own folder the disk is in, when it is
+    /// in one: its folders are held meanwhile. What was decided, and why something was not done
+    /// or failed, go to the log.
     pub fn after_stop(
         self: &Arc<Self>,
         disk: &Path,
         root: Option<&Path>,
         guest: Option<GuestSpace>,
     ) {
-        let (length, held) = match file_bytes(disk).and_then(|l| Ok((l, held_bytes(disk)?))) {
+        let sizes = crate::service::guard_android_disk(root, disk).and_then(|_guard| {
+            let (returned, identity) = returned(disk)?;
+            Ok((held_bytes(disk)?, returned, identity))
+        });
+        let (held, returned, identity) = match sizes {
             Ok(sizes) => sizes,
             Err(why) => {
-                eprintln!("disk: {why}; {} is not compacted", disk.display());
+                eprintln!("disk: {why}; {} keeps its size", disk.display());
                 return;
             }
         };
-        let decision = space::compact_decision(held, guest.as_ref());
-        if !decision.compact {
+        let plan = space::after_stop(held, guest.as_ref(), &returned);
+        if !plan.release && !plan.compact.compact {
             eprintln!(
-                "disk: {} is not compacted after the stop: {}",
+                "disk: {} is left as it is after the stop: {}",
                 disk.display(),
-                decision.why
+                plan.compact.why
             );
+            let now = returned.after(held, guest.as_ref(), false, false);
+            if now != returned {
+                let remembered = crate::service::guard_android_disk(root, disk)
+                    .and_then(|_guard| remember(disk, &now, &identity));
+                if let Err(why) = remembered {
+                    eprintln!("disk: {}: {why}", disk.display());
+                }
+            }
             return;
         }
-        {
-            let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-            if !busy.insert(disk.to_path_buf()) {
-                eprintln!(
-                    "disk: {} is already being compacted; this stop leaves it to that",
-                    disk.display()
-                );
+        let taken = match self.begin(disk) {
+            Ok(taken) => taken,
+            Err(why) => {
+                eprintln!("disk: {}: {why}", disk.display());
                 return;
             }
-        }
-        eprintln!(
-            "disk: compacting {} ({} MiB long) after the stop: {}",
-            disk.display(),
-            length >> 20,
-            decision.why
-        );
-        let this = Arc::clone(self);
-        let disk = disk.to_path_buf();
+        };
         let root = root.map(Path::to_path_buf);
-        let spawned = std::thread::Builder::new()
-            .name("dsa-disk-compact".into())
-            .spawn({
-                let disk = disk.clone();
-                let this = Arc::clone(&this);
-                move || {
-                    let started = std::time::Instant::now();
-                    let compacted = crate::service::guard_android_disk(root.as_deref(), &disk)
-                        .and_then(|_guard| compact(&disk))
-                        .and_then(|()| Ok((file_bytes(&disk)?, held_bytes(&disk)?)));
-                    match compacted {
-                        Ok((length_after, held_after)) => eprintln!(
-                            "disk: compacted {} in {:.1} s: it holds {} MiB of the volume (was \
-                             {} MiB) and is {} MiB long (was {} MiB)",
-                            disk.display(),
-                            started.elapsed().as_secs_f64(),
-                            held_after >> 20,
-                            held >> 20,
-                            length_after >> 20,
-                            length >> 20
-                        ),
-                        Err(why) => eprintln!(
-                            "disk: {} was not compacted: {why}; it keeps its size until the \
-                             next stop",
-                            disk.display()
-                        ),
-                    }
-                    this.finish(&disk);
-                }
-            });
+        let owned = disk.to_path_buf();
+        let compactions = Arc::clone(self);
+        let spawned = taken.spawn(move |work| {
+            give_back(
+                &compactions,
+                &owned,
+                root.as_deref(),
+                &plan,
+                guest.as_ref(),
+                returned,
+                &identity,
+                work,
+            )
+        });
         if let Err(why) = spawned {
             eprintln!(
-                "disk: {} is not compacted: no thread could be started ({why})",
+                "disk: {} keeps its size: no thread could be started ({why})",
                 disk.display()
             );
-            this.finish(&disk);
+        }
+    }
+}
+
+/// Does what `plan` says for `disk` and remembers what it came to: a compaction, which the plan
+/// has only for a file never released into, and then its free space given back, unless `work`
+/// is told to stop. Before the first hole is made the file is remembered as one with holes, so
+/// that it is never compacted after that, whatever comes between.
+#[allow(clippy::too_many_arguments)]
+fn give_back(
+    compactions: &Compactions,
+    disk: &Path,
+    root: Option<&Path>,
+    plan: &space::AfterStop,
+    guest: Option<&GuestSpace>,
+    returned: Returned,
+    identity: &str,
+    work: &Work,
+) -> Result<(), String> {
+    let _guard = crate::service::guard_android_disk(root, disk)?;
+    let sizes = || Ok::<_, String>((file_bytes(disk)?, held_bytes(disk)?));
+    let log = |what: &str, started: std::time::Instant, (length, held): (u64, u64)| {
+        sizes().map(|(length_after, held_after)| {
+            eprintln!(
+                "disk: {what} {} in {:.1} s: it holds {} MiB of the volume (was {} MiB) and is \
+                 {} MiB long (was {} MiB)",
+                disk.display(),
+                started.elapsed().as_secs_f64(),
+                held_after >> 20,
+                held >> 20,
+                length_after >> 20,
+                length >> 20
+            );
+        })
+    };
+    let mut known = returned;
+    let mut may_compact = plan.compact.compact;
+    if may_compact {
+        // The plan goes by what is remembered, which may have been lost.
+        match released_before(disk) {
+            Ok(false) => {}
+            Ok(true) => {
+                known = known.begun();
+                may_compact = false;
+            }
+            Err(why) => {
+                may_compact = false;
+                eprintln!("disk: {} is not compacted: {why}", disk.display());
+            }
+        }
+    }
+    let mut begin = || {
+        known = known.begun();
+        remember(disk, &known, identity)
+    };
+    let mut release = || -> Result<bool, String> {
+        let before = sizes()?;
+        let started = std::time::Instant::now();
+        match release_free_space(disk, &work.stop, &mut begin) {
+            Ok(run) => {
+                eprintln!("disk: {}: {}", disk.display(), run_line(&run));
+                if run.held_bytes > 0 {
+                    log("gave back the free space of", started, before)?;
+                }
+                Ok(run.finished)
+            }
+            Err(why) => {
+                eprintln!(
+                    "disk: the free space of {} is not given back: {why}",
+                    disk.display()
+                );
+                Ok(false)
+            }
+        }
+    };
+    let mut compacted = false;
+    if may_compact && compactions.may_compact(work) {
+        eprintln!(
+            "disk: compacting {} after the stop: {}",
+            disk.display(),
+            plan.compact.why
+        );
+        let before = sizes()?;
+        let started = std::time::Instant::now();
+        match compact(disk) {
+            Ok(()) => {
+                compacted = true;
+                log("compacted", started, before)?;
+            }
+            Err(why) => eprintln!(
+                "disk: {} was not compacted: {why}; it keeps its size until the next stop",
+                disk.display()
+            ),
+        }
+        work.compacting.store(false, Ordering::Release);
+    }
+    let released = plan.release && release()?;
+    let (_, held) = sizes()?;
+    remember(
+        disk,
+        &known.after(held, guest, released, compacted),
+        identity,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn until(flag: &AtomicBool) {
+        while !flag.load(Ordering::Acquire) {
+            std::thread::yield_now();
         }
     }
 
-    fn finish(&self, disk: &Path) {
-        self.busy
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(disk);
-        self.done.notify_all();
+    #[test]
+    fn nfr9_a_start_tells_what_it_does_not_wait_for_to_stop() {
+        let compactions = Arc::new(Compactions::new());
+        let disk = Path::new("android.vhdx");
+        let taken = compactions.begin(disk).unwrap();
+        assert!(compactions.begin(disk).is_err());
+        let start = std::thread::spawn({
+            let compactions = Arc::clone(&compactions);
+            move || compactions.wait(Path::new("android.vhdx"))
+        });
+        until(&taken.work.stop);
+        assert!(!start.is_finished());
+        // Nor does one it would have to wait for begin now.
+        assert!(!compactions.may_compact(&taken.work));
+        drop(taken);
+        start.join().unwrap();
+        // The next stop begins with a flag of its own.
+        let next = compactions.begin(disk).unwrap();
+        assert!(!next.work.stop.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn nfr9_a_fault_while_space_is_given_back_does_not_keep_android_from_starting() {
+        let compactions = Arc::new(Compactions::new());
+        let disk = Path::new("android.vhdx");
+        let taken = compactions.begin(disk).unwrap();
+        taken.spawn(|_| panic!("a fault")).unwrap();
+        compactions.wait(disk);
+        assert!(compactions.begin(disk).is_ok());
+    }
+
+    #[test]
+    fn nfr9_a_stopping_service_begins_nothing_and_waits_for_no_compaction() {
+        let compactions = Arc::new(Compactions::new());
+        // A compaction goes on; what need not finish stops.
+        let compacting = compactions.begin(Path::new("one.vhdx")).unwrap();
+        assert!(compactions.may_compact(&compacting.work));
+        let releasing = compactions.begin(Path::new("two.vhdx")).unwrap();
+        let stopped = Arc::new(AtomicBool::new(false));
+        releasing
+            .spawn({
+                let stopped = Arc::clone(&stopped);
+                move |work| {
+                    until(&work.stop);
+                    stopped.store(true, Ordering::Release);
+                    Ok(())
+                }
+            })
+            .unwrap();
+        compactions.close();
+        assert!(stopped.load(Ordering::Acquire));
+        // Nor does the compaction go on to the free space, or another begin.
+        assert!(compacting.work.stop.load(Ordering::Acquire));
+        assert!(!compactions.may_compact(&compacting.work));
+        drop(compacting);
+        assert!(compactions.begin(Path::new("one.vhdx")).is_err());
+    }
+
+    /// The order of a start: the configuration opens the user's disk, so it is asked for only
+    /// once what the last stop began has let go of it.
+    #[test]
+    fn nfr9_a_start_right_after_a_stop_finds_the_disk_free() {
+        use crate::android_vm::AndroidVmLauncher;
+        use crate::user_disk::VhdxBackend;
+        use dsa_host_core::disk::DiskBackend;
+        use dsa_host_core::session::GuestLauncher;
+        use dsa_protocol::auth::BootSecret;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = std::env::temp_dir().join(format!("dsa-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let disk = dir.join("android.vhdx");
+        std::fs::write(&disk, b"vhdxfile").unwrap();
+        // Has the file to itself until told to stop, as a release does.
+        let hold = || {
+            let (began, holds) = std::sync::mpsc::channel();
+            let file = disk.clone();
+            let taken = Compactions::global().begin(&disk).unwrap();
+            taken
+                .spawn(move |work| {
+                    let alone = std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .share_mode(0)
+                        .open(file)
+                        .map_err(|e| e.to_string())?;
+                    began.send(()).unwrap();
+                    until(&work.stop);
+                    drop(alone);
+                    Ok(())
+                })
+                .unwrap();
+            holds.recv().unwrap();
+            assert!(std::fs::File::open(&disk).is_err());
+        };
+        // The disk core's own look at it waits.
+        hold();
+        assert!(VhdxBackend.has_partitions(&disk).unwrap());
+        // A start, and a second one after a stop, as a restart makes.
+        let opened = disk.clone();
+        let mut launcher = AndroidVmLauncher::with_source(
+            "dsa-test-start-after-stop",
+            disk.clone(),
+            Box::new(move || match std::fs::File::open(&opened) {
+                Ok(_) => Err("the disk was free".into()),
+                Err(why) => Err(why.to_string()),
+            }),
+        );
+        for _ in 0..2 {
+            hold();
+            let why = launcher
+                .start(&BootSecret::from_bytes([7; 32]))
+                .unwrap_err();
+            assert_eq!(why, "the disk was free");
+            launcher.stop(std::time::Duration::ZERO).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -59,6 +59,8 @@ pub struct AndroidVmLauncher {
     /// a worker ended (see `crate::compute_id`).
     compute_id: crate::compute_id::ComputeId,
     config: ConfigSource,
+    /// The user's disk, which every start waits for before anything opens it.
+    users_disk: PathBuf,
     /// Shared with the memory resizer's thread, which holds it only while it resizes.
     system: Option<Arc<ComputeSystem>>,
     vm_id: VmIdSlot,
@@ -332,16 +334,20 @@ pub fn prepare_boot(
 impl AndroidVmLauncher {
     /// `id` names the compute system in HCS; it must be unique on the machine.
     pub fn new(id: &str, config: AndroidVmConfig) -> AndroidVmLauncher {
-        AndroidVmLauncher::with_source(id, Box::new(move || Ok(config.clone())))
+        let users_disk = config.data_disk.clone();
+        AndroidVmLauncher::with_source(id, users_disk, Box::new(move || Ok(config.clone())))
     }
 
     /// Like [`new`](Self::new), but asks `config` for the configuration at every start, so
-    /// that a VM started after an update boots the image current then.
-    pub fn with_source(id: &str, config: ConfigSource) -> AndroidVmLauncher {
+    /// that a VM started after an update boots the image current then. `users_disk` is the
+    /// data disk every configuration names: `config` may open it, and is asked only once the
+    /// last stop has let go of it.
+    pub fn with_source(id: &str, users_disk: PathBuf, config: ConfigSource) -> AndroidVmLauncher {
         AndroidVmLauncher {
             id: id.to_string(),
             compute_id: crate::compute_id::ComputeId::new(id),
             config,
+            users_disk,
             system: None,
             vm_id: VmIdSlot::default(),
             console_log: None,
@@ -396,8 +402,6 @@ impl AndroidVmLauncher {
         self.guest_disk = None;
         self.volume_error_logged = false;
         let sparse = crate::disk_return::sparse_disk_files_supported_here();
-        // A compaction from the last stop finishes first; it holds the disk's folders too.
-        crate::disk_return::Compactions::global().wait(disk);
         let _guard = crate::service::guard_android_disk(self.user_root.as_deref(), disk)?;
         if let Err(why) = crate::disk_return::prepare_data_disk(disk, sparse) {
             eprintln!(
@@ -1045,6 +1049,9 @@ impl GuestLauncher for AndroidVmLauncher {
         self.console_report = None;
         self.copy_left_out = None;
         *self.log_signs.lock().unwrap_or_else(|e| e.into_inner()) = BootSigns::default();
+        // Before anything opens the user's disk, which the configuration does: the last stop
+        // may still be giving its space back, with the file to itself.
+        crate::disk_return::Compactions::global().wait(&self.users_disk);
         let mut config = (self.config)()?;
         config.check_settings().map_err(|e| e.to_string())?;
         self.data_disk = Some(config.data_disk.clone());

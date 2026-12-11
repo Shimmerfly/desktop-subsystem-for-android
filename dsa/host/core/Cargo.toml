@@ -10,10 +10,13 @@ publish.workspace = true
 [features]
 # The local API test suite, for the crates that implement a local API transport.
 conformance = []
-# Signed images for tests of verified boot (`verified_boot::test_image`); no host ships them.
+# Signed images for tests of verified boot (`verified_boot::test_image`) and disk files for tests
+# of giving back what they do not use (`disk::free_space::test_image`); no host ships them.
 test-images = []
 
 [dependencies]
+# The layout of the guest's ext4, for the user's disk file after Android stops.
+dsa-ext4.workspace = true
 dsa-transport.workspace = true
 dsa-protocol.workspace = true
 ed25519-dalek = "2"

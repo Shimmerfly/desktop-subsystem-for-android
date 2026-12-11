@@ -323,7 +323,8 @@ fn nfr9_descriptors_read_otherwise_than_the_kernel_reads_them_are_not_changed() 
 /// On a file system mke2fs makes as fs_mgr does (4 KiB blocks, 512-byte inodes), with its
 /// tables zeroed as the lazy init thread leaves them: the checksums this reckons are mke2fs's,
 /// the release leaves a file system e2fsck finds clean, and its tables then count as never
-/// written. Skipped where mke2fs or e2fsck is not installed.
+/// written. Skipped where mke2fs or e2fsck is not installed,
+/// but not on CI.
 #[cfg(target_os = "linux")]
 #[test]
 fn nfr9_a_disk_mke2fs_made_is_released_and_stays_clean() {
@@ -363,6 +364,10 @@ fn nfr9_a_disk_mke2fs_made_is_released_and_stays_clean() {
 
     let found = |tool: &str| Command::new(tool).arg("-V").output().is_ok();
     if !found("mke2fs") || !found("e2fsck") {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "mke2fs or e2fsck is not installed, and on CI this is not skipped"
+        );
         eprintln!("mke2fs or e2fsck is not installed; the real file system is not checked");
         return;
     }
@@ -431,4 +436,124 @@ fn nfr9_a_disk_mke2fs_made_is_released_and_stays_clean() {
         );
         let _ = std::fs::remove_file(&path);
     }
+}
+
+/// What the host gives back of a stopped Android's disk file, found on file systems mke2fs
+/// makes as Android's does, with files in them: everything it calls free is made zeros, and
+/// e2fsck finds nothing wrong and the files read as they did. Skipped where mke2fs, e2fsck or
+/// debugfs is not installed, but not on CI.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr9_what_a_disk_mke2fs_made_does_not_use_can_be_lost() {
+    use std::fs::{File, OpenOptions};
+    use std::os::unix::fs::FileExt;
+    use std::process::Command;
+
+    let found = |tool: &str| Command::new(tool).arg("-V").output().is_ok();
+    if !["mke2fs", "e2fsck", "debugfs"].into_iter().all(found) {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "e2fsprogs is not installed, and on CI this is not skipped"
+        );
+        eprintln!("e2fsprogs is not installed; the real file system is not checked");
+        return;
+    }
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("ext4-free-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files = dir.join("files");
+    std::fs::create_dir_all(files.join("folder")).unwrap();
+    // As Android's mke2fs.conf has it, so that newer tools add no features of their own.
+    let conf = dir.join("mke2fs.conf");
+    std::fs::write(
+        &conf,
+        "[defaults]\n\
+         base_features = sparse_super,large_file,filetype,dir_index,ext_attr\n\
+         blocksize = 4096\n inode_size = 512\n inode_ratio = 16384\n\
+         [fs_types]\n ext4 = {\n\
+         features = has_journal,extent,huge_file,dir_nlink,extra_isize,uninit_bg\n }\n",
+    )
+    .unwrap();
+    let long = files.join("long");
+    let bytes: Vec<u8> = (0..3_000_001u32).map(|i| (i * 7) as u8).collect();
+    std::fs::write(&long, &bytes).unwrap();
+    std::fs::write(files.join("folder/short"), "short").unwrap();
+    std::fs::write(files.join("empty"), "").unwrap();
+    std::os::unix::fs::symlink("folder/short", files.join("link")).unwrap();
+    // Whole files in pieces, whose extents take a tree of more than one block.
+    {
+        let pieces = File::create(files.join("pieces")).unwrap();
+        for i in 0..2000u64 {
+            pieces.write_all_at(&[1; 4096], i * 8192).unwrap();
+        }
+    }
+    let size = 1u64 << 30;
+    for (name, extra) in [
+        ("android", &[][..]),
+        // As a grown /data: its descriptors in the groups they describe.
+        ("grown", &["-O", "meta_bg", "-g", "1024"][..]),
+        ("checksums", &["-O", "^uninit_bg,metadata_csum,64bit"][..]),
+    ] {
+        let path = dir.join(format!("{name}.img"));
+        File::create(&path).unwrap().set_len(size).unwrap();
+        let made = Command::new("mke2fs")
+            .env("MKE2FS_CONFIG", &conf)
+            .args(["-q", "-F", "-t", "ext4", "-b", "4096", "-I", "512"])
+            .args(["-E", "nodiscard"])
+            .args(extra)
+            .arg("-d")
+            .args([&files, &path])
+            .status()
+            .unwrap();
+        assert!(made.success(), "mke2fs {name}");
+        let image = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let free = dsa_ext4::free_space(&mut |at, buf| image.read_exact_at(buf, at), size).unwrap();
+        let bytes_free: u64 = free.iter().map(|(_, len)| len).sum();
+        assert!(bytes_free > size / 2, "{name}: {bytes_free}");
+        // Something else in all of it, as what was deleted leaves.
+        for &(at, len) in &free {
+            let mut done = 0;
+            while done < len {
+                let part = (len - done).min(1 << 20);
+                image
+                    .write_all_at(&vec![0xDE; part as usize], at + done)
+                    .unwrap();
+                done += part;
+            }
+        }
+        drop(image);
+        let checked = Command::new("e2fsck")
+            .args(["-f", "-n"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            checked.status.success(),
+            "{name}: e2fsck found problems:\n{}{}",
+            String::from_utf8_lossy(&checked.stdout),
+            String::from_utf8_lossy(&checked.stderr)
+        );
+        for file in ["long", "pieces", "folder/short"] {
+            let out = dir.join("out");
+            let read = Command::new("debugfs")
+                .arg("-R")
+                .arg(format!("dump /{file} {}", out.display()))
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(read.status.success(), "{name}: {file}");
+            let (is, was) = (
+                std::fs::read(&out).unwrap(),
+                std::fs::read(files.join(file)).unwrap(),
+            );
+            assert!(is == was, "{name}: {file} changed");
+            std::fs::remove_file(&out).unwrap();
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

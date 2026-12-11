@@ -137,6 +137,7 @@ pub mod installed_apps;
 pub mod installer_actions;
 #[cfg(windows)]
 pub mod jump_list;
+pub mod locked_disk;
 #[cfg(windows)]
 pub mod machine_user_folder;
 pub mod mapped_pages;

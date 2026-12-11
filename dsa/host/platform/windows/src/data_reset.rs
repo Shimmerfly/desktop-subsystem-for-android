@@ -20,6 +20,8 @@ const IMAGE_VERSION: &str = "image-version";
 /// The size the disk's partition table was grown to, recorded beside it: a fresh disk is grown
 /// and fitted again at its first start.
 const FITTED_SIZE: &str = "fitted-size";
+/// What giving the disk's space back after a stop came to, recorded beside it.
+const RETURNED_SIZE: &str = "returned-size";
 
 /// The data reset of the service: `images` is the update store the next start boots from, if
 /// the service uses one. A disk in the user's own folder is reset with that folder held and
@@ -50,13 +52,16 @@ impl UserDataReset for GuardedReset {
                 };
                 let version = disk.with_extension(IMAGE_VERSION);
                 let fitted = disk.with_extension(FITTED_SIZE);
+                let returned = disk.with_extension(RETURNED_SIZE);
                 let mut files = vec![
                     disk.clone(),
                     version.clone(),
                     fitted.clone(),
+                    returned.clone(),
                     aside(&disk),
                     aside(&version),
                     aside(&fitted),
+                    aside(&returned),
                 ];
                 files.push(disk.with_extension("vhdx.new"));
                 let files: Vec<&Path> = files.iter().map(std::path::PathBuf::as_path).collect();
@@ -83,6 +88,7 @@ fn template_reset(config: HostConfig, images: Option<Arc<ImageStore>>) -> Templa
     )
     .with_beside(IMAGE_VERSION)
     .with_beside(FITTED_SIZE)
+    .with_beside(RETURNED_SIZE)
 }
 
 fn make_fresh_disk(
