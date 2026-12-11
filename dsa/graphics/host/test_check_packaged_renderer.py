@@ -147,6 +147,13 @@ class PackagedRendererTests(unittest.TestCase):
         self.assertNotIn("CMAKE_OSX_DEPLOYMENT_TARGET=",
                          (HERE / "build-macos.sh").read_text(encoding="utf-8"))
 
+    def test_pr3_the_macos_programs_are_linked_for_the_macos_the_app_declares(self):
+        # With the renderer or without it: a package built without it is checked the same way.
+        build = (HERE.parents[1] / "host/platform/macos/build.rs").read_text(encoding="utf-8")
+        self.assertIn("packaging/Info.plist", build)
+        self.assertIn("<key>LSMinimumSystemVersion</key>", build)
+        self.assertIn("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET={target}", build)
+
     def test_pr3_a_package_with_the_renderer_linked_into_dsa_gfx_passes(self):
         for name, program in (
                 ("DSA/dsa-gfx.exe", pe_with_imports(["KERNEL32.dll", "MSVCP140.dll"], True)),
