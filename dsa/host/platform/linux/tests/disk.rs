@@ -48,7 +48,7 @@ const VOLUME: u64 = 1024 * GIB;
 const ROOM: u64 = 28 * GIB;
 const GROW_BELOW: u64 = 4 * GIB;
 const GROW_STEP: u64 = 8 * GIB;
-/// The reserved blocks the image's fstab gives `/data` (`reserved_size=128M`).
+/// The reserved blocks the image's fstab gives `/data` (`reservedsize=128M`).
 const RESERVED: u64 = 128 * MIB;
 
 /// What the guest says in the kernel log when it laid the small file system, when it handed

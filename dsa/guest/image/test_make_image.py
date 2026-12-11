@@ -128,10 +128,11 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn(" ".join(data), mapped)
         self.assertIn(" ".join(metadata), mapped)
 
-    # The releases whose fs_mgr sets /data's reserved blocks from fstab's reserved_size at each
-    # mount (tune_reserved_size: tune2fs -r and -g reserved_disk, at most 2% of the file system).
-    # AOSP's fs_mgr has had the flag since Android 10, and 16 and 17 still parse it.
-    RESERVED_SIZE_BY_ANDROID = {"16": True, "17": True}
+    # The fstab flag by which each release's fs_mgr sets /data's reserved blocks at each mount
+    # (tune_reserved_size: tune2fs -r and -g reserved_disk, at most 2% of the file system), as
+    # ParseFsMgrFlags in fs_mgr/libfstab/fstab.cpp spells it. A flag spelled otherwise is
+    # skipped with only a warning, and /data keeps mke2fs's 1%.
+    RESERVED_SIZE_BY_ANDROID = {"16": "reservedsize=", "17": "reservedsize="}
 
     def test_nfr9_data_reserves_a_fixed_128_mib(self):
         # The blocks only root and the reserved_disk group may take are 128 MiB, as on devices
@@ -139,14 +140,13 @@ class ImageLayoutTests(unittest.TestCase):
         # which apps never saw as free. One mount table for Android 16 and 17.
         supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
         self.assertEqual(sorted(self.RESERVED_SIZE_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
-                         "say whether every supported Android release's fs_mgr knows reserved_size")
+                         "say how every supported Android release's fs_mgr spells the reserved size")
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
         data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
-        self.assertIn("reserved_size=128M", data[4].split(","))
         self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
-        for android, known in self.RESERVED_SIZE_BY_ANDROID.items():
+        for android, flag in self.RESERVED_SIZE_BY_ANDROID.items():
             with self.subTest(android=android):
-                self.assertTrue(known, f"Android {android}'s fs_mgr would ignore reserved_size")
+                self.assertIn(f"{flag}128M", data[4].split(","), f"Android {android}'s fs_mgr reserves 1% of /data")
 
     # The types the trim names, which AOSP's platform policy has declared since Android 9 and
     # each supported release still does: /metadata is metadata_file, /data/vendor is

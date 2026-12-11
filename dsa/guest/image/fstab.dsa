@@ -43,13 +43,14 @@ odm_dlkm /odm_dlkm ext4 noatime,ro,errors=panic wait,logical,first_stage_mount,s
 # inode. With 512-byte inodes, one for every 16 KiB, the tables take about 3.1% of /data's size,
 # and those zeros would take as much in the host's disk file (29 GiB of a 933 GiB volume). Nothing reads that part: ext4 and e2fsck stop at each group's count of inodes
 # ever used, and DSA's kernel leaves the tables of groups an online resize adds unzeroed too.
-# reserved_size=128M on /data: fs_mgr sets the blocks only root and the reserved_disk group may
+# reservedsize=128M on /data: fs_mgr sets the blocks only root and the reserved_disk group may
 # take (tune2fs -r and -g) to 128 MiB at each mount, as every device built from AOSP's own
 # configuration does. Without it, mke2fs's default stays: 1% of the file system, which on a
 # /data the size of the host volume held back 9 GiB of a 933 GiB volume from every app.
+# The flag has no underscore: fs_mgr skips a flag it does not know with only a warning.
 /dev/block/by-name/metadata /metadata ext4 nodev,noatime,nosuid,discard,minixdf wait,check,formattable,first_stage_mount
 /dev/block/by-name/misc /misc emmc defaults defaults
-/dev/block/by-name/userdata /data ext4 nodev,noatime,nosuid,errors=panic,discard,minixdf,noinit_itable latemount,wait,check,quota,reserved_size=128M,formattable,checkpoint=block,fileencryption=aes-256-xts:aes-256-hctr2
+/dev/block/by-name/userdata /data ext4 nodev,noatime,nosuid,errors=panic,discard,minixdf,noinit_itable latemount,wait,check,quota,reservedsize=128M,formattable,checkpoint=block,fileencryption=aes-256-xts:aes-256-hctr2
 # Compressed swap, turned on by swapon_all (dsa-memory.rc). fs_mgr writes a stream count to
 # zram's max_comp_streams for any value of 0 or more, its default, and skips the device when
 # that file is missing. The guest's kernel no longer has it (zram keeps a stream per CPU), so
