@@ -490,7 +490,15 @@ class LinkListTests(unittest.TestCase):
         # gfxstream's EGL translator links "-ldl -lpthread" as one item on Linux; one line of
         # it asked the linker for a library called "dl -lpthread".
         lines = self.link_list("linux", ["-ldl -lpthread", "-ldl", "rt", "-Wl,-Bsymbolic"])
-        self.assertEqual(lines, ["-ldl", "-lpthread", "-lrt", "-Wl,-Bsymbolic", "-lstdc++"])
+        self.assertEqual(lines, ["-ldl", "-lpthread", "-lrt", "-Wl,-Bsymbolic", "-lstdc++", "-lm",
+                                 "-lgcc", "-lc"])
+
+    def test_pr3_the_linux_list_ends_with_the_c_library(self):
+        # rustc names the C library before the archive and links with -nodefaultlibs. On ARM64
+        # the archive's objects read __stack_chk_guard from the dynamic loader, which only the C
+        # library's linker script brings in, and only after something asked for it.
+        self.assertEqual(self.link_list("linux", ["dl"])[-4:],
+                         ["-lstdc++", "-lm", "-lgcc", "-lc"])
 
     def test_pr3_each_framework_is_named_once_as_two_arguments(self):
         lines = self.link_list("macos", [

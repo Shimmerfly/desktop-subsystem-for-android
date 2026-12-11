@@ -78,7 +78,12 @@ function(dsa_gfx_link_arguments out)
     if(APPLE)
         list(APPEND arguments "-lc++" "-lobjc")
     elseif(NOT WIN32)
-        list(APPEND arguments "-lstdc++")
+        # In the order the C++ driver ends every link with: each library only fills what those
+        # before it left open. rustc links with -nodefaultlibs and names the C library before
+        # the archive, where the linker drops what nothing has asked for yet (--as-needed). On
+        # ARM64 the C library's linker script names the dynamic loader that way, and the
+        # archive's objects read their stack guard (__stack_chk_guard) from it.
+        list(APPEND arguments "-lstdc++" "-lm" "-lgcc" "-lc")
     endif()
     set(${out} "${arguments}" PARENT_SCOPE)
 endfunction()
