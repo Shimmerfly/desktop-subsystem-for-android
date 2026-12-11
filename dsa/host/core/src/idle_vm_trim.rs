@@ -68,10 +68,6 @@ use crate::queue::Bell;
 use crate::session::{GuestIdleEvent, GuestIdleWatch, SessionState};
 use crate::tasks::{TaskEvent, TaskWatch};
 
-/// A memory report from the guest whose stall share is under this, in percent, says the guest
-/// is calm. It is where the guest's control daemon itself takes a stall to have died down.
-pub const CALM_STALL_PERCENT: f64 = 1.0;
-
 /// What the platform can tell about a VM's memory at one moment; `None` for what it cannot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct VmMemoryLook {
@@ -380,9 +376,9 @@ impl IdleVmTrim {
                 self.unsettled = GivenBack::default();
             }
             GuestIdleEvent::MemoryReported {
-                stall_percent,
+                stalled,
                 given_back,
-            } => self.memory_reported(stall_percent, given_back),
+            } => self.memory_reported(stalled, given_back),
             GuestIdleEvent::DozeWakeEnded => {
                 if self.deep_idle && self.activity == VmActivity::Idle && self.due.is_none() {
                     self.due = Some(TrimCause::WakeEnded);
@@ -391,9 +387,9 @@ impl IdleVmTrim {
         }
     }
 
-    /// The guest reported its memory: `given_back` came free, with tasks having waited on memory
-    /// for `stall_percent` of the last 10 seconds.
-    fn memory_reported(&mut self, stall_percent: f64, given_back: GivenBack) {
+    /// The guest reported its memory: `given_back` came free, and tasks wait on memory now if
+    /// `stalled`.
+    fn memory_reported(&mut self, stalled: bool, given_back: GivenBack) {
         if !self.deep_idle || self.activity != VmActivity::Idle {
             return;
         }
@@ -401,7 +397,7 @@ impl IdleVmTrim {
             self.stretch.gave_nothing += 1;
         }
         self.unsettled.add(given_back);
-        if stall_percent >= CALM_STALL_PERCENT || self.unsettled.is_empty() {
+        if stalled || self.unsettled.is_empty() {
             return;
         }
         let given = std::mem::take(&mut self.unsettled);

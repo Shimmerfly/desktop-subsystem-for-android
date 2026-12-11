@@ -2274,6 +2274,7 @@ fn nfr1_only_a_report_of_something_that_frees_memory_says_any_was_given_back() {
             stall_centipercent: 0,
             reason,
             given_back_kb,
+            stalled: false,
         })
     };
     for (reason, said) in [
@@ -2292,7 +2293,6 @@ fn nfr1_only_a_report_of_something_that_frees_memory_says_any_was_given_back() {
         Reason::Started,
         Reason::Stall,
         Reason::StallEnded,
-        Reason::Sample,
     ] {
         assert!(given(reason as i32, 9 * 1024).is_empty(), "{reason:?}");
     }

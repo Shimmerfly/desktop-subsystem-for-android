@@ -43,8 +43,7 @@ fn nfr1_the_daemon_reports_its_memory_after_each_thing_that_returns_some() {
         reclaim.contains(
             "MemoryReportReason::Reclaim, \
              freed_by_exit_kb.saturating_add(before.given_back_kb(&after)),"
-        ) && reclaim
-            .contains("report_memory_now(&router, MemoryReportReason::AppExit, freed_by_exit_kb);"),
+        ) && reclaim.contains("MEMORY_REPORTS.ask(MemoryReportReason::AppExit, freed_by_exit_kb);"),
         "the reclaim must report what came free after a reclaim or trim and after a closed \
          app's processes exit"
     );
@@ -58,17 +57,15 @@ fn nfr1_the_daemon_reports_its_memory_after_each_thing_that_returns_some() {
     // Cold zram pages written to the backing file.
     let writeback = squeezed("write_back_cold_zram");
     assert!(
-        writeback.contains(
-            "report_memory_now(&router, MemoryReportReason::Writeback, run.given_back_kb());"
-        ),
+        writeback
+            .contains("MEMORY_REPORTS.ask(MemoryReportReason::Writeback, run.given_back_kb());"),
         "a zram writeback must report the guest's memory once it wrote pages out"
     );
-    // The report itself reads the memory and sends a pressure report, the frame the host
-    // takes as the guest having settled.
+    // The thread that reports the guest's memory hears of each.
+    let reports = squeezed("report_memory_pressure");
     assert!(
-        daemon.contains(
-            "fn report_memory_now(router: &Router, reason: MemoryReportReason, given_back_kb: u64)"
-        ),
-        "the daemon has no report_memory_now"
+        reports.contains("KernelEvents::new(trigger, exits, &MEMORY_REPORTS)")
+            && reports.contains("router.to_host(report.frame());"),
+        "the memory reports must hear of what the other threads gave back"
     );
 }

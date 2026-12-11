@@ -1548,7 +1548,7 @@ pub struct GivenBack {
 
 impl GivenBack {
     /// What one memory report says was given back: nothing for a report sent for another reason
-    /// (a stall, its end, a sample), whatever its numbers, and for one this host does not know.
+    /// (a stall, its end, the daemon starting), whatever its numbers, and for one this host does not know.
     pub fn from_control(p: &control::GuestMemoryPressure) -> GivenBack {
         use control::MemoryReportReason as Reason;
         let mut given = GivenBack::default();

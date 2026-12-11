@@ -2619,33 +2619,36 @@ fn nfr1_the_session_tells_the_idle_vm_trim_when_the_guest_settles() {
             stall_centipercent: 50,
             reason: MemoryReportReason::Reclaim as i32,
             given_back_kb: 40 * 1024,
+            stalled: true,
         }),
     );
     assert_eq!(
         next(&watch),
         GuestIdleEvent::MemoryReported {
-            stall_percent: 0.5,
+            stalled: true,
             given_back: GivenBack {
                 reclaim_kb: 40 * 1024,
                 ..GivenBack::default()
             },
         }
     );
-    // And as it does once tasks no longer wait on memory, with nothing given back.
+    // And as it does once tasks no longer wait on memory, with nothing given back. How much
+    // they waited lately is not whether they do: only the guest knows that a report follows.
     send_body(
         &mut agent,
         Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
             mem_total_kb: 1_572_864,
             mem_available_kb: 1_048_576,
-            stall_centipercent: 50,
+            stall_centipercent: 300,
             reason: MemoryReportReason::StallEnded as i32,
             given_back_kb: 0,
+            stalled: false,
         }),
     );
     assert_eq!(
         next(&watch),
         GuestIdleEvent::MemoryReported {
-            stall_percent: 0.5,
+            stalled: false,
             given_back: GivenBack::default(),
         }
     );

@@ -19,14 +19,10 @@ use dsa_host_core::tasks::{Task, TaskEvent, TaskRequestError, TaskWatch};
 const MIB: u64 = 1024;
 
 /// What the guest's control daemon reports when no task waits on memory.
-const CALM: f64 = 0.0;
-
-/// What it reports when the kernel's stall trigger has just fired: a twentieth of one second
-/// spent waiting is under a hundredth of the last ten.
-const JUST_STALLED: f64 = 0.6;
+const CALM: bool = false;
 
 /// What it reports while tasks wait on memory.
-const STALLED: f64 = 12.5;
+const STALLED: bool = true;
 
 /// Nothing given back.
 const NOTHING: GivenBack = GivenBack {
@@ -199,8 +195,8 @@ impl FakeAndroid {
     }
 
     /// The control daemon reports the guest's memory, with nothing given back.
-    fn report(&self, stall_percent: f64) {
-        self.report_of(stall_percent, NOTHING);
+    fn report(&self, stalled: bool) {
+        self.report_of(stalled, NOTHING);
     }
 
     /// The control daemon reports what the guest gave back, with no task waiting on memory.
@@ -208,9 +204,9 @@ impl FakeAndroid {
         self.report_of(CALM, given_back);
     }
 
-    fn report_of(&self, stall_percent: f64, given_back: GivenBack) {
+    fn report_of(&self, stalled: bool, given_back: GivenBack) {
         self.say(GuestIdleEvent::MemoryReported {
-            stall_percent,
+            stalled,
             given_back,
         });
     }
@@ -677,7 +673,7 @@ fn nfr1_each_idle_vm_trim_logs_its_working_set_and_page_file_writes() {
     // guest gave memory back.
     vm.set(262, 1180);
     trim.guest(GuestIdleEvent::MemoryReported {
-        stall_percent: CALM,
+        stalled: CALM,
         given_back: RECLAIM,
     });
     let lines = trim.tick(at(start, 120), "vm", &vm);
@@ -776,7 +772,7 @@ fn nfr1_a_failed_idle_vm_trim_is_logged_once_and_tried_again_the_next_time_the_g
 
     // The guest settles again: tried, and it fails quietly this time.
     trim.guest(GuestIdleEvent::MemoryReported {
-        stall_percent: CALM,
+        stalled: CALM,
         given_back: RECLAIM,
     });
     assert!(trim.tick(at(start, 200), "vm", &vm).is_empty());
@@ -789,7 +785,7 @@ fn nfr1_a_failed_idle_vm_trim_is_logged_once_and_tried_again_the_next_time_the_g
     }
     assert_eq!(vm.trims(), 0);
     trim.guest(GuestIdleEvent::MemoryReported {
-        stall_percent: CALM,
+        stalled: CALM,
         given_back: RECLAIM,
     });
     trim.tick(at(start, 401), "vm", &vm);
@@ -881,7 +877,7 @@ fn replay(words: &[(Word, u64, u64)]) -> (Vec<usize>, Vec<String>) {
             Word::WakeEnded => android.wake_ended(),
             Word::Gave(given) => android.gave_back(*given),
             Word::Nothing => {
-                android.report(JUST_STALLED);
+                android.report(STALLED);
                 lines.extend(trims.tick(&*androids, &vm, at(start, second)));
                 android.report(CALM);
             }
@@ -967,7 +963,7 @@ fn nfr1_what_a_trim_took_and_the_guest_read_back_never_leads_to_another_trim() {
     for round in 0..1000 {
         vm.set(400, 0);
         let second = 2 + round * 10;
-        for (later, stall) in [(0, JUST_STALLED), (2, STALLED), (4, CALM)] {
+        for (later, stall) in [(0, STALLED), (2, STALLED), (4, CALM)] {
             android.report(stall);
             tick_seconds(
                 &mut trims,

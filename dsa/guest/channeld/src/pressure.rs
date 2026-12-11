@@ -10,15 +10,16 @@
 //! lasts and then the calm that lets it take memory back. Memory that comes free is reported
 //! when the daemon knows it has: after each reclaim it asked init for (an app closing is one),
 //! and when an app's process exits and [`FREED_KB`] more has come free than the last report
-//! said. Each report says why it was sent and how much the guest gave back ([`Report`]). This
-//! module is the decision and the message; [`system`] arms the trigger and the
-//! daemon reads the files.
+//! said. Each report says why it was sent and how much the guest gave back ([`Report`]).
 //!
-//! A kernel without the trigger leaves the daemon to sample every [`SAMPLE_INTERVAL`] as
-//! before ([`PressureReporter`]), and the log says so.
+//! One thread sends every report, so each is measured against the one before it. The threads
+//! that give memory back ask it to ([`ReportRequests`]), and it hears of a process that exited
+//! before it answers them. This module is the decision and the message; [`system`] arms the
+//! trigger and the daemon reads the files.
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{Envelope, GuestMemoryPressure, MemoryReportReason};
@@ -26,10 +27,6 @@ use dsa_protocol::control::{Envelope, GuestMemoryPressure, MemoryReportReason};
 /// How often the daemon samples during a stall: the kernel updates the stall averages
 /// (`avg10`) every two seconds, so sampling faster reads the same numbers.
 pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
-
-/// How often a report goes out while the guest is not short, when the kernel offers no
-/// trigger and the daemon samples instead.
-pub const CALM_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How much more available memory than the last report sends one at once, in KiB.
 pub const FREED_KB: u64 = 128 * 1024;
@@ -84,14 +81,6 @@ impl Sample {
         }
     }
 
-    /// Whether the guest is short: less than a quarter of its memory available (at least
-    /// 768 MiB), or tasks stalled on memory for 5% of the last 10 seconds. A little earlier
-    /// than the host grows, so the host hears it in time.
-    pub fn short(&self) -> bool {
-        let floor_kb = (self.mem_total_kb / 4).max(768 * 1024);
-        self.mem_available_kb < floor_kb || self.stall_percent >= 5.0
-    }
-
     /// The memory the guest could not hand out, in KiB. Memory the host adds to the VM or takes
     /// out of it moves the total and what is available alike, and leaves this as it is.
     fn unavailable_kb(&self) -> u64 {
@@ -107,16 +96,20 @@ pub struct Report {
     /// What came free from what `reason` names, in KiB, as the guest counts its own pages; 0 for
     /// a reason that gives nothing back.
     pub given_back_kb: u64,
+    /// Tasks wait on memory: one with [`MemoryReportReason::StallEnded`] follows.
+    pub stalled: bool,
 }
 
 impl Report {
-    /// One that gives nothing back.
-    pub fn of(sample: Sample, reason: MemoryReportReason) -> Report {
-        Report {
-            sample,
-            reason,
-            given_back_kb: 0,
-        }
+    /// Whether it tells of memory that moved by itself, and not of what the daemon did.
+    pub fn tells_of_a_change(&self) -> bool {
+        matches!(
+            self.reason,
+            MemoryReportReason::Started
+                | MemoryReportReason::Stall
+                | MemoryReportReason::StallEnded
+                | MemoryReportReason::AppExit
+        )
     }
 
     /// The message.
@@ -131,56 +124,62 @@ impl Report {
                 stall_centipercent: centipercent as u32,
                 reason: self.reason as i32,
                 given_back_kb: self.given_back_kb,
+                stalled: self.stalled,
             })),
         })
     }
 }
 
-/// The guest's memory as the last report to the host said it, whichever thread sent it, so what
-/// one report said came free is not said again by the next.
-#[derive(Debug, Default)]
-pub struct LastReport(Mutex<Option<Sample>>);
+/// What the daemon's other threads gave back, for the thread that sends the reports: the reclaim
+/// and the trim, an app closing, a pageout after a wake, a zram writeback run.
+#[derive(Debug)]
+pub struct ReportRequests {
+    waiting: Mutex<VecDeque<(MemoryReportReason, u64)>>,
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    bell: std::sync::OnceLock<std::os::fd::OwnedFd>,
+}
 
-impl LastReport {
-    pub const fn new() -> LastReport {
-        LastReport(Mutex::new(None))
-    }
-
-    /// `sample` went to the host.
-    pub fn sent(&self, sample: &Sample) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(*sample);
-    }
-
-    /// What went last.
-    pub fn get(&self) -> Option<Sample> {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+impl Default for ReportRequests {
+    fn default() -> Self {
+        ReportRequests::new()
     }
 }
 
-/// Decides when a sample goes to the host while the daemon samples every
-/// [`SAMPLE_INTERVAL`], on a kernel that offers no stall trigger.
-#[derive(Debug, Default)]
-pub struct PressureReporter {
-    last_sent: Option<Instant>,
-    /// The available memory the last report said, in KiB.
-    last_available_kb: u64,
-}
-
-impl PressureReporter {
-    /// Whether to send `sample` now: every sample while the guest is short, every sample
-    /// that finds [`FREED_KB`] more available than the last report, else once per
-    /// [`CALM_INTERVAL`].
-    pub fn due(&mut self, sample: &Sample, now: Instant) -> bool {
-        let due = sample.short()
-            || sample.mem_available_kb >= self.last_available_kb.saturating_add(FREED_KB)
-            || self
-                .last_sent
-                .is_none_or(|at| now.saturating_duration_since(at) >= CALM_INTERVAL);
-        if due {
-            self.last_sent = Some(now);
-            self.last_available_kb = sample.mem_available_kb;
+impl ReportRequests {
+    pub const fn new() -> ReportRequests {
+        ReportRequests {
+            waiting: Mutex::new(VecDeque::new()),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            bell: std::sync::OnceLock::new(),
         }
-        due
+    }
+
+    /// What `reason` names has just run and freed `given_back_kb` of the guest's memory, or
+    /// nothing: the host is told now.
+    pub fn ask(&self, reason: MemoryReportReason, given_back_kb: u64) {
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back((reason, given_back_kb));
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        self.ring();
+    }
+
+    /// The request that has waited longest, taken.
+    pub fn take(&self) -> Option<(MemoryReportReason, u64)> {
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+    }
+
+    /// Whether any request waits.
+    pub fn any(&self) -> bool {
+        !self
+            .waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 }
 
@@ -193,23 +192,33 @@ pub enum PressureWake {
     Exited,
     /// The wait [`PressureWatch::timeout`] asked for passed.
     Timeout,
+    /// Another thread gave this much memory back, in KiB ([`ReportRequests`]).
+    Requested(MemoryReportReason, u64),
 }
 
 /// Decides, at each wake, whether to read the memory and whether to report it.
-#[derive(Debug)]
-pub struct PressureWatch<'a> {
+#[derive(Debug, Default)]
+pub struct PressureWatch {
     /// A stall is under way: the daemon samples until it has died down.
     stalled: bool,
-    /// What the last report said, whoever sent it.
-    last: &'a LastReport,
+    /// The available memory the last report said, in KiB.
+    last_available_kb: u64,
+    /// The most of its memory the guest was seen to have taken since a report last said what
+    /// came free, in KiB: what an exit freed is measured from here, so a report of a stall that
+    /// came between the exit and the word of it hides nothing.
+    peak_kb: u64,
 }
 
-impl<'a> PressureWatch<'a> {
-    pub fn new(last: &'a LastReport) -> PressureWatch<'a> {
-        PressureWatch {
+impl PressureWatch {
+    /// The watch that reports `first`, and that report.
+    pub fn start(first: Sample) -> (PressureWatch, Report) {
+        let watch = PressureWatch {
             stalled: false,
-            last,
-        }
+            last_available_kb: first.mem_available_kb,
+            peak_kb: first.unavailable_kb(),
+        };
+        let report = watch.report(first, MemoryReportReason::Started, 0);
+        (watch, report)
     }
 
     /// How long to wait for the next wake: no limit while memory is calm, one
@@ -223,6 +232,15 @@ impl<'a> PressureWatch<'a> {
         self.stalled
     }
 
+    fn report(&self, sample: Sample, reason: MemoryReportReason, given_back_kb: u64) -> Report {
+        Report {
+            sample,
+            reason,
+            given_back_kb,
+            stalled: self.stalled,
+        }
+    }
+
     /// Takes in `wake`, reading the memory with `read` only when the wake calls for it, and
     /// says what to report, if anything.
     pub fn wake(
@@ -230,48 +248,42 @@ impl<'a> PressureWatch<'a> {
         wake: PressureWake,
         read: impl FnOnce() -> Option<Sample>,
     ) -> Option<Report> {
-        let report = match wake {
-            PressureWake::Stall => {
-                self.stalled = true;
-                Report::of(read()?, MemoryReportReason::Stall)
+        if wake == PressureWake::Timeout && !self.stalled {
+            return None;
+        }
+        if wake == PressureWake::Stall {
+            self.stalled = true;
+        }
+        let sample = read()?;
+        let taken_kb = sample.unavailable_kb();
+        let freed_kb = self.peak_kb.saturating_sub(taken_kb);
+        let (reason, given_back_kb) = match wake {
+            PressureWake::Stall => (MemoryReportReason::Stall, 0),
+            PressureWake::Timeout if sample.stall_percent < CALM_STALL_PERCENT => {
+                // The stall has died down: this report is the calm one, and the daemon waits
+                // for the kernel again.
+                self.stalled = false;
+                (MemoryReportReason::StallEnded, 0)
             }
-            PressureWake::Timeout => {
-                if !self.stalled {
-                    return None;
-                }
-                let sample = read()?;
-                if sample.stall_percent < CALM_STALL_PERCENT {
-                    // The stall has died down: this report is the calm one, and the daemon
-                    // waits for the kernel again.
-                    self.stalled = false;
-                    Report::of(sample, MemoryReportReason::StallEnded)
-                } else {
-                    Report::of(sample, MemoryReportReason::Stall)
-                }
-            }
+            PressureWake::Timeout => (MemoryReportReason::Stall, 0),
             PressureWake::Exited => {
-                let sample = read()?;
-                let last = self.last.get();
-                let freed = last.is_none_or(|last| {
-                    sample.mem_available_kb >= last.mem_available_kb.saturating_add(FREED_KB)
-                });
-                if !freed {
+                let more =
+                    sample.mem_available_kb >= self.last_available_kb.saturating_add(FREED_KB);
+                if !more && freed_kb < FREED_KB {
+                    self.peak_kb = self.peak_kb.max(taken_kb);
                     return None;
                 }
-                // Memory the host added to the VM since the last report is more to have, but
-                // nothing the guest gave back.
-                let given_back_kb = last.map_or(0, |last| {
-                    last.unavailable_kb()
-                        .saturating_sub(sample.unavailable_kb())
-                });
-                Report {
-                    given_back_kb,
-                    ..Report::of(sample, MemoryReportReason::AppExit)
-                }
+                // More available than was said may also be memory the host added to the VM,
+                // which the guest did not give back.
+                (MemoryReportReason::AppExit, freed_kb)
             }
+            PressureWake::Requested(reason, given_back_kb) => (reason, given_back_kb),
         };
-        self.last.sent(&report.sample);
-        Some(report)
+        self.last_available_kb = sample.mem_available_kb;
+        // What this report says came free is said. What else did, an exit the kernel has not
+        // told of yet, stays to be said at the exit.
+        self.peak_kb = taken_kb.max(self.peak_kb.saturating_sub(given_back_kb));
+        Some(self.report(sample, reason, given_back_kb))
     }
 }
 
@@ -285,13 +297,13 @@ pub trait PressureEvents {
 }
 
 /// Reports the guest's memory to `send`: once at the start, then as [`PressureWatch`] decides
-/// at each wake of `events`, until `events` is gone. `last` is what the last report said, which
-/// the daemon's other reports keep too.
-pub fn watch(events: &mut impl PressureEvents, last: &LastReport, mut send: impl FnMut(&Report)) {
-    let mut decide = PressureWatch::new(last);
+/// at each wake of `events`, until `events` is gone.
+pub fn watch(events: &mut impl PressureEvents, mut send: impl FnMut(&Report)) {
+    let mut decide = PressureWatch::default();
     if let Some(first) = events.read() {
-        last.sent(&first);
-        send(&Report::of(first, MemoryReportReason::Started));
+        let (watch, report) = PressureWatch::start(first);
+        decide = watch;
+        send(&report);
     }
     while let Some(wake) = events.wait(decide.timeout()) {
         if let Some(report) = decide.wake(wake, || events.read()) {
@@ -306,7 +318,10 @@ pub mod system {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::time::Duration;
 
-    use super::{PressureEvents, PressureWake, Sample, STALL_TRIGGER, STALL_TRIGGER_UNPRIVILEGED};
+    use super::{
+        PressureEvents, PressureWake, ReportRequests, Sample, STALL_TRIGGER,
+        STALL_TRIGGER_UNPRIVILEGED,
+    };
     use crate::app_cgroups::system::AppCgroups;
 
     pub const PSI_MEMORY: &str = "/proc/pressure/memory";
@@ -340,50 +355,112 @@ pub mod system {
         Err(last.unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::Other)))
     }
 
-    /// The kernel's wakes: the stall trigger, and app processes exiting when the cgroups can
-    /// be watched.
-    pub struct KernelEvents {
-        trigger: OwnedFd,
+    impl ReportRequests {
+        /// Makes what wakes the thread that waits on [`KernelEvents`] at each request.
+        fn open(&self) -> std::io::Result<()> {
+            if self.bell.get().is_some() {
+                return Ok(());
+            }
+            // SAFETY: eventfd takes an initial count and flags and returns a descriptor or -1.
+            let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: the descriptor was just made and is owned here alone.
+            let _ = self.bell.set(unsafe { OwnedFd::from_raw_fd(fd) });
+            Ok(())
+        }
+
+        pub(super) fn ring(&self) {
+            if let Some(bell) = self.bell.get() {
+                let one: u64 = 1;
+                // SAFETY: writes 8 bytes from a valid u64 to an eventfd `self` keeps open. A
+                // full counter (it cannot be) would only mean a wake is already pending.
+                unsafe {
+                    libc::write(
+                        bell.as_raw_fd(),
+                        (&one as *const u64).cast(),
+                        std::mem::size_of::<u64>(),
+                    )
+                };
+            }
+        }
+
+        /// Takes back the rings so far.
+        fn quiet(&self) {
+            if let Some(bell) = self.bell.get() {
+                let mut count: u64 = 0;
+                // SAFETY: reads 8 bytes into a valid u64; the eventfd is non-blocking.
+                unsafe {
+                    libc::read(
+                        bell.as_raw_fd(),
+                        (&mut count as *mut u64).cast(),
+                        std::mem::size_of::<u64>(),
+                    )
+                };
+            }
+        }
+    }
+
+    /// What wakes the daemon: the stall trigger, app processes exiting when the cgroups can be
+    /// watched, and the daemon's own threads' requests.
+    pub struct KernelEvents<'a> {
+        trigger: Option<OwnedFd>,
         exits: Option<AppCgroups>,
+        requests: &'a ReportRequests,
         /// A stall came together with an exit: the exit was said first, so what it freed is
         /// measured before the stall's reports, and the stall is said next.
         stalled: bool,
     }
 
-    impl KernelEvents {
-        pub fn new(trigger: OwnedFd, exits: Option<AppCgroups>) -> KernelEvents {
-            KernelEvents {
+    impl<'a> KernelEvents<'a> {
+        /// Without `trigger` a stall is not heard of; the rest is.
+        pub fn new(
+            trigger: Option<OwnedFd>,
+            exits: Option<AppCgroups>,
+            requests: &'a ReportRequests,
+        ) -> std::io::Result<KernelEvents<'a>> {
+            requests.open()?;
+            Ok(KernelEvents {
                 trigger,
                 exits,
+                requests,
                 stalled: false,
-            }
+            })
         }
     }
 
-    impl PressureEvents for KernelEvents {
+    impl PressureEvents for KernelEvents<'_> {
         fn wait(&mut self, timeout: Option<Duration>) -> Option<PressureWake> {
             if std::mem::take(&mut self.stalled) {
                 return Some(PressureWake::Stall);
             }
             let deadline = timeout.map(|t| std::time::Instant::now() + t);
             loop {
+                let pollfd = |fd: Option<i32>, events| libc::pollfd {
+                    fd: fd.unwrap_or(-1),
+                    events,
+                    revents: 0,
+                };
                 let mut fds = [
-                    libc::pollfd {
-                        fd: self.trigger.as_raw_fd(),
-                        events: libc::POLLPRI,
-                        revents: 0,
-                    },
-                    libc::pollfd {
-                        fd: self.exits.as_ref().map_or(-1, |exits| exits.fd()),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    },
+                    pollfd(
+                        self.trigger.as_ref().map(|fd| fd.as_raw_fd()),
+                        libc::POLLPRI,
+                    ),
+                    pollfd(self.exits.as_ref().map(|exits| exits.fd()), libc::POLLIN),
+                    pollfd(
+                        self.requests.bell.get().map(|fd| fd.as_raw_fd()),
+                        libc::POLLIN,
+                    ),
                 ];
-                let millis = deadline.map_or(-1, |at| {
+                let left = deadline.map_or(-1, |at| {
                     at.saturating_duration_since(std::time::Instant::now())
                         .as_millis()
                         .min(i32::MAX as u128) as i32
                 });
+                // A request waits only for what the kernel has already said.
+                let asked = self.requests.any();
+                let millis = if asked { 0 } else { left };
                 // SAFETY: the array lives through the call and its length is passed with it. A
                 // negative descriptor is skipped by the kernel.
                 let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) };
@@ -393,18 +470,18 @@ pub mod system {
                     }
                     return None;
                 }
-                if n == 0 {
-                    return Some(PressureWake::Timeout);
+                if fds[2].revents & libc::POLLIN != 0 {
+                    self.requests.quiet();
                 }
                 if fds[0].revents & libc::POLLERR != 0 {
-                    // The kernel took the trigger away: nothing more will come.
-                    return None;
+                    // The kernel took the trigger away: the exits and the requests still come.
+                    self.trigger = None;
                 }
                 let exited = match &mut self.exits {
                     Some(exits) if fds[1].revents != 0 => exits.read().exited > 0,
                     _ => false,
                 };
-                let stalled = fds[0].revents & libc::POLLPRI != 0;
+                let stalled = fds[0].revents & libc::POLLPRI != 0 && self.trigger.is_some();
                 if exited {
                     self.stalled = stalled;
                     return Some(PressureWake::Exited);
@@ -412,7 +489,16 @@ pub mod system {
                 if stalled {
                     return Some(PressureWake::Stall);
                 }
-                // Only processes starting or freezing: nothing to read for them.
+                if asked {
+                    if let Some((reason, given_back_kb)) = self.requests.take() {
+                        return Some(PressureWake::Requested(reason, given_back_kb));
+                    }
+                }
+                if n == 0 {
+                    return Some(PressureWake::Timeout);
+                }
+                // A request to take at the next turn, or only processes starting or freezing:
+                // nothing to read for them.
             }
         }
 

@@ -74,7 +74,9 @@ mod daemon {
     use dsa_guest_channeld::{ChannelEvent, Credentials, RetryPolicy};
     use dsa_guest_transport::vsock::{VsockConnector, VMADDR_CID_HOST};
     use dsa_protocol::auth::{secret_from_bootconfig, BOOTCONFIG_KEY};
-    use dsa_protocol::control::{MemoryReportReason, Role};
+    #[cfg(target_os = "android")]
+    use dsa_protocol::control::MemoryReportReason;
+    use dsa_protocol::control::Role;
     use dsa_protocol::handshake::{guest_connect, local_hello};
     use dsa_transport::Connector;
 
@@ -1071,8 +1073,7 @@ mod daemon {
                 );
                 // The memory is back with the guest's free memory: the host hears it now, and
                 // may take back what it added.
-                report_memory_now(
-                    &router,
+                MEMORY_REPORTS.ask(
                     MemoryReportReason::Reclaim,
                     freed_by_exit_kb.saturating_add(before.given_back_kb(&after)),
                 );
@@ -1081,7 +1082,7 @@ mod daemon {
             } else if app_closed {
                 // A closed app's processes have exited and nothing more is reclaimed: what
                 // they held is free now.
-                report_memory_now(&router, MemoryReportReason::AppExit, freed_by_exit_kb);
+                MEMORY_REPORTS.ask(MemoryReportReason::AppExit, freed_by_exit_kb);
             }
         }
     }
@@ -1320,7 +1321,7 @@ mod daemon {
                              restarts."
                         );
                         if given_back_kb > 0 {
-                            report_memory_now(&router, MemoryReportReason::Pageout, given_back_kb);
+                            MEMORY_REPORTS.ask(MemoryReportReason::Pageout, given_back_kb);
                         }
                         return ControlFlow::Break(());
                     }
@@ -1330,8 +1331,7 @@ mod daemon {
                 // What woke settled and went back to zram, the last of those due now: the host
                 // hears the memory that came free, and may empty the idle VM's working set of
                 // what the wakes touched.
-                report_memory_now(
-                    &router,
+                MEMORY_REPORTS.ask(
                     MemoryReportReason::Pageout,
                     std::mem::take(&mut given_back_kb),
                 );
@@ -1545,7 +1545,7 @@ mod daemon {
                 router.disk_written_elsewhere();
                 // What it wrote left zram's memory: the host hears the memory that came free,
                 // and may empty the idle VM's working set of what the run read.
-                report_memory_now(&router, MemoryReportReason::Writeback, run.given_back_kb());
+                MEMORY_REPORTS.ask(MemoryReportReason::Writeback, run.given_back_kb());
             }
             let day = writeback.wrote(run.written_pages(), &backing_after);
             writeback.ran(&after, io());
@@ -1680,93 +1680,66 @@ mod daemon {
         }
     }
 
+    /// What the daemon's threads gave back, for the thread that reports the guest's memory.
+    static MEMORY_REPORTS: dsa_guest_channeld::pressure::ReportRequests =
+        dsa_guest_channeld::pressure::ReportRequests::new();
+
     /// Tells the host how much memory the guest has, so it can add memory before the guest
     /// runs out and take it back once the guest no longer needs it (see `pressure`): woken by
-    /// the kernel's stall trigger and by app processes exiting, and otherwise asleep. The
-    /// reclaim reports what it returned itself (`report_memory_now`).
+    /// the kernel's stall trigger, by app processes exiting and by the threads that give memory
+    /// back (`MEMORY_REPORTS`), and otherwise asleep. While the guest dozes with no app window
+    /// open, the host also takes a report of memory given back as the guest having settled, and
+    /// empties the VM's working set of what it touched meanwhile.
     fn report_memory_pressure(router: Arc<Router>) {
         use dsa_guest_channeld::app_cgroups::system::AppCgroups;
         use dsa_guest_channeld::pressure::system::{arm_stall_trigger, KernelEvents};
         use dsa_guest_channeld::pressure::watch;
-        match arm_stall_trigger() {
+        let trigger = match arm_stall_trigger() {
             Ok((trigger, armed)) => {
-                let exits = match AppCgroups::open(false) {
-                    Ok(mut cgroups) => {
-                        for why in cgroups.take_failures() {
-                            say!("{why}: memory freed when that app's processes exit is reported at the next stall or reclaim");
-                        }
-                        Some(cgroups)
-                    }
-                    Err(error) => {
-                        say!(
-                            "cannot watch the apps' cgroups ({error}): memory freed when an app's \
-                             processes exit is reported at the next stall or reclaim"
-                        );
-                        None
-                    }
-                };
                 say!("memory pressure: the kernel wakes the daemon on a stall ({armed} on /proc/pressure/memory)");
-                let mut events = KernelEvents::new(trigger, exits);
-                watch(&mut events, &LAST_MEMORY_REPORT, |report| {
-                    router.to_host(report.frame());
-                    // A stall or an app's exit moved the guest's memory: the reclaim and the
-                    // writeback look again.
-                    router.memory_changed();
-                });
-                say!("memory pressure: the kernel took the stall trigger away; sampling every {} s instead", dsa_guest_channeld::pressure::SAMPLE_INTERVAL.as_secs());
+                Some(trigger)
             }
-            Err(error) => say!(
-                "memory pressure: cannot arm a stall trigger on /proc/pressure/memory ({error}); \
-                 sampling every {} s instead",
-                dsa_guest_channeld::pressure::SAMPLE_INTERVAL.as_secs()
-            ),
-        }
-        sample_memory_pressure(&router);
-    }
-
-    /// The guest's memory as the last report said it, for every thread that reports.
-    static LAST_MEMORY_REPORT: dsa_guest_channeld::pressure::LastReport =
-        dsa_guest_channeld::pressure::LastReport::new();
-
-    /// Reads the guest's memory now and reports it to the host: everything that returns memory
-    /// calls it once it has (the reclaim and the trim, an app closing, a pageout after a wake, a
-    /// zram writeback run), the moment the host may take it back, with what it was and how much
-    /// came free. The host also takes a report of some memory given back, while the guest dozes
-    /// with no app window open, as the guest having settled, and empties the VM's working set of
-    /// what it touched meanwhile.
-    #[cfg(target_os = "android")]
-    fn report_memory_now(router: &Router, reason: MemoryReportReason, given_back_kb: u64) {
-        use dsa_guest_channeld::pressure::{Report, Sample};
-        let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
-            return;
-        };
-        let psi = std::fs::read_to_string("/proc/pressure/memory").unwrap_or_default();
-        let sample = Sample::parse(&meminfo, &psi);
-        LAST_MEMORY_REPORT.sent(&sample);
-        let report = Report {
-            sample,
-            reason,
-            given_back_kb,
-        };
-        router.to_host(report.frame());
-    }
-
-    /// The pressure reports where the kernel offers no stall trigger: a sample every
-    /// [`SAMPLE_INTERVAL`](dsa_guest_channeld::pressure::SAMPLE_INTERVAL), as before the trigger.
-    fn sample_memory_pressure(router: &Router) {
-        use dsa_guest_channeld::pressure::{PressureReporter, Report, Sample, SAMPLE_INTERVAL};
-        let mut reporter = PressureReporter::default();
-        loop {
-            thread::sleep(SAMPLE_INTERVAL);
-            let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
-                continue;
-            };
-            let psi = std::fs::read_to_string("/proc/pressure/memory").unwrap_or_default();
-            let sample = Sample::parse(&meminfo, &psi);
-            if reporter.due(&sample, std::time::Instant::now()) {
-                router.to_host(Report::of(sample, MemoryReportReason::Sample).frame());
+            // DSA's kernel has them, so this is an image built wrong.
+            Err(error) => {
+                say!(
+                    "WARNING: memory pressure: cannot arm a stall trigger on \
+                     /proc/pressure/memory ({error}): the host does not hear that the guest is \
+                     short of memory, only what it gave back"
+                );
+                None
             }
-        }
+        };
+        let exits = match AppCgroups::open(false) {
+            Ok(mut cgroups) => {
+                for why in cgroups.take_failures() {
+                    say!("{why}: memory freed when that app's processes exit is reported at the next stall or reclaim");
+                }
+                Some(cgroups)
+            }
+            Err(error) => {
+                say!(
+                    "cannot watch the apps' cgroups ({error}): memory freed when an app's \
+                     processes exit is reported at the next stall or reclaim"
+                );
+                None
+            }
+        };
+        let mut events = match KernelEvents::new(trigger, exits, &MEMORY_REPORTS) {
+            Ok(events) => events,
+            Err(error) => {
+                say!("WARNING: memory pressure: cannot wait for the guest's memory to change ({error}): it is not reported to the host");
+                return;
+            }
+        };
+        watch(&mut events, |report| {
+            router.to_host(report.frame());
+            // A stall or an app's exit moved the guest's memory: the reclaim and the writeback
+            // look again. What the daemon did itself calls for no look.
+            if report.tells_of_a_change() {
+                router.memory_changed();
+            }
+        });
+        say!("WARNING: memory pressure: the wait for the guest's memory to change failed: it is no longer reported to the host");
     }
 
     /// This process's user, groups and SELinux context, as the kernel reports them, for a

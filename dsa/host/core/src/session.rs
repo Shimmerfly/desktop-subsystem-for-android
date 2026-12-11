@@ -236,10 +236,11 @@ pub enum GuestIdleEvent {
     /// The guest's control daemon reported its memory. It does so after each thing that gave
     /// memory back (its reclaims and trims, an app's processes ending, an app woken in the
     /// background paged back out, a zram writeback run), and when tasks begin or cease to wait
-    /// on memory. `stall_percent` is the share of the last 10 seconds some task waited for
-    /// memory, and `given_back` what the report says came free: nothing for most reports.
+    /// on memory. `stalled` is whether they wait on it now, in which case a report that says
+    /// they no longer do follows, and `given_back` what the report says came free: nothing for
+    /// most reports.
     MemoryReported {
-        stall_percent: f64,
+        stalled: bool,
         given_back: GivenBack,
     },
     /// A wake that began while the guest's device was in deep idle (an alarm, a push) ended
@@ -9086,11 +9087,11 @@ impl Worker {
                     .memory_moment(crate::power::MemoryMoment::GuestMemoryReport);
             }
             Some(Body::GuestMemoryPressure(pressure)) => {
-                let given_back = GivenBack::from_control(&pressure);
+                let (stalled, given_back) = (pressure.stalled, GivenBack::from_control(&pressure));
                 let pressure = GuestPressure::from_control(&pressure);
                 self.shared
                     .publish_guest_idle(GuestIdleEvent::MemoryReported {
-                        stall_percent: pressure.stall_percent,
+                        stalled,
                         given_back,
                     });
                 self.guest_memory_pressure(pressure)
