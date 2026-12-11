@@ -169,8 +169,13 @@ impl HostApiService {
                 return *body;
             }
             eprintln!("local API: {} changed the key map of {package}", peer.user);
-            self.key_map_watchers
-                .tell(&peer.user, &key_maps_frame(&games.key_maps));
+            // The maps as they are kept by the time the watches hear them, which another
+            // client may have changed since.
+            self.key_map_watchers.tell(&peer.user, || {
+                let kept = self.games_of(peer);
+                let maps = kept.as_ref().unwrap_or(&games);
+                key_maps_frame(&maps.key_maps)
+            });
             // Every window of the app reads its map again when the watches of the status say
             // the settings were saved, so none of them reads it on a timer.
             self.settings_saves.saved();
@@ -470,14 +475,11 @@ impl HostApiService {
     /// them until the client goes away. The changes are sent by whoever makes them
     /// ([`Watchers::tell`]); this thread only waits for the client to leave.
     pub(super) fn watch_key_maps(&self, connection: Box<dyn Connection>, peer: &Peer, id: u64) {
-        let body = self.key_maps(peer, None);
-        let watching = matches!(body, response::Body::KeyMaps(_));
         self.serve_watch(
             connection,
             peer,
             id,
-            body,
-            watching,
+            || self.key_maps(peer, None),
             &self.key_map_watchers,
             "key maps",
         );
@@ -498,14 +500,11 @@ impl HostApiService {
                 HubCommand::Choices(games.controllers_not_in_android),
             );
         }
-        let body = self.gamepads(peer, None);
-        let watching = matches!(body, response::Body::Gamepads(_));
         self.serve_watch(
             connection,
             peer,
             id,
-            body,
-            watching,
+            || self.gamepads(peer, None),
             &self.gamepad_watchers,
             "controllers",
         );
@@ -513,49 +512,34 @@ impl HostApiService {
 
     /// The caller's controllers changed: every connection that watches them hears the list.
     pub(super) fn tell_gamepads(&self, user: &str) {
-        if !self.gamepad_watchers.watched(user) {
-            return;
-        }
-        let not_in_android = self.controllers_not_in_android(user);
-        let (controllers, watched) = self.gamepad_hub.list(user, &not_in_android);
-        let frame = encode(&Envelope {
-            body: Some(Body::Response(Response {
-                id: 0,
-                body: Some(response::Body::Gamepads(types::Gamepads {
-                    controllers: controllers.iter().map(GamepadReport::to_wire).collect(),
-                    watched,
+        self.gamepad_watchers.tell(user, || {
+            let not_in_android = self.controllers_not_in_android(user);
+            let (controllers, watched) = self.gamepad_hub.list(user, &not_in_android);
+            encode(&Envelope {
+                body: Some(Body::Response(Response {
+                    id: 0,
+                    body: Some(response::Body::Gamepads(types::Gamepads {
+                        controllers: controllers.iter().map(GamepadReport::to_wire).collect(),
+                        watched,
+                    })),
                 })),
-            })),
+            })
         });
-        self.gamepad_watchers.tell(user, &frame);
     }
 
-    /// Answers a watch with `body`, then, while `watching`, keeps the connection in `watchers`
-    /// until the client goes away. The changes are sent by whoever makes them; this thread only
-    /// waits for the client to leave.
-    #[allow(clippy::too_many_arguments)]
+    /// Answers a watch with what `now` gives, then, unless that is an error, keeps the
+    /// connection in `watchers` until the client goes away. The changes are sent by whoever
+    /// makes them; this thread only waits for the client to leave. `now` is asked and answered
+    /// as the connection joins `watchers` ([`Watchers::join`]), so no change falls between.
     fn serve_watch(
         &self,
         mut connection: Box<dyn Connection>,
         peer: &Peer,
         id: u64,
-        body: response::Body,
-        watching: bool,
+        now: impl FnOnce() -> response::Body,
         watchers: &Watchers,
         what: &str,
     ) {
-        if send(
-            &mut *connection,
-            Body::Response(Response {
-                id,
-                body: Some(body),
-            }),
-        )
-        .is_err()
-            || !watching
-        {
-            return;
-        }
         let Some(sender) = connection.try_clone_sender() else {
             eprintln!(
                 "local API: the connection of a client of {} cannot be written from another \
@@ -565,7 +549,20 @@ impl HostApiService {
             connection.close();
             return;
         };
-        let watch = watchers.join(&peer.user, sender);
+        let joined = watchers.join(&peer.user, sender, |sender| {
+            let body = now();
+            let watching = !matches!(body, response::Body::Error(_));
+            let answer = encode(&Envelope {
+                body: Some(Body::Response(Response {
+                    id,
+                    body: Some(body),
+                })),
+            });
+            sender.send(&answer).is_ok() && watching
+        });
+        let Some(watch) = joined else {
+            return;
+        };
         // The client sends nothing more: whatever comes, or the connection's end, ends it.
         let _ = connection.recv(None);
         watchers.leave(&peer.user, watch);
@@ -746,6 +743,12 @@ type ByUser = HashMap<String, Vec<(u64, Box<dyn FrameSender>)>>;
 
 /// The connections that watch something of each user's (the key maps, the controllers), each
 /// by the sending half of its connection, so a change goes out from where it is made at once.
+///
+/// What is watched is read and sent under one lock, both as a connection joins and as a change
+/// goes out: a change made after a connection read it finds the connection here, and two changes
+/// made at once reach a connection in the order they were read, so the last it hears is the
+/// latest. Whoever makes a change makes it before [`Watchers::tell`], and holds no lock that
+/// reading what is watched takes.
 #[derive(Default)]
 pub(super) struct Watchers {
     users: Mutex<ByUser>,
@@ -757,14 +760,24 @@ impl Watchers {
         self.users.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A connection of `user` watches from now on: its ID.
-    pub(super) fn join(&self, user: &str, sender: Box<dyn FrameSender>) -> u64 {
+    /// A connection of `user` watches from now on: its ID. `answer` first reads what is
+    /// watched as it is now and sends it; when it returns false the connection does not join.
+    pub(super) fn join(
+        &self,
+        user: &str,
+        mut sender: Box<dyn FrameSender>,
+        answer: impl FnOnce(&mut dyn FrameSender) -> bool,
+    ) -> Option<u64> {
+        let mut users = self.lock();
+        if !answer(&mut *sender) {
+            return None;
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.lock()
+        users
             .entry(user.to_string())
             .or_default()
             .push((id, sender));
-        id
+        Some(id)
     }
 
     /// The connection `id` of `user` went away.
@@ -778,19 +791,15 @@ impl Watchers {
         }
     }
 
-    /// Whether a connection of `user` watches.
-    pub(super) fn watched(&self, user: &str) -> bool {
-        self.lock().contains_key(user)
-    }
-
-    /// Something `user`'s connections watch changed: each hears `frame`. One that cannot be
-    /// written to is dropped.
-    pub(super) fn tell(&self, user: &str, frame: &[u8]) {
+    /// Something `user`'s connections watch changed: each hears what `frame` reads now, which is
+    /// asked only when one watches. One that cannot be written to is dropped.
+    pub(super) fn tell(&self, user: &str, frame: impl FnOnce() -> Vec<u8>) {
         let mut users = self.lock();
         let Some(watchers) = users.get_mut(user) else {
             return;
         };
-        watchers.retain_mut(|(_, sender)| sender.send(frame).is_ok());
+        let frame = frame();
+        watchers.retain_mut(|(_, sender)| sender.send(&frame).is_ok());
         if watchers.is_empty() {
             users.remove(user);
         }

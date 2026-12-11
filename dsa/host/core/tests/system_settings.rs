@@ -1,14 +1,15 @@
 //! The host's system settings, game controllers and window settings for apps, through the
 //! local API over the in-memory transport.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::app_windows::AppWindowSettings;
 use dsa_host_core::gamepads::{buttons, GamepadEvent, GamepadInfo, GamepadRumble, GamepadState};
 use dsa_host_core::host_api::{
-    ClientError, HostApiClient, HostApiService, PerUser, ServiceFacts, UserAndroid,
+    ClientError, GamepadList, GamepadListStream, HostApiClient, HostApiService, PerUser,
+    ServiceFacts, UserAndroid,
 };
 use dsa_host_core::host_api_conformance::RunningService;
 use dsa_host_core::ime::ImeEvent;
@@ -19,7 +20,8 @@ use dsa_host_core::session::SessionState;
 use dsa_host_core::settings::MemorySettings;
 use dsa_host_core::system_settings::SystemSettings;
 use dsa_host_core::tasks::TaskRequestError;
-use dsa_transport::local::{self, MemoryLocalConnector};
+use dsa_transport::local::{self, LocalListener, MemoryLocalConnector, MemoryLocalListener, Peer};
+use dsa_transport::{Closer, Connection, FrameSender, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -120,17 +122,109 @@ impl UserAndroid for Following {
     }
 }
 
+/// Waits until what the Games page watches satisfies `check`, starting with the list it was
+/// first given, for at most [`WAIT`]; `what` says what it waits for.
+fn the_page_hears(
+    list: GamepadList,
+    mut changes: GamepadListStream,
+    what: &str,
+    check: fn(&GamepadList) -> bool,
+) -> GamepadList {
+    let (tell, told) = mpsc::channel();
+    // The stream itself waits as long as it takes.
+    thread::spawn(move || {
+        let mut list = Ok(list);
+        loop {
+            let last = list.as_ref().map_or(true, check);
+            if tell.send(list).is_err() || last {
+                return;
+            }
+            list = changes.changed().map_err(|why| why.to_string());
+        }
+    });
+    let deadline = Instant::now() + WAIT;
+    let mut heard = None;
+    loop {
+        match told.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Ok(list)) if check(&list) => return list,
+            Ok(Ok(list)) => heard = Some(list),
+            Ok(Err(why)) => {
+                panic!("the Games page's watch ended ({why}) before it heard {what}: {heard:?}")
+            }
+            Err(_) => panic!("the Games page never heard {what}; the last it heard: {heard:?}"),
+        }
+    }
+}
+
+/// What happens while the service sets up the next watch of a [`Hooked`] service: once, when
+/// it takes the sending half of the connection, which it does after the request came.
+type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+/// A listener whose connections run a [`Hook`].
+struct Hooked<T> {
+    inner: T,
+    hook: Hook,
+}
+
+impl LocalListener for Hooked<MemoryLocalListener> {
+    fn accept(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<(Box<dyn Connection>, Peer), TransportError> {
+        let (inner, peer) = self.inner.accept(timeout)?;
+        let hook = Arc::clone(&self.hook);
+        Ok((Box::new(Hooked { inner, hook }), peer))
+    }
+    fn closer(&self) -> Closer {
+        self.inner.closer()
+    }
+}
+
+impl Connection for Hooked<Box<dyn Connection>> {
+    fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+        self.inner.send(frame)
+    }
+    fn recv(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, TransportError> {
+        self.inner.recv(timeout)
+    }
+    fn close(&mut self) {
+        self.inner.close()
+    }
+    fn try_clone_sender(&self) -> Option<Box<dyn FrameSender>> {
+        let hook = self.hook.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        self.inner.try_clone_sender()
+    }
+    fn closer(&self) -> Result<Closer, TransportError> {
+        self.inner.closer()
+    }
+}
+
 fn service(android: Arc<Following>) -> (MemoryLocalConnector, RunningService) {
     let (listener, connector) = local::pair();
+    (connector, serve(Box::new(listener), android))
+}
+
+/// A service whose next watch runs what the [`Hook`] holds while it is set up.
+fn hooked_service(android: Arc<Following>) -> (MemoryLocalConnector, RunningService, Hook) {
+    let (inner, connector) = local::pair();
+    let hook = Hook::default();
+    let listener = Hooked {
+        inner,
+        hook: Arc::clone(&hook),
+    };
+    (connector, serve(Box::new(listener), android), hook)
+}
+
+fn serve(listener: Box<dyn LocalListener>, android: Arc<Following>) -> RunningService {
     let androids = Arc::new(PerUser::new(move |_: &str| {
         Ok(Arc::clone(&android) as Arc<dyn UserAndroid>)
     }));
     let service = HostApiService::new(androids, "test service")
         .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default());
-    (
-        connector,
-        RunningService::start_service(Box::new(listener), service),
-    )
+    RunningService::start_service(listener, service)
 }
 
 fn seoul() -> SystemSettings {
@@ -793,17 +887,14 @@ fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_
     // The Games page lists it, with its live state as the controller reports it: the page's
     // watch of the list says when the window manager's report reaches the service.
     let mut page = connector.clone();
-    let list = {
-        let (mut list, mut changes) =
-            HostApiClient::connect(&mut connector.clone(), "settings", WAIT)
-                .unwrap()
-                .watch_gamepad_list()
-                .unwrap();
-        while list.controllers.is_empty() {
-            list = changes.changed().unwrap();
-        }
-        list.controllers
-    };
+    let (list, changes) = HostApiClient::connect(&mut connector.clone(), "settings", WAIT)
+        .unwrap()
+        .watch_gamepad_list()
+        .unwrap();
+    let list = the_page_hears(list, changes, "of the controller", |list| {
+        !list.controllers.is_empty()
+    })
+    .controllers;
     assert!(list[0].android);
     assert_eq!(list[0].details.key, "pad:0");
     assert_eq!(list[0].state, held);
@@ -853,14 +944,12 @@ fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_
 
     // With no window manager, the page lists nothing and says so: its watch of the list
     // hears the window manager go.
-    let (mut gone, mut changes) = HostApiClient::connect(&mut connector.clone(), "settings", WAIT)
+    let (list, changes) = HostApiClient::connect(&mut connector.clone(), "settings", WAIT)
         .unwrap()
         .watch_gamepad_list()
         .unwrap();
     host.end();
-    while gone.watched {
-        gone = changes.changed().unwrap();
-    }
+    let gone = the_page_hears(list, changes, "the window manager go", |list| !list.watched);
     assert!(gone.controllers.is_empty());
     assert!(client.test_gamepad_rumble("pad:0", 1, 1, 10).is_err());
 }
@@ -969,6 +1058,66 @@ fn fr44_a_window_that_watches_the_key_maps_hears_each_change_at_once() {
     // A watch that ended takes nothing from the next change.
     drop(changes);
     assert_eq!(settings.set_key_map(&map).unwrap(), vec![map]);
+}
+
+#[test]
+fn fr44_a_games_page_that_opens_as_the_window_manager_goes_hears_it_go() {
+    let android = Arc::new(Following::default());
+    let (mut connector, _service, hook) = hooked_service(Arc::clone(&android));
+    let mut stream = HostApiClient::connect(&mut connector, "window manager", WAIT)
+        .unwrap()
+        .watch_gamepads()
+        .unwrap();
+    stream.send(&GamepadEvent::Connected(pad())).unwrap();
+    assert_eq!(android.gamepads(1), vec![GamepadEvent::Connected(pad())]);
+
+    // The window manager goes while the service sets up the page's watch. Its controllers
+    // leave Android last, after the page was to be told.
+    *hook.lock().unwrap() = Some({
+        let android = Arc::clone(&android);
+        Box::new(move || {
+            drop(stream);
+            android.gamepads(2);
+        })
+    });
+    let (list, changes) = HostApiClient::connect(&mut connector, "settings", WAIT)
+        .unwrap()
+        .watch_gamepad_list()
+        .unwrap();
+    assert_eq!(
+        android.gamepads(2)[1],
+        GamepadEvent::Disconnected { pad_id: 0 }
+    );
+    the_page_hears(list, changes, "the window manager go", |list| !list.watched);
+}
+
+#[test]
+fn fr44_a_window_that_watches_the_key_maps_as_one_changes_hears_the_change() {
+    use dsa_host_core::key_map::{ControlKind, KeyControl, KeyMap};
+    let android = Arc::new(Following::default());
+    let (mut connector, _service, hook) = hooked_service(android);
+    let map = KeyMap {
+        package_name: "com.example.game".into(),
+        on: true,
+        controls: vec![KeyControl {
+            keys: vec![dsa_host_core::keys::keycode::SPACE],
+            ..KeyControl::new(ControlKind::Tap, 0.5, 0.5)
+        }],
+    };
+    let mut settings = HostApiClient::connect(&mut connector, "settings", WAIT).unwrap();
+    // The user changes a map while the service sets up the window's watch.
+    *hook.lock().unwrap() = Some({
+        let map = map.clone();
+        Box::new(move || {
+            settings.set_key_map(&map).unwrap();
+        })
+    });
+    let (maps, _changes) = HostApiClient::connect(&mut connector, "dsa-app-window key map", WAIT)
+        .unwrap()
+        .watch_key_maps()
+        .unwrap();
+    // The change was made before the window was answered, so the answer has it.
+    assert_eq!(maps, vec![map]);
 }
 
 #[test]
