@@ -3,7 +3,7 @@
 #
 #   . .github/scripts/installer/setup-ui.ps1
 
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, System.Windows.Forms, System.Drawing
 
 $script:Auto = [System.Windows.Automation.AutomationElement]
 $script:Scope = [System.Windows.Automation.TreeScope]
@@ -56,6 +56,39 @@ function Show-Desktop([string]$Name) {
 function Invoke-SetupButton([string]$Id, [int]$Seconds = 60) {
     $button = Wait-SetupControl $Id -Seconds $Seconds -Enabled
     $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
+# Waits for the end of an installation from the setup window, and answers on the way the question
+# setup asks on a computer whose virtualization is off: install, and leave it as it is. A runner
+# is one or the other. The question is a window of its own, which the setup window owns.
+function Wait-SetupInstalled([int]$Seconds = 300) {
+    $done = New-Object System.Windows.Automation.PropertyCondition($Auto::AutomationIdProperty, 'DoneButton')
+    $without = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition($Auto::NameProperty, 'Install without turning on')),
+        (New-Object System.Windows.Automation.PropertyCondition($Auto::IsInvokePatternAvailableProperty, $true)))
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        $window = Find-SetupWindow
+        if ($window) {
+            $control = $window.FindFirst($Scope::Descendants, $done)
+            if ($control -and -not $control.Current.IsOffscreen) { return }
+            $sameProcess = New-Object System.Windows.Automation.PropertyCondition($Auto::ProcessIdProperty, $window.Current.ProcessId)
+            foreach ($top in $Auto::RootElement.FindAll($Scope::Children, $sameProcess)) {
+                $answer = $top.FindFirst($Scope::Descendants, $without)
+                if (-not $answer) { continue }
+                Write-Host "setup asked whether to turn virtualization on; installing without it"
+                try {
+                    $answer.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                } catch [System.Windows.Automation.ElementNotAvailableException] {
+                    # The question closed at the press before this one.
+                }
+                break
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    Show-Desktop "timeout-install"
+    throw "setup.exe did not end the installation within $Seconds seconds"
 }
 
 function Get-SetupText([string]$Id) {
@@ -270,22 +303,23 @@ function Assert-RowsShown($Window, [string[]]$Labels, [int]$MinVisible = 1, [int
     throw "the list shows no usable row for: $($missing -join ', '); $($visible.Count) rows in view, wanted $MinVisible"
 }
 
-# Opens the entry of the app named $App on the Widgets page, the way a screen reader does, and
-# waits until it says it is open. The entry is an expander named by its app, closed at first.
-function Open-WidgetApp($Window, [string]$App, [int]$Seconds = 30) {
+# Opens the entry of the app named $App on the Widgets or the Apps page, the way a screen reader
+# does, and waits until it says it is open. The entry is an expander named by its app, closed at
+# first.
+function Open-AppEntry($Window, [string]$App, [string]$Page = 'Widgets', [int]$Seconds = 30) {
     $condition = New-Object System.Windows.Automation.AndCondition(
         (New-Object System.Windows.Automation.PropertyCondition($Auto::NameProperty, $App)),
         (New-Object System.Windows.Automation.PropertyCondition($Auto::IsExpandCollapsePatternAvailableProperty, $true)))
     $entry = $Window.FindFirst($Scope::Descendants, $condition)
-    if (-not $entry) { throw "the Widgets page has no entry that opens named '$App'" }
+    if (-not $entry) { throw "the $Page page has no entry that opens named '$App'" }
     $pattern = $entry.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
     if ($pattern.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) {
-        throw "the Widgets page shows the app '$App' open before anybody opened it"
+        throw "the $Page page shows the app '$App' open before anybody opened it"
     }
     $pattern.Expand()
     $deadline = (Get-Date).AddSeconds($Seconds)
     while ($pattern.Current.ExpandCollapseState -ne [System.Windows.Automation.ExpandCollapseState]::Expanded) {
-        if ((Get-Date) -ge $deadline) { throw "the app '$App' did not open on the Widgets page within $Seconds seconds" }
+        if ((Get-Date) -ge $deadline) { throw "the app '$App' did not open on the $Page page within $Seconds seconds" }
         Start-Sleep -Milliseconds 250
     }
 }
@@ -337,14 +371,64 @@ function Set-PageScrolledToEnd($Window) {
     throw "the page has nothing that scrolls"
 }
 
-# The control of the row named $Label with this control type and, if given, this name.
-function Find-RowControl($Window, [string]$Label, $ControlType, [string]$Name) {
+# The control named $Name in the row of the app $Label, once the page shows it: a list repeats
+# its controls in every row, so each one's name says whose it is ("Open, Notes"). A row is
+# drawn again after each change, so a control found before one is not the one on the page after.
+function Find-RowControl($Window, [string]$Label, [string]$Name, [int]$Seconds = 20) {
+    $condition = New-Object System.Windows.Automation.PropertyCondition($Auto::NameProperty, "$Name, $Label")
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    do {
+        $found = $Window.FindFirst($Scope::Descendants, $condition)
+        if ($found -and -not $found.Current.BoundingRectangle.IsEmpty) { return $found }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    foreach ($element in $Window.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+        if ($element.Current.Name -like "*, $Label") {
+            Write-Host "$($element.Current.ControlType.ProgrammaticName) '$($element.Current.Name)'"
+        }
+    }
+    throw "the row '$Label' shows no control '$Name, $Label'"
+}
+
+# Waits until the Apps page has nothing left to do: it takes no other action while dsa runs, and
+# its Refresh button can be pressed again when that ends. The rows are drawn again a moment after
+# the button says so, so it counts when it has said so twice.
+function Wait-AppsIdle($Window, [int]$Seconds = 30) {
     $condition = New-Object System.Windows.Automation.AndCondition(
-        (New-Object System.Windows.Automation.PropertyCondition($Auto::HelpTextProperty, $Label)),
-        (New-Object System.Windows.Automation.PropertyCondition($Auto::ControlTypeProperty, $ControlType)))
-    $found = @($Window.FindAll($Scope::Descendants, $condition) | Where-Object { -not $Name -or $_.Current.Name -eq $Name })
-    if ($found.Count -eq 0) { throw "the row '$Label' has no $($ControlType.ProgrammaticName) '$Name'" }
-    $found[0]
+        (New-Object System.Windows.Automation.PropertyCondition($Auto::NameProperty, 'Refresh')),
+        (New-Object System.Windows.Automation.PropertyCondition($Auto::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)))
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    $idle = 0
+    while ((Get-Date) -lt $deadline) {
+        $refresh = $Window.FindFirst($Scope::Descendants, $condition)
+        $idle = if ($refresh -and $refresh.Current.IsEnabled) { $idle + 1 } else { 0 }
+        if ($idle -ge 2) { return }
+        Start-Sleep -Milliseconds 250
+    }
+    $what = if ($refresh) { 'stayed busy' } else { 'shows no Refresh button' }
+    throw "the Apps page $what for $Seconds seconds"
+}
+
+# Brings $Control into view with the keyboard's focus and returns the point to click, once the
+# mouse would hit the control there and nothing else.
+function Wait-ClickPoint($Window, $Control, [int]$FromRight, [int]$Seconds = 20) {
+    $Control.SetFocus()
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    $hit = $null
+    do {
+        $r = $Control.Current.BoundingRectangle
+        if (-not $r.IsEmpty) {
+            $point = New-Object System.Windows.Point ([int]($r.Right - $FromRight)), ([int]($r.Y + $r.Height / 2))
+            $hit = $Auto::FromPoint($point)
+            for ($at = $hit; $at; $at = $walker.GetParent($at)) {
+                if ([System.Windows.Automation.Automation]::Compare($at, $Control)) { return $point }
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    $under = if ($hit) { "$($hit.Current.ControlType.ProgrammaticName) '$($hit.Current.Name)' of process $($hit.Current.ProcessId)" } else { 'nothing' }
+    throw "'$($Control.Current.Name)' at $r cannot be clicked: $under is there"
 }
 
 # Apps use the light (1) or the dark (0) theme. setup.exe reads it when it starts.
