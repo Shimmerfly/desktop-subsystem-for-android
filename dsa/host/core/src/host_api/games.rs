@@ -17,11 +17,14 @@ use dsa_protocol::host_api::{decode, encode, send};
 use dsa_transport::local::Peer;
 use dsa_transport::{Closer, Connection, FrameSender, TransportError};
 
-use super::{error, ClientError, GamepadStream, HostApiClient, HostApiService, UserAndroid};
+use super::{
+    carry_stream, error, ClientError, GamepadStream, HostApiClient, HostApiService, UserAndroid,
+};
 use crate::gamepads::{FromService, GamepadReport, GamepadRumble, HubCommand, MAX_TEST_RUMBLE_MS};
 use crate::games::GameSettings;
 use crate::key_map::{self, KeyMap};
 use crate::keys::{keycode, KeysOutcome, PressedKeys, WindowKeys, MAX_PRESSED_KEYS};
+use crate::queue::Bell;
 use crate::session::SessionState;
 use crate::tasks::{app_task, Task, TaskEvent, TaskRequestError};
 use types::ErrorCode;
@@ -169,8 +172,7 @@ impl HostApiService {
                 return *body;
             }
             eprintln!("local API: {} changed the key map of {package}", peer.user);
-            self.key_map_watchers
-                .tell(&peer.user, &key_maps_frame(&games.key_maps));
+            self.key_map_watchers.ring(&peer.user);
             // Every window of the app reads its map again when the watches of the status say
             // the settings were saved, so none of them reads it on a timer.
             self.settings_saves.saved();
@@ -467,19 +469,15 @@ impl HostApiService {
     }
 
     /// Answers WatchKeyMaps with the caller's maps, then hands the connection every change to
-    /// them until the client goes away. The changes are sent by whoever makes them
-    /// ([`Watchers::tell`]); this thread only waits for the client to leave.
+    /// them until the client goes away ([`HostApiService::serve_watch`]).
     pub(super) fn watch_key_maps(&self, connection: Box<dyn Connection>, peer: &Peer, id: u64) {
-        let body = self.key_maps(peer, None);
-        let watching = matches!(body, response::Body::KeyMaps(_));
         self.serve_watch(
             connection,
             peer,
             id,
-            body,
-            watching,
+            || self.key_maps(peer, None),
             &self.key_map_watchers,
-            "key maps",
+            "watches the key maps",
         );
     }
 
@@ -498,90 +496,78 @@ impl HostApiService {
                 HubCommand::Choices(games.controllers_not_in_android),
             );
         }
-        let body = self.gamepads(peer, None);
-        let watching = matches!(body, response::Body::Gamepads(_));
         self.serve_watch(
             connection,
             peer,
             id,
-            body,
-            watching,
+            || self.gamepads(peer, None),
             &self.gamepad_watchers,
-            "controllers",
+            "watches the controllers",
         );
     }
 
-    /// The caller's controllers changed: every connection that watches them hears the list.
+    /// The controllers of `user` changed: every connection that watches them hears the list.
+    /// Whoever changed them waits for none of those connections.
     pub(super) fn tell_gamepads(&self, user: &str) {
-        if !self.gamepad_watchers.watched(user) {
-            return;
-        }
-        let not_in_android = self.controllers_not_in_android(user);
-        let (controllers, watched) = self.gamepad_hub.list(user, &not_in_android);
-        let frame = encode(&Envelope {
-            body: Some(Body::Response(Response {
-                id: 0,
-                body: Some(response::Body::Gamepads(types::Gamepads {
-                    controllers: controllers.iter().map(GamepadReport::to_wire).collect(),
-                    watched,
-                })),
-            })),
-        });
-        self.gamepad_watchers.tell(user, &frame);
+        self.gamepad_watchers.ring(user);
     }
 
-    /// Answers a watch with `body`, then, while `watching`, keeps the connection in `watchers`
-    /// until the client goes away. The changes are sent by whoever makes them; this thread only
-    /// waits for the client to leave.
-    #[allow(clippy::too_many_arguments)]
+    /// Answers a watch with what `now` gives, then, unless that is an error, sends what it
+    /// gives each time it changes, until the client goes away. What changes it rings the
+    /// connection through `watchers`; the connection reads and sends it on a thread of its own
+    /// ([`carry_stream`]), so a client that does not read what it is sent holds up nobody else.
+    ///
+    /// The connection is among `watchers` before `now` is first read, so a change made while
+    /// the watch begins rings it, and what a change rings is read after the change, so the
+    /// last a client hears is the latest. Changes made while a frame is sent are heard as one.
     fn serve_watch(
         &self,
         mut connection: Box<dyn Connection>,
         peer: &Peer,
         id: u64,
-        body: response::Body,
-        watching: bool,
+        now: impl Fn() -> response::Body + Sync,
         watchers: &Watchers,
         what: &str,
     ) {
-        if send(
-            &mut *connection,
-            Body::Response(Response {
-                id,
-                body: Some(body),
-            }),
-        )
-        .is_err()
-            || !watching
-        {
+        let bell = Bell::new();
+        watchers.join(&peer.user, bell.clone());
+        // Whichever way the watch ends, nothing rings for it any more.
+        let _leaving = CloseWhenDone(bell.closer());
+        let first = now();
+        let watching = !matches!(first, response::Body::Error(_));
+        let answer = Response {
+            id,
+            body: Some(first.clone()),
+        };
+        if send(&mut *connection, Body::Response(answer)).is_err() || !watching {
             return;
         }
-        let Some(sender) = connection.try_clone_sender() else {
-            eprintln!(
-                "local API: the connection of a client of {} cannot be written from another \
-                 thread, so its {what} are not watched",
-                peer.user
-            );
-            connection.close();
-            return;
-        };
-        let watch = watchers.join(&peer.user, sender);
-        // The client sends nothing more: whatever comes, or the connection's end, ends it.
-        let _ = connection.recv(None);
-        watchers.leave(&peer.user, watch);
+        let mut told = first;
+        carry_stream(
+            connection,
+            peer,
+            what,
+            bell,
+            |out| {
+                let body = now();
+                if body == told {
+                    return true;
+                }
+                // What is watched cannot be read any more: the watch ends, so its client does
+                // not take what it heard last for what there is.
+                if matches!(body, response::Body::Error(_)) {
+                    return false;
+                }
+                told = body.clone();
+                out.send(Body::Response(Response {
+                    id: 0,
+                    body: Some(body),
+                }))
+            },
+            // The client sends nothing more: whatever comes ends it.
+            |_, _| false,
+        );
     }
-}
-
-/// The frame that tells a watch of the key maps that they are `maps` now.
-fn key_maps_frame(maps: &[KeyMap]) -> Vec<u8> {
-    encode(&Envelope {
-        body: Some(Body::Response(Response {
-            id: 0,
-            body: Some(response::Body::KeyMaps(types::KeyMaps {
-                maps: maps.iter().map(KeyMap::to_wire).collect(),
-            })),
-        })),
-    })
 }
 
 /// What a press of `dsa key` waiting for its window gets.
@@ -741,59 +727,49 @@ impl KeyPresses {
     }
 }
 
-/// The sending half of each connection that watches something of a user's, by user.
-type ByUser = HashMap<String, Vec<(u64, Box<dyn FrameSender>)>>;
-
-/// The connections that watch something of each user's (the key maps, the controllers), each
-/// by the sending half of its connection, so a change goes out from where it is made at once.
+/// The connections that watch something of each user's (the key maps, the controllers), each by
+/// the bell its own thread sleeps on. Nothing is read or sent here: a ring never waits for a
+/// connection, so none holds up another or whoever makes a change.
 #[derive(Default)]
 pub(super) struct Watchers {
-    users: Mutex<ByUser>,
-    next_id: AtomicU64,
+    users: Mutex<HashMap<String, Vec<Bell>>>,
 }
 
 impl Watchers {
-    fn lock(&self) -> std::sync::MutexGuard<'_, ByUser> {
-        self.users.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// A connection of `user` watches from now on: its ID.
-    pub(super) fn join(&self, user: &str, sender: Box<dyn FrameSender>) -> u64 {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.lock()
-            .entry(user.to_string())
-            .or_default()
-            .push((id, sender));
-        id
-    }
-
-    /// The connection `id` of `user` went away.
-    pub(super) fn leave(&self, user: &str, id: u64) {
+    /// `bell` rings each time what `user` watches changes, until it is closed.
+    fn join(&self, user: &str, bell: Bell) {
         let mut users = self.lock();
-        if let Some(watchers) = users.get_mut(user) {
-            watchers.retain(|(known, _)| *known != id);
-            if watchers.is_empty() {
-                users.remove(user);
-            }
-        }
+        let bells = users.entry(user.to_string()).or_default();
+        bells.retain(|bell| !bell.is_closed());
+        bells.push(bell);
     }
 
-    /// Whether a connection of `user` watches.
-    pub(super) fn watched(&self, user: &str) -> bool {
-        self.lock().contains_key(user)
-    }
-
-    /// Something `user`'s connections watch changed: each hears `frame`. One that cannot be
-    /// written to is dropped.
-    pub(super) fn tell(&self, user: &str, frame: &[u8]) {
+    /// Something of `user`'s changed: every connection that watches it reads it again.
+    fn ring(&self, user: &str) {
         let mut users = self.lock();
-        let Some(watchers) = users.get_mut(user) else {
+        let Some(bells) = users.get_mut(user) else {
             return;
         };
-        watchers.retain_mut(|(_, sender)| sender.send(frame).is_ok());
-        if watchers.is_empty() {
+        bells.retain(|bell| !bell.is_closed());
+        for bell in bells.iter() {
+            bell.ring();
+        }
+        if bells.is_empty() {
             users.remove(user);
         }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<Bell>>> {
+        self.users.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Closes a watch's bell when the watch goes out of scope.
+struct CloseWhenDone(Closer);
+
+impl Drop for CloseWhenDone {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
 

@@ -276,6 +276,7 @@ public  final class Envelope extends
     GUEST_DISK_SPACE(831),
     GUEST_DISK_ROOM(832),
     DEVICE_PORT_LISTENING(833),
+    POWER_OFF(836),
     BODY_NOT_SET(0);
     private final int value;
     private BodyCase(int value) {
@@ -547,6 +548,7 @@ public  final class Envelope extends
         case 831: return GUEST_DISK_SPACE;
         case 832: return GUEST_DISK_ROOM;
         case 833: return DEVICE_PORT_LISTENING;
+        case 836: return POWER_OFF;
         case 0: return BODY_NOT_SET;
         default: return null;
       }
@@ -13368,6 +13370,56 @@ public  final class Envelope extends
     }
   }
 
+  public static final int POWER_OFF_FIELD_NUMBER = 836;
+  /**
+   * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+   */
+  @java.lang.Override
+  public boolean hasPowerOff() {
+    return bodyCase_ == 836;
+  }
+  /**
+   * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.PowerOff getPowerOff() {
+    if (bodyCase_ == 836) {
+       return (io.github.thisisthepy.dsa.control.v1.PowerOff) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.PowerOff.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+   */
+  private void setPowerOff(io.github.thisisthepy.dsa.control.v1.PowerOff value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 836;
+  }
+  /**
+   * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+   */
+  private void mergePowerOff(io.github.thisisthepy.dsa.control.v1.PowerOff value) {
+    value.getClass();
+  if (bodyCase_ == 836 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.PowerOff.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.PowerOff.newBuilder((io.github.thisisthepy.dsa.control.v1.PowerOff) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 836;
+  }
+  /**
+   * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+   */
+  private void clearPowerOff() {
+    if (bodyCase_ == 836) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.Envelope parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -25767,6 +25819,54 @@ public  final class Envelope extends
       return this;
     }
 
+    /**
+     * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+     */
+    @java.lang.Override
+    public boolean hasPowerOff() {
+      return instance.hasPowerOff();
+    }
+    /**
+     * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.PowerOff getPowerOff() {
+      return instance.getPowerOff();
+    }
+    /**
+     * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+     */
+    public Builder setPowerOff(io.github.thisisthepy.dsa.control.v1.PowerOff value) {
+      copyOnWrite();
+      instance.setPowerOff(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+     */
+    public Builder setPowerOff(
+        io.github.thisisthepy.dsa.control.v1.PowerOff.Builder builderForValue) {
+      copyOnWrite();
+      instance.setPowerOff(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+     */
+    public Builder mergePowerOff(io.github.thisisthepy.dsa.control.v1.PowerOff value) {
+      copyOnWrite();
+      instance.mergePowerOff(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+     */
+    public Builder clearPowerOff() {
+      copyOnWrite();
+      instance.clearPowerOff();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.Envelope)
   }
   @java.lang.Override
@@ -26041,9 +26141,10 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.DevicePortListening.class,
             io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize.class,
             io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize.class,
+            io.github.thisisthepy.dsa.control.v1.PowerOff.class,
           };
           java.lang.String info =
-              "\u0000\u0100\u0001\u0000\u0001\u0343\u0100\u0000\u0000\u0000\u0001<\u0000\u0002<" +
+              "\u0000\u0101\u0001\u0000\u0001\u0344\u0101\u0000\u0000\u0000\u0001<\u0000\u0002<" +
               "\u0000\u0003<\u0000\u0004<\u0000\u0005<\u0000\u0006<\u0000\u0007<\u0000\b<\u0000" +
               "\t<\u0000\n<\u0000\u000b<\u0000\f<\u0000\r<\u0000\u000e<\u0000\u000f<\u0000\u0010" +
               "<\u0000\u0011<\u0000\u0012<\u0000\u0013<\u0000\u0014<\u0000\u0015<\u0000\u0016<\u0000" +
@@ -26079,7 +26180,7 @@ public  final class Envelope extends
               "<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000\u0331<\u0000\u0332<\u0000\u0333<\u0000" +
               "\u0334<\u0000\u0335<\u0000\u0336<\u0000\u0337<\u0000\u0338<\u0000\u0339<\u0000\u033a" +
               "<\u0000\u033b<\u0000\u033c<\u0000\u033d<\u0000\u033e<\u0000\u033f<\u0000\u0340<\u0000" +
-              "\u0341<\u0000\u0342<\u0000\u0343<\u0000";
+              "\u0341<\u0000\u0342<\u0000\u0343<\u0000\u0344<\u0000";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

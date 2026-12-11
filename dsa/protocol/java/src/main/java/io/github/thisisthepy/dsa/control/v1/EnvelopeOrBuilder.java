@@ -2823,5 +2823,16 @@ public interface EnvelopeOrBuilder extends
    */
   io.github.thisisthepy.dsa.control.v1.DevicePortListening getDevicePortListening();
 
+  /**
+   * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+   * @return Whether the powerOff field is set.
+   */
+  boolean hasPowerOff();
+  /**
+   * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+   * @return The powerOff.
+   */
+  io.github.thisisthepy.dsa.control.v1.PowerOff getPowerOff();
+
   public io.github.thisisthepy.dsa.control.v1.Envelope.BodyCase getBodyCase();
 }
