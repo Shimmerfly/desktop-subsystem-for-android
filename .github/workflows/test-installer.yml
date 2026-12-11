@@ -563,7 +563,7 @@ jobs:
                 Assert-RowsShown $window 'Clock', 'Notes', 'Weather'
                 if (@(Find-WidgetCards $window 'Sticky note').Count -ne 0) { throw "the Widgets page shows a closed app's widgets" }
                 Save-WindowScreen $window "$PWD\screens\settings-$theme-widgets-$lang.png"
-                foreach ($widgetApp in 'Clock', 'Notes', 'Weather') { Open-WidgetApp $window $widgetApp }
+                foreach ($widgetApp in 'Clock', 'Notes', 'Weather') { Open-AppEntry $window $widgetApp }
                 Assert-WidgetCards $window 'Clock face', 'Sticky note', 'Forecast'
                 Save-WindowScreen $window "$PWD\screens\settings-$theme-widgets-open-$lang.png"
                 if ($app.HasExited) { throw "DSA Settings exited while showing the Widgets page (code $($app.ExitCode))" }
@@ -1316,41 +1316,44 @@ jobs:
             Assert-RowsShown $window 'Notes'
             if (Find-RowTexts $window 'Weather') { throw "the search for notes still lists Weather" }
 
-            # A row's actions, on the one row the search left.
-            Press (Find-RowControl $window 'Notes' $types::Button 'Open')
+            # A row's actions, on the one row the search left. The page takes no other action
+            # while one runs, so each waits for the one before it to end.
+            Wait-AppsIdle $window
+            Press (Find-RowControl $window 'Notes' 'Open')
             Wait-Call 'launch com.example.notes*'
-            Start-Sleep -Seconds 1
-            Press (Find-RowControl $window 'Notes' $types::Button 'App info')
+            Wait-AppsIdle $window
+            Press (Find-RowControl $window 'Notes' 'App info')
             Wait-Call 'apps settings com.example.notes*'
-            Start-Sleep -Seconds 1
-            $box = Find-RowControl $window 'Notes' $types::ComboBox
+            Wait-AppsIdle $window
+            # The app's options are in its card, which is closed until somebody opens it.
+            Open-AppEntry $window 'Notes' 'Apps'
+            $box = Find-RowControl $window 'Notes' 'Window size when it opens'
             $box.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
             Start-Sleep -Seconds 1
             $items = $box.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($Auto::ControlTypeProperty, $types::ListItem)))
             if ($items.Count -lt 2) { throw "the start size list offers $($items.Count) sizes" }
             $items[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
             Wait-Call 'app-window com.example.notes*--start-size 412x915*'
-            Start-Sleep -Seconds 1
+            Wait-AppsIdle $window
+            # Turning Resizable off keeps the app's windows at one size.
             # Automation's toggle raises no Click, which is what the row listens to: the mouse.
-            $condition = New-Object System.Windows.Automation.AndCondition(
-              (New-Object System.Windows.Automation.PropertyCondition($Auto::HelpTextProperty, 'Notes')),
-              (New-Object System.Windows.Automation.PropertyCondition($Auto::IsTogglePatternAvailableProperty, $true)))
-            $switch = $window.FindFirst($Scope::Descendants, $condition)
-            if (-not $switch) { throw "the Notes row has no switch" }
+            $switch = Find-RowControl $window 'Notes' 'Resizable'
+            $on = $switch.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState
+            if ($on -ne [System.Windows.Automation.ToggleState]::On) { throw "the Notes row says its windows cannot be resized before anybody said so ($on)" }
             [Dsa.RowInput]::SetForegroundWindow([System.IntPtr]$window.Current.NativeWindowHandle) | Out-Null
-            $r = $switch.Current.BoundingRectangle
-            [Dsa.RowInput]::SetCursorPos([int]($r.Right - 20), [int]($r.Y + $r.Height / 2)) | Out-Null
+            $at = Wait-ClickPoint $window $switch 20
+            [Dsa.RowInput]::SetCursorPos([int]$at.X, [int]$at.Y) | Out-Null
             Start-Sleep -Milliseconds 300
             [Dsa.RowInput]::mouse_event(2, 0, 0, 0, [System.UIntPtr]::Zero)
             [Dsa.RowInput]::mouse_event(4, 0, 0, 0, [System.UIntPtr]::Zero)
             Wait-Call 'app-window com.example.notes*--fixed-size on*'
-            Start-Sleep -Seconds 1
+            Wait-AppsIdle $window
 
             # Uninstall asks first, then runs; an app that is part of Android cannot be removed.
             Set-Search $window ''
             Assert-RowsShown $window $AppsFixtureLabels
-            if ((Find-RowControl $window 'Settings' $types::Button 'Uninstall').Current.IsEnabled) { throw "an app that is part of Android offers to uninstall" }
-            Press (Find-RowControl $window 'Reader' $types::Button 'Uninstall')
+            if ((Find-RowControl $window 'Settings' 'Uninstall').Current.IsEnabled) { throw "an app that is part of Android offers to uninstall" }
+            Press (Find-RowControl $window 'Reader' 'Uninstall')
             $deadline = (Get-Date).AddSeconds(20)
             $confirm = $null
             $sameProcess = New-Object System.Windows.Automation.PropertyCondition($Auto::ProcessIdProperty, $app.Id)
@@ -1365,6 +1368,7 @@ jobs:
             if (-not $confirm) { throw "uninstalling asked nothing" }
             Press $confirm
             Wait-Call 'apps uninstall com.example.reader*'
+            Wait-AppsIdle $window
             Assert-RowsShown $window $AppsFixtureLabels
             Stop-Process -Id $app.Id -Force
             $app.WaitForExit(10000) | Out-Null
@@ -2072,7 +2076,7 @@ jobs:
             Wait-SetupControl ProgressBar -Seconds 30 | Out-Null
             Save-SetupScreen "$PWD\screens\light-progress.png"
           } catch { Write-Host "no picture of the progress screen: $_" }
-          Wait-SetupControl DoneButton -Seconds 300 | Out-Null
+          Wait-SetupInstalled -Seconds 300
           Save-SetupScreen "$PWD\screens\light-done.png"
           $title = Get-SetupText ResultTitle
           if ($title -ne 'Installed') { throw "setup.exe ended on '$title'" }
