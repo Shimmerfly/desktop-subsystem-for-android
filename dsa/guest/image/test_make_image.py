@@ -234,7 +234,7 @@ class ImageLayoutTests(unittest.TestCase):
             "(allow init dsa_data_itable (process (transition siginh rlimitinh)))",
             "(allow dsa_data_itable dsa_channeld_exec (file (entrypoint read getattr map execute open)))",
             "(allow dsa_data_itable userdata_block_device (blk_file (open read write getattr ioctl)))",
-            "(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277)))",
+            "(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277 0x1272)))",
             "(allow fsck block_device (lnk_file (read getattr)))",
         ]
         for rule in rules:
