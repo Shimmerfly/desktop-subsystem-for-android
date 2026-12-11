@@ -19,7 +19,11 @@ function Get-NgenPath {
 function Get-NativeImage([string]$Name) {
     $ngen = Get-NgenPath
     $text = & $ngen display $Name /nologo 2>&1 | Out-String
-    [pscustomobject]@{ Known = ($LASTEXITCODE -eq 0 -and $text -match "(?m)^\s*$([regex]::Escape($Name)), Version="); Text = $text }
+    $known = $LASTEXITCODE -eq 0 -and $text -match "(?m)^\s*$([regex]::Escape($Name)), Version="
+    # NGen fails for an assembly it does not know. That is an answer, and a step ends with the
+    # last program's exit code.
+    $global:LASTEXITCODE = 0
+    [pscustomobject]@{ Known = $known; Text = $text }
 }
 
 # The executable at $Exe has a native image of its own version, the one installed now.
