@@ -138,21 +138,15 @@ mod proved {
             return Err("the VHDX's sectors are not 512 bytes".into());
         }
         let mut disk = VirtualDisk::with_layout(stream, layout.clone());
-        let data = gpt::partitions(&mut Stream {
+        let table = &mut Stream {
             source: &mut disk,
             at: 0,
-        })
+        };
+        let data = gpt::checked_partitions(table, layout.virtual_size)
         .map_err(|e| format!("the partition table could not be read: {e}"))?
         .into_iter()
         .find(|p| p.name == DATA_PARTITION)
         .ok_or("there is no userdata partition")?;
-        if data
-            .start
-            .checked_add(data.len)
-            .is_none_or(|end| end > layout.virtual_size)
-        {
-            return Err("the userdata partition runs past the disk".into());
-        }
         let mut read = |at: u64, buf: &mut [u8]| {
             if stop.load(Ordering::Acquire) {
                 return Err(io::Error::from(io::ErrorKind::Interrupted));

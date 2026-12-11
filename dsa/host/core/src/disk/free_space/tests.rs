@@ -245,6 +245,56 @@ fn nfr9_what_nothing_in_the_file_names_is_released() {
 }
 
 #[test]
+fn nfr9_a_partition_table_that_is_not_as_expected_is_left_alone() {
+    /// Where the second entry and the copy's header are.
+    const SECOND: usize = 1024 + 128;
+    const COPY: usize = 40 * MIB - 512;
+    fn second(d: &mut [u8], name: &str, id: u8, first: usize, last: usize) {
+        d[SECOND..SECOND + 16].fill(0xAF);
+        d[SECOND + 16..SECOND + 32].fill(id);
+        for (i, unit) in name.encode_utf16().enumerate() {
+            put16(d, SECOND + 56 + 2 * i, unit);
+        }
+        put32(d, SECOND + 32, first as u32);
+        put32(d, SECOND + 40, last as u32);
+        seal_partitions(d);
+    }
+    const FREE: usize = 39 * MIB / 512;
+    check_left_alone(&[
+        ("checksum does not hold", |d| d[512 + 60] ^= 1),
+        ("checksum does not hold", |d| d[1024 + 40] ^= 1),
+        ("checksum does not hold", |d| d[COPY + 60] ^= 1),
+        ("checksum does not hold", |d| d[COPY - 512 + 40] ^= 1),
+        ("no GUID partition table", |d| d[COPY] = 0),
+        ("no GUID partition table", |d| d[512 + 12] = 91),
+        ("not laid out", |d| {
+            d[512 + 41] = 0xFF;
+            d[512 + 45] = 0xFF;
+            seal_partitions(d);
+        }),
+        ("overlap", |d| {
+            second(d, "misc", 1, 20 * MIB / 512, 21 * MIB / 512)
+        }),
+        ("one name", |d| second(d, "userdata", 1, FREE, FREE)),
+        ("one name", |d| second(d, "misc", 0, FREE, FREE)),
+        ("outside the disk", |d| {
+            second(d, "misc", 1, FREE, 41 * MIB / 512);
+        }),
+        ("outside the disk", |d| second(d, "misc", 1, 1, 1)),
+        ("differ", |d| {
+            // A copy with checksums of its own, of other entries.
+            let mut other = d.to_vec();
+            second(&mut other, "misc", 1, FREE, FREE);
+            d[COPY - 512..].copy_from_slice(&other[COPY - 512..]);
+        }),
+    ]);
+    // One that has another partition is as good.
+    let mut good = disk();
+    second(&mut good, "misc", 1, FREE, FREE);
+    assert!(go(&mut file_of(&good)).unwrap().finished);
+}
+
+#[test]
 fn nfr9_a_file_system_made_to_be_walked_again_and_again_is_refused_before_that() {
     // Every group's inodes the same table's: group 0's, read once for each otherwise.
     let mut crafted = disk();
@@ -413,7 +463,10 @@ fn nfr9_a_file_system_not_unmounted_cleanly_is_left_alone() {
 #[test]
 fn nfr9_a_file_system_this_does_not_know_is_left_alone() {
     check_left_alone(&[
-        ("no userdata", |d| d[1024 + 56] = b'x'),
+        ("no userdata", |d| {
+            d[1024 + 56] = b'x';
+            seal_partitions(d);
+        }),
         ("no ext4", |d| put16(d, SB + 0x38, 0)),
         ("carry no checksum", |d| put32(d, SB + 0x64, 1)),
         ("bigalloc", |d| put32(d, SB + 0x64, 0x0211)),

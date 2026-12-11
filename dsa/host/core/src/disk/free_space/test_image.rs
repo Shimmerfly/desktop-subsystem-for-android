@@ -2,6 +2,7 @@
 //! of what was last written there.
 
 use super::UNIT;
+use crate::disk::gpt;
 use crate::vhdx::test_image::vhdx_like_qemu_img;
 
 /// One mebibyte.
@@ -140,12 +141,36 @@ pub fn extent(start: usize, len: usize) -> [u8; 12] {
     entry
 }
 
+/// Gives the partition table its checksums, and the disk its copy of it at its end.
+pub fn seal_partitions(disk: &mut [u8]) {
+    let sum = gpt::crc32(&disk[1024..1536]);
+    put32(disk, 512 + 88, sum);
+    let mut header = disk[512..1024].to_vec();
+    let last = disk.len() / 512 - 1;
+    let mut put = |at: usize, lba: usize, copy: usize, entries: usize| {
+        header[24..32].copy_from_slice(&(lba as u64).to_le_bytes());
+        header[32..40].copy_from_slice(&(copy as u64).to_le_bytes());
+        header[72..80].copy_from_slice(&(entries as u64).to_le_bytes());
+        put32(&mut header, 16, 0);
+        let sum = gpt::crc32(&header[..92]);
+        put32(&mut header, 16, sum);
+        disk[at..at + 512].copy_from_slice(&header);
+    };
+    put(512, 1, last, 2);
+    put(last * 512, last, 1, last - 1);
+    disk.copy_within(1024..1536, (last - 1) * 512);
+}
+
 /// A virtual disk with a userdata partition: an ext4 as Android makes it (`uninit_bg`, without
 /// `metadata_csum`), unmounted cleanly.
 pub fn disk() -> Vec<u8> {
     let mut disk = vec![0u8; 40 * MIB];
     disk[512..520].copy_from_slice(b"EFI PART");
-    disk[512 + 72..512 + 80].copy_from_slice(&2u64.to_le_bytes());
+    put32(&mut disk, 512 + 8, 0x0001_0000);
+    put32(&mut disk, 512 + 12, 92);
+    let usable = [3u64, (40 * MIB) as u64 / 512 - 3];
+    disk[512 + 40..512 + 48].copy_from_slice(&usable[0].to_le_bytes());
+    disk[512 + 48..512 + 56].copy_from_slice(&usable[1].to_le_bytes());
     put32(&mut disk, 512 + 80, 4);
     put32(&mut disk, 512 + 84, 128);
     disk[1024..1040].fill(0xAF);
@@ -155,6 +180,7 @@ pub fn disk() -> Vec<u8> {
     for (i, unit) in "userdata".encode_utf16().enumerate() {
         put16(&mut disk, 1024 + 56 + i * 2, unit);
     }
+    seal_partitions(&mut disk);
 
     // Everywhere, something deleted.
     disk[block_at(0, 1)..block_at(0, BLOCKS)].fill(0xDE);
