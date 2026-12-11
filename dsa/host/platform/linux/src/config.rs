@@ -465,6 +465,12 @@ mod tests {
     }
 
     #[test]
+    fn fr2_the_packages_configuration_gives_a_stop_the_time_every_host_gives_it() {
+        let config = package_config("17.0.0-16373615-15", "17", "1637361515");
+        assert_eq!(config.stop_timeout_secs, default_stop_timeout_secs());
+    }
+
+    #[test]
     fn fr14_a_package_without_an_image_downloads_its_first_one() {
         let config = package_config("none", "0", "0");
         assert_eq!(config.first_image.as_ref().unwrap().version, "none");

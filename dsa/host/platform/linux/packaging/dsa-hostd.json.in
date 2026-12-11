@@ -15,6 +15,6 @@
   "control_port": 5000,
   "log_port": 5001,
   "connect_timeout_secs": 120,
-  "stop_timeout_secs": 30,
+  "stop_timeout_secs": 45,
   "doze_delay_secs": 30
 }
