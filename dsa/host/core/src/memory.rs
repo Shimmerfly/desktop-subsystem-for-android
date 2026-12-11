@@ -1531,6 +1531,79 @@ impl GuestPressure {
     }
 }
 
+/// What the guest says it gave back, in KiB, by what gave it: the things its control daemon does
+/// or sees that free its memory. Memory the host took out of its own RAM, and what the guest
+/// read back of it, is the guest's throughout and never counts here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GivenBack {
+    /// Its own reclaims and trims.
+    pub reclaim_kb: u64,
+    /// An app's processes that ended.
+    pub app_exit_kb: u64,
+    /// Apps woken in the background, paged back out to zram.
+    pub pageout_kb: u64,
+    /// zram's cold pages, written to its backing disk.
+    pub writeback_kb: u64,
+}
+
+impl GivenBack {
+    /// What one memory report says was given back: nothing for a report sent for another reason
+    /// (a stall, its end, the daemon starting), whatever its numbers, and for one this host does not know.
+    pub fn from_control(p: &control::GuestMemoryPressure) -> GivenBack {
+        use control::MemoryReportReason as Reason;
+        let mut given = GivenBack::default();
+        match Reason::try_from(p.reason) {
+            Ok(Reason::Reclaim) => given.reclaim_kb = p.given_back_kb,
+            Ok(Reason::AppExit) => given.app_exit_kb = p.given_back_kb,
+            Ok(Reason::Pageout) => given.pageout_kb = p.given_back_kb,
+            Ok(Reason::Writeback) => given.writeback_kb = p.given_back_kb,
+            _ => {}
+        }
+        given
+    }
+
+    /// Whether nothing was given back.
+    pub fn is_empty(&self) -> bool {
+        *self == GivenBack::default()
+    }
+
+    /// Adds what another report says was given back.
+    pub fn add(&mut self, other: GivenBack) {
+        for (kb, more) in [
+            (&mut self.reclaim_kb, other.reclaim_kb),
+            (&mut self.app_exit_kb, other.app_exit_kb),
+            (&mut self.pageout_kb, other.pageout_kb),
+            (&mut self.writeback_kb, other.writeback_kb),
+        ] {
+            *kb = kb.saturating_add(more);
+        }
+    }
+}
+
+/// By what, and how much: `reclaim 634 MiB, pageout 7 MiB`.
+impl std::fmt::Display for GivenBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut separator = "";
+        for (what, kb) in [
+            ("reclaim", self.reclaim_kb),
+            ("ended apps", self.app_exit_kb),
+            ("pageout", self.pageout_kb),
+            ("zram writeback", self.writeback_kb),
+        ] {
+            if kb == 0 {
+                continue;
+            }
+            if kb < 1024 {
+                write!(f, "{separator}{what} {kb} KiB")?;
+            } else {
+                write!(f, "{separator}{what} {} MiB", mib(kb))?;
+            }
+            separator = ", ";
+        }
+        Ok(())
+    }
+}
+
 /// What [`MemoryGrowth`] asks the platform to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrowthAction {

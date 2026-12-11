@@ -880,17 +880,17 @@ What keeps the number small:
   how much it held. Memory it touches again comes back by itself.
 - While no app window is open (shown or minimized), the service empties the working set of the
   VM's `vmmem` process each time the guest settles, and at no other time: when Android goes
-  into Doze or ends a Doze maintenance window, when the guest reports calm memory after giving
-  some back (a reclaim or trim, an app ending, a woken background app paged out again, a zram
-  writeback), when a wake that an alarm or a push began in Doze ends there (Android's power
+  into Doze or ends a Doze maintenance window, when the guest reports that it gave memory back
+  (a reclaim or trim, an app ending, a woken background app paged out again, a zram writeback;
+  a report that says nothing came free does not count), when a wake that an alarm or a push began in Doze ends there (Android's power
   manager lets go of its last wake lock, and the agent says so), and when the guest is frozen. It does not empty it the moment the last window
   closes, so the guest frees what it can by itself first. Android keeps running; what it
   touches again comes back by itself, and what it does not goes to the page file. A window that
   opens stops it at once. The log has one `idle VM trim:` line for each trim, with what it
-  followed, the VM's private working set before and after it, what came back by the next trim
+  followed (for memory given back, by what and how much), the VM's private working set before and after it, what came back by the next trim
   or the window and how much Windows wrote to its page file meanwhile (the system's
   `Pages Output` count, for all processes), and a summary when a window opens or the VM stops,
-  with how many trims each event caused.
+  with how many trims each event caused and how many memory reports gave nothing back.
 
 ### Direct-mapped read-only disks
 

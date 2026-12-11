@@ -16,15 +16,24 @@
 //! - Its device goes into deep idle (Doze), as its agent says: once its screen is off after the
 //!   last window closed, and again each time a maintenance window of Doze (deferred jobs and
 //!   syncs) ends.
-//! - While it is in deep idle, its control daemon reports its memory calm. It does so after each
-//!   thing that gave memory back: its own reclaims and trims, an app's processes ending, an app
-//!   that a push or an alarm woke in the background paged back out to zram, a zram writeback
-//!   run. A report during a maintenance window, or while tasks wait on memory, is not one: the
-//!   guest is still at work.
+//! - While it is in deep idle, its control daemon reports that it gave memory back, and how
+//!   much: its own reclaims and trims, an app's processes ending, an app that a push or an alarm
+//!   woke in the background paged back out to zram, a zram writeback run. A report that says
+//!   nothing came free is not one, whatever it was sent for (tasks that began to wait on
+//!   memory, or ceased to). Nor is one during a maintenance window: the guest is still at work.
+//!   Nor, yet, one while tasks wait on memory: what it gave back counts once a report says they
+//!   no longer do.
 //! - While it is in deep idle, a wake that an alarm or a push began there ends: the guest's power
 //!   manager let go of the last wake lock, as its agent says. The wake may have read back memory
 //!   the host had taken without giving any back, so neither of the above would say it.
 //! - It is frozen.
+//!
+//! A trim cannot lead to another. What it takes out of the host's RAM is still the guest's: the
+//! guest's own count of its free pages does not move, neither then nor when it reads those pages
+//! back, so none of that is memory it gave back. Reading them back does make the guest slower,
+//! and a guest that waits on memory for it reports a stall and then its end; those reports say
+//! nothing came free. Each trim for memory given back therefore uses up pages that the guest
+//! itself had taken and freed since the last.
 //!
 //! The first trim after the last window closes waits for the first of these. The guest gives
 //! back what it can by itself first (the closed app's processes end, its reclaim runs, and at
@@ -54,14 +63,10 @@ use std::time::Instant;
 use dsa_transport::Stop;
 
 use crate::host_api::{UserAndroid, UserAndroids};
-use crate::memory::mib;
+use crate::memory::{mib, GivenBack};
 use crate::queue::Bell;
 use crate::session::{GuestIdleEvent, GuestIdleWatch, SessionState};
 use crate::tasks::{TaskEvent, TaskWatch};
-
-/// A memory report from the guest whose stall share is under this, in percent, says the guest
-/// is calm. It is where the guest's control daemon itself takes a stall to have died down.
-pub const CALM_STALL_PERCENT: f64 = 1.0;
 
 /// What the platform can tell about a VM's memory at one moment; `None` for what it cannot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -126,9 +131,9 @@ pub enum TrimCause {
     /// The guest's device went into deep idle (Doze), or back into it after a maintenance
     /// window.
     Doze,
-    /// The guest's control daemon reported its memory calm while the guest was in deep idle,
-    /// after something gave memory back.
-    GaveBack,
+    /// The guest's control daemon said it gave this much memory back, and that no task waits on
+    /// memory, while the guest was in deep idle.
+    GaveBack(GivenBack),
     /// A wake that began while the guest's device was in deep idle (an alarm, a push) ended
     /// there.
     WakeEnded,
@@ -138,12 +143,12 @@ pub enum TrimCause {
 
 impl TrimCause {
     /// The cause, for the trim's log line.
-    fn said(self) -> &'static str {
+    fn said(self) -> String {
         match self {
-            TrimCause::Doze => "the guest went into Doze",
-            TrimCause::GaveBack => "the guest gave memory back",
-            TrimCause::WakeEnded => "a wake in Doze ended",
-            TrimCause::Frozen => "the guest was frozen",
+            TrimCause::Doze => "the guest went into Doze".into(),
+            TrimCause::GaveBack(given) => format!("the guest gave memory back ({given})"),
+            TrimCause::WakeEnded => "a wake in Doze ended".into(),
+            TrimCause::Frozen => "the guest was frozen".into(),
         }
     }
 }
@@ -212,6 +217,8 @@ struct Stretch {
     wake_ended: u32,
     frozen: u32,
     failures: u32,
+    /// The guest's memory reports since the first trim that said nothing came free.
+    gave_nothing: u32,
 }
 
 impl Stretch {
@@ -234,7 +241,7 @@ impl Stretch {
     fn count(&mut self, cause: TrimCause) {
         match cause {
             TrimCause::Doze => self.doze += 1,
-            TrimCause::GaveBack => self.gave_back += 1,
+            TrimCause::GaveBack(_) => self.gave_back += 1,
             TrimCause::WakeEnded => self.wake_ended += 1,
             TrimCause::Frozen => self.frozen += 1,
         }
@@ -267,6 +274,12 @@ impl Stretch {
         if stretch.failures > 0 {
             line.push_str(&format!("; {} failed", stretch.failures));
         }
+        if stretch.gave_nothing > 0 {
+            line.push_str(&format!(
+                "; {} of the guest's memory reports said it gave nothing back and led to no trim",
+                stretch.gave_nothing
+            ));
+        }
         Some(line)
     }
 }
@@ -276,8 +289,8 @@ impl Stretch {
 ///
 /// While Android is running and ready with no app window open, the VM's working set is emptied
 /// once for each time the guest settles ([`TrimCause`]): its device goes into deep idle
-/// ([`IdleVmTrim::guest`] with [`GuestIdleEvent::DeepIdle`]), it reports its memory calm while in
-/// deep idle ([`GuestIdleEvent::MemoryReported`]), a wake that began in deep idle ends there
+/// ([`IdleVmTrim::guest`] with [`GuestIdleEvent::DeepIdle`]), it reports that it gave memory back
+/// while in deep idle ([`GuestIdleEvent::MemoryReported`]), a wake that began in deep idle ends there
 /// ([`GuestIdleEvent::DozeWakeEnded`]), or it is frozen ([`IdleVmTrim::frozen`]).
 /// Nothing else empties it, and nothing waits for a time. An app window that opens, shown or
 /// minimized, stops it at once, and so does Android leaving its running states. Never while a
@@ -294,6 +307,9 @@ pub struct IdleVmTrim {
     deep_idle: bool,
     /// The trim the guest's word has made due.
     due: Option<TrimCause>,
+    /// What the guest gave back while tasks still waited on memory: a trim is due for it once
+    /// they no longer do.
+    unsettled: GivenBack,
     open: Option<OpenTrim>,
     stretch: Stretch,
     unsupported: Option<String>,
@@ -315,6 +331,7 @@ impl IdleVmTrim {
             activity: VmActivity::NotReady,
             deep_idle: false,
             due: None,
+            unsettled: GivenBack::default(),
             open: None,
             stretch: Stretch::default(),
             unsupported: None,
@@ -334,15 +351,17 @@ impl IdleVmTrim {
     pub fn set_activity(&mut self, activity: VmActivity) {
         if activity != VmActivity::Idle {
             self.due = None;
+            self.unsettled = GivenBack::default();
             self.failure_told = false;
         }
         self.activity = activity;
     }
 
-    /// Takes in what the guest said. Going into deep idle makes a trim due, and so does a calm
-    /// report of its memory or the end of a wake while it is in deep idle, as long as no app
-    /// window is open. Words that come while a trim is already due add none. Leaving deep idle
-    /// (a maintenance window began) puts off a trim that was due until it ends.
+    /// Takes in what the guest said. Going into deep idle makes a trim due, and so does memory
+    /// it gave back (at once when its tasks do not wait on memory, else with the first report
+    /// that says they no longer do) or the end of a wake while it is in deep idle, as long as no
+    /// app window is open. Words that come while a trim is already due add none. Leaving deep
+    /// idle (a maintenance window began) puts off a trim that was due until it ends.
     pub fn guest(&mut self, event: GuestIdleEvent) {
         match event {
             GuestIdleEvent::DeepIdle(true) => {
@@ -354,21 +373,38 @@ impl IdleVmTrim {
             GuestIdleEvent::DeepIdle(false) => {
                 self.deep_idle = false;
                 self.due = None;
+                self.unsettled = GivenBack::default();
             }
-            GuestIdleEvent::MemoryReported { stall_percent } => {
-                if self.deep_idle
-                    && self.activity == VmActivity::Idle
-                    && stall_percent < CALM_STALL_PERCENT
-                    && self.due.is_none()
-                {
-                    self.due = Some(TrimCause::GaveBack);
-                }
-            }
+            GuestIdleEvent::MemoryReported {
+                stalled,
+                given_back,
+            } => self.memory_reported(stalled, given_back),
             GuestIdleEvent::DozeWakeEnded => {
                 if self.deep_idle && self.activity == VmActivity::Idle && self.due.is_none() {
                     self.due = Some(TrimCause::WakeEnded);
                 }
             }
+        }
+    }
+
+    /// The guest reported its memory: `given_back` came free, and tasks wait on memory now if
+    /// `stalled`.
+    fn memory_reported(&mut self, stalled: bool, given_back: GivenBack) {
+        if !self.deep_idle || self.activity != VmActivity::Idle {
+            return;
+        }
+        if given_back.is_empty() && self.stretch.started.is_some() {
+            self.stretch.gave_nothing += 1;
+        }
+        self.unsettled.add(given_back);
+        if stalled || self.unsettled.is_empty() {
+            return;
+        }
+        let given = std::mem::take(&mut self.unsettled);
+        match &mut self.due {
+            None => self.due = Some(TrimCause::GaveBack(given)),
+            Some(TrimCause::GaveBack(due)) => due.add(given),
+            Some(_) => {}
         }
     }
 

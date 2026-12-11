@@ -259,6 +259,108 @@ pub struct ReclaimReading {
     /// zram's data before compression and the memory it takes, in KiB.
     pub zram: Option<(u64, u64)>,
     pub reported_kb: Option<u64>,
+    /// What the kernel counted so far, when it can be read.
+    pub counters: Option<ReclaimCounters>,
+}
+
+/// What the kernel counted since it started of the memory it took back, in KiB (the drops aside).
+/// These only grow, so what a reclaim freed is their growth, whatever other processes took
+/// meanwhile.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReclaimCounters {
+    /// Every page reclaimed, app memory at its size before compression (`pgsteal_anon` and
+    /// `pgsteal_file`).
+    pub reclaimed_kb: u64,
+    /// The file pages among them (`pgsteal_file`).
+    pub reclaimed_file_kb: u64,
+    /// Those the kernel reclaimed of itself, on its own thread or for a process that needed
+    /// pages (`pgsteal_kswapd`, `pgsteal_direct`, `pgsteal_khugepaged`). The rest is what was
+    /// asked of it through a group's `memory.reclaim`.
+    pub reclaimed_unasked_kb: u64,
+    /// How many times the caches were dropped (`drop_pagecache`). The kernel does not count the
+    /// pages a drop frees.
+    pub drops: u64,
+    /// What was read from block devices other than to swap in (`pgpgin` less `pswpin`): what
+    /// the page cache can have taken in.
+    pub read_kb: u64,
+    /// The pages zram freed as it compacted its store (the seventh number of `mm_stat`).
+    pub zram_compacted_kb: u64,
+}
+
+impl ReclaimCounters {
+    /// Reads them from `/proc/vmstat`, with pages of `page_kb` KiB, and zram's `mm_stat`. A
+    /// number that is not there reads as 0.
+    pub fn parse(vmstat: &str, mm_stat: &str, page_kb: u64) -> ReclaimCounters {
+        let count = |name: &str| {
+            vmstat
+                .lines()
+                .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let pages = |name: &str| count(name).saturating_mul(page_kb);
+        let file_kb = pages("pgsteal_file");
+        ReclaimCounters {
+            reclaimed_kb: pages("pgsteal_anon").saturating_add(file_kb),
+            reclaimed_file_kb: file_kb,
+            reclaimed_unasked_kb: ["pgsteal_kswapd", "pgsteal_direct", "pgsteal_khugepaged"]
+                .into_iter()
+                .map(pages)
+                .fold(0, u64::saturating_add),
+            drops: count("drop_pagecache"),
+            read_kb: count("pgpgin").saturating_sub(pages("pswpin")),
+            zram_compacted_kb: mm_stat
+                .split_whitespace()
+                .nth(6)
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0)
+                .saturating_mul(page_kb),
+        }
+    }
+}
+
+impl ReclaimReading {
+    /// How much of the guest's memory the reclaim between `self` and `after` freed, in KiB. What
+    /// processes took meanwhile hides none of it. It is the sum of:
+    ///
+    /// - what was reclaimed through `memory.reclaim`, app memory and page cache, from the
+    ///   kernel's count. What the kernel reclaims of itself meanwhile is left out.
+    /// - what dropping the caches freed of the page cache, when it ran: what the cache lost, with
+    ///   what was read into it meanwhile added back and what was reclaimed from it, by anyone,
+    ///   taken off. A read that does not go through the cache is added back too, so this is
+    ///   held to the cache there was.
+    /// - what it freed of the kernel's caches, for which the kernel has no count: what they
+    ///   shrank by.
+    /// - what zram's compaction freed, from zram's count. A recompressed page whose old copy had
+    ///   a block of the store to itself freed that at once and is not counted.
+    ///
+    /// Where the counts cannot be read, it is what the guest uses less of.
+    pub fn given_back_kb(&self, after: &ReclaimReading) -> u64 {
+        let (Some(b), Some(a)) = (self.counters, after.counters) else {
+            return self.memory.used_kb().saturating_sub(after.memory.used_kb());
+        };
+        let grew = |count: fn(&ReclaimCounters) -> u64| count(&a).saturating_sub(count(&b));
+        let asked_kb = grew(|c| c.reclaimed_kb).saturating_sub(grew(|c| c.reclaimed_unasked_kb));
+        let dropped_kb = if grew(|c| c.drops) == 0 {
+            0
+        } else {
+            let cache_kb = |m: &MemInfo| m.cached_kb.saturating_sub(m.shmem_kb) + m.buffers_kb;
+            let before_kb = cache_kb(&self.memory);
+            let cache_kb = before_kb
+                .saturating_add(grew(|c| c.read_kb))
+                .saturating_sub(cache_kb(&after.memory))
+                .saturating_sub(grew(|c| c.reclaimed_file_kb))
+                .min(before_kb);
+            let slab_kb = self
+                .memory
+                .slab_reclaimable_kb
+                .saturating_sub(after.memory.slab_reclaimable_kb);
+            cache_kb.saturating_add(slab_kb)
+        };
+        asked_kb
+            .saturating_add(dropped_kb)
+            .saturating_add(grew(|c| c.zram_compacted_kb))
+    }
 }
 
 /// How long the daemon waits for init to finish a reclaim before it says what it returned.

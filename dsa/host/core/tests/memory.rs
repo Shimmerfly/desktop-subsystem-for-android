@@ -2262,3 +2262,44 @@ fn fr17_every_host_role_is_placed_on_the_memory_page_or_left_out() {
     ranks.dedup();
     assert_eq!(ranks, (0..HostRole::ALL.len() as u8).collect::<Vec<_>>());
 }
+
+#[test]
+fn nfr1_only_a_report_of_something_that_frees_memory_says_any_was_given_back() {
+    use dsa_host_core::memory::GivenBack;
+    use dsa_protocol::control::{GuestMemoryPressure, MemoryReportReason as Reason};
+    let given = |reason: i32, given_back_kb: u64| {
+        GivenBack::from_control(&GuestMemoryPressure {
+            mem_total_kb: 2 * 1024 * 1024,
+            mem_available_kb: 1024 * 1024,
+            stall_centipercent: 0,
+            reason,
+            given_back_kb,
+            stalled: false,
+        })
+    };
+    for (reason, said) in [
+        (Reason::Reclaim, "reclaim 9 MiB"),
+        (Reason::AppExit, "ended apps 9 MiB"),
+        (Reason::Pageout, "pageout 9 MiB"),
+        (Reason::Writeback, "zram writeback 9 MiB"),
+    ] {
+        assert_eq!(given(reason as i32, 9 * 1024).to_string(), said);
+        // It ran and freed nothing.
+        assert!(given(reason as i32, 0).is_empty(), "{reason:?}");
+    }
+    // The rest free nothing, whatever they say, and so does a reason this host does not know.
+    for reason in [
+        Reason::Unspecified,
+        Reason::Started,
+        Reason::Stall,
+        Reason::StallEnded,
+    ] {
+        assert!(given(reason as i32, 9 * 1024).is_empty(), "{reason:?}");
+    }
+    assert!(given(99, 9 * 1024).is_empty());
+
+    let mut both = given(Reason::Pageout as i32, 700);
+    both.add(given(Reason::Reclaim as i32, 634 * 1024));
+    both.add(given(Reason::Pageout as i32, 200));
+    assert_eq!(both.to_string(), "reclaim 634 MiB, pageout 900 KiB");
+}

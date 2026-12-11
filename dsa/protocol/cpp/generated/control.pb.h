@@ -1534,6 +1534,33 @@ inline const std::string& ImeInputKind_Name(T enum_t_value) {
 }
 bool ImeInputKind_Parse(
     ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, ImeInputKind* value);
+enum MemoryReportReason : int {
+  MEMORY_REPORT_REASON_UNSPECIFIED = 0,
+  MEMORY_REPORT_REASON_STARTED = 1,
+  MEMORY_REPORT_REASON_STALL = 2,
+  MEMORY_REPORT_REASON_STALL_ENDED = 3,
+  MEMORY_REPORT_REASON_RECLAIM = 4,
+  MEMORY_REPORT_REASON_APP_EXIT = 5,
+  MEMORY_REPORT_REASON_PAGEOUT = 6,
+  MEMORY_REPORT_REASON_WRITEBACK = 7,
+  MemoryReportReason_INT_MIN_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::min(),
+  MemoryReportReason_INT_MAX_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::max()
+};
+bool MemoryReportReason_IsValid(int value);
+constexpr MemoryReportReason MemoryReportReason_MIN = MEMORY_REPORT_REASON_UNSPECIFIED;
+constexpr MemoryReportReason MemoryReportReason_MAX = MEMORY_REPORT_REASON_WRITEBACK;
+constexpr int MemoryReportReason_ARRAYSIZE = MemoryReportReason_MAX + 1;
+
+const std::string& MemoryReportReason_Name(MemoryReportReason value);
+template<typename T>
+inline const std::string& MemoryReportReason_Name(T enum_t_value) {
+  static_assert(::std::is_same<T, MemoryReportReason>::value ||
+    ::std::is_integral<T>::value,
+    "Incorrect type passed to function MemoryReportReason_Name.");
+  return MemoryReportReason_Name(static_cast<MemoryReportReason>(enum_t_value));
+}
+bool MemoryReportReason_Parse(
+    ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, MemoryReportReason* value);
 enum PowerHintKind : int {
   POWER_HINT_KIND_UNSPECIFIED = 0,
   POWER_HINT_KIND_MODE = 1,
@@ -12024,6 +12051,9 @@ class GuestMemoryPressure final :
     kMemTotalKbFieldNumber = 1,
     kMemAvailableKbFieldNumber = 2,
     kStallCentipercentFieldNumber = 3,
+    kReasonFieldNumber = 4,
+    kGivenBackKbFieldNumber = 5,
+    kStalledFieldNumber = 6,
   };
   // uint64 mem_total_kb = 1;
   void clear_mem_total_kb();
@@ -12052,6 +12082,33 @@ class GuestMemoryPressure final :
   void _internal_set_stall_centipercent(uint32_t value);
   public:
 
+  // .dsa.control.v1.MemoryReportReason reason = 4;
+  void clear_reason();
+  ::dsa::control::v1::MemoryReportReason reason() const;
+  void set_reason(::dsa::control::v1::MemoryReportReason value);
+  private:
+  ::dsa::control::v1::MemoryReportReason _internal_reason() const;
+  void _internal_set_reason(::dsa::control::v1::MemoryReportReason value);
+  public:
+
+  // uint64 given_back_kb = 5;
+  void clear_given_back_kb();
+  uint64_t given_back_kb() const;
+  void set_given_back_kb(uint64_t value);
+  private:
+  uint64_t _internal_given_back_kb() const;
+  void _internal_set_given_back_kb(uint64_t value);
+  public:
+
+  // bool stalled = 6;
+  void clear_stalled();
+  bool stalled() const;
+  void set_stalled(bool value);
+  private:
+  bool _internal_stalled() const;
+  void _internal_set_stalled(bool value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.GuestMemoryPressure)
  private:
   class _Internal;
@@ -12063,6 +12120,9 @@ class GuestMemoryPressure final :
     uint64_t mem_total_kb_;
     uint64_t mem_available_kb_;
     uint32_t stall_centipercent_;
+    int reason_;
+    uint64_t given_back_kb_;
+    bool stalled_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -63354,6 +63414,66 @@ inline void GuestMemoryPressure::set_stall_centipercent(uint32_t value) {
   // @@protoc_insertion_point(field_set:dsa.control.v1.GuestMemoryPressure.stall_centipercent)
 }
 
+// .dsa.control.v1.MemoryReportReason reason = 4;
+inline void GuestMemoryPressure::clear_reason() {
+  _impl_.reason_ = 0;
+}
+inline ::dsa::control::v1::MemoryReportReason GuestMemoryPressure::_internal_reason() const {
+  return static_cast< ::dsa::control::v1::MemoryReportReason >(_impl_.reason_);
+}
+inline ::dsa::control::v1::MemoryReportReason GuestMemoryPressure::reason() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestMemoryPressure.reason)
+  return _internal_reason();
+}
+inline void GuestMemoryPressure::_internal_set_reason(::dsa::control::v1::MemoryReportReason value) {
+  
+  _impl_.reason_ = value;
+}
+inline void GuestMemoryPressure::set_reason(::dsa::control::v1::MemoryReportReason value) {
+  _internal_set_reason(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestMemoryPressure.reason)
+}
+
+// uint64 given_back_kb = 5;
+inline void GuestMemoryPressure::clear_given_back_kb() {
+  _impl_.given_back_kb_ = uint64_t{0u};
+}
+inline uint64_t GuestMemoryPressure::_internal_given_back_kb() const {
+  return _impl_.given_back_kb_;
+}
+inline uint64_t GuestMemoryPressure::given_back_kb() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestMemoryPressure.given_back_kb)
+  return _internal_given_back_kb();
+}
+inline void GuestMemoryPressure::_internal_set_given_back_kb(uint64_t value) {
+  
+  _impl_.given_back_kb_ = value;
+}
+inline void GuestMemoryPressure::set_given_back_kb(uint64_t value) {
+  _internal_set_given_back_kb(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestMemoryPressure.given_back_kb)
+}
+
+// bool stalled = 6;
+inline void GuestMemoryPressure::clear_stalled() {
+  _impl_.stalled_ = false;
+}
+inline bool GuestMemoryPressure::_internal_stalled() const {
+  return _impl_.stalled_;
+}
+inline bool GuestMemoryPressure::stalled() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestMemoryPressure.stalled)
+  return _internal_stalled();
+}
+inline void GuestMemoryPressure::_internal_set_stalled(bool value) {
+  
+  _impl_.stalled_ = value;
+}
+inline void GuestMemoryPressure::set_stalled(bool value) {
+  _internal_set_stalled(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestMemoryPressure.stalled)
+}
+
 // -------------------------------------------------------------------
 
 // HostMemory
@@ -109769,6 +109889,7 @@ template <> struct is_proto_enum< ::dsa::control::v1::PointerAction> : ::std::tr
 template <> struct is_proto_enum< ::dsa::control::v1::PointerTool> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::KeyAction> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::ImeInputKind> : ::std::true_type {};
+template <> struct is_proto_enum< ::dsa::control::v1::MemoryReportReason> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::PowerHintKind> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::LocationAccess> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::GeocodeStatus> : ::std::true_type {};
