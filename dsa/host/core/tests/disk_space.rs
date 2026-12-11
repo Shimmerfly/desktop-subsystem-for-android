@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 
 use dsa_host_core::disk::gpt::{grow_last_partition, partitions};
 use dsa_host_core::disk::space::{
-    compact_decision, data_space_bootconfig, disk_room, grow_step_bytes, limit_bytes,
+    after_stop, compact_decision, data_space_bootconfig, disk_room, grow_step_bytes, limit_bytes,
     plan_data_disk, room_bytes, room_changed, target_disk_bytes, volume_moved, DataDiskPlan,
-    GuestSpace, HostVolume, SpaceFollower, COMPACT_SLACK, DATA_DISK_OVERHEAD,
+    GuestSpace, HostVolume, Returned, SpaceFollower, COMPACT_SLACK, DATA_DISK_OVERHEAD,
     DATA_SPACE_BOOTCONFIG_KEY, FOLLOW_STEP, GIB, GROW_BELOW, GROW_STEP_MAX, GROW_STEP_MIN,
     HOST_MARGIN, LARGEST_DATA_DISK, MIB, ROOM_STEP,
 };
@@ -639,4 +639,64 @@ fn nfr9_a_host_volume_watch_passes_on_only_moves_that_matter() {
     assert!(!volume_moved(100 * GIB, 100 * GIB - FOLLOW_STEP + MIB));
     assert!(volume_moved(100 * GIB, 100 * GIB - FOLLOW_STEP));
     assert!(volume_moved(100 * GIB, 100 * GIB + FOLLOW_STEP));
+}
+
+/// The owner's disk on 2026-12-11: every stop compacted it for ten seconds and gave nothing
+/// back, since it holds inode tables the guest does not count.
+#[test]
+fn nfr9_a_compaction_that_can_give_nothing_more_back_is_not_made_again() {
+    let guest = using(14_814 * MIB);
+    let first = after_stop(48_503 * MIB, Some(&guest), &Returned::default());
+    assert!(first.compact.compact && first.tables);
+    let returned = Returned::default().after(48_315 * MIB, true, Some(Some(MIB)));
+    for held in [48_315 * MIB, 48_315 * MIB + COMPACT_SLACK, 40_000 * MIB] {
+        let next = after_stop(held, Some(&guest), &returned);
+        assert!(!next.compact.compact, "{}", next.compact.why);
+        assert!(
+            next.compact.why.contains("48315 MiB"),
+            "{}",
+            next.compact.why
+        );
+        assert!(!next.tables);
+        // Nor when Android did not report.
+        assert!(!after_stop(held, None, &returned).compact.compact);
+    }
+    let grown = 48_315 * MIB + COMPACT_SLACK + MIB;
+    let next = after_stop(grown, Some(&guest), &returned);
+    assert!(next.compact.compact && next.tables);
+    // A file that grew with what Android uses is not compacted, as before.
+    let next = after_stop(grown, Some(&using(grown)), &returned);
+    assert!(!next.compact.compact && next.tables);
+}
+
+#[test]
+fn nfr9_a_smaller_file_is_what_the_next_compaction_is_measured_from() {
+    let returned = Returned::default().after(48 * GIB, true, None);
+    let released = returned.after(21 * GIB, false, Some(Some(0)));
+    assert_eq!(released.compacted_bytes, Some(21 * GIB));
+    assert_eq!(released.after(30 * GIB, false, None), released);
+}
+
+#[test]
+fn nfr9_unfinished_tables_are_looked_at_again() {
+    let stopped = Returned::default().after(40 * GIB, true, Some(None));
+    let next = after_stop(40 * GIB, Some(&using(14 * GIB)), &stopped);
+    assert!(next.tables && !next.compact.compact);
+}
+
+#[test]
+fn nfr9_what_was_given_back_is_remembered_for_that_file_alone() {
+    for returned in [
+        Returned::default(),
+        Returned::default().after(21 * GIB, true, Some(Some(4096))),
+        Returned::default().after(21 * GIB, false, Some(Some(4096))),
+        Returned::default().after(21 * GIB, true, Some(None)),
+    ] {
+        let text = returned.text("5c1-9a");
+        assert_eq!(Returned::parse(&text, "5c1-9a"), returned, "{text}");
+        assert_eq!(Returned::parse(&text, "5c1-9b"), Returned::default());
+    }
+    for text in ["", "2 5c1-9a 1 1", "nonsense"] {
+        assert_eq!(Returned::parse(text, "5c1-9a"), Returned::default());
+    }
 }

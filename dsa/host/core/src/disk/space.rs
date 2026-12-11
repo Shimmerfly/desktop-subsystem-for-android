@@ -35,7 +35,10 @@
 //!   discards (an older disk) are discarded by the guest's trim, once for each build. What is
 //!   left (blocks the discard could not free, or every block on a host without sparse disk
 //!   files) is given back by compacting the file after the VM stops, when it holds much more
-//!   than the guest reports it uses ([`compact_decision`]).
+//!   than the guest reports it uses ([`compact_decision`]). A host's VHDX has blocks of
+//!   16 MiB and gives back only whole ones; the zeros an older disk holds in smaller pieces
+//!   are given back by [`super::zero_ranges`]. Both run only when they can give back something
+//!   ([`after_stop`]).
 //!
 //! The rules are here, once; a host supplies the volume's numbers and runs the disk calls.
 
@@ -277,8 +280,8 @@ pub struct CompactDecision {
 /// not report in that boot). `held_bytes` is what the file takes on the volume (a sparse
 /// file's allocated size), not its length: the space given back is what counts, and a sparse
 /// file's length holds ranges that take nothing. A file that holds more than
-/// [`COMPACT_SLACK`] above what the guest uses is compacted; without a report it is, since
-/// stops are rare and a compaction of a file with nothing to give back costs only a read of it.
+/// [`COMPACT_SLACK`] above what the guest uses is compacted; without a report it is.
+/// [`after_stop`] keeps one from being made again for nothing.
 pub fn compact_decision(held_bytes: u64, guest: Option<&GuestSpace>) -> CompactDecision {
     let mib = |bytes: u64| bytes >> 20;
     match guest {
@@ -306,6 +309,100 @@ pub fn compact_decision(held_bytes: u64, guest: Option<&GuestSpace>) -> CompactD
                 ),
             }
         }
+    }
+}
+
+/// What giving the disk file's space back after earlier stops came to, remembered in a file
+/// beside the disk ([`super::returned_file`]) so that a stop does again only what can give
+/// something more. What forgets it:
+/// - another disk file in its place (a reset, a copy brought back), by the file's identity;
+/// - the file grown by more than [`COMPACT_SLACK`] past [`Returned::compacted_bytes`], after
+///   which the compaction and the tables are due again;
+/// - a run over the tables that did not finish, which leaves [`Returned::tables_bytes`] empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Returned {
+    /// What the file held of the volume after the last compaction, or less when a later stop
+    /// left less. `None` when no compaction was made.
+    pub compacted_bytes: Option<u64>,
+    /// What the file still held of the unused inode tables, which is not zeros, after the last
+    /// finished run ([`super::zero_ranges`]). `None` when none finished.
+    pub tables_bytes: Option<u64>,
+}
+
+impl Returned {
+    /// What is remembered in `text` for the disk file whose identity is `file`: nothing when
+    /// the text is for another file, or not this format.
+    pub fn parse(text: &str, file: &str) -> Returned {
+        let mut words = text.split_whitespace();
+        if words.next() != Some("1") || words.next() != Some(file) {
+            return Returned::default();
+        }
+        let mut size = || words.next()?.parse().ok();
+        Returned {
+            compacted_bytes: size(),
+            tables_bytes: size(),
+        }
+    }
+
+    /// The text [`Returned::parse`] reads. `file` is one word.
+    pub fn text(&self, file: &str) -> String {
+        let size = |bytes: Option<u64>| bytes.map_or("-".to_string(), |b| b.to_string());
+        format!(
+            "1 {file} {} {}\n",
+            size(self.compacted_bytes),
+            size(self.tables_bytes)
+        )
+    }
+
+    /// What to remember after a stop that left the file holding `held` bytes: `compacted`
+    /// when the compaction ran, and `tables` what the run over the tables left
+    /// (`zero_ranges::Run::left`), `None` when there was no run.
+    pub fn after(self, held: u64, compacted: bool, tables: Option<Option<u64>>) -> Returned {
+        Returned {
+            compacted_bytes: if compacted {
+                Some(held)
+            } else {
+                self.compacted_bytes.map(|bytes| bytes.min(held))
+            },
+            tables_bytes: tables.unwrap_or(self.tables_bytes),
+        }
+    }
+}
+
+/// What to do with the user's disk file after the VM stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AfterStop {
+    pub compact: CompactDecision,
+    /// Whether to look for zeros in the unused inode tables.
+    pub tables: bool,
+}
+
+/// What to do with the user's disk file, which holds `held_bytes`, when the guest last reported
+/// `guest`: compact it by [`compact_decision`], but not one that has not grown past what the
+/// last compaction left by more than [`COMPACT_SLACK`], which would find again what that one
+/// found. The tables are looked at until a run over them finished, and again once the file
+/// grew that much.
+pub fn after_stop(held_bytes: u64, guest: Option<&GuestSpace>, returned: &Returned) -> AfterStop {
+    let settled = returned
+        .compacted_bytes
+        .filter(|left| held_bytes <= left.saturating_add(COMPACT_SLACK));
+    let grown = returned.compacted_bytes.is_some() && settled.is_none();
+    let compact = match settled {
+        Some(left) => CompactDecision {
+            compact: false,
+            why: format!(
+                "it holds {} MiB and the last compaction left {} MiB; it is compacted again \
+                 when it holds more than {} MiB above that",
+                held_bytes >> 20,
+                left >> 20,
+                COMPACT_SLACK >> 20
+            ),
+        },
+        None => compact_decision(held_bytes, guest),
+    };
+    AfterStop {
+        tables: compact.compact || grown || returned.tables_bytes.is_none(),
+        compact,
     }
 }
 
