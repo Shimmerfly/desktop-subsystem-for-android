@@ -153,7 +153,8 @@ until written:
 - `use_limit_bytes`: the most the file system may have in use, its own metadata included,
   which is what the guest used when it last reported plus the room the host volume still has.
   statfs shows what it leaves as free, and no allocation passes it, root's and the reserved
-  blocks' included, so a full host volume ends a write with `ENOSPC` instead of a disk error;
+  blocks' included, so a full host volume ends a write with `ENOSPC` instead of a disk error.
+  Apps stop the reserved blocks short of it, where statfs shows nothing available;
 - `used_bytes` and `fs_free_bytes`: the file system's own use and free space, exact, which the
   guest reports to the host since statfs shows the host's.
 

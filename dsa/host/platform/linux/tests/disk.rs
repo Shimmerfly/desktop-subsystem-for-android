@@ -14,8 +14,9 @@
 //!   allocation would fail (`nfr9_fallocate_beyond_the_file_system_grows_it`);
 //! - the reserved blocks keep their count through each growth
 //!   (`nfr9_growth_keeps_the_reserved_blocks`);
-//! - writes past the room end with "no space left", for the shell and for root alike, and the
-//!   kernel logs no file system or I/O error (`nfr9_writes_stop_at_the_host_room`).
+//! - writes past the room end with "no space left", for the shell the reserved blocks before
+//!   it and for root at it, and the kernel logs no file system or I/O error
+//!   (`nfr9_writes_stop_at_the_host_room`).
 //!
 //! It needs crosvm and the image (`DSA_CROSVM`, `DSA_WIDGET_TEST_IMAGE`), adb (`DSA_ADB`), and
 //! `sudo` without a password to switch root elevation on (root's write past the room), as CI's
@@ -560,7 +561,8 @@ fn nfr9_data_lives_in_the_host_room() {
     );
     let left = read_statfs(&booted, check);
     for (who, bytes, root) in [
-        ("the shell", left.available + 256 * MIB, false),
+        // Within the reserved blocks, which are not the shell's to take.
+        ("the shell", left.available + RESERVED / 2, false),
         ("root", left.free + 256 * MIB, true),
     ] {
         let file = format!("{SCRATCH}/past-{who}").replace(' ', "-");

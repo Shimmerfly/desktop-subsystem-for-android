@@ -606,12 +606,15 @@ class AndroidKernelConfigTests(unittest.TestCase):
         # In use is every cluster less the free ones no write claimed, the metadata's too.
         self.assertIn("+\treturn (s64)EXT4_B2C(sbi, ext4_blocks_count(sbi->s_es)) -\n"
                       "+\t\tfree_clusters + dirty_clusters;", patch)
-        # The limit is checked in ext4_has_free_clusters, every allocation's one gate, before
-        # the reserved blocks are: root and reserved_disk cannot pass it either. Only metadata
-        # a write in flight must have (EXT4_MB_USE_RESERVED) may use the reserved pool past it.
+        # The limit is checked in ext4_has_free_clusters, every allocation's one gate: what it
+        # leaves is the free space upstream's checks see after it, so apps stop where statfs
+        # shows nothing available, the reserved blocks stay for root and reserved_disk, and
+        # they cannot pass it either. Only metadata a write in flight must have
+        # (EXT4_MB_USE_RESERVED) may use the reserved pool past it.
         gate = patch[patch.index("static int ext4_has_free_clusters"):]
-        limit_check = gate.index("+\t\tif (ext4_in_use_clusters(sbi, free_clusters, dirty_clusters) +\n"
-                                 "+\t\t    nclusters > limit)\n+\t\t\treturn 0;")
+        limit_check = gate.index(
+            "+\t\tfree_clusters = min_t(s64, free_clusters, limit + dirty_clusters -\n"
+            "+\t\t\text4_in_use_clusters(sbi, free_clusters, dirty_clusters));")
         self.assertLess(limit_check, gate.index("Check whether we have space after accounting"))
         self.assertIn("+\t\tif (flags & EXT4_MB_USE_RESERVED)\n+\t\t\tlimit += resv_clusters;", gate)
         # statfs: free is what the limit leaves, as far as the file system has it or can grow

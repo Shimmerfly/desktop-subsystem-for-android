@@ -17,36 +17,38 @@ diff --git a/fs/ext4/balloc.c b/fs/ext4/balloc.c
  
  	/*
  	 * r_blocks_count should always be multiple of the cluster ratio so
-@@ -640,10 +641,27 @@ static int ext4_has_free_clusters(struct ext4_sb_info *sbi,
+@@ -640,10 +641,29 @@ static int ext4_has_free_clusters(struct ext4_sb_info *sbi,
  	      resv_clusters;
  
  	if (free_clusters - (nclusters + rsv + dirty_clusters) <
 -					EXT4_FREECLUSTERS_WATERMARK) {
 +					EXT4_FREECLUSTERS_WATERMARK ||
 +	    (limit && limit - ext4_in_use_clusters(sbi, free_clusters,
-+						    dirty_clusters) - nclusters <
-+					EXT4_FREECLUSTERS_WATERMARK)) {
++						    dirty_clusters) -
++		      (nclusters + rsv) < EXT4_FREECLUSTERS_WATERMARK)) {
  		free_clusters  = percpu_counter_sum_positive(fcc);
  		dirty_clusters = percpu_counter_sum_positive(dcc);
  	}
 +	/*
 +	 * The host's room (sysfs use_limit_bytes): the file system may never have
 +	 * more in use than the host volume can hold, so the write fails with
-+	 * ENOSPC rather than as a disk error. It binds root and the reserved
-+	 * blocks' users too; only metadata a write in flight must have
-+	 * (EXT4_MB_USE_RESERVED) may take the reserved pool past it.
++	 * ENOSPC rather than as a disk error. What the limit leaves is the free
++	 * space the checks below see, when the file system has more: the reserved
++	 * blocks are kept out of the host's room as they are out of the file
++	 * system's, and root and their users stop at the limit too. Only metadata
++	 * a write in flight must have (EXT4_MB_USE_RESERVED) may take the reserved
++	 * pool past it.
 +	 */
 +	if (limit) {
 +		if (flags & EXT4_MB_USE_RESERVED)
 +			limit += resv_clusters;
-+		if (ext4_in_use_clusters(sbi, free_clusters, dirty_clusters) +
-+		    nclusters > limit)
-+			return 0;
++		free_clusters = min_t(s64, free_clusters, limit + dirty_clusters -
++			ext4_in_use_clusters(sbi, free_clusters, dirty_clusters));
 +	}
  	/* Check whether we have space after accounting for current
  	 * dirty clusters & root reserved clusters.
  	 */
-@@ -680,6 +698,22 @@ int ext4_claim_free_clusters(struct ext4_sb_info *sbi,
+@@ -680,6 +700,22 @@ int ext4_claim_free_clusters(struct ext4_sb_info *sbi,
  		return -ENOSPC;
  }
  
