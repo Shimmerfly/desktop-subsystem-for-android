@@ -701,18 +701,7 @@ impl Compositor {
                         StatusNews::Status(now) => {
                             said.set(false);
                             observe(Some(now.state));
-                            // The guest renders (surfaceflinger, the boot animation) while it
-                            // boots, before the agent connects, so the listeners stay bound
-                            // whenever the VM is running.
-                            let running = matches!(
-                                now.state,
-                                SessionState::Starting
-                                    | SessionState::Stalled
-                                    | SessionState::Active
-                                    | SessionState::Dozing
-                                    | SessionState::Frozen
-                            );
-                            let new_id = if running {
+                            let new_id = if guest_may_draw(now.state) {
                                 now.vm_id.as_deref().and_then(|id| id.parse::<Guid>().ok())
                             } else {
                                 None
@@ -1912,5 +1901,25 @@ impl TaskWindowThreads {
         for thread in self.threads {
             let _ = thread.join();
         }
+    }
+}
+
+/// Whether the guest may draw in `state`, so the renderer's listeners stay bound: it renders
+/// (surfaceflinger, the boot animation) while it boots, before the agent connects, and while it
+/// shuts down. The service names the VM until it has ended.
+fn guest_may_draw(state: SessionState) -> bool {
+    state != SessionState::Stopped
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+
+    #[test]
+    fn fr2_the_renderer_serves_android_until_it_has_shut_down() {
+        assert!(guest_may_draw(SessionState::Starting));
+        assert!(guest_may_draw(SessionState::Active));
+        assert!(guest_may_draw(SessionState::Stopping));
+        assert!(!guest_may_draw(SessionState::Stopped));
     }
 }

@@ -722,8 +722,9 @@
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
-        <!-- The service is held from just before it is stopped until the new files are in
-             place, so nothing starts it again meanwhile: the dsa command starts a stopped
+        <!-- HoldService stops the service, waiting until every user's Android has shut down with
+             its data on the disk, which StopServices gives too little time for, and holds it
+             until the new files are in place, so nothing starts it again meanwhile: the dsa command starts a stopped
              service when it cannot reach it, and the settings app runs it every few seconds.
              An old service started that way kept its files in use, started a window manager and
              its renderer again after StopPrograms had ended them, and was the one still running

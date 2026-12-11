@@ -23,15 +23,17 @@ use windows_sys::Win32::Foundation::{
     ERROR_SERVICE_DISABLED, ERROR_SERVICE_NOT_ACTIVE, NO_ERROR,
 };
 use windows_sys::Win32::System::Services::{
-    ChangeServiceConfigW, CloseServiceHandle, ControlService, NotifyServiceStatusChangeW,
-    OpenSCManagerW, OpenServiceW, QueryServiceStatus, RegisterServiceCtrlHandlerExW,
-    SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW, SC_HANDLE, SC_MANAGER_CONNECT,
-    SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG,
-    SERVICE_CONTINUE_PENDING, SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SHUTDOWN,
-    SERVICE_CONTROL_STOP, SERVICE_DISABLED, SERVICE_NOTIFY_2W, SERVICE_NOTIFY_CONTINUE_PENDING,
-    SERVICE_NOTIFY_PAUSED, SERVICE_NOTIFY_PAUSE_PENDING, SERVICE_NOTIFY_RUNNING,
-    SERVICE_NOTIFY_START_PENDING, SERVICE_NOTIFY_STATUS_CHANGE, SERVICE_NOTIFY_STOPPED,
-    SERVICE_NOTIFY_STOP_PENDING, SERVICE_NO_CHANGE, SERVICE_PAUSED, SERVICE_PAUSE_PENDING,
+    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
+    NotifyServiceStatusChangeW, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
+    RegisterServiceCtrlHandlerExW, SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW,
+    SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_ACCEPT_PRESHUTDOWN, SERVICE_ACCEPT_SHUTDOWN,
+    SERVICE_ACCEPT_STOP, SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG,
+    SERVICE_CONFIG_PRESHUTDOWN_INFO, SERVICE_CONTINUE_PENDING, SERVICE_CONTROL_INTERROGATE,
+    SERVICE_CONTROL_PRESHUTDOWN, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_DISABLED,
+    SERVICE_NOTIFY_2W, SERVICE_NOTIFY_CONTINUE_PENDING, SERVICE_NOTIFY_PAUSED,
+    SERVICE_NOTIFY_PAUSE_PENDING, SERVICE_NOTIFY_RUNNING, SERVICE_NOTIFY_START_PENDING,
+    SERVICE_NOTIFY_STATUS_CHANGE, SERVICE_NOTIFY_STOPPED, SERVICE_NOTIFY_STOP_PENDING,
+    SERVICE_NO_CHANGE, SERVICE_PAUSED, SERVICE_PAUSE_PENDING, SERVICE_PRESHUTDOWN_INFO,
     SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS,
     SERVICE_STATUS_HANDLE, SERVICE_STOP, SERVICE_STOPPED, SERVICE_STOP_PENDING,
     SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
@@ -84,6 +86,59 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// What the SCM may ask of the service in `state`. Windows shutting down is heard as the
+/// preshutdown, which Windows waits for as long as the service said it may take
+/// ([`allow_shutdown_time`]): the shutdown after it leaves a service some five seconds, too few
+/// for Android to shut down in. A service takes that too, should Windows send it alone.
+fn accepted_controls(state: u32) -> u32 {
+    if state == SERVICE_RUNNING {
+        SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PRESHUTDOWN | SERVICE_ACCEPT_SHUTDOWN
+    } else {
+        0
+    }
+}
+
+/// Whether the SCM's `control` stops the service.
+fn stops(control: u32) -> bool {
+    matches!(
+        control,
+        SERVICE_CONTROL_STOP | SERVICE_CONTROL_PRESHUTDOWN | SERVICE_CONTROL_SHUTDOWN
+    )
+}
+
+/// Has Windows wait up to `time` for this service when it shuts down or restarts. Does nothing
+/// in a process the SCM did not start.
+pub fn allow_shutdown_time(time: Duration) {
+    if STATE.get().is_none() {
+        return;
+    }
+    let info = SERVICE_PRESHUTDOWN_INFO {
+        dwPreshutdownTimeout: time.as_millis().min(u128::from(u32::MAX)) as u32,
+    };
+    let set = open_service(SERVICE_NAME, SERVICE_CHANGE_CONFIG).and_then(|service| {
+        // SAFETY: a valid service handle opened with the right to change it, and the structure
+        // this information level takes.
+        let done = unsafe {
+            ChangeServiceConfig2W(
+                service.0,
+                SERVICE_CONFIG_PRESHUTDOWN_INFO,
+                (&raw const info).cast(),
+            )
+        };
+        if done == 0 {
+            Err(std::io::Error::last_os_error().to_string())
+        } else {
+            Ok(())
+        }
+    });
+    if let Err(why) = set {
+        eprintln!(
+            "Windows may not wait for Android to shut down when the computer does: the service's \
+             preshutdown time was not set ({why})"
+        );
+    }
+}
+
 fn report(state: u32, exit_code: u32, wait_hint_ms: u32) {
     report_with_checkpoint(state, exit_code, wait_hint_ms, 0);
 }
@@ -94,11 +149,7 @@ fn report_with_checkpoint(state: u32, exit_code: u32, wait_hint_ms: u32, checkpo
     if handle.is_null() {
         return;
     }
-    let accepted = if state == SERVICE_RUNNING {
-        SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN
-    } else {
-        0
-    };
+    let accepted = accepted_controls(state);
     let (win32, specific) = if exit_code == 0 {
         (NO_ERROR, 0)
     } else {
@@ -155,7 +206,7 @@ unsafe extern "system" fn control_handler(
     _context: *mut c_void,
 ) -> u32 {
     match control {
-        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
+        control if stops(control) => {
             let first = STATE.get().is_some_and(|shared| {
                 shared.stop.stop();
                 !shared.stop_requested.swap(true, Ordering::Relaxed)
@@ -693,7 +744,7 @@ pub fn stop_and_wait(name: &str, timeout: Duration) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::stopped_exit_code;
+    use super::*;
 
     #[test]
     fn fr15_a_requested_stop_ends_with_success_so_the_scm_does_not_restart_it() {
@@ -703,5 +754,21 @@ mod tests {
         // A service that ended on its own with an error says so.
         assert_eq!(stopped_exit_code(false, true), 1);
         assert_eq!(stopped_exit_code(false, false), 0);
+    }
+
+    #[test]
+    fn fr2_windows_waits_for_android_to_shut_down_before_it_does() {
+        let running = accepted_controls(SERVICE_RUNNING);
+        assert_ne!(running & SERVICE_ACCEPT_PRESHUTDOWN, 0);
+        assert_ne!(running & SERVICE_ACCEPT_STOP, 0);
+        assert_eq!(accepted_controls(SERVICE_STOP_PENDING), 0);
+        for control in [
+            SERVICE_CONTROL_STOP,
+            SERVICE_CONTROL_PRESHUTDOWN,
+            SERVICE_CONTROL_SHUTDOWN,
+        ] {
+            assert!(stops(control));
+        }
+        assert!(!stops(SERVICE_CONTROL_INTERROGATE));
     }
 }

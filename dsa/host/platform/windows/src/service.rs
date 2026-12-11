@@ -1095,6 +1095,9 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     // The pipe is there now: a client waiting for the service to start learns of it, and its
     // connection is answered once the service is ready.
     crate::scm::report_listening();
+    // Every user's Android shuts down at once, and the service's own end comes after it.
+    let grace = Duration::from_secs(config.stop_timeout_secs + 15);
+    crate::scm::allow_shutdown_time(grace + Duration::from_secs(30));
     if config.test_package {
         eprintln!(
             "{build}: this is a TEST PACKAGE made to check the installer: its kernel and \
@@ -1106,7 +1109,6 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         eprintln!("{build}: {note}");
     }
     prepare_machine_tmp(&config, build);
-    let grace = Duration::from_secs(config.stop_timeout_secs + 15);
     let store = service_settings_store(&config, build);
     // Group Policy wins over what users choose, and is followed without a restart.
     let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(Arc::new(
