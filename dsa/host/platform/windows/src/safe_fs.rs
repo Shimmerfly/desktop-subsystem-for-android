@@ -31,7 +31,7 @@ use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, TOKEN_IMPERSONATE, T
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FileDispositionInfo, GetFileInformationByHandle, GetFinalPathNameByHandleW,
     GetLongPathNameW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
+    FILE_ADD_FILE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
     FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FILE_TRAVERSE, OPEN_ALWAYS, OPEN_EXISTING, SYNCHRONIZE, VOLUME_NAME_DOS,
@@ -268,7 +268,9 @@ pub fn read_plain_file(path: &Path, most: u64) -> Result<Option<Vec<u8>>, String
 }
 
 /// Makes the plain file at `path` hold `bytes`, checked as [`check_plain_file`] checks and
-/// written through the handle checked, so a link put there meanwhile leads nowhere.
+/// written through the handle checked, so a link put there meanwhile leads nowhere. It is on
+/// the disk, and so is its name in its folder, when this returns: a power cut after that does
+/// not take it back.
 pub fn write_plain_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let wrote = |e: io::Error| format!("writing {}: {e}", path.display());
     let mut file = open_itself_as(
@@ -279,8 +281,22 @@ pub fn write_plain_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     )
     .map_err(wrote)?;
     check(&file, path, false)?;
-    file.set_len(0).map_err(wrote)?;
-    file.write_all(bytes).map_err(wrote)
+    // Cut after it is written, so that at no point is there nothing.
+    file.write_all(bytes).map_err(wrote)?;
+    file.set_len(bytes.len() as u64).map_err(wrote)?;
+    file.sync_all().map_err(wrote)?;
+    flush_folder(path.parent().unwrap_or(path))
+}
+
+/// Puts the names in the folder at `path` on the disk. The folder may be a guarded one.
+fn flush_folder(path: &Path) -> Result<(), String> {
+    open_itself(
+        path,
+        FILE_ADD_FILE | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )
+    .and_then(|folder| folder.sync_all())
+    .map_err(|e| format!("writing the folder {}: {e}", path.display()))
 }
 
 /// Removes the file `file` was opened on by [`open_existing`], through that handle: it goes
@@ -478,6 +494,11 @@ mod tests {
         write_plain_file(&file, b"short\n").unwrap();
         assert_eq!(read_plain_file(&file, 256).unwrap().unwrap(), b"short\n");
         assert_eq!(read_plain_file(&file, 3).unwrap().unwrap(), b"sho");
+        // The folder's names reach the disk while it is guarded, and it is an error when
+        // they cannot.
+        let _guard = guard_files(&dir, &[&file]).unwrap();
+        write_plain_file(&file, b"guarded\n").unwrap();
+        assert!(flush_folder(&dir.join("nothing")).is_err());
 
         // Another name of a file elsewhere, which its user could point anywhere.
         let other = dir.join("other.txt");
