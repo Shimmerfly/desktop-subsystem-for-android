@@ -11,8 +11,8 @@
 //!
 //! - In `/data`, [`dsa_ext4::free_space`]: ext4's bitmaps, which have to agree to the last
 //!   block with what every inode in use says it owns. `/data` has to be unmounted cleanly.
-//! - In the file, [`crate::vhdx::checked_layout`]: what nothing in the VHDX names. The VHDX
-//!   has to be closed cleanly.
+//! - In the file, [`crate::vhdx::checked_layout`] says where that is. The VHDX has to be
+//!   closed cleanly. What nothing in a VHDX names is Hyper-V's, and is left.
 //!
 //! Anything unexpected in either, and the file is left as it is. A [`FreeRange`] is made by
 //! that proof alone, and is all that [`DiskFile::release`] takes. The host keeps every other
@@ -132,7 +132,7 @@ mod proved {
             source: &mut bytes,
             at: 0,
         };
-        let (layout, unnamed) =
+        let layout =
             vhdx::checked_layout(&mut stream, file_bytes).map_err(|e| e.to_string())?;
         if layout.logical_sector_size != gpt::SECTOR {
             return Err("the VHDX's sectors are not 512 bytes".into());
@@ -181,7 +181,6 @@ mod proved {
                 at += part;
             }
         }
-        found.extend(unnamed.iter().filter_map(|&(at, len)| units(at, len)));
         found.sort_unstable();
         let mut ranges = Vec::new();
         for (at, len) in found {
@@ -342,7 +341,7 @@ fn digest_units(
 /// it is the same before and after a compaction too.
 pub fn contents_digest(file: &mut dyn DiskFile, free: &FreeSpace) -> Result<[u8; 32], String> {
     let file_bytes = file.len();
-    let (layout, _) = vhdx::checked_layout(
+    let layout = vhdx::checked_layout(
         &mut Stream {
             source: &mut FileBytes(file),
             at: 0,

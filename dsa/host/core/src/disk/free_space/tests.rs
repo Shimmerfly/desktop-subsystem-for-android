@@ -215,32 +215,27 @@ fn bat_entry(file: &[u8], block: usize) -> u64 {
 }
 
 #[test]
-fn nfr9_what_nothing_in_the_file_names_is_released() {
+fn nfr9_what_nothing_in_the_file_names_is_left_to_hyper_v() {
     let mut file = file_of(&disk());
-    let end = file.bytes.len() as u64;
-    file.bytes.resize(end as usize + 3 * MIB + 5, 0xEE);
+    let end = file.bytes.len();
+    file.bytes.resize(end + 3 * MIB + 5, 0xEE);
     let before = file.bytes.clone();
-    let mut free = free_in_the_file(&before);
-    free.extend(end / UNIT..end / UNIT + 48);
+    let free = free_in_the_file(&before);
     go(&mut file).unwrap();
     check_in_use(&file, &before, &free);
     assert_eq!(file.holes, free);
     // A block past the file system, which its entry gave up.
-    let mut disk = disk();
-    disk.resize(44 * MIB, 0);
-    disk[41 * MIB] = 1;
     for (state, named) in [(3, false), (3, true), (0, false), (2, true)] {
+        let mut disk = disk();
+        disk.resize(44 * MIB, 0);
+        disk[41 * MIB] = 1;
         let mut file = file_of(&disk);
         let entry = bat_entry(&file.bytes, 10);
         assert_eq!(entry & 7, 6);
         let at = entry >> 20 << 20;
-        let given_up = if named { at | state } else { state };
-        bat(&mut file.bytes, 10, given_up);
+        bat(&mut file.bytes, 10, if named { at | state } else { state });
         go(&mut file).unwrap();
-        // One that still says where it was is left.
-        let holes = file.holes.range(at / UNIT..).count();
-        let block = VHDX_BLOCK / UNIT as usize;
-        assert_eq!(holes, if named { 0 } else { block }, "{state}");
+        assert_eq!(file.holes.range(at / UNIT..).count(), 0, "{state}");
     }
 }
 
