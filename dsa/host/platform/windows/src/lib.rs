@@ -64,6 +64,7 @@
 //! - [`picture_region`]: the memory the VM shares with the window manager, where decoded
 //!   video pictures go instead of through the video port (making and mapping it on Windows
 //!   only).
+//! - [`com_apartment`]: COM for as long as the process runs (Windows only).
 //! - [`sensors`]: the computer's motion, light and environment sensors, read for the guest's
 //!   sensors HAL (the reading part on Windows only).
 //! - [`start_menu`]: a Start menu shortcut for each app installed in the user's Android, which
@@ -93,6 +94,8 @@ pub mod background_process;
 pub mod camera_capture;
 pub mod capability_access;
 pub mod child_probe;
+#[cfg(windows)]
+pub mod com_apartment;
 pub mod com_security;
 #[cfg(windows)]
 pub mod compositor;

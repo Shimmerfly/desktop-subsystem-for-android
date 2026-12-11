@@ -425,12 +425,29 @@ fn start(presenter: Option<Arc<CapturingPresenter>>) -> Running {
     )
 }
 
+/// Has a crash that would end this process without a word (an access violation) leave its module,
+/// its address and a minidump in the target folder's `service-logs`, which the Installer test
+/// keeps.
+fn keep_crashes() {
+    use dsa_host_windows::compositor::log::{log_crashes_to, CompositorLogger};
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| {
+        let folder =
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).with_file_name("service-logs");
+        match CompositorLogger::open(folder.join("task-windows-test.log")) {
+            Ok(logger) => log_crashes_to(Some(Arc::new(logger))),
+            Err(why) => eprintln!("a crash of this test leaves no dump: {why}"),
+        }
+    });
+}
+
 /// [`start`], with Windows' touch gestures turned off through `touch_gestures` while a task
 /// window is in front.
 fn start_with(
     presenter: Option<Arc<dyn DisplayPresenter>>,
     touch_gestures: Option<TouchGestureSetup>,
 ) -> Running {
+    keep_crashes();
     let (api_listener, api_connector) = local::pair();
     let androids = Arc::new(FakeAndroids::default());
     let bell = Bell::new();
@@ -2994,8 +3011,8 @@ mod real_input {
 
     /// Brings `hwnd` to the front as a user would: Escape closes a Start menu or a search
     /// pane that holds the keyboard, and an Alt tap lets this process move the foreground.
-    /// From the third try on, a shell window that still covers the contacts (`cover`) is
-    /// ended; Windows starts its program again when it is next needed.
+    /// From the third try on, a shell window that still covers the contacts or holds the
+    /// foreground (`cover`) is ended; Windows starts its program again when it is next needed.
     fn bring_to_front(hwnd: HWND, cover: Option<HWND>, tries: u32) {
         // SAFETY: plain calls on window handles. The keys go to the foreground window, which
         // is not the task window then, so the task gets neither key.
@@ -3021,7 +3038,7 @@ mod real_input {
             .any(|name| program.eq_ignore_ascii_case(name))
         {
             eprintln!(
-                "{} covers the task window's contacts; ending {program} ({process_id})",
+                "{} keeps the window from the front; ending {program} ({process_id})",
                 describe_window(cover)
             );
             // SAFETY: opens the shell process by its ID, ends it, and closes the handle.
@@ -3684,6 +3701,7 @@ mod real_input {
         let other = other_window();
         let deadline = Instant::now() + WAIT;
         let mut next_try = Instant::now();
+        let mut tries = 0u32;
         while unsafe { GetForegroundWindow() } != other {
             assert!(
                 Instant::now() < deadline,
@@ -3692,11 +3710,20 @@ mod real_input {
             );
             if Instant::now() >= next_try {
                 next_try = Instant::now() + TRY_ANSWER;
-                // An Alt tap lets this process move the foreground.
-                unsafe {
-                    keybd_event(VK_MENU as u8, 0, 0, 0);
-                    keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
-                    SetForegroundWindow(other);
+                let foreground = unsafe { GetForegroundWindow() };
+                if foreground.is_null() || foreground == task_window {
+                    // An Alt tap lets this process move the foreground.
+                    unsafe {
+                        keybd_event(VK_MENU as u8, 0, 0, 0);
+                        keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
+                        SetForegroundWindow(other);
+                    }
+                } else {
+                    // The shell's search pane or Start menu took it, as it does on the ARM64
+                    // runner, and keeps it from any window. A task window that keeps the
+                    // foreground is left alone above, so that still fails.
+                    tries += 1;
+                    bring_to_front(other, Some(foreground), tries);
                 }
             }
             // Looked at again when the foreground changes, or when the next try is due.

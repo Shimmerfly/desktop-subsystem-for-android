@@ -308,6 +308,8 @@ pub fn follow(
     stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
+    // The factories of Windows.Gaming.Input's classes outlive this thread.
+    crate::com_apartment::keep_for_process();
     // Windows.Gaming.Input is WinRT, used from this thread in the multithreaded apartment.
     // SAFETY: initialises COM for this thread, which ends with it.
     let _ = unsafe {

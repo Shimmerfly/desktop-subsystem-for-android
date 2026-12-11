@@ -49,4 +49,17 @@ if [[ -n "$duplicates" ]]; then
   echo "$duplicates" >&2
   exit 1
 fi
+
+# The real installer links the renderer the same run's graphics test builds, so it waits for
+# that job, and runs without it when the graphics test is left out.
+job="$(awk '{ sub(/\r$/, "") } /^  real-installer:$/ { on = 1; next } on && /^  [a-z-]+:$/ { exit } on' "$checks")"
+for line in 'needs: graphics' 'if: ${{ !cancelled() && inputs.installer }}' 'part: real'; do
+  grep -Fq "$line" <<< "$job" || { echo "checks.yml: the real installer's job has no '$line'" >&2; exit 1; }
+done
+grep -Eq '^      part: install\r?$' "$checks" \
+  || { echo "checks.yml: the installer test would build the real installer before its renderer" >&2; exit 1; }
+for part in real install; do
+  grep -Fq "if: inputs.part != '$part'" "$workflows/test-installer.yml" \
+    || { echo "test-installer.yml: no job is left out of the part $part" >&2; exit 1; }
+done
 echo "checks workflow: ok"

@@ -35,6 +35,12 @@ on:
   workflow_dispatch:
   # Checks (checks.yml) runs it as one of its jobs, with every other test, in one run.
   workflow_call:
+    inputs:
+      part:
+        description: "install: every job but the real installer; real: the real installer alone; empty: everything"
+        type: string
+        required: false
+        default: ""
 
 concurrency:
   # A run in progress always finishes, and only the newest waiting run stays: GitHub keeps
@@ -44,8 +50,9 @@ concurrency:
   # names Checks, so a Checks run neither waits on nor replaces a run started on its own.
   # A pull request run has a group of its own: a run waiting for approval counts as in
   # progress, so a shared group would hold every newer run behind it. The "approval" job
-  # replaces the older waiting run instead.
-  group: test-installer-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('run-{0}', github.run_id) || github.ref }}
+  # replaces the older waiting run instead. Checks calls it once for each part, and the two
+  # parts of one run do not wait for each other here.
+  group: test-installer-${{ inputs.part }}-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('run-{0}', github.run_id) || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -66,7 +73,7 @@ jobs:
     timeout-minutes: 5
     environment: ${{ github.event_name == 'pull_request' && 'run-tests' || '' }}
     concurrency:
-      group: test-installer-approval-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+      group: test-installer-approval-${{ inputs.part }}-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - name: Report the approval
@@ -82,6 +89,7 @@ jobs:
 
   installer:
     needs: approval
+    if: inputs.part != 'real'
     name: Build, install and uninstall the installer (windows, ${{ matrix.version }}, ${{ matrix.arch }})
     # Server 2022 (build 20348) has the Windows 10 window manager, so setup shows its
     # solid background and square corners there; Server 2025 (build 26100) has the
@@ -2123,6 +2131,7 @@ jobs:
   # setup.exe both say no, and nothing is left behind.
   arm64-on-x64:
     needs: approval
+    if: inputs.part != 'real'
     name: fr27_the_arm64_package_installs_only_on_arm64_windows (windows, 2025)
     runs-on: windows-2025
     timeout-minutes: 40
@@ -2207,6 +2216,7 @@ jobs:
   # program-arm64.json, so an ARM64 PC is never offered an x64 image or setup file.
   real-installer:
     needs: approval
+    if: inputs.part != 'install'
     name: Build the real installer (windows, ${{ matrix.runner }}, ${{ matrix.arch }})
     strategy:
       fail-fast: false
