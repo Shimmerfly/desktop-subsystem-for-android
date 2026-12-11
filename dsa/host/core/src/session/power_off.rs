@@ -220,9 +220,8 @@ impl Worker {
         if self.launcher.can_power_off() && self.launcher.exited().is_none() {
             // What the stop waited for a send that this thread was in counts too: whoever asked
             // has one time for all of it.
-            let waited = std::mem::take(&mut self.stop_waited).min(SEND_LIMIT);
-            let began = Instant::now().checked_sub(waited);
-            let began = began.unwrap_or_else(Instant::now);
+            let waited = self.stop_waited.min(SEND_LIMIT);
+            let began = self.launcher.awake_time().saturating_sub(waited);
             let mut asked = Vec::new();
             let outcome = if runs {
                 self.ask_and_wait(began, &mut sender, limit, &mut asked)
@@ -230,15 +229,23 @@ impl Worker {
                 asked.push("the frozen VM did not resume".to_string());
                 Outcome::NotAsked
             };
-            eprintln!("lifecycle: {}", outcome.describe(began.elapsed(), &asked));
+            let took = self.since(began);
+            eprintln!("lifecycle: {}", outcome.describe(took, &asked));
         }
+        self.stop_waited = Duration::ZERO;
         drop(sender);
         self.close_channel();
     }
 
+    /// How long ago `then` was on the launcher's clock, in which a stop's time is counted: a
+    /// computer that sleeps meanwhile lets the guest do nothing.
+    fn since(&self, then: Duration) -> Duration {
+        self.launcher.awake_time().saturating_sub(then)
+    }
+
     fn ask_and_wait(
         &mut self,
-        began: Instant,
+        began: Duration,
         sender: &mut Option<Box<dyn FrameSender>>,
         limit: Option<SendLimit>,
         asked: &mut Vec<String>,
@@ -273,7 +280,7 @@ impl Worker {
                     break Outcome::Ended(how);
                 }
             }
-            let now = Instant::now();
+            let now = self.launcher.awake_time();
             if now >= deadline {
                 break Outcome::TooLate;
             }
@@ -292,7 +299,7 @@ impl Worker {
                 if first || again {
                     asked.push(format!(
                         "init, after {:.1} s",
-                        began.elapsed().as_secs_f64()
+                        self.since(began).as_secs_f64()
                     ));
                 }
                 self.ask_launcher(deadline, asked);
@@ -303,7 +310,7 @@ impl Worker {
             if !self.exit_notified {
                 wake = wake.min(now + EXIT_POLL);
             }
-            match self.next_command(Some(wake)) {
+            match self.next_command(Some(Instant::now() + (wake - now))) {
                 Ok(Command::GuestExited) => look = true,
                 Ok(Command::Start(reason)) => starts.push(Command::Start(reason)),
                 // A start that was asked for since is off again.
@@ -322,7 +329,7 @@ impl Worker {
                     if told {
                         asked.push(format!(
                             "its control daemon, which connected after {:.1} s",
-                            began.elapsed().as_secs_f64()
+                            self.since(began).as_secs_f64()
                         ));
                         late = Some(connection);
                     } else {
@@ -350,8 +357,8 @@ impl Worker {
     }
 
     /// Asks the VM itself to power off. Returns whether it was asked.
-    fn ask_launcher(&mut self, deadline: Instant, asked: &mut Vec<String>) -> bool {
-        let left = deadline.saturating_duration_since(Instant::now());
+    fn ask_launcher(&mut self, deadline: Duration, asked: &mut Vec<String>) -> bool {
+        let left = deadline.saturating_sub(self.launcher.awake_time());
         match self.launcher.ask_power_off(left) {
             Ok(()) => {
                 asked.push("the VM to power off".to_string());

@@ -343,6 +343,8 @@ impl AndroidVmLauncher {
     /// data disk every configuration names: `config` may open it, and is asked only once the
     /// last stop has let go of it.
     pub fn with_source(id: &str, users_disk: PathBuf, config: ConfigSource) -> AndroidVmLauncher {
+        // What Android has a time to do is timed by a clock that stops in sleep, as it does.
+        dsa_host_core::awake::use_clock(crate::power::awake_time);
         AndroidVmLauncher {
             id: id.to_string(),
             compute_id: crate::compute_id::ComputeId::new(id),

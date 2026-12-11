@@ -101,6 +101,10 @@ struct Guest {
     /// it, if it cannot.
     can_power_off: bool,
     cannot_ask: Option<String>,
+    /// What the launcher's clock shows while the computer sleeps, in which it stands still.
+    asleep_at: Option<Duration>,
+    /// How long the computer has slept.
+    slept: Duration,
     /// Set for a VM that powers off as soon as its hypervisor asks it.
     powers_off_when_asked: bool,
     /// How many times the session had the hypervisor ask it.
@@ -146,12 +150,31 @@ fn watched(session: Session) -> Session {
     session
 }
 
+/// How long these tests have run, asleep or not.
+fn running() -> Duration {
+    static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BEGAN.get_or_init(std::time::Instant::now).elapsed()
+}
+
 impl FakeLauncher {
     /// A guest that is a VM: it can power itself off.
     fn vm() -> FakeLauncher {
         let launcher = FakeLauncher::default();
         launcher.0.lock().unwrap().can_power_off = true;
         launcher
+    }
+
+    /// The computer falls asleep: the launcher's clock stands still.
+    fn sleep(&self) {
+        let mut guest = self.0.lock().unwrap();
+        guest.asleep_at = Some(running().saturating_sub(guest.slept));
+    }
+
+    fn wake(&self) {
+        let mut guest = self.0.lock().unwrap();
+        if let Some(asleep_at) = guest.asleep_at.take() {
+            guest.slept = running() - asleep_at;
+        }
     }
 
     /// The guest powers itself off, and the launcher tells the session.
@@ -170,6 +193,13 @@ impl FakeLauncher {
 impl GuestLauncher for FakeLauncher {
     fn can_power_off(&self) -> bool {
         self.0.lock().unwrap().can_power_off
+    }
+
+    fn awake_time(&self) -> Duration {
+        let guest = self.0.lock().unwrap();
+        guest
+            .asleep_at
+            .unwrap_or_else(|| running().saturating_sub(guest.slept))
     }
 
     fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
@@ -1270,6 +1300,30 @@ fn fr2_a_guest_that_hangs_while_the_session_itself_sends_to_it_is_stopped_in_tim
     let _asleep = session.host_sleeping();
     stall.wait_for_a_send();
     session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert_eq!(launcher.0.lock().unwrap().ended, [None]);
+}
+
+#[test]
+fn fr2_the_time_the_computer_sleeps_is_not_the_stops() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector) = vm_session(&launcher, Duration::from_millis(600));
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    launcher.sleep();
+    session.stop();
+    assert!(!told_to_power_off(&mut agent));
+    // More than a whole stop's time, all of it asleep.
+    assert!(!session.wait_for(SessionState::Stopped, Duration::from_millis(1200)));
+    {
+        let guest = launcher.0.lock().unwrap();
+        assert_eq!(guest.asked_to_power_off, 0, "Android has its time yet");
+        assert!(guest.ended.is_empty());
+    }
+    launcher.wake();
+    assert!(told_to_power_off(&mut agent), "then init, at once");
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     assert_eq!(launcher.0.lock().unwrap().ended, [None]);
 }

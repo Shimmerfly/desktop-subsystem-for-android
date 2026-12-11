@@ -551,6 +551,12 @@ pub trait GuestLauncher: Send + 'static {
         Err("this kind of guest cannot be asked to power off".into())
     }
 
+    /// The time on a clock that stands still while the computer sleeps, as the guest does
+    /// ([`crate::awake`]).
+    fn awake_time(&self) -> Duration {
+        crate::awake::now()
+    }
+
     /// Whether the guest has ended by itself since it was started, as a sentence saying so.
     /// The session asks when [`GuestLauncher::notify_exit`]'s notice comes, so a guest that
     /// dies during boot ends the start at once instead of after the whole connect timeout,
