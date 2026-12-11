@@ -37,7 +37,7 @@ use dsa_protocol::encode;
 use dsa_protocol::handshake::{guest_connect, local_hello, HandshakeError};
 use dsa_transport::memory::{self, MemoryConnector};
 use dsa_transport::stream::{FramedConnection, StreamSocket};
-use dsa_transport::{Connection, Connector, TransportError};
+use dsa_transport::{Closer, Connection, Connector, FrameSender, Listener, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -1104,6 +1104,174 @@ fn fr2_an_android_that_does_not_shut_down_is_left_to_init_and_then_ended_by_forc
     let guest = launcher.0.lock().unwrap();
     assert_eq!(guest.asked_to_power_off, 1);
     assert_eq!(guest.ended, [None], "it was ended by force");
+}
+
+/// Whether the guest of a [`StallingListener`] takes what it is sent.
+#[derive(Default)]
+struct Stall {
+    state: Mutex<StallState>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct StallState {
+    stalled: bool,
+    closed: bool,
+    /// The sends that wait for the guest.
+    waiting: usize,
+}
+
+impl Stall {
+    /// The guest hangs: what is sent from now on waits for it.
+    fn begin(&self) {
+        self.state.lock().unwrap().stalled = true;
+    }
+
+    fn wait_for_a_send(&self) {
+        wait_until("a send to wait for the guest", || {
+            self.state.lock().unwrap().waiting > 0
+        });
+    }
+}
+
+/// The in-memory transport, of which the host's sends wait while the guest hangs, until the
+/// connection is closed, as on a socket whose peer reads no more.
+struct StallingListener(memory::MemoryListener, Arc<Stall>);
+struct StallingConnection(Box<dyn Connection>, Arc<Stall>);
+struct StallingSender(Box<dyn FrameSender>, Arc<Stall>);
+
+impl Listener for StallingListener {
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let connection = self.0.accept(timeout)?;
+        Ok(Box::new(StallingConnection(
+            connection,
+            Arc::clone(&self.1),
+        )))
+    }
+
+    fn closer(&self) -> Closer {
+        self.0.closer()
+    }
+}
+
+impl Connection for StallingConnection {
+    fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+        self.0.send(frame)
+    }
+
+    fn recv(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, TransportError> {
+        self.0.recv(timeout)
+    }
+
+    fn close(&mut self) {
+        self.0.close()
+    }
+
+    fn try_clone_sender(&self) -> Option<Box<dyn FrameSender>> {
+        let sender = self.0.try_clone_sender()?;
+        Some(Box::new(StallingSender(sender, Arc::clone(&self.1))))
+    }
+
+    fn closer(&self) -> Result<Closer, TransportError> {
+        let (closer, stall) = (self.0.closer()?, Arc::clone(&self.1));
+        Ok(Closer::new(move || {
+            stall.state.lock().unwrap().closed = true;
+            stall.changed.notify_all();
+            closer.close();
+        }))
+    }
+}
+
+impl FrameSender for StallingSender {
+    fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+        let mut state = self.1.state.lock().unwrap();
+        if state.stalled {
+            state.waiting += 1;
+            drop(state);
+            changed().ring();
+            state = self.1.state.lock().unwrap();
+            while !state.closed {
+                state = self.1.changed.wait(state).unwrap();
+            }
+            return Err(TransportError::Closed);
+        }
+        drop(state);
+        self.0.send(frame)
+    }
+}
+
+/// As [`vm_session`], over a guest that can hang.
+fn stalling_session(
+    launcher: &FakeLauncher,
+    stop_timeout: Duration,
+) -> (Session, MemoryConnector, Arc<Stall>) {
+    let (listener, connector) = memory::pair();
+    let stall = Arc::new(Stall::default());
+    let config = SessionConfig {
+        connect_timeout: WAIT,
+        stop_timeout,
+        ..SessionConfig::default()
+    };
+    let session = watched(Session::new(
+        launcher.clone(),
+        Box::new(StallingListener(listener, Arc::clone(&stall))),
+        ControlHandshake::new("dsa-host test", WAIT),
+        config,
+    ));
+    (session, connector, stall)
+}
+
+#[test]
+fn fr2_a_guest_that_hangs_while_another_thread_sends_to_it_is_stopped_in_time() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector, stall) = stalling_session(&launcher, Duration::from_millis(900));
+    session.start();
+    let _agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    stall.begin();
+    thread::scope(|threads| {
+        let sending = threads.spawn(|| session.send(b"input".to_vec()));
+        stall.wait_for_a_send();
+        session.stop();
+        assert!(session.wait_for(SessionState::Stopped, WAIT));
+        assert!(sending.join().unwrap().is_err());
+    });
+    let guest = launcher.0.lock().unwrap();
+    assert_eq!(guest.asked_to_power_off, 1, "its hypervisor asked it");
+    assert_eq!(guest.ended, [None], "it was ended by force");
+}
+
+#[test]
+fn fr2_a_guest_that_takes_no_word_of_its_stop_is_stopped_in_time() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector, stall) = stalling_session(&launcher, Duration::from_millis(900));
+    session.start();
+    let _agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    stall.begin();
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    let guest = launcher.0.lock().unwrap();
+    assert_eq!(guest.asked_to_power_off, 1, "its hypervisor asked it");
+    assert_eq!(guest.ended, [None], "it was ended by force");
+}
+
+#[test]
+fn fr2_a_guest_that_hangs_while_the_session_itself_sends_to_it_is_stopped_in_time() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector, stall) = stalling_session(&launcher, Duration::from_millis(900));
+    session.start();
+    let _agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    stall.begin();
+    let _asleep = session.host_sleeping();
+    stall.wait_for_a_send();
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert_eq!(launcher.0.lock().unwrap().ended, [None]);
 }
 
 #[test]

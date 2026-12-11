@@ -14,13 +14,118 @@
 //! The two are never sent together, as the second would cut the first short. A guest that has
 //! done neither when the time is up is ended by force, and the log says so.
 
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, TryLockError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control::{self, envelope::Body};
-use dsa_transport::{Connection, FrameSender};
+use dsa_transport::{Closer, Connection, FrameSender};
 
-use super::{Command, Worker, EXIT_POLL};
+use super::{Command, Shared, Worker, EXIT_POLL};
+
+/// How long what is sent to the guest may hold a stop up. A guest takes a message at once; one
+/// that has taken nothing for this long, with everything between it and the host full, hangs,
+/// and is stopped without its control channel.
+const SEND_LIMIT: Duration = Duration::from_secs(5);
+
+/// [`SEND_LIMIT`], or less for a stop of so little time that it would take most of it.
+fn send_limit(stop_timeout: Duration) -> Duration {
+    SEND_LIMIT.min(stop_timeout / 3)
+}
+
+/// Ends what is sent on a connection unless it is done in time: closes the connection, which
+/// ends a send that waits for the guest, in whichever thread it is. Dropping this says that
+/// it is done.
+pub(super) struct SendLimit {
+    _done: Sender<()>,
+}
+
+impl SendLimit {
+    /// The thread that waits for the time to be up ends with the sending, which takes no time
+    /// unless the guest hangs.
+    fn new(closer: Closer, limit: Duration) -> SendLimit {
+        let (done, sent) = mpsc::channel::<()>();
+        let spawned = thread::Builder::new()
+            .name("dsa-stop-send-limit".into())
+            .spawn(move || {
+                if sent.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+                    eprintln!(
+                        "lifecycle: Android did not take what it was sent within {:.1} s, so \
+                         it is stopped without its control channel",
+                        limit.as_secs_f64()
+                    );
+                    closer.close();
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("lifecycle: nothing limits what is sent to Android as it stops: {error}");
+        }
+        SendLimit { _done: done }
+    }
+}
+
+/// A stop asked for, until the session's thread takes it up.
+pub(super) struct StopAsked {
+    at: Instant,
+    _taken_up: Sender<()>,
+}
+
+impl Shared {
+    /// A stop is about to be asked of the session's thread. That thread may wait in a send that
+    /// the guest does not take, or for another thread's, and would never come to the stop: the
+    /// channel of a guest that holds it up for [`SEND_LIMIT`] is closed, which ends the send.
+    pub(super) fn stop_asked(self: &Arc<Self>) {
+        let (taken_up, waiting) = mpsc::channel::<()>();
+        self.stops_asked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(StopAsked {
+                at: Instant::now(),
+                _taken_up: taken_up,
+            });
+        let shared = Arc::clone(self);
+        // The thread ends once the stop is taken up, which takes no time unless something
+        // holds the session's thread up.
+        let spawned = thread::Builder::new()
+            .name("dsa-stop-asked".into())
+            .spawn(move || {
+                if waiting.recv_timeout(SEND_LIMIT) == Err(RecvTimeoutError::Timeout) {
+                    shared.end_send();
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("lifecycle: nothing looks after the stop that was asked for: {error}");
+        }
+    }
+
+    /// The session's thread takes up the stops asked for. Returns how long the first waited.
+    pub(super) fn stop_taken_up(&self) -> Duration {
+        let mut asked = self.stops_asked.lock().unwrap_or_else(|e| e.into_inner());
+        let waited = asked.first().map(|stop| stop.at.elapsed());
+        asked.clear();
+        waited.unwrap_or_default()
+    }
+
+    /// Closes the channel if a send on it is under way.
+    fn end_send(&self) {
+        if !matches!(self.sender.try_lock(), Err(TryLockError::WouldBlock)) {
+            return;
+        }
+        let closer = self
+            .channel_closer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(closer) = closer {
+            eprintln!(
+                "lifecycle: Android takes nothing it is sent and is to stop, so its control \
+                 channel is closed"
+            );
+            closer.close();
+        }
+    }
+}
 
 /// How much of `timeout`, the time a stop may take, Android has to shut itself down before init
 /// is asked to end it. Of the default 45 s that is 30: Android gives apps 10 s to take its
@@ -66,6 +171,20 @@ impl Outcome {
     }
 }
 
+/// Does `what` with a connection that is not the running channel, within `limit`. A connection
+/// that cannot be closed from outside is not used.
+fn limited(
+    connection: &mut Box<dyn Connection>,
+    limit: Duration,
+    what: impl FnOnce(&mut Box<dyn Connection>) -> bool,
+) -> bool {
+    let Ok(closer) = connection.closer() else {
+        return false;
+    };
+    let _limit = SendLimit::new(closer, limit);
+    what(connection)
+}
+
 /// The host's message that stops Android.
 fn message(at_once: bool) -> Vec<u8> {
     dsa_protocol::encode(&control::Envelope {
@@ -74,11 +193,22 @@ fn message(at_once: bool) -> Vec<u8> {
 }
 
 impl Worker {
+    /// Limits what is sent on the guest's control channel from now on, for a stop; `None` when
+    /// there is no channel.
+    pub(super) fn channel_send_limit(&self) -> Option<SendLimit> {
+        let channel = self.channel.as_ref()?;
+        Some(SendLimit::new(
+            channel.closer.clone(),
+            send_limit(self.config.stop_timeout),
+        ))
+    }
+
     /// Leaves the running guest to power itself off, and waits until its VM has ended or the
     /// time a stop may take is up. Whatever is left of it then is the launcher's to end
     /// ([`super::GuestLauncher::stop`]). `runs` is false for a guest that could not be thawed,
-    /// which can do nothing of it.
-    pub(super) fn power_off(&mut self, runs: bool) {
+    /// which can do nothing of it. `limit` bounds the wait for the sender, which another
+    /// thread may be sending with, and the first message.
+    pub(super) fn power_off(&mut self, runs: bool, limit: Option<SendLimit>) {
         // Nothing else is sent to the guest from here on.
         let mut sender = self
             .shared
@@ -87,10 +217,14 @@ impl Worker {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if self.launcher.can_power_off() && self.launcher.exited().is_none() {
-            let began = Instant::now();
+            // What the stop waited for a send that this thread was in counts too: whoever asked
+            // has one time for all of it.
+            let waited = std::mem::take(&mut self.stop_waited).min(SEND_LIMIT);
+            let began = Instant::now().checked_sub(waited);
+            let began = began.unwrap_or_else(Instant::now);
             let mut asked = Vec::new();
             let outcome = if runs {
-                self.ask_and_wait(began, &mut sender, &mut asked)
+                self.ask_and_wait(began, &mut sender, limit, &mut asked)
             } else {
                 asked.push("the frozen VM did not resume".to_string());
                 Outcome::NotAsked
@@ -105,6 +239,7 @@ impl Worker {
         &mut self,
         began: Instant,
         sender: &mut Option<Box<dyn FrameSender>>,
+        limit: Option<SendLimit>,
         asked: &mut Vec<String>,
     ) -> Outcome {
         let deadline = began + self.config.stop_timeout;
@@ -119,11 +254,13 @@ impl Worker {
                 }
             })
             .then(|| began + android_share(self.config.stop_timeout));
+        drop(limit);
         if android_until.is_some() {
             asked.push("Android to shut down".to_string());
         } else if !self.ask_launcher(deadline, asked) {
             return Outcome::NotAsked;
         }
+        let send_time = send_limit(self.config.stop_timeout);
         // A start asked for meanwhile begins once the guest has stopped.
         let mut starts = Vec::new();
         // The daemon that connected while the guest stops, held so it is not told to try again.
@@ -139,12 +276,16 @@ impl Worker {
             }
             if android_until.is_some_and(|until| now >= until) {
                 android_until = None;
+                let limit = self.channel_send_limit();
                 let first = sender
                     .as_mut()
                     .is_some_and(|sender| sender.send(&message(true)).is_ok());
-                let again = late
-                    .as_mut()
-                    .is_some_and(|daemon| daemon.send(&message(true)).is_ok());
+                drop(limit);
+                let again = late.as_mut().is_some_and(|daemon| {
+                    limited(daemon, send_time, |daemon| {
+                        daemon.send(&message(true)).is_ok()
+                    })
+                });
                 if first || again {
                     asked.push(format!(
                         "init, after {:.1} s",
@@ -169,11 +310,13 @@ impl Worker {
                     self.shutting_down = true;
                 }
                 Ok(Command::GuestConnected(mut connection)) => {
-                    let daemon = self.secret.as_ref().is_some_and(|secret| {
-                        self.handshake.accept(connection.as_mut(), secret).is_ok()
-                    });
                     let at_once = android_until.is_none();
-                    if daemon && connection.send(&message(at_once)).is_ok() {
+                    let told = limited(&mut connection, send_time, |connection| {
+                        self.secret.as_ref().is_some_and(|secret| {
+                            self.handshake.accept(connection.as_mut(), secret).is_ok()
+                        }) && connection.send(&message(at_once)).is_ok()
+                    });
+                    if told {
                         asked.push(format!(
                             "its control daemon, which connected after {:.1} s",
                             began.elapsed().as_secs_f64()

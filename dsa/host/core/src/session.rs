@@ -1049,6 +1049,10 @@ struct Shared {
     /// at once instead of waiting for the worker to stop waiting on the channel, and frames
     /// from different threads never interleave.
     sender: Mutex<Option<Box<dyn FrameSender>>>,
+    /// Closes the active connection, for a stop that a send of another thread holds up.
+    channel_closer: Mutex<Option<Closer>>,
+    /// The stops asked for that the session's thread has not taken up yet.
+    stops_asked: Mutex<Vec<power_off::StopAsked>>,
     /// What the platform does when the session changes how much of the host's memory it uses:
     /// asks for a reading of it ([`crate::power::PowerHub::attach`]).
     memory_moments: Mutex<Option<crate::power::MemoryMomentHook>>,
@@ -1700,6 +1704,13 @@ impl Shared {
         *self.sender.lock().unwrap_or_else(|e| e.into_inner()) = sender;
     }
 
+    fn set_channel_closer(&self, closer: Option<Closer>) {
+        *self
+            .channel_closer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = closer;
+    }
+
     /// Sends `frame` through the connection's second handle. `None` when there is none, or
     /// the guest cannot take frames now (it is not running, or it is frozen), so the worker
     /// must decide. A guest in Doze takes them: Android wakes for what it is sent.
@@ -2078,6 +2089,8 @@ impl Session {
             memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             sender: Mutex::new(None),
+            channel_closer: Mutex::new(None),
+            stops_asked: Mutex::new(Vec::new()),
             memory_moments: Mutex::new(None),
             guest_memory: Mutex::new(None),
             vm_memory_mb: Mutex::new(None),
@@ -2175,6 +2188,7 @@ impl Session {
             shared: Arc::clone(&shared),
             commands: command_rx,
             deferred: VecDeque::new(),
+            stop_waited: Duration::ZERO,
             incoming: Arc::clone(&incoming),
             channel: None,
             channel_generation: 0,
@@ -2745,6 +2759,7 @@ impl Session {
 
     /// Asks the session to stop. From `Stopping` after a failed stop, it retries.
     pub fn stop(&self) {
+        self.shared.stop_asked();
         let _ = self.commands.send(Command::Stop);
     }
 
@@ -5501,6 +5516,7 @@ impl Drop for Session {
                 .take(),
         );
         self.shared.log_port_stop.stop();
+        self.shared.stop_asked();
         let _ = self.commands.send(Command::Shutdown);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -5745,6 +5761,8 @@ struct Worker {
     commands: Receiver<Command>,
     /// Commands taken while the session waited for one thing in particular, handled next.
     deferred: VecDeque<Command>,
+    /// How long the stop taken up last waited for this thread to take it up.
+    stop_waited: Duration,
     #[allow(dead_code)]
     incoming: Arc<Mutex<Option<Sender<Vec<u8>>>>>,
     /// The control channel of the running boot, whose frames a thread of its own receives
@@ -5947,7 +5965,7 @@ impl Worker {
         if let Some(command) = self.deferred.pop_front() {
             return Ok(command);
         }
-        match deadline {
+        let command = match deadline {
             None => self
                 .commands
                 .recv()
@@ -5955,7 +5973,11 @@ impl Worker {
             Some(deadline) => self
                 .commands
                 .recv_timeout(deadline.saturating_duration_since(Instant::now())),
+        };
+        if matches!(command, Ok(Command::Stop | Command::Shutdown)) {
+            self.stop_waited = self.shared.stop_taken_up();
         }
+        command
     }
 
     /// Handles a request that only a running guest answers, or that is kept for the next one,
@@ -6056,10 +6078,13 @@ impl Worker {
 
     /// Ends the running guest's control channel and the thread that receives on it.
     fn close_channel(&mut self) {
-        self.shared.set_sender(None);
+        // Closed first: a thread that waits for the guest to take what it sends has the sender
+        // until then.
         if let Some(channel) = self.channel.take() {
             channel.closer.close();
         }
+        self.shared.set_channel_closer(None);
+        self.shared.set_sender(None);
     }
 
     /// Handles a request that arrives while the guest is up. Returns false once the session
@@ -8285,7 +8310,8 @@ impl Worker {
             if self.launcher.can_power_off() {
                 self.shared.set(SessionState::Stopping, None);
                 self.exit_notified = self.launcher.notify_exit(self.exit_notice());
-                self.power_off(true);
+                let limit = self.channel_send_limit();
+                self.power_off(true, limit);
             }
             let _ = self.launcher.stop(self.config.stop_timeout);
             let reason = match side {
@@ -8458,6 +8484,7 @@ impl Worker {
             return Taken::Ended;
         }
         self.shared.set_sender(Some(sender));
+        self.shared.set_channel_closer(Some(closer.clone()));
         self.channel = Some(Channel { closer, took });
         self.shared.set_vm_id(self.launcher.vm_id());
         // A daemon that connects again after Android booted is asked how /data stands anew,
@@ -9630,6 +9657,9 @@ impl Worker {
                 runs = false;
             }
         }
+        // From here on nothing of the guest's may hold the stop up, so a send that it does not
+        // take is ended before long.
+        let limit = self.channel_send_limit();
         self.shared.set_problem(None);
         self.shared.set(SessionState::Stopping, None);
         // The guest's tasks end with it, so their windows close even when it died.
@@ -9682,7 +9712,7 @@ impl Worker {
         self.shared.root_elevation_boot(false);
         // The VM stays known to the programs that draw and play for it until it has ended: an
         // Android whose screen went away while it shuts down would start again instead.
-        self.power_off(runs);
+        self.power_off(runs, limit);
         self.shared.set_vm_id(None);
         // The guest writes no slot any more: the session lets the print documents' memory go,
         // so the launcher's section closes with the VM and its commit goes back.
