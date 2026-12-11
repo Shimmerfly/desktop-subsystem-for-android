@@ -1985,6 +1985,9 @@ class ImageLayoutTests(unittest.TestCase):
                 self.assertIn("write /proc/sys/kernel/printk 1", console)
                 fs_config = archive.read("META/filesystem_config.txt").decode()
                 self.assertIn("system/etc/init/dsa-console.rc 0 0 644 capabilities=0x0", fs_config)
+                self.assertIn("write /proc/sys/kernel/poweroff_cmd",
+                              archive.read(make_image.POWER_OFF_RC).decode())
+                self.assertIn("system/etc/init/dsa-power-off.rc 0 0 644 capabilities=0x0", fs_config)
                 vendor_fs = archive.read("META/vendor_filesystem_config.txt").decode()
                 self.assertNotIn("console-logcat", vendor_fs)
         # logd keeps the kernel's log, which `dsa logcat -b kernel` reads.
@@ -6276,6 +6279,71 @@ class BootLogTests(unittest.TestCase):
         self.assertNotIn("(allow ", policy)
         source = Path(make_image.__file__).read_text()
         self.assertIn('plat_patched += "\\n" + KERNEL_POLICY.read_text()', source)
+
+    # The platform's types the stop's rules name, and what declares them in each release's
+    # sepolicy (android16-release and android17-release): toolbox.te, property.te, file.te.
+    POWER_OFF_TYPES_BY_ANDROID = {
+        "16": {"toolbox_exec", "powerctl_prop", "property_socket", "kernel", "init", "domain"},
+        "17": {"toolbox_exec", "powerctl_prop", "property_socket", "kernel", "init", "domain"},
+    }
+
+    def test_fr2_a_power_off_the_host_asks_the_kernel_for_shuts_android_down(self):
+        # The kernel runs /sbin/poweroff by default, which Android does not have, and then turns
+        # the VM off with /data mounted. Only init itself may write what it runs (the platform's
+        # usermodehelper files), so the script is the system's, and what it runs changes domain,
+        # as the kernel may run nothing in its own.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.POWER_OFF_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        rc = (here / "dsa-power-off.rc").read_text()
+        self.assertIn('on init\n    write /proc/sys/kernel/poweroff_cmd '
+                      '"/system/bin/toolbox setprop sys.powerctl shutdown"\n', rc)
+        self.assertTrue(make_image.POWER_OFF_RC.startswith("SYSTEM/"))
+        self.assertIn("system/etc/init/dsa-power-off.rc 0 0 644 capabilities=0x0", make_image.TRACE_FS_CONFIG)
+        rules = [line for line in make_image.POWER_OFF_POLICY.read_text().splitlines() if line.startswith("(")]
+        for rule in [
+            "(typetransition kernel toolbox_exec process dsa_power_off)",
+            "(allow kernel dsa_power_off (process (transition siginh rlimitinh)))",
+            "(allow dsa_power_off toolbox_exec (file (entrypoint read getattr map execute open)))",
+            "(allow dsa_power_off property_socket (sock_file (write)))",
+            "(allow dsa_power_off init (unix_stream_socket (connectto)))",
+            "(allow dsa_power_off powerctl_prop (property_service (set)))",
+        ]:
+            self.assertIn(rule, rules)
+        # It can set that one property, and the kernel runs nothing without changing domain.
+        self.assertEqual([r for r in rules if "property_service" in r],
+                         ["(allow dsa_power_off powerctl_prop (property_service (set)))"])
+        self.assertFalse([r for r in rules if "execute_no_trans" in r])
+        named = {word for rule in rules for word in re.findall(r"[a-z_]+", rule)}
+        named &= {"toolbox_exec", "powerctl_prop", "property_socket", "kernel", "init", "domain"}
+        for android, types in self.POWER_OFF_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        source = Path(make_image.__file__).read_text()
+        self.assertIn('plat_patched += "\\n" + POWER_OFF_POLICY.read_text()', source)
+
+    def test_fr2_the_daemon_may_have_init_power_the_vm_off(self):
+        here = Path(__file__).parent
+        policy = (here / "sepolicy" / "channeld.cil").read_text()
+        self.assertIn("(allow dsa_channeld powerctl_prop (property_service (set)))", policy)
+        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
+        self.assertIn('set_property("sys.powerctl", "shutdown")', main)
+
+    def test_fr2_the_shared_folders_are_taken_away_before_data_is_unmounted(self):
+        # init unmounts what is on a disk; the folders' 9p mounts are inside /data, and with one
+        # of them there /data stays busy.
+        here = Path(__file__).parent
+        rc = (here / "dsa-channeld.rc").read_text()
+        self.assertIn("on shutdown\n    exec_start dsa_shareunmount\n", rc)
+        service = rc[rc.index("service dsa_shareunmount"):].split("\n\n")[0]
+        for option in ["/vendor/bin/dsa-channeld --share-unmount", "user root",
+                       "seclabel u:r:dsa_sharemount:s0", "oneshot", "disabled"]:
+            self.assertIn(option, service)
+        self.assertIn("(allow dsa_sharemount media_rw_data_file (filesystem (mount unmount)))",
+                      (here / "sepolicy" / "files.cil").read_text())
+        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
+        self.assertIn('Some("--share-unmount")', main)
 
 
 class FilesystemConfigTests(unittest.TestCase):

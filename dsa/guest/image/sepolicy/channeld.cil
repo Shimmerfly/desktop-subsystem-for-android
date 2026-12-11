@@ -91,6 +91,12 @@
 (allow vendor_init dsa_boot_prop (file (read open getattr map)))
 (allow dsa_channeld dsa_boot_prop (file (read open getattr map)))
 
+; Stopping Android: when the host stops it and the agent cannot have Android shut down, the daemon
+; has init power the VM off, by setting sys.powerctl. Android lets a vendor domain set this one of
+; its own properties.
+(allow dsa_channeld powerctl_prop (property_service (set)))
+(allow dsa_channeld powerctl_prop (file (read open getattr map)))
+
 ; Handing idle memory back to the host: the daemon reads how the guest uses its memory and,
 ; when it should drop its caches, sets vendor.dsa.memory.reclaim (its type, dsa_memory_prop,
 ; is in memory.cil). init's vendor scripts do the rest (dsa-channeld.rc).

@@ -74,11 +74,10 @@ service dsa_data_itable /vendor/bin/dsa-channeld --data-itable
     stdio_to_kmsg
 
 # post-fs comes before late-fs, where /data (latemount) is mounted; init waits for each step.
-# The helper changes only a file system that was unmounted cleanly, and no stop of the VM unmounts
-# /data: the host's shutdown request reaches the kernel's Hyper-V shutdown driver, which calls
-# orderly_poweroff(true); Android has no /sbin/poweroff, so the kernel syncs and powers off with
-# /data still mounted, and its superblock keeps the journal's needs_recovery flag. A terminated
-# VM or a host crash leaves the same. So the journal is replayed first, by Android's own e2fsck
+# The helper changes only a file system that was unmounted cleanly. A stop of Android leaves one
+# (init unmounts /data before the VM powers off), but a VM that crashed, or that the host ended
+# because it would not stop, or lost with the host's power, does not: /data's superblock keeps
+# the journal's needs_recovery flag. So the journal is replayed first, by Android's own e2fsck
 # in the platform's fsck domain: -E journal_only replays it, clears the flag and exits without a
 # check, as fs_mgr's own mount and unmount would before its check. A journal
 # that could not be replayed leaves the file system marked not valid, and the helper leaves it
@@ -242,6 +241,20 @@ service dsa_sharemount /vendor/bin/dsa-channeld --share-mount
 
 on property:vendor.dsa.shares=* && property:sys.boot_completed=1
     start dsa_sharemount
+
+# As Android shuts down, the shared folders go before init unmounts /data: they are mounted inside
+# it, so it would stay busy, and init unmounts only what is on a disk. init waits for the helper
+# before it ends the services and unmounts.
+service dsa_shareunmount /vendor/bin/dsa-channeld --share-unmount
+    user root
+    group root media_rw
+    seclabel u:r:dsa_sharemount:s0
+    oneshot
+    disabled
+    stdio_to_kmsg
+
+on shutdown
+    exec_start dsa_shareunmount
 
 # Android's shared storage, served to the host as WebDAV while the host asks for it.
 # dsa-channeld sets vendor.dsa.files to the port and the token ("off" to stop), and the service
