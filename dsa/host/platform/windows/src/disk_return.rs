@@ -7,26 +7,29 @@
 //!   boot ([`make_sparse`]), as WSL does for its sparse disks. Every host-side open of the disk
 //!   then passes `OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS` ([`user_disk_open_flags`]),
 //!   without which virtdisk refuses a sparse file. The guest mounts `/data` with
-//!   `discard`, so each block it frees is unmapped on the virtual disk, and the VHDX driver
-//!   punches the same range out of the sparse file: the space returns to the volume at once.
-//! - **After Android stops.** What the discards could not give back (a range smaller than the
-//!   file's blocks, a host without sparse disk files) is given back by compacting the file
-//!   ([`compact`], `CompactVirtualDisk`), which moves the blocks still used to the front and
-//!   cuts the file's end off. It runs on a thread of its own once the VM has let go of the disk,
-//!   when the host core says it is worth it, and the next start waits for it
-//!   ([`Compactions`]).
+//!   `discard`, so each block it frees is unmapped on the virtual disk. Hyper-V gives back only
+//!   what covers a whole block of the VHDX, which is 16 MiB in the user's disk.
+//! - **After Android stops.** On a thread of its own, once the VM has let go of the disk, and
+//!   only what the host core says can give something back (`space::after_stop`):
+//!   - the file is compacted ([`compact`], `CompactVirtualDisk`), which drops the blocks that
+//!     are unmapped or zero throughout, moves the rest to the front and cuts the file's end
+//!     off. The next start waits for it;
+//!   - then the zeros an older DSA left in the unused inode tables, less than a block at a
+//!     time, are made holes of ([`release_zeros`]). The next start does not wait for it: it
+//!     tells it to stop ([`Compactions::wait`]), and the next stop goes on.
 //!
 //! Before each boot the disk is grown to its volume's size ([`resize`], `ResizeVirtualDisk`),
 //! which writes nothing, and its partition table is fitted to the new size by the host core.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-use dsa_host_core::disk::space::{self, GuestSpace, HostVolume};
-use dsa_host_core::disk::{fit_data_disk, fitted_sizes};
+use dsa_host_core::disk::space::{self, GuestSpace, HostVolume, Returned};
+use dsa_host_core::disk::{fit_data_disk, fitted_sizes, returned_file, zero_ranges};
 
 use windows_sys::Win32::Foundation::{CloseHandle, SetLastError, ERROR_SUCCESS, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -44,6 +47,7 @@ use windows_sys::Win32::Storage::Vhd::{
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
+use crate::locked_disk::{self, LockedDisk};
 use crate::user_disk::VhdxBackend;
 
 /// `FSCTL_SET_SPARSE`: marks a file sparse (no input buffer means "sparse").
@@ -587,10 +591,124 @@ pub fn prepare_data_disk(disk: &Path, sparse: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The disks being compacted, which a start waits for: the VM cannot open a disk being
-/// compacted.
+/// What is remembered of earlier stops for the disk file `disk`, and the identity it is
+/// remembered for.
+fn returned(disk: &Path) -> Result<(Returned, String), String> {
+    let identity = locked_disk::identity(disk)?;
+    let returned = std::fs::read_to_string(returned_file(disk))
+        .map(|text| Returned::parse(&text, &identity))
+        .unwrap_or_default();
+    Ok((returned, identity))
+}
+
+/// Remembers `returned` for the disk file `disk`.
+fn remember(disk: &Path, returned: &Returned, identity: &str) -> Result<(), String> {
+    let file = returned_file(disk);
+    std::fs::write(&file, returned.text(identity)).map_err(|e| {
+        format!(
+            "{} could not be written, so the next stop does the same again: {e}",
+            file.display()
+        )
+    })
+}
+
+/// Gives back the zeros in the unused inode tables of `disk`, which no VM has attached (see
+/// `dsa_host_core::disk::zero_ranges`), until `stop` is set. The file is opened so that nobody
+/// else can open it until this returns; while anything has it open, nothing is done.
+pub fn release_zeros(
+    disk: &Path,
+    known: Option<u64>,
+    stop: &AtomicBool,
+) -> Result<zero_ranges::Run, String> {
+    if stop.load(Ordering::Acquire) {
+        return Err("Android is starting".into());
+    }
+    let mut file = LockedDisk::open_to_change(disk)?;
+    let run = zero_ranges::release(&mut file, known, stop);
+    // The holes are on the disk before the run is remembered as finished.
+    file.flush()
+        .map_err(|e| format!("writing the disk file's holes: {e}"))?;
+    run
+}
+
+/// What a run over the unused inode tables came to, for the log.
+fn run_line(run: &zero_ranges::Run) -> String {
+    let mib = |bytes: u64| bytes >> 20;
+    format!(
+        "the unused inode tables are {} MiB, of which the file held {} MiB: {} MiB were zeros \
+         and {} MiB were not ({})",
+        mib(run.unused_bytes),
+        mib(run.held_bytes),
+        mib(run.zero_bytes),
+        mib(run.written_bytes),
+        match run.end {
+            zero_ranges::End::NothingNew => "nothing new since the last time, so not read",
+            zero_ranges::End::Finished => "all of it was read",
+            zero_ranges::End::Stopped => "stopped for Android, the next stop goes on",
+        }
+    )
+}
+
+/// Looks at the user's disk file `disk`, which no VM may have attached, and hands `say` how
+/// much of it [`release_zeros`] would give back and a digest of what the disk in it holds. The
+/// file is not changed. With `release`, it is given back too, remembered as a stop does, and
+/// the digest taken again, with the file held from the first digest to the last: one that
+/// differs is an error.
+pub fn check_disk(disk: &Path, release: bool, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    fn digest(file: &mut LockedDisk) -> Result<String, String> {
+        Ok(dsa_host_core::hex::encode(&zero_ranges::contents_digest(
+            file,
+        )?))
+    }
+    let never = AtomicBool::new(false);
+    let mut file = if release {
+        LockedDisk::open_to_change(disk)?
+    } else {
+        LockedDisk::open_to_read(disk)?
+    };
+    let held = held_bytes(disk)?;
+    say(&format!(
+        "{} is {} MiB long and takes {} MiB of its volume",
+        disk.display(),
+        file_bytes(disk)? >> 20,
+        held >> 20
+    ));
+    let measured = zero_ranges::measure(&mut file, &never)?;
+    say(&run_line(&measured));
+    let before = digest(&mut file)?;
+    say(&format!("contents: {before}"));
+    if !release {
+        return Ok(());
+    }
+    let run = zero_ranges::release(&mut file, None, &never)?;
+    file.flush()
+        .map_err(|e| format!("writing the disk file's holes: {e}"))?;
+    say(&format!("given back: {}", run_line(&run)));
+    let after = digest(&mut file)?;
+    say(&format!("contents: {after}"));
+    drop(file);
+    let held_after = held_bytes(disk)?;
+    say(&format!(
+        "it takes {} MiB of its volume (was {} MiB)",
+        held_after >> 20,
+        held >> 20
+    ));
+    if after != before {
+        return Err("the disk's contents changed".into());
+    }
+    let (returned, identity) = returned(disk)?;
+    remember(
+        disk,
+        &returned.after(held_after, false, Some(run.left())),
+        &identity,
+    )
+}
+
+/// The disks whose space is being given back after a stop, which a start waits for: the VM
+/// cannot open a disk being compacted.
 pub struct Compactions {
-    busy: Mutex<HashSet<PathBuf>>,
+    /// Each with the flag that ends what a start does not wait for.
+    busy: Mutex<HashMap<PathBuf, Arc<AtomicBool>>>,
     done: Condvar,
 }
 
@@ -598,66 +716,85 @@ impl Compactions {
     /// The service's one list.
     pub fn global() -> Arc<Compactions> {
         static ONE: OnceLock<Arc<Compactions>> = OnceLock::new();
-        Arc::clone(ONE.get_or_init(|| {
-            Arc::new(Compactions {
-                busy: Mutex::new(HashSet::new()),
-                done: Condvar::new(),
-            })
-        }))
+        Arc::clone(ONE.get_or_init(|| Arc::new(Compactions::new())))
     }
 
-    /// Waits until `disk` is not being compacted.
+    fn new() -> Compactions {
+        Compactions {
+            busy: Mutex::new(HashMap::new()),
+            done: Condvar::new(),
+        }
+    }
+
+    /// Waits until `disk` is the caller's: until a compaction of it has finished. What need
+    /// not finish is told to stop, and does within one read.
     pub fn wait(&self, disk: &Path) {
         let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-        while busy.contains(disk) {
+        while let Some(stop) = busy.get(disk) {
+            stop.store(true, Ordering::Release);
             busy = self.done.wait(busy).unwrap_or_else(|e| e.into_inner());
         }
     }
 
-    /// Compacts `disk`, which the VM has let go of, on a thread of its own when the host core
-    /// says it is worth it for a guest that last reported `guest` (see
-    /// `dsa_host_core::disk::space::compact_decision`), by what the file holds on its volume.
-    /// `root` is the user's own folder the disk is in, when it is in one: its folders are held
-    /// while the disk is compacted. The decision, and why a compaction did not run or failed,
-    /// go to the log either way.
+    /// Takes `disk`, and returns the flag [`Compactions::wait`] sets. `None` when it is taken.
+    fn begin(&self, disk: &Path) -> Option<Arc<AtomicBool>> {
+        let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if busy.contains_key(disk) {
+            return None;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        busy.insert(disk.to_path_buf(), Arc::clone(&stop));
+        Some(stop)
+    }
+
+    /// Gives back the space of `disk`, which the VM has let go of, on a thread of its own when
+    /// the host core says something can be given back for a guest that last reported `guest`
+    /// (see `dsa_host_core::disk::space::after_stop`), by what the file holds on its volume and
+    /// what earlier stops came to. `root` is the user's own folder the disk is in, when it is
+    /// in one: its folders are held meanwhile. What was decided, and why something was not done
+    /// or failed, go to the log.
     pub fn after_stop(
         self: &Arc<Self>,
         disk: &Path,
         root: Option<&Path>,
         guest: Option<GuestSpace>,
     ) {
-        let (length, held) = match file_bytes(disk).and_then(|l| Ok((l, held_bytes(disk)?))) {
+        let sizes = crate::service::guard_android_disk(root, disk).and_then(|_guard| {
+            let (returned, identity) = returned(disk)?;
+            Ok((file_bytes(disk)?, held_bytes(disk)?, returned, identity))
+        });
+        let (length, held, returned, identity) = match sizes {
             Ok(sizes) => sizes,
             Err(why) => {
                 eprintln!("disk: {why}; {} is not compacted", disk.display());
                 return;
             }
         };
-        let decision = space::compact_decision(held, guest.as_ref());
-        if !decision.compact {
+        let plan = space::after_stop(held, guest.as_ref(), &returned);
+        if plan.compact.compact {
+            eprintln!(
+                "disk: compacting {} ({} MiB long) after the stop: {}",
+                disk.display(),
+                length >> 20,
+                plan.compact.why
+            );
+        } else {
             eprintln!(
                 "disk: {} is not compacted after the stop: {}",
                 disk.display(),
-                decision.why
+                plan.compact.why
             );
-            return;
-        }
-        {
-            let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-            if !busy.insert(disk.to_path_buf()) {
-                eprintln!(
-                    "disk: {} is already being compacted; this stop leaves it to that",
-                    disk.display()
-                );
+            if !plan.tables {
                 return;
             }
         }
-        eprintln!(
-            "disk: compacting {} ({} MiB long) after the stop: {}",
-            disk.display(),
-            length >> 20,
-            decision.why
-        );
+        let Some(stop) = self.begin(disk) else {
+            eprintln!(
+                "disk: the space of {} is already being given back; this stop leaves it to that",
+                disk.display()
+            );
+            return;
+        };
         let this = Arc::clone(self);
         let disk = disk.to_path_buf();
         let root = root.map(Path::to_path_buf);
@@ -667,26 +804,10 @@ impl Compactions {
                 let disk = disk.clone();
                 let this = Arc::clone(&this);
                 move || {
-                    let started = std::time::Instant::now();
-                    let compacted = crate::service::guard_android_disk(root.as_deref(), &disk)
-                        .and_then(|_guard| compact(&disk))
-                        .and_then(|()| Ok((file_bytes(&disk)?, held_bytes(&disk)?)));
-                    match compacted {
-                        Ok((length_after, held_after)) => eprintln!(
-                            "disk: compacted {} in {:.1} s: it holds {} MiB of the volume (was \
-                             {} MiB) and is {} MiB long (was {} MiB)",
-                            disk.display(),
-                            started.elapsed().as_secs_f64(),
-                            held_after >> 20,
-                            held >> 20,
-                            length_after >> 20,
-                            length >> 20
-                        ),
-                        Err(why) => eprintln!(
-                            "disk: {} was not compacted: {why}; it keeps its size until the \
-                             next stop",
-                            disk.display()
-                        ),
+                    if let Err(why) =
+                        give_back(&disk, root.as_deref(), &plan, returned, &identity, &stop)
+                    {
+                        eprintln!("disk: {}: {why}", disk.display());
                     }
                     this.finish(&disk);
                 }
@@ -706,5 +827,97 @@ impl Compactions {
             .unwrap_or_else(|e| e.into_inner())
             .remove(disk);
         self.done.notify_all();
+    }
+}
+
+/// Does what `plan` says for `disk` and remembers what it came to: the compaction, then, unless
+/// `stop` is set, the zeros of the unused inode tables.
+fn give_back(
+    disk: &Path,
+    root: Option<&Path>,
+    plan: &space::AfterStop,
+    returned: Returned,
+    identity: &str,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let _guard = crate::service::guard_android_disk(root, disk)?;
+    let sizes = || Ok::<_, String>((file_bytes(disk)?, held_bytes(disk)?));
+    let log = |what: &str, started: std::time::Instant, (length, held): (u64, u64)| {
+        sizes().map(|(length_after, held_after)| {
+            eprintln!(
+                "disk: {what} {} in {:.1} s: it holds {} MiB of the volume (was {} MiB) and is \
+                 {} MiB long (was {} MiB)",
+                disk.display(),
+                started.elapsed().as_secs_f64(),
+                held_after >> 20,
+                held >> 20,
+                length_after >> 20,
+                length >> 20
+            );
+        })
+    };
+    let mut compacted = false;
+    if plan.compact.compact {
+        let before = sizes()?;
+        let started = std::time::Instant::now();
+        match compact(disk) {
+            Ok(()) => {
+                compacted = true;
+                log("compacted", started, before)?;
+            }
+            Err(why) => eprintln!(
+                "disk: {} was not compacted: {why}; it keeps its size until the next stop",
+                disk.display()
+            ),
+        }
+    }
+    let mut tables = None;
+    if plan.tables {
+        let before = sizes()?;
+        let started = std::time::Instant::now();
+        tables = Some(match release_zeros(disk, returned.tables_bytes, stop) {
+            Ok(run) => {
+                eprintln!("disk: {}: {}", disk.display(), run_line(&run));
+                if run.zero_bytes > 0 {
+                    log("gave back the zeros of", started, before)?;
+                }
+                run.left()
+            }
+            Err(why) => {
+                eprintln!(
+                    "disk: the unused inode tables of {} are left as they are until the next \
+                     stop: {why}",
+                    disk.display()
+                );
+                None
+            }
+        });
+    }
+    let (_, held) = sizes()?;
+    remember(disk, &returned.after(held, compacted, tables), identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nfr9_a_start_tells_what_it_does_not_wait_for_to_stop() {
+        let compactions = Arc::new(Compactions::new());
+        let disk = Path::new("android.vhdx");
+        let stop = compactions.begin(disk).unwrap();
+        assert!(compactions.begin(disk).is_none());
+        let start = std::thread::spawn({
+            let compactions = Arc::clone(&compactions);
+            move || compactions.wait(Path::new("android.vhdx"))
+        });
+        while !stop.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        assert!(!start.is_finished());
+        compactions.finish(disk);
+        start.join().unwrap();
+        // The next stop begins with a flag of its own.
+        assert!(!compactions.begin(disk).unwrap().load(Ordering::Acquire));
     }
 }

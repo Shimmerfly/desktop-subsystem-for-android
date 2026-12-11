@@ -27,6 +27,7 @@
 //!   android.vhdx                     the user's Android disk, which uninstalling keeps
 //!   android.image-version            the image version that disk holds, kept with it
 //!   android.fitted-size              the size its partition table was grown to, kept with it
+//!   android.returned-size            what giving its space back after a stop came to
 //!   apps\<package>\                  each app's own window program
 //!   notifications\                   the icons notifications show
 //!   logs\                            dsa-wm.log, dsa-app-window.log
@@ -332,13 +333,14 @@ impl UserRoot {
     }
 
     /// Whether uninstalling keeps the entry named `name` in this root: the Android disk and the
-    /// image version and size recorded with it, which is the user's data, and the sealed keys, without
+    /// image version and sizes recorded with it, which is the user's data, and the sealed keys, without
     /// which Android's keys on that disk and the backup folder could not be read again.
     pub fn kept_on_uninstall(name: &str) -> bool {
         let name = name.to_ascii_lowercase();
         name == "android.vhdx"
             || name == "android.image-version"
             || name == "android.fitted-size"
+            || name == "android.returned-size"
             || name == "keys"
     }
 }

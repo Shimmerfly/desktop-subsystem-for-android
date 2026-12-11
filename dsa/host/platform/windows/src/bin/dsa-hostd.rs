@@ -4,6 +4,11 @@
 //! dsa-hostd <config.json>          one VM, driven from standard input
 //! dsa-hostd serve <config.json>    the local API in the foreground, one VM per user
 //! dsa-hostd service <config.json>  the same, as a Windows service
+//! dsa-hostd disk-check <android.vhdx> [--release]
+//!                                  what the zeros in the disk file of a stopped Android take,
+//!                                  and a digest of the disk's contents, without changing the
+//!                                  file; with --release, gives the zeros back and checks the
+//!                                  contents did not change
 //! dsa-hostd remove-images <folder> removes the downloaded images (the uninstaller runs it)
 //! dsa-hostd remove-updates <folder> removes the downloaded setup files (the same)
 //! dsa-hostd remove-machine-data <folder> removes the settings, logs and tmp folder (the same)
@@ -97,6 +102,7 @@ mod windows_host {
     use dsa_transport::Listener;
 
     const USAGE: &str = "usage: dsa-hostd [serve | service] <config.json> | \
+                         dsa-hostd disk-check <android.vhdx> [--release] | \
                          dsa-hostd remove-images <folder> | dsa-hostd remove-updates <folder> | \
                          dsa-hostd remove-machine-data <folder> | dsa-hostd remove-user-data | \
                          dsa-hostd stop-programs <folder> | dsa-hostd start-window-managers | \
@@ -151,6 +157,10 @@ mod windows_host {
         match args.as_slice() {
             [mode, path] if mode == "serve" => serve_in_foreground(read_config(path)?),
             [mode, path] if mode == "service" => run_service(path.clone()),
+            [mode, path] if mode == "disk-check" => disk_check(path, false),
+            [mode, path, release] if mode == "disk-check" && release == "--release" => {
+                disk_check(path, true)
+            }
             [mode, path] if mode == "remove-images" => {
                 use dsa_host_windows::uninstall::{installer_folder, remove_downloaded_images};
                 remove_downloaded_images(&installer_folder(path))
@@ -225,6 +235,14 @@ mod windows_host {
             [path] if path != "serve" && path != "service" => one_vm(read_config(path)?),
             _ => Err(USAGE.into()),
         }
+    }
+
+    fn disk_check(disk: &str, release: bool) -> Result<(), String> {
+        dsa_host_windows::disk_return::check_disk(
+            std::path::Path::new(disk),
+            release,
+            &mut |line| println!("{line}"),
+        )
     }
 
     /// The installed configuration: `dsa-hostd.json` in the data folder the installer

@@ -7,7 +7,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use dsa_host_core::disk::space::FOLLOW_STEP;
-use dsa_host_windows::disk_return::{file_bytes, held_bytes, make_sparse, volume, VolumeWatch};
+use dsa_host_core::disk::zero_ranges::{self, test_image};
+use dsa_host_core::disk::{returned_file, space::Returned};
+use dsa_host_windows::disk_return::{
+    check_disk, file_bytes, held_bytes, make_sparse, release_zeros, volume, VolumeWatch,
+};
+use dsa_host_windows::locked_disk::{identity, LockedDisk};
 
 const MIB: u64 = 1 << 20;
 
@@ -38,6 +43,133 @@ fn nfr9_the_compaction_is_decided_by_what_a_sparse_file_holds_not_its_length() {
         held < 16 * MIB,
         "a sparse file holds {held} bytes for 1 MiB written"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A folder of this test's own, and in it a sparse disk file whose inode tables hold zeros
+/// that take space. `None` on a volume without sparse files.
+fn disk_with_zeros(test: &str) -> Option<(PathBuf, PathBuf)> {
+    let dir =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("android.vhdx");
+    std::fs::write(&file, []).unwrap();
+    if make_sparse(&file).is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return None;
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .write_all(&test_image::vhdx(&test_image::disk()))
+        .unwrap();
+    Some((dir, file))
+}
+
+#[test]
+fn nfr9_the_zeros_of_a_real_file_leave_the_volume_and_its_bytes_stay() {
+    let Some((dir, file)) = disk_with_zeros("zeros") else {
+        return;
+    };
+    let bytes = std::fs::read(&file).unwrap();
+    let held = held_bytes(&file).unwrap();
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let run = release_zeros(&file, None, &never).unwrap();
+    assert_eq!(run.zero_bytes, test_image::UNUSED);
+    let after = held_bytes(&file).unwrap();
+    assert!(
+        after + test_image::UNUSED <= held + MIB,
+        "{held} bytes became {after}"
+    );
+    assert!(std::fs::read(&file).unwrap() == bytes, "the bytes changed");
+    // What is a hole is not looked at again.
+    let again = release_zeros(&file, None, &never).unwrap();
+    assert_eq!((again.held_bytes, again.zero_bytes), (0, 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nfr9_a_disk_file_somebody_has_open_is_left_alone() {
+    let Some((dir, file)) = disk_with_zeros("zeros-open") else {
+        return;
+    };
+    let held = held_bytes(&file).unwrap();
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let reader = std::fs::File::open(&file).unwrap();
+    assert!(release_zeros(&file, None, &never).is_err());
+    drop(reader);
+    // Nor does a run change one once Android is starting.
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    assert!(release_zeros(&file, None, &stop).is_err());
+    assert_eq!(held_bytes(&file).unwrap(), held);
+    // While a run has it, nobody else opens it.
+    let locked = LockedDisk::open_to_change(&file).unwrap();
+    assert!(std::fs::File::open(&file).is_err());
+    drop(locked);
+    // Looking at it lets others read, and not write.
+    let locked = LockedDisk::open_to_read(&file).unwrap();
+    assert!(std::fs::OpenOptions::new().write(true).open(&file).is_err());
+    drop(locked);
+    // One that is not sparse is left alone.
+    let dense = dir.join("dense.vhdx");
+    std::fs::write(&dense, test_image::vhdx(&test_image::disk())).unwrap();
+    assert!(release_zeros(&dense, None, &never)
+        .unwrap_err()
+        .contains("sparse"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nfr9_a_disk_is_looked_at_without_changing_it_and_then_released() {
+    let Some((dir, file)) = disk_with_zeros("zeros-check") else {
+        return;
+    };
+    let held = held_bytes(&file).unwrap();
+    let mut said = Vec::new();
+    check_disk(&file, false, &mut |line| said.push(line.to_string())).unwrap();
+    assert_eq!(held_bytes(&file).unwrap(), held);
+    assert!(!returned_file(&file).exists());
+    let contents = said.last().unwrap().clone();
+    assert!(contents.starts_with("contents: "), "{contents}");
+    said.clear();
+    check_disk(&file, true, &mut |line| said.push(line.to_string())).unwrap();
+    assert_eq!(said.iter().filter(|line| **line == contents).count(), 2);
+    assert!(held_bytes(&file).unwrap() < held);
+    // Remembered for this file, as a stop remembers it, so the next stop does not look.
+    let text = std::fs::read_to_string(returned_file(&file)).unwrap();
+    let id = identity(&file).unwrap();
+    assert_eq!(Returned::parse(&text, &id).tables_bytes, Some(0));
+    // A copy brought back in its place is another file.
+    let copy = dir.join("copy.vhdx");
+    std::fs::copy(&file, &copy).unwrap();
+    std::fs::rename(&copy, &file).unwrap();
+    assert_ne!(identity(&file).unwrap(), id);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nfr9_a_disk_file_is_read_at_any_offset() {
+    use zero_ranges::DiskFile;
+    let Some((dir, file)) = disk_with_zeros("zeros-read") else {
+        return;
+    };
+    let bytes = std::fs::read(&file).unwrap();
+    let mut disk = LockedDisk::open_to_read(&file).unwrap();
+    let end = bytes.len();
+    for (at, len) in [
+        (0, 8),
+        (4095, 2),
+        (5 * 1024 * 1024 - 7, (2 << 20) + 13),
+        (end - 100, 100),
+    ] {
+        let mut read = vec![0u8; len];
+        disk.read_at(at as u64, &mut read).unwrap();
+        assert!(read == bytes[at..at + len], "{len} bytes at {at}");
+    }
+    assert!(disk.read_at(end as u64 - 4, &mut [0; 8]).is_err());
+    drop(disk);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -310,7 +310,9 @@ pub(crate) fn guard_android_disk(
     let partial = disk.with_extension("vhdx.new");
     // The record of the size the disk's partition table was fitted to.
     let fitted = dsa_host_core::disk::fitted_file(disk);
-    crate::safe_fs::guard_files(root, &[disk, &version, &partial, &fitted])
+    // What giving the disk's space back after a stop came to.
+    let returned = dsa_host_core::disk::returned_file(disk);
+    crate::safe_fs::guard_files(root, &[disk, &version, &partial, &fitted, &returned])
 }
 
 /// The user's Android: their data disk, VM and session, created on their first request.
