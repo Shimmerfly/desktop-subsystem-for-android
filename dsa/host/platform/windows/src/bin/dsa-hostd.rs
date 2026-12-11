@@ -4,11 +4,13 @@
 //! dsa-hostd <config.json>          one VM, driven from standard input
 //! dsa-hostd serve <config.json>    the local API in the foreground, one VM per user
 //! dsa-hostd service <config.json>  the same, as a Windows service
-//! dsa-hostd disk-check <android.vhdx> [--release]
+//! dsa-hostd disk-check <android.vhdx> [--release | --compact]
 //!                                  what the zeros in the disk file of a stopped Android take,
-//!                                  and a digest of the disk's contents, without changing the
-//!                                  file; with --release, gives the zeros back and checks the
-//!                                  contents did not change
+//!                                  and digests of the file and of the disk's contents, without
+//!                                  changing the file; with --release, gives the zeros back and
+//!                                  checks nothing changed; with --compact, for a copy of a
+//!                                  disk only, compacts it as a stop does, says what it takes
+//!                                  before and after, and checks the contents did not change
 //! dsa-hostd remove-images <folder> removes the downloaded images (the uninstaller runs it)
 //! dsa-hostd remove-updates <folder> removes the downloaded setup files (the same)
 //! dsa-hostd remove-machine-data <folder> removes the settings, logs and tmp folder (the same)
@@ -94,6 +96,7 @@ mod windows_host {
     use dsa_host_core::session::{Session, SessionState};
     use dsa_host_windows::account::current_user_sid;
     use dsa_host_windows::android_vm::AndroidVmLauncher;
+    use dsa_host_windows::disk_return::DiskCheck;
     use dsa_host_windows::guid::Guid;
     use dsa_host_windows::host_config::{expand_locations, HostConfig};
     use dsa_host_windows::hvsocket::HvSocketListener;
@@ -102,7 +105,7 @@ mod windows_host {
     use dsa_transport::Listener;
 
     const USAGE: &str = "usage: dsa-hostd [serve | service] <config.json> | \
-                         dsa-hostd disk-check <android.vhdx> [--release] | \
+                         dsa-hostd disk-check <android.vhdx> [--release | --compact] | \
                          dsa-hostd remove-images <folder> | dsa-hostd remove-updates <folder> | \
                          dsa-hostd remove-machine-data <folder> | dsa-hostd remove-user-data | \
                          dsa-hostd stop-programs <folder> | dsa-hostd start-window-managers | \
@@ -157,9 +160,12 @@ mod windows_host {
         match args.as_slice() {
             [mode, path] if mode == "serve" => serve_in_foreground(read_config(path)?),
             [mode, path] if mode == "service" => run_service(path.clone()),
-            [mode, path] if mode == "disk-check" => disk_check(path, false),
-            [mode, path, release] if mode == "disk-check" && release == "--release" => {
-                disk_check(path, true)
+            [mode, path] if mode == "disk-check" => disk_check(path, DiskCheck::Look),
+            [mode, path, what] if mode == "disk-check" && what == "--release" => {
+                disk_check(path, DiskCheck::Release)
+            }
+            [mode, path, what] if mode == "disk-check" && what == "--compact" => {
+                disk_check(path, DiskCheck::Compact)
             }
             [mode, path] if mode == "remove-images" => {
                 use dsa_host_windows::uninstall::{installer_folder, remove_downloaded_images};
@@ -237,12 +243,10 @@ mod windows_host {
         }
     }
 
-    fn disk_check(disk: &str, release: bool) -> Result<(), String> {
-        dsa_host_windows::disk_return::check_disk(
-            std::path::Path::new(disk),
-            release,
-            &mut |line| println!("{line}"),
-        )
+    fn disk_check(disk: &str, what: DiskCheck) -> Result<(), String> {
+        dsa_host_windows::disk_return::check_disk(std::path::Path::new(disk), what, &mut |line| {
+            println!("{line}")
+        })
     }
 
     /// The installed configuration: `dsa-hostd.json` in the data folder the installer

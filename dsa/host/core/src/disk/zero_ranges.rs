@@ -158,7 +158,8 @@ impl Run {
 
 /// Releases the zeros of the unused inode tables in `file`, unless the file holds no more of
 /// those tables than `known`, what the last finished run left. Ends early, with what was
-/// released released, soon after `stop` is set: within one read of a mebibyte.
+/// released released, once `stop` is set: after the read of a mebibyte it is in, or of the
+/// tables that say where to look.
 ///
 /// An error says why the file was left alone, or where the run ended. The file reads the same
 /// either way.
@@ -346,6 +347,23 @@ pub fn contents_digest(file: &mut dyn DiskFile) -> Result<[u8; 32], String> {
                 }
             }
         }
+    }
+    Ok(digest.finalize().into())
+}
+
+/// The SHA-256 of `file` itself, every byte of it, as any other tool computes it: the same
+/// before and after [`release`], whatever this understands of the file. A compaction changes
+/// it; [`contents_digest`] is for that.
+pub fn file_digest(file: &mut dyn DiskFile) -> Result<[u8; 32], String> {
+    let mut digest = Sha256::new();
+    let mut buf = vec![0u8; CHUNK as usize];
+    let mut at = 0;
+    while at < file.len() {
+        let part = &mut buf[..(file.len() - at).min(CHUNK) as usize];
+        file.read_at(at, part)
+            .map_err(|e| format!("reading the file at {at}: {e}"))?;
+        digest.update(&*part);
+        at += part.len() as u64;
     }
     Ok(digest.finalize().into())
 }

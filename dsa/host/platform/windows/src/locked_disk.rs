@@ -12,7 +12,7 @@ use std::path::Path;
 
 use dsa_host_core::disk::zero_ranges::{DiskFile, ZeroRange};
 
-use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, HANDLE};
+use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SHARING_VIOLATION, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_ATTRIBUTE_SPARSE_FILE, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -97,7 +97,13 @@ impl LockedDisk {
             .share_mode(if write { 0 } else { FILE_SHARE_READ })
             .custom_flags(FILE_FLAG_NO_BUFFERING | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
-            .map_err(|e| format!("{} could not be opened for this alone: {e}", path.display()))?;
+            .map_err(|e| match e.raw_os_error() {
+                Some(code) if code == ERROR_SHARING_VIOLATION as i32 => format!(
+                    "{} is in use: Android is running from it, or another program has it open",
+                    path.display()
+                ),
+                _ => format!("{} could not be opened: {e}", path.display()),
+            })?;
         let metadata = file
             .metadata()
             .map_err(|e| format!("reading {}: {e}", path.display()))?;

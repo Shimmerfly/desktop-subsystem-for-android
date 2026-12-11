@@ -10,7 +10,7 @@ use dsa_host_core::disk::space::FOLLOW_STEP;
 use dsa_host_core::disk::zero_ranges::{self, test_image};
 use dsa_host_core::disk::{returned_file, space::Returned};
 use dsa_host_windows::disk_return::{
-    check_disk, file_bytes, held_bytes, make_sparse, release_zeros, volume, VolumeWatch,
+    check_disk, file_bytes, held_bytes, make_sparse, release_zeros, volume, DiskCheck, VolumeWatch,
 };
 use dsa_host_windows::locked_disk::{identity, LockedDisk};
 
@@ -128,14 +128,23 @@ fn nfr9_a_disk_is_looked_at_without_changing_it_and_then_released() {
     };
     let held = held_bytes(&file).unwrap();
     let mut said = Vec::new();
-    check_disk(&file, false, &mut |line| said.push(line.to_string())).unwrap();
+    check_disk(&file, DiskCheck::Look, &mut |line| {
+        said.push(line.to_string())
+    })
+    .unwrap();
     assert_eq!(held_bytes(&file).unwrap(), held);
     assert!(!returned_file(&file).exists());
     let contents = said.last().unwrap().clone();
     assert!(contents.starts_with("contents: "), "{contents}");
     said.clear();
-    check_disk(&file, true, &mut |line| said.push(line.to_string())).unwrap();
+    check_disk(&file, DiskCheck::Release, &mut |line| {
+        said.push(line.to_string())
+    })
+    .unwrap();
     assert_eq!(said.iter().filter(|line| **line == contents).count(), 2);
+    // So is the digest of the file itself, every byte of it.
+    let files: Vec<_> = said.iter().filter(|l| l.starts_with("file: ")).collect();
+    assert!(files.len() == 2 && files[0] == files[1], "{said:?}");
     assert!(held_bytes(&file).unwrap() < held);
     // Remembered for this file, as a stop remembers it, so the next stop does not look.
     let text = std::fs::read_to_string(returned_file(&file)).unwrap();
@@ -146,6 +155,67 @@ fn nfr9_a_disk_is_looked_at_without_changing_it_and_then_released() {
     std::fs::copy(&file, &copy).unwrap();
     std::fs::rename(&copy, &file).unwrap();
     assert_ne!(identity(&file).unwrap(), id);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nfr9_a_disk_in_use_is_not_looked_at_and_says_so() {
+    let Some((dir, file)) = disk_with_zeros("zeros-in-use") else {
+        return;
+    };
+    // As a running Android has it.
+    let running = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&file)
+        .unwrap();
+    for check in [DiskCheck::Look, DiskCheck::Release, DiskCheck::Compact] {
+        let why = check_disk(&file, check, &mut |line| panic!("said {line}")).unwrap_err();
+        assert!(why.contains("Android is running"), "{why}");
+    }
+    drop(running);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nfr9_only_a_copy_of_a_disk_is_compacted_to_measure_it() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("compact-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("copy.vhdx");
+    dsa_host_windows::user_disk::prepare_user_data_disk(&file, 1).unwrap();
+    let mut said = Vec::new();
+    check_disk(&file, DiskCheck::Compact, &mut |l| said.push(l.to_string())).unwrap();
+    assert!(
+        said.iter().any(|l| l.starts_with("it takes ")),
+        "what it takes before and after: {said:?}"
+    );
+    let contents: Vec<_> = said
+        .iter()
+        .filter(|l| l.starts_with("contents: "))
+        .collect();
+    assert!(
+        contents.len() == 2 && contents[0] == contents[1],
+        "{said:?}"
+    );
+    // A user's own disk: by the records a start keeps beside it, and by where it is.
+    let before = std::fs::read(&file).unwrap();
+    let refused = |disk: &std::path::Path| {
+        let why = check_disk(disk, DiskCheck::Compact, &mut |_| {}).unwrap_err();
+        assert!(why.contains("only a copy"), "{why}");
+    };
+    for record in ["image-version", "fitted-size"] {
+        let record = file.with_extension(record);
+        std::fs::write(&record, "1").unwrap();
+        refused(&file);
+        std::fs::remove_file(&record).unwrap();
+    }
+    let home = dir.join("DSA");
+    std::fs::create_dir(&home).unwrap();
+    let theirs = home.join("android.vhdx");
+    std::fs::rename(&file, &theirs).unwrap();
+    refused(&theirs);
+    assert!(std::fs::read(&theirs).unwrap() == before);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

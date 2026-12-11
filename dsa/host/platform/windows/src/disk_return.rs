@@ -30,7 +30,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 use dsa_host_core::disk::space::{self, GuestSpace, HostVolume, Returned};
-use dsa_host_core::disk::{fit_data_disk, fitted_sizes, returned_file, zero_ranges};
+use dsa_host_core::disk::{
+    fit_data_disk, fitted_file, fitted_sizes, returned_file, version_file, zero_ranges,
+};
 
 use windows_sys::Win32::Foundation::{CloseHandle, SetLastError, ERROR_SUCCESS, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -648,23 +650,57 @@ fn run_line(run: &zero_ranges::Run) -> String {
     )
 }
 
-/// Looks at the user's disk file `disk`, which no VM may have attached, and hands `say` how
-/// much of it [`release_zeros`] would give back and a digest of what the disk in it holds. The
-/// file is not changed. With `release`, it is given back too, remembered as a stop does, and
-/// the digest taken again, with the file held from the first digest to the last: one that
-/// differs is an error.
-pub fn check_disk(disk: &Path, release: bool, say: &mut dyn FnMut(&str)) -> Result<(), String> {
-    fn digest(file: &mut LockedDisk) -> Result<String, String> {
+/// What [`check_disk`] does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskCheck {
+    /// Looks, and changes nothing.
+    Look,
+    /// Gives the zeros of the unused inode tables back ([`release_zeros`]).
+    Release,
+    /// Compacts the file ([`compact`]). For a copy of a disk: a user's own is refused.
+    Compact,
+}
+
+/// Looks at the disk file `disk`, which nothing may have open, such as a running Android, and
+/// hands `say` how much of it [`release_zeros`] would give back, and digests of the file and of
+/// what the disk in it holds. Then does what `check` says and takes the digests again: ones
+/// that differ are an error. A release is remembered as a stop remembers it, and the file is
+/// held from the first digest to the last. A compaction moves the file's bytes, so only the
+/// contents are compared, and Windows opens the file for it, so others may then too.
+pub fn check_disk(disk: &Path, check: DiskCheck, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    fn file_digest(file: &mut LockedDisk) -> Result<String, String> {
+        Ok(dsa_host_core::hex::encode(&zero_ranges::file_digest(file)?))
+    }
+    fn contents_digest(file: &mut LockedDisk) -> Result<String, String> {
         Ok(dsa_host_core::hex::encode(&zero_ranges::contents_digest(
             file,
         )?))
     }
+    let absolute = std::path::absolute(disk).map_err(|e| format!("{}: {e}", disk.display()))?;
+    let disk = absolute.as_path();
+    let _guard = match check {
+        DiskCheck::Look => Vec::new(),
+        DiskCheck::Release => {
+            let folder = disk
+                .parent()
+                .ok_or_else(|| format!("{} has no folder", disk.display()))?;
+            crate::safe_fs::guard_files(folder, &[disk, &returned_file(disk)])?
+        }
+        DiskCheck::Compact => {
+            refuse_a_users_disk(disk)?;
+            Vec::new()
+        }
+    };
     let never = AtomicBool::new(false);
-    let mut file = if release {
+    let mut file = if check == DiskCheck::Release {
         LockedDisk::open_to_change(disk)?
     } else {
         LockedDisk::open_to_read(disk)?
     };
+    say(
+        "Android cannot start from this disk until this ends. Ctrl+C ends it at any time, and \
+         the disk holds the same either way.",
+    );
     let held = held_bytes(disk)?;
     say(&format!(
         "{} is {} MiB long and takes {} MiB of its volume",
@@ -672,39 +708,99 @@ pub fn check_disk(disk: &Path, release: bool, say: &mut dyn FnMut(&str)) -> Resu
         file_bytes(disk)? >> 20,
         held >> 20
     ));
-    let measured = zero_ranges::measure(&mut file, &never)?;
-    say(&run_line(&measured));
-    let before = digest(&mut file)?;
-    say(&format!("contents: {before}"));
-    if !release {
-        return Ok(());
+    // The file's first: it needs nothing of the disk in it to be understood.
+    let file_before = file_digest(&mut file)?;
+    say(&format!("file: {file_before}"));
+    let measured = zero_ranges::measure(&mut file, &never);
+    match &measured {
+        Ok(run) => say(&run_line(run)),
+        Err(why) => say(&format!("its unused inode tables are left alone: {why}")),
     }
-    let run = zero_ranges::release(&mut file, None, &never)?;
-    file.flush()
-        .map_err(|e| format!("writing the disk file's holes: {e}"))?;
-    say(&format!("given back: {}", run_line(&run)));
-    let after = digest(&mut file)?;
-    say(&format!("contents: {after}"));
-    drop(file);
-    let held_after = held_bytes(disk)?;
-    say(&format!(
-        "it takes {} MiB of its volume (was {} MiB)",
-        held_after >> 20,
-        held >> 20
-    ));
-    if after != before {
-        return Err("the disk's contents changed".into());
+    let contents_before = contents_digest(&mut file)?;
+    say(&format!("contents: {contents_before}"));
+    let takes_now = |say: &mut dyn FnMut(&str)| {
+        held_bytes(disk).inspect(|now| {
+            say(&format!(
+                "it takes {} MiB of its volume (was {} MiB)",
+                now >> 20,
+                held >> 20
+            ))
+        })
+    };
+    match check {
+        DiskCheck::Look => measured.map(|_| ()),
+        DiskCheck::Release => {
+            let run = zero_ranges::release(&mut file, None, &never)?;
+            file.flush()
+                .map_err(|e| format!("writing the disk file's holes: {e}"))?;
+            say(&format!("given back: {}", run_line(&run)));
+            let file_after = file_digest(&mut file)?;
+            say(&format!("file: {file_after}"));
+            let contents_after = contents_digest(&mut file)?;
+            say(&format!("contents: {contents_after}"));
+            drop(file);
+            let now = takes_now(say)?;
+            if file_after != file_before || contents_after != contents_before {
+                return Err("the disk changed".into());
+            }
+            let (returned, identity) = returned(disk)?;
+            remember(
+                disk,
+                &returned.after(now, false, Some(run.left())),
+                &identity,
+            )
+        }
+        DiskCheck::Compact => {
+            drop(file);
+            let started = std::time::Instant::now();
+            compact(disk)?;
+            say(&format!(
+                "compacted in {:.1} s: it is {} MiB long",
+                started.elapsed().as_secs_f64(),
+                file_bytes(disk)? >> 20
+            ));
+            takes_now(say)?;
+            let mut file = LockedDisk::open_to_read(disk)?;
+            // Whether the compaction filled holes with zeros again.
+            if let Ok(run) = zero_ranges::measure(&mut file, &never) {
+                say(&run_line(&run));
+            }
+            let contents_after = contents_digest(&mut file)?;
+            say(&format!("contents: {contents_after}"));
+            if contents_after != contents_before {
+                return Err("the disk's contents changed".into());
+            }
+            Ok(())
+        }
     }
-    let (returned, identity) = returned(disk)?;
-    remember(
-        disk,
-        &returned.after(held_after, false, Some(run.left())),
-        &identity,
-    )
 }
 
-/// The disks whose space is being given back after a stop, which a start waits for: the VM
-/// cannot open a disk being compacted.
+/// Refuses `disk` when it is one a user's Android starts from, rather than a copy: it has that
+/// file's name in its folder, it has the records a start keeps beside it, or it is the same
+/// file by another name.
+fn refuse_a_users_disk(disk: &Path) -> Result<(), String> {
+    crate::safe_fs::check_plain_file(disk)?;
+    let in_its_place = disk.file_name().is_some_and(|name| {
+        name.eq_ignore_ascii_case("android.vhdx")
+            && disk
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|folder| folder.eq_ignore_ascii_case("DSA"))
+    });
+    let records = [version_file(disk), fitted_file(disk)];
+    if in_its_place || records.iter().any(|record| record.exists()) {
+        return Err(format!(
+            "{} is the disk of a user's Android. This compacts only a copy of one: copy the \
+             .vhdx file alone to another folder, as a sparse file (robocopy /sparse:y), and \
+             name that",
+            disk.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The disks whose space is being given back after a stop, which a start waits for: nothing
+/// can open a disk meanwhile.
 pub struct Compactions {
     list: Mutex<Works>,
     done: Condvar,

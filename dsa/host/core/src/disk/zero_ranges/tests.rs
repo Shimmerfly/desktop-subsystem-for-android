@@ -168,6 +168,18 @@ fn nfr9_the_contents_digest_follows_what_the_disk_holds_not_the_file() {
     assert_ne!(before, digest(&disk, VHDX_BLOCK));
 }
 
+#[test]
+fn nfr9_the_file_digest_is_of_every_byte() {
+    // Not a whole number of reads long, and no disk at all.
+    let bytes: Vec<u8> = (0..CHUNK as usize + 12345).map(|i| i as u8).collect();
+    let whole: [u8; 32] = Sha256::digest(&bytes).into();
+    assert_eq!(file_digest(&mut memory(bytes)).unwrap(), whole);
+    let mut file = memory(super::test_image::vhdx(&disk()));
+    let before = file_digest(&mut file).unwrap();
+    go(&mut file, None).unwrap();
+    assert_eq!(file_digest(&mut file).unwrap(), before);
+}
+
 fn bat(file: &mut [u8], block: usize, entry: u64) {
     file[BAT_AT + block * 8..][..8].copy_from_slice(&entry.to_le_bytes());
 }
