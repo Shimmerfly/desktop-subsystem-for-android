@@ -243,7 +243,7 @@ impl StreamSocket for PipeStream {
     }
 
     /// A second handle on the same pipe, with its own event, so one thread can write while
-    /// another waits in a read. The peer reads end of stream once every handle is closed.
+    /// another waits in a read. The closer ends what waits on either. The peer reads end of stream once every handle is closed.
     fn try_clone(&self) -> io::Result<PipeStream> {
         let handle = match &self.handle {
             Some(handle) => handle.0,
@@ -265,7 +265,7 @@ impl StreamSocket for PipeStream {
         if duplicated == 0 {
             return Err(last_error());
         }
-        PipeStream::new(OwnedHandle(copy))
+        PipeStream::with_stop(OwnedHandle(copy), Arc::clone(&self.stop))
     }
 
     /// Sets the stream's own stop event, which the read waiting on it wakes for at once.
