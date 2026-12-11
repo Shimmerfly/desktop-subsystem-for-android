@@ -920,6 +920,9 @@ PROTOBUF_CONSTEXPR GuestMemoryPressure::GuestMemoryPressure(
     /*decltype(_impl_.mem_total_kb_)*/uint64_t{0u}
   , /*decltype(_impl_.mem_available_kb_)*/uint64_t{0u}
   , /*decltype(_impl_.stall_centipercent_)*/0u
+  , /*decltype(_impl_.reason_)*/0
+  , /*decltype(_impl_.given_back_kb_)*/uint64_t{0u}
+  , /*decltype(_impl_.stalled_)*/false
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct GuestMemoryPressureDefaultTypeInternal {
   PROTOBUF_CONSTEXPR GuestMemoryPressureDefaultTypeInternal()
@@ -5441,6 +5444,81 @@ bool ImeInputKind_Parse(
       ImeInputKind_entries, 13, name, &int_value);
   if (success) {
     *value = static_cast<ImeInputKind>(int_value);
+  }
+  return success;
+}
+bool MemoryReportReason_IsValid(int value) {
+  switch (value) {
+    case 0:
+    case 1:
+    case 2:
+    case 3:
+    case 4:
+    case 5:
+    case 6:
+    case 7:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static ::PROTOBUF_NAMESPACE_ID::internal::ExplicitlyConstructed<std::string> MemoryReportReason_strings[8] = {};
+
+static const char MemoryReportReason_names[] =
+  "MEMORY_REPORT_REASON_APP_EXIT"
+  "MEMORY_REPORT_REASON_PAGEOUT"
+  "MEMORY_REPORT_REASON_RECLAIM"
+  "MEMORY_REPORT_REASON_STALL"
+  "MEMORY_REPORT_REASON_STALL_ENDED"
+  "MEMORY_REPORT_REASON_STARTED"
+  "MEMORY_REPORT_REASON_UNSPECIFIED"
+  "MEMORY_REPORT_REASON_WRITEBACK";
+
+static const ::PROTOBUF_NAMESPACE_ID::internal::EnumEntry MemoryReportReason_entries[] = {
+  { {MemoryReportReason_names + 0, 29}, 5 },
+  { {MemoryReportReason_names + 29, 28}, 6 },
+  { {MemoryReportReason_names + 57, 28}, 4 },
+  { {MemoryReportReason_names + 85, 26}, 2 },
+  { {MemoryReportReason_names + 111, 32}, 3 },
+  { {MemoryReportReason_names + 143, 28}, 1 },
+  { {MemoryReportReason_names + 171, 32}, 0 },
+  { {MemoryReportReason_names + 203, 30}, 7 },
+};
+
+static const int MemoryReportReason_entries_by_number[] = {
+  6, // 0 -> MEMORY_REPORT_REASON_UNSPECIFIED
+  5, // 1 -> MEMORY_REPORT_REASON_STARTED
+  3, // 2 -> MEMORY_REPORT_REASON_STALL
+  4, // 3 -> MEMORY_REPORT_REASON_STALL_ENDED
+  2, // 4 -> MEMORY_REPORT_REASON_RECLAIM
+  0, // 5 -> MEMORY_REPORT_REASON_APP_EXIT
+  1, // 6 -> MEMORY_REPORT_REASON_PAGEOUT
+  7, // 7 -> MEMORY_REPORT_REASON_WRITEBACK
+};
+
+const std::string& MemoryReportReason_Name(
+    MemoryReportReason value) {
+  static const bool dummy =
+      ::PROTOBUF_NAMESPACE_ID::internal::InitializeEnumStrings(
+          MemoryReportReason_entries,
+          MemoryReportReason_entries_by_number,
+          8, MemoryReportReason_strings);
+  (void) dummy;
+  int idx = ::PROTOBUF_NAMESPACE_ID::internal::LookUpEnumName(
+      MemoryReportReason_entries,
+      MemoryReportReason_entries_by_number,
+      8, value);
+  return idx == -1 ? ::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString() :
+                     MemoryReportReason_strings[idx].get();
+}
+bool MemoryReportReason_Parse(
+    ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, MemoryReportReason* value) {
+  int int_value;
+  bool success = ::PROTOBUF_NAMESPACE_ID::internal::LookUpEnumValue(
+      MemoryReportReason_entries, 8, name, &int_value);
+  if (success) {
+    *value = static_cast<MemoryReportReason>(int_value);
   }
   return success;
 }
@@ -23537,12 +23615,15 @@ GuestMemoryPressure::GuestMemoryPressure(const GuestMemoryPressure& from)
       decltype(_impl_.mem_total_kb_){}
     , decltype(_impl_.mem_available_kb_){}
     , decltype(_impl_.stall_centipercent_){}
+    , decltype(_impl_.reason_){}
+    , decltype(_impl_.given_back_kb_){}
+    , decltype(_impl_.stalled_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
   ::memcpy(&_impl_.mem_total_kb_, &from._impl_.mem_total_kb_,
-    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.stall_centipercent_) -
-    reinterpret_cast<char*>(&_impl_.mem_total_kb_)) + sizeof(_impl_.stall_centipercent_));
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.stalled_) -
+    reinterpret_cast<char*>(&_impl_.mem_total_kb_)) + sizeof(_impl_.stalled_));
   // @@protoc_insertion_point(copy_constructor:dsa.control.v1.GuestMemoryPressure)
 }
 
@@ -23554,6 +23635,9 @@ inline void GuestMemoryPressure::SharedCtor(
       decltype(_impl_.mem_total_kb_){uint64_t{0u}}
     , decltype(_impl_.mem_available_kb_){uint64_t{0u}}
     , decltype(_impl_.stall_centipercent_){0u}
+    , decltype(_impl_.reason_){0}
+    , decltype(_impl_.given_back_kb_){uint64_t{0u}}
+    , decltype(_impl_.stalled_){false}
     , /*decltype(_impl_._cached_size_)*/{}
   };
 }
@@ -23582,8 +23666,8 @@ void GuestMemoryPressure::Clear() {
   (void) cached_has_bits;
 
   ::memset(&_impl_.mem_total_kb_, 0, static_cast<size_t>(
-      reinterpret_cast<char*>(&_impl_.stall_centipercent_) -
-      reinterpret_cast<char*>(&_impl_.mem_total_kb_)) + sizeof(_impl_.stall_centipercent_));
+      reinterpret_cast<char*>(&_impl_.stalled_) -
+      reinterpret_cast<char*>(&_impl_.mem_total_kb_)) + sizeof(_impl_.stalled_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -23613,6 +23697,31 @@ const char* GuestMemoryPressure::_InternalParse(const char* ptr, ::_pbi::ParseCo
       case 3:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 24)) {
           _impl_.stall_centipercent_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .dsa.control.v1.MemoryReportReason reason = 4;
+      case 4:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 32)) {
+          uint64_t val = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+          _internal_set_reason(static_cast<::dsa::control::v1::MemoryReportReason>(val));
+        } else
+          goto handle_unusual;
+        continue;
+      // uint64 given_back_kb = 5;
+      case 5:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 40)) {
+          _impl_.given_back_kb_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // bool stalled = 6;
+      case 6:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 48)) {
+          _impl_.stalled_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -23664,6 +23773,25 @@ uint8_t* GuestMemoryPressure::_InternalSerialize(
     target = ::_pbi::WireFormatLite::WriteUInt32ToArray(3, this->_internal_stall_centipercent(), target);
   }
 
+  // .dsa.control.v1.MemoryReportReason reason = 4;
+  if (this->_internal_reason() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteEnumToArray(
+      4, this->_internal_reason(), target);
+  }
+
+  // uint64 given_back_kb = 5;
+  if (this->_internal_given_back_kb() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt64ToArray(5, this->_internal_given_back_kb(), target);
+  }
+
+  // bool stalled = 6;
+  if (this->_internal_stalled() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteBoolToArray(6, this->_internal_stalled(), target);
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -23693,6 +23821,22 @@ size_t GuestMemoryPressure::ByteSizeLong() const {
   // uint32 stall_centipercent = 3;
   if (this->_internal_stall_centipercent() != 0) {
     total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_stall_centipercent());
+  }
+
+  // .dsa.control.v1.MemoryReportReason reason = 4;
+  if (this->_internal_reason() != 0) {
+    total_size += 1 +
+      ::_pbi::WireFormatLite::EnumSize(this->_internal_reason());
+  }
+
+  // uint64 given_back_kb = 5;
+  if (this->_internal_given_back_kb() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(this->_internal_given_back_kb());
+  }
+
+  // bool stalled = 6;
+  if (this->_internal_stalled() != 0) {
+    total_size += 1 + 1;
   }
 
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
@@ -23725,6 +23869,15 @@ void GuestMemoryPressure::MergeFrom(const GuestMemoryPressure& from) {
   if (from._internal_stall_centipercent() != 0) {
     _this->_internal_set_stall_centipercent(from._internal_stall_centipercent());
   }
+  if (from._internal_reason() != 0) {
+    _this->_internal_set_reason(from._internal_reason());
+  }
+  if (from._internal_given_back_kb() != 0) {
+    _this->_internal_set_given_back_kb(from._internal_given_back_kb());
+  }
+  if (from._internal_stalled() != 0) {
+    _this->_internal_set_stalled(from._internal_stalled());
+  }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
 
@@ -23743,8 +23896,8 @@ void GuestMemoryPressure::InternalSwap(GuestMemoryPressure* other) {
   using std::swap;
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(GuestMemoryPressure, _impl_.stall_centipercent_)
-      + sizeof(GuestMemoryPressure::_impl_.stall_centipercent_)
+      PROTOBUF_FIELD_OFFSET(GuestMemoryPressure, _impl_.stalled_)
+      + sizeof(GuestMemoryPressure::_impl_.stalled_)
       - PROTOBUF_FIELD_OFFSET(GuestMemoryPressure, _impl_.mem_total_kb_)>(
           reinterpret_cast<char*>(&_impl_.mem_total_kb_),
           reinterpret_cast<char*>(&other->_impl_.mem_total_kb_));

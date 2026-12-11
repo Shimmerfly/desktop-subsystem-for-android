@@ -7,8 +7,9 @@ package io.github.thisisthepy.dsa.control.v1;
  * <pre>
  * Guest to host, from the control daemon: how much memory the guest has and how hard it
  * works to find more. The host grows the VM's memory by hot-adding it when the guest runs
- * short, and gives it back when the guest no longer needs it. Sent every few seconds while
- * the guest is short, and at least every 30 seconds otherwise.
+ * short, and gives it back when the guest no longer needs it. Sent when the
+ * daemon starts, when tasks begin to wait on memory and while they do, when they cease to, and
+ * when memory came free (MemoryReportReason).
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.GuestMemoryPressure}
@@ -113,6 +114,156 @@ public  final class GuestMemoryPressure extends
     stallCentipercent_ = 0;
   }
 
+  public static final int REASON_FIELD_NUMBER = 4;
+  private int reason_;
+  /**
+   * <pre>
+   * Why the guest reports its memory now.
+   * </pre>
+   *
+   * <code>.dsa.control.v1.MemoryReportReason reason = 4;</code>
+   * @return The enum numeric value on the wire for reason.
+   */
+  @java.lang.Override
+  public int getReasonValue() {
+    return reason_;
+  }
+  /**
+   * <pre>
+   * Why the guest reports its memory now.
+   * </pre>
+   *
+   * <code>.dsa.control.v1.MemoryReportReason reason = 4;</code>
+   * @return The reason.
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.MemoryReportReason getReason() {
+    io.github.thisisthepy.dsa.control.v1.MemoryReportReason result = io.github.thisisthepy.dsa.control.v1.MemoryReportReason.forNumber(reason_);
+    return result == null ? io.github.thisisthepy.dsa.control.v1.MemoryReportReason.UNRECOGNIZED : result;
+  }
+  /**
+   * <pre>
+   * Why the guest reports its memory now.
+   * </pre>
+   *
+   * <code>.dsa.control.v1.MemoryReportReason reason = 4;</code>
+   * @param value The enum numeric value on the wire for reason to set.
+   */
+  private void setReasonValue(int value) {
+      reason_ = value;
+  }
+  /**
+   * <pre>
+   * Why the guest reports its memory now.
+   * </pre>
+   *
+   * <code>.dsa.control.v1.MemoryReportReason reason = 4;</code>
+   * @param value The reason to set.
+   */
+  private void setReason(io.github.thisisthepy.dsa.control.v1.MemoryReportReason value) {
+    reason_ = value.getNumber();
+    
+  }
+  /**
+   * <pre>
+   * Why the guest reports its memory now.
+   * </pre>
+   *
+   * <code>.dsa.control.v1.MemoryReportReason reason = 4;</code>
+   */
+  private void clearReason() {
+    
+    reason_ = 0;
+  }
+
+  public static final int GIVEN_BACK_KB_FIELD_NUMBER = 5;
+  private long givenBackKb_;
+  /**
+   * <pre>
+   * How much of the guest's memory came free from what `reason` names, in KiB, as the guest
+   * counts its own pages. Zero when nothing did, and for every reason that gives none back.
+   * Pages the host took out of its own RAM are still the guest's, so neither taking them nor
+   * reading them back shows here.
+   * </pre>
+   *
+   * <code>uint64 given_back_kb = 5;</code>
+   * @return The givenBackKb.
+   */
+  @java.lang.Override
+  public long getGivenBackKb() {
+    return givenBackKb_;
+  }
+  /**
+   * <pre>
+   * How much of the guest's memory came free from what `reason` names, in KiB, as the guest
+   * counts its own pages. Zero when nothing did, and for every reason that gives none back.
+   * Pages the host took out of its own RAM are still the guest's, so neither taking them nor
+   * reading them back shows here.
+   * </pre>
+   *
+   * <code>uint64 given_back_kb = 5;</code>
+   * @param value The givenBackKb to set.
+   */
+  private void setGivenBackKb(long value) {
+    
+    givenBackKb_ = value;
+  }
+  /**
+   * <pre>
+   * How much of the guest's memory came free from what `reason` names, in KiB, as the guest
+   * counts its own pages. Zero when nothing did, and for every reason that gives none back.
+   * Pages the host took out of its own RAM are still the guest's, so neither taking them nor
+   * reading them back shows here.
+   * </pre>
+   *
+   * <code>uint64 given_back_kb = 5;</code>
+   */
+  private void clearGivenBackKb() {
+    
+    givenBackKb_ = 0L;
+  }
+
+  public static final int STALLED_FIELD_NUMBER = 6;
+  private boolean stalled_;
+  /**
+   * <pre>
+   * Tasks wait on memory: the kernel said so, and a report with
+   * MEMORY_REPORT_REASON_STALL_ENDED follows once they no longer do.
+   * </pre>
+   *
+   * <code>bool stalled = 6;</code>
+   * @return The stalled.
+   */
+  @java.lang.Override
+  public boolean getStalled() {
+    return stalled_;
+  }
+  /**
+   * <pre>
+   * Tasks wait on memory: the kernel said so, and a report with
+   * MEMORY_REPORT_REASON_STALL_ENDED follows once they no longer do.
+   * </pre>
+   *
+   * <code>bool stalled = 6;</code>
+   * @param value The stalled to set.
+   */
+  private void setStalled(boolean value) {
+    
+    stalled_ = value;
+  }
+  /**
+   * <pre>
+   * Tasks wait on memory: the kernel said so, and a report with
+   * MEMORY_REPORT_REASON_STALL_ENDED follows once they no longer do.
+   * </pre>
+   *
+   * <code>bool stalled = 6;</code>
+   */
+  private void clearStalled() {
+    
+    stalled_ = false;
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.GuestMemoryPressure parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -198,8 +349,9 @@ public  final class GuestMemoryPressure extends
    * <pre>
    * Guest to host, from the control daemon: how much memory the guest has and how hard it
    * works to find more. The host grows the VM's memory by hot-adding it when the guest runs
-   * short, and gives it back when the guest no longer needs it. Sent every few seconds while
-   * the guest is short, and at least every 30 seconds otherwise.
+   * short, and gives it back when the guest no longer needs it. Sent when the
+   * daemon starts, when tasks begin to wait on memory and while they do, when they cease to, and
+   * when memory came free (MemoryReportReason).
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.GuestMemoryPressure}
@@ -314,6 +466,164 @@ public  final class GuestMemoryPressure extends
       return this;
     }
 
+    /**
+     * <pre>
+     * Why the guest reports its memory now.
+     * </pre>
+     *
+     * <code>.dsa.control.v1.MemoryReportReason reason = 4;</code>
+     * @return The enum numeric value on the wire for reason.
+     */
+    @java.lang.Override
+    public int getReasonValue() {
+      return instance.getReasonValue();
+    }
+    /**
+     * <pre>
+     * Why the guest reports its memory now.
+     * </pre>
+     *
+     * <code>.dsa.control.v1.MemoryReportReason reason = 4;</code>
+     * @param value The reason to set.
+     * @return This builder for chaining.
+     */
+    public Builder setReasonValue(int value) {
+      copyOnWrite();
+      instance.setReasonValue(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * Why the guest reports its memory now.
+     * </pre>
+     *
+     * <code>.dsa.control.v1.MemoryReportReason reason = 4;</code>
+     * @return The reason.
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.MemoryReportReason getReason() {
+      return instance.getReason();
+    }
+    /**
+     * <pre>
+     * Why the guest reports its memory now.
+     * </pre>
+     *
+     * <code>.dsa.control.v1.MemoryReportReason reason = 4;</code>
+     * @param value The enum numeric value on the wire for reason to set.
+     * @return This builder for chaining.
+     */
+    public Builder setReason(io.github.thisisthepy.dsa.control.v1.MemoryReportReason value) {
+      copyOnWrite();
+      instance.setReason(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * Why the guest reports its memory now.
+     * </pre>
+     *
+     * <code>.dsa.control.v1.MemoryReportReason reason = 4;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearReason() {
+      copyOnWrite();
+      instance.clearReason();
+      return this;
+    }
+
+    /**
+     * <pre>
+     * How much of the guest's memory came free from what `reason` names, in KiB, as the guest
+     * counts its own pages. Zero when nothing did, and for every reason that gives none back.
+     * Pages the host took out of its own RAM are still the guest's, so neither taking them nor
+     * reading them back shows here.
+     * </pre>
+     *
+     * <code>uint64 given_back_kb = 5;</code>
+     * @return The givenBackKb.
+     */
+    @java.lang.Override
+    public long getGivenBackKb() {
+      return instance.getGivenBackKb();
+    }
+    /**
+     * <pre>
+     * How much of the guest's memory came free from what `reason` names, in KiB, as the guest
+     * counts its own pages. Zero when nothing did, and for every reason that gives none back.
+     * Pages the host took out of its own RAM are still the guest's, so neither taking them nor
+     * reading them back shows here.
+     * </pre>
+     *
+     * <code>uint64 given_back_kb = 5;</code>
+     * @param value The givenBackKb to set.
+     * @return This builder for chaining.
+     */
+    public Builder setGivenBackKb(long value) {
+      copyOnWrite();
+      instance.setGivenBackKb(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * How much of the guest's memory came free from what `reason` names, in KiB, as the guest
+     * counts its own pages. Zero when nothing did, and for every reason that gives none back.
+     * Pages the host took out of its own RAM are still the guest's, so neither taking them nor
+     * reading them back shows here.
+     * </pre>
+     *
+     * <code>uint64 given_back_kb = 5;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearGivenBackKb() {
+      copyOnWrite();
+      instance.clearGivenBackKb();
+      return this;
+    }
+
+    /**
+     * <pre>
+     * Tasks wait on memory: the kernel said so, and a report with
+     * MEMORY_REPORT_REASON_STALL_ENDED follows once they no longer do.
+     * </pre>
+     *
+     * <code>bool stalled = 6;</code>
+     * @return The stalled.
+     */
+    @java.lang.Override
+    public boolean getStalled() {
+      return instance.getStalled();
+    }
+    /**
+     * <pre>
+     * Tasks wait on memory: the kernel said so, and a report with
+     * MEMORY_REPORT_REASON_STALL_ENDED follows once they no longer do.
+     * </pre>
+     *
+     * <code>bool stalled = 6;</code>
+     * @param value The stalled to set.
+     * @return This builder for chaining.
+     */
+    public Builder setStalled(boolean value) {
+      copyOnWrite();
+      instance.setStalled(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * Tasks wait on memory: the kernel said so, and a report with
+     * MEMORY_REPORT_REASON_STALL_ENDED follows once they no longer do.
+     * </pre>
+     *
+     * <code>bool stalled = 6;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearStalled() {
+      copyOnWrite();
+      instance.clearStalled();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.GuestMemoryPressure)
   }
   @java.lang.Override
@@ -333,10 +643,13 @@ public  final class GuestMemoryPressure extends
             "memTotalKb_",
             "memAvailableKb_",
             "stallCentipercent_",
+            "reason_",
+            "givenBackKb_",
+            "stalled_",
           };
           java.lang.String info =
-              "\u0000\u0003\u0000\u0000\u0001\u0003\u0003\u0000\u0000\u0000\u0001\u0003\u0002\u0003" +
-              "\u0003\u000b";
+              "\u0000\u0006\u0000\u0000\u0001\u0006\u0006\u0000\u0000\u0000\u0001\u0003\u0002\u0003" +
+              "\u0003\u000b\u0004\f\u0005\u0003\u0006\u0007";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through
