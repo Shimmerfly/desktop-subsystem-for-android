@@ -9,6 +9,10 @@
 
 use std::io;
 
+mod free;
+
+pub use free::free_space;
+
 /// The superblock's offset on the device.
 pub const SUPERBLOCK_OFFSET: u64 = 1024;
 /// The superblock's size.
@@ -118,6 +122,16 @@ pub struct Group {
     pub itable_unused: u64,
     /// The first block of the group's inode table.
     pub inode_table: u64,
+    /// The block its block bitmap is in.
+    pub block_bitmap: u64,
+    /// The block its inode bitmap is in.
+    pub inode_bitmap: u64,
+    pub free_blocks: u64,
+    pub free_inodes: u64,
+    /// The bitmaps' checksums (`metadata_csum`), of which a descriptor of 32 bytes holds the
+    /// low halves.
+    pub block_bitmap_checksum: u32,
+    pub inode_bitmap_checksum: u32,
 }
 
 impl Layout {
@@ -300,22 +314,24 @@ impl Layout {
     pub fn group(&self, table: &[u8], group: u32) -> Group {
         let d = self.desc(table, group);
         let wide = self.desc_bytes >= 64;
-        let itable_unused = u64::from(u16_at(d, 0x1C))
-            | if wide {
-                u64::from(u16_at(d, 0x32)) << 16
-            } else {
-                0
-            };
-        let inode_table = u64::from(u32_at(d, 0x08))
-            | if wide {
-                u64::from(u32_at(d, 0x28)) << 32
-            } else {
-                0
-            };
+        let word = |low: usize, high: usize| {
+            let high = if wide { u16_at(d, high) } else { 0 };
+            u32::from(u16_at(d, low)) | u32::from(high) << 16
+        };
+        let block = |low: usize, high: usize| {
+            let high = if wide { u32_at(d, high) } else { 0 };
+            u64::from(u32_at(d, low)) | u64::from(high) << 32
+        };
         Group {
             flags: u16_at(d, 0x12),
-            itable_unused,
-            inode_table,
+            itable_unused: u64::from(word(0x1C, 0x32)),
+            inode_table: block(0x08, 0x28),
+            block_bitmap: block(0x00, 0x20),
+            inode_bitmap: block(0x04, 0x24),
+            free_blocks: u64::from(word(0x0C, 0x2C)),
+            free_inodes: u64::from(word(0x0E, 0x2E)),
+            block_bitmap_checksum: word(0x18, 0x38),
+            inode_bitmap_checksum: word(0x1A, 0x3A),
         }
     }
 
