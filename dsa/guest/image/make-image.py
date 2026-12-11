@@ -4201,6 +4201,9 @@ TRACE_RC = "SYSTEM/etc/init/dsa-trace.rc"
 # a panic. A system script, because only init itself may write the kernel's printk levels.
 CONSOLE_RC = "SYSTEM/etc/init/dsa-console.rc"
 SU_GUARD_RC = "SYSTEM/etc/init/dsa-su-guard.rc"
+# Has the kernel shut Android down when it is asked to power the VM off. A system script, because
+# only init itself may write what the kernel runs.
+POWER_OFF_RC = "SYSTEM/etc/init/dsa-power-off.rc"
 # Writes the user's adb public key, which the host passes at each boot, into adbd's list of keys
 # while developer mode is on. A system script, because only init itself may write /data/misc/adb.
 ADB_RC = "SYSTEM/etc/init/dsa-adb.rc"
@@ -4208,6 +4211,7 @@ SYSTEM_FS_CONFIG = "META/filesystem_config.txt"
 TRACE_FS_CONFIG = [
     "system/etc/init/dsa-trace.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-console.rc 0 0 644 capabilities=0x0",
+    "system/etc/init/dsa-power-off.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-adb.rc 0 0 644 capabilities=0x0",
 ]
 # ARM app translation. The host puts androidboot.dsa.arm_translation=on in the boot's
@@ -7369,6 +7373,7 @@ GRAPHICS_MEMORY_POLICY = HERE / "sepolicy/graphics-memory.cil"
 AUDIO_POLICY = HERE / "sepolicy/audio.cil"
 ADB_POLICY = HERE / "sepolicy/adb.cil"
 KERNEL_POLICY = HERE / "sepolicy/kernel.cil"
+POWER_OFF_POLICY = HERE / "sepolicy/power-off.cil"
 ARM_TRANSLATION_POLICY = HERE / "sepolicy/arm-translation.cil"
 GAPPS_POLICY = HERE / "sepolicy/gapps.cil"
 APP_MEMORY_POLICY = HERE / APP_MEMORY_POLICY_FILE
@@ -8073,6 +8078,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             plat_patched += "\n" + ADB_POLICY.read_text()
             # The kernel thread whose devtmpfs nodes nothing uses.
             plat_patched += "\n" + KERNEL_POLICY.read_text()
+            plat_patched += "\n" + POWER_OFF_POLICY.read_text()
             # init mounting a user's ARM translation package over /system.
             plat_patched += "\n" + ARM_TRANSLATION_POLICY.read_text()
             # init laying a user's Google apps over /product and /system_ext.
@@ -8417,6 +8423,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         zout.writestr(DISPLAY_SETTINGS, display_settings_xml())
         zout.writestr(TRACE_RC, (HERE / "dsa-trace.rc").read_bytes())
         zout.writestr(CONSOLE_RC, (HERE / "dsa-console.rc").read_bytes())
+        zout.writestr(POWER_OFF_RC, (HERE / "dsa-power-off.rc").read_bytes())
         zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())
         zout.writestr(ARM_TRANSLATION_RC, (HERE / "dsa-arm-translation.rc").read_bytes())
         for target, source_file in ARM_TRANSLATION_PROPS.items():

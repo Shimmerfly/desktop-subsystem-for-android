@@ -14,6 +14,7 @@ import io.github.thisisthepy.dsa.control.v1.DisplayRefresh
 import io.github.thisisthepy.dsa.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.HostMemory
 import io.github.thisisthepy.dsa.control.v1.HostSleep
+import io.github.thisisthepy.dsa.control.v1.PowerOff
 import io.github.thisisthepy.dsa.control.v1.PowerState
 import io.github.thisisthepy.dsa.control.v1.ScreenState
 import org.junit.Assert.assertEquals
@@ -77,6 +78,11 @@ class FakePower : DevicePower {
 
     override fun setTime(unixTimeMillis: Long) {
         times += unixTimeMillis
+    }
+
+    override fun shutDown() {
+        calls += "shutDown"
+        if (failing) throw SecurityException("android.permission.REBOOT")
     }
 
     override fun setPowerSaver(on: Boolean) {
@@ -145,6 +151,20 @@ class LifecycleTest {
         assertTrue(lifecycle.handle(sleep(false, 1_700_000_000_000)))
         assertEquals(listOf(1_700_000_000_000L), power.times)
         assertEquals(emptyList<String>(), power.calls)
+    }
+
+    @Test
+    fun fr2_the_host_stopping_android_shuts_it_down() {
+        val lifecycle = Lifecycle(power, { true }, log)
+        val stop = Envelope.newBuilder().setPowerOff(PowerOff.getDefaultInstance()).build()
+
+        assertTrue(lifecycle.handle(stop))
+        assertEquals(listOf("shutDown"), power.calls)
+
+        // A shutdown the framework refuses does not end the agent: the host asks another way.
+        power.failing = true
+        assertTrue(lifecycle.handle(stop))
+        assertEquals(listOf("shutDown", "shutDown"), power.calls)
     }
 
     @Test

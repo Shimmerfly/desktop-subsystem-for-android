@@ -6,9 +6,10 @@
 //! its first line, and it is deleted then. The user's device identity, when they changed it,
 //! travels in the same copy.
 //!
-//! Stopping asks the guest to sync its disks and power off (SysRq on the console, see
-//! `crosvm::SHUTDOWN_SEQUENCE`), ends the VM through crosvm's control socket if it has not
-//! exited within the stop timeout, and kills crosvm if that does not work either. Every guest
+//! The session stops Android over the control channel; where nothing in Android answers, the
+//! launcher asks the guest's kernel to leave its file systems clean and power off (SysRq on the
+//! console, see `crosvm::READ_ONLY_SEQUENCE`). Stopping ends a VM that still runs after that
+//! through crosvm's control socket, and kills crosvm if that does not work either. Every guest
 //! process has ended once `stop` returns `Ok`, because the VM itself is gone.
 
 use std::collections::HashMap;
@@ -32,7 +33,10 @@ use dsa_host_core::start_failure::FailureSide;
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
 use crate::console::{boot_header, capture, Tail};
-use crate::crosvm::{virtio_mem_bytes, GuestArch, NetworkBackend, VmConfig, SHUTDOWN_SEQUENCE};
+use crate::crosvm::{
+    virtio_mem_bytes, GuestArch, NetworkBackend, VmConfig, POWER_OFF, READ_ONLY_SAID,
+    READ_ONLY_SEQUENCE,
+};
 use crate::crosvm_control::{Control, Request};
 use crate::image::ImageFiles;
 use crate::network::{place_tap, VmNetwork};
@@ -49,8 +53,9 @@ const BOOT_WORDS: BootWords<'static> = BootWords {
 const START_WAIT: Duration = Duration::from_secs(30);
 /// How long crosvm may take to exit after it is told to stop or is killed.
 const QUIT_GRACE: Duration = Duration::from_secs(10);
-/// The pause between the steps of the guest's shutdown, for each to finish.
-const SYSRQ_STEP: Duration = Duration::from_millis(1500);
+/// How long the guest's kernel may take to make its file systems read only. It takes a moment;
+/// one that hangs is powered off all the same.
+const READ_ONLY_WAIT: Duration = Duration::from_secs(5);
 
 /// What one boot starts: the image's files and version, and its memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,20 +140,27 @@ impl RunningVm {
         }
     }
 
-    /// Asks the guest to sync, remount read only and power off.
-    fn ask_guest_to_power_off(&mut self) {
-        let Some(mut input) = self.console_input.take() else {
-            return;
+    /// Has the guest's kernel leave its file systems clean, which it says on the console
+    /// `console`, and power the VM off.
+    fn ask_kernel_to_power_off(&mut self, console: &Tail, within: Duration) -> Result<(), String> {
+        let input = self
+            .console_input
+            .as_mut()
+            .ok_or("the VM's console takes no input")?;
+        let mut write = |keys: &[u8]| {
+            input
+                .write_all(keys)
+                .and_then(|()| input.flush())
+                .map_err(|why| format!("writing to the VM's console failed: {why}"))
         };
-        for step in SHUTDOWN_SEQUENCE {
-            if input.write_all(step).and_then(|_| input.flush()).is_err() {
-                break;
-            }
-            if self.wait_exit(SYSRQ_STEP) {
-                break;
-            }
+        write(READ_ONLY_SEQUENCE)?;
+        if !console.wait_for(READ_ONLY_SAID, within.min(READ_ONLY_WAIT)) {
+            eprintln!(
+                "lifecycle: the guest's kernel did not say its file systems are read only; it \
+                 is powered off all the same"
+            );
         }
-        self.console_input = Some(input);
+        write(POWER_OFF)
     }
 }
 
@@ -891,7 +903,16 @@ impl GuestLauncher for LinuxVmLauncher {
         started
     }
 
-    fn stop(&mut self, timeout: Duration) -> Result<(), String> {
+    fn can_power_off(&self) -> bool {
+        self.vm.is_some()
+    }
+
+    fn ask_power_off(&mut self, within: Duration) -> Result<(), String> {
+        let vm = self.vm.as_mut().ok_or("no VM runs")?;
+        vm.ask_kernel_to_power_off(&self.tail, within)
+    }
+
+    fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
         let Some(mut vm) = self.vm.take() else {
             if let Some(networking) = &mut self.networking {
                 networking.network.detach();
@@ -899,26 +920,22 @@ impl GuestLauncher for LinuxVmLauncher {
             return Ok(());
         };
         if !vm.exited() {
-            // A frozen guest cannot take the request.
-            let _ = vm.control.send(Request::Resume);
-            vm.ask_guest_to_power_off();
-            if !vm.wait_exit(timeout) {
-                let _ = vm.control.send(Request::Stop);
+            let _ = vm.control.send(Request::Stop);
+            if !vm.wait_exit(QUIT_GRACE) {
+                let _ = vm.child.kill();
                 if !vm.wait_exit(QUIT_GRACE) {
-                    let _ = vm.child.kill();
-                    if !vm.wait_exit(QUIT_GRACE) {
-                        let pid = vm.child.id();
-                        self.vm = Some(vm);
-                        return Err(format!(
-                            "the Android VM (crosvm, process {pid}) did not exit within {} s of \
-                             being killed",
-                            QUIT_GRACE.as_secs()
-                        ));
-                    }
+                    let pid = vm.child.id();
+                    self.vm = Some(vm);
+                    return Err(format!(
+                        "the Android VM (crosvm, process {pid}) did not exit within {} s of \
+                         being killed",
+                        QUIT_GRACE.as_secs()
+                    ));
                 }
             }
         }
         self.finish(vm);
+        dsa_host_core::disk::left_clean::log_raw_image(self.data_disk.clone());
         Ok(())
     }
 

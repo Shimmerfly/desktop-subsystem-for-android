@@ -111,6 +111,7 @@ pub mod app_windows;
 pub mod apps;
 pub mod arm_translation;
 pub mod audio;
+pub mod awake;
 pub mod background;
 pub mod backup;
 pub mod bluetooth;

@@ -79,6 +79,8 @@
       and setting battery saver to the host's.
     -->
     <uses-permission android:name="android.permission.DEVICE_POWER" />
+    <!-- Shutting Android down when the host stops it. -->
+    <uses-permission android:name="android.permission.REBOOT" />
     <!--
       Ending cached apps when the guest goes to sleep with no task open, and ending another
       app's processes that stay cached with no window: killBackgroundProcesses takes both.

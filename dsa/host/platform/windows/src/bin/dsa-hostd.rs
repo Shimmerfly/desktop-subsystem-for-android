@@ -350,16 +350,19 @@ mod windows_host {
     /// Before setup stops the service to replace it: holds it so nothing starts it again
     /// meanwhile. The `dsa` command starts a stopped service when a client cannot reach it,
     /// and the settings app runs it every few seconds, so the old service came back the moment
-    /// setup stopped it and kept its files in use.
+    /// setup stopped it and kept its files in use. It is stopped here as well: every user's
+    /// Android shuts down first, and setup's own step gives a service half a minute before it
+    /// ends it.
     fn hold_service() -> Result<(), String> {
-        match scm::set_start_type(SERVICE, scm::StartType::Disabled) {
-            Ok(()) => Ok(()),
-            // A first installation has no service yet.
-            Err(why) => {
-                eprintln!("{why}");
-                Ok(())
-            }
+        // A first installation has no service yet.
+        if let Err(why) = scm::set_start_type(SERVICE, scm::StartType::Disabled) {
+            eprintln!("{why}");
+            return Ok(());
         }
+        if let Err(why) = scm::stop_and_wait(SERVICE, SERVICE_STOP_WAIT) {
+            eprintln!("{why}");
+        }
+        Ok(())
     }
 
     /// Once setup has put the new files in place (or, with `start`, when setup is rolled

@@ -18,13 +18,15 @@ use dsa_transport::{Closer, Connection, Connector, Listener, TransportError};
 use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
 use windows_sys::Win32::Networking::WinSock::{
     accept, bind, closesocket, connect, listen, recv, send, setsockopt, shutdown, socket,
-    WSADuplicateSocketW, WSAEnumNetworkEvents, WSAEventSelect, WSAGetLastError, WSAPoll,
-    WSASocketW, WSAStartup, FD_ACCEPT, FD_CLOSE, FD_READ, FROM_PROTOCOL_INFO, INVALID_SOCKET,
-    POLLWRNORM, SD_BOTH, SOCKADDR, SOCKET, SOCKET_ERROR, SOCK_STREAM, SOMAXCONN, WSADATA,
-    WSAEAFNOSUPPORT, WSAEPROTONOSUPPORT, WSAESOCKTNOSUPPORT, WSAEVENT, WSAEWOULDBLOCK,
-    WSANETWORKEVENTS, WSAPOLLFD, WSAPROTOCOL_INFOW, WSA_FLAG_NO_HANDLE_INHERIT,
+    WSADuplicateSocketW, WSAEnumNetworkEvents, WSAEventSelect, WSAGetLastError,
+    WSAGetOverlappedResult, WSAPoll, WSASend, WSASocketW, WSAStartup, FD_ACCEPT, FD_CLOSE, FD_READ,
+    FROM_PROTOCOL_INFO, INVALID_SOCKET, POLLWRNORM, SD_BOTH, SOCKADDR, SOCKET, SOCKET_ERROR,
+    SOCK_STREAM, SOMAXCONN, WSABUF, WSADATA, WSAEAFNOSUPPORT, WSAEPROTONOSUPPORT,
+    WSAESOCKTNOSUPPORT, WSAEVENT, WSAEWOULDBLOCK, WSANETWORKEVENTS, WSAPOLLFD, WSAPROTOCOL_INFOW,
+    WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSA_IO_PENDING,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::System::IO::{CancelIoEx, OVERLAPPED};
 
 use crate::guid::Guid;
 use crate::pipe::{new_event, OwnedHandle};
@@ -116,6 +118,9 @@ struct HvSocket {
     /// `None` for a plain blocking byte stream (developer mode's adb bridge) and for the
     /// second handle a sender writes on.
     events: Option<SocketEvents>,
+    /// What the connection's closer sets, which ends a write that waits for the peer to take
+    /// what was sent too. The second handle has the first one's; `None` for a plain stream.
+    stop: Option<Arc<StopEvent>>,
 }
 
 impl HvSocket {
@@ -140,6 +145,7 @@ impl HvSocket {
             raw,
             read_timeout: None,
             events: None,
+            stop: None,
         }
     }
 
@@ -156,6 +162,7 @@ impl HvSocket {
         {
             return Err(last_error());
         }
+        self.stop = Some(Arc::clone(&stop));
         self.events = Some(SocketEvents { ready, stop });
         Ok(())
     }
@@ -185,13 +192,65 @@ impl HvSocket {
     }
 
     fn stopped(&self) -> bool {
-        self.events
-            .as_ref()
-            .is_some_and(|events| events.stop.is_set())
+        self.stop.as_ref().is_some_and(|stop| stop.is_set())
     }
 
-    /// Waits until the socket can take more bytes. Only a socket made non-blocking by its
-    /// events (or a second handle on one) has to; the wait sleeps until there is room.
+    /// Writes some of `buf` once the peer takes it, or until `stop` is set: a peer that takes
+    /// nothing any more would otherwise hold the writing thread for ever, as nothing about the
+    /// socket changes. The write is an overlapped one, as Winsock ends no other that is under
+    /// way: waiting for room with `WSAEventSelect` would take the reader's selection, which
+    /// the handles of one socket share, and `WSAPoll` waits for sockets alone.
+    fn write_until(&self, buf: &[u8], stop: &StopEvent) -> io::Result<usize> {
+        let event = new_event()?;
+        // SAFETY: OVERLAPPED is plain data; zero is its documented initial state.
+        let mut overlapped: OVERLAPPED = unsafe { zeroed() };
+        overlapped.hEvent = event.0;
+        let piece = WSABUF {
+            len: buf.len().min(u32::MAX as usize) as u32,
+            buf: buf.as_ptr().cast_mut(),
+        };
+        // SAFETY: the buffer, which Winsock only reads, the event and the OVERLAPPED outlive
+        // the write, whose end is waited for below.
+        let started = unsafe {
+            WSASend(
+                self.raw,
+                &piece,
+                1,
+                std::ptr::null_mut(),
+                0,
+                &mut overlapped,
+                None,
+            )
+        };
+        let mut stopped = false;
+        if started == SOCKET_ERROR {
+            let error = last_error();
+            if error.raw_os_error() != Some(WSA_IO_PENDING) {
+                return Err(error);
+            }
+            let woken = stop.wait_with(event.0, None);
+            if !matches!(woken, Ok(Woken::Signalled)) {
+                stopped = true;
+                // SAFETY: cancels exactly this write; its end is waited for below.
+                unsafe { CancelIoEx(self.raw as HANDLE, &overlapped) };
+            }
+        }
+        let (mut written, mut flags) = (0u32, 0u32);
+        // SAFETY: waits until the write has ended, so nothing uses the buffer or the
+        // OVERLAPPED after this.
+        let ended =
+            unsafe { WSAGetOverlappedResult(self.raw, &overlapped, &mut written, 1, &mut flags) };
+        if stopped {
+            return Err(io::Error::from(io::ErrorKind::ConnectionAborted));
+        }
+        if ended == 0 {
+            return Err(last_error());
+        }
+        Ok(written as usize)
+    }
+
+    /// Waits until a plain stream's socket can take more bytes; the wait sleeps until there is
+    /// room.
     fn wait_writable(&self) -> io::Result<()> {
         let mut poll = WSAPOLLFD {
             fd: self.raw,
@@ -285,6 +344,9 @@ impl Write for HvSocket {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let len = buf.len().min(i32::MAX as usize) as i32;
         loop {
+            if self.stopped() {
+                return Err(io::Error::from(io::ErrorKind::ConnectionAborted));
+            }
             // SAFETY: buf is valid for len bytes.
             let written = unsafe { send(self.raw, buf.as_ptr(), len, 0) };
             if written != SOCKET_ERROR {
@@ -295,7 +357,10 @@ impl Write for HvSocket {
                 return Err(error);
             }
             // Non-blocking through its events, and the peer has not taken what was sent.
-            self.wait_writable()?;
+            match &self.stop {
+                Some(stop) => return self.write_until(buf, stop),
+                None => self.wait_writable()?,
+            }
         }
     }
 
@@ -332,7 +397,7 @@ impl StreamSocket for HvSocket {
                 FROM_PROTOCOL_INFO,
                 &info,
                 0,
-                WSA_FLAG_NO_HANDLE_INHERIT,
+                WSA_FLAG_NO_HANDLE_INHERIT | WSA_FLAG_OVERLAPPED,
             )
         };
         if raw == INVALID_SOCKET {
@@ -343,6 +408,7 @@ impl StreamSocket for HvSocket {
             raw,
             read_timeout: self.read_timeout,
             events: None,
+            stop: self.stop.clone(),
         })
     }
 

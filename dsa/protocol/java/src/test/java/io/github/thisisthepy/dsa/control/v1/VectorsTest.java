@@ -589,6 +589,12 @@ public final class VectorsTest {
         cases.put("device_port_listening", Envelope.newBuilder()
                 .setDevicePortListening(DevicePortListening.newBuilder().setPort(5572))
                 .build());
+        cases.put("power_off", Envelope.newBuilder()
+                .setPowerOff(PowerOff.getDefaultInstance())
+                .build());
+        cases.put("power_off_at_once", Envelope.newBuilder()
+                .setPowerOff(PowerOff.newBuilder().setAtOnce(true))
+                .build());
         cases.put("clipboard_text", Envelope.newBuilder()
                 .setClipboardText(ClipboardText.newBuilder().setText("hello \uc548\ub155"))
                 .build());

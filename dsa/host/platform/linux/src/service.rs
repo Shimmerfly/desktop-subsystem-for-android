@@ -937,6 +937,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     let served = service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping every user's Android");
     let not_stopped = androids.stop_all(grace);
+    dsa_host_core::disk::left_clean::wait_until_logged(dsa_host_core::disk::left_clean::END_WAIT);
     served
         .map_err(|error| format!("the local API could not take connections any more: {error}"))?;
     if not_stopped.is_empty() {

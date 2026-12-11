@@ -6,8 +6,8 @@
 //! identity, when they changed it, as a property file before it). The copy is readable only
 //! by the user, and is deleted once the VM has started and read it.
 //!
-//! Stopping asks the guest to shut down and stops the VM outright if it has not within the
-//! stop timeout. Memory grows and shrinks through the balloon; freezing pauses the VM.
+//! The session stops Android over the control channel; stopping ends a VM that still runs after
+//! that outright. Memory grows and shrinks through the balloon; freezing pauses the VM.
 //!
 //! The guest's kernel runs with `panic=-1`, and the Virtualization framework resets a VM
 //! that reboots in place: the VM never ends, so the session would see only its control
@@ -26,7 +26,7 @@ use dsa_host_core::start_failure::FailureSide;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dsa_host_core::boot_signs::{
     explain_unfinished_boot, explain_unreachable_agent, BootSigns, BootWords,
@@ -544,20 +544,21 @@ impl GuestLauncher for MacVmLauncher {
         Ok(())
     }
 
-    fn stop(&mut self, timeout: Duration) -> Result<(), String> {
+    fn can_power_off(&self) -> bool {
+        self.slot.get().is_some()
+    }
+
+    /// Presses the VM's power button, the one request the Virtualization framework has. Android
+    /// takes it as a phone's, so what stops an Android that is slow is the guest's control
+    /// daemon, which the session asks as well, also one that connects after this.
+    fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
+        self.slot.get().ok_or("no VM runs")?.request_stop()
+    }
+
+    fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
         let Some(vm) = self.slot.get() else {
             return Ok(());
         };
-        if vm.ended().is_none() {
-            // A paused VM cannot shut down by itself.
-            let _ = vm.resume();
-            if vm.request_stop().is_ok() {
-                let deadline = Instant::now() + timeout;
-                while vm.ended().is_none() && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-        }
         if vm.ended().is_none() {
             vm.force_stop()?;
         }
@@ -571,6 +572,9 @@ impl GuestLauncher for MacVmLauncher {
         // The VM no longer maps it; it goes once the session and the device lender let their
         // views go too.
         self.print_region = None;
+        if let Some(disk) = self.data_disk.clone() {
+            dsa_host_core::disk::left_clean::log_raw_image(disk);
+        }
         Ok(())
     }
 

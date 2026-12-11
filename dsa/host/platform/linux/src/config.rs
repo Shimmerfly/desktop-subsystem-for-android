@@ -366,7 +366,7 @@ mod tests {
         );
         assert_eq!(
             config.session_config().stop_timeout,
-            Duration::from_secs(30)
+            Duration::from_secs(45)
         );
     }
 
@@ -462,6 +462,12 @@ mod tests {
         );
         assert_eq!(config.vm_name, "dsa-android");
         assert!(config.gapps_project.is_none());
+    }
+
+    #[test]
+    fn fr2_the_packages_configuration_gives_a_stop_the_time_every_host_gives_it() {
+        let config = package_config("17.0.0-16373615-15", "17", "1637361515");
+        assert_eq!(config.stop_timeout_secs, default_stop_timeout_secs());
     }
 
     #[test]

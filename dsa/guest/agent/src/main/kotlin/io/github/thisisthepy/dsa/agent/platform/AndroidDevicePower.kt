@@ -137,6 +137,18 @@ class AndroidDevicePower(private val context: Context, private val log: Log) : D
     }
 
     /**
+     * Through PowerManager.shutdown, which is not in the SDK, and which REBOOT lets the agent
+     * call: nobody is asked, and it does not wait. It is given no reason: init checks /data's
+     * file system before it powers off when the reason says a person asked, which after a
+     * clean unmount only makes the stop longer.
+     */
+    override fun shutDown() {
+        PowerManager::class.java
+            .getMethod("shutdown", Boolean::class.javaPrimitiveType, String::class.java, Boolean::class.javaPrimitiveType)
+            .invoke(powerManager, false, null, false)
+    }
+
+    /**
      * Runs a system service's shell command, as `cmd <service> <args>` would, and throws with
      * what it printed when it fails.
      */

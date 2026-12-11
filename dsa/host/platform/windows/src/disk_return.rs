@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
+use dsa_host_core::disk::left_clean;
 use dsa_host_core::disk::space::{self, GuestSpace, HostVolume, Released, Returned};
 use dsa_host_core::disk::{
     fit_data_disk, fitted_file, fitted_sizes, free_space, returned_file, version_file,
@@ -1077,7 +1078,8 @@ impl Compactions {
     /// (see `dsa_host_core::disk::space::after_stop`), by what the file holds on its volume and
     /// what earlier stops came to. `root` is the user's own folder the disk is in, when it is
     /// in one: its folders are held meanwhile. What was decided, and why something was not done
-    /// or failed, go to the log.
+    /// or failed, go to the log, and before that, from the same thread, whether Android left
+    /// `/data` clean.
     pub fn after_stop(
         self: &Arc<Self>,
         disk: &Path,
@@ -1110,19 +1112,29 @@ impl Compactions {
                     eprintln!("disk: {}: {why}", disk.display());
                 }
             }
-            return;
         }
         let taken = match self.begin(disk) {
             Ok(taken) => taken,
             Err(why) => {
                 eprintln!("disk: {}: {why}", disk.display());
+                // No start comes to wait for the disk any more.
+                if self.works().closed {
+                    let (disk, root) = (disk.to_path_buf(), root.map(Path::to_path_buf));
+                    left_clean::log(move || data_left(&disk, root.as_deref()));
+                }
                 return;
             }
         };
+        let reading = left_clean::Reading::begin();
         let root = root.map(Path::to_path_buf);
         let owned = disk.to_path_buf();
         let compactions = Arc::clone(self);
         let spawned = taken.spawn(move |work| {
+            eprintln!("{}", data_left(&owned, root.as_deref()));
+            drop(reading);
+            if !plan.release && !plan.compact.compact {
+                return Ok(());
+            }
             give_back(
                 &compactions,
                 &owned,
@@ -1141,6 +1153,13 @@ impl Compactions {
             );
         }
     }
+}
+
+/// The log's line for whether Android left `/data` clean in `disk`, which its VM has let go of.
+fn data_left(disk: &Path, root: Option<&Path>) -> String {
+    let left = crate::service::guard_android_disk(root, disk)
+        .and_then(|_guard| left_clean::in_file(&mut LockedDisk::open_to_read(disk)?));
+    left_clean::line(disk, &left)
 }
 
 /// Does what `plan` says for `disk` and remembers what it came to: a compaction, which the plan

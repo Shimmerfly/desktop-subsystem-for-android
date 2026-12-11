@@ -196,6 +196,7 @@ use crate::widgets::{
 
 mod dns_port;
 mod host_services;
+mod power_off;
 pub use host_services::{KeyMintKeyState, RestoreOutcome};
 
 /// Where the session is in its life.
@@ -526,9 +527,35 @@ pub trait GuestLauncher: Send + 'static {
     /// guest's control daemon can read it, never where an app could, and keeps no copy.
     fn start(&mut self, secret: &BootSecret) -> Result<(), String>;
 
-    /// Stops the container. Returns `Ok` only once every process in it has ended, and an
-    /// error if that did not happen within `timeout`.
+    /// Ends the container, by force when it still runs, and lets go of what it used. Returns
+    /// `Ok` only once every process in it has ended, and an error if that did not happen within
+    /// `timeout`. The session first leaves a guest that can power itself off to do so
+    /// ([`GuestLauncher::can_power_off`]).
     fn stop(&mut self, timeout: Duration) -> Result<(), String>;
+
+    /// Whether a guest runs now that can power itself off when the host asks it, which is what
+    /// puts everything it wrote on its disk. The session then asks, and calls
+    /// [`GuestLauncher::stop`] once the VM has ended or has had its time. A launcher that says
+    /// so also says when the guest ends ([`GuestLauncher::notify_exit`],
+    /// [`GuestLauncher::exited`]).
+    fn can_power_off(&self) -> bool {
+        false
+    }
+
+    /// Asks the running VM to power itself off, with whatever its hypervisor has for that, and
+    /// does not wait until it has. It is for a guest whose control daemon does not answer, or
+    /// did not get Android to shut down in its time: one way to have the guest's file systems
+    /// written and unmounted, with no word to its apps. It may take up to `within` to ask.
+    fn ask_power_off(&mut self, within: Duration) -> Result<(), String> {
+        let _ = within;
+        Err("this kind of guest cannot be asked to power off".into())
+    }
+
+    /// The time on a clock that stands still while the computer sleeps, as the guest does
+    /// ([`crate::awake`]).
+    fn awake_time(&self) -> Duration {
+        crate::awake::now()
+    }
 
     /// Whether the guest has ended by itself since it was started, as a sentence saying so.
     /// The session asks when [`GuestLauncher::notify_exit`]'s notice comes, so a guest that
@@ -800,7 +827,8 @@ pub struct SessionConfig {
     pub prerequisite_grace: Duration,
     /// How long a running guest may be without a prerequisite before it is stopped.
     pub prerequisite_stop_after: Duration,
-    /// How long the launcher may take to end every guest process.
+    /// How long a stop may take Android to power itself off. Two thirds of it are for Android's
+    /// own shutdown, the rest for init alone; one that still runs is then ended by force.
     pub stop_timeout: Duration,
     /// How long no task window may be shown before the guest's screen goes off and the
     /// guest goes into Doze.
@@ -821,6 +849,12 @@ pub const DEFAULT_DOZE_DELAY: Duration = Duration::from_secs(30);
 /// and nothing else says how long.
 pub const DEFAULT_FREEZE_AFTER: Duration = Duration::from_secs(30 * 60);
 
+/// The default of [`SessionConfig::stop_timeout`]. Android mostly powers off within seconds. The
+/// most its own shutdown may take is some 27 s (10 for the apps' shutdown broadcast, 10 for the
+/// activities, 6 for the services and /data), and init's alone 6, so only one that hangs gets
+/// here.
+pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(45);
+
 /// The default of [`SessionConfig::ready_timeout`]. A first boot on a new disk compiles the
 /// apps' code, which takes minutes, so it is long; going past it only reports the delay.
 pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(300);
@@ -833,7 +867,7 @@ impl Default for SessionConfig {
             agent_timeout: Duration::from_secs(60),
             prerequisite_grace: Duration::from_secs(30),
             prerequisite_stop_after: Duration::from_secs(120),
-            stop_timeout: Duration::from_secs(30),
+            stop_timeout: DEFAULT_STOP_TIMEOUT,
             doze_delay: DEFAULT_DOZE_DELAY,
             freeze_after: None,
             notice_burst: Duration::from_secs(20),
@@ -1021,6 +1055,10 @@ struct Shared {
     /// at once instead of waiting for the worker to stop waiting on the channel, and frames
     /// from different threads never interleave.
     sender: Mutex<Option<Box<dyn FrameSender>>>,
+    /// Closes the active connection, for a stop that a send of another thread holds up.
+    channel_closer: Mutex<Option<Closer>>,
+    /// The stops asked for that the session's thread has not taken up yet.
+    stops_asked: Mutex<Vec<power_off::StopAsked>>,
     /// What the platform does when the session changes how much of the host's memory it uses:
     /// asks for a reading of it ([`crate::power::PowerHub::attach`]).
     memory_moments: Mutex<Option<crate::power::MemoryMomentHook>>,
@@ -1672,6 +1710,13 @@ impl Shared {
         *self.sender.lock().unwrap_or_else(|e| e.into_inner()) = sender;
     }
 
+    fn set_channel_closer(&self, closer: Option<Closer>) {
+        *self
+            .channel_closer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = closer;
+    }
+
     /// Sends `frame` through the connection's second handle. `None` when there is none, or
     /// the guest cannot take frames now (it is not running, or it is frozen), so the worker
     /// must decide. A guest in Doze takes them: Android wakes for what it is sent.
@@ -2050,6 +2095,8 @@ impl Session {
             memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             sender: Mutex::new(None),
+            channel_closer: Mutex::new(None),
+            stops_asked: Mutex::new(Vec::new()),
             memory_moments: Mutex::new(None),
             guest_memory: Mutex::new(None),
             vm_memory_mb: Mutex::new(None),
@@ -2147,6 +2194,7 @@ impl Session {
             shared: Arc::clone(&shared),
             commands: command_rx,
             deferred: VecDeque::new(),
+            stop_waited: Duration::ZERO,
             incoming: Arc::clone(&incoming),
             channel: None,
             channel_generation: 0,
@@ -2717,6 +2765,7 @@ impl Session {
 
     /// Asks the session to stop. From `Stopping` after a failed stop, it retries.
     pub fn stop(&self) {
+        self.shared.stop_asked();
         let _ = self.commands.send(Command::Stop);
     }
 
@@ -5473,6 +5522,7 @@ impl Drop for Session {
                 .take(),
         );
         self.shared.log_port_stop.stop();
+        self.shared.stop_asked();
         let _ = self.commands.send(Command::Shutdown);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -5717,6 +5767,8 @@ struct Worker {
     commands: Receiver<Command>,
     /// Commands taken while the session waited for one thing in particular, handled next.
     deferred: VecDeque<Command>,
+    /// How long the stop taken up last waited for this thread to take it up.
+    stop_waited: Duration,
     #[allow(dead_code)]
     incoming: Arc<Mutex<Option<Sender<Vec<u8>>>>>,
     /// The control channel of the running boot, whose frames a thread of its own receives
@@ -5887,37 +5939,8 @@ impl Worker {
                     match self.next_command(None) {
                         Ok(Command::Start(reason)) => self.start(&reason),
                         Ok(Command::Stop) => {}
-                        Ok(Command::Send(_, reply))
-                        | Ok(Command::Freeze(reply))
-                        | Ok(Command::Notification(_, reply))
-                        | Ok(Command::Background(_, reply)) => {
-                            let _ = reply.send(Err(SessionError::NotActive(SessionState::Stopped)));
-                        }
-                        Ok(Command::WindowsShown(shown)) => self.set_shown(shown),
-                        Ok(Command::Power(state)) => self.set_power(state),
-                        Ok(Command::Refresh(input)) => self.refresh_input(input),
-                        Ok(Command::HostMemoryLow(low)) => self.set_host_memory_low(low),
-                        // A watch the stopped guest left is over; nothing to follow.
-                        Ok(Command::HostVolumeChanged) => {}
-                        Ok(Command::DevicePortListening(port)) => self.device_port_listening(port),
-                        Ok(Command::TasksShown(task_ids)) => self.set_tasks_shown(task_ids),
-                        Ok(Command::CaptionCompat(packages)) => self.set_caption_compat(packages),
-                        Ok(Command::CaptionGeometry(geometry)) => {
-                            self.set_caption_geometry(geometry)
-                        }
-                        Ok(Command::System(input)) => self.system_input(input),
-                        Ok(Command::FreezeAfter(after)) => self.config.freeze_after = after,
-                        Ok(Command::LinksInAndroid(on)) => self.set_links_in_android(on),
-                        Ok(Command::HostClipboard(text)) => self.host_clipboard(text),
-                        Ok(Command::ShareClipboard(on)) => self.share_clipboard(on),
-                        Ok(Command::WidgetPressed(reply)) | Ok(Command::HostSleep(reply)) => {
-                            let _ = reply.send(());
-                        }
-                        // A stopped guest's clock is set when it next boots.
-                        Ok(Command::HostWoke(_)) => self.host_asleep = None,
-                        Ok(Command::MemoryResized(outcome)) => self.memory_resized(outcome),
                         Ok(Command::Shutdown) | Err(_) => return,
-                        Ok(command) => self.not_running(command),
+                        Ok(command) => self.handle_not_running(command),
                     }
                 }
                 SessionState::Stopping => {
@@ -5928,38 +5951,8 @@ impl Worker {
                     match self.next_command(None) {
                         Ok(Command::Stop) => self.stop(StopReason::Requested),
                         Ok(Command::Start(_)) => {}
-                        Ok(Command::Send(_, reply))
-                        | Ok(Command::Freeze(reply))
-                        | Ok(Command::Notification(_, reply))
-                        | Ok(Command::Background(_, reply)) => {
-                            let _ =
-                                reply.send(Err(SessionError::NotActive(SessionState::Stopping)));
-                        }
-                        Ok(Command::WindowsShown(shown)) => self.set_shown(shown),
-                        Ok(Command::Power(state)) => self.set_power(state),
-                        Ok(Command::Refresh(input)) => self.refresh_input(input),
-                        Ok(Command::HostMemoryLow(low)) => self.set_host_memory_low(low),
-                        // A watch the stopped guest left is over; nothing to follow.
-                        Ok(Command::HostVolumeChanged) => {}
-                        Ok(Command::DevicePortListening(port)) => self.device_port_listening(port),
-                        Ok(Command::TasksShown(task_ids)) => self.set_tasks_shown(task_ids),
-                        Ok(Command::CaptionCompat(packages)) => self.set_caption_compat(packages),
-                        Ok(Command::CaptionGeometry(geometry)) => {
-                            self.set_caption_geometry(geometry)
-                        }
-                        Ok(Command::System(input)) => self.system_input(input),
-                        Ok(Command::FreezeAfter(after)) => self.config.freeze_after = after,
-                        Ok(Command::LinksInAndroid(on)) => self.set_links_in_android(on),
-                        Ok(Command::HostClipboard(text)) => self.host_clipboard(text),
-                        Ok(Command::ShareClipboard(on)) => self.share_clipboard(on),
-                        Ok(Command::WidgetPressed(reply)) | Ok(Command::HostSleep(reply)) => {
-                            let _ = reply.send(());
-                        }
-                        // A stopped guest's clock is set when it next boots.
-                        Ok(Command::HostWoke(_)) => self.host_asleep = None,
-                        Ok(Command::MemoryResized(outcome)) => self.memory_resized(outcome),
                         Ok(Command::Shutdown) | Err(_) => return,
-                        Ok(command) => self.not_running(command),
+                        Ok(command) => self.handle_not_running(command),
                     }
                 }
                 // start() returns in these only once the guest's daemon has connected.
@@ -5978,7 +5971,7 @@ impl Worker {
         if let Some(command) = self.deferred.pop_front() {
             return Ok(command);
         }
-        match deadline {
+        let command = match deadline {
             None => self
                 .commands
                 .recv()
@@ -5986,6 +5979,46 @@ impl Worker {
             Some(deadline) => self
                 .commands
                 .recv_timeout(deadline.saturating_duration_since(Instant::now())),
+        };
+        if matches!(command, Ok(Command::Stop | Command::Shutdown)) {
+            self.stop_waited = self.shared.stop_taken_up();
+        }
+        command
+    }
+
+    /// Handles a request that only a running guest answers, or that is kept for the next one,
+    /// while none runs or the running one stops. Starting, stopping and ending the session are
+    /// the caller's.
+    fn handle_not_running(&mut self, command: Command) {
+        match command {
+            Command::Send(_, reply)
+            | Command::Freeze(reply)
+            | Command::Notification(_, reply)
+            | Command::Background(_, reply) => {
+                let _ = reply.send(Err(SessionError::NotActive(self.state())));
+            }
+            Command::WindowsShown(shown) => self.set_shown(shown),
+            Command::Power(state) => self.set_power(state),
+            Command::Refresh(input) => self.refresh_input(input),
+            Command::HostMemoryLow(low) => self.set_host_memory_low(low),
+            // A watch the stopped guest left is over; nothing to follow.
+            Command::HostVolumeChanged => {}
+            Command::DevicePortListening(port) => self.device_port_listening(port),
+            Command::TasksShown(task_ids) => self.set_tasks_shown(task_ids),
+            Command::CaptionCompat(packages) => self.set_caption_compat(packages),
+            Command::CaptionGeometry(geometry) => self.set_caption_geometry(geometry),
+            Command::System(input) => self.system_input(input),
+            Command::FreezeAfter(after) => self.config.freeze_after = after,
+            Command::LinksInAndroid(on) => self.set_links_in_android(on),
+            Command::HostClipboard(text) => self.host_clipboard(text),
+            Command::ShareClipboard(on) => self.share_clipboard(on),
+            Command::WidgetPressed(reply) | Command::HostSleep(reply) => {
+                let _ = reply.send(());
+            }
+            // A stopped guest's clock is set when it next boots.
+            Command::HostWoke(_) => self.host_asleep = None,
+            Command::MemoryResized(outcome) => self.memory_resized(outcome),
+            command => self.not_running(command),
         }
     }
 
@@ -6051,10 +6084,13 @@ impl Worker {
 
     /// Ends the running guest's control channel and the thread that receives on it.
     fn close_channel(&mut self) {
-        self.shared.set_sender(None);
+        // Closed first: a thread that waits for the guest to take what it sends has the sender
+        // until then.
         if let Some(channel) = self.channel.take() {
             channel.closer.close();
         }
+        self.shared.set_channel_closer(None);
+        self.shared.set_sender(None);
     }
 
     /// Handles a request that arrives while the guest is up. Returns false once the session
@@ -8275,7 +8311,14 @@ impl Worker {
             } else {
                 (self.launcher.failure_side(), why)
             };
-            // The launcher may have got part of the way; make sure nothing is left behind.
+            // The launcher may have got part of the way; make sure nothing is left behind. A
+            // guest it did start is stopped as any other.
+            if self.launcher.can_power_off() {
+                self.shared.set(SessionState::Stopping, None);
+                self.exit_notified = self.launcher.notify_exit(self.exit_notice());
+                let limit = self.channel_send_limit();
+                self.power_off(true, limit);
+            }
             let _ = self.launcher.stop(self.config.stop_timeout);
             let reason = match side {
                 crate::start_failure::FailureSide::Host => StopReason::HostFailed {
@@ -8447,6 +8490,7 @@ impl Worker {
             return Taken::Ended;
         }
         self.shared.set_sender(Some(sender));
+        self.shared.set_channel_closer(Some(closer.clone()));
         self.channel = Some(Channel { closer, took });
         self.shared.set_vm_id(self.launcher.vm_id());
         // A daemon that connects again after Android booted is asked how /data stands anew,
@@ -9350,6 +9394,7 @@ impl Worker {
             | Some(Body::DisplaySize(_))
             | Some(Body::HostMemory(_))
             | Some(Body::DevicePortListening(_))
+            | Some(Body::PowerOff(_))
             | Some(Body::GuestDiskSpaceQuery(_))
             | Some(Body::GuestDiskRoom(_))
             | Some(Body::HostSleep(_))
@@ -9611,15 +9656,18 @@ impl Worker {
 
     fn stop_with(&mut self, reason: impl FnOnce(&mut dyn GuestLauncher) -> StopReason) {
         // A frozen guest cannot shut down in an orderly way; it is let run first.
+        let mut runs = true;
         if self.state() == SessionState::Frozen {
             if let Err(why) = self.launcher.thaw() {
                 eprintln!("lifecycle: the frozen guest was not resumed before stopping: {why}");
+                runs = false;
             }
         }
-        self.shared.set_vm_id(None);
+        // From here on nothing of the guest's may hold the stop up, so a send that it does not
+        // take is ended before long.
+        let limit = self.channel_send_limit();
         self.shared.set_problem(None);
         self.shared.set(SessionState::Stopping, None);
-        self.close_channel();
         // The guest's tasks end with it, so their windows close even when it died.
         self.shared.clear_tasks();
         // So do its print jobs.
@@ -9668,6 +9716,10 @@ impl Worker {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
         self.shared.root_elevation_boot(false);
+        // The VM stays known to the programs that draw and play for it until it has ended: an
+        // Android whose screen went away while it shuts down would start again instead.
+        self.power_off(runs, limit);
+        self.shared.set_vm_id(None);
         // The guest writes no slot any more: the session lets the print documents' memory go,
         // so the launcher's section closes with the VM and its commit goes back.
         self.prints().set_region(None);

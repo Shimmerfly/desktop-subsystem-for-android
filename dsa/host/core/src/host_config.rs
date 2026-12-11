@@ -76,7 +76,7 @@ pub fn default_connect_timeout_secs() -> u64 {
     120
 }
 pub fn default_stop_timeout_secs() -> u64 {
-    30
+    crate::session::DEFAULT_STOP_TIMEOUT.as_secs()
 }
 pub fn default_data_disk_size_gb() -> u32 {
     64

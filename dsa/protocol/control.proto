@@ -1197,6 +1197,23 @@ message HostSleep {
   uint64 host_unix_time_ms = 2;
 }
 
+// Host to guest: Android stops now, and powers itself off as an Android device does, which puts
+// what was written on the disk and unmounts /data. The host then waits for the VM to end;
+// there is no answer. The host sends it once for each way it asks:
+//
+// - With `at_once` clear, the agent has Android shut down: apps and the system's services are
+//   told and save what they hold, then init ends every process, unmounts /data and powers the
+//   VM off. The control daemon passes it on to the agent; while no agent is connected, and
+//   when the agent goes away before the VM has ended, the daemon does what `at_once` says.
+// - With `at_once` set, the daemon has init do its part alone: what Android's services held in
+//   memory is lost, what any process wrote is not. The host sends this when the first way took
+//   too long, or when the daemon connects to a host that is already stopping Android.
+//
+// Asked again, a guest that is already powering off goes on as it was.
+message PowerOff {
+  bool at_once = 1;
+}
+
 // Guest to host, from the control daemon: the answer to HostSleep with `asleep` set, sent
 // once the guest's pending file data is on its disk.
 message GuestSleepReady {}
@@ -4643,5 +4660,6 @@ message Envelope {
     GuestDiskSpace guest_disk_space = 831;
     GuestDiskRoom guest_disk_room = 832;
     DevicePortListening device_port_listening = 833;
+    PowerOff power_off = 836;
   }
 }

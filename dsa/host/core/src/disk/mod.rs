@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 pub mod free_space;
 pub mod gpt;
+pub mod left_clean;
 pub mod pstore;
 pub mod raw_copy;
 pub mod space;

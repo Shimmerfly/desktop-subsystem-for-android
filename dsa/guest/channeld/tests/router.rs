@@ -753,6 +753,88 @@ fn fr26_each_device_port_the_host_listens_on_reaches_the_count_and_no_client() {
     assert!(agent.frames().is_empty(), "the agent is not told");
 }
 
+/// A router whose power-off switch counts how often it was thrown.
+fn router_that_powers_off() -> (
+    Router,
+    dsa_guest_channeld::to_host::FromGuest,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let (router, host) = router();
+    let thrown = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&thrown);
+    let router = router.on_power_off(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    (router, host, thrown)
+}
+
+fn power_off(at_once: bool) -> Vec<u8> {
+    frame(Body::PowerOff(dsa_protocol::control::PowerOff { at_once }))
+}
+
+#[test]
+fn fr2_the_agent_alone_hears_that_the_host_stops_android() {
+    let (router, _host, thrown) = router_that_powers_off();
+    let agent = Arc::new(Recorder::default());
+    let composer = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    router.subscribe(COMPOSER, composer.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+
+    router.from_host(&power_off(false));
+    assert_eq!(agent.frames(), vec![power_off(false)]);
+    assert!(composer.frames().is_empty());
+    assert_eq!(
+        thrown.load(Ordering::SeqCst),
+        0,
+        "Android shuts itself down"
+    );
+
+    // Android took too long, so init does it.
+    router.from_host(&power_off(true));
+    assert_eq!(thrown.load(Ordering::SeqCst), 1);
+    assert_eq!(agent.frames().len(), 1);
+}
+
+#[test]
+fn fr2_without_an_agent_init_powers_the_vm_off() {
+    let (router, _host, thrown) = router_that_powers_off();
+    // A process that has not said it is the agent is not told, and cannot do it.
+    let other = Arc::new(Recorder::default());
+    router.subscribe(COMPOSER, other.clone());
+    router.from_host(&power_off(false));
+    assert_eq!(thrown.load(Ordering::SeqCst), 1);
+    assert!(other.frames().is_empty());
+}
+
+#[test]
+fn fr2_an_agent_that_dies_before_the_vm_is_off_leaves_it_to_init() {
+    let (router, _host, thrown) = router_that_powers_off();
+    let agent = Arc::new(Recorder::default());
+    let id = router.subscribe(AGENT, agent.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    router.from_host(&power_off(false));
+    assert_eq!(thrown.load(Ordering::SeqCst), 0);
+    router.remove(id);
+    assert_eq!(thrown.load(Ordering::SeqCst), 1);
+
+    // One that was dead already cannot be told at all.
+    let (router, _host, thrown) = router_that_powers_off();
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    agent.die();
+    router.from_host(&power_off(false));
+    assert_eq!(thrown.load(Ordering::SeqCst), 1);
+
+    // An agent that dies while Android runs powers nothing off.
+    let (router, _host, thrown) = router_that_powers_off();
+    let id = router.subscribe(AGENT, Arc::new(Recorder::default()));
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    router.remove(id);
+    assert_eq!(thrown.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn fr29_file_sharing_reaches_the_switch_and_the_agent() {
     let (router, _host) = router();

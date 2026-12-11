@@ -50,12 +50,13 @@ pub trait StreamSocket: Read + Write + Send {
     }
 
     /// A handle that ends a `read` blocked on this socket in another thread: that read, and
-    /// every later one, reports end of stream.
+    /// every later one, reports end of stream. A blocked `write` ends too, on any handle to
+    /// the socket, with an error.
     ///
     /// The default shuts a second handle on the socket down. On Unix sockets and vsock the
-    /// kernel then wakes every thread blocked reading the socket, and the read returns end of
-    /// stream. Winsock does not wake a blocked read on `shutdown`, so a Windows socket
-    /// overrides this with an event its reads wait on.
+    /// kernel then wakes every thread blocked on the socket: a read returns end of stream,
+    /// and a write fails. Winsock does not wake a blocked thread on `shutdown`, so a Windows
+    /// socket overrides this with an event its reads and writes wait on.
     fn closer(&self) -> io::Result<Closer>
     where
         Self: Sized + 'static,

@@ -1713,23 +1713,32 @@ pub fn stop_every(
     androids: Vec<(String, Arc<dyn UserAndroid>)>,
     timeout: Duration,
 ) -> Vec<(String, SessionState)> {
-    let deadline = Instant::now() + timeout;
+    // A computer that sleeps meanwhile takes none of the time.
+    let deadline = crate::awake::now() + timeout;
     let watched: Vec<&dyn UserAndroid> = androids.iter().map(|(_, a)| a.as_ref()).collect();
     let mut running = Vec::new();
-    wait_for_status(
-        &watched,
-        deadline,
-        || {
-            for (_, android) in &androids {
-                android.stop();
-            }
-        },
-        || {
-            running = running_of(androids.iter().map(|(user, android)| (user, android)));
-            running.is_empty()
-        },
-    );
-    running
+    let mut asked = false;
+    loop {
+        let left = deadline.saturating_sub(crate::awake::now());
+        let stopped = wait_for_status(
+            &watched,
+            Instant::now() + left,
+            || {
+                if !std::mem::replace(&mut asked, true) {
+                    for (_, android) in &androids {
+                        android.stop();
+                    }
+                }
+            },
+            || {
+                running = running_of(androids.iter().map(|(user, android)| (user, android)));
+                running.is_empty()
+            },
+        );
+        if stopped || crate::awake::now() >= deadline {
+            return running;
+        }
+    }
 }
 
 /// Does `act`, then sleeps until `done` holds or `deadline` passes, and says whether `done`

@@ -46,9 +46,9 @@ const CONSOLE_DRAIN: Duration = Duration::from_secs(2);
 
 /// Starts and stops the Android VM.
 ///
-/// Stopping first asks the guest to shut down, and stops the VM outright if it has not
-/// exited within the stop timeout. Either way every guest process has ended once `stop`
-/// returns `Ok`, because the VM itself is gone.
+/// The session has Android power itself off first; stopping ends a VM that still runs after that
+/// outright. Either way every guest process has ended once `stop` returns `Ok`, because the VM
+/// itself is gone.
 /// Supplies the VM's configuration each time it starts.
 pub type ConfigSource = Box<dyn FnMut() -> Result<AndroidVmConfig, String> + Send>;
 
@@ -343,6 +343,8 @@ impl AndroidVmLauncher {
     /// data disk every configuration names: `config` may open it, and is asked only once the
     /// last stop has let go of it.
     pub fn with_source(id: &str, users_disk: PathBuf, config: ConfigSource) -> AndroidVmLauncher {
+        // What Android has a time to do is timed by a clock that stops in sleep, as it does.
+        dsa_host_core::awake::use_clock(crate::power::awake_time);
         AndroidVmLauncher {
             id: id.to_string(),
             compute_id: crate::compute_id::ComputeId::new(id),
@@ -1351,7 +1353,20 @@ impl GuestLauncher for AndroidVmLauncher {
         started
     }
 
-    fn stop(&mut self, timeout: Duration) -> Result<(), String> {
+    fn can_power_off(&self) -> bool {
+        self.system.is_some()
+    }
+
+    /// The guest kernel's Hyper-V shutdown driver takes the request, and has the image shut
+    /// Android down (dsa-power-off.rc).
+    fn ask_power_off(&mut self, within: Duration) -> Result<(), String> {
+        let system = self.system.as_ref().ok_or("no VM runs")?;
+        system
+            .request_shutdown(within.min(CALL_TIMEOUT))
+            .map_err(|why| why.to_string())
+    }
+
+    fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
         // The volume no longer matters to a guest that is stopping.
         self.volume_watch = None;
         let Some(system) = self.system.as_ref() else {
@@ -1391,17 +1406,13 @@ impl GuestLauncher for AndroidVmLauncher {
                 ),
             }
         } else if !system.wait_exited(Duration::ZERO) {
-            // A guest that cannot take the request (still booting, or hung) is terminated
-            // below.
-            let asked = system.request_shutdown(timeout.min(CALL_TIMEOUT));
-            if asked.is_err() || !system.wait_exited(timeout) {
-                system.terminate(CALL_TIMEOUT).map_err(|e| e.to_string())?;
-                if !system.wait_exited(TERMINATE_GRACE) {
-                    return Err(format!(
-                        "the Android VM did not exit within {} s of being terminated",
-                        TERMINATE_GRACE.as_secs()
-                    ));
-                }
+            // Android did not power itself off.
+            system.terminate(CALL_TIMEOUT).map_err(|e| e.to_string())?;
+            if !system.wait_exited(TERMINATE_GRACE) {
+                return Err(format!(
+                    "the Android VM did not exit within {} s of being terminated",
+                    TERMINATE_GRACE.as_secs()
+                ));
             }
         }
         // The device first, while the compute system is still open. The VM has exited, so its

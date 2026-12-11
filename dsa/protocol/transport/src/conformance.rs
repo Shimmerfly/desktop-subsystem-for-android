@@ -40,6 +40,10 @@ macro_rules! transport_conformance {
             $crate::conformance::a_closer_ends_a_recv_that_waits_without_a_limit(&mut || $make);
         }
         #[test]
+        fn fr2_a_closer_ends_a_send_the_peer_takes_nothing_of() {
+            $crate::conformance::a_closer_ends_a_send_the_peer_takes_nothing_of(&mut || $make);
+        }
+        #[test]
         fn fr3_closing_after_the_closer_woke_the_recv_ends_the_connection_for_the_peer() {
             $crate::conformance::closing_after_the_closer_woke_the_recv_ends_the_connection_for_the_peer(
                 &mut || $make,
@@ -331,6 +335,43 @@ pub fn a_closer_ends_a_recv_that_waits_without_a_limit(make: MakeTransport<'_>) 
         Err(_) => panic!("the closer did not wake the recv"),
     }
     waiter.join().expect("receiving thread");
+}
+
+/// A sender whose peer takes nothing any more, as one that hangs, waits once the transport is
+/// full. The connection's closer ends that wait, which is what lets the host stop a guest that
+/// hangs. A transport that never waits (the in-memory one) has nothing to end.
+pub fn a_closer_ends_a_send_the_peer_takes_nothing_of(make: MakeTransport<'_>) {
+    let (_listener, server, _client) = connect(make);
+    let closer = server.closer().expect("closer");
+    let mut sender = server
+        .try_clone_sender()
+        .expect("a second handle that sends");
+    let (sent, sends) = mpsc::channel();
+    let (done, finished) = mpsc::channel();
+    let writer = thread::spawn(move || {
+        // More than any socket holds, in frames that leave room for a write of part of one.
+        let frame = vec![7u8; 1 << 20];
+        for _ in 0..64 {
+            if let Err(error) = sender.send(&frame) {
+                let _ = done.send(Err(error));
+                return;
+            }
+            let _ = sent.send(());
+        }
+        let _ = done.send(Ok(()));
+    });
+    // Until a send has been under way for as long as a wait takes to settle.
+    while sends.recv_timeout(SETTLE).is_ok() {}
+    closer.close();
+    match finished.recv_timeout(WAIT) {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => assert!(
+            matches!(error, TransportError::Closed | TransportError::Io { .. }),
+            "the send ended with {error}"
+        ),
+        Err(_) => panic!("the closer did not end the send"),
+    }
+    writer.join().expect("sending thread");
 }
 
 /// How the window manager ends an app's window program once its last window closed: it drops

@@ -139,7 +139,8 @@ pub trait Connection: Send {
 
     /// A handle that closes this connection from another thread, as [`Connection::close`]
     /// does: a `recv` waiting now returns [`TransportError::Closed`] at once, and so does
-    /// every later one. An error when the platform cannot make one (out of handles).
+    /// every later one. A `send` that waits for a peer that takes nothing more fails at once
+    /// too, on this handle and on a sender's. An error when the platform cannot make one (out of handles).
     fn closer(&self) -> Result<Closer, TransportError>;
 }
 
