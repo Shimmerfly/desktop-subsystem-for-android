@@ -380,7 +380,8 @@ fn nfr9_a_template_that_does_not_fit_leaves_the_partition_wiped() {
 /// On a file system mke2fs makes with the template's arguments (4 KiB blocks, 512-byte
 /// inodes, Android's features, a 128 MiB journal, lazy inode tables), made sparse here as
 /// img2simg makes it: laid on a partition, it gets a new UUID and e2fsck finds it clean.
-/// Skipped where mke2fs or e2fsck is not installed.
+/// Skipped where mke2fs or e2fsck is not installed,
+/// but not on CI.
 #[cfg(target_os = "linux")]
 #[test]
 fn nfr9_a_template_mke2fs_made_is_laid_and_stays_clean() {
@@ -410,6 +411,10 @@ fn nfr9_a_template_mke2fs_made_is_laid_and_stays_clean() {
 
     let found = |tool: &str| Command::new(tool).arg("-V").output().is_ok();
     if !found("mke2fs") || !found("e2fsck") {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "mke2fs or e2fsck is not installed, and on CI this is not skipped"
+        );
         eprintln!("mke2fs or e2fsck is not installed; the real file system is not checked");
         return;
     }

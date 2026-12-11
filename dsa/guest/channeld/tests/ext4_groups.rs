@@ -323,7 +323,8 @@ fn nfr9_descriptors_read_otherwise_than_the_kernel_reads_them_are_not_changed() 
 /// On a file system mke2fs makes as fs_mgr does (4 KiB blocks, 512-byte inodes), with its
 /// tables zeroed as the lazy init thread leaves them: the checksums this reckons are mke2fs's,
 /// the release leaves a file system e2fsck finds clean, and its tables then count as never
-/// written. Skipped where mke2fs or e2fsck is not installed.
+/// written. Skipped where mke2fs or e2fsck is not installed,
+/// but not on CI.
 #[cfg(target_os = "linux")]
 #[test]
 fn nfr9_a_disk_mke2fs_made_is_released_and_stays_clean() {
@@ -363,6 +364,10 @@ fn nfr9_a_disk_mke2fs_made_is_released_and_stays_clean() {
 
     let found = |tool: &str| Command::new(tool).arg("-V").output().is_ok();
     if !found("mke2fs") || !found("e2fsck") {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "mke2fs or e2fsck is not installed, and on CI this is not skipped"
+        );
         eprintln!("mke2fs or e2fsck is not installed; the real file system is not checked");
         return;
     }
@@ -436,7 +441,7 @@ fn nfr9_a_disk_mke2fs_made_is_released_and_stays_clean() {
 /// What the host gives back of a stopped Android's disk file, found on file systems mke2fs
 /// makes as Android's does, with files in them: everything it calls free is made zeros, and
 /// e2fsck finds nothing wrong and the files read as they did. Skipped where mke2fs, e2fsck or
-/// debugfs is not installed.
+/// debugfs is not installed, but not on CI.
 #[cfg(target_os = "linux")]
 #[test]
 fn nfr9_what_a_disk_mke2fs_made_does_not_use_can_be_lost() {
@@ -446,6 +451,10 @@ fn nfr9_what_a_disk_mke2fs_made_does_not_use_can_be_lost() {
 
     let found = |tool: &str| Command::new(tool).arg("-V").output().is_ok();
     if !["mke2fs", "e2fsck", "debugfs"].into_iter().all(found) {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "e2fsprogs is not installed, and on CI this is not skipped"
+        );
         eprintln!("e2fsprogs is not installed; the real file system is not checked");
         return;
     }
