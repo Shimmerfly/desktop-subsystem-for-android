@@ -20,8 +20,12 @@
 //! in use past there, and so do its counts. What is in them is not read: neither ext4 nor
 //! e2fsck reads it. An inode that were in use there after all, with even one block, would have
 //! that block marked in use and owned by nobody, which is an error as any other difference.
+//!
+//! What is read may be anything at all: it comes from a guest. A block that has an owner is
+//! given no other, so nothing is walked twice and no tree without an end, and there are limits
+//! ([`MOST_GROUPS`], [`MOST_PIECES`]) on what is kept in memory, checked before it is.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     crc32c, read_descriptors, read_superblock, u16_at, u32_at, Checksum, Group, Layout, ReadDevice,
@@ -56,6 +60,12 @@ const EXTENT_WRITTEN: u64 = 32768;
 const JOURNAL_INODE: u64 = 8;
 const JOURNAL_MAGIC: u32 = 0xC03B_3998;
 
+/// The most groups: 32 TiB in those of 128 MiB Android makes.
+const MOST_GROUPS: u32 = 1 << 18;
+/// The most pieces blocks in use may be in, some 100 MB to remember: forty times what a disk
+/// with 15 GiB of files has.
+const MOST_PIECES: usize = 1 << 21;
+
 /// Blocks with an owner, from `start`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Owned {
@@ -71,6 +81,48 @@ impl Owned {
     }
 }
 
+/// Every block with an owner, none with two.
+struct Owners {
+    blocks_count: u64,
+    /// The most pieces: more are refused.
+    most: usize,
+    /// By where each starts.
+    pieces: BTreeMap<u64, Owned>,
+}
+
+impl Owners {
+    fn new(blocks_count: u64, most: usize) -> Owners {
+        Owners {
+            blocks_count,
+            most,
+            pieces: BTreeMap::new(),
+        }
+    }
+
+    /// Adds `len` blocks at `start`, which have to be in the file system and nobody's yet.
+    fn own(&mut self, start: u64, len: u64, group: bool) -> Result<(), String> {
+        let end = start
+            .checked_add(len)
+            .filter(|end| *end <= self.blocks_count && len > 0 && (start > 0 || group))
+            .ok_or_else(|| format!("{len} blocks at {start} are outside the file system"))?;
+        // No two overlap, so only the last that starts before the end can reach in.
+        if let Some((_, last)) = self.pieces.range(..end).next_back() {
+            if last.end() > start {
+                return Err(format!("block {} has two owners", start.max(last.start)));
+            }
+        }
+        if self.pieces.len() >= self.most {
+            return Err(too_many(self.most));
+        }
+        self.pieces.insert(start, Owned { start, len, group });
+        Ok(())
+    }
+}
+
+fn too_many(most: usize) -> String {
+    format!("what is in use is in more than {most} pieces")
+}
+
 /// What the file system on a device of `device_bytes`, read with `read`, does not use:
 /// `(offset, length)` in bytes on the device, in order, none touching another. An error says
 /// why that cannot be proved, or what could not be read.
@@ -82,16 +134,12 @@ pub fn free_space(read: &mut ReadDevice, device_bytes: u64) -> Result<Vec<(u64, 
         .map(|g| layout.group(&table, g))
         .collect();
     counts(&layout, &sb, &groups)?;
+    // The groups' own first: what is read next is where it has to be, and is read once.
+    let mut owners = Owners::new(layout.blocks_count, MOST_PIECES);
+    group_blocks(&layout, &groups, &mut owners)?;
     journal_is_empty(&layout, &sb, &groups[0], read)?;
-
-    let mut owned = group_blocks(&layout, &groups)?;
-    inode_blocks(&layout, &sb, &groups, read, &mut owned)?;
-    owned.sort_unstable();
-    for pair in owned.windows(2) {
-        if pair[0].end() > pair[1].start {
-            return Err(format!("block {} has two owners", pair[1].start));
-        }
-    }
+    inode_blocks(&layout, &sb, &groups, read, &mut owners)?;
+    let owned: Vec<Owned> = owners.pieces.into_values().collect();
 
     let mut ranges = Vec::new();
     bitmap_blocks(&layout, &groups, &owned, read, &mut ranges)?;
@@ -145,6 +193,7 @@ fn layout(read: &mut ReadDevice, device_bytes: u64) -> Result<(Layout, Vec<u8>),
         || layout.blocks_per_group % 8 != 0
         || layout.inodes_per_group % 8 != 0
         || layout.inodes_per_group > 8 * BLOCK
+        || layout.groups > MOST_GROUPS
         || !(128..=BLOCK).contains(&layout.inode_bytes)
         || !layout.inode_bytes.is_power_of_two()
         || u16_at(&sb, 0xCE) != 0
@@ -201,7 +250,7 @@ fn journal_is_empty(
     if u32_at(sb, 0x5C) & COMPAT_JOURNAL == 0 {
         return Ok(());
     }
-    if u64::from(u32_at(sb, 0xE0)) != JOURNAL_INODE || group.inode_table >= layout.blocks_count {
+    if u64::from(u32_at(sb, 0xE0)) != JOURNAL_INODE {
         return Err("the journal is not where ext4 makes it".into());
     }
     let failed = |e| format!("the journal could not be read: {e}");
@@ -244,28 +293,6 @@ fn journal_is_empty(
     Err("the journal's extent tree is not valid".into())
 }
 
-/// Adds `len` blocks at `start`, which have to be in the file system.
-fn own(
-    layout: &Layout,
-    owned: &mut Vec<Owned>,
-    start: u64,
-    len: u64,
-    group: bool,
-) -> Result<(), String> {
-    if start == 0 && !group
-        || len == 0
-        || start
-            .checked_add(len)
-            .is_none_or(|end| end > layout.blocks_count)
-    {
-        return Err(format!(
-            "{len} blocks at {start} are outside the file system"
-        ));
-    }
-    owned.push(Owned { start, len, group });
-    Ok(())
-}
-
 /// How many blocks at the start of `group` the superblock and descriptors, or a copy of them,
 /// take (the kernel's `ext4_num_base_meta_blocks`).
 fn base_blocks(layout: &Layout, group: u64) -> u64 {
@@ -284,28 +311,21 @@ fn base_blocks(layout: &Layout, group: u64) -> u64 {
     u64::from(has_super) + descs
 }
 
-/// The blocks the groups themselves take: the superblocks and descriptors with their copies,
-/// the bitmaps and the inode tables.
-fn group_blocks(layout: &Layout, groups: &[Group]) -> Result<Vec<Owned>, String> {
-    let mut owned = Vec::new();
+/// Adds the blocks the groups themselves take: the superblocks and descriptors with their
+/// copies, the bitmaps and the inode tables.
+fn group_blocks(layout: &Layout, groups: &[Group], owners: &mut Owners) -> Result<(), String> {
     for (g, group) in groups.iter().enumerate() {
         let base = base_blocks(layout, g as u64);
         if base > 0 {
-            own(
-                layout,
-                &mut owned,
-                g as u64 * layout.blocks_per_group,
-                base,
-                true,
-            )?;
+            owners.own(g as u64 * layout.blocks_per_group, base, true)?;
         }
-        own(layout, &mut owned, group.block_bitmap, 1, true)?;
-        own(layout, &mut owned, group.inode_bitmap, 1, true)?;
-        let table = layout.itable_blocks();
-        own(layout, &mut owned, group.inode_table, table, true)
-            .map_err(|_| format!("group {g}'s inode table is outside the file system"))?;
+        owners.own(group.block_bitmap, 1, true)?;
+        owners.own(group.inode_bitmap, 1, true)?;
+        owners
+            .own(group.inode_table, layout.itable_blocks(), true)
+            .map_err(|why| format!("group {g}'s inode table: {why}"))?;
     }
-    Ok(owned)
+    Ok(())
 }
 
 fn bit(bitmap: &[u8], at: u64) -> bool {
@@ -333,14 +353,12 @@ fn inode_blocks(
     sb: &[u8],
     groups: &[Group],
     read: &mut ReadDevice,
-    owned: &mut Vec<Owned>,
+    owners: &mut Owners,
 ) -> Result<(), String> {
     let first_inode = u64::from(u32_at(sb, 0x54));
     let size = layout.inode_bytes as usize;
     let mut inodes = Inodes {
-        layout,
-        owned,
-        tree_blocks: HashSet::new(),
+        owners,
         attributes: BTreeSet::new(),
     };
     let mut bitmap = vec![0u8; BLOCK as usize];
@@ -396,16 +414,13 @@ fn inode_blocks(
     }
     // Inodes with the same attributes share a block.
     for block in inodes.attributes {
-        own(layout, inodes.owned, block, 1, false)?;
+        inodes.owners.own(block, 1, false)?;
     }
     Ok(())
 }
 
 struct Inodes<'a> {
-    layout: &'a Layout,
-    owned: &'a mut Vec<Owned>,
-    /// The extent tree blocks read, each of which is in one tree, once.
-    tree_blocks: HashSet<u64>,
+    owners: &'a mut Owners,
     attributes: BTreeSet<u64>,
 }
 
@@ -417,7 +432,13 @@ impl Inodes<'_> {
         }
         let attributes = u64::from(u32_at(inode, 0x68)) | u64::from(u16_at(inode, 0x76)) << 32;
         if attributes != 0 {
+            if attributes >= self.owners.blocks_count {
+                return Err("its attributes are outside the file system".into());
+            }
             self.attributes.insert(attributes);
+            if self.attributes.len() > self.owners.most {
+                return Err(too_many(self.owners.most));
+            }
         }
         let blocks = &inode[0x28..0x64];
         if flags & INODE_EXTENTS != 0 {
@@ -469,14 +490,12 @@ impl Inodes<'_> {
                     len
                 };
                 let start = u64::from(u32_at(entry, 8)) | u64::from(u16_at(entry, 6)) << 32;
-                own(self.layout, self.owned, start, len, false)?;
+                self.owners.own(start, len, false)?;
                 continue;
             }
             let block = u64::from(u32_at(entry, 4)) | u64::from(u16_at(entry, 8)) << 32;
-            own(self.layout, self.owned, block, 1, false)?;
-            if !self.tree_blocks.insert(block) {
-                return Err(format!("extent tree block {block} is in two trees"));
-            }
+            // A block of two trees, or of one twice, is refused here, before it is read again.
+            self.owners.own(block, 1, false)?;
             let mut below = vec![0u8; BLOCK as usize];
             read(block * BLOCK, &mut below)
                 .map_err(|e| format!("its extent tree could not be read: {e}"))?;
@@ -645,4 +664,29 @@ fn check_nobodys(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nfr9_a_block_gets_one_owner_and_what_is_remembered_is_bounded() {
+        let mut owners = Owners::new(1000, 4);
+        owners.own(0, 2, true).unwrap();
+        owners.own(10, 10, false).unwrap();
+        for (start, len) in [(10, 10), (5, 6), (19, 1), (0, 1000), (12, 2), (1, 1)] {
+            let why = owners.own(start, len, true).unwrap_err();
+            assert!(why.contains("two owners"), "{start}: {why}");
+        }
+        for (start, len) in [(999, 2), (1000, 1), (u64::MAX, 2), (30, 0), (0, 1)] {
+            let why = owners.own(start, len, false).unwrap_err();
+            assert!(why.contains("outside"), "{start}: {why}");
+        }
+        owners.own(20, 1, false).unwrap();
+        owners.own(9, 1, false).unwrap();
+        let why = owners.own(500, 1, false).unwrap_err();
+        assert!(why.contains("more than 4 pieces"), "{why}");
+        assert_eq!(owners.pieces.len(), 4);
+    }
 }

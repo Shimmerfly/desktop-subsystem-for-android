@@ -245,6 +245,48 @@ fn nfr9_what_nothing_in_the_file_names_is_released() {
 }
 
 #[test]
+fn nfr9_a_file_system_made_to_be_walked_again_and_again_is_refused_before_that() {
+    // Every group's inodes the same table's: group 0's, read once for each otherwise.
+    let mut crafted = disk();
+    for g in 1..GROUPS {
+        put32(&mut crafted, desc_at(g) + 8, TABLE as u32);
+    }
+    checksum_descriptors(&mut crafted);
+    let mut file = file_of(&crafted);
+    let why = go(&mut file).unwrap_err();
+    assert!(why.contains("two owners"), "{why}");
+    let inodes = file.reads;
+    // A tree block that is its own child, and one all of whose children are one block.
+    let index = |to: usize| {
+        let mut index = [0; 12];
+        put32(&mut index, 4, to as u32);
+        index
+    };
+    for (child, depth) in [(TREE, 5), (FILE, 5)] {
+        let mut crafted = disk();
+        inode(&mut crafted, 11, 0x81A4, 5, index(TREE));
+        let tree = block_at(0, TREE);
+        put16(&mut crafted, tree + 2, 340);
+        put16(&mut crafted, tree + 6, depth - 1);
+        for i in 0..340 {
+            crafted[tree + 12 + i * 12..][..12].copy_from_slice(&index(child));
+        }
+        let mut file = file_of(&crafted);
+        assert!(go(&mut file).is_err());
+        assert!(file.reads < inodes + 20, "{} reads", file.reads);
+    }
+    // Extents of one file over the same blocks.
+    let mut crafted = disk();
+    let tree = block_at(0, TREE);
+    put16(&mut crafted, tree + 2, 340);
+    for i in 0..340 {
+        crafted[tree + 12 + i * 12..][..12].copy_from_slice(&extent(FILE, FILE_BLOCKS));
+    }
+    let why = go(&mut file_of(&crafted)).unwrap_err();
+    assert!(why.contains("two owners"), "{why}");
+}
+
+#[test]
 fn nfr9_a_vhdx_that_is_not_as_expected_is_left_alone() {
     type Change = fn(&mut Vec<u8>);
     /// Where the file parameters' flags are.
@@ -483,7 +525,7 @@ fn nfr9_an_inode_that_is_not_as_expected_is_left_alone() {
         ("extent tree is not valid", |d| {
             put16(d, block_at(0, TREE) + 6, 1);
         }),
-        ("in two trees", |d| {
+        ("two owners", |d| {
             let mut index = [0; 12];
             put32(&mut index, 4, TREE as u32);
             inode(d, 14, 0x81A4, 1, index);
