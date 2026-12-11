@@ -1,5 +1,5 @@
 //! The user's disk file opened so that nobody else can change it: the file calls behind
-//! `dsa_host_core::disk::zero_ranges`.
+//! `dsa_host_core::disk::free_space`.
 //!
 //! Opening it fails while anything else has the file open, such as a VM or an attached disk,
 //! and nothing else can open it until this is dropped. So what was read is what is there.
@@ -10,7 +10,7 @@ use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
-use dsa_host_core::disk::zero_ranges::{DiskFile, ZeroRange};
+use dsa_host_core::disk::free_space::{DiskFile, FreeRange};
 
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SHARING_VIOLATION, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -89,8 +89,8 @@ impl LockedDisk {
     }
 
     fn open(path: &Path, write: bool) -> Result<LockedDisk, String> {
-        // Unbuffered: the gigabytes read are read once, and would only push other programs'
-        // files out of Windows' cache.
+        // Unbuffered: what is read is read once, and would only push other programs' files out
+        // of Windows' cache.
         let file = OpenOptions::new()
             .read(true)
             .write(write)
@@ -212,7 +212,7 @@ impl DiskFile for LockedDisk {
         Ok(found)
     }
 
-    fn release(&mut self, range: &ZeroRange) -> io::Result<()> {
+    fn release(&mut self, range: &FreeRange) -> io::Result<()> {
         let zero = [range.at() as i64, range.end() as i64];
         self.control(FSCTL_SET_ZERO_DATA, &zero, &mut [])
             .map(|_| ())

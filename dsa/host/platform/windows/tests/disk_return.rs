@@ -6,11 +6,12 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use dsa_host_core::disk::free_space::{self, test_image};
 use dsa_host_core::disk::space::FOLLOW_STEP;
-use dsa_host_core::disk::zero_ranges::{self, test_image};
 use dsa_host_core::disk::{returned_file, space::Returned};
 use dsa_host_windows::disk_return::{
-    check_disk, file_bytes, held_bytes, make_sparse, release_zeros, volume, DiskCheck, VolumeWatch,
+    check_disk, file_bytes, held_bytes, make_sparse, release_free_space, volume, DiskCheck,
+    VolumeWatch,
 };
 use dsa_host_windows::locked_disk::{identity, LockedDisk};
 
@@ -46,9 +47,9 @@ fn nfr9_the_compaction_is_decided_by_what_a_sparse_file_holds_not_its_length() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A folder of this test's own, and in it a sparse disk file whose inode tables hold zeros
-/// that take space. `None` on a volume without sparse files.
-fn disk_with_zeros(test: &str) -> Option<(PathBuf, PathBuf)> {
+/// A folder of this test's own, and in it a sparse disk file that holds what Android deleted.
+/// `None` on a volume without sparse files.
+fn disk_with_free_space(test: &str) -> Option<(PathBuf, PathBuf)> {
     let dir =
         PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -69,40 +70,50 @@ fn disk_with_zeros(test: &str) -> Option<(PathBuf, PathBuf)> {
 }
 
 #[test]
-fn nfr9_the_zeros_of_a_real_file_leave_the_volume_and_its_bytes_stay() {
-    let Some((dir, file)) = disk_with_zeros("zeros") else {
+fn nfr9_the_free_space_of_a_real_file_leaves_the_volume_and_nothing_else_changes() {
+    let Some((dir, file)) = disk_with_free_space("free") else {
         return;
     };
     let bytes = std::fs::read(&file).unwrap();
     let held = held_bytes(&file).unwrap();
     let never = std::sync::atomic::AtomicBool::new(false);
-    let run = release_zeros(&file, None, &never).unwrap();
-    assert_eq!(run.zero_bytes, test_image::UNUSED);
+    let run = release_free_space(&file, &never).unwrap();
+    assert!(run.finished);
+    let free = test_image::free_bytes();
+    assert_eq!(run.held_bytes, free);
     let after = held_bytes(&file).unwrap();
-    assert!(
-        after + test_image::UNUSED <= held + MIB,
-        "{held} bytes became {after}"
-    );
-    assert!(std::fs::read(&file).unwrap() == bytes, "the bytes changed");
-    // What is a hole is not looked at again.
-    let again = release_zeros(&file, None, &never).unwrap();
-    assert_eq!((again.held_bytes, again.zero_bytes), (0, 0));
+    assert!(after + free <= held + MIB, "{held} bytes became {after}");
+    // As many units became zeros as were free, and every other one is what it was.
+    let now = std::fs::read(&file).unwrap();
+    assert_eq!(now.len(), bytes.len());
+    let unit = free_space::UNIT as usize;
+    let mut released = 0;
+    for (now, was) in now.chunks(unit).zip(bytes.chunks(unit)) {
+        if now != was {
+            assert!(now.iter().all(|&b| b == 0));
+            released += unit as u64;
+        }
+    }
+    assert_eq!(released, free);
+    // What is a hole is not released again.
+    let again = release_free_space(&file, &never).unwrap();
+    assert_eq!((again.free_bytes, again.held_bytes), (free, 0));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn nfr9_a_disk_file_somebody_has_open_is_left_alone() {
-    let Some((dir, file)) = disk_with_zeros("zeros-open") else {
+    let Some((dir, file)) = disk_with_free_space("free-open") else {
         return;
     };
     let held = held_bytes(&file).unwrap();
     let never = std::sync::atomic::AtomicBool::new(false);
     let reader = std::fs::File::open(&file).unwrap();
-    assert!(release_zeros(&file, None, &never).is_err());
+    assert!(release_free_space(&file, &never).is_err());
     drop(reader);
     // Nor does a run change one once Android is starting.
     let stop = std::sync::atomic::AtomicBool::new(true);
-    assert!(release_zeros(&file, None, &stop).is_err());
+    assert!(release_free_space(&file, &stop).is_err());
     assert_eq!(held_bytes(&file).unwrap(), held);
     // While a run has it, nobody else opens it.
     let locked = LockedDisk::open_to_change(&file).unwrap();
@@ -115,7 +126,7 @@ fn nfr9_a_disk_file_somebody_has_open_is_left_alone() {
     // One that is not sparse is left alone.
     let dense = dir.join("dense.vhdx");
     std::fs::write(&dense, test_image::vhdx(&test_image::disk())).unwrap();
-    assert!(release_zeros(&dense, None, &never)
+    assert!(release_free_space(&dense, &never)
         .unwrap_err()
         .contains("sparse"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -123,7 +134,7 @@ fn nfr9_a_disk_file_somebody_has_open_is_left_alone() {
 
 #[test]
 fn nfr9_a_disk_is_looked_at_without_changing_it_and_then_released() {
-    let Some((dir, file)) = disk_with_zeros("zeros-check") else {
+    let Some((dir, file)) = disk_with_free_space("free-check") else {
         return;
     };
     let held = held_bytes(&file).unwrap();
@@ -134,22 +145,30 @@ fn nfr9_a_disk_is_looked_at_without_changing_it_and_then_released() {
     .unwrap();
     assert_eq!(held_bytes(&file).unwrap(), held);
     assert!(!returned_file(&file).exists());
-    let contents = said.last().unwrap().clone();
-    assert!(contents.starts_with("contents: "), "{contents}");
+    let expected = (held - test_image::free_bytes()) >> 20;
+    let line = format!("expected after giving that back: {expected} MiB");
+    assert!(said.contains(&line), "{said:?}");
+    let digests = said[said.len() - 2..].to_vec();
+    assert!(
+        digests.iter().all(|l| l.starts_with("in use ")),
+        "{digests:?}"
+    );
     said.clear();
     check_disk(&file, DiskCheck::Release, &mut |line| {
         said.push(line.to_string())
     })
     .unwrap();
-    assert_eq!(said.iter().filter(|line| **line == contents).count(), 2);
-    // So is the digest of the file itself, every byte of it.
-    let files: Vec<_> = said.iter().filter(|l| l.starts_with("file: ")).collect();
-    assert!(files.len() == 2 && files[0] == files[1], "{said:?}");
+    // What is in use reads the same before and after, in the file and on the disk.
+    for digest in &digests {
+        assert_eq!(said.iter().filter(|line| *line == digest).count(), 2);
+    }
     assert!(held_bytes(&file).unwrap() < held);
-    // Remembered for this file, as a stop remembers it, so the next stop does not look.
+    // Remembered for this file, as a stop remembers it.
     let text = std::fs::read_to_string(returned_file(&file)).unwrap();
     let id = identity(&file).unwrap();
-    assert_eq!(Returned::parse(&text, &id).tables_bytes, Some(0));
+    let returned = Returned::parse(&text, &id);
+    assert!(returned.released);
+    assert_eq!(returned.left_bytes, Some(held_bytes(&file).unwrap()));
     // A copy brought back in its place is another file.
     let copy = dir.join("copy.vhdx");
     std::fs::copy(&file, &copy).unwrap();
@@ -160,7 +179,7 @@ fn nfr9_a_disk_is_looked_at_without_changing_it_and_then_released() {
 
 #[test]
 fn nfr9_a_disk_in_use_is_not_looked_at_and_says_so() {
-    let Some((dir, file)) = disk_with_zeros("zeros-in-use") else {
+    let Some((dir, file)) = disk_with_free_space("free-in-use") else {
         return;
     };
     // As a running Android has it.
@@ -178,26 +197,12 @@ fn nfr9_a_disk_in_use_is_not_looked_at_and_says_so() {
 }
 
 #[test]
-fn nfr9_only_a_copy_of_a_disk_is_compacted_to_measure_it() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("compact-copy-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn nfr9_a_users_own_disk_is_not_compacted_to_measure_it() {
+    let Some((dir, made)) = disk_with_free_space("free-compact") else {
+        return;
+    };
     let file = dir.join("copy.vhdx");
-    dsa_host_windows::user_disk::prepare_user_data_disk(&file, 1).unwrap();
-    let mut said = Vec::new();
-    check_disk(&file, DiskCheck::Compact, &mut |l| said.push(l.to_string())).unwrap();
-    assert!(
-        said.iter().any(|l| l.starts_with("it takes ")),
-        "what it takes before and after: {said:?}"
-    );
-    let contents: Vec<_> = said
-        .iter()
-        .filter(|l| l.starts_with("contents: "))
-        .collect();
-    assert!(
-        contents.len() == 2 && contents[0] == contents[1],
-        "{said:?}"
-    );
+    std::fs::rename(&made, &file).unwrap();
     // A user's own disk: by the records a start keeps beside it, and by where it is.
     let before = std::fs::read(&file).unwrap();
     let refused = |disk: &std::path::Path| {
@@ -221,8 +226,8 @@ fn nfr9_only_a_copy_of_a_disk_is_compacted_to_measure_it() {
 
 #[test]
 fn nfr9_a_disk_file_is_read_at_any_offset() {
-    use zero_ranges::DiskFile;
-    let Some((dir, file)) = disk_with_zeros("zeros-read") else {
+    use free_space::DiskFile;
+    let Some((dir, file)) = disk_with_free_space("free-read") else {
         return;
     };
     let bytes = std::fs::read(&file).unwrap();

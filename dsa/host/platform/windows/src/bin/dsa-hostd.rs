@@ -5,12 +5,13 @@
 //! dsa-hostd serve <config.json>    the local API in the foreground, one VM per user
 //! dsa-hostd service <config.json>  the same, as a Windows service
 //! dsa-hostd disk-check <android.vhdx> [--release | --compact]
-//!                                  what the zeros in the disk file of a stopped Android take,
-//!                                  and digests of the file and of the disk's contents, without
-//!                                  changing the file; with --release, gives the zeros back and
-//!                                  checks nothing changed; with --compact, for a copy of a
-//!                                  disk only, compacts it as a stop does, says what it takes
-//!                                  before and after, and checks the contents did not change
+//!                                  what the disk file of a stopped Android takes and would
+//!                                  after its free space is given back, and digests of what is
+//!                                  in use in it, without changing the file; with --release,
+//!                                  gives the free space back and checks nothing in use
+//!                                  changed; with --compact, for a copy of a disk only, also
+//!                                  compacts it and gives its free space back again, saying
+//!                                  what it takes after each, with the same check
 //! dsa-hostd remove-images <folder> removes the downloaded images (the uninstaller runs it)
 //! dsa-hostd remove-updates <folder> removes the downloaded setup files (the same)
 //! dsa-hostd remove-machine-data <folder> removes the settings, logs and tmp folder (the same)

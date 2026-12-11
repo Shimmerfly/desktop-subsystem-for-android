@@ -13,7 +13,7 @@ use dsa_host_core::disk::space::{
     plan_data_disk, room_bytes, room_changed, target_disk_bytes, volume_moved, DataDiskPlan,
     GuestSpace, HostVolume, Returned, SpaceFollower, COMPACT_SLACK, DATA_DISK_OVERHEAD,
     DATA_SPACE_BOOTCONFIG_KEY, FOLLOW_STEP, GIB, GROW_BELOW, GROW_STEP_MAX, GROW_STEP_MIN,
-    HOST_MARGIN, LARGEST_DATA_DISK, MIB, ROOM_STEP,
+    HOST_MARGIN, LARGEST_DATA_DISK, MIB, RELEASE_SLACK, ROOM_STEP,
 };
 use dsa_host_core::disk::{fit_data_disk, fitted_sizes, DiskBackend, DATA_PARTITION};
 
@@ -647,8 +647,9 @@ fn nfr9_a_host_volume_watch_passes_on_only_moves_that_matter() {
 fn nfr9_a_compaction_that_can_give_nothing_more_back_is_not_made_again() {
     let guest = using(14_814 * MIB);
     let first = after_stop(48_503 * MIB, Some(&guest), &Returned::default());
-    assert!(first.compact.compact && first.tables);
-    let returned = Returned::default().after(48_315 * MIB, Some(&guest), true, Some(Some(MIB)));
+    assert!(first.release && first.compact.compact);
+    // Its free space could not be given back, and a compaction ran.
+    let returned = Returned::default().after(48_315 * MIB, Some(&guest), false, true);
     for held in [48_315 * MIB, 48_315 * MIB + COMPACT_SLACK] {
         let next = after_stop(held, Some(&guest), &returned);
         assert!(!next.compact.compact, "{}", next.compact.why);
@@ -657,28 +658,48 @@ fn nfr9_a_compaction_that_can_give_nothing_more_back_is_not_made_again() {
             "{}",
             next.compact.why
         );
-        assert!(!next.tables);
+        // The free space is looked for until it is found.
+        assert!(next.release);
         // Nor when Android did not report.
         assert!(!after_stop(held, None, &returned).compact.compact);
     }
     let grown = 48_315 * MIB + COMPACT_SLACK + MIB;
     for guest in [Some(&guest), None] {
-        let next = after_stop(grown, guest, &returned);
-        assert!(next.compact.compact && next.tables);
+        assert!(after_stop(grown, guest, &returned).compact.compact);
     }
     // A file that grew with what Android uses is not compacted: it holds no more than that
     // which the last compaction could not give back.
     let more = using(14_814 * MIB + COMPACT_SLACK + MIB);
-    let next = after_stop(grown, Some(&more), &returned);
-    assert!(!next.compact.compact && !next.tables);
+    assert!(!after_stop(grown, Some(&more), &returned).compact.compact);
+}
+
+#[test]
+fn nfr9_free_space_is_looked_for_again_when_there_is_more_of_it() {
+    // What the owner's disk comes to: 608 MiB more than Android uses, in pieces too small to
+    // give back.
+    let guest = using(14_915 * MIB);
+    let returned = Returned::default().after(15_523 * MIB, Some(&guest), true, false);
+    let next = after_stop(15_523 * MIB + RELEASE_SLACK, Some(&guest), &returned);
+    assert!(!next.release && !next.compact.compact);
+    // The file grew, or Android deleted something.
+    let grown = 15_523 * MIB + RELEASE_SLACK + MIB;
+    assert!(after_stop(grown, Some(&guest), &returned).release);
+    let deleted = using(14_915 * MIB - RELEASE_SLACK - MIB);
+    assert!(after_stop(15_523 * MIB, Some(&deleted), &returned).release);
+    // Android using what the file grew by is nothing to give back.
+    let filled = using(16_915 * MIB);
+    let next = after_stop(17_523 * MIB, Some(&filled), &returned);
+    assert!(!next.release && !next.compact.compact);
+    // A boot without a report goes by what the file holds.
+    assert!(!after_stop(15_523 * MIB, None, &returned).release);
+    assert!(after_stop(grown, None, &returned).release);
 }
 
 /// A disk file that cannot be sparse (Windows 10) keeps its size when Android deletes: only a
 /// compaction gives that back.
 #[test]
 fn nfr9_what_android_deletes_is_compacted_though_the_file_did_not_grow() {
-    let returned =
-        Returned::default().after(100 * GIB, Some(&using(98 * GIB)), true, Some(Some(0)));
+    let returned = Returned::default().after(100 * GIB, Some(&using(98 * GIB)), false, true);
     // A game of 60 GiB is removed.
     let guest = using(38 * GIB);
     assert!(
@@ -694,7 +715,7 @@ fn nfr9_what_android_deletes_is_compacted_though_the_file_did_not_grow() {
             .compact
     );
     // One made in a boot without a report says nothing of what it could not give back.
-    let returned = Returned::default().after(100 * GIB, None, true, Some(Some(0)));
+    let returned = Returned::default().after(100 * GIB, None, false, true);
     assert!(
         after_stop(100 * GIB, Some(&using(38 * GIB)), &returned)
             .compact
@@ -704,31 +725,27 @@ fn nfr9_what_android_deletes_is_compacted_though_the_file_did_not_grow() {
 
 #[test]
 fn nfr9_a_stop_with_nothing_to_give_back_still_remembers_the_least() {
-    // 10 GiB more than Android uses, which a compaction could not give back.
-    let returned = Returned::default().after(40 * GIB, Some(&using(30 * GIB)), true, Some(Some(0)));
-    // Android fills 9 of them with files, then deletes those.
-    let full = using(39 * GIB);
-    assert!(!after_stop(40 * GIB, Some(&full), &returned).compact.compact);
-    let least = returned.after(40 * GIB, Some(&full), false, None);
-    assert_eq!(least.surplus_bytes, Some(GIB));
-    let next = after_stop(40 * GIB, Some(&using(30 * GIB)), &least);
-    assert!(next.compact.compact, "{}", next.compact.why);
-    // A file that became smaller by itself is measured from there without a report.
-    let smaller = returned.after(21 * GIB, None, false, None);
-    assert_eq!(smaller.compacted_bytes, Some(21 * GIB));
-    assert_eq!(smaller.surplus_bytes, Some(10 * GIB));
-    assert_eq!(smaller.after(30 * GIB, None, false, None), smaller);
-    // Nothing is remembered before the first compaction.
-    let none = Returned::default().after(21 * GIB, Some(&full), false, None);
-    assert_eq!(none, Returned::default());
-}
-
-#[test]
-fn nfr9_unfinished_tables_are_looked_at_again() {
-    let guest = using(14 * GIB);
-    let stopped = Returned::default().after(40 * GIB, Some(&guest), true, Some(None));
-    let next = after_stop(40 * GIB, Some(&guest), &stopped);
-    assert!(next.tables && !next.compact.compact);
+    // 10 GiB more than Android uses, which could not be given back.
+    for released in [false, true] {
+        let returned =
+            Returned::default().after(40 * GIB, Some(&using(30 * GIB)), released, !released);
+        // Android fills 9 of them with files, then deletes those.
+        let full = using(39 * GIB);
+        assert!(!after_stop(40 * GIB, Some(&full), &returned).compact.compact);
+        let least = returned.after(40 * GIB, Some(&full), false, false);
+        assert_eq!(least.surplus_bytes, Some(GIB));
+        assert_eq!(least.released, released);
+        let next = after_stop(40 * GIB, Some(&using(30 * GIB)), &least);
+        assert!(next.release && next.compact.compact, "{}", next.compact.why);
+        // A file that became smaller by itself is measured from there without a report.
+        let smaller = returned.after(21 * GIB, None, false, false);
+        assert_eq!(smaller.left_bytes, Some(21 * GIB));
+        assert_eq!(smaller.surplus_bytes, Some(10 * GIB));
+        assert_eq!(smaller.after(30 * GIB, None, false, false), smaller);
+        // Nothing is remembered before the first time.
+        let none = Returned::default().after(21 * GIB, Some(&full), false, false);
+        assert_eq!(none, Returned::default());
+    }
 }
 
 #[test]
@@ -736,16 +753,16 @@ fn nfr9_what_was_given_back_is_remembered_for_that_file_alone() {
     let guest = using(14 * GIB);
     for returned in [
         Returned::default(),
-        Returned::default().after(21 * GIB, Some(&guest), true, Some(Some(4096))),
-        Returned::default().after(21 * GIB, None, true, Some(Some(4096))),
-        Returned::default().after(21 * GIB, None, false, Some(Some(4096))),
-        Returned::default().after(21 * GIB, Some(&guest), true, Some(None)),
+        Returned::default().after(21 * GIB, Some(&guest), true, false),
+        Returned::default().after(21 * GIB, None, true, false),
+        Returned::default().after(21 * GIB, Some(&guest), false, true),
+        Returned::default().after(21 * GIB, None, false, true),
     ] {
         let text = returned.text("5c1-9a");
         assert_eq!(Returned::parse(&text, "5c1-9a"), returned, "{text}");
         assert_eq!(Returned::parse(&text, "5c1-9b"), Returned::default());
     }
-    for text in ["", "2 5c1-9a 1 1 1", "nonsense"] {
+    for text in ["", "2 5c1-9a 1 1 released", "nonsense"] {
         assert_eq!(Returned::parse(text, "5c1-9a"), Returned::default());
     }
 }

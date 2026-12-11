@@ -472,58 +472,6 @@ pub fn read_descriptors(layout: &Layout, read: &mut ReadDevice) -> Result<Vec<u8
     Ok(table)
 }
 
-/// Where the inode tables hold no inode, whatever their groups' marks say: in each group, the
-/// blocks past its used inodes. `(offset, length)` in bytes on the device, in order, adjacent
-/// ones joined, none counted twice. ext4 reads none of them.
-///
-/// `layout` passed [`Layout::check_within`]. A file system whose descriptors cannot be trusted
-/// is an error: one not unmounted cleanly, without descriptor checksums (its counts of unused
-/// inodes mean nothing), with one that does not hold, or with a table outside the file system.
-pub fn unused_tables(layout: &Layout, table: &[u8]) -> Result<Vec<(u64, u64)>, String> {
-    if !layout.clean {
-        return Err("the file system was not unmounted cleanly".into());
-    }
-    if layout.checksum == Checksum::None {
-        return Err("the file system's group descriptors carry no checksum".into());
-    }
-    if table.len() < layout.table_bytes() {
-        return Err("the group descriptor table is short".into());
-    }
-    layout.checksums_hold(table)?;
-    let mut ranges = Vec::new();
-    for g in 0..layout.groups {
-        let group = layout.group(table, g);
-        if group.itable_unused > layout.inodes_per_group {
-            return Err(format!("group {g} has more unused inodes than inodes"));
-        }
-        let end = group.inode_table.checked_add(layout.itable_blocks());
-        if group.inode_table <= layout.first_data_block
-            || end.is_none_or(|end| end > layout.blocks_count)
-        {
-            return Err(format!(
-                "group {g}'s inode table is outside the file system"
-            ));
-        }
-        let used = layout.used_itable_blocks(&group);
-        let free = layout.itable_blocks() - used;
-        if free > 0 {
-            ranges.push((
-                (group.inode_table + used) * layout.block_bytes,
-                free * layout.block_bytes,
-            ));
-        }
-    }
-    ranges.sort_unstable();
-    let mut joined: Vec<(u64, u64)> = Vec::new();
-    for (at, len) in ranges {
-        match joined.last_mut() {
-            Some((start, l)) if at <= *start + *l => *l = (at + len - *start).max(*l),
-            _ => joined.push((at, len)),
-        }
-    }
-    Ok(joined)
-}
-
 /// CRC-32C (Castagnoli, reflected) over `data` from `crc`, without the final inversion, as the
 /// kernel's `crc32c()` and ext4's checksums use it.
 pub fn crc32c(mut crc: u32, data: &[u8]) -> u32 {

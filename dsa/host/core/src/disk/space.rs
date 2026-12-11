@@ -32,13 +32,12 @@
 //!   Nothing wakes while the volume stands still, Doze included.
 //! - **The disk file.** The guest discards what it frees, and on a host that lets the disk
 //!   file stay sparse the discard frees the file's space at once. Blocks freed before the
-//!   discards (an older disk) are discarded by the guest's trim, once for each build. What is
-//!   left (blocks the discard could not free, or every block on a host without sparse disk
-//!   files) is given back by compacting the file after the VM stops, when it holds much more
-//!   than the guest reports it uses ([`compact_decision`]). A host's VHDX has blocks of
-//!   16 MiB and gives back only whole ones; the zeros an older disk holds in smaller pieces
-//!   are given back by [`super::zero_ranges`]. Both run only when they can give back something
-//!   ([`after_stop`]).
+//!   discards (an older disk) are discarded by the guest's trim, once for each build. A host's
+//!   VHDX has blocks of 16 MiB and gives back only whole ones, so after the VM stops the rest
+//!   is given back by [`super::free_space`], down to 64 KiB. Where that cannot be (a host
+//!   without sparse disk files, a disk not unmounted cleanly), the file is compacted, when it
+//!   holds much more than the guest reports it uses ([`compact_decision`]). Both run only when
+//!   they can give back something ([`after_stop`]).
 //!
 //! The rules are here, once; a host supplies the volume's numbers and runs the disk calls.
 
@@ -99,6 +98,11 @@ pub fn volume_moved(last: u64, now: u64) -> bool {
 /// How much more than the guest uses the disk file may hold before it is compacted after the
 /// VM stops.
 pub const COMPACT_SLACK: u64 = 512 * MIB;
+
+/// How much what the disk file holds and the guest does not use may grow before the free
+/// space in it is looked for again after the VM stops: what is read to find it is tens of
+/// mebibytes.
+pub const RELEASE_SLACK: u64 = 64 * MIB;
 
 /// The host volume that holds the user's disk file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,15 +322,15 @@ pub fn compact_decision(held_bytes: u64, guest: Option<&GuestSpace>) -> CompactD
 /// file's identity, and nothing is remembered of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Returned {
-    /// What the file held of the volume after the last compaction, or less when a later stop
-    /// left less. `None` when no compaction was made.
-    pub compacted_bytes: Option<u64>,
+    /// What the file held of the volume after its space was last given back, or less when a
+    /// later stop left less. `None` when it never was.
+    pub left_bytes: Option<u64>,
     /// How much more than Android used that was ([`surplus`]), or less when a later stop left
-    /// less: what a compaction cannot give back. `None` when Android did not report since.
+    /// less: what cannot be given back. `None` when Android did not report since.
     pub surplus_bytes: Option<u64>,
-    /// What the file still held of the unused inode tables, which is not zeros, after the last
-    /// finished run ([`super::zero_ranges`]). `None` when none finished.
-    pub tables_bytes: Option<u64>,
+    /// Whether it was [`super::free_space`] that gave it back, to the end, rather than a
+    /// compaction.
+    pub released: bool,
 }
 
 /// How much more of the volume the disk file holds than the guest uses.
@@ -344,9 +348,9 @@ impl Returned {
         }
         let mut size = || words.next()?.parse().ok();
         Returned {
-            compacted_bytes: size(),
+            left_bytes: size(),
             surplus_bytes: size(),
-            tables_bytes: size(),
+            released: words.next() == Some("released"),
         }
     }
 
@@ -355,38 +359,38 @@ impl Returned {
         let size = |bytes: Option<u64>| bytes.map_or("-".to_string(), |b| b.to_string());
         format!(
             "1 {file} {} {} {}\n",
-            size(self.compacted_bytes),
+            size(self.left_bytes),
             size(self.surplus_bytes),
-            size(self.tables_bytes)
+            if self.released { "released" } else { "-" }
         )
     }
 
     /// What to remember after a stop that left the file holding `held` bytes when the guest
-    /// last reported `guest`: `compacted` when the compaction ran, and `tables` what the run
-    /// over the tables left (`zero_ranges::Run::left`), `None` when there was no run.
+    /// last reported `guest`: `released` when its free space was given back to the end, and
+    /// `compacted` when a compaction ran.
     pub fn after(
         self,
         held: u64,
         guest: Option<&GuestSpace>,
+        released: bool,
         compacted: bool,
-        tables: Option<Option<u64>>,
     ) -> Returned {
         let over = guest.map(|guest| surplus(held, guest));
+        if released || compacted {
+            return Returned {
+                left_bytes: Some(held),
+                surplus_bytes: over,
+                released,
+            };
+        }
         let least = |known: Option<u64>, now: Option<u64>| known.into_iter().chain(now).min();
-        let (compacted_bytes, surplus_bytes) = if compacted {
-            (Some(held), over)
-        } else if self.compacted_bytes.is_some() {
-            (
-                least(self.compacted_bytes, Some(held)),
-                least(self.surplus_bytes, over),
-            )
-        } else {
-            (None, None)
-        };
-        Returned {
-            compacted_bytes,
-            surplus_bytes,
-            tables_bytes: tables.unwrap_or(self.tables_bytes),
+        match self.left_bytes {
+            Some(_) => Returned {
+                left_bytes: least(self.left_bytes, Some(held)),
+                surplus_bytes: least(self.surplus_bytes, over),
+                released: self.released,
+            },
+            None => Returned::default(),
         }
     }
 }
@@ -394,61 +398,64 @@ impl Returned {
 /// What to do with the user's disk file after the VM stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AfterStop {
+    /// Whether to look for free space in the file and give it back ([`super::free_space`]).
+    pub release: bool,
+    /// Whether to compact the file when that did not get to the end.
     pub compact: CompactDecision,
-    /// Whether to look for zeros in the unused inode tables.
-    pub tables: bool,
 }
 
 /// What to do with the user's disk file, which holds `held_bytes`, when the guest last reported
-/// `guest`: compact it by [`compact_decision`], but not again for what the last compaction
-/// could not give back. That is told by how much more the file holds than Android uses: a
-/// compaction is due once this has grown by more than [`COMPACT_SLACK`], whether the file grew
-/// or Android deleted something the file still holds. In a boot without a report it is told by
-/// what the file holds. The tables are looked at with a compaction, and until a run over them
-/// finished.
+/// `guest`, and earlier stops came to `returned`.
+///
+/// Its space is given back when there is more to give back than the last time left: told by
+/// how much more the file holds than Android uses, so whether the file grew or Android deleted
+/// something the file still holds, and in a boot without a report by what the file holds. A
+/// growth of [`RELEASE_SLACK`] is worth looking for the free space; that blocks no start. A
+/// compaction does, and is for a file the free space could not be found in to the end: it is
+/// due by [`compact_decision`], and not again until a growth of [`COMPACT_SLACK`].
 pub fn after_stop(held_bytes: u64, guest: Option<&GuestSpace>, returned: &Returned) -> AfterStop {
     let mib = |bytes: u64| bytes >> 20;
-    let settled = match (guest, returned.surplus_bytes) {
+    // What it holds above what cannot be given back, and how that is said.
+    let grown = match (guest, returned.surplus_bytes) {
         (Some(guest), Some(left)) => {
             let over = surplus(held_bytes, guest);
-            (over <= left.saturating_add(COMPACT_SLACK)).then(|| {
+            Some((
+                over.saturating_sub(left),
                 format!(
-                    "it holds {} MiB, {} MiB more than Android uses, of which a compaction \
-                     could not give back {} MiB; it is compacted again when that grows by more \
-                     than {} MiB",
-                    mib(held_bytes),
+                    "{} MiB more than Android uses, of which {} MiB could not be given back",
                     mib(over),
-                    mib(left),
-                    mib(COMPACT_SLACK)
-                )
-            })
+                    mib(left)
+                ),
+            ))
         }
-        (None, _) => returned
-            .compacted_bytes
-            .filter(|left| held_bytes <= left.saturating_add(COMPACT_SLACK))
-            .map(|left| {
+        (None, _) => returned.left_bytes.map(|left| {
+            (
+                held_bytes.saturating_sub(left),
                 format!(
-                    "it holds {} MiB and the last compaction left {} MiB; Android did not say \
-                     this boot how much it uses, so it is compacted again when it holds more \
-                     than {} MiB above that",
-                    mib(held_bytes),
-                    mib(left),
-                    mib(COMPACT_SLACK)
-                )
-            }),
+                    "{} MiB were left the last time, and Android did not say this boot how \
+                     much it uses",
+                    mib(left)
+                ),
+            )
+        }),
         (Some(_), None) => None,
     };
-    let compact = match settled {
-        Some(why) => CompactDecision {
+    let release = !returned.released
+        || grown
+            .as_ref()
+            .is_none_or(|(bytes, _)| *bytes > RELEASE_SLACK);
+    let compact = match grown {
+        Some((bytes, how)) if bytes <= COMPACT_SLACK => CompactDecision {
             compact: false,
-            why,
+            why: format!(
+                "it holds {} MiB, {how}; it is compacted when that grows by more than {} MiB",
+                mib(held_bytes),
+                mib(COMPACT_SLACK)
+            ),
         },
-        None => compact_decision(held_bytes, guest),
+        _ => compact_decision(held_bytes, guest),
     };
-    AfterStop {
-        tables: compact.compact || returned.tables_bytes.is_none(),
-        compact,
-    }
+    AfterStop { release, compact }
 }
 
 /// When the host asks the guest how `/data` stands, at each event that may have moved the

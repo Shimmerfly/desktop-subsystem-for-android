@@ -257,7 +257,13 @@ fn checksum(bytes: &[u8]) -> u32 {
 /// fixed disk, a block in a state a dynamic disk does not have, and a log, table, region or
 /// block that is outside the file or overlaps another. So each block the layout names holds
 /// that block's data and nothing else.
-pub fn checked_layout(file: &mut (impl Read + Seek), file_bytes: u64) -> io::Result<Layout> {
+///
+/// Returns with it the parts of the file, `(offset, length)`, that nothing in it names: a
+/// block given up by its entry, or space past the last one.
+pub fn checked_layout(
+    file: &mut (impl Read + Seek),
+    file_bytes: u64,
+) -> io::Result<(Layout, Vec<(u64, u64)>)> {
     let mut log = None;
     let mut newest = 0;
     for at in HEADER_OFFSETS {
@@ -337,9 +343,15 @@ pub fn checked_layout(file: &mut (impl Read + Seek), file_bytes: u64) -> io::Res
     let chunk_ratio = ((1u64 << 23) * found.logical_sector_size) / found.block_size;
     let entries = table_entries(found.blocks.len() as u64, chunk_ratio);
     let table = read_at(file, bat_at, entries as usize * 8)?;
+    let mut named: Vec<(u64, u64)> = Vec::new();
     for index in 0..entries {
         let entry = u64_at(&table, index as usize * 8);
         let bitmap = index % (chunk_ratio + 1) == chunk_ratio;
+        // A block that is not present and says where it was: that part is still named.
+        if !bitmap && entry & 7 != PAYLOAD_FULLY_PRESENT && entry >> 20 != 0 {
+            let at = (entry >> 20) * MIB;
+            named.push((at, at.saturating_add(found.block_size)));
+        }
         // Not present, undefined, zero, unmapped, or fully present.
         if (bitmap && entry & 7 != 0) || (!bitmap && !matches!(entry & 7, 0..=3 | 6)) {
             return Err(invalid(format!(
@@ -368,7 +380,17 @@ pub fn checked_layout(file: &mut (impl Read + Seek), file_bytes: u64) -> io::Res
     {
         return Err(invalid("two parts of the VHDX overlap"));
     }
-    Ok(found)
+    named.extend(areas.iter().map(|&(at, len)| (at, at + len)));
+    named.sort_unstable();
+    let mut unnamed = Vec::new();
+    let mut from = 0;
+    for (at, end) in named.into_iter().chain([(file_bytes, file_bytes)]) {
+        if at.min(file_bytes) > from {
+            unnamed.push((from, at.min(file_bytes) - from));
+        }
+        from = from.max(end);
+    }
+    Ok((found, unnamed))
 }
 
 /// Something whose bytes can be read at any offset: a disk, or a part of one.
