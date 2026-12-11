@@ -51,9 +51,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PM_REMOVE, SC_SIZE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
     WH_CALLWNDPROCRET, WH_CBT, WH_GETMESSAGE, WMSZ_BOTTOMRIGHT, WM_CHAR, WM_CLOSE,
     WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_POINTERDOWN,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETICON, WM_SETTEXT, WM_SIZE, WM_SIZING, WM_SYSCOMMAND,
-    WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
+    WM_NCPOINTERDOWN, WM_NCPOINTERUP, WM_POINTERDOWN, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETICON,
+    WM_SETTEXT, WM_SIZE, WM_SIZING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -334,6 +334,11 @@ struct WindowMessages {
 /// what Windows gave the windows, whatever came of it after.
 static CONTACTS_DOWN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
+/// What Windows gave the window hosts' windows of presses on their title bars, in order: the
+/// window, the message and its `wparam`. A finger comes as pointer messages, which Windows then
+/// turns into the mouse's.
+static TITLE_BAR_PRESSES: Mutex<Vec<(isize, u32, WPARAM)>> = Mutex::new(Vec::new());
+
 impl Drop for WindowMessages {
     fn drop(&mut self) {
         // SAFETY: the hooks were set on this thread and are removed once.
@@ -395,6 +400,20 @@ unsafe extern "system" fn note_contact_down(code: i32, wparam: WPARAM, lparam: L
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(message.hwnd as isize);
+        }
+        if matches!(
+            message.message,
+            WM_NCPOINTERDOWN
+                | WM_NCPOINTERUP
+                | WM_NCLBUTTONDOWN
+                | WM_NCLBUTTONUP
+                | WM_NCMOUSELEAVE
+                | WM_SYSCOMMAND
+        ) {
+            TITLE_BAR_PRESSES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((message.hwnd as isize, message.message, message.wParam));
         }
     }
     CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
@@ -3466,27 +3485,101 @@ mod real_input {
         let (width, _) = client_size(open[0].hwnd);
         let mut origin = POINT { x: 0, y: 0 };
         unsafe { ClientToScreen(hwnd, &mut origin) };
-        // The minimize button, wherever the title bar puts it.
-        let button = (0..width)
+        // The middle of the minimize button, wherever the title bar puts it: a finger is wider
+        // than a pixel, so one at the button's edge is partly beside it.
+        let on_button: Vec<(i32, i32)> = (0..width)
             .step_by(2)
             .flat_map(|x| (0..64).step_by(2).map(move |y| (x, y)))
-            .find(|&(x, y)| {
+            .filter(|&(x, y)| {
                 let at = on_screen(origin, (x, y));
                 let code = unsafe { SendMessageW(hwnd, WM_NCHITTEST, 0, lparam(at.x, at.y)) };
                 code == HTMINBUTTON as isize
             })
-            .expect("the title bar has a minimize button");
-        let (_, origin) = window_on_top(&running, &[button]);
-        let at = on_screen(origin, button);
+            .collect();
+        let middle = |along: fn(&(i32, i32)) -> i32| -> i32 {
+            let first = on_button.iter().map(along).min();
+            let last = on_button.iter().map(along).max();
+            first
+                .zip(last)
+                .map(|(first, last)| (first + last) / 2)
+                .expect("the title bar has a minimize button")
+        };
+        let button = (middle(|at| at.0), middle(|at| at.1));
 
-        let fingers = Device::new(PT_TOUCH, 1);
-        fingers.inject(&[finger(0, DOWN, at)]);
-        fingers.inject(&[finger(0, LIFTED, at)]);
-
-        running.wait_for(
-            "a tap on the minimize button to minimize the window",
-            || (unsafe { IsIconic(hwnd) } != 0).then_some(()),
-        );
+        // Windows can keep a tap from every window, as `one_finger_reaches` says, and nothing
+        // tells of one it kept. Such a tap is made again. One that reached the window is not:
+        // it must minimize it.
+        let presses = || -> Vec<(u32, WPARAM)> {
+            TITLE_BAR_PRESSES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|(window, ..)| *window == hwnd as isize)
+                .map(|&(_, message, wparam)| (message, wparam))
+                .collect()
+        };
+        let in_content = || {
+            CONTACTS_DOWN
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&(hwnd as isize))
+        };
+        let reached = || {
+            in_content()
+                || presses()
+                    .iter()
+                    .any(|(message, _)| matches!(*message, WM_NCPOINTERDOWN | WM_NCLBUTTONDOWN))
+        };
+        TITLE_BAR_PRESSES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        CONTACTS_DOWN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let minimized = || unsafe { IsIconic(hwnd) } != 0;
+        let deadline = Instant::now() + WAIT;
+        let mut taps = 0u32;
+        'taps: loop {
+            let (_, origin) = window_on_top(&running, &[button]);
+            let at = on_screen(origin, button);
+            let fingers = Device::new(PT_TOUCH, 1);
+            fingers.inject(&[finger(0, DOWN, at)]);
+            fingers.inject(&[finger(0, LIFTED, at)]);
+            taps += 1;
+            let tap_deadline = (Instant::now() + Duration::from_secs(2)).min(deadline);
+            let mut seen = 0;
+            loop {
+                if minimized() {
+                    break 'taps;
+                }
+                let until = if reached() { deadline } else { tap_deadline };
+                if Instant::now() >= until {
+                    break;
+                }
+                running.bell.wait_until(&mut seen, Some(until));
+            }
+            assert!(
+                !reached(),
+                "tap {taps} reached the task window {} and did not minimize it; in its content: \
+                 {}; the title bar messages (message, wparam) it took: {:x?}",
+                describe_window(hwnd),
+                in_content(),
+                presses()
+            );
+            assert!(
+                Instant::now() < deadline,
+                "not one of {taps} taps on the minimize button reached the task window {}; the \
+                 window under the finger is {}, the foreground window is {}; {}",
+                describe_window(hwnd),
+                // SAFETY: plain calls that look windows up.
+                describe_window(unsafe { WindowFromPoint(at) }),
+                describe_window(unsafe { GetForegroundWindow() }),
+                touch_gestures()
+            );
+        }
+        eprintln!("the window was minimized after {taps} taps");
         assert!(
             running
                 .android
