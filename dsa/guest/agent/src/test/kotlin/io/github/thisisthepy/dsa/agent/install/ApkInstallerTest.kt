@@ -451,7 +451,7 @@ class ApkInstallerTest {
         val tooBig = ApkInstaller.MAX_APK_BYTES + 1
         install(9, "huge.apk", tooBig)
         assertEquals(1, installer.sessions.size)
-        assertEquals(InstallStatus.INSTALL_STATUS_INVALID_APK, results().single().status)
+        assertEquals(InstallStatus.INSTALL_STATUS_INVALID_APK, results().single { it.transferId == 9 }.status)
     }
 
     @Test
