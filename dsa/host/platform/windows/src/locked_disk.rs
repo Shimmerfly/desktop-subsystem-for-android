@@ -5,7 +5,7 @@
 //! and nothing else can open it until this is dropped. So what was read is what is there.
 
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
@@ -57,6 +57,46 @@ pub fn identity(path: &Path) -> Result<String, String> {
         "{:08x}-{:08x}{:08x}",
         info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
     ))
+}
+
+/// The stream of the disk file that says its free space was given back. A stream goes with
+/// its file: wherever Windows copies, moves or renames that on NTFS.
+const RELEASED_STREAM: &str = ":dsa.released";
+
+fn released_stream(path: &Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(RELEASED_STREAM);
+    name.into()
+}
+
+/// Marks the disk file at `path`, in the file itself, as one whose free space was given back.
+/// The mark is on the disk when this returns. The file may be held by a [`LockedDisk`], whose
+/// hold is of its contents.
+pub fn mark_released(path: &Path) -> Result<(), String> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(released_stream(path))
+        .and_then(|mut mark| {
+            mark.write_all(b"1")?;
+            mark.sync_all()
+        })
+        .map_err(|e| format!("marking {}: {e}", path.display()))
+}
+
+/// Whether [`mark_released`] marked the disk file at `path`, or the one it is a copy of.
+pub fn is_marked_released(path: &Path) -> Result<bool, String> {
+    let mark = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(released_stream(path));
+    match mark {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("reading the mark of {}: {e}", path.display())),
+    }
 }
 
 /// The user's disk file, which nobody else can write until this is dropped, and with

@@ -279,6 +279,35 @@ fn nfr9_a_file_in_too_many_pieces_gets_no_more_holes() {
 }
 
 #[test]
+fn nfr9_a_file_released_into_is_known_by_the_blocks_it_holds_nothing_of() {
+    // 20 blocks, all there.
+    let mut disk = disk();
+    disk.resize(80 * MIB, 0);
+    for block in disk.chunks_mut(VHDX_BLOCK) {
+        block[VHDX_BLOCK - 1] = 1;
+    }
+    let mut file = file_of(&disk);
+    let units = VHDX_BLOCK as u64 / UNIT;
+    let block = |file: &Memory, n: usize| in_the_file(&file.bytes, n * VHDX_BLOCK).unwrap() as u64;
+    assert!(!looks_released(&mut file).unwrap());
+    // One never released into: every block has holes, where nothing was ever written, and a
+    // tenth of them are almost only that.
+    for n in 0..20 {
+        let first = block(&file, n) / UNIT;
+        let kept = if n < 2 { 1 } else { 2 };
+        file.holes.extend(first..first + units - kept);
+    }
+    assert!(!looks_released(&mut file).unwrap());
+    // One released into: there are more.
+    let third = block(&file, 2) / UNIT;
+    file.holes.extend(third..third + units);
+    assert!(looks_released(&mut file).unwrap());
+    // Of one that cannot be read nothing is said.
+    file.bytes[0] = 0;
+    assert!(looks_released(&mut file).is_err());
+}
+
+#[test]
 fn nfr9_no_hole_is_made_in_a_file_not_known_as_one_with_holes() {
     let mut file = file_of(&disk());
     let never = AtomicBool::new(false);

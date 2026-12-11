@@ -264,6 +264,34 @@ pub fn export_data(
     Ok(data.len)
 }
 
+/// Whether `file` looks like one [`release`] made holes in, when nothing remembers: whether of
+/// more than one in ten of the blocks its table says are there it holds no more than one
+/// [`UNIT`].
+///
+/// A release leaves such blocks, since what is free is mostly whole stretches. Without one
+/// there are few: a block is there because the guest wrote into it, and Hyper-V takes it from
+/// the table when the guest gives all of it back. On a disk in use for weeks, of 8,749 blocks,
+/// 199 were like that before a release, and 6,982 would be after. That the file has holes says
+/// nothing: in a sparse file Hyper-V's own blocks begin as holes.
+pub fn looks_released(file: &mut dyn DiskFile) -> Result<bool, String> {
+    let file_bytes = file.len();
+    let layout = vhdx::checked_layout(
+        &mut Stream {
+            source: &mut FileBytes(file),
+            at: 0,
+        },
+        file_bytes,
+    )
+    .map_err(|e| e.to_string())?;
+    let (mut there, mut hollow) = (0u64, 0u64);
+    for &at in layout.blocks.iter().flatten() {
+        let held = held_in(file, at, layout.block_size)?;
+        there += 1;
+        hollow += u64::from(held.iter().map(|(_, len)| len).sum::<u64>() <= UNIT);
+    }
+    Ok(hollow * 10 > there)
+}
+
 /// What a run found and did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Run {

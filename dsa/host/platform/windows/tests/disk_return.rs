@@ -16,7 +16,7 @@ use dsa_host_windows::disk_return::{
     check_disk, export_disk, file_bytes, held_bytes, make_sparse, release_free_space, volume,
     DiskCheck, VolumeWatch,
 };
-use dsa_host_windows::locked_disk::{identity, LockedDisk};
+use dsa_host_windows::locked_disk::{identity, is_marked_released, LockedDisk};
 
 const MIB: u64 = 1 << 20;
 
@@ -141,6 +141,7 @@ fn nfr9_a_disk_is_looked_at_without_changing_it_and_then_released() {
         return;
     };
     let held = held_bytes(&file).unwrap();
+    assert!(!is_marked_released(&file).unwrap());
     let mut said = Vec::new();
     check_disk(&file, DiskCheck::Look, &mut |line| {
         said.push(line.to_string())
@@ -182,6 +183,11 @@ fn nfr9_a_disk_is_looked_at_without_changing_it_and_then_released() {
     std::fs::copy(&file, &copy).unwrap();
     std::fs::rename(&copy, &file).unwrap();
     assert_ne!(identity(&file).unwrap(), id);
+    // It says itself that it was released into, though nothing remembers it.
+    assert!(is_marked_released(&file).unwrap());
+    std::fs::remove_file(returned_file(&file)).unwrap();
+    let why = check_disk(&file, DiskCheck::Compact, &mut |_| {}).unwrap_err();
+    assert!(why.contains("not compacted"), "{why}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -307,6 +313,10 @@ fn nfr9_no_hole_is_made_when_that_cannot_be_remembered() {
     let never = std::sync::atomic::AtomicBool::new(false);
     let why = release_free_space(&file, &never, &mut || Err("no room".into())).unwrap_err();
     assert!(why.contains("no room"));
+    assert_eq!(held_bytes(&file).unwrap(), held);
+    // Nor when what is remembered has no place to be.
+    std::fs::create_dir(returned_file(&file)).unwrap();
+    assert!(check_disk(&file, DiskCheck::Release, &mut |_| {}).is_err());
     assert_eq!(held_bytes(&file).unwrap(), held);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -605,6 +605,14 @@ fn returned(disk: &Path) -> Result<(Returned, String), String> {
     Ok((returned, identity))
 }
 
+/// Whether the free space of the disk file `disk` was ever given back, by the file itself: what
+/// is remembered beside it is lost with that file, and is not for a copy brought back. An error
+/// says why that cannot be told.
+fn released_before(disk: &Path) -> Result<bool, String> {
+    Ok(locked_disk::is_marked_released(disk)?
+        || free_space::looks_released(&mut LockedDisk::open_to_read(disk)?)?)
+}
+
 /// More than [`Returned::text`] ever is.
 const RETURNED_MOST: u64 = 256;
 
@@ -627,7 +635,10 @@ pub fn release_free_space(
         return Err("the disk is wanted for something else".into());
     }
     let mut file = LockedDisk::open_to_change(disk)?;
-    let run = free_space::release(&mut file, stop, begin);
+    let run = free_space::release(&mut file, stop, &mut || {
+        locked_disk::mark_released(disk)?;
+        begin()
+    });
     // The holes are on the disk before the run is remembered as finished.
     file.flush()
         .map_err(|e| format!("writing the disk file's holes: {e}"))?;
@@ -692,7 +703,7 @@ pub fn check_disk(disk: &Path, check: DiskCheck, say: &mut dyn FnMut(&str)) -> R
         }
         DiskCheck::Compact => {
             refuse_a_users_disk(disk)?;
-            if returned(disk)?.0.released != Released::Never {
+            if returned(disk)?.0.released != Released::Never || released_before(disk)? {
                 return Err(format!(
                     "free space of {} was given back before, so it is not compacted: that would \
                      undo it. Name a copy made before that",
@@ -753,7 +764,10 @@ pub fn check_disk(disk: &Path, check: DiskCheck, say: &mut dyn FnMut(&str)) -> R
     };
     let free = free_of(&mut file)?;
     let (known, identity) = returned(disk)?;
-    let mut begin = || remember(disk, &known.begun(), &identity);
+    let mut begin = || {
+        locked_disk::mark_released(disk)?;
+        remember(disk, &known.begun(), &identity)
+    };
     let run = release_and_compare(&mut file, &free, &before, &mut begin, say)?;
     drop(file);
     let now = takes_now(disk, held, say)?;
@@ -1161,6 +1175,21 @@ fn give_back(
         })
     };
     let mut known = returned;
+    let mut may_compact = plan.compact.compact;
+    if may_compact {
+        // The plan goes by what is remembered, which may have been lost.
+        match released_before(disk) {
+            Ok(false) => {}
+            Ok(true) => {
+                known = known.begun();
+                may_compact = false;
+            }
+            Err(why) => {
+                may_compact = false;
+                eprintln!("disk: {} is not compacted: {why}", disk.display());
+            }
+        }
+    }
     let mut begin = || {
         known = known.begun();
         remember(disk, &known, identity)
@@ -1186,7 +1215,7 @@ fn give_back(
         }
     };
     let mut compacted = false;
-    if plan.compact.compact && compactions.may_compact(work) {
+    if may_compact && compactions.may_compact(work) {
         eprintln!(
             "disk: compacting {} after the stop: {}",
             disk.display(),
