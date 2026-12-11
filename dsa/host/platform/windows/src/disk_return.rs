@@ -746,7 +746,7 @@ pub fn check_disk(disk: &Path, check: DiskCheck, say: &mut dyn FnMut(&str)) -> R
             let (returned, identity) = returned(disk)?;
             remember(
                 disk,
-                &returned.after(now, false, Some(run.left())),
+                &returned.after(now, None, false, Some(run.left())),
                 &identity,
             )
         }
@@ -964,6 +964,14 @@ impl Compactions {
                 plan.compact.why
             );
             if !plan.tables {
+                let now = returned.after(held, guest.as_ref(), false, None);
+                if now != returned {
+                    let remembered = crate::service::guard_android_disk(root, disk)
+                        .and_then(|_guard| remember(disk, &now, &identity));
+                    if let Err(why) = remembered {
+                        eprintln!("disk: {}: {why}", disk.display());
+                    }
+                }
                 return;
             }
         }
@@ -981,6 +989,7 @@ impl Compactions {
                 &owned,
                 root.as_deref(),
                 &plan,
+                guest.as_ref(),
                 returned,
                 &identity,
                 work,
@@ -1001,6 +1010,7 @@ fn give_back(
     disk: &Path,
     root: Option<&Path>,
     plan: &space::AfterStop,
+    guest: Option<&GuestSpace>,
     returned: Returned,
     identity: &str,
     work: &Work,
@@ -1064,7 +1074,7 @@ fn give_back(
     let (_, held) = sizes()?;
     remember(
         disk,
-        &returned.after(held, compacted, tables),
+        &returned.after(held, guest, compacted, tables),
         identity,
     )
 }

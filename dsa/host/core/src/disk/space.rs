@@ -314,19 +314,24 @@ pub fn compact_decision(held_bytes: u64, guest: Option<&GuestSpace>) -> CompactD
 
 /// What giving the disk file's space back after earlier stops came to, remembered in a file
 /// beside the disk ([`super::returned_file`]) so that a stop does again only what can give
-/// something more. What forgets it:
-/// - another disk file in its place (a reset, a copy brought back), by the file's identity;
-/// - the file grown by more than [`COMPACT_SLACK`] past [`Returned::compacted_bytes`], after
-///   which the compaction and the tables are due again;
-/// - a run over the tables that did not finish, which leaves [`Returned::tables_bytes`] empty.
+/// something more. Another disk file in its place (a reset, a copy brought back) is told by the
+/// file's identity, and nothing is remembered of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Returned {
     /// What the file held of the volume after the last compaction, or less when a later stop
     /// left less. `None` when no compaction was made.
     pub compacted_bytes: Option<u64>,
+    /// How much more than Android used that was ([`surplus`]), or less when a later stop left
+    /// less: what a compaction cannot give back. `None` when Android did not report since.
+    pub surplus_bytes: Option<u64>,
     /// What the file still held of the unused inode tables, which is not zeros, after the last
     /// finished run ([`super::zero_ranges`]). `None` when none finished.
     pub tables_bytes: Option<u64>,
+}
+
+/// How much more of the volume the disk file holds than the guest uses.
+fn surplus(held_bytes: u64, guest: &GuestSpace) -> u64 {
+    held_bytes.saturating_sub(guest.used_bytes)
 }
 
 impl Returned {
@@ -340,6 +345,7 @@ impl Returned {
         let mut size = || words.next()?.parse().ok();
         Returned {
             compacted_bytes: size(),
+            surplus_bytes: size(),
             tables_bytes: size(),
         }
     }
@@ -348,22 +354,38 @@ impl Returned {
     pub fn text(&self, file: &str) -> String {
         let size = |bytes: Option<u64>| bytes.map_or("-".to_string(), |b| b.to_string());
         format!(
-            "1 {file} {} {}\n",
+            "1 {file} {} {} {}\n",
             size(self.compacted_bytes),
+            size(self.surplus_bytes),
             size(self.tables_bytes)
         )
     }
 
-    /// What to remember after a stop that left the file holding `held` bytes: `compacted`
-    /// when the compaction ran, and `tables` what the run over the tables left
-    /// (`zero_ranges::Run::left`), `None` when there was no run.
-    pub fn after(self, held: u64, compacted: bool, tables: Option<Option<u64>>) -> Returned {
+    /// What to remember after a stop that left the file holding `held` bytes when the guest
+    /// last reported `guest`: `compacted` when the compaction ran, and `tables` what the run
+    /// over the tables left (`zero_ranges::Run::left`), `None` when there was no run.
+    pub fn after(
+        self,
+        held: u64,
+        guest: Option<&GuestSpace>,
+        compacted: bool,
+        tables: Option<Option<u64>>,
+    ) -> Returned {
+        let over = guest.map(|guest| surplus(held, guest));
+        let least = |known: Option<u64>, now: Option<u64>| known.into_iter().chain(now).min();
+        let (compacted_bytes, surplus_bytes) = if compacted {
+            (Some(held), over)
+        } else if self.compacted_bytes.is_some() {
+            (
+                least(self.compacted_bytes, Some(held)),
+                least(self.surplus_bytes, over),
+            )
+        } else {
+            (None, None)
+        };
         Returned {
-            compacted_bytes: if compacted {
-                Some(held)
-            } else {
-                self.compacted_bytes.map(|bytes| bytes.min(held))
-            },
+            compacted_bytes,
+            surplus_bytes,
             tables_bytes: tables.unwrap_or(self.tables_bytes),
         }
     }
@@ -378,30 +400,53 @@ pub struct AfterStop {
 }
 
 /// What to do with the user's disk file, which holds `held_bytes`, when the guest last reported
-/// `guest`: compact it by [`compact_decision`], but not one that has not grown past what the
-/// last compaction left by more than [`COMPACT_SLACK`], which would find again what that one
-/// found. The tables are looked at until a run over them finished, and again once the file
-/// grew that much.
+/// `guest`: compact it by [`compact_decision`], but not again for what the last compaction
+/// could not give back. That is told by how much more the file holds than Android uses: a
+/// compaction is due once this has grown by more than [`COMPACT_SLACK`], whether the file grew
+/// or Android deleted something the file still holds. In a boot without a report it is told by
+/// what the file holds. The tables are looked at with a compaction, and until a run over them
+/// finished.
 pub fn after_stop(held_bytes: u64, guest: Option<&GuestSpace>, returned: &Returned) -> AfterStop {
-    let settled = returned
-        .compacted_bytes
-        .filter(|left| held_bytes <= left.saturating_add(COMPACT_SLACK));
-    let grown = returned.compacted_bytes.is_some() && settled.is_none();
+    let mib = |bytes: u64| bytes >> 20;
+    let settled = match (guest, returned.surplus_bytes) {
+        (Some(guest), Some(left)) => {
+            let over = surplus(held_bytes, guest);
+            (over <= left.saturating_add(COMPACT_SLACK)).then(|| {
+                format!(
+                    "it holds {} MiB, {} MiB more than Android uses, of which a compaction \
+                     could not give back {} MiB; it is compacted again when that grows by more \
+                     than {} MiB",
+                    mib(held_bytes),
+                    mib(over),
+                    mib(left),
+                    mib(COMPACT_SLACK)
+                )
+            })
+        }
+        (None, _) => returned
+            .compacted_bytes
+            .filter(|left| held_bytes <= left.saturating_add(COMPACT_SLACK))
+            .map(|left| {
+                format!(
+                    "it holds {} MiB and the last compaction left {} MiB; Android did not say \
+                     this boot how much it uses, so it is compacted again when it holds more \
+                     than {} MiB above that",
+                    mib(held_bytes),
+                    mib(left),
+                    mib(COMPACT_SLACK)
+                )
+            }),
+        (Some(_), None) => None,
+    };
     let compact = match settled {
-        Some(left) => CompactDecision {
+        Some(why) => CompactDecision {
             compact: false,
-            why: format!(
-                "it holds {} MiB and the last compaction left {} MiB; it is compacted again \
-                 when it holds more than {} MiB above that",
-                held_bytes >> 20,
-                left >> 20,
-                COMPACT_SLACK >> 20
-            ),
+            why,
         },
         None => compact_decision(held_bytes, guest),
     };
     AfterStop {
-        tables: compact.compact || grown || returned.tables_bytes.is_none(),
+        tables: compact.compact || returned.tables_bytes.is_none(),
         compact,
     }
 }
