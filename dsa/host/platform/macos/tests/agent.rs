@@ -46,6 +46,8 @@ fn fr2_launchd_starts_the_agent_at_login_and_again_after_a_failure() {
     assert!(text.contains("<key>RunAtLoad</key>\n\t<true/>"));
     assert!(text.contains("<key>SuccessfulExit</key>\n\t\t<false/>"));
     assert!(text.contains("<string>Aqua</string>"));
+    // Time for Android to shut down at logout.
+    assert!(text.contains("<key>ExitTimeOut</key>\n\t<integer>90</integer>"));
     let escaped = plist(Path::new("/a&b/dsa-hostd"), None, Path::new("/l"));
     assert!(escaped.contains("/a&amp;b/dsa-hostd"));
     assert_eq!(

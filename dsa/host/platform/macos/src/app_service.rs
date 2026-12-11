@@ -109,6 +109,7 @@ pub fn bundled_plist(agent: &BundledAgent, version: &str) -> String {
     let program = xml_escape(agent.program);
     let log = xml_escape(agent.log);
     let version = xml_escape(version);
+    let exit = crate::launchd::exit_timeout(agent.label == crate::launchd::LABEL);
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
@@ -135,6 +136,7 @@ pub fn bundled_plist(agent: &BundledAgent, version: &str) -> String {
          \t\t<key>SuccessfulExit</key>\n\
          \t\t<false/>\n\
          \t</dict>\n\
+         {exit}\
          \t<key>LimitLoadToSessionType</key>\n\
          \t<string>Aqua</string>\n\
          \t<key>ProcessType</key>\n\

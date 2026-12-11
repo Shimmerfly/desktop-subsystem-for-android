@@ -121,6 +121,17 @@ pub fn wm_plist(program: &Path, log: &Path) -> String {
     agent_plist(WM_LABEL, &arguments, Some(WM_LABEL), log)
 }
 
+/// How long launchd waits for the host's agent to end before it kills it, as it logs the user
+/// out or shuts the Mac down: longer than the 20 s it gives an agent by itself, as Android shuts
+/// down first, which a hung one is given 45 s for. The other agents end at once.
+pub(crate) fn exit_timeout(hostd: bool) -> &'static str {
+    if hostd {
+        "\t<key>ExitTimeOut</key>\n\t<integer>90</integer>\n"
+    } else {
+        ""
+    }
+}
+
 fn agent_plist(label: &str, arguments: &[String], mach: Option<&str>, log: &Path) -> String {
     let arguments: String = arguments
         .iter()
@@ -136,6 +147,7 @@ fn agent_plist(label: &str, arguments: &[String], mach: Option<&str>, log: &Path
         ),
         None => String::new(),
     };
+    let exit = exit_timeout(label == LABEL);
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
@@ -159,6 +171,7 @@ fn agent_plist(label: &str, arguments: &[String], mach: Option<&str>, log: &Path
          \t\t<key>SuccessfulExit</key>\n\
          \t\t<false/>\n\
          \t</dict>\n\
+         {exit}\
          \t<key>LimitLoadToSessionType</key>\n\
          \t<string>Aqua</string>\n\
          \t<key>ProcessType</key>\n\
