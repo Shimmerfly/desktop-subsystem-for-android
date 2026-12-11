@@ -10,7 +10,8 @@ publish.workspace = true
 [features]
 # The local API test suite, for the crates that implement a local API transport.
 conformance = []
-# Signed images for tests of verified boot (`verified_boot::test_image`); no host ships them.
+# Signed images for tests of verified boot (`verified_boot::test_image`) and disk files for tests
+# of giving back their zeros (`disk::zero_ranges::test_image`); no host ships them.
 test-images = []
 
 [dependencies]
