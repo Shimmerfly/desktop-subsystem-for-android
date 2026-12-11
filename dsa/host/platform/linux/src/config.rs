@@ -158,6 +158,11 @@ pub struct HostConfig {
     /// size and free space. A package never sets it.
     #[serde(default)]
     pub test_data_space: Option<TestDataSpace>,
+    /// For the image's boot checks only: the file that is the user's Android disk in place of
+    /// the one in their data folder, so a check starts on a new one and leaves theirs alone.
+    /// A package never sets it.
+    #[serde(default, deserialize_with = "optional_path")]
+    pub test_data_disk: Option<PathBuf>,
     /// Where Google Play's builds are read from: a mirror laid out as LiteGapps' project on
     /// SourceForge is, given as an `https:` address, a `file:` address or a folder. Without
     /// it, LiteGapps' own project.
@@ -269,6 +274,15 @@ impl HostConfig {
         if config.update.is_some() && config.first_image.is_none() {
             return Err(ConfigError(
                 "update needs images_dir and first_image, where new images go".into(),
+            ));
+        }
+        if config
+            .test_data_disk
+            .as_deref()
+            .is_some_and(|p| !p.is_absolute())
+        {
+            return Err(ConfigError(
+                "test_data_disk must be an absolute path".into(),
             ));
         }
         if !config.socket.is_absolute() || !config.machine_dir.is_absolute() {
@@ -502,6 +516,20 @@ mod tests {
         assert_eq!(
             config.test_data_space.unwrap().bootconfig(),
             "androidboot.dsa.data_space = \"1099511627776 21474836480 4294967296 8589934592\"\n"
+        );
+    }
+
+    #[test]
+    fn nfr9_a_boot_check_can_give_android_a_disk_of_its_own() {
+        // Without it the user's own disk, as a package has it.
+        let none = HostConfig::parse(r#"{ "image_dir": "/a" }"#).unwrap();
+        assert_eq!(none.test_data_disk, None);
+        let config =
+            HostConfig::parse(r#"{ "image_dir": "/a", "test_data_disk": "/var/tmp/data.img" }"#)
+                .unwrap();
+        assert_eq!(
+            config.test_data_disk.as_deref(),
+            Some(Path::new("/var/tmp/data.img"))
         );
     }
 

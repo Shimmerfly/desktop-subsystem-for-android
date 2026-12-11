@@ -126,6 +126,15 @@ impl UserFiles {
     }
 }
 
+/// The files of `user`'s Android under `config`, whose data disk a boot check may name.
+fn configured_files(config: &HostConfig, user: &str) -> Result<UserFiles, String> {
+    let mut files = UserFiles::of(&host_paths(), user)?;
+    if let Some(disk) = &config.test_data_disk {
+        files.data_disk = disk.clone();
+    }
+    Ok(files)
+}
+
 fn settings_store(config: &HostConfig) -> Arc<dyn SettingsStore> {
     dsa_host_core::host_config::settings_store(config.settings_dir(), None, None)
 }
@@ -267,7 +276,7 @@ pub fn create_user_android(
 ) -> Result<Arc<dyn UserAndroid>, String> {
     let uid = uid_of(user)?;
     let account = Account::of_uid(uid)?;
-    let files = UserFiles::of(&host_paths(), user)?;
+    let files = configured_files(config, user)?;
     let crosvm = match &config.crosvm {
         Some(crosvm) => crosvm.clone(),
         None => crate::network::find_program("crosvm")
@@ -798,9 +807,10 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     }));
     let host_memory: Arc<dyn HostMemory> = Arc::new(crate::memory::ProcHostMemory);
     let reset_config = config.clone();
+    let disk_config = config.clone();
     let data_reset = TemplateDataDisk::new(
-        Box::new(|user: &str| -> Result<PathBuf, String> {
-            Ok(UserFiles::of(&host_paths(), user)?.data_disk)
+        Box::new(move |user: &str| -> Result<PathBuf, String> {
+            Ok(configured_files(&disk_config, user)?.data_disk)
         }),
         Box::new(move |disk: &Path| -> Result<(), String> {
             use std::os::unix::fs::MetadataExt;
