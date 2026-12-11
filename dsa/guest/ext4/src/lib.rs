@@ -197,7 +197,6 @@ impl Layout {
         } else {
             Checksum::None
         };
-        let state = u16_at(sb, 0x3A);
         let compat = u32_at(sb, 0x5C);
         let backups = if compat & COMPAT_SPARSE_SUPER2 != 0 {
             Backups::Two([u64::from(u32_at(sb, 0x24C)), u64::from(u32_at(sb, 0x250))])
@@ -220,9 +219,7 @@ impl Layout {
             groups,
             checksum,
             uuid,
-            clean: state & STATE_VALID != 0
-                && state & STATE_ERROR == 0
-                && incompat & INCOMPAT_RECOVER == 0,
+            clean: unclean(sb).is_none(),
             meta_bg: incompat & INCOMPAT_META_BG != 0,
             first_meta_bg: u64::from(u32_at(sb, 0x104)),
             backups,
@@ -428,6 +425,28 @@ impl Layout {
 
 /// Reads bytes of the device a file system is on, at an offset.
 pub type ReadDevice<'a> = dyn FnMut(u64, &mut [u8]) -> io::Result<()> + 'a;
+
+/// Why the file system whose superblock is `sb` was not left clean; `None` for one that was.
+fn unclean(sb: &[u8]) -> Option<&'static str> {
+    let state = u16_at(sb, 0x3A);
+    if state & STATE_ERROR != 0 {
+        Some("the guest's kernel found errors in it")
+    } else if u32_at(sb, 0x60) & INCOMPAT_RECOVER != 0 {
+        Some("it was not unmounted, so its journal has to be replayed")
+    } else if state & STATE_VALID == 0 {
+        Some("it was not unmounted")
+    } else {
+        None
+    }
+}
+
+/// Why the file system on the device read with `read` was not left clean; `None` for one that
+/// was. An error is a device that could not be read, or has no ext4.
+pub fn left_unclean(read: &mut ReadDevice) -> Result<Option<&'static str>, String> {
+    let sb = read_superblock(read)?;
+    Layout::parse(&sb)?;
+    Ok(unclean(&sb))
+}
 
 /// Reads the superblock.
 pub fn read_superblock(read: &mut ReadDevice) -> Result<Vec<u8>, String> {

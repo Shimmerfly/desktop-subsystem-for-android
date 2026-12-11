@@ -138,8 +138,9 @@ pub(super) fn android_share(timeout: Duration) -> Duration {
 /// How a stop ended, for the log.
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
-    /// The guest powered itself off.
-    PoweredOff,
+    /// The VM ended by itself, and how, as the launcher tells it. Whether Android left `/data`
+    /// clean is another matter, which its disk says ([`crate::disk::left_clean`]).
+    Ended(String),
     /// It did not within the time.
     TooLate,
     /// Nothing could ask it.
@@ -156,8 +157,8 @@ impl Outcome {
             asked.join("; ")
         };
         match self {
-            Outcome::PoweredOff => {
-                format!("Android powered itself off after {after} (asked: {asked})")
+            Outcome::Ended(how) => {
+                format!("Android's VM ended by itself after {after}: {how} (asked: {asked})")
             }
             Outcome::TooLate => format!(
                 "Android did not power itself off within {after}, so it is ended by force and \
@@ -267,8 +268,10 @@ impl Worker {
         let mut late: Option<Box<dyn Connection>> = None;
         let mut look = true;
         let outcome = loop {
-            if std::mem::take(&mut look) && self.launcher.exited().is_some() {
-                break Outcome::PoweredOff;
+            if std::mem::take(&mut look) {
+                if let Some(how) = self.launcher.exited() {
+                    break Outcome::Ended(how);
+                }
             }
             let now = Instant::now();
             if now >= deadline {
@@ -372,10 +375,11 @@ mod tests {
             "Android to shut down".to_string(),
             "the VM to power off".into(),
         ];
-        let clean = Outcome::PoweredOff.describe(Duration::from_millis(4210), &asked[..1]);
+        let ended = Outcome::Ended("the guest powered off".into());
         assert_eq!(
-            clean,
-            "Android powered itself off after 4.2 s (asked: Android to shut down)"
+            ended.describe(Duration::from_millis(4210), &asked[..1]),
+            "Android's VM ended by itself after 4.2 s: the guest powered off (asked: Android to \
+             shut down)"
         );
         let forced = Outcome::TooLate.describe(Duration::from_secs(45), &asked);
         assert!(forced.contains("within 45.0 s"), "{forced}");

@@ -572,6 +572,9 @@ impl GuestLauncher for MacVmLauncher {
         // The VM no longer maps it; it goes once the session and the device lender let their
         // views go too.
         self.print_region = None;
+        if let Some(disk) = self.data_disk.clone() {
+            dsa_host_core::disk::left_clean::log_raw_image(disk);
+        }
         Ok(())
     }
 

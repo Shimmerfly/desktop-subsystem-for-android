@@ -935,6 +935,7 @@ impl GuestLauncher for LinuxVmLauncher {
             }
         }
         self.finish(vm);
+        dsa_host_core::disk::left_clean::log_raw_image(self.data_disk.clone());
         Ok(())
     }
 

@@ -197,8 +197,8 @@ mod proved {
 
 /// The disk in the file whose bytes are `bytes`, where its blocks are, and where on it
 /// `/data` is.
-fn data_partition<'a>(
-    bytes: &'a mut FileBytes<'_>,
+pub(super) fn data_partition<'a>(
+    bytes: &'a mut dyn ReadAt,
 ) -> Result<(VirtualDisk<Stream<'a>>, Layout, gpt::Partition), String> {
     let file_bytes = bytes.len();
     let mut stream = Stream {
@@ -530,7 +530,7 @@ pub fn contents_digest(file: &mut dyn DiskFile, free: &FreeSpace) -> Result<[u8;
 }
 
 /// A [`DiskFile`]'s bytes.
-struct FileBytes<'a>(&'a mut dyn DiskFile);
+pub(super) struct FileBytes<'a>(pub(super) &'a mut dyn DiskFile);
 
 impl ReadAt for FileBytes<'_> {
     fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
@@ -542,9 +542,9 @@ impl ReadAt for FileBytes<'_> {
 }
 
 /// Something read at any offset, read from its start on.
-struct Stream<'a> {
-    source: &'a mut dyn ReadAt,
-    at: u64,
+pub(super) struct Stream<'a> {
+    pub(super) source: &'a mut dyn ReadAt,
+    pub(super) at: u64,
 }
 
 impl Read for Stream<'_> {
