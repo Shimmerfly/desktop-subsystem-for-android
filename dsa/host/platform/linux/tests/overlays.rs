@@ -2089,6 +2089,34 @@ fn nfr2_an_alarm_retried_every_second_after_boot_is_a_storm() {
 const CONFIGURATOR_RESOURCE: &str = "android:string/config_deviceConfiguratorPackageName";
 const CONFIGURATOR: &str = "com.google.android.gms";
 
+/// What init writes to the kernel log as it runs the action that puts the app image format back,
+/// once it has seen the compile end.
+const COMPILE_ENDED: &str = "init.svc.dsa_gapps_compile=stopped";
+
+/// ART's app image format, which init clears before each compile of the Google apps and puts
+/// back after it. The compile can be seen to have ended before that: `init.svc` says stopped as
+/// init reaps the script, and the action that puts the format back comes after the ones init
+/// has queued, of which the idle memory reclaim can take seconds. A new request clears it again
+/// too. So while it is empty this waits for init to log that action once more, until `until` at
+/// most, and an empty format it returns is one that nothing put back.
+fn app_image_format(adb: &Adb, until: Instant) -> Result<String, String> {
+    loop {
+        let ended = adb
+            .shell("logcat -d -b kernel")?
+            .matches(COMPILE_ENDED)
+            .count();
+        let format = adb.shell("getprop dalvik.vm.appimageformat")?;
+        let left = until.saturating_duration_since(Instant::now());
+        if !format.trim().is_empty() || left.is_zero() {
+            return Ok(format);
+        }
+        let wait = format!("logcat -b kernel -m {} -e {COMPILE_ENDED}", ended + 1);
+        if adb.run_for(&["shell", &wait], left.min(ADB_LIMIT)).is_err() {
+            return adb.shell("getprop dalvik.vm.appimageformat");
+        }
+    }
+}
+
 /// What is wrong with the device configurator, the compile of the Google apps without an app
 /// image, and the alarms of the boot with the Google apps. The compile runs at boot completion
 /// and clears the app image format while it runs; it must end, log that it looked, and leave
@@ -2128,7 +2156,7 @@ fn gapps_boot_problems(adb: &Adb, dir: &Path, problems: &mut Vec<String>) {
         }
         std::thread::sleep(Duration::from_secs(2));
     }
-    match adb.shell("getprop dalvik.vm.appimageformat") {
+    match app_image_format(adb, until) {
         Ok(format) if format.trim() == "lz4" => {}
         Ok(format) => problems.push(format!(
             "Google Play: dalvik.vm.appimageformat is {:?} after the compile, not lz4, so no app \

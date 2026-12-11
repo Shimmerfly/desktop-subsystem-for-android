@@ -19,8 +19,9 @@
 //!
 //! It needs crosvm and the image (`DSA_CROSVM`, `DSA_WIDGET_TEST_IMAGE`), adb (`DSA_ADB`), and
 //! `sudo` without a password to switch root elevation on (root's write past the room), as CI's
-//! runners have. Without crosvm or the image it says it skipped. The data disk is a sparse file
-//! of 40 GiB; the check writes about 5 GiB of it.
+//! runners have. Without crosvm or the image it says it skipped. Each boot has a data disk of its
+//! own, a sparse copy of the image's, in a folder that goes with the check; the check writes
+//! about 5 GiB of it.
 #![cfg(target_os = "linux")]
 
 mod boot_check;
@@ -34,21 +35,21 @@ use std::time::{Duration, Instant};
 
 use boot_check::adb::Adb;
 use boot_check::{lock, Process as Service, Watchdog};
+use dsa_host_core::disk::gpt;
 use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::HostApiClient;
 
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
 
-/// The data disk's size: room for the file system to grow past the room the host gives it.
-const DISK_GB: u64 = 40;
-/// What the host hands the guest: a volume far larger than the disk, as a host drive is, and a
-/// room smaller than the disk, so the room and not the disk is what stops the writes.
+/// What the host hands the guest: a volume far larger than the data disk, as a host drive is,
+/// and a room smaller than the image's 64 GiB disk, so the room and not the disk is what stops
+/// the writes.
 const VOLUME: u64 = 1024 * GIB;
 const ROOM: u64 = 28 * GIB;
 const GROW_BELOW: u64 = 4 * GIB;
 const GROW_STEP: u64 = 8 * GIB;
-/// The reserved blocks the image's fstab gives `/data` (`reserved_size=128M`).
+/// The reserved blocks the image's fstab gives `/data` (`reservedsize=128M`).
 const RESERVED: u64 = 128 * MIB;
 
 /// What the guest says in the kernel log when it laid the small file system, when it handed
@@ -77,6 +78,40 @@ fn scratch(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// A new data disk, which the service makes from the image's template. Its folder is under
+/// `/var/tmp`, which is on a disk where `/tmp` may be in memory, and is deleted with this.
+struct DataDisk(PathBuf);
+
+impl DataDisk {
+    fn new(name: &str) -> DataDisk {
+        let dir = Path::new("/var/tmp").join(format!("disk-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        DataDisk(dir)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.join("data.img")
+    }
+
+    /// The size of the partition `/data` is on, from the disk's partition table.
+    fn userdata_bytes(&self) -> Result<u64, String> {
+        let path = self.path();
+        let read = std::fs::File::open(&path).and_then(|mut disk| gpt::partitions(&mut disk));
+        read.map_err(|e| format!("reading {}: {e}", path.display()))?
+            .iter()
+            .find(|partition| partition.name == "userdata")
+            .map(|partition| partition.len)
+            .ok_or_else(|| format!("{} has no userdata partition", path.display()))
+    }
+}
+
+impl Drop for DataDisk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn client(socket: &Path, wait: Duration) -> HostApiClient {
@@ -216,6 +251,8 @@ struct Booted {
     log: Arc<Mutex<Vec<String>>>,
     adb: Adb,
     dir: PathBuf,
+    /// Last, so the programs that use it have ended when it goes.
+    disk: DataDisk,
 }
 
 impl Booted {
@@ -224,7 +261,7 @@ impl Booted {
     }
 }
 
-/// Boots the image on a new data disk of [`DISK_GB`], with `data_space` handed to `/data`,
+/// Boots the image on a new data disk, with `data_space` handed to `/data`,
 /// and connects adb. With `root`, root elevation is on and every su request is approved.
 fn boot(
     name: &str,
@@ -245,6 +282,7 @@ fn boot(
         .unwrap_or_else(|| PathBuf::from("adb"));
     let started = Instant::now();
     let dir = scratch(name);
+    let disk = DataDisk::new(name);
     let approver = dir.join("approver");
     std::fs::create_dir_all(&approver).unwrap();
     std::fs::set_permissions(&approver, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -260,7 +298,7 @@ fn boot(
         "network": false,
         "memory_mb": 4096,
         "processors": 2,
-        "data_disk_size_gb": DISK_GB,
+        "test_data_disk": disk.path(),
         "test_root_approver": approver,
     });
     if let Some(space) = data_space {
@@ -358,6 +396,7 @@ fn boot(
         log,
         adb,
         dir,
+        disk,
     })
 }
 
@@ -581,7 +620,10 @@ fn nfr9_statfs_without_host_values_is_upstream() {
     }
     let shown = read_statfs(&booted, check);
     // fs_mgr formats the whole partition: its size, less the file system's own metadata.
-    let disk = DISK_GB * GIB;
+    let disk = booted
+        .disk
+        .userdata_bytes()
+        .unwrap_or_else(|why| booted.fail(format!("{check}: {why}")));
     if shown.total > disk || shown.total + 4 * GIB < disk {
         booted.fail(format!(
             "{check}: statfs shows {} bytes as /data's size, not its {disk} byte partition's: {shown:?}",
