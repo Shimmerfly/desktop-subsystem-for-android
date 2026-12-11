@@ -77,6 +77,9 @@ pub const GROW_BELOW: &str = "grow_below_bytes";
 pub const GROW_STEP: &str = "grow_step_bytes";
 pub const USED: &str = "used_bytes";
 pub const FS_FREE: &str = "fs_free_bytes";
+/// The metadata of the groups the file system grew by since it was mounted, which `used_bytes`
+/// leaves out: a growth takes nothing from the room statfs shows.
+pub const UNCOUNTED: &str = "uncounted_bytes";
 /// How much of the room Android's own writes take before the guest asks the host again. It is
 /// the host's own step for its volume, and less than the margin the host keeps (512 MiB), so
 /// what a host program took unseen since the last answer is found before Android's writes
@@ -158,6 +161,9 @@ pub trait DataVolume: Send + 'static {
     /// tables past each group's used inodes and the bitmaps of groups never used
     /// ([`crate::ext4_groups::unwritten_bytes`]). The host's disk file holds nothing for them.
     fn unwritten_metadata_bytes(&mut self) -> io::Result<u64>;
+    /// The metadata of the groups `/data` grew by since it was mounted, which its use
+    /// ([`FsSpace::used_bytes`]) leaves out.
+    fn uncounted_bytes(&mut self) -> io::Result<u64>;
     /// Discards every free block of `fs` (`FITRIM`) and returns the bytes the kernel trimmed.
     fn trim(&mut self, fs: FileSystem) -> io::Result<u64>;
     /// The build whose boot last trimmed the disk, `None` when no boot has.
@@ -189,10 +195,10 @@ pub fn arm_free_watch_for(volume: &mut dyn DataVolume, room: u64) -> io::Result<
     Ok(level)
 }
 
-/// The blocks the guest's disk holds, for `/data` with `in_use` bytes in use, of which a
-/// reserve file holds `reserve` and `unwritten` are its own metadata never written, and
-/// `/metadata` using `metadata`. Both kinds of block are in use and never written, so the
-/// host's file holds nothing for them.
+/// The blocks the guest's disk holds, for `/data` with `in_use` bytes in use (the metadata of
+/// the groups it grew by, [`UNCOUNTED`], included), of which a reserve file holds `reserve`
+/// and `unwritten` are its own metadata never written, and `/metadata` using `metadata`. Both
+/// kinds of block are in use and never written, so the host's file holds nothing for them.
 pub fn used_bytes(in_use: u64, reserve: u64, unwritten: u64, metadata: u64) -> u64 {
     in_use
         .saturating_sub(reserve)
@@ -248,12 +254,19 @@ fn answer(volume: &mut dyn DataVolume) -> (GuestDiskSpace, Option<FsSpace>) {
     // Descriptors that cannot be read take nothing off: the host then takes the disk file for
     // fuller than it may be, never for emptier.
     let unwritten = volume.unwritten_metadata_bytes().unwrap_or(0);
+    // The descriptors are those of the groups /data grew by too, which its use leaves out.
+    // Read after them: a growth in between then counts as written, never the other way.
+    let uncounted = match volume.uncounted_bytes() {
+        Ok(uncounted) => uncounted,
+        Err(e) => return failed(format!("/data's ext4 could not be read: {e}")),
+    };
+    let in_use = space.used_bytes.saturating_add(uncounted);
     let told = GuestDiskSpace {
         total_bytes: space.used_bytes.saturating_add(space.free_bytes),
         free_bytes: space.free_bytes,
         unwritten_bytes: volume.unwritten_bytes(),
         error: String::new(),
-        used_bytes: used_bytes(space.used_bytes, reserve, unwritten, metadata),
+        used_bytes: used_bytes(in_use, reserve, unwritten, metadata),
     };
     (told, Some(space))
 }
@@ -758,6 +771,10 @@ pub mod system {
                 }
                 Err(e) => Err(io::Error::new(e.kind(), e.to_string())),
             }
+        }
+
+        fn uncounted_bytes(&mut self) -> io::Result<u64> {
+            read_number(&self.sysfs(super::UNCOUNTED)?)
         }
 
         fn trim(&mut self, fs: FileSystem) -> io::Result<u64> {

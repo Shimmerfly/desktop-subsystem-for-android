@@ -597,21 +597,46 @@ class AndroidKernelConfigTests(unittest.TestCase):
         # included, so a full host volume ends a write with ENOSPC rather than a disk error.
         # Every value is a sysfs file of the mount, 0 until written, and 0 is upstream's ext4.
         patch = (PATCHES / "ext4-host-space.patch").read_text().replace("\r\n", "\n")
-        for name in ("fs/ext4/ext4.h", "fs/ext4/balloc.c", "fs/ext4/super.c", "fs/ext4/sysfs.c"):
+        for name in ("fs/ext4/ext4.h", "fs/ext4/balloc.c", "fs/ext4/mballoc.c", "fs/ext4/resize.c",
+                     "fs/ext4/super.c", "fs/ext4/sysfs.c"):
             self.assertIn(f"+++ b/{name}", patch)
         for attribute, mode in (("host_volume_bytes", "0600"), ("use_limit_bytes", "0600"),
-                                ("used_bytes", "0444"), ("fs_free_bytes", "0444")):
+                                ("used_bytes", "0444"), ("fs_free_bytes", "0444"),
+                                ("uncounted_bytes", "0444")):
             self.assertIn(f"+EXT4_ATTR_FUNC({attribute}, {mode});", patch)
             self.assertIn(f"+\tATTR_LIST({attribute}),", patch)
-        # In use is every cluster less the free ones no write claimed, the metadata's too.
-        self.assertIn("+\treturn (s64)EXT4_B2C(sbi, ext4_blocks_count(sbi->s_es)) -\n"
-                      "+\t\tfree_clusters + dirty_clusters;", patch)
-        # The limit is checked in ext4_has_free_clusters, every allocation's one gate, before
-        # the reserved blocks are: root and reserved_disk cannot pass it either. Only metadata
-        # a write in flight must have (EXT4_MB_USE_RESERVED) may use the reserved pool past it.
+        # In use is every cluster less the free ones no write claimed, the metadata's too, but
+        # for what a growth's groups take (s_uncounted). A claim, statfs and the sysfs files
+        # read it through one function, so they cannot disagree.
+        self.assertIn("+\t\tcounted = (s64)EXT4_B2C(sbi, ext4_blocks_count(sbi->s_es)) -\n"
+                      "+\t\t\t  READ_ONCE(sbi->s_uncounted);\n"
+                      "+\t} while (read_seqretry(&sbi->s_space_lock, seq));\n"
+                      "+\treturn counted - *free + *dirty;", patch)
+        self.assertEqual(patch.count("ext4_in_use_clusters(sbi, &"), 5)
+        # A resize raises the block count and the free clusters in one write of s_space_lock:
+        # between the two, the new blocks would look used, and the host's room gone.
+        resize = patch[patch.index("+++ b/fs/ext4/resize.c"):patch.index("+++ b/fs/ext4/super.c")]
+        begin = resize.index("+\twrite_seqlock(&sbi->s_space_lock);\n"
+                             " \text4_blocks_count_set(es, ext4_blocks_count(es) + blocks_count);")
+        end = resize.index(" \tpercpu_counter_add(&sbi->s_freeinodes_counter,\n"
+                           " \t\t\t   EXT4_INODES_PER_GROUP(sb) * flex_gd->count);\n"
+                           "+\twrite_sequnlock(&sbi->s_space_lock);")
+        self.assertLess(begin, end)
+        # The end of a last group that was not whole is uncounted until its blocks are free,
+        # which takes reads of the disk and may fail.
+        self.assertIn("+\tEXT4_SB(sb)->s_uncounted += EXT4_NUM_B2C(EXT4_SB(sb), add);", resize)
+        self.assertIn(" \tpercpu_counter_add(&sbi->s_freeclusters_counter,\n \t\t\t   changed);\n"
+                      "+\tsbi->s_uncounted -= changed;\n"
+                      "+\twrite_sequnlock(&sbi->s_space_lock);", patch)
+        # The limit is checked in ext4_has_free_clusters, every allocation's one gate: what it
+        # leaves is the free space upstream's checks see after it, so apps stop where statfs
+        # shows nothing available, the reserved blocks stay for root and reserved_disk, and
+        # they cannot pass it either. Only metadata a write in flight must have
+        # (EXT4_MB_USE_RESERVED) may use the reserved pool past it.
         gate = patch[patch.index("static int ext4_has_free_clusters"):]
-        limit_check = gate.index("+\t\tif (ext4_in_use_clusters(sbi, free_clusters, dirty_clusters) +\n"
-                                 "+\t\t    nclusters > limit)\n+\t\t\treturn 0;")
+        limit_check = gate.index(
+            "+\t\tfree_clusters = min_t(s64, free_clusters,\n"
+            "+\t\t\t\t      limit + dirty_clusters - in_use);")
         self.assertLess(limit_check, gate.index("Check whether we have space after accounting"))
         self.assertIn("+\t\tif (flags & EXT4_MB_USE_RESERVED)\n+\t\t\tlimit += resv_clusters;", gate)
         # statfs: free is what the limit leaves, as far as the file system has it or can grow
@@ -619,10 +644,10 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("+\tif (!limit)\n+\t\treturn;", patch)
         self.assertIn("+\troom = min(free + groups * group_blocks, limit > used ? limit - used : 0);", patch)
         self.assertIn("+\tbuf->f_bavail = room > reserved ? room - reserved : 0;", patch)
-        self.assertIn("+\tbuf->f_blocks = max(volume ? volume : blocks, used + room);", patch)
-        self.assertIn("+\text4_statfs_host(sb, buf, bfree, resv_blocks);", patch)
+        self.assertIn("+\tbuf->f_blocks = max(volume ? volume : ext4_blocks_count(es), used + room);", patch)
+        self.assertIn("+\text4_statfs_host(sb, buf, resv_blocks);", patch)
         # The growth patch fills in the groups the file system can still grow by.
-        self.assertIn("+\tu64 used, room, reserved, groups = 0, group_blocks = 0;", patch)
+        self.assertIn("+\tu64 free, used, room, reserved, groups = 0, group_blocks = 0;", patch)
         # The free space watch follows the room once a limit is set, and a new limit checks it.
         self.assertIn("+\tif (atomic64_read(&sbi->s_use_limit))\n+\t\tfree = ext4_host_room_clusters(sbi);", patch)
         self.assertIn("+\t/* A new limit moves the free space the watch looks at. */\n"
@@ -662,13 +687,18 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("+\ttarget = first + (target - first) / EXT4_BLOCKS_PER_GROUP(sb) *", patch)
         self.assertIn("+\tif (target <= blocks) {", patch)
         # A growth keeps the reserved blocks at fstab's fixed size instead of a share of it.
-        self.assertIn("+\tif (!READ_ONCE(sbi->s_grow_keeps_reserved))\n"
+        self.assertIn("+\tif (!READ_ONCE(sbi->s_grow_keeps_reserved)) {\n"
                       "+\t\text4_r_blocks_count_set(es, ext4_r_blocks_count(es) +", patch)
+        # What a growth takes for its own metadata, 256 MiB for each 8 GiB, is not in use as
+        # the host's room counts it: statfs showed it free. The limit itself is the host's
+        # alone to set, or a growth and a new limit would race.
+        self.assertIn("+\t\tsbi->s_uncounted += EXT4_NUM_B2C(sbi, blocks_count - free_blocks);", patch)
+        self.assertNotRegex(patch, r"atomic64_(add|sub|set)\w*\([^;]*s_use_limit")
         # A failed growth is not tried at every allocation; a new value tries it again.
         self.assertIn("+\t\tset_bit(EXT4_GROW_FAILED, &sbi->s_grow_flags);", patch)
         self.assertIn("+\tclear_bit(EXT4_GROW_FAILED, &sbi->s_grow_flags);", patch)
         # statfs counts the groups it can still grow by as free, up to the host's room.
-        self.assertIn("+\tu64 groups = ext4_growable_groups(sb, &group_blocks);", patch)
+        self.assertIn("+\tgroups = ext4_growable_groups(sb, &group_blocks);", patch)
         # The kernel log says each growth, which the boot checks read.
         self.assertIn('+\text4_msg(sb, KERN_INFO, "grew on demand from %llu to %llu blocks",', patch)
 

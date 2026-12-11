@@ -14,8 +14,9 @@
 //!   allocation would fail (`nfr9_fallocate_beyond_the_file_system_grows_it`);
 //! - the reserved blocks keep their count through each growth
 //!   (`nfr9_growth_keeps_the_reserved_blocks`);
-//! - writes past the room end with "no space left", for the shell and for root alike, and the
-//!   kernel logs no file system or I/O error (`nfr9_writes_stop_at_the_host_room`).
+//! - writes past the room end with "no space left", for the shell the reserved blocks before
+//!   it and for root at it, and the kernel logs no file system or I/O error
+//!   (`nfr9_writes_stop_at_the_host_room`).
 //!
 //! It needs crosvm and the image (`DSA_CROSVM`, `DSA_WIDGET_TEST_IMAGE`), adb (`DSA_ADB`), and
 //! `sudo` without a password to switch root elevation on (root's write past the room), as CI's
@@ -196,13 +197,14 @@ fn wait_for_growth(adb: &Adb, before: usize) -> bool {
 }
 
 /// `fallocate` of `bytes` at `file`, as the shell or (with `root`) as root through su: its
-/// output and whether it succeeded.
+/// output and whether it succeeded. adb ends with the last command's status, so `true` keeps
+/// a refused `fallocate` from looking like an adb that failed.
 fn fallocate(adb: &Adb, file: &str, bytes: u64, root: bool) -> Result<(bool, String), String> {
     let command = format!("fallocate -l {bytes} {file} 2>&1 && echo allocated");
     let output = if root {
-        adb.shell(&format!("su -c '{command}'"))?
+        adb.shell(&format!("su -c '{command}'; true"))?
     } else {
-        adb.shell(&command)?
+        adb.shell(&format!("{command}; true"))?
     };
     Ok((output.contains("allocated"), output))
 }
@@ -522,7 +524,9 @@ fn nfr9_data_lives_in_the_host_room() {
     let check = "nfr9_fallocate_beyond_the_file_system_grows_it";
     let now = read_statfs(&booted, check);
     let before = growths(adb);
-    let wanted = now.available - 512 * MIB;
+    // The margin is what Android may write meanwhile. It is less than the metadata of the
+    // groups a growth adds (256 MiB for 8 GiB), which must not come off what was shown free.
+    let wanted = now.available - 64 * MIB;
     match fallocate(adb, &format!("{SCRATCH}/big"), wanted, false) {
         Ok((true, _)) => {}
         Ok((false, output)) => booted.fail(format!(
@@ -551,17 +555,20 @@ fn nfr9_data_lives_in_the_host_room() {
 
     // nfr9_writes_stop_at_the_host_room
     let check = "nfr9_writes_stop_at_the_host_room";
+    // Room enough for the writes below to be more than a burst.
+    run(
+        &booted,
+        check,
+        &format!("truncate -s {} {SCRATCH}/big && sync", wanted - 512 * MIB),
+    );
     let left = read_statfs(&booted, check);
     for (who, bytes, root) in [
-        ("the shell", left.available + 256 * MIB, false),
+        // Within the reserved blocks, which are not the shell's to take.
+        ("the shell", left.available + RESERVED / 2, false),
         ("root", left.free + 256 * MIB, true),
     ] {
-        match fallocate(
-            adb,
-            &format!("{SCRATCH}/past-{who}").replace(' ', "-"),
-            bytes,
-            root,
-        ) {
+        let file = format!("{SCRATCH}/past-{who}").replace(' ', "-");
+        match fallocate(adb, &file, bytes, root) {
             Ok((false, output)) if no_space(&output) => {}
             Ok((_, output)) => booted.fail(format!(
                 "{check}: fallocate of {bytes} bytes as {who}, past the room, did not end with \
@@ -569,6 +576,8 @@ fn nfr9_data_lives_in_the_host_room() {
             )),
             Err(why) => booted.fail(format!("{check}: {why}")),
         }
+        // What it took before it was refused, so the room is there for the next.
+        run(&booted, check, &format!("rm -f {file} && sync"));
     }
     // Writes, through the page cache, until the room is full: they must end with no space,
     // and the kernel must not lose any of them on the way.

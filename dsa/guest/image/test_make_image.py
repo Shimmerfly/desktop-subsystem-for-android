@@ -334,7 +334,8 @@ class ImageLayoutTests(unittest.TestCase):
                          for name in ("ext4-host-space.patch", "ext4-on-demand-grow.patch"))
         for name, mode in [("host_volume_bytes", "0600"), ("use_limit_bytes", "0600"),
                            ("grow_below_bytes", "0600"), ("grow_step_bytes", "0600"),
-                           ("used_bytes", "0444"), ("fs_free_bytes", "0444")]:
+                           ("used_bytes", "0444"), ("fs_free_bytes", "0444"),
+                           ("uncounted_bytes", "0444")]:
             with self.subTest(file=name):
                 self.assertIn(f'"{name}"', source)
                 self.assertIn(f"+EXT4_ATTR_FUNC({name}, {mode});", kernel)

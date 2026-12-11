@@ -147,15 +147,21 @@ init does; ext4 and e2fsck never read past a group's count of inodes ever used.
 
 Android's size and free space on `/data` follow the host volume's, while the file system
 itself is only as large as what the guest wrote and a margin. `patches/ext4-host-space.patch`
-gives each ext4 mount four more files in `/sys/fs/ext4/<device>/`, all 0 (upstream's behaviour)
+gives each ext4 mount five more files in `/sys/fs/ext4/<device>/`, all 0 (upstream's behaviour)
 until written:
 - `host_volume_bytes`: the size statfs shows, the host volume's;
 - `use_limit_bytes`: the most the file system may have in use, its own metadata included,
   which is what the guest used when it last reported plus the room the host volume still has.
   statfs shows what it leaves as free, and no allocation passes it, root's and the reserved
-  blocks' included, so a full host volume ends a write with `ENOSPC` instead of a disk error;
+  blocks' included, so a full host volume ends a write with `ENOSPC` instead of a disk error.
+  Apps stop the reserved blocks short of it, where statfs shows nothing available;
 - `used_bytes` and `fs_free_bytes`: the file system's own use and free space, exact, which the
-  guest reports to the host since statfs shows the host's.
+  guest reports to the host since statfs shows the host's. The limit is reckoned from
+  `used_bytes`, and statfs and every allocation count the use the same way, under one sequence
+  lock with a resize's changes, so none of them ever sees a half-done resize;
+- `uncounted_bytes`: the metadata of the groups the file system grew by since it was mounted,
+  which `used_bytes` leaves out (see below). The guest adds it back where it tells the host how
+  much of the file system its disk file holds.
 
 A host program that keeps a file open while it grows is reported late by Windows, so the guest
 also asks the host each time its own writes have taken a step of the free space it was last
@@ -175,8 +181,11 @@ that failed grows it where ext4 retries it (`ext4_should_retry_alloc`), before t
 retry point is reached without a journal handle, which the resize takes for itself; a growth
 already running is waited for. A growth keeps the reserved blocks at fstab's fixed 128 MiB,
 where upstream's resize adds the same share of each new group. statfs counts the groups the
-partition still has room for as free, up to the host's room, so what Android sees does not
-change as the file system grows. The debug kernel (`android-debug.config`) proves the lock order
+partition still has room for as free, up to the host's room. A group's own metadata is about 3.1%
+of it, inode tables that nothing writes until they hold inodes, so `used_bytes` leaves out what a
+growth adds, and neither what Android sees free nor what it can write changes as the file system
+grows. At the next mount nothing has grown and that metadata counts as used, as does every
+limit, which the guest reckons anew from `used_bytes`. The debug kernel (`android-debug.config`) proves the lock order
 of these paths with lockdep.
 
 ## Why the WSL kernel
