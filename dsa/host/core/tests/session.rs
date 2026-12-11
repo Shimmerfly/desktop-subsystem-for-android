@@ -25,8 +25,9 @@ use dsa_host_core::power::{PowerHub, PowerState};
 use dsa_host_core::power_hints::{mode, PowerHint};
 use dsa_host_core::print::{Duplex, PrintEvent, PrintLayout, PrintOutcome, PrintRequest};
 use dsa_host_core::session::{
-    BackgroundRequest, BootProblem, GuestIdleEvent, GuestLauncher, GuestPower, GuestStall,
-    MemoryResizer, Session, SessionConfig, SessionError, SessionEvent, SessionState, StopReason,
+    BackgroundRequest, BootProblem, GuestExit, GuestIdleEvent, GuestLauncher, GuestPower,
+    GuestStall, MemoryResizer, Session, SessionConfig, SessionError, SessionEvent, SessionState,
+    StopReason,
 };
 use dsa_host_core::tasks::{Bounds, StatusBarAppearance, Task, TaskEvent, TaskRequest};
 use dsa_host_core::widgets::{self, Placement, Widget, WidgetEvent, WidgetSize};
@@ -96,6 +97,19 @@ struct Guest {
     disk_reports: Vec<GuestSpace>,
     /// What the session asked to be called when the host volume changes, as the OS would.
     volume_watch: Option<VolumeChanged>,
+    /// Whether the guest is a VM that can power itself off, and why its hypervisor cannot ask
+    /// it, if it cannot.
+    can_power_off: bool,
+    cannot_ask: Option<String>,
+    /// Set for a VM that powers off as soon as its hypervisor asks it.
+    powers_off_when_asked: bool,
+    /// How many times the session had the hypervisor ask it.
+    asked_to_power_off: usize,
+    /// What the session asked to be told of the guest's end.
+    exit: Option<GuestExit>,
+    /// The launcher's [`GuestLauncher::exited`] when the session had it end the guest, per
+    /// stop: `None` is a guest it ended by force.
+    ended: Vec<Option<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -132,7 +146,54 @@ fn watched(session: Session) -> Session {
     session
 }
 
+impl FakeLauncher {
+    /// A guest that is a VM: it can power itself off.
+    fn vm() -> FakeLauncher {
+        let launcher = FakeLauncher::default();
+        launcher.0.lock().unwrap().can_power_off = true;
+        launcher
+    }
+
+    /// The guest powers itself off, and the launcher tells the session.
+    fn power_off(&self) {
+        let exit = {
+            let mut guest = self.0.lock().unwrap();
+            guest.exited = Some("the VM was shut down by the guest".into());
+            guest.exit.clone()
+        };
+        if let Some(exit) = exit {
+            exit.ended();
+        }
+    }
+}
+
 impl GuestLauncher for FakeLauncher {
+    fn can_power_off(&self) -> bool {
+        self.0.lock().unwrap().can_power_off
+    }
+
+    fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
+        let powers_off = {
+            let mut guest = self.0.lock().unwrap();
+            guest.asked_to_power_off += 1;
+            if let Some(why) = guest.cannot_ask.clone() {
+                return Err(why);
+            }
+            guest.powers_off_when_asked
+        };
+        changed().ring();
+        if powers_off {
+            self.power_off();
+        }
+        Ok(())
+    }
+
+    fn notify_exit(&mut self, exit: GuestExit) -> bool {
+        let mut guest = self.0.lock().unwrap();
+        guest.exit = Some(exit);
+        guest.can_power_off
+    }
+
     fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
         let region = self.0.lock().unwrap().print_region.clone()?;
         Some(region as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
@@ -156,6 +217,11 @@ impl GuestLauncher for FakeLauncher {
     }
 
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
+        {
+            let mut guest = self.0.lock().unwrap();
+            let exited = guest.exited.clone();
+            guest.ended.push(exited);
+        }
         // Processes end one at a time, so a premature Stopped would see some still running.
         loop {
             {
@@ -959,6 +1025,213 @@ fn fr2_stop_while_starting_stops_the_guest() {
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     assert_eq!(session.last_reason(), Some(StopReason::Requested));
     assert_eq!(launcher.processes(), 0);
+}
+
+/// A session whose stop may take `stop_timeout`, over a VM that can power itself off.
+fn vm_session(launcher: &FakeLauncher, stop_timeout: Duration) -> (Session, MemoryConnector) {
+    let (listener, connector) = memory::pair();
+    let config = SessionConfig {
+        connect_timeout: WAIT,
+        stop_timeout,
+        ..SessionConfig::default()
+    };
+    let session = watched(Session::new(
+        launcher.clone(),
+        Box::new(listener),
+        ControlHandshake::new("dsa-host test", WAIT),
+        config,
+    ));
+    (session, connector)
+}
+
+/// Waits for the host's word that it stops Android, past whatever else it sends, and returns
+/// whether init is to power the VM off at once.
+fn told_to_power_off(agent: &mut Box<dyn Connection>) -> bool {
+    loop {
+        let frame = agent
+            .recv(Some(WAIT))
+            .expect("the host says it stops Android");
+        if let Some(Body::PowerOff(power_off)) = dsa_protocol::decode(&frame).unwrap().body {
+            return power_off.at_once;
+        }
+    }
+}
+
+#[test]
+fn fr2_a_stop_has_android_shut_down_and_waits_for_the_vm_to_end() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector) = vm_session(&launcher, WAIT * 10);
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    session.stop();
+    assert!(!told_to_power_off(&mut agent), "Android shuts down first");
+    assert_eq!(session.state(), SessionState::Stopping);
+    // What draws for the guest goes on while it shuts down.
+    assert_eq!(session.vm_id().as_deref(), Some("fake-vm"));
+    // The daemon ends before the VM does; the stop still waits for the VM.
+    drop(agent);
+    assert!(!session.wait_for(SessionState::Stopped, Duration::from_millis(100)));
+    assert!(launcher.0.lock().unwrap().ended.is_empty());
+
+    launcher.power_off();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert_eq!(session.last_reason(), Some(StopReason::Requested));
+    assert_eq!(session.vm_id(), None);
+    let guest = launcher.0.lock().unwrap();
+    assert_eq!(
+        guest.asked_to_power_off, 0,
+        "asking both would cut it short"
+    );
+    assert!(guest.ended[0].is_some(), "nothing was ended by force");
+}
+
+#[test]
+fn fr2_an_android_that_does_not_shut_down_is_left_to_init_and_then_ended_by_force() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector) = vm_session(&launcher, Duration::from_millis(600));
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    let began = std::time::Instant::now();
+    session.stop();
+    assert!(!told_to_power_off(&mut agent));
+    assert!(told_to_power_off(&mut agent), "then init, at once");
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert!(began.elapsed() >= Duration::from_millis(600));
+    let guest = launcher.0.lock().unwrap();
+    assert_eq!(guest.asked_to_power_off, 1);
+    assert_eq!(guest.ended, [None], "it was ended by force");
+}
+
+#[test]
+fn fr2_a_guest_that_still_boots_is_asked_by_its_hypervisor() {
+    let launcher = FakeLauncher::vm();
+    launcher.0.lock().unwrap().powers_off_when_asked = true;
+    let (session, _connector) = vm_session(&launcher, WAIT);
+    session.start();
+    launcher.secret();
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    let guest = launcher.0.lock().unwrap();
+    assert_eq!(guest.asked_to_power_off, 1);
+    assert!(guest.ended[0].is_some(), "nothing was ended by force");
+}
+
+#[test]
+fn fr2_a_daemon_that_connects_while_android_stops_is_told() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector) = vm_session(&launcher, WAIT);
+    session.start();
+    let secret = launcher.secret();
+    session.stop();
+    wait_until("the hypervisor to be asked", || {
+        launcher.0.lock().unwrap().asked_to_power_off == 1
+    });
+    let mut daemon = connector.connect(WAIT).expect("the daemon connects");
+    guest_connect(
+        daemon.as_mut(),
+        &local_hello(Role::Guest, "dsa-guestd test"),
+        &secret,
+        WAIT,
+    )
+    .expect("the host accepts the daemon");
+    assert!(
+        told_to_power_off(&mut daemon),
+        "nothing else is left to ask"
+    );
+    launcher.power_off();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert!(launcher.0.lock().unwrap().ended[0].is_some());
+}
+
+#[test]
+fn fr2_a_guest_nothing_can_ask_is_ended_by_force_at_once() {
+    let launcher = FakeLauncher::vm();
+    launcher.0.lock().unwrap().cannot_ask = Some("its devices are gone".into());
+    let (session, _connector) = vm_session(&launcher, WAIT * 10);
+    session.start();
+    launcher.secret();
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert_eq!(launcher.0.lock().unwrap().ended, [None]);
+}
+
+#[test]
+fn fr2_a_guest_that_died_is_asked_nothing() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector) = vm_session(&launcher, WAIT * 10);
+    session.start();
+    let _agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    launcher.power_off();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert_eq!(launcher.0.lock().unwrap().asked_to_power_off, 0);
+}
+
+#[test]
+fn fr2_a_frozen_android_is_thawed_and_then_shuts_down() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector) = vm_session(&launcher, WAIT * 10);
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    session.freeze().expect("frozen");
+    session.stop();
+    assert!(!told_to_power_off(&mut agent));
+    assert!(!launcher.0.lock().unwrap().frozen);
+    launcher.power_off();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+}
+
+#[test]
+fn fr2_requests_made_while_android_stops_are_answered_and_a_start_follows_the_stop() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector) = vm_session(&launcher, WAIT * 10);
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    session.stop();
+    told_to_power_off(&mut agent);
+
+    assert_eq!(
+        session.freeze(),
+        Err(SessionError::NotActive(SessionState::Stopping))
+    );
+    session.start();
+    // A frame the guest still sends keeps nothing up.
+    report_boot(&mut agent, true, true);
+    launcher.power_off();
+    wait_until("the second start", || {
+        launcher.0.lock().unwrap().starts == 2
+    });
+    assert!(launcher.0.lock().unwrap().ended[0].is_some());
+}
+
+#[test]
+fn fr2_a_guest_left_running_by_a_failed_start_is_stopped_as_any_other() {
+    let launcher = FakeLauncher::vm();
+    {
+        let mut guest = launcher.0.lock().unwrap();
+        guest.fail_start = Some("the graphics port did not open".into());
+        guest.powers_off_when_asked = true;
+    }
+    let (session, _connector) = vm_session(&launcher, WAIT);
+    let events = session.events();
+    session.start();
+    assert_eq!(
+        states(&next_states(&events, 3)),
+        [
+            SessionState::Starting,
+            SessionState::Stopping,
+            SessionState::Stopped
+        ]
+    );
+    let guest = launcher.0.lock().unwrap();
+    assert_eq!(guest.asked_to_power_off, 1);
+    assert!(guest.ended[0].is_some(), "nothing was ended by force");
 }
 
 #[test]

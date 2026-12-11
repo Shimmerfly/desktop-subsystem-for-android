@@ -23,7 +23,7 @@ fn fr10_the_file_gets_the_shared_defaults() {
     assert_eq!(config.log_port, 5001);
     let session = config.session_config();
     assert_eq!(session.connect_timeout, Duration::from_secs(120));
-    assert_eq!(session.stop_timeout, Duration::from_secs(30));
+    assert_eq!(session.stop_timeout, Duration::from_secs(45));
     assert_eq!(session.doze_delay, Duration::from_secs(30));
     assert_eq!(session.freeze_after, None);
 }

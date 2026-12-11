@@ -366,7 +366,7 @@ mod tests {
         );
         assert_eq!(
             config.session_config().stop_timeout,
-            Duration::from_secs(30)
+            Duration::from_secs(45)
         );
     }
 
