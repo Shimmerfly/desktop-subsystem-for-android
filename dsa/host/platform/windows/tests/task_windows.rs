@@ -9,7 +9,7 @@
 #![cfg(windows)]
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -47,12 +47,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetClientRect, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
     IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SendMessageW, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, CWPRETSTRUCT, HCBT_SYSCOMMAND, HHOOK,
-    SC_SIZE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WH_CALLWNDPROCRET,
-    WH_CBT, WMSZ_BOTTOMRIGHT, WM_CHAR, WM_CLOSE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_KEYDOWN,
-    WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCDESTROY,
-    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETICON, WM_SETTEXT,
-    WM_SIZE, WM_SIZING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, CWPRETSTRUCT, HCBT_SYSCOMMAND, HHOOK, MSG,
+    PM_REMOVE, SC_SIZE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    WH_CALLWNDPROCRET, WH_CBT, WH_GETMESSAGE, WMSZ_BOTTOMRIGHT, WM_CHAR, WM_CLOSE,
+    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_POINTERDOWN,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETICON, WM_SETTEXT, WM_SIZE, WM_SIZING, WM_SYSCOMMAND,
+    WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -191,10 +192,54 @@ impl Drop for Running {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        self.close_windows();
     }
 }
 
 impl Running {
+    /// Closes every window of this test's window hosts and waits until they are gone. A window
+    /// host keeps its windows when its window manager goes, and dials the next one for a minute
+    /// and a half: an app's window program ends with its windows when it is told to, but these
+    /// hosts are threads of the test's process, and their windows stayed over the next test's.
+    /// Such a window, topmost and at the same place, took the next test's touches and sent them
+    /// to a service that was gone.
+    fn close_windows(&self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+        let listings: Vec<Arc<Mutex<Vec<OpenWindow>>>> = self
+            .hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        let open = || -> Vec<isize> {
+            listings
+                .iter()
+                .flat_map(|listing| listing.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                .map(|window| window.hwnd)
+                .collect()
+        };
+        let threads: BTreeSet<u32> = open().into_iter().map(window_thread).collect();
+        for thread in threads {
+            // SAFETY: ends the message loop of a window host's thread, which then closes its
+            // windows and lists that none is left; a thread that is gone takes no message.
+            unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) };
+        }
+        let deadline = Instant::now() + WAIT;
+        let mut seen = 0;
+        while !open().is_empty() {
+            if Instant::now() >= deadline {
+                // A test that fails already says why; it must not panic again here.
+                assert!(
+                    thread::panicking(),
+                    "timed out waiting for the test's own task windows to close"
+                );
+                return;
+            }
+            self.listed.wait_until(&mut seen, Some(deadline));
+        }
+    }
+
     /// Every open window of every window host, in task ID order.
     fn windows(&self) -> Vec<OpenWindow> {
         let mut all: Vec<OpenWindow> = self
@@ -282,12 +327,20 @@ thread_local! {
 struct WindowMessages {
     bell: Bell,
     hook: HHOOK,
+    pointers: HHOOK,
 }
+
+/// The window each touch or pen contact went down on, of the window hosts' windows, in order:
+/// what Windows gave the windows, whatever came of it after.
+static CONTACTS_DOWN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 impl Drop for WindowMessages {
     fn drop(&mut self) {
-        // SAFETY: the hook was set on this thread and is removed once.
-        unsafe { UnhookWindowsHookEx(self.hook) };
+        // SAFETY: the hooks were set on this thread and are removed once.
+        unsafe {
+            UnhookWindowsHookEx(self.hook);
+            UnhookWindowsHookEx(self.pointers);
+        }
     }
 }
 
@@ -311,15 +364,40 @@ fn hook_window_messages(bell: &Bell) {
                 GetCurrentThreadId(),
             )
         };
+        // SAFETY: as above, for the messages the thread takes from its queue.
+        let pointers = unsafe {
+            SetWindowsHookExW(
+                WH_GETMESSAGE,
+                Some(note_contact_down),
+                std::ptr::null_mut(),
+                GetCurrentThreadId(),
+            )
+        };
         assert!(
-            !hook.is_null(),
+            !hook.is_null() && !pointers.is_null(),
             "no message hook on the window host's thread"
         );
         *hooked = Some(WindowMessages {
             bell: bell.clone(),
             hook,
+            pointers,
         });
     });
+}
+
+/// Called as the hooked thread takes a message from its queue (`WH_GETMESSAGE`).
+unsafe extern "system" fn note_contact_down(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // HC_ACTION, for a message that is removed from the queue rather than looked at.
+    if code == 0 && wparam == PM_REMOVE as WPARAM {
+        let message = &*(lparam as *const MSG);
+        if message.message == WM_POINTERDOWN {
+            CONTACTS_DOWN
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(message.hwnd as isize);
+        }
+    }
+    CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
 }
 
 /// Called after a window procedure of the hooked thread returned (`WH_CALLWNDPROCRET`).
@@ -478,6 +556,27 @@ fn client_size(hwnd: isize) -> (i32, i32) {
 
 fn window_thread(hwnd: isize) -> u32 {
     unsafe { GetWindowThreadProcessId(hwnd as HWND, std::ptr::null_mut()) }
+}
+
+#[test]
+fn fr3_a_tests_task_windows_are_gone_when_it_ends() {
+    let running = start(None);
+    running
+        .android
+        .publish(TaskEvent::Updated(task(1, "Clock", 400, 300)));
+    running
+        .android
+        .publish(TaskEvent::Updated(task(2, "Maps", 500, 350)));
+    let open = windows_of(&running, 2);
+    drop(running);
+    for window in open {
+        assert_eq!(
+            unsafe { IsWindow(window.hwnd as HWND) },
+            0,
+            "task {}'s window is still open",
+            window.task_id
+        );
+    }
 }
 
 #[test]
@@ -3024,15 +3123,18 @@ mod real_input {
         }
     }
 
-    /// Taps one finger at `at` (a screen point) until the task gets the tap, and returns how
-    /// many events the task had been given by then.
+    /// Taps one finger at `at` (a screen point) on the task window `hwnd` until the task gets
+    /// the tap, and returns how many events the task had been given by then.
     ///
     /// Windows can ignore touch while and just after a pen is in range ("Ignore touch input
     /// when I'm using my pen"), and the pen test runs just before this one. A tap that comes
     /// through says touch reaches the window at all, so what goes missing after it is down
-    /// to the number of fingers; a tap that never comes through says touch as a whole is
-    /// held back.
-    fn one_finger_reaches(running: &Running, at: POINT) -> usize {
+    /// to the number of fingers. When none comes through, the windows' own messages say where
+    /// the taps went: to this window (its input was lost on the way to Android), to another
+    /// task window, or to neither (Windows holds touch back, or another window takes it).
+    fn one_finger_reaches(running: &Running, hwnd: HWND, at: POINT) -> usize {
+        let contacts = || CONTACTS_DOWN.lock().unwrap_or_else(|e| e.into_inner());
+        contacts().clear();
         let deadline = Instant::now() + WAIT;
         let mut taps = 0u32;
         loop {
@@ -3057,10 +3159,41 @@ mod real_input {
                 running.bell.wait_until(&mut seen, Some(tap_deadline));
             }
             let all: Vec<PointerEvent> = running.android.pointers.lock().unwrap().clone();
-            assert!(
-                Instant::now() < deadline,
-                "not even one finger reached the task window in {taps} taps, so Windows holds \
-                 touch back as a whole; the task was given: {all:?}"
+            if Instant::now() < deadline {
+                continue;
+            }
+            let landed = contacts().clone();
+            let here = landed
+                .iter()
+                .filter(|window| **window == hwnd as isize)
+                .count();
+            let elsewhere: BTreeSet<isize> = landed
+                .iter()
+                .copied()
+                .filter(|window| *window != hwnd as isize)
+                .collect();
+            let why = if here > 0 {
+                format!(
+                    "Windows gave {here} of them to the task window, so its input is lost \
+                     between the window and Android"
+                )
+            } else if !elsewhere.is_empty() {
+                let windows: Vec<String> = elsewhere
+                    .iter()
+                    .map(|window| describe_window(*window as HWND))
+                    .collect();
+                format!("Windows gave them to other task windows: {windows:?}")
+            } else {
+                "Windows gave none of them to a task window, so it holds touch back as a whole \
+                 or another program's window takes it"
+                    .to_string()
+            };
+            panic!(
+                "not one of {taps} taps of one finger reached the task: {why}; the task window \
+                 is {}, the window under the finger now is {}; the task was given: {all:?}",
+                describe_window(hwnd),
+                // SAFETY: a plain call that looks a window up by a point.
+                describe_window(unsafe { WindowFromPoint(at) }),
             );
         }
     }
@@ -3129,7 +3262,7 @@ mod real_input {
             describe_window(hwnd),
             describe_window(unsafe { GetForegroundWindow() })
         );
-        let before = one_finger_reaches(&running, on_screen(origin, at(0, 0)));
+        let before = one_finger_reaches(&running, hwnd, on_screen(origin, at(0, 0)));
 
         let fingers = Device::new(PT_TOUCH, 10);
         let frame = |flags: u32, spread: i32| -> Vec<PointerTypeInfo> {
