@@ -9716,6 +9716,11 @@ echo "$*" >> {state}/log
         self.assertIn("checked com.google.android.gms com.android.vending", log)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
+    def test_nfr1_a_package_an_earlier_version_compiled_with_speed_goes_back_without_an_app_image(self):
+        compiles, _ = self._run_script({"com.android.vending": ("speed", "cmdline")})
+        self.assertEqual(compiles, ["package compile -m speed-profile -p PRIORITY_BACKGROUND -f com.android.vending"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
     def test_nfr2_a_package_without_an_app_image_is_left_alone(self):
         # Its own earlier compile, a compile without a profile, and Google Play not installed.
         for packages in [
@@ -9738,27 +9743,33 @@ echo "$*" >> {state}/log
 
 
 class AppMemoryTests(unittest.TestCase):
-    """The agent's trims and compactions of the apps the user cannot see, and its speed compiles
-    of the apps the user opens, which init runs as the shell (dsa-app-memory.rc)."""
+    """The agent's trims and compactions of the apps the user cannot see, and the way back for the
+    apps an earlier version compiled with speed, which init runs as the shell (dsa-app-memory.rc)."""
 
     RC = Path(__file__).with_name("dsa-app-memory.rc")
     TRIM = Path(__file__).with_name("app-trim.sh")
     COMPILE = Path(__file__).with_name("app-compile.sh")
 
-    def test_nfr1_init_runs_the_trim_and_the_compile_as_the_shell_when_the_agent_asks(self):
+    def test_nfr1_init_runs_the_trim_as_the_shell_when_the_agent_asks(self):
         sections = dict(GoogleAppsCompileTests._sections(self.RC.read_text()))
-        for service, script, request in [
-            ("dsa_app_trim", "app-trim.sh", "vendor.dsa.app.trim"),
-            ("dsa_app_compile", "app-compile.sh", "vendor.dsa.app.compile"),
-        ]:
-            commands = sections[f"service {service} /system/bin/sh /system/etc/dsa/{script}"]
-            for line in ["user shell", "seclabel u:r:shell:s0", "oneshot", "disabled"]:
-                self.assertIn(line, commands)
-            self.assertEqual(sections[f"on property:{request}=*"], [f"start {service}"])
+        commands = sections["service dsa_app_trim /system/bin/sh /system/etc/dsa/app-trim.sh"]
+        for line in ["user shell", "seclabel u:r:shell:s0", "oneshot", "disabled"]:
+            self.assertIn(line, commands)
+        self.assertEqual(sections["on property:vendor.dsa.app.trim=*"], ["start dsa_app_trim"])
+
+    def test_nfr1_init_runs_the_way_back_from_speed_as_the_shell_when_the_agent_asks(self):
+        sections = dict(GoogleAppsCompileTests._sections(self.RC.read_text()))
+        commands = sections["service dsa_app_compile /system/bin/sh /system/etc/dsa/app-compile.sh"]
         # The compile takes nothing from the user's work.
-        compile_service = sections["service dsa_app_compile /system/bin/sh /system/etc/dsa/app-compile.sh"]
-        self.assertIn("priority 19", compile_service)
-        self.assertIn("ioprio idle 7", compile_service)
+        for line in ["user shell", "seclabel u:r:shell:s0", "priority 19", "ioprio idle 7", "oneshot", "disabled"]:
+            self.assertIn(line, commands)
+        self.assertEqual(sections["on property:vendor.dsa.app.compile=*"], ["start dsa_app_compile"])
+
+    def test_nfr1_nothing_in_the_image_compiles_an_app_with_speed_at_run_time(self):
+        # Android's own way stands: the install's and the background job's speed-profile.
+        here = Path(__file__).parent
+        for source in sorted([*here.glob("*.rc"), *here.glob("*.sh")]):
+            self.assertIsNone(re.search(r"compile\b.*-m\s*(speed|everything)(\s|$)", source.read_text()), source.name)
 
     def test_nfr1_the_image_carries_the_scripts_their_properties_and_their_policy(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -9792,7 +9803,6 @@ class AppMemoryTests(unittest.TestCase):
         sections = dict(GoogleAppsCompileTests._sections(self.RC.read_text()))
         self.assertEqual(sections["on post-fs-data"], [
             "setprop vendor.dsa.app.trim.done 0",
-            "setprop vendor.dsa.app.compile.done 0",
         ])
         # The daemon only reads them, and its rule goes with its own domain's policy, which
         # declares dsa_channeld; app-memory.cil goes in every image and must not name it.
@@ -9936,43 +9946,73 @@ class AppMemoryTests(unittest.TestCase):
                       (state / "log").read_text())
         self.assertEqual((state / "prop.vendor.dsa.app.trim.done").read_text(), "7 sent")
 
-    def _cmd(self, status):
+    @staticmethod
+    def _package_manager(status, after=("speed-profile", "cmdline"), then=None):
         """The package manager, whose ART dump gives `status` (filter, reason) or nothing, and
-        whose compile records its arguments and leaves the package compiled with speed."""
-        dump = "" if status is None else ART_DUMP.format(package="com.spotify.music", status=status[0], reason=status[1])
-        compiled = ART_DUMP.format(package="com.spotify.music", status="speed", reason="cmdline")
+        `after` once the package was compiled; and the activity manager, whose broadcast is the
+        agent's turn: it asks for `then` at the first one."""
+        def dump(status):
+            return "" if status is None else ART_DUMP.format(
+                package="com.spotify.music", status=status[0], reason=status[1])
+        following = (f'[ -f "$s/told" ] || printf %s {then} > "$s/prop.vendor.dsa.app.compile"; touch "$s/told"'
+                     if then else ":")
         return {"cmd": f"""#!/bin/sh
 s={{s}}
 if [ "$1 $2 $3" = "package art dump" ]; then
-    if [ -f "$s/compiled" ]; then
+    if [ -f "$s/compiled-$4" ]; then
         cat <<'EOF'
-{compiled}EOF
+{dump(after)}EOF
     else
         cat <<'EOF'
-{dump}EOF
+{dump(status)}EOF
     fi
     exit 0
 fi
-if [ "$1 $2" = "package compile" ]; then echo "$*" >> "$s/calls"; touch "$s/compiled"; exit 0; fi
+echo "$*" >> "$s/calls"
+if [ "$1 $2" = "package compile" ]; then for last; do :; done; touch "$s/compiled-$last"; exit 0; fi
+if [ "$1 $2" = "activity broadcast" ]; then {following}; exit 0; fi
 exit 1
 """}
 
+    @staticmethod
+    def _answer(package, result):
+        return ("activity broadcast --user 0 -a io.github.thisisthepy.dsa.agent.SPEED_UNDO_ANSWER "
+                f"-p io.github.thisisthepy.dsa.agent --es package {package} --es result {result}")
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
-    def test_nfr1_used_apps_are_compiled_with_speed_one_at_a_time_while_idle(self):
-        for status, calls, result in [
-            (("speed-profile", "install-dm"), ["package compile -m speed -p PRIORITY_BACKGROUND com.spotify.music"],
-             "3 compiled"),
-            (("speed", "cmdline"), [], "3 current"),
-            (None, [], "3 missing"),
+    def test_nfr1_only_an_app_compiled_with_speed_from_a_shell_goes_back_to_speed_profile(self):
+        package = "com.spotify.music"
+        compile_call = f"package compile -m speed-profile -p PRIORITY_BACKGROUND -f {package}"
+        for status, after, compiles, result in [
+            (("speed", "cmdline"), ("speed-profile", "cmdline"), True, "lowered"),
+            # No profile: what the install would have given, which ART raises later.
+            (("speed", "cmdline"), ("verify", "cmdline"), True, "lowered"),
+            # The compile failed, and the code is still speed's.
+            (("speed", "cmdline"), ("speed", "cmdline"), True, "failed"),
+            # Compiled otherwise since, by an update, the image or the background job.
+            (("speed", "prebuilt"), None, False, "kept"),
+            (("speed-profile", "install-dm"), None, False, "kept"),
+            (("speed-profile", "cmdline"), None, False, "kept"),
+            (("verify", "vdex"), None, False, "kept"),
+            # The package manager knows no such package.
+            (None, None, False, "failed"),
         ]:
-            state = self._run(self.COMPILE, "3 com.spotify.music", self._cmd(status))
-            self.assertEqual((state / "calls").read_text().splitlines() if (state / "calls").exists() else [],
-                             calls, status)
-            self.assertEqual((state / "prop.vendor.dsa.app.compile.done").read_text(), result, status)
-        # No forced recompile: an update's speed-profile is compiled again, speed is left alone.
-        self.assertNotIn(" -f ", self.COMPILE.read_text())
-        state = self._run(self.COMPILE, "4 com.x;reboot", self._cmd(None))
-        self.assertEqual((state / "prop.vendor.dsa.app.compile.done").read_text(), "4 invalid")
+            state = self._run(self.COMPILE, package, self._package_manager(status, after))
+            self.assertEqual((state / "calls").read_text().splitlines(),
+                             ([compile_call] if compiles else []) + [self._answer(package, result)], (status, after))
+        state = self._run(self.COMPILE, "com.x;reboot", self._package_manager(("speed", "cmdline")))
+        self.assertEqual((state / "calls").read_text().splitlines(), [self._answer("com.x;reboot", "failed")])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
+    def test_nfr1_the_app_the_agent_asks_for_at_an_answer_goes_back_in_the_same_run(self):
+        state = self._run(self.COMPILE, "com.spotify.music",
+                          self._package_manager(("speed", "cmdline"), then="org.example.notes"))
+        self.assertEqual((state / "calls").read_text().splitlines(), [
+            "package compile -m speed-profile -p PRIORITY_BACKGROUND -f com.spotify.music",
+            self._answer("com.spotify.music", "lowered"),
+            "package compile -m speed-profile -p PRIORITY_BACKGROUND -f org.example.notes",
+            self._answer("org.example.notes", "lowered"),
+        ])
 
 
 class DefaultArmTranslationTests(unittest.TestCase):

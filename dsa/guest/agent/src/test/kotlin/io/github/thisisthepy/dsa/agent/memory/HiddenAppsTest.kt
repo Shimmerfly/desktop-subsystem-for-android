@@ -7,39 +7,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The image's app memory scripts as the agent sees them: each request is recorded, and the
- * trim script answers with the request's number and [trimResult] (the number alone when
+ * The image's trim script as the agent sees it: each request is recorded, and the script
+ * answers with the request's number and [trimResult] (the number alone when
  * [trimResult] is null, as an older script does), or never when [answers] is off. The answer
- * goes to [trimAnswered] as the control daemon would tell the agent it; the compile script's
- * to [compileAnswered], unless [compileResult] is null. [hiddenTrim] is whether the framework
- * has the activity manager's dsa-hidden-trim, [takesHidden] whether it takes the apps the host
- * hides, and [hiddenSets] what it was told. Installed packages and the records are kept in
- * memory.
+ * goes to [trimAnswered] as the control daemon would tell the agent it. [hiddenTrim] is whether
+ * the framework has the activity manager's dsa-hidden-trim, [takesHidden] whether it takes the
+ * apps the host hides, and [hiddenSets] what it was told.
  */
 class FakeAppMemory : AppMemoryPort {
     val trims = mutableListOf<String>()
-    val compiles = mutableListOf<String>()
     var answers = true
     var trimResult: String? = "sent"
     var hiddenTrim = false
     var takesHidden = true
     val hiddenSets = mutableListOf<Set<String>>()
     var supportAsked = 0
-    var compileResult: String? = "compiled"
-    val packages = mutableMapOf<String, InstalledPackage>()
-    val saved = mutableMapOf<String, CompileRecord>()
 
     /** Where the daemon tells the agent the trim script's answer. */
     var trimAnswered: (String) -> Unit = {}
 
-    /** Where the daemon tells the agent the compile script's answer. */
-    var compileAnswered: (String) -> Unit = {}
-
     /** The trim requests without their numbers. */
     fun trimmed(): List<String> = trims.map { it.substringAfter(' ') }
-
-    /** The packages asked to be compiled. */
-    fun compiled(): List<String> = compiles.map { it.substringAfter(' ') }
 
     override fun requestTrim(value: String) {
         trims += value
@@ -55,21 +43,6 @@ class FakeAppMemory : AppMemoryPort {
         hiddenSets += packages
         return takesHidden
     }
-
-    override fun requestCompile(value: String) {
-        compiles += value
-        compileResult?.let { compileAnswered("${value.substringBefore(' ')} $it") }
-    }
-
-    override fun installed(packageName: String) = packages[packageName]
-
-    override fun records(): Map<String, CompileRecord> = saved.toMap()
-
-    override fun save(packageName: String, record: CompileRecord) {
-        saved[packageName] = record
-    }
-
-    override fun wallMillis() = 1_700_000_000_000L
 }
 
 class HiddenAppsTest {

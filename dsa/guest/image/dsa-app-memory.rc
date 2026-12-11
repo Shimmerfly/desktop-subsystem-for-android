@@ -1,8 +1,8 @@
 # Desktop Subsystem for Android (DSA)
-# The agent's requests for the memory of the apps the user uses. Both run as the shell, the one
-# caller other than the system the activity manager and the package manager take these from;
-# the agent is a platform app, not the system, so it asks init through a property
-# (sepolicy/app-memory.cil), and each script answers in a property of its own.
+# The agent's requests for the memory of the apps the user uses. They run as the shell, the one
+# caller other than the system the activity manager takes these from; the agent is a platform
+# app, not the system, so it asks init through a property (sepolicy/app-memory.cil), and the
+# script answers in a property of its own.
 #
 # app-trim.sh: an app no window of which the user can see (all minimized, covered by other
 # windows, or on another virtual desktop) is sent the framework's memory trim, as a phone's app
@@ -12,22 +12,19 @@
 # answer (vendor.dsa.app.trim.done) is "<number> <result>" once it is carried out: sent,
 # refused with the activity manager's reason, or invalid.
 #
-# app-compile.sh: an app the user opens is compiled with the speed filter while the guest is
-# idle, so its code is clean pages of its .oat file, which the kernel drops under pressure and
-# reads back, rather than JIT code each of its processes keeps in memory of its own. The request
-# is "<number> <package>", the answer (vendor.dsa.app.compile.done) "<number> <result>". It runs
-# at the lowest CPU and I/O priority, one package at a time.
+# app-compile.sh: an app an earlier version of DSA compiled with the speed filter is compiled
+# back to speed-profile while the guest is idle, once. The request is the package, and the
+# script answers the agent with a broadcast. It runs at the lowest CPU and I/O priority.
 #
 # A request that comes while its script runs is seen at the script's end, and carried out then:
 # init does not start a service that is running.
 #
-# The agent does not read the answers itself: the control daemon (dsa-channeld) waits on each
-# and tells the agent its new value. Each answer has a value from the start, so the daemon waits
-# on that property alone rather than on every property until a script first answers. No request
+# The agent does not read the trim's answer itself: the control daemon (dsa-channeld) waits on it and
+# tells the agent its new value. The answer has a value from the start, so the daemon waits on
+# that property alone rather than on every property until the script first answers. No request
 # number is 0.
 on post-fs-data
     setprop vendor.dsa.app.trim.done 0
-    setprop vendor.dsa.app.compile.done 0
 
 service dsa_app_trim /system/bin/sh /system/etc/dsa/app-trim.sh
     user shell

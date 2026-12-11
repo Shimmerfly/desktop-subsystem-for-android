@@ -1,25 +1,26 @@
 # Desktop Subsystem for Android (DSA)
-# Compiles an app the user opens with the speed filter, as the agent asks while the guest is
-# idle (vendor.dsa.app.compile, dsa-app-memory.rc): "<number> <package>". The answer goes to
-# vendor.dsa.app.compile.done as "<number> <result>":
-#   compiled   the package is compiled with speed now
-#   current    it already was (speed or everything), so nothing ran
-#   failed     the package manager refused or the compile failed
-#   missing    no such package is installed
-#   invalid    the request names no package
+# Takes an app an earlier version of DSA compiled with ART's speed filter back to speed-profile,
+# as the agent asks while the guest is idle (vendor.dsa.app.compile, dsa-app-memory.rc): the
+# package's name. The answer goes to the agent as a broadcast with the package and a result:
+#   lowered   the package was compiled with speed from a shell, and is not any more
+#   kept      it was not, so it is left alone: something else compiled it since
+#   failed    the package manager refused, the compile failed, or there is no such package
 #
-# The package manager's own compile (ART Service, the reason "cmdline") is what runs, without
-# a forced recompile: it compiles only when speed is better than what the package has, which
-# after an update is the install's speed-profile again. ART makes no app image for a filter
-# that is not profile guided, so the code is shared from the .oat file and nothing of it is
-# copied into each process. ART's background job leaves it alone, since its speed-profile is
-# not better than speed.
+# ART compiles an app again only for a better filter than it has, so the way down is a forced
+# compile. With the app's profile (its own, or the one its package brought) the result is
+# speed-profile, and without any it is verify, as at an install; ART's background job raises
+# that once the app has been used enough to have a profile. The profile is kept, which
+# "cmd package compile --reset" would clear.
+#
+# ART records a compile asked for from a shell with the reason "cmdline", as DSA's speed compile
+# was. An app compiled with speed by its install or the image has another reason, and stays.
 
 tag=DsaAppCompile
+agent=io.github.thisisthepy.dsa.agent
 
 # The compiler filter and the compile reason of the base APK's code for the primary ABI, as
-# "speed-profile install-dm", from ART's dump of the package (as gapps-compile.sh reads it).
-# Empty when the package is not installed.
+# "speed cmdline", from ART's dump of the package (as gapps-compile.sh reads it). Empty when
+# the package is not installed.
 status() {
     cmd package art dump "$1" 2>/dev/null |
         sed -n '/path: /,/\[primary-abi\]/{
@@ -30,32 +31,35 @@ q
 }'
 }
 
-compile() {
-    package=$1
-    case "$package" in
-        "" | *[!A-Za-z0-9._]*) echo invalid; return ;;
+lower() {
+    case "$1" in
+        "" | *[!A-Za-z0-9._]*) echo failed; return ;;
     esac
-    current=$(status "$package")
-    case "$current" in
-        "") echo missing; return ;;
-        speed\ * | everything\ *) echo current; return ;;
+    before=$(status "$1")
+    case "$before" in
+        "") echo failed; return ;;
+        "speed cmdline") ;;
+        *) echo kept; return ;;
     esac
-    log -t "$tag" "compiling $package with speed (it was $current)"
-    if cmd package compile -m speed -p PRIORITY_BACKGROUND "$package" > /dev/null 2>&1; then
-        log -t "$tag" "compiled $package: $(status "$package")"
-        echo compiled
-    else
-        log -p w -t "$tag" "could not compile $package with speed; it keeps $current"
-        echo failed
-    fi
+    cmd package compile -m speed-profile -p PRIORITY_BACKGROUND -f "$1" > /dev/null 2>&1
+    after=$(status "$1")
+    case "$after" in
+        "" | "speed cmdline")
+            log -p w -t "$tag" "could not compile $1 back from speed (it is '$after')"
+            echo failed
+            ;;
+        *)
+            log -t "$tag" "compiled $1 back from speed: $after"
+            echo lowered
+            ;;
+    esac
 }
 
+# The broadcast returns once the agent has taken it, and has asked for the next package.
 while :; do
     asked=$(getprop vendor.dsa.app.compile)
-    number=${asked%% *}
-    package=${asked#* }
-    [ "$package" = "$asked" ] && package=
-    result=$(compile "$package")
-    setprop vendor.dsa.app.compile.done "$number $result"
+    result=$(lower "$asked")
+    cmd activity broadcast --user 0 -a "$agent.SPEED_UNDO_ANSWER" -p "$agent" \
+        --es package "$asked" --es result "$result" > /dev/null 2>&1
     [ "$(getprop vendor.dsa.app.compile)" = "$asked" ] && break
 done
