@@ -361,12 +361,22 @@ fn nfr1_the_renderer_runs_only_while_android_runs() {
     supervisor.join().unwrap();
 }
 
-/// The window manager's reads on a renderer's connection: how many it made, and how many of
-/// them were given a time limit (a read that ends on a timer, not on a message).
+/// The window manager's reads on a renderer's connection: how many it began, how many of those
+/// returned, and how many were given a time limit (a read that ends on a timer, not on a
+/// message).
 #[derive(Default)]
 struct Reads {
     all: AtomicUsize,
+    returned: AtomicUsize,
     timed: AtomicUsize,
+}
+
+impl Reads {
+    /// Whether the window manager is in a read now: it began one that has not returned.
+    fn waiting(&self) -> bool {
+        let returned = self.returned.load(Ordering::SeqCst);
+        self.all.load(Ordering::SeqCst) > returned
+    }
 }
 
 /// A renderer's connection that counts the window manager's reads on it.
@@ -384,7 +394,10 @@ impl Connection for Counted {
         if timeout.is_some() {
             self.reads.timed.fetch_add(1, Ordering::SeqCst);
         }
-        self.inner.recv(timeout)
+        changed().ring();
+        let received = self.inner.recv(timeout);
+        self.reads.returned.fetch_add(1, Ordering::SeqCst);
+        received
     }
     fn close(&mut self) {
         self.inner.close()
@@ -438,9 +451,13 @@ fn nfr3_the_renderer_supervisor_sleeps_while_the_renderer_is_quiet() {
         Arc::clone(&presence),
     )
     .unwrap();
-    wait_until("the renderer's frame", || {
-        window.frames.lock().unwrap().len() == 1
-    });
+    // The frame is counted while the window manager still handles it, before it reads again: it
+    // is quiet only once it is back in a read. The frame is the last thing the renderer sends,
+    // so that read waits.
+    wait_until(
+        "the window manager to read again after the renderer's frame",
+        || window.frames.lock().unwrap().len() == 1 && reads.waiting(),
+    );
 
     // Android dozes and the renderer sends nothing: the window manager waits in one read with
     // no time limit, and makes no other. (A read every 100 ms made about ten here.)
