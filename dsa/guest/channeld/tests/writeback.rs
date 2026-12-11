@@ -616,6 +616,26 @@ fn nfr1_zrams_statistics_are_read_for_what_a_run_wrote() {
         daily_pages: 4096 * MIB_PAGES,
     };
     assert_eq!(run.written_pages(), 8192);
+    // The store held 480 MiB in 160, so the 32 MiB written took a third of that.
+    assert_eq!(run.given_back_kb(), 32 * 1024 / 3);
+    // Pages swapped out meanwhile grew the store: what the run wrote still left it.
+    let grown = Run {
+        after: ZramStat {
+            mem_used_kb: 300 * 1024,
+            ..run.after
+        },
+        ..run
+    };
+    assert_eq!(grown.given_back_kb(), 32 * 1024 / 3);
+    // A store that shrank for something else gave back no more than the run wrote.
+    let little = Run {
+        backing_after: BackingStat {
+            written_kb: 8,
+            ..after
+        },
+        ..run
+    };
+    assert_eq!(little.given_back_kb(), 2);
     // The memory checks read these numbers back from the guest's log, up to "on the disk".
     assert_eq!(
         run.line(),

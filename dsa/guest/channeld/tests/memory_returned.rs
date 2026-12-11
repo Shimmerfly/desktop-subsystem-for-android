@@ -2,6 +2,9 @@
 //! hears of it at once and, while Android dozes with no app window open, empties the VM's
 //! working set of what that work touched.
 //!
+//! Each report says what gave the memory back and how much, since the host takes nothing else as
+//! the guest having settled.
+//!
 //! What reads and writes the kernel's controls runs only in an Android guest, so this checks
 //! the daemon's own source: each path that returns memory reports it once it has.
 
@@ -28,30 +31,41 @@ fn body<'a>(daemon: &'a str, name: &str) -> &'a str {
 #[test]
 fn nfr1_the_daemon_reports_its_memory_after_each_thing_that_returns_some() {
     let daemon = daemon();
-    let report = "report_memory_now(&router);";
+    let squeezed = |name: &str| -> String {
+        body(&daemon, name)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     // The reclaim and the trim, and an app whose processes have exited.
-    let reclaim = body(&daemon, "reclaim_idle_memory");
+    let reclaim = squeezed("reclaim_idle_memory");
     assert!(
-        reclaim.matches(report).count() >= 2,
-        "the reclaim must report the guest's memory after a reclaim or trim and after a closed \
+        reclaim.contains(
+            "MemoryReportReason::Reclaim, \
+             freed_by_exit_kb.saturating_add(before.given_back_kb(&after)),"
+        ) && reclaim.contains("MEMORY_REPORTS.ask(MemoryReportReason::AppExit, freed_by_exit_kb);"),
+        "the reclaim must report what came free after a reclaim or trim and after a closed \
          app's processes exit"
     );
     // A background app that woke and settled, paged out to zram again.
-    let pageout = body(&daemon, "page_out_after_wakes");
+    let pageout = squeezed("page_out_after_wakes");
     assert!(
-        pageout.contains(report),
+        pageout.contains("if given_back_kb > 0 && pageout.batch_over(now) { // What woke settled")
+            && pageout.contains("MemoryReportReason::Pageout, std::mem::take(&mut given_back_kb),"),
         "a pageout after a wake must report the guest's memory once it paged something out"
     );
     // Cold zram pages written to the backing file.
-    let writeback = body(&daemon, "write_back_cold_zram");
+    let writeback = squeezed("write_back_cold_zram");
     assert!(
-        writeback.contains(report),
+        writeback
+            .contains("MEMORY_REPORTS.ask(MemoryReportReason::Writeback, run.given_back_kb());"),
         "a zram writeback must report the guest's memory once it wrote pages out"
     );
-    // The report itself reads the memory and sends a pressure report, the frame the host
-    // takes as the guest having settled.
+    // The thread that reports the guest's memory hears of each.
+    let reports = squeezed("report_memory_pressure");
     assert!(
-        daemon.contains("fn report_memory_now(router: &Router) {"),
-        "the daemon has no report_memory_now"
+        reports.contains("KernelEvents::new(trigger, exits, &MEMORY_REPORTS)")
+            && reports.contains("router.to_host(report.frame());"),
+        "the memory reports must hear of what the other threads gave back"
     );
 }

@@ -1134,14 +1134,44 @@ message DisplaySize {
 
 // Guest to host, from the control daemon: how much memory the guest has and how hard it
 // works to find more. The host grows the VM's memory by hot-adding it when the guest runs
-// short, and gives it back when the guest no longer needs it. Sent every few seconds while
-// the guest is short, and at least every 30 seconds otherwise.
+// short, and gives it back when the guest no longer needs it. Sent when the
+// daemon starts, when tasks begin to wait on memory and while they do, when they cease to, and
+// when memory came free (MemoryReportReason).
 message GuestMemoryPressure {
   uint64 mem_total_kb = 1;
   uint64 mem_available_kb = 2;
   // The share of the last 10 seconds some task waited for memory (PSI "some avg10"), in
   // hundredths of a percent.
   uint32 stall_centipercent = 3;
+  // Why the guest reports its memory now.
+  MemoryReportReason reason = 4;
+  // How much of the guest's memory came free from what `reason` names, in KiB, as the guest
+  // counts its own pages. Zero when nothing did, and for every reason that gives none back.
+  // Pages the host took out of its own RAM are still the guest's, so neither taking them nor
+  // reading them back shows here.
+  uint64 given_back_kb = 5;
+  // Tasks wait on memory: the kernel said so, and a report with
+  // MEMORY_REPORT_REASON_STALL_ENDED follows once they no longer do.
+  bool stalled = 6;
+}
+
+// Why the guest reports its memory (GuestMemoryPressure).
+enum MemoryReportReason {
+  MEMORY_REPORT_REASON_UNSPECIFIED = 0;
+  // The control daemon started.
+  MEMORY_REPORT_REASON_STARTED = 1;
+  // Tasks began to wait on memory, or still do.
+  MEMORY_REPORT_REASON_STALL = 2;
+  // Tasks no longer wait on memory.
+  MEMORY_REPORT_REASON_STALL_ENDED = 3;
+  // The guest reclaimed or trimmed its memory.
+  MEMORY_REPORT_REASON_RECLAIM = 4;
+  // An app's processes ended.
+  MEMORY_REPORT_REASON_APP_EXIT = 5;
+  // Apps that woke in the background were paged back out to zram.
+  MEMORY_REPORT_REASON_PAGEOUT = 6;
+  // Cold pages in zram were written to its backing disk.
+  MEMORY_REPORT_REASON_WRITEBACK = 7;
 }
 
 // Host to guest: whether the host computer is short of memory. While it is, the guest gives

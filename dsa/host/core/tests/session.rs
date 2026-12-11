@@ -1615,6 +1615,7 @@ fn nfr2_the_guest_memory_grows_when_its_daemon_says_it_is_short() {
             mem_total_kb: 2900 * 1024,
             mem_available_kb: 200 * 1024,
             stall_centipercent: 1200,
+            ..Default::default()
         }),
     );
     wait_until("the memory is grown", || {
@@ -1636,6 +1637,7 @@ fn nfr2_a_guest_short_without_stalls_keeps_the_vm_at_its_size() {
             mem_total_kb: 1474 * 1024,
             mem_available_kb: 435 * 1024,
             stall_centipercent,
+            ..Default::default()
         })
     };
     send_body(&mut agent, short(0));
@@ -1662,6 +1664,7 @@ fn nfr2_memory_ballooned_back_to_the_host_is_not_counted_as_reserved_by_the_kern
             mem_total_kb: total_mb * 1024,
             mem_available_kb: available_mb * 1024,
             stall_centipercent,
+            ..Default::default()
         })
     };
     // Short and stalling: the VM grows by hot-add, to what the guest uses plus 768 MiB of
@@ -1711,6 +1714,7 @@ fn nfr2_a_resize_that_times_out_is_tried_again_smaller_and_later_resizes_still_h
             mem_total_kb: 2900 * 1024,
             mem_available_kb: 200 * 1024,
             stall_centipercent: 1200,
+            ..Default::default()
         })
     };
     send_body(&mut agent, short());
@@ -1750,6 +1754,7 @@ fn nfr2_a_slow_resize_runs_beside_the_session_which_keeps_serving_and_asks_for_n
             mem_total_kb: 2900 * 1024,
             mem_available_kb: 200 * 1024,
             stall_centipercent: 1200,
+            ..Default::default()
         })
     };
     send_body(&mut agent, short());
@@ -2580,6 +2585,8 @@ fn fr10_with_every_window_closed_the_session_dozes_once_the_guest_is_idle() {
 
 #[test]
 fn nfr1_the_session_tells_the_idle_vm_trim_when_the_guest_settles() {
+    use dsa_host_core::memory::GivenBack;
+    use dsa_protocol::control::MemoryReportReason;
     let (session, mut agent, _launcher) = lifecycle_session(None);
     let watch = session.watch_guest_idle();
     assert!(!watch.deep_idle);
@@ -2610,11 +2617,40 @@ fn nfr1_the_session_tells_the_idle_vm_trim_when_the_guest_settles() {
             mem_total_kb: 1_572_864,
             mem_available_kb: 1_048_576,
             stall_centipercent: 50,
+            reason: MemoryReportReason::Reclaim as i32,
+            given_back_kb: 40 * 1024,
+            stalled: true,
         }),
     );
     assert_eq!(
         next(&watch),
-        GuestIdleEvent::MemoryReported { stall_percent: 0.5 }
+        GuestIdleEvent::MemoryReported {
+            stalled: true,
+            given_back: GivenBack {
+                reclaim_kb: 40 * 1024,
+                ..GivenBack::default()
+            },
+        }
+    );
+    // And as it does once tasks no longer wait on memory, with nothing given back. How much
+    // they waited lately is not whether they do: only the guest knows that a report follows.
+    send_body(
+        &mut agent,
+        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
+            mem_total_kb: 1_572_864,
+            mem_available_kb: 1_048_576,
+            stall_centipercent: 300,
+            reason: MemoryReportReason::StallEnded as i32,
+            given_back_kb: 0,
+            stalled: false,
+        }),
+    );
+    assert_eq!(
+        next(&watch),
+        GuestIdleEvent::MemoryReported {
+            stalled: false,
+            given_back: GivenBack::default(),
+        }
     );
 
     // An alarm woke the guest in deep idle, and the agent says the wake ended there: once per

@@ -304,6 +304,17 @@ impl Run {
             / PAGE_KB
     }
 
+    /// How much memory the run gave back, in KiB: what the pages it wrote took in zram's store,
+    /// at the store's mean compression. How the store's size changed would not say it: pages
+    /// swapped out meanwhile grow it, and processes that end or read theirs back shrink it.
+    pub fn given_back_kb(&self) -> u64 {
+        let written_kb = self.written_pages() * PAGE_KB;
+        if self.before.orig_kb == 0 {
+            return 0;
+        }
+        (written_kb.saturating_mul(self.before.mem_used_kb) / self.before.orig_kb).min(written_kb)
+    }
+
     /// The log line: `zram writeback: wrote N KiB ...`.
     pub fn line(&self) -> String {
         format!(

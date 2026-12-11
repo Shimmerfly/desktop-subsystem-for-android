@@ -1139,8 +1139,9 @@ pub struct DisplaySize {
 }
 /// Guest to host, from the control daemon: how much memory the guest has and how hard it
 /// works to find more. The host grows the VM's memory by hot-adding it when the guest runs
-/// short, and gives it back when the guest no longer needs it. Sent every few seconds while
-/// the guest is short, and at least every 30 seconds otherwise.
+/// short, and gives it back when the guest no longer needs it. Sent when the
+/// daemon starts, when tasks begin to wait on memory and while they do, when they cease to, and
+/// when memory came free (MemoryReportReason).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestMemoryPressure {
     #[prost(uint64, tag = "1")]
@@ -1151,6 +1152,19 @@ pub struct GuestMemoryPressure {
     /// hundredths of a percent.
     #[prost(uint32, tag = "3")]
     pub stall_centipercent: u32,
+    /// Why the guest reports its memory now.
+    #[prost(enumeration = "MemoryReportReason", tag = "4")]
+    pub reason: i32,
+    /// How much of the guest's memory came free from what `reason` names, in KiB, as the guest
+    /// counts its own pages. Zero when nothing did, and for every reason that gives none back.
+    /// Pages the host took out of its own RAM are still the guest's, so neither taking them nor
+    /// reading them back shows here.
+    #[prost(uint64, tag = "5")]
+    pub given_back_kb: u64,
+    /// Tasks wait on memory: the kernel said so, and a report with
+    /// MEMORY_REPORT_REASON_STALL_ENDED follows once they no longer do.
+    #[prost(bool, tag = "6")]
+    pub stalled: bool,
 }
 /// Host to guest: whether the host computer is short of memory. While it is, the guest gives
 /// memory back the way a phone's low memory killer would, cheapest first: the agent ends the
@@ -5755,6 +5769,58 @@ impl ImeInputKind {
             "IME_INPUT_KIND_DATE" => Some(Self::Date),
             "IME_INPUT_KIND_TIME" => Some(Self::Time),
             "IME_INPUT_KIND_SEARCH" => Some(Self::Search),
+            _ => None,
+        }
+    }
+}
+/// Why the guest reports its memory (GuestMemoryPressure).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum MemoryReportReason {
+    Unspecified = 0,
+    /// The control daemon started.
+    Started = 1,
+    /// Tasks began to wait on memory, or still do.
+    Stall = 2,
+    /// Tasks no longer wait on memory.
+    StallEnded = 3,
+    /// The guest reclaimed or trimmed its memory.
+    Reclaim = 4,
+    /// An app's processes ended.
+    AppExit = 5,
+    /// Apps that woke in the background were paged back out to zram.
+    Pageout = 6,
+    /// Cold pages in zram were written to its backing disk.
+    Writeback = 7,
+}
+impl MemoryReportReason {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "MEMORY_REPORT_REASON_UNSPECIFIED",
+            Self::Started => "MEMORY_REPORT_REASON_STARTED",
+            Self::Stall => "MEMORY_REPORT_REASON_STALL",
+            Self::StallEnded => "MEMORY_REPORT_REASON_STALL_ENDED",
+            Self::Reclaim => "MEMORY_REPORT_REASON_RECLAIM",
+            Self::AppExit => "MEMORY_REPORT_REASON_APP_EXIT",
+            Self::Pageout => "MEMORY_REPORT_REASON_PAGEOUT",
+            Self::Writeback => "MEMORY_REPORT_REASON_WRITEBACK",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "MEMORY_REPORT_REASON_UNSPECIFIED" => Some(Self::Unspecified),
+            "MEMORY_REPORT_REASON_STARTED" => Some(Self::Started),
+            "MEMORY_REPORT_REASON_STALL" => Some(Self::Stall),
+            "MEMORY_REPORT_REASON_STALL_ENDED" => Some(Self::StallEnded),
+            "MEMORY_REPORT_REASON_RECLAIM" => Some(Self::Reclaim),
+            "MEMORY_REPORT_REASON_APP_EXIT" => Some(Self::AppExit),
+            "MEMORY_REPORT_REASON_PAGEOUT" => Some(Self::Pageout),
+            "MEMORY_REPORT_REASON_WRITEBACK" => Some(Self::Writeback),
             _ => None,
         }
     }

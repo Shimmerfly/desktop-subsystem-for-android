@@ -74,6 +74,8 @@ mod daemon {
     use dsa_guest_channeld::{ChannelEvent, Credentials, RetryPolicy};
     use dsa_guest_transport::vsock::{VsockConnector, VMADDR_CID_HOST};
     use dsa_protocol::auth::{secret_from_bootconfig, BOOTCONFIG_KEY};
+    #[cfg(target_os = "android")]
+    use dsa_protocol::control::MemoryReportReason;
     use dsa_protocol::control::Role;
     use dsa_protocol::handshake::{guest_connect, local_hello};
     use dsa_transport::Connector;
@@ -642,6 +644,7 @@ mod daemon {
     /// kernel's memory controls; the daemon only asks.
     #[cfg(target_os = "android")]
     fn reclaim_idle_memory(router: Arc<Router>) {
+        use dsa_guest_channeld::pageout::Status;
         use dsa_guest_channeld::reclaim::system::MemoryWakes;
         use dsa_guest_channeld::reclaim::{
             file_refaults_kb, memory_pressure, next_look, package_running, reclaim_outcome_line,
@@ -650,11 +653,11 @@ mod daemon {
             RECLAIM_STEP_PROPERTY, TRIM_PROPERTY, TRIM_SIZE_PROPERTY, TRIM_SWAPPINESS_PROPERTY,
         };
         // The processes of `packages` that run now, each as a pidfd that becomes readable the
-        // moment the process exits.
+        // moment the process exits, with the app memory it has resident, in KiB.
         fn package_processes(
             failures: &mut ReadFailures,
             packages: &[String],
-        ) -> Vec<std::os::fd::OwnedFd> {
+        ) -> Vec<(std::os::fd::OwnedFd, u64)> {
             use std::os::fd::FromRawFd;
             let listing = std::fs::read_dir("/proc");
             if let Some(line) = failures.note(
@@ -693,22 +696,30 @@ mod daemon {
                         return None;
                     }
                     // SAFETY: the descriptor was just made and nothing else owns it.
-                    Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
+                    let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) };
+                    let held_kb = std::fs::read_to_string(format!("/proc/{pid}/status"))
+                        .map_or(0, |text| Status::parse(&text).rss_anon_kb);
+                    Some((fd, held_kb))
                 })
                 .collect()
         }
-        // Waits until every one of `processes` has exited, or `limit` has passed.
-        fn wait_for_exits(mut processes: Vec<std::os::fd::OwnedFd>, limit: std::time::Duration) {
+        // Waits until every one of `processes` has exited, or `limit` has passed, and says how
+        // much app memory those that exited had resident, in KiB.
+        fn wait_for_exits(
+            mut processes: Vec<(std::os::fd::OwnedFd, u64)>,
+            limit: std::time::Duration,
+        ) -> u64 {
             use std::os::fd::AsRawFd;
+            let mut freed_kb = 0u64;
             let deadline = std::time::Instant::now() + limit;
             while !processes.is_empty() {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 if left.is_zero() {
-                    return;
+                    return freed_kb;
                 }
                 let mut fds: Vec<libc::pollfd> = processes
                     .iter()
-                    .map(|fd| libc::pollfd {
+                    .map(|(fd, _)| libc::pollfd {
                         fd: fd.as_raw_fd(),
                         events: libc::POLLIN,
                         revents: 0,
@@ -721,12 +732,19 @@ mod daemon {
                     if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                         continue;
                     }
-                    return;
+                    return freed_kb;
                 }
                 let exited: Vec<bool> = fds.iter().map(|fd| fd.revents != 0).collect();
                 let mut exited = exited.into_iter();
-                processes.retain(|_| !exited.next().unwrap_or(false));
+                processes.retain(|(_, held_kb)| {
+                    let exited = exited.next().unwrap_or(false);
+                    if exited {
+                        freed_kb = freed_kb.saturating_add(*held_kb);
+                    }
+                    !exited
+                });
             }
+            freed_kb
         }
         // SAFETY: sysconf has no preconditions.
         let page_kb = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64) / 1024;
@@ -798,6 +816,8 @@ mod daemon {
             }
             event = false;
             last_look = Some(now);
+            // What a closed app's processes held, once they have exited.
+            let mut freed_by_exit_kb = 0;
             if app_closed {
                 closed = router.apps_closed();
                 // An app's last window closed: the agent ends its processes, and what they
@@ -807,7 +827,8 @@ mod daemon {
                 // it back by EXIT_WAIT_LIMIT at most.
                 let packages = router.take_closed_packages();
                 let waited = std::time::Instant::now();
-                wait_for_exits(package_processes(&mut failures, &packages), EXIT_WAIT_LIMIT);
+                freed_by_exit_kb =
+                    wait_for_exits(package_processes(&mut failures, &packages), EXIT_WAIT_LIMIT);
                 say!(
                     "{} closed: returning its memory to the host ({} ms after its window)",
                     packages.join(", "),
@@ -1052,13 +1073,16 @@ mod daemon {
                 );
                 // The memory is back with the guest's free memory: the host hears it now, and
                 // may take back what it added.
-                report_memory_now(&router);
+                MEMORY_REPORTS.ask(
+                    MemoryReportReason::Reclaim,
+                    freed_by_exit_kb.saturating_add(before.given_back_kb(&after)),
+                );
                 // What went to zram may go on to its backing device: the writeback looks again.
                 router.reclaimed();
             } else if app_closed {
                 // A closed app's processes have exited and nothing more is reclaimed: what
                 // they held is free now.
-                report_memory_now(&router);
+                MEMORY_REPORTS.ask(MemoryReportReason::AppExit, freed_by_exit_kb);
             }
         }
     }
@@ -1155,11 +1179,15 @@ mod daemon {
     fn reading(
         memory: dsa_guest_channeld::reclaim::MemInfo,
     ) -> dsa_guest_channeld::reclaim::ReclaimReading {
+        use dsa_guest_channeld::reclaim::ReclaimCounters;
         use dsa_guest_channeld::writeback::{ZramStat, ZRAM};
-        let zram = std::fs::read_to_string(format!("{ZRAM}/mm_stat"))
+        let mm_stat = std::fs::read_to_string(format!("{ZRAM}/mm_stat")).unwrap_or_default();
+        let zram = ZramStat::parse(&mm_stat).map(|stat| (stat.orig_kb, stat.mem_used_kb));
+        // SAFETY: sysconf has no preconditions.
+        let page_kb = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64) / 1024;
+        let counters = std::fs::read_to_string("/proc/vmstat")
             .ok()
-            .and_then(|text| ZramStat::parse(&text))
-            .map(|stat| (stat.orig_kb, stat.mem_used_kb));
+            .map(|vmstat| ReclaimCounters::parse(&vmstat, &mm_stat, page_kb));
         let reported_kb =
             std::fs::read_to_string("/sys/module/page_reporting/parameters/reported_kb")
                 .ok()
@@ -1168,6 +1196,7 @@ mod daemon {
             memory,
             zram,
             reported_kb,
+            counters,
         }
     }
 
@@ -1205,9 +1234,11 @@ mod daemon {
         for note in wakes.take_notes() {
             say!("{note}");
         }
-        let look = |pageout: &mut Pageout,
-                    unreadable: &mut bool,
-                    wake: &Wake|
+        // What the batch of pageouts under way gave back so far.
+        let mut given_back_kb = 0u64;
+        let mut look = |pageout: &mut Pageout,
+                        unreadable: &mut bool,
+                        wake: &Wake|
          -> ControlFlow<(), Option<std::time::Duration>> {
             // An app's process started, exited, froze, thawed or ran: what it did may have
             // grown the guest's memory, so the reclaim and the writeback look again. A wake
@@ -1239,12 +1270,11 @@ mod daemon {
             };
             let windows = router.task_packages();
             let now = start.elapsed();
-            let mut paged = false;
             for target in pageout.look(now, &looked, &windows) {
                 let resident = is_resident_service(&target.name);
                 match page_out(&target) {
                     Ok(done) => {
-                        paged = true;
+                        given_back_kb += done.before.paged_out_kb(&done.after);
                         pageout.paged(target.pid, done.after.rss_anon_kb);
                         // The wait grows while each wake reads back all a pageout took.
                         let wait = pageout
@@ -1290,14 +1320,21 @@ mod daemon {
                              the next idle reclaim; no pageout is tried again until the daemon \
                              restarts."
                         );
+                        if given_back_kb > 0 {
+                            MEMORY_REPORTS.ask(MemoryReportReason::Pageout, given_back_kb);
+                        }
                         return ControlFlow::Break(());
                     }
                 }
             }
-            if paged {
-                // What woke settled and went back to zram: the host hears the memory that came
-                // free, and may empty the idle VM's working set of what the wake touched.
-                report_memory_now(&router);
+            if given_back_kb > 0 && pageout.batch_over(now) {
+                // What woke settled and went back to zram, the last of those due now: the host
+                // hears the memory that came free, and may empty the idle VM's working set of
+                // what the wakes touched.
+                MEMORY_REPORTS.ask(
+                    MemoryReportReason::Pageout,
+                    std::mem::take(&mut given_back_kb),
+                );
             }
             ControlFlow::Continue(pageout.next_look(now))
         };
@@ -1508,7 +1545,7 @@ mod daemon {
                 router.disk_written_elsewhere();
                 // What it wrote left zram's memory: the host hears the memory that came free,
                 // and may empty the idle VM's working set of what the run read.
-                report_memory_now(&router);
+                MEMORY_REPORTS.ask(MemoryReportReason::Writeback, run.given_back_kb());
             }
             let day = writeback.wrote(run.written_pages(), &backing_after);
             writeback.ran(&after, io());
@@ -1643,80 +1680,66 @@ mod daemon {
         }
     }
 
+    /// What the daemon's threads gave back, for the thread that reports the guest's memory.
+    static MEMORY_REPORTS: dsa_guest_channeld::pressure::ReportRequests =
+        dsa_guest_channeld::pressure::ReportRequests::new();
+
     /// Tells the host how much memory the guest has, so it can add memory before the guest
     /// runs out and take it back once the guest no longer needs it (see `pressure`): woken by
-    /// the kernel's stall trigger and by app processes exiting, and otherwise asleep. The
-    /// reclaim reports what it returned itself (`report_memory_now`).
+    /// the kernel's stall trigger, by app processes exiting and by the threads that give memory
+    /// back (`MEMORY_REPORTS`), and otherwise asleep. While the guest dozes with no app window
+    /// open, the host also takes a report of memory given back as the guest having settled, and
+    /// empties the VM's working set of what it touched meanwhile.
     fn report_memory_pressure(router: Arc<Router>) {
         use dsa_guest_channeld::app_cgroups::system::AppCgroups;
         use dsa_guest_channeld::pressure::system::{arm_stall_trigger, KernelEvents};
         use dsa_guest_channeld::pressure::watch;
-        match arm_stall_trigger() {
+        let trigger = match arm_stall_trigger() {
             Ok((trigger, armed)) => {
-                let exits = match AppCgroups::open(false) {
-                    Ok(mut cgroups) => {
-                        for why in cgroups.take_failures() {
-                            say!("{why}: memory freed when that app's processes exit is reported at the next stall or reclaim");
-                        }
-                        Some(cgroups)
-                    }
-                    Err(error) => {
-                        say!(
-                            "cannot watch the apps' cgroups ({error}): memory freed when an app's \
-                             processes exit is reported at the next stall or reclaim"
-                        );
-                        None
-                    }
-                };
                 say!("memory pressure: the kernel wakes the daemon on a stall ({armed} on /proc/pressure/memory)");
-                let mut events = KernelEvents::new(trigger, exits);
-                watch(&mut events, |sample| {
-                    router.to_host(sample.frame());
-                    // A stall or an app's exit moved the guest's memory: the reclaim and the
-                    // writeback look again.
-                    router.memory_changed();
-                });
-                say!("memory pressure: the kernel took the stall trigger away; sampling every {} s instead", dsa_guest_channeld::pressure::SAMPLE_INTERVAL.as_secs());
+                Some(trigger)
             }
-            Err(error) => say!(
-                "memory pressure: cannot arm a stall trigger on /proc/pressure/memory ({error}); \
-                 sampling every {} s instead",
-                dsa_guest_channeld::pressure::SAMPLE_INTERVAL.as_secs()
-            ),
-        }
-        sample_memory_pressure(&router);
-    }
-
-    /// Reads the guest's memory now and reports it to the host: everything that returns memory
-    /// calls it once it has (the reclaim and the trim, an app closing, a pageout after a wake, a
-    /// zram writeback run), the moment the host may take it back. The host also takes such a
-    /// report, while the guest dozes with no app window open, as the guest having settled, and
-    /// empties the VM's working set of what it touched meanwhile.
-    #[cfg(target_os = "android")]
-    fn report_memory_now(router: &Router) {
-        let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
-            return;
+            // DSA's kernel has them, so this is an image built wrong.
+            Err(error) => {
+                say!(
+                    "WARNING: memory pressure: cannot arm a stall trigger on \
+                     /proc/pressure/memory ({error}): the host does not hear that the guest is \
+                     short of memory, only what it gave back"
+                );
+                None
+            }
         };
-        let psi = std::fs::read_to_string("/proc/pressure/memory").unwrap_or_default();
-        router.to_host(dsa_guest_channeld::pressure::Sample::parse(&meminfo, &psi).frame());
-    }
-
-    /// The pressure reports where the kernel offers no stall trigger: a sample every
-    /// [`SAMPLE_INTERVAL`](dsa_guest_channeld::pressure::SAMPLE_INTERVAL), as before the trigger.
-    fn sample_memory_pressure(router: &Router) {
-        use dsa_guest_channeld::pressure::{PressureReporter, Sample, SAMPLE_INTERVAL};
-        let mut reporter = PressureReporter::default();
-        loop {
-            thread::sleep(SAMPLE_INTERVAL);
-            let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
-                continue;
-            };
-            let psi = std::fs::read_to_string("/proc/pressure/memory").unwrap_or_default();
-            let sample = Sample::parse(&meminfo, &psi);
-            if reporter.due(&sample, std::time::Instant::now()) {
-                router.to_host(sample.frame());
+        let exits = match AppCgroups::open(false) {
+            Ok(mut cgroups) => {
+                for why in cgroups.take_failures() {
+                    say!("{why}: memory freed when that app's processes exit is reported at the next stall or reclaim");
+                }
+                Some(cgroups)
             }
-        }
+            Err(error) => {
+                say!(
+                    "cannot watch the apps' cgroups ({error}): memory freed when an app's \
+                     processes exit is reported at the next stall or reclaim"
+                );
+                None
+            }
+        };
+        let mut events = match KernelEvents::new(trigger, exits, &MEMORY_REPORTS) {
+            Ok(events) => events,
+            Err(error) => {
+                say!("WARNING: memory pressure: cannot wait for the guest's memory to change ({error}): it is not reported to the host");
+                return;
+            }
+        };
+        watch(&mut events, |report| {
+            router.to_host(report.frame());
+            // A stall or an app's exit moved the guest's memory: the reclaim and the writeback
+            // look again. What the daemon did itself calls for no look.
+            if report.tells_of_a_change() {
+                router.memory_changed();
+            }
+        });
+        say!("WARNING: memory pressure: the wait for the guest's memory to change failed: it is no longer reported to the host");
     }
 
     /// This process's user, groups and SELinux context, as the kernel reports them, for a

@@ -453,6 +453,13 @@ impl Pageout {
         Some(if paged_now { due.max(PAGEOUT_GAP) } else { due })
     }
 
+    /// Whether the pageouts of the look at `now` end their batch: no other process falls due
+    /// within [`PAGEOUT_GAP`], the pace at which one that was due but left for the next look is
+    /// taken. The batch is reported to the host once, when it ends.
+    pub fn batch_over(&self, now: Duration) -> bool {
+        self.next_look(now).is_none_or(|wait| wait > PAGEOUT_GAP)
+    }
+
     /// How long `pid` now waits between two pageouts, for the log: longer than the policy's
     /// while it keeps reading back all a pageout takes. `None` for a process not tracked.
     pub fn interval(&self, pid: i32) -> Option<Duration> {
@@ -586,6 +593,15 @@ pub struct Status {
 }
 
 impl Status {
+    /// How much of the process's memory a pageout between `self` and `after` took out of RAM,
+    /// in KiB: what went to swap, or what is resident less, whichever says more. What the
+    /// process took for itself meanwhile hides the second and not the first.
+    pub fn paged_out_kb(&self, after: &Status) -> u64 {
+        self.rss_anon_kb
+            .saturating_sub(after.rss_anon_kb)
+            .max(after.swap_kb.saturating_sub(self.swap_kb))
+    }
+
     /// Reads the `Uid`, `RssAnon` and `VmSwap` lines; a line it cannot read stays 0.
     pub fn parse(text: &str) -> Status {
         let mut status = Status::default();

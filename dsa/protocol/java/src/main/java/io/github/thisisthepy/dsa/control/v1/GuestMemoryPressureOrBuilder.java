@@ -29,4 +29,47 @@ public interface GuestMemoryPressureOrBuilder extends
    * @return The stallCentipercent.
    */
   int getStallCentipercent();
+
+  /**
+   * <pre>
+   * Why the guest reports its memory now.
+   * </pre>
+   *
+   * <code>.dsa.control.v1.MemoryReportReason reason = 4;</code>
+   * @return The enum numeric value on the wire for reason.
+   */
+  int getReasonValue();
+  /**
+   * <pre>
+   * Why the guest reports its memory now.
+   * </pre>
+   *
+   * <code>.dsa.control.v1.MemoryReportReason reason = 4;</code>
+   * @return The reason.
+   */
+  io.github.thisisthepy.dsa.control.v1.MemoryReportReason getReason();
+
+  /**
+   * <pre>
+   * How much of the guest's memory came free from what `reason` names, in KiB, as the guest
+   * counts its own pages. Zero when nothing did, and for every reason that gives none back.
+   * Pages the host took out of its own RAM are still the guest's, so neither taking them nor
+   * reading them back shows here.
+   * </pre>
+   *
+   * <code>uint64 given_back_kb = 5;</code>
+   * @return The givenBackKb.
+   */
+  long getGivenBackKb();
+
+  /**
+   * <pre>
+   * Tasks wait on memory: the kernel said so, and a report with
+   * MEMORY_REPORT_REASON_STALL_ENDED follows once they no longer do.
+   * </pre>
+   *
+   * <code>bool stalled = 6;</code>
+   * @return The stalled.
+   */
+  boolean getStalled();
 }

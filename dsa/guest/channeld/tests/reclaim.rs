@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use dsa_guest_channeld::reclaim::{MemInfo, Reason, ReclaimPolicy, Reclaimer, RECLAIM_PROPERTY};
+use dsa_guest_channeld::reclaim::{
+    MemInfo, Reason, ReclaimCounters, ReclaimPolicy, ReclaimReading, Reclaimer, RECLAIM_PROPERTY,
+};
 use dsa_guest_channeld::router::{Peer, Router};
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
@@ -527,7 +529,7 @@ fn nfr1_file_refaults_raise_the_working_set_target_and_hold_the_trim() {
 
 #[test]
 fn nfr1_the_log_says_what_each_reclaim_step_returned() {
-    use dsa_guest_channeld::reclaim::{reclaim_outcome_line, ReclaimReading};
+    use dsa_guest_channeld::reclaim::reclaim_outcome_line;
     let parsed = MemInfo::parse(
         "MemFree: 100 kB\nSUnreclaim:  106496 kB\nSwapTotal: 1009664 kB\nSwapFree: 450560 kB\n",
     );
@@ -544,6 +546,7 @@ fn nfr1_the_log_says_what_each_reclaim_step_returned() {
         },
         zram: Some((536 * MIB, 119 * MIB)),
         reported_kb: Some(200 * MIB),
+        counters: None,
     };
     let after = ReclaimReading {
         memory: MemInfo {
@@ -555,7 +558,23 @@ fn nfr1_the_log_says_what_each_reclaim_step_returned() {
         },
         zram: Some((536 * MIB, 101 * MIB)),
         reported_kb: Some(780 * MIB),
+        counters: None,
     };
+    // The total is unknown in this reading; with it, and no counts of the kernel's, what came
+    // free is what is used less.
+    let sized = |reading: ReclaimReading, total_mib: u64| ReclaimReading {
+        memory: MemInfo {
+            mem_total_kb: total_mib * MIB,
+            ..reading.memory
+        },
+        ..reading
+    };
+    let (b, a) = (sized(before, 2048), sized(after, 2048));
+    assert_eq!(b.given_back_kb(&a), 490 * MIB);
+    // The host added 400 MiB to the VM meanwhile, which is free and which the guest did not give
+    // back; and a guest that took more than the reclaim freed gave nothing back.
+    assert_eq!(b.given_back_kb(&sized(after, 2448)), 90 * MIB);
+    assert_eq!(a.given_back_kb(&b), 0);
     let line = reclaim_outcome_line("the reclaim (AppClosed)", &before, &after, secs(1));
     assert_eq!(
         line,
@@ -573,6 +592,98 @@ fn nfr1_the_log_says_what_each_reclaim_step_returned() {
     let line = reclaim_outcome_line("the working set trim", &before, &unread, secs(0));
     assert!(!line.contains("zram"), "{line}");
     assert!(!line.contains("taken back"), "{line}");
+}
+
+/// `/proc/vmstat` and zram's `mm_stat` with these counts, in pages but for `pgpgin`.
+fn counted(
+    [anon, file, kswapd, direct, pgpgin, pswpin, drops, compacted]: [u64; 8],
+) -> ReclaimCounters {
+    let vmstat = format!(
+        "pgpgin {pgpgin}\npgpgout 7\npswpin {pswpin}\npswpout 9\npgsteal_kswapd {kswapd}\n\
+         pgsteal_direct {direct}\npgsteal_khugepaged 0\npgsteal_proactive 0\n\
+         pgscan_anon 999999\npgsteal_anon {anon}\npgsteal_file {file}\n\
+         drop_pagecache {drops}\ndrop_slab {drops}\n"
+    );
+    let mm_stat = format!("4096 1024 8192 0 9000 3 {compacted} 5 6\n");
+    ReclaimCounters::parse(&vmstat, &mm_stat, 4)
+}
+
+#[test]
+fn nfr1_what_a_reclaim_freed_is_counted_whatever_processes_took_meanwhile() {
+    let pages = |mib: u64| mib * 256;
+    let before = ReclaimReading {
+        memory: MemInfo {
+            mem_total_kb: 2048 * MIB,
+            mem_free_kb: 300 * MIB,
+            cached_kb: 400 * MIB,
+            slab_reclaimable_kb: 60 * MIB,
+            ..MemInfo::default()
+        },
+        counters: Some(counted([1000, 2000, 1500, 100, 50_000, 10, 4, 70])),
+        ..ReclaimReading::default()
+    };
+    let at = |memory: MemInfo, grown: [u64; 8]| {
+        let mut now = [1000, 2000, 1500, 100, 50_000, 10, 4, 70];
+        for (count, more) in now.iter_mut().zip(grown) {
+            *count += more;
+        }
+        ReclaimReading {
+            memory,
+            counters: Some(counted(now)),
+            ..ReclaimReading::default()
+        }
+    };
+
+    // `memory.reclaim` took 40 MiB of app memory and 30 MiB of page cache, and the kernel 8 MiB
+    // of its own accord. Processes took 200 MiB meanwhile, so more is used than before.
+    let taken = MemInfo {
+        mem_free_kb: 170 * MIB,
+        ..before.memory
+    };
+    let after = at(
+        taken,
+        [pages(45), pages(33), pages(6), pages(2), 0, 0, 0, 0],
+    );
+    assert_eq!(before.given_back_kb(&after), 70 * MIB);
+
+    // The caches were dropped too: 400 MiB of page cache came down to 20, with 10 MiB read
+    // back in meanwhile (and 5 MiB swapped in, which the page cache does not hold), of which
+    // the kernel's own count already has 33; the kernel's caches shrank by 42 MiB, and zram's
+    // compaction freed 3 MiB.
+    let dropped = MemInfo {
+        cached_kb: 20 * MIB,
+        slab_reclaimable_kb: 18 * MIB,
+        ..taken
+    };
+    let read_kb = (10 + 5) * MIB;
+    let after = at(
+        dropped,
+        [
+            pages(45),
+            pages(33),
+            pages(6),
+            pages(2),
+            read_kb,
+            pages(5),
+            1,
+            pages(3),
+        ],
+    );
+    assert_eq!(
+        before.given_back_kb(&after),
+        (70 + (400 + 10 - 20 - 33) + 42 + 3) * MIB
+    );
+
+    // Reading more than the cache held cannot make a drop free more than there was.
+    let after = at(dropped, [0, 0, 0, 0, 900 * MIB, 0, 1, 0]);
+    assert_eq!(before.given_back_kb(&after), (400 + 42) * MIB);
+
+    // What the kernel reclaims of itself, and cache that went another way, is no reclaim's.
+    let after = at(
+        dropped,
+        [pages(5), pages(3), pages(6), pages(2), 0, 0, 0, 0],
+    );
+    assert_eq!(before.given_back_kb(&after), 0);
 }
 
 #[test]
