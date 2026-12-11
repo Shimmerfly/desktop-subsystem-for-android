@@ -36,6 +36,9 @@ import io.github.thisisthepy.dsa.control.v1.PowerState
  * or not, as a phone's low memory killer would end them first. The control daemon then has
  * the guest drop its caches, so the memory goes back to the host.
  *
+ * When the host stops Android, the agent has Android shut itself down, so that apps and the
+ * system's services save what they hold and /data is unmounted before the VM powers off.
+ *
  * Every method runs on the agent's one thread.
  */
 class Lifecycle(
@@ -81,6 +84,7 @@ class Lifecycle(
             Envelope.BodyCase.DISPLAY_REFRESH -> refresh(envelope.displayRefresh.hz)
             Envelope.BodyCase.HOST_MEMORY -> hostMemory(envelope.hostMemory)
             Envelope.BodyCase.HOST_SLEEP -> hostSleep(envelope.hostSleep)
+            Envelope.BodyCase.POWER_OFF -> powerOff()
             else -> return false
         }
         return true
@@ -128,6 +132,15 @@ class Lifecycle(
         if (sleep.hostUnixTimeMs <= 0L) return
         log.info("the host woke: setting the clock to the host's")
         attempt("setting the clock") { power.setTime(sleep.hostUnixTimeMs) }
+    }
+
+    /**
+     * The host stops Android. If Android will not shut down, the host asks the control daemon
+     * next, which has init do it.
+     */
+    private fun powerOff() {
+        log.info("the host stops Android: shutting down")
+        attempt("shutting Android down") { power.shutDown() }
     }
 
     /**

@@ -48,6 +48,13 @@ interface DevicePower {
     /** Sets the device's wall clock to [unixTimeMillis], in milliseconds since the Unix epoch. */
     fun setTime(unixTimeMillis: Long)
 
+    /**
+     * Shuts Android down and powers the device off, as a phone's power menu does but without
+     * asking: apps and the system's services are told and save what they hold, and /data is
+     * unmounted. It returns at once; the shutdown goes on by itself.
+     */
+    fun shutDown()
+
     companion object {
         /** For an agent without power controls, as in tests that do not look at power. */
         val NONE = object : DevicePower {
@@ -62,6 +69,7 @@ interface DevicePower {
             override fun setPowerSaver(on: Boolean) = Unit
             override fun setRefreshRate(hz: Int) = Unit
             override fun setTime(unixTimeMillis: Long) = Unit
+            override fun shutDown() = Unit
         }
     }
 }
