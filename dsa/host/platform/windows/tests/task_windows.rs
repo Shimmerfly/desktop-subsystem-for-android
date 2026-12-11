@@ -425,12 +425,29 @@ fn start(presenter: Option<Arc<CapturingPresenter>>) -> Running {
     )
 }
 
+/// Has a crash that would end this process without a word (an access violation) leave its module,
+/// its address and a minidump in the target folder's `service-logs`, which the Installer test
+/// keeps.
+fn keep_crashes() {
+    use dsa_host_windows::compositor::log::{log_crashes_to, CompositorLogger};
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| {
+        let folder =
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).with_file_name("service-logs");
+        match CompositorLogger::open(folder.join("task-windows-test.log")) {
+            Ok(logger) => log_crashes_to(Some(Arc::new(logger))),
+            Err(why) => eprintln!("a crash of this test leaves no dump: {why}"),
+        }
+    });
+}
+
 /// [`start`], with Windows' touch gestures turned off through `touch_gestures` while a task
 /// window is in front.
 fn start_with(
     presenter: Option<Arc<dyn DisplayPresenter>>,
     touch_gestures: Option<TouchGestureSetup>,
 ) -> Running {
+    keep_crashes();
     let (api_listener, api_connector) = local::pair();
     let androids = Arc::new(FakeAndroids::default());
     let bell = Bell::new();
