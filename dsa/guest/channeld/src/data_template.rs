@@ -204,7 +204,7 @@ fn fill(
 ) -> Result<u64, String> {
     let mut written = 0u64;
     let mut done = 0u64;
-    let filled: Vec<u8> = pattern.iter().copied().cycle().take(buf.len()).collect();
+    let filled = pattern.repeat((buf.len() as u64).min(len) as usize / pattern.len());
     while done < len {
         let mut offset = at + done;
         let mut n = (len - done).min(buf.len() as u64) as usize;
