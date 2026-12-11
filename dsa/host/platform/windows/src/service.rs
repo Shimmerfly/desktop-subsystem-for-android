@@ -388,12 +388,14 @@ pub fn create_user_android(
         facts: Arc::new(crate::power::ComputerFacts),
         hypervisor_max_mb: None,
     };
+    let users_disk = user.config.data_disk.clone();
     let launcher = match updates {
         None => {
             let base = user.config;
             let (memory, max) = (memory_inputs(), memory_max.clone());
             AndroidVmLauncher::with_source(
                 &user.vm_name,
+                users_disk,
                 Box::new(move || {
                     let mut vm = base.clone();
                     follow_monitors(&mut vm, &owner);
@@ -426,6 +428,7 @@ pub fn create_user_android(
             };
             AndroidVmLauncher::with_source(
                 &user.vm_name,
+                users_disk,
                 Box::new(move || {
                     let mut vm = base.clone();
                     let _guard = guard_android_disk(root.as_deref(), &vm.data_disk)?;
@@ -1501,6 +1504,8 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     let service = Arc::new(service);
     let served = service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping every user's Android");
+    // Nothing more is begun with the disks: it would be cut off when this process ends.
+    crate::disk_return::Compactions::global().close();
     let not_stopped = androids.stop_all(grace);
     served
         .map_err(|error| format!("the local API could not take connections any more: {error}"))?;

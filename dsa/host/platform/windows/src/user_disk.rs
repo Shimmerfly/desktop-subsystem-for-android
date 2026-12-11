@@ -190,6 +190,7 @@ impl DiskBackend for VhdxBackend {
     }
 
     fn has_partitions(&self, path: &Path) -> Result<bool, String> {
+        crate::disk_return::Compactions::global().wait(path);
         is_vhdx(path)
     }
 }
