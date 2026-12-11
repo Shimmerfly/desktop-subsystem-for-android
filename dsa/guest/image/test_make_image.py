@@ -9738,27 +9738,24 @@ echo "$*" >> {state}/log
 
 
 class AppMemoryTests(unittest.TestCase):
-    """The agent's trims and compactions of the apps the user cannot see, and its speed compiles
-    of the apps the user opens, which init runs as the shell (dsa-app-memory.rc)."""
+    """The agent's trims and compactions of the apps the user cannot see, which init runs as the
+    shell (dsa-app-memory.rc)."""
 
     RC = Path(__file__).with_name("dsa-app-memory.rc")
     TRIM = Path(__file__).with_name("app-trim.sh")
-    COMPILE = Path(__file__).with_name("app-compile.sh")
 
-    def test_nfr1_init_runs_the_trim_and_the_compile_as_the_shell_when_the_agent_asks(self):
+    def test_nfr1_init_runs_the_trim_as_the_shell_when_the_agent_asks(self):
         sections = dict(GoogleAppsCompileTests._sections(self.RC.read_text()))
-        for service, script, request in [
-            ("dsa_app_trim", "app-trim.sh", "vendor.dsa.app.trim"),
-            ("dsa_app_compile", "app-compile.sh", "vendor.dsa.app.compile"),
-        ]:
-            commands = sections[f"service {service} /system/bin/sh /system/etc/dsa/{script}"]
-            for line in ["user shell", "seclabel u:r:shell:s0", "oneshot", "disabled"]:
-                self.assertIn(line, commands)
-            self.assertEqual(sections[f"on property:{request}=*"], [f"start {service}"])
-        # The compile takes nothing from the user's work.
-        compile_service = sections["service dsa_app_compile /system/bin/sh /system/etc/dsa/app-compile.sh"]
-        self.assertIn("priority 19", compile_service)
-        self.assertIn("ioprio idle 7", compile_service)
+        commands = sections["service dsa_app_trim /system/bin/sh /system/etc/dsa/app-trim.sh"]
+        for line in ["user shell", "seclabel u:r:shell:s0", "oneshot", "disabled"]:
+            self.assertIn(line, commands)
+        self.assertEqual(sections["on property:vendor.dsa.app.trim=*"], ["start dsa_app_trim"])
+
+    def test_nfr1_nothing_in_the_image_compiles_an_app_with_speed_at_run_time(self):
+        # Android's own way stands: the install's and the background job's speed-profile.
+        here = Path(__file__).parent
+        for source in sorted([*here.glob("*.rc"), *here.glob("*.sh")]):
+            self.assertIsNone(re.search(r"compile\b.*-m\s*(speed|everything)(\s|$)", source.read_text()), source.name)
 
     def test_nfr1_the_image_carries_the_scripts_their_properties_and_their_policy(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -9773,7 +9770,6 @@ class AppMemoryTests(unittest.TestCase):
             with zipfile.ZipFile(modified) as archive:
                 self.assertEqual(archive.read(make_image.APP_MEMORY_RC), self.RC.read_bytes())
                 self.assertEqual(archive.read(make_image.APP_TRIM_SCRIPT), self.TRIM.read_bytes())
-                self.assertEqual(archive.read(make_image.APP_COMPILE_SCRIPT), self.COMPILE.read_bytes())
                 config = archive.read("META/filesystem_config.txt").decode()
                 contexts = archive.read(make_image.VENDOR_PROPERTY_CONTEXTS).decode().splitlines()
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
@@ -9792,7 +9788,6 @@ class AppMemoryTests(unittest.TestCase):
         sections = dict(GoogleAppsCompileTests._sections(self.RC.read_text()))
         self.assertEqual(sections["on post-fs-data"], [
             "setprop vendor.dsa.app.trim.done 0",
-            "setprop vendor.dsa.app.compile.done 0",
         ])
         # The daemon only reads them, and its rule goes with its own domain's policy, which
         # declares dsa_channeld; app-memory.cil goes in every image and must not name it.
@@ -9814,8 +9809,7 @@ class AppMemoryTests(unittest.TestCase):
         bin_dir.mkdir()
         state = root / "state"
         state.mkdir()
-        name = "vendor.dsa.app.trim" if script == self.TRIM else "vendor.dsa.app.compile"
-        (state / f"prop.{name}").write_text(request)
+        (state / "prop.vendor.dsa.app.trim").write_text(request)
         scripts = {
             "getprop": f'#!/bin/sh\ncat "{state}/prop.$1" 2>/dev/null\n',
             "setprop": f'#!/bin/sh\nprintf %s "$2" > "{state}/prop.$1"\n',
@@ -9935,44 +9929,6 @@ class AppMemoryTests(unittest.TestCase):
         self.assertIn("could not compact com.android.deskclock (exit status 255): Error: could not find process",
                       (state / "log").read_text())
         self.assertEqual((state / "prop.vendor.dsa.app.trim.done").read_text(), "7 sent")
-
-    def _cmd(self, status):
-        """The package manager, whose ART dump gives `status` (filter, reason) or nothing, and
-        whose compile records its arguments and leaves the package compiled with speed."""
-        dump = "" if status is None else ART_DUMP.format(package="com.spotify.music", status=status[0], reason=status[1])
-        compiled = ART_DUMP.format(package="com.spotify.music", status="speed", reason="cmdline")
-        return {"cmd": f"""#!/bin/sh
-s={{s}}
-if [ "$1 $2 $3" = "package art dump" ]; then
-    if [ -f "$s/compiled" ]; then
-        cat <<'EOF'
-{compiled}EOF
-    else
-        cat <<'EOF'
-{dump}EOF
-    fi
-    exit 0
-fi
-if [ "$1 $2" = "package compile" ]; then echo "$*" >> "$s/calls"; touch "$s/compiled"; exit 0; fi
-exit 1
-"""}
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
-    def test_nfr1_used_apps_are_compiled_with_speed_one_at_a_time_while_idle(self):
-        for status, calls, result in [
-            (("speed-profile", "install-dm"), ["package compile -m speed -p PRIORITY_BACKGROUND com.spotify.music"],
-             "3 compiled"),
-            (("speed", "cmdline"), [], "3 current"),
-            (None, [], "3 missing"),
-        ]:
-            state = self._run(self.COMPILE, "3 com.spotify.music", self._cmd(status))
-            self.assertEqual((state / "calls").read_text().splitlines() if (state / "calls").exists() else [],
-                             calls, status)
-            self.assertEqual((state / "prop.vendor.dsa.app.compile.done").read_text(), result, status)
-        # No forced recompile: an update's speed-profile is compiled again, speed is left alone.
-        self.assertNotIn(" -f ", self.COMPILE.read_text())
-        state = self._run(self.COMPILE, "4 com.x;reboot", self._cmd(None))
-        self.assertEqual((state / "prop.vendor.dsa.app.compile.done").read_text(), "4 invalid")
 
 
 class DefaultArmTranslationTests(unittest.TestCase):

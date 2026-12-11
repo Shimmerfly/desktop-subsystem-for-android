@@ -63,7 +63,6 @@ import io.github.thisisthepy.dsa.agent.memory.BackgroundProcesses
 import io.github.thisisthepy.dsa.agent.memory.AppMemoryPort
 import io.github.thisisthepy.dsa.agent.memory.CachedProcesses
 import io.github.thisisthepy.dsa.agent.memory.HiddenApps
-import io.github.thisisthepy.dsa.agent.memory.UsedAppsCompile
 import io.github.thisisthepy.dsa.agent.memory.ClosedApps
 import io.github.thisisthepy.dsa.agent.memory.MemoryReporter
 import io.github.thisisthepy.dsa.agent.memory.MemorySource
@@ -264,7 +263,7 @@ class Agent(
     shareNotice: (String) -> Unit = {},
     appAudio: AppAudioPort = AppAudioPort.NONE,
     appVolumes: AppVolumeStore = AppVolumeStore.memory(),
-    /** Trims the apps the user cannot see and compiles the apps the user opens. */
+    /** Trims the apps the user cannot see. */
     private val appMemory: AppMemoryPort = AppMemoryPort.NONE,
     /** The default display's windows, among them the apps' overlay windows the host shows. */
     private val overlayWindows: io.github.thisisthepy.dsa.agent.overlays.OverlaySource =
@@ -678,7 +677,6 @@ class Agent(
             players && services
         },
     )
-    private val usedAppsCompile = UsedAppsCompile(appMemory, scheduler, log, clock, ownPackage)
     private val networkLocation = NetworkLocation({ frame -> channel.send(frame) }, log, isConnected = { channel.connected })
     private val bluetoothUse = BluetoothUse(
         send = { frame -> channel.send(frame) },
@@ -739,10 +737,9 @@ class Agent(
             cachedProcesses?.start()
             playServices.start()
             try {
-                // The package manager's broadcasts arrive on the main thread.
-                appMemory.start { packageName -> scheduler.post { usedAppsCompile.packageChanged(packageName) } }
+                appMemory.start()
             } catch (e: Exception) {
-                log.warn("could not follow app updates; an updated app is compiled again after the next boot", e)
+                log.warn("could not make sure the apps the user cannot see are compacted", e)
             }
             try {
                 inputMethods.useHostInputMethod()
@@ -1117,10 +1114,7 @@ class Agent(
 
     /** A property the control daemon watches for the agent holds [value] now. */
     private fun onProperty(name: String, value: String) {
-        when (name) {
-            TRIM_ANSWER -> hiddenApps.trimAnswered(value)
-            COMPILE_ANSWER -> usedAppsCompile.compileAnswered(value)
-        }
+        if (name == TRIM_ANSWER) hiddenApps.trimAnswered(value)
     }
 
     private fun onFrame(frame: ByteArray) {
@@ -1339,21 +1333,14 @@ class Agent(
     }
 
     /**
-     * What the trims of the apps the user cannot see and the compiles of the apps the user
-     * opens follow: which task windows the user can see, whether any window is shown, and the
-     * host's power. Each frame goes on to whatever else acts on it.
+     * What the trims of the apps the user cannot see follow: which task windows the user can
+     * see, and whether any window is shown. Each frame goes on to whatever else acts on it.
      */
     private fun appMemoryFrame(envelope: Envelope) {
         try {
             when (envelope.bodyCase) {
-                Envelope.BodyCase.SCREEN_STATE -> {
-                    hiddenApps.screen(envelope.screenState.on)
-                    usedAppsCompile.screen(envelope.screenState.on)
-                }
+                Envelope.BodyCase.SCREEN_STATE -> hiddenApps.screen(envelope.screenState.on)
                 Envelope.BodyCase.TASKS_SHOWN -> hiddenApps.shown(envelope.tasksShown.taskIdsList.toSet())
-                Envelope.BodyCase.POWER_STATE -> envelope.powerState.let {
-                    usedAppsCompile.power(it.acOnline, it.batteryPresent, it.powerSaver)
-                }
                 else -> Unit
             }
         } catch (e: Exception) {
@@ -1744,7 +1731,6 @@ class Agent(
         cachedProcesses?.tasks(packages + overlays.packages + running.mapNotNull { it.packageName })
         appSound.tasks(packages, reporter.focusedTask()?.let(reporter::reportedPackage))
         hiddenApps.tasks(reported.mapNotNull { taskId -> reporter.reportedPackage(taskId)?.let { taskId to it } }.toMap())
-        usedAppsCompile.tasks(packages)
     }
 
     /**
@@ -1765,9 +1751,8 @@ class Agent(
     private companion object {
         const val RETRY_MILLIS = 1000L
 
-        /** The trim script's and the compile script's answers, which the daemon tells as they change. */
+        /** The trim script's answer, which the daemon tells as it changes. */
         const val TRIM_ANSWER = "vendor.dsa.app.trim.done"
-        const val COMPILE_ANSWER = "vendor.dsa.app.compile.done"
 
         /** How long the thread that draws widget previews waits for more before it ends. */
         const val PREVIEW_THREAD_IDLE_SECONDS = 30L

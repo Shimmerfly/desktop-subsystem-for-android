@@ -625,13 +625,16 @@ fn fr2_a_client_cannot_report_how_far_the_guest_has_got() {
     assert!(reports(&host).is_empty());
 }
 
+/// A property the router holds like any other: it keeps each by its name.
+const OTHER: &str = "vendor.dsa.another.done";
+
 fn told(name: &str, value: &str) -> (String, String) {
     (name.to_string(), value.to_string())
 }
 
 #[test]
 fn nfr3_the_agent_hears_each_answer_of_its_scripts_once_and_nothing_while_none_changes() {
-    let [trim, compile] = dsa_guest_channeld::agent_properties::WATCHED;
+    let [trim] = dsa_guest_channeld::agent_properties::WATCHED;
     let (router, _host) = router();
     let agent = Arc::new(Recorder::default());
     let composer = Arc::new(Recorder::default());
@@ -649,14 +652,14 @@ fn nfr3_the_agent_hears_each_answer_of_its_scripts_once_and_nothing_while_none_c
 
     // Each answer is told once, to the agent alone.
     router.agent_property(trim, "7 sent");
-    router.agent_property(compile, "9 compiled");
+    router.agent_property(OTHER, "9 done");
     router.agent_property(trim, "8 refused it is not running");
     assert_eq!(
         agent.properties(),
         vec![
             told(trim, "0"),
             told(trim, "7 sent"),
-            told(compile, "9 compiled"),
+            told(OTHER, "9 done"),
             told(trim, "8 refused it is not running"),
         ]
     );
@@ -666,14 +669,14 @@ fn nfr3_the_agent_hears_each_answer_of_its_scripts_once_and_nothing_while_none_c
 
 #[test]
 fn nfr3_an_agent_that_starts_again_hears_the_answers_that_came_while_it_was_away() {
-    let [trim, compile] = dsa_guest_channeld::agent_properties::WATCHED;
+    let [trim] = dsa_guest_channeld::agent_properties::WATCHED;
     let (router, _host) = router();
     let agent = Arc::new(Recorder::default());
     let id = router.subscribe(AGENT, agent.clone());
     router.from_guest(AGENT, agent_connected()).unwrap();
     router.agent_property(trim, "7 sent");
     assert!(router.remove(id));
-    router.agent_property(compile, "9 compiled");
+    router.agent_property(OTHER, "9 done");
     assert_eq!(agent.properties(), vec![told(trim, "7 sent")]);
 
     let again = Arc::new(Recorder::default());
@@ -681,10 +684,7 @@ fn nfr3_an_agent_that_starts_again_hears_the_answers_that_came_while_it_was_away
     router.from_guest(AGENT, agent_connected()).unwrap();
     let mut heard = again.properties();
     heard.sort();
-    assert_eq!(
-        heard,
-        vec![told(compile, "9 compiled"), told(trim, "7 sent")]
-    );
+    assert_eq!(heard, vec![told(OTHER, "9 done"), told(trim, "7 sent")]);
 }
 
 #[test]
