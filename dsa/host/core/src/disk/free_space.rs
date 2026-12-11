@@ -222,6 +222,48 @@ fn data_partition<'a>(
     Ok((disk, layout, data))
 }
 
+/// Hands `write` what `/data`'s partition in `file` holds, `(offset in the partition, bytes)`,
+/// in order, and returns the partition's length. What is not handed over reads as zeros. What
+/// is free or in use is not looked at: this is for another program's eyes.
+pub fn export_data(
+    file: &mut dyn DiskFile,
+    write: &mut dyn FnMut(u64, &[u8]) -> io::Result<()>,
+) -> Result<u64, String> {
+    let (_, layout, data) = data_partition(&mut FileBytes(file))?;
+    let end = data.start + data.len;
+    let mut buf = vec![0u8; CHUNK as usize];
+    let first = data.start / layout.block_size;
+    for (n, block) in layout.blocks.iter().enumerate().skip(first as usize) {
+        let (Some(block), on_the_disk) = (*block, n as u64 * layout.block_size) else {
+            continue;
+        };
+        // The part of the block that is the partition's.
+        let from = data.start.max(on_the_disk);
+        let to = end.min(on_the_disk + layout.block_size);
+        if from >= to {
+            continue;
+        }
+        let in_the_file = block + (from - on_the_disk);
+        for (at, len) in held_in(file, in_the_file, to - from)? {
+            let mut done = 0;
+            while done < len {
+                let part = &mut buf[..(len - done).min(CHUNK) as usize];
+                file.read_at(at + done, part)
+                    .map_err(|e| format!("reading the file at {}: {e}", at + done))?;
+                let there = from - data.start + (at - in_the_file) + done;
+                for (i, unit) in part.chunks(UNIT as usize).enumerate() {
+                    if !is_zero(unit) {
+                        write(there + i as u64 * UNIT, unit)
+                            .map_err(|e| format!("writing what /data holds: {e}"))?;
+                    }
+                }
+                done += part.len() as u64;
+            }
+        }
+    }
+    Ok(data.len)
+}
+
 /// What a run found and did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Run {
@@ -381,9 +423,12 @@ fn is_in(ranges: &[(u64, u64)], at: u64) -> bool {
 }
 
 /// A digest of every byte of `file` outside `free`, which was found in it: of each [`UNIT`]
-/// that is not zero throughout, and where it is. The same before and after [`release`], when
-/// that changed nothing that is in use: the VHDX's own structures, the other partitions, and
-/// every block `/data` uses.
+/// that is not zero throughout, and where it is.
+///
+/// The same before and after [`release`] says that nothing outside `free` changed. It does not
+/// say that `free` is right: what that calls free is what this leaves out, so a mistake in it
+/// does not show here. Only a program that reads the file system for itself can say that, from
+/// what [`export_data`] writes.
 pub fn in_use_digest(file: &mut dyn DiskFile, free: &FreeSpace) -> Result<[u8; 32], String> {
     let free: Vec<(u64, u64)> = free.ranges().iter().map(|r| (r.at(), r.len())).collect();
     let mut digest = Sha256::new();
@@ -426,7 +471,8 @@ fn digest_units(
 
 /// A digest of what the disk in `file` holds outside `free`, which was found in it. Two files
 /// have the same one when what their disks use reads the same, wherever their blocks are, so
-/// it is the same before and after a compaction too.
+/// it is the same before and after a compaction too. Like [`in_use_digest`], it says nothing of
+/// whether `free` is right.
 pub fn contents_digest(file: &mut dyn DiskFile, free: &FreeSpace) -> Result<[u8; 32], String> {
     let file_bytes = file.len();
     let layout = vhdx::checked_layout(

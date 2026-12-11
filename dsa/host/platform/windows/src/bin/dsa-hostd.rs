@@ -8,10 +8,13 @@
 //!                                  what the disk file of a stopped Android takes and would
 //!                                  after its free space is given back, and digests of what is
 //!                                  in use in it, without changing the file; with --release,
-//!                                  gives the free space back and checks nothing in use
-//!                                  changed; with --compact, for a copy of a disk only, also
-//!                                  compacts it and gives its free space back again, saying
-//!                                  what it takes after each, with the same check
+//!                                  gives the free space back and checks nothing
+//!                                  else changed, which does not check that what it takes
+//!                                  for free is; with --compact, for a copy of a disk only,
+//!                                  compacts it first, saying what it takes after each
+//! dsa-hostd disk-check <copy.vhdx> --export <new file>
+//!                                  writes /data of a copy of a disk to a sparse raw image,
+//!                                  for e2fsck, dumpe2fs and e2image to check on their own
 //! dsa-hostd remove-images <folder> removes the downloaded images (the uninstaller runs it)
 //! dsa-hostd remove-updates <folder> removes the downloaded setup files (the same)
 //! dsa-hostd remove-machine-data <folder> removes the settings, logs and tmp folder (the same)
@@ -107,6 +110,7 @@ mod windows_host {
 
     const USAGE: &str = "usage: dsa-hostd [serve | service] <config.json> | \
                          dsa-hostd disk-check <android.vhdx> [--release | --compact] | \
+                         dsa-hostd disk-check <copy.vhdx> --export <new file> | \
                          dsa-hostd remove-images <folder> | dsa-hostd remove-updates <folder> | \
                          dsa-hostd remove-machine-data <folder> | dsa-hostd remove-user-data | \
                          dsa-hostd stop-programs <folder> | dsa-hostd start-window-managers | \
@@ -167,6 +171,13 @@ mod windows_host {
             }
             [mode, path, what] if mode == "disk-check" && what == "--compact" => {
                 disk_check(path, DiskCheck::Compact)
+            }
+            [mode, path, what, to] if mode == "disk-check" && what == "--export" => {
+                dsa_host_windows::disk_return::export_disk(
+                    std::path::Path::new(path),
+                    std::path::Path::new(to),
+                    &mut |line| println!("{line}"),
+                )
             }
             [mode, path] if mode == "remove-images" => {
                 use dsa_host_windows::uninstall::{installer_folder, remove_downloaded_images};

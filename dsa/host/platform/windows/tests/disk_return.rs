@@ -13,7 +13,7 @@ use dsa_host_core::disk::{
     space::{Released, Returned},
 };
 use dsa_host_windows::disk_return::{
-    check_disk, file_bytes, held_bytes, make_sparse, release_free_space, volume,
+    check_disk, export_disk, file_bytes, held_bytes, make_sparse, release_free_space, volume,
     DiskCheck, VolumeWatch,
 };
 use dsa_host_windows::locked_disk::{identity, LockedDisk};
@@ -151,7 +151,9 @@ fn nfr9_a_disk_is_looked_at_without_changing_it_and_then_released() {
     let expected = (held - test_image::free_bytes()) >> 20;
     let line = format!("expected after giving that back: {expected} MiB");
     assert!(said.contains(&line), "{said:?}");
-    let digests = said[said.len() - 2..].to_vec();
+    // They are not called proof that what is free is.
+    assert!(said.last().unwrap().contains("not that the proof is right"));
+    let digests = said[said.len() - 3..said.len() - 1].to_vec();
     assert!(
         digests.iter().all(|l| l.starts_with("in use ")),
         "{digests:?}"
@@ -227,6 +229,42 @@ fn nfr9_a_users_own_disk_is_not_compacted_to_measure_it() {
     std::fs::rename(&file, &theirs).unwrap();
     refused(&theirs);
     assert!(std::fs::read(&theirs).unwrap() == before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nfr9_data_of_a_copy_is_written_for_other_programs_to_read() {
+    let Some((dir, file)) = disk_with_free_space("free-export") else {
+        return;
+    };
+    let bytes = std::fs::read(&file).unwrap();
+    let disk = test_image::disk();
+    let data = &disk[test_image::DATA_AT..38 * MIB as usize];
+    let (before, after) = (dir.join("before.img"), dir.join("after.img"));
+    export_disk(&file, &before, &mut |_| {}).unwrap();
+    assert!(std::fs::read(&before).unwrap() == data);
+    assert!(std::fs::read(&file).unwrap() == bytes);
+    // Nothing that is there is written over.
+    assert!(export_disk(&file, &before, &mut |_| {}).is_err());
+    assert!(std::fs::read(&before).unwrap() == data);
+    let never = std::sync::atomic::AtomicBool::new(false);
+    release_free_space(&file, &never, &mut || Ok(())).unwrap();
+    export_disk(&file, &after, &mut |_| {}).unwrap();
+    assert!(held_bytes(&after).unwrap() < held_bytes(&before).unwrap());
+    // Not of a disk that cannot be read, which leaves no file, nor beside a user's.
+    let other = dir.join("other.img");
+    let nothing = dir.join("nothing.vhdx");
+    std::fs::write(&nothing, b"nothing").unwrap();
+    assert!(export_disk(&nothing, &other, &mut |_| {}).is_err());
+    assert!(!other.exists());
+    let home = dir.join("DSA");
+    std::fs::create_dir(&home).unwrap();
+    let theirs = home.join("other.img");
+    let why = export_disk(&file, &theirs, &mut |_| {}).unwrap_err();
+    assert!(why.contains("user's Android") && !theirs.exists(), "{why}");
+    std::fs::rename(&file, home.join("android.vhdx")).unwrap();
+    let why = export_disk(&home.join("android.vhdx"), &other, &mut |_| {}).unwrap_err();
+    assert!(why.contains("only a copy") && !other.exists(), "{why}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

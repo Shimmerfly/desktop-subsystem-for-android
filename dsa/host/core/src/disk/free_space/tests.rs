@@ -299,6 +299,45 @@ fn nfr9_no_hole_is_made_in_a_file_not_known_as_one_with_holes() {
 }
 
 #[test]
+fn nfr9_what_data_holds_is_handed_over_as_the_guest_sees_it() {
+    let good = disk();
+    let mut file = file_of(&good);
+    let before = file.bytes.clone();
+    let export = |file: &mut Memory| {
+        let mut out = vec![0u8; 36 * MIB];
+        let len = export_data(file, &mut |at, bytes| {
+            out[at as usize..at as usize + bytes.len()].copy_from_slice(bytes);
+            Ok(())
+        });
+        (len, out)
+    };
+    let (len, out) = export(&mut file);
+    assert_eq!(len.unwrap(), 36 * MIB as u64);
+    assert!(out == good[DATA_AT..DATA_AT + 36 * MIB]);
+    assert!(file.bytes == before && file.released.is_empty());
+    // Holes are not read, nor is what is free asked for: a file system that is not clean too.
+    let mut unclean = good.clone();
+    put16(&mut unclean, SB + 0x3A, 0);
+    assert!(export(&mut file_of(&unclean)).1 == unclean[DATA_AT..DATA_AT + 36 * MIB]);
+    let released = go(&mut file).unwrap().held_bytes as usize;
+    file.read = 0;
+    let (len, out) = export(&mut file);
+    len.unwrap();
+    assert!(file.read + released < before.len() + 8 * MIB);
+    let free: BTreeSet<usize> = free_units().into_iter().collect();
+    for at in (DATA_AT..DATA_AT + 36 * MIB).step_by(UNIT as usize) {
+        let unit = &out[at - DATA_AT..][..UNIT as usize];
+        if free.contains(&at) {
+            assert!(unit.iter().all(|&b| b == 0));
+        } else {
+            assert!(unit == &good[at..at + UNIT as usize]);
+        }
+    }
+    let full = export_data(&mut file, &mut |_, _| Err(io::Error::other("full")));
+    assert!(full.unwrap_err().contains("full"));
+}
+
+#[test]
 fn nfr9_a_partition_table_that_is_not_as_expected_is_left_alone() {
     /// Where the second entry and the copy's header are.
     const SECOND: usize = 1024 + 128;

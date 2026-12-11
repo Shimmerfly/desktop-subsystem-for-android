@@ -664,11 +664,19 @@ pub enum DiskCheck {
     Compact,
 }
 
+/// What [`check_disk`] says of its digests, which is not that the proof of what is free holds.
+const DIGESTS_MEAN: &str = "the digests leave out what the proof calls free. Equal ones say \
+                            that nothing else was changed, not that the proof is right: if it \
+                            calls something free that Android uses, they are equal all the \
+                            same. To check the proof, write /data of a copy to a file before \
+                            and after with --export, and compare those with e2fsprogs";
+
 /// Looks at the disk file `disk`, which nothing may have open, such as a running Android, and
 /// hands `say` what it would take after [`release_free_space`], and digests of everything in
 /// use: in the file, and on the disk in it. Then does what `check` says and takes the digests
 /// again, over the same parts: ones that differ are an error, as is free space that is not
-/// what it was. A release is remembered as a
+/// what it was. Equal ones do not prove the proof: they leave out what it calls free, so what
+/// it got wrong is left out too ([`export_disk`] is for that). A release is remembered as a
 /// stop remembers it, and the file is held from the first digest to the last. A compaction moves the file's bytes, so across one only the
 /// disk's are compared, and Windows opens the file for it, so others may then too.
 pub fn check_disk(disk: &Path, check: DiskCheck, say: &mut dyn FnMut(&str)) -> Result<(), String> {
@@ -718,6 +726,7 @@ pub fn check_disk(disk: &Path, check: DiskCheck, say: &mut dyn FnMut(&str)) -> R
         held.saturating_sub(measured.held_bytes) >> 20
     ));
     let before = digests(&mut file, &free, say)?;
+    say(DIGESTS_MEAN);
     let mut held = held;
     let before = match check {
         DiskCheck::Look => return Ok(()),
@@ -758,6 +767,68 @@ pub fn check_disk(disk: &Path, check: DiskCheck, say: &mut dyn FnMut(&str)) -> R
         &known.after(now, None, run.finished, false),
         &identity,
     )
+}
+
+/// Writes `/data`'s partition on the disk in the file `disk`, a copy of a user's that nothing
+/// has open, to the new file `to`, as it is: a sparse file of the partition's length, for
+/// another program to read. `disk` is only read.
+///
+/// A user's own disk is refused, as is a file beside one: what this writes is as large as what
+/// the disk holds. A file begun and not finished is removed.
+pub fn export_disk(disk: &Path, to: &Path, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let absolute =
+        |path: &Path| std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()));
+    let (disk, to) = (absolute(disk)?, absolute(to)?);
+    refuse_a_users_disk(&disk)?;
+    let beside = to.with_file_name("android.vhdx");
+    if is_a_users_disk(&beside) {
+        return Err(format!(
+            "{} is in the folder of a user's Android; name another",
+            to.display()
+        ));
+    }
+    let mut file = LockedDisk::open_to_read(&disk)?;
+    let out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&to)
+        .map_err(|e| format!("making {}: {e}", to.display()))?;
+    let exported = make_sparse(&to).and_then(|()| {
+        use std::os::windows::fs::FileExt;
+        let mut write = |at: u64, bytes: &[u8]| {
+            let mut done = 0;
+            while done < bytes.len() {
+                match out.seek_write(&bytes[done..], at + done as u64)? {
+                    0 => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+                    n => done += n,
+                }
+            }
+            Ok(())
+        };
+        let len = free_space::export_data(&mut file, &mut write)?;
+        out.set_len(len)
+            .and_then(|()| out.sync_all())
+            .map_err(|e| format!("writing {}: {e}", to.display()))?;
+        Ok(len)
+    });
+    drop(out);
+    match exported {
+        Ok(len) => {
+            say(&format!(
+                "{} is /data's partition of {}, {} MiB long, and takes {} MiB of its volume",
+                to.display(),
+                disk.display(),
+                len >> 20,
+                held_bytes(&to)? >> 20
+            ));
+            Ok(())
+        }
+        Err(why) => {
+            // Made here, and no use to anybody.
+            let _ = std::fs::remove_file(&to);
+            Err(why)
+        }
+    }
 }
 
 /// What `file` does not use.
