@@ -453,6 +453,13 @@ impl Pageout {
         Some(if paged_now { due.max(PAGEOUT_GAP) } else { due })
     }
 
+    /// Whether the pageouts of the look at `now` end their batch: no other process falls due
+    /// within [`PAGEOUT_GAP`], the pace at which one that was due but left for the next look is
+    /// taken. The batch is reported to the host once, when it ends.
+    pub fn batch_over(&self, now: Duration) -> bool {
+        self.next_look(now).is_none_or(|wait| wait > PAGEOUT_GAP)
+    }
+
     /// How long `pid` now waits between two pageouts, for the log: longer than the policy's
     /// while it keeps reading back all a pageout takes. `None` for a process not tracked.
     pub fn interval(&self, pid: i32) -> Option<Duration> {

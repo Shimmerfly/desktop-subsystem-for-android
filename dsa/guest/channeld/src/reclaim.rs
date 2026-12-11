@@ -261,6 +261,15 @@ pub struct ReclaimReading {
     pub reported_kb: Option<u64>,
 }
 
+impl ReclaimReading {
+    /// How much of the guest's memory came free from `self` to `after`, in KiB: what it used
+    /// less of. 0 when it used more, as when processes took more meanwhile than the reclaim
+    /// freed. Memory the host adds to the VM or takes out of it changes no use.
+    pub fn given_back_kb(&self, after: &ReclaimReading) -> u64 {
+        self.memory.used_kb().saturating_sub(after.memory.used_kb())
+    }
+}
+
 /// How long the daemon waits for init to finish a reclaim before it says what it returned.
 /// init runs each step in turn and sets the property back to `0` when done; a reclaim takes
 /// well under a second, a large one a few.

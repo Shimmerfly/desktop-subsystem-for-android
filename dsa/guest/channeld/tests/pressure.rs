@@ -3,10 +3,12 @@
 use std::time::{Duration, Instant};
 
 use dsa_guest_channeld::pressure::{
-    watch, PressureEvents, PressureReporter, PressureWake, PressureWatch, Sample, CALM_INTERVAL,
-    CALM_STALL_PERCENT, SAMPLE_INTERVAL, STALL_TRIGGER, STALL_TRIGGER_UNPRIVILEGED,
+    watch, LastReport, PressureEvents, PressureReporter, PressureWake, PressureWatch, Report,
+    Sample, CALM_INTERVAL, CALM_STALL_PERCENT, SAMPLE_INTERVAL, STALL_TRIGGER,
+    STALL_TRIGGER_UNPRIVILEGED,
 };
 use dsa_protocol::control::envelope::Body;
+use dsa_protocol::control::MemoryReportReason;
 
 const MEMINFO: &str = "MemTotal:        2969600 kB\nMemFree:          102400 kB\n\
                        MemAvailable:     409600 kB\nCached:           300000 kB\n";
@@ -21,10 +23,14 @@ fn nfr2_a_sample_reads_the_total_the_available_memory_and_the_stall() {
     assert_eq!(sample.stall_percent, 12.5);
     assert!(sample.short());
     let Some(Body::GuestMemoryPressure(report)) =
-        dsa_protocol::decode(&sample.frame()).unwrap().body
+        dsa_protocol::decode(&Report::of(sample, MemoryReportReason::Stall).frame())
+            .unwrap()
+            .body
     else {
         panic!("not a pressure report");
     };
+    assert_eq!(report.reason(), MemoryReportReason::Stall);
+    assert_eq!(report.given_back_kb, 0);
     assert_eq!(report.stall_centipercent, 1250);
     assert_eq!(report.mem_available_kb, 409_600);
 }
@@ -123,7 +129,7 @@ fn nfr3_a_calm_guest_reads_nothing_and_waits_without_a_limit() {
     // no file until the kernel wakes it.
     let mut kernel = FakeKernel::new(&[], &[sample(3000, 0.0)]);
     let mut sent = Vec::new();
-    watch(&mut kernel, |s| sent.push(*s));
+    watch(&mut kernel, &LastReport::new(), |r| sent.push(*r));
     assert_eq!(kernel.reads, 1);
     assert_eq!(sent.len(), 1);
     assert_eq!(kernel.waited, vec![None]);
@@ -145,11 +151,11 @@ fn nfr2_a_stall_trigger_starts_reports_until_the_stall_has_died_down() {
         ],
     );
     let mut sent = Vec::new();
-    watch(&mut kernel, |s| sent.push(*s));
+    watch(&mut kernel, &LastReport::new(), |r| sent.push(*r));
     // The start, the stall, the stall still going, and the calm that lets the host shrink.
     assert_eq!(sent.len(), 4);
-    assert_eq!(sent[1].stall_percent, 12.0);
-    assert!(sent[3].stall_percent < CALM_STALL_PERCENT);
+    assert_eq!(sent[1].sample.stall_percent, 12.0);
+    assert!(sent[3].sample.stall_percent < CALM_STALL_PERCENT);
     assert_eq!(kernel.reads, 4);
     // Calm: no limit. During the stall: every two seconds. Calm again: no limit.
     assert_eq!(
@@ -165,17 +171,18 @@ fn nfr2_an_exit_that_frees_memory_is_reported_and_a_small_one_is_not() {
         &[sample(2000, 0.0), sample(2050, 0.0), sample(2600, 0.0)],
     );
     let mut sent = Vec::new();
-    watch(&mut kernel, |s| sent.push(*s));
+    watch(&mut kernel, &LastReport::new(), |r| sent.push(*r));
     // Each exit reads once; only the one that freed FREED_KB or more is news for the host.
     assert_eq!(kernel.reads, 3);
     assert_eq!(sent.len(), 2);
-    assert_eq!(sent[1].mem_available_kb, 2600 * 1024);
+    assert_eq!(sent[1].sample.mem_available_kb, 2600 * 1024);
     assert_eq!(kernel.waited, vec![None, None, None]);
 }
 
 #[test]
 fn nfr3_a_timeout_while_calm_reads_nothing() {
-    let mut watch = PressureWatch::default();
+    let last = LastReport::new();
+    let mut watch = PressureWatch::new(&last);
     let mut reads = 0;
     let report = watch.wake(PressureWake::Timeout, || {
         reads += 1;
@@ -184,6 +191,57 @@ fn nfr3_a_timeout_while_calm_reads_nothing() {
     assert_eq!(report, None);
     assert_eq!(reads, 0);
     assert_eq!(watch.timeout(), None);
+}
+
+#[test]
+fn nfr1_a_report_of_a_stall_or_of_its_end_says_nothing_was_given_back() {
+    // The trigger fires at 50 ms of waiting in a second, which the 10 second average shows as
+    // well under 1%: the stall's own report reads as calm as the one that ends it. Memory that
+    // comes free meanwhile (the kernel's reclaim) is told by neither.
+    let mut kernel = FakeKernel::new(
+        &[PressureWake::Stall, PressureWake::Timeout],
+        &[sample(1200, 0.0), sample(1300, 0.6), sample(1500, 0.5)],
+    );
+    let mut sent = Vec::new();
+    watch(&mut kernel, &LastReport::new(), |r| sent.push(*r));
+    let said: Vec<_> = sent.iter().map(|r| (r.reason, r.given_back_kb)).collect();
+    assert_eq!(
+        said,
+        [
+            (MemoryReportReason::Started, 0),
+            (MemoryReportReason::Stall, 0),
+            (MemoryReportReason::StallEnded, 0),
+        ]
+    );
+}
+
+#[test]
+fn nfr1_an_exit_says_what_it_freed_and_not_what_another_report_already_said() {
+    let last = LastReport::new();
+    let mut watch = PressureWatch::new(&last);
+    last.sent(&sample(1000, 0.0));
+    let exit = |watch: &mut PressureWatch, sample: Sample| {
+        watch
+            .wake(PressureWake::Exited, || Some(sample))
+            .map(|r| (r.reason, r.given_back_kb))
+    };
+    assert_eq!(
+        exit(&mut watch, sample(1300, 0.0)),
+        Some((MemoryReportReason::AppExit, 300 * 1024))
+    );
+    // A reclaim gave 500 MiB back and its own report said so. A process that exits right after
+    // it freed nothing of that.
+    last.sent(&sample(1800, 0.0));
+    assert_eq!(exit(&mut watch, sample(1810, 0.0)), None);
+    // The host added 512 MiB to the VM: more to have, and nothing given back.
+    let grown = Sample {
+        mem_total_kb: (4 * 1024 + 512) * 1024,
+        ..sample(1800 + 512, 0.0)
+    };
+    assert_eq!(
+        exit(&mut watch, grown),
+        Some((MemoryReportReason::AppExit, 0))
+    );
 }
 
 #[test]

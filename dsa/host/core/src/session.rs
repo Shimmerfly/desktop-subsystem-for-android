@@ -172,7 +172,9 @@ use crate::keys::{KeyEvent, WindowKeys};
 use crate::language;
 use crate::links::{self, LinkGate};
 use crate::location::{LocationEvent, LocationHub, Wanted};
-use crate::memory::{GrowthAction, GuestMemory, GuestMemoryReport, GuestPressure, MemoryGrowth};
+use crate::memory::{
+    GivenBack, GrowthAction, GuestMemory, GuestMemoryReport, GuestPressure, MemoryGrowth,
+};
 use crate::native_abi::{self, NativeLibraries, RunAsArmOutcome, RunAsArmStatus};
 use crate::notifications::{self, Notification, NotificationAction, NotificationEvent, RateLimit};
 use crate::power::PowerState;
@@ -233,9 +235,13 @@ pub enum GuestIdleEvent {
     DeepIdle(bool),
     /// The guest's control daemon reported its memory. It does so after each thing that gave
     /// memory back (its reclaims and trims, an app's processes ending, an app woken in the
-    /// background paged back out, a zram writeback run), and while tasks wait on memory.
-    /// `stall_percent` is the share of the last 10 seconds some task waited for memory.
-    MemoryReported { stall_percent: f64 },
+    /// background paged back out, a zram writeback run), and when tasks begin or cease to wait
+    /// on memory. `stall_percent` is the share of the last 10 seconds some task waited for
+    /// memory, and `given_back` what the report says came free: nothing for most reports.
+    MemoryReported {
+        stall_percent: f64,
+        given_back: GivenBack,
+    },
     /// A wake that began while the guest's device was in deep idle (an alarm, a push) ended
     /// there: its power manager let go of the last wake lock, as its agent says. Said once per
     /// such wake, at its end; not for a wake that began outside deep idle or ended in a
@@ -9080,10 +9086,12 @@ impl Worker {
                     .memory_moment(crate::power::MemoryMoment::GuestMemoryReport);
             }
             Some(Body::GuestMemoryPressure(pressure)) => {
+                let given_back = GivenBack::from_control(&pressure);
                 let pressure = GuestPressure::from_control(&pressure);
                 self.shared
                     .publish_guest_idle(GuestIdleEvent::MemoryReported {
                         stall_percent: pressure.stall_percent,
+                        given_back,
                     });
                 self.guest_memory_pressure(pressure)
             }

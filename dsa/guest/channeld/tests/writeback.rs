@@ -616,6 +616,16 @@ fn nfr1_zrams_statistics_are_read_for_what_a_run_wrote() {
         daily_pages: 4096 * MIB_PAGES,
     };
     assert_eq!(run.written_pages(), 8192);
+    assert_eq!(run.given_back_kb(), 10 * 1024);
+    // A store that shrank for something else gave back no more than the run wrote.
+    let little = Run {
+        backing_after: BackingStat {
+            written_kb: 8,
+            ..after
+        },
+        ..run
+    };
+    assert_eq!(little.given_back_kb(), 8);
     // The memory checks read these numbers back from the guest's log, up to "on the disk".
     assert_eq!(
         run.line(),

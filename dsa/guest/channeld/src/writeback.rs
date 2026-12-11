@@ -304,6 +304,15 @@ impl Run {
             / PAGE_KB
     }
 
+    /// How much memory the run gave back, in KiB: what zram's store takes less, as far as the
+    /// run wrote it out. The store also shrinks as processes end or read their pages back.
+    pub fn given_back_kb(&self) -> u64 {
+        self.before
+            .mem_used_kb
+            .saturating_sub(self.after.mem_used_kb)
+            .min(self.written_pages() * PAGE_KB)
+    }
+
     /// The log line: `zram writeback: wrote N KiB ...`.
     pub fn line(&self) -> String {
         format!(

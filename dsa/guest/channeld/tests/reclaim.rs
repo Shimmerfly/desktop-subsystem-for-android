@@ -556,6 +556,20 @@ fn nfr1_the_log_says_what_each_reclaim_step_returned() {
         zram: Some((536 * MIB, 101 * MIB)),
         reported_kb: Some(780 * MIB),
     };
+    // The total is unknown in this reading; with it, what came free is what is used less.
+    let sized = |reading: ReclaimReading, total_mib: u64| ReclaimReading {
+        memory: MemInfo {
+            mem_total_kb: total_mib * MIB,
+            ..reading.memory
+        },
+        ..reading
+    };
+    let (b, a) = (sized(before, 2048), sized(after, 2048));
+    assert_eq!(b.given_back_kb(&a), 490 * MIB);
+    // The host added 400 MiB to the VM meanwhile, which is free and which the guest did not give
+    // back; and a guest that took more than the reclaim freed gave nothing back.
+    assert_eq!(b.given_back_kb(&sized(after, 2448)), 90 * MIB);
+    assert_eq!(a.given_back_kb(&b), 0);
     let line = reclaim_outcome_line("the reclaim (AppClosed)", &before, &after, secs(1));
     assert_eq!(
         line,

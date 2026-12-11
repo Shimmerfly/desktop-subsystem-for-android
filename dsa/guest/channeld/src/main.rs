@@ -74,7 +74,7 @@ mod daemon {
     use dsa_guest_channeld::{ChannelEvent, Credentials, RetryPolicy};
     use dsa_guest_transport::vsock::{VsockConnector, VMADDR_CID_HOST};
     use dsa_protocol::auth::{secret_from_bootconfig, BOOTCONFIG_KEY};
-    use dsa_protocol::control::Role;
+    use dsa_protocol::control::{MemoryReportReason, Role};
     use dsa_protocol::handshake::{guest_connect, local_hello};
     use dsa_transport::Connector;
 
@@ -798,8 +798,13 @@ mod daemon {
             }
             event = false;
             last_look = Some(now);
+            // What the guest used when an app's last window closed, before its processes end.
+            let mut used_at_close_kb = None;
             if app_closed {
                 closed = router.apps_closed();
+                used_at_close_kb = std::fs::read_to_string("/proc/meminfo")
+                    .ok()
+                    .map(|text| MemInfo::parse(&text).used_kb());
                 // An app's last window closed: the agent ends its processes, and what they
                 // held and the cache they read go back to the host now, not at the next look.
                 // The reclaim starts the moment the processes have exited, so it frees what
@@ -821,6 +826,9 @@ mod daemon {
                     return;
                 }
             };
+            // What a closed app's processes held, now that they have exited.
+            let freed_by_exit_kb =
+                used_at_close_kb.map_or(0, |used_kb| used_kb.saturating_sub(memory.used_kb()));
             ask_for_zram_extra(&memory, &mut zram_extra);
             let tasks = router.tasks_in_use();
             reclaimer.host_short(router.host_memory_low());
@@ -1052,13 +1060,17 @@ mod daemon {
                 );
                 // The memory is back with the guest's free memory: the host hears it now, and
                 // may take back what it added.
-                report_memory_now(&router);
+                report_memory_now(
+                    &router,
+                    MemoryReportReason::Reclaim,
+                    freed_by_exit_kb.saturating_add(before.given_back_kb(&after)),
+                );
                 // What went to zram may go on to its backing device: the writeback looks again.
                 router.reclaimed();
             } else if app_closed {
                 // A closed app's processes have exited and nothing more is reclaimed: what
                 // they held is free now.
-                report_memory_now(&router);
+                report_memory_now(&router, MemoryReportReason::AppExit, freed_by_exit_kb);
             }
         }
     }
@@ -1205,9 +1217,11 @@ mod daemon {
         for note in wakes.take_notes() {
             say!("{note}");
         }
-        let look = |pageout: &mut Pageout,
-                    unreadable: &mut bool,
-                    wake: &Wake|
+        // What the batch of pageouts under way gave back so far.
+        let mut given_back_kb = 0u64;
+        let mut look = |pageout: &mut Pageout,
+                        unreadable: &mut bool,
+                        wake: &Wake|
          -> ControlFlow<(), Option<std::time::Duration>> {
             // An app's process started, exited, froze, thawed or ran: what it did may have
             // grown the guest's memory, so the reclaim and the writeback look again. A wake
@@ -1239,12 +1253,14 @@ mod daemon {
             };
             let windows = router.task_packages();
             let now = start.elapsed();
-            let mut paged = false;
             for target in pageout.look(now, &looked, &windows) {
                 let resident = is_resident_service(&target.name);
                 match page_out(&target) {
                     Ok(done) => {
-                        paged = true;
+                        given_back_kb += done
+                            .before
+                            .rss_anon_kb
+                            .saturating_sub(done.after.rss_anon_kb);
                         pageout.paged(target.pid, done.after.rss_anon_kb);
                         // The wait grows while each wake reads back all a pageout took.
                         let wait = pageout
@@ -1290,14 +1306,22 @@ mod daemon {
                              the next idle reclaim; no pageout is tried again until the daemon \
                              restarts."
                         );
+                        if given_back_kb > 0 {
+                            report_memory_now(&router, MemoryReportReason::Pageout, given_back_kb);
+                        }
                         return ControlFlow::Break(());
                     }
                 }
             }
-            if paged {
-                // What woke settled and went back to zram: the host hears the memory that came
-                // free, and may empty the idle VM's working set of what the wake touched.
-                report_memory_now(&router);
+            if given_back_kb > 0 && pageout.batch_over(now) {
+                // What woke settled and went back to zram, the last of those due now: the host
+                // hears the memory that came free, and may empty the idle VM's working set of
+                // what the wakes touched.
+                report_memory_now(
+                    &router,
+                    MemoryReportReason::Pageout,
+                    std::mem::take(&mut given_back_kb),
+                );
             }
             ControlFlow::Continue(pageout.next_look(now))
         };
@@ -1508,7 +1532,7 @@ mod daemon {
                 router.disk_written_elsewhere();
                 // What it wrote left zram's memory: the host hears the memory that came free,
                 // and may empty the idle VM's working set of what the run read.
-                report_memory_now(&router);
+                report_memory_now(&router, MemoryReportReason::Writeback, run.given_back_kb());
             }
             let day = writeback.wrote(run.written_pages(), &backing_after);
             writeback.ran(&after, io());
@@ -1670,8 +1694,8 @@ mod daemon {
                 };
                 say!("memory pressure: the kernel wakes the daemon on a stall ({armed} on /proc/pressure/memory)");
                 let mut events = KernelEvents::new(trigger, exits);
-                watch(&mut events, |sample| {
-                    router.to_host(sample.frame());
+                watch(&mut events, &LAST_MEMORY_REPORT, |report| {
+                    router.to_host(report.frame());
                     // A stall or an app's exit moved the guest's memory: the reclaim and the
                     // writeback look again.
                     router.memory_changed();
@@ -1687,24 +1711,37 @@ mod daemon {
         sample_memory_pressure(&router);
     }
 
+    /// The guest's memory as the last report said it, for every thread that reports.
+    static LAST_MEMORY_REPORT: dsa_guest_channeld::pressure::LastReport =
+        dsa_guest_channeld::pressure::LastReport::new();
+
     /// Reads the guest's memory now and reports it to the host: everything that returns memory
     /// calls it once it has (the reclaim and the trim, an app closing, a pageout after a wake, a
-    /// zram writeback run), the moment the host may take it back. The host also takes such a
-    /// report, while the guest dozes with no app window open, as the guest having settled, and
-    /// empties the VM's working set of what it touched meanwhile.
+    /// zram writeback run), the moment the host may take it back, with what it was and how much
+    /// came free. The host also takes a report of some memory given back, while the guest dozes
+    /// with no app window open, as the guest having settled, and empties the VM's working set of
+    /// what it touched meanwhile.
     #[cfg(target_os = "android")]
-    fn report_memory_now(router: &Router) {
+    fn report_memory_now(router: &Router, reason: MemoryReportReason, given_back_kb: u64) {
+        use dsa_guest_channeld::pressure::{Report, Sample};
         let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
             return;
         };
         let psi = std::fs::read_to_string("/proc/pressure/memory").unwrap_or_default();
-        router.to_host(dsa_guest_channeld::pressure::Sample::parse(&meminfo, &psi).frame());
+        let sample = Sample::parse(&meminfo, &psi);
+        LAST_MEMORY_REPORT.sent(&sample);
+        let report = Report {
+            sample,
+            reason,
+            given_back_kb,
+        };
+        router.to_host(report.frame());
     }
 
     /// The pressure reports where the kernel offers no stall trigger: a sample every
     /// [`SAMPLE_INTERVAL`](dsa_guest_channeld::pressure::SAMPLE_INTERVAL), as before the trigger.
     fn sample_memory_pressure(router: &Router) {
-        use dsa_guest_channeld::pressure::{PressureReporter, Sample, SAMPLE_INTERVAL};
+        use dsa_guest_channeld::pressure::{PressureReporter, Report, Sample, SAMPLE_INTERVAL};
         let mut reporter = PressureReporter::default();
         loop {
             thread::sleep(SAMPLE_INTERVAL);
@@ -1714,7 +1751,7 @@ mod daemon {
             let psi = std::fs::read_to_string("/proc/pressure/memory").unwrap_or_default();
             let sample = Sample::parse(&meminfo, &psi);
             if reporter.due(&sample, std::time::Instant::now()) {
-                router.to_host(sample.frame());
+                router.to_host(Report::of(sample, MemoryReportReason::Sample).frame());
             }
         }
     }

@@ -10,16 +10,18 @@
 //! lasts and then the calm that lets it take memory back. Memory that comes free is reported
 //! when the daemon knows it has: after each reclaim it asked init for (an app closing is one),
 //! and when an app's process exits and [`FREED_KB`] more has come free than the last report
-//! said. This module is the decision and the message; [`system`] arms the trigger and the
+//! said. Each report says why it was sent and how much the guest gave back ([`Report`]). This
+//! module is the decision and the message; [`system`] arms the trigger and the
 //! daemon reads the files.
 //!
 //! A kernel without the trigger leaves the daemon to sample every [`SAMPLE_INTERVAL`] as
 //! before ([`PressureReporter`]), and the log says so.
 
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control::envelope::Body;
-use dsa_protocol::control::{Envelope, GuestMemoryPressure};
+use dsa_protocol::control::{Envelope, GuestMemoryPressure, MemoryReportReason};
 
 /// How often the daemon samples during a stall: the kernel updates the stall averages
 /// (`avg10`) every two seconds, so sampling faster reads the same numbers.
@@ -90,16 +92,68 @@ impl Sample {
         self.mem_available_kb < floor_kb || self.stall_percent >= 5.0
     }
 
-    /// The report for the host.
+    /// The memory the guest could not hand out, in KiB. Memory the host adds to the VM or takes
+    /// out of it moves the total and what is available alike, and leaves this as it is.
+    fn unavailable_kb(&self) -> u64 {
+        self.mem_total_kb.saturating_sub(self.mem_available_kb)
+    }
+}
+
+/// A report for the host: the guest's memory, why it is sent and how much the guest gave back.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Report {
+    pub sample: Sample,
+    pub reason: MemoryReportReason,
+    /// What came free from what `reason` names, in KiB, as the guest counts its own pages; 0 for
+    /// a reason that gives nothing back.
+    pub given_back_kb: u64,
+}
+
+impl Report {
+    /// One that gives nothing back.
+    pub fn of(sample: Sample, reason: MemoryReportReason) -> Report {
+        Report {
+            sample,
+            reason,
+            given_back_kb: 0,
+        }
+    }
+
+    /// The message.
     pub fn frame(&self) -> Vec<u8> {
-        let centipercent = (self.stall_percent * 100.0).round().clamp(0.0, 10_000.0);
+        let centipercent = (self.sample.stall_percent * 100.0)
+            .round()
+            .clamp(0.0, 10_000.0);
         dsa_protocol::encode(&Envelope {
             body: Some(Body::GuestMemoryPressure(GuestMemoryPressure {
-                mem_total_kb: self.mem_total_kb,
-                mem_available_kb: self.mem_available_kb,
+                mem_total_kb: self.sample.mem_total_kb,
+                mem_available_kb: self.sample.mem_available_kb,
                 stall_centipercent: centipercent as u32,
+                reason: self.reason as i32,
+                given_back_kb: self.given_back_kb,
             })),
         })
+    }
+}
+
+/// The guest's memory as the last report to the host said it, whichever thread sent it, so what
+/// one report said came free is not said again by the next.
+#[derive(Debug, Default)]
+pub struct LastReport(Mutex<Option<Sample>>);
+
+impl LastReport {
+    pub const fn new() -> LastReport {
+        LastReport(Mutex::new(None))
+    }
+
+    /// `sample` went to the host.
+    pub fn sent(&self, sample: &Sample) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(*sample);
+    }
+
+    /// What went last.
+    pub fn get(&self) -> Option<Sample> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -142,15 +196,22 @@ pub enum PressureWake {
 }
 
 /// Decides, at each wake, whether to read the memory and whether to report it.
-#[derive(Debug, Default)]
-pub struct PressureWatch {
+#[derive(Debug)]
+pub struct PressureWatch<'a> {
     /// A stall is under way: the daemon samples until it has died down.
     stalled: bool,
-    /// The available memory the last report said, in KiB.
-    last_available_kb: Option<u64>,
+    /// What the last report said, whoever sent it.
+    last: &'a LastReport,
 }
 
-impl PressureWatch {
+impl<'a> PressureWatch<'a> {
+    pub fn new(last: &'a LastReport) -> PressureWatch<'a> {
+        PressureWatch {
+            stalled: false,
+            last,
+        }
+    }
+
     /// How long to wait for the next wake: no limit while memory is calm, one
     /// [`SAMPLE_INTERVAL`] during a stall.
     pub fn timeout(&self) -> Option<Duration> {
@@ -168,11 +229,11 @@ impl PressureWatch {
         &mut self,
         wake: PressureWake,
         read: impl FnOnce() -> Option<Sample>,
-    ) -> Option<Sample> {
+    ) -> Option<Report> {
         let report = match wake {
             PressureWake::Stall => {
                 self.stalled = true;
-                read()?
+                Report::of(read()?, MemoryReportReason::Stall)
             }
             PressureWake::Timeout => {
                 if !self.stalled {
@@ -183,27 +244,34 @@ impl PressureWatch {
                     // The stall has died down: this report is the calm one, and the daemon
                     // waits for the kernel again.
                     self.stalled = false;
+                    Report::of(sample, MemoryReportReason::StallEnded)
+                } else {
+                    Report::of(sample, MemoryReportReason::Stall)
                 }
-                sample
             }
             PressureWake::Exited => {
                 let sample = read()?;
-                let freed = self
-                    .last_available_kb
-                    .is_none_or(|last| sample.mem_available_kb >= last.saturating_add(FREED_KB));
+                let last = self.last.get();
+                let freed = last.is_none_or(|last| {
+                    sample.mem_available_kb >= last.mem_available_kb.saturating_add(FREED_KB)
+                });
                 if !freed {
                     return None;
                 }
-                sample
+                // Memory the host added to the VM since the last report is more to have, but
+                // nothing the guest gave back.
+                let given_back_kb = last.map_or(0, |last| {
+                    last.unavailable_kb()
+                        .saturating_sub(sample.unavailable_kb())
+                });
+                Report {
+                    given_back_kb,
+                    ..Report::of(sample, MemoryReportReason::AppExit)
+                }
             }
         };
-        self.sent(&report);
+        self.last.sent(&report.sample);
         Some(report)
-    }
-
-    /// `sample` went to the host by another way (the first report, or one after a reclaim).
-    pub fn sent(&mut self, sample: &Sample) {
-        self.last_available_kb = Some(sample.mem_available_kb);
     }
 }
 
@@ -217,12 +285,13 @@ pub trait PressureEvents {
 }
 
 /// Reports the guest's memory to `send`: once at the start, then as [`PressureWatch`] decides
-/// at each wake of `events`, until `events` is gone.
-pub fn watch(events: &mut impl PressureEvents, mut send: impl FnMut(&Sample)) {
-    let mut decide = PressureWatch::default();
+/// at each wake of `events`, until `events` is gone. `last` is what the last report said, which
+/// the daemon's other reports keep too.
+pub fn watch(events: &mut impl PressureEvents, last: &LastReport, mut send: impl FnMut(&Report)) {
+    let mut decide = PressureWatch::new(last);
     if let Some(first) = events.read() {
-        decide.sent(&first);
-        send(&first);
+        last.sent(&first);
+        send(&Report::of(first, MemoryReportReason::Started));
     }
     while let Some(wake) = events.wait(decide.timeout()) {
         if let Some(report) = decide.wake(wake, || events.read()) {
@@ -276,16 +345,26 @@ pub mod system {
     pub struct KernelEvents {
         trigger: OwnedFd,
         exits: Option<AppCgroups>,
+        /// A stall came together with an exit: the exit was said first, so what it freed is
+        /// measured before the stall's reports, and the stall is said next.
+        stalled: bool,
     }
 
     impl KernelEvents {
         pub fn new(trigger: OwnedFd, exits: Option<AppCgroups>) -> KernelEvents {
-            KernelEvents { trigger, exits }
+            KernelEvents {
+                trigger,
+                exits,
+                stalled: false,
+            }
         }
     }
 
     impl PressureEvents for KernelEvents {
         fn wait(&mut self, timeout: Option<Duration>) -> Option<PressureWake> {
+            if std::mem::take(&mut self.stalled) {
+                return Some(PressureWake::Stall);
+            }
             let deadline = timeout.map(|t| std::time::Instant::now() + t);
             loop {
                 let mut fds = [
@@ -325,11 +404,13 @@ pub mod system {
                     Some(exits) if fds[1].revents != 0 => exits.read().exited > 0,
                     _ => false,
                 };
-                if fds[0].revents & libc::POLLPRI != 0 {
-                    return Some(PressureWake::Stall);
-                }
+                let stalled = fds[0].revents & libc::POLLPRI != 0;
                 if exited {
+                    self.stalled = stalled;
                     return Some(PressureWake::Exited);
+                }
+                if stalled {
+                    return Some(PressureWake::Stall);
                 }
                 // Only processes starting or freezing: nothing to read for them.
             }

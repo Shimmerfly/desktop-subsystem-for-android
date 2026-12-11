@@ -163,6 +163,23 @@ fn nfr2_the_foreground_app_and_a_process_with_a_window_are_never_paged_out() {
 }
 
 #[test]
+fn nfr1_the_pageouts_due_together_are_one_batch() {
+    let mut pageout = Pageout::new(PageoutPolicy::default());
+    let other = ProcessSample {
+        pid: 800,
+        name: "org.example.notes".into(),
+        ..gms(1, 20)
+    };
+    let all = [gms(1, 30), other];
+    pageout.look(secs(0), &all, &no_windows());
+    // Both fall due at once and go out one a look: the batch is over with the last of them.
+    assert_eq!(pageout.look(secs(6), &all, &no_windows()).len(), 1);
+    assert!(!pageout.batch_over(secs(6)));
+    assert_eq!(pageout.look(secs(8), &all, &no_windows()).len(), 1);
+    assert!(pageout.batch_over(secs(8)));
+}
+
+#[test]
 fn nfr2_google_play_services_is_known_by_its_process_names() {
     for name in [
         "com.google.android.gms",
