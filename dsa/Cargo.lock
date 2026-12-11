@@ -511,6 +511,10 @@ name = "dsa-exe-resources"
 version = "0.1.0"
 
 [[package]]
+name = "dsa-ext4"
+version = "0.1.0"
+
+[[package]]
 name = "dsa-gfx-sys"
 version = "0.1.0"
 dependencies = [
@@ -521,6 +525,7 @@ dependencies = [
 name = "dsa-guest-channeld"
 version = "0.1.0"
 dependencies = [
+ "dsa-ext4",
  "dsa-guest-transport",
  "dsa-host-core",
  "dsa-protocol",
@@ -542,6 +547,7 @@ name = "dsa-host-core"
 version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
+ "dsa-ext4",
  "dsa-host-core",
  "dsa-protocol",
  "dsa-transport",
