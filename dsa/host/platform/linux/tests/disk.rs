@@ -196,13 +196,14 @@ fn wait_for_growth(adb: &Adb, before: usize) -> bool {
 }
 
 /// `fallocate` of `bytes` at `file`, as the shell or (with `root`) as root through su: its
-/// output and whether it succeeded.
+/// output and whether it succeeded. adb ends with the last command's status, so `true` keeps
+/// a refused `fallocate` from looking like an adb that failed.
 fn fallocate(adb: &Adb, file: &str, bytes: u64, root: bool) -> Result<(bool, String), String> {
     let command = format!("fallocate -l {bytes} {file} 2>&1 && echo allocated");
     let output = if root {
-        adb.shell(&format!("su -c '{command}'"))?
+        adb.shell(&format!("su -c '{command}'; true"))?
     } else {
-        adb.shell(&command)?
+        adb.shell(&format!("{command}; true"))?
     };
     Ok((output.contains("allocated"), output))
 }
@@ -551,17 +552,19 @@ fn nfr9_data_lives_in_the_host_room() {
 
     // nfr9_writes_stop_at_the_host_room
     let check = "nfr9_writes_stop_at_the_host_room";
+    // Room enough for the writes below to be more than a burst.
+    run(
+        &booted,
+        check,
+        &format!("truncate -s {} {SCRATCH}/big && sync", wanted - 512 * MIB),
+    );
     let left = read_statfs(&booted, check);
     for (who, bytes, root) in [
         ("the shell", left.available + 256 * MIB, false),
         ("root", left.free + 256 * MIB, true),
     ] {
-        match fallocate(
-            adb,
-            &format!("{SCRATCH}/past-{who}").replace(' ', "-"),
-            bytes,
-            root,
-        ) {
+        let file = format!("{SCRATCH}/past-{who}").replace(' ', "-");
+        match fallocate(adb, &file, bytes, root) {
             Ok((false, output)) if no_space(&output) => {}
             Ok((_, output)) => booted.fail(format!(
                 "{check}: fallocate of {bytes} bytes as {who}, past the room, did not end with \
@@ -569,6 +572,8 @@ fn nfr9_data_lives_in_the_host_room() {
             )),
             Err(why) => booted.fail(format!("{check}: {why}")),
         }
+        // What it took before it was refused, so the room is there for the next.
+        run(&booted, check, &format!("rm -f {file} && sync"));
     }
     // Writes, through the page cache, until the room is full: they must end with no space,
     // and the kernel must not lose any of them on the way.
