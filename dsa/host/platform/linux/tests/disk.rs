@@ -524,7 +524,9 @@ fn nfr9_data_lives_in_the_host_room() {
     let check = "nfr9_fallocate_beyond_the_file_system_grows_it";
     let now = read_statfs(&booted, check);
     let before = growths(adb);
-    let wanted = now.available - 512 * MIB;
+    // The margin is what Android may write meanwhile. It is less than the metadata of the
+    // groups a growth adds (256 MiB for 8 GiB), which must not come off what was shown free.
+    let wanted = now.available - 64 * MIB;
     match fallocate(adb, &format!("{SCRATCH}/big"), wanted, false) {
         Ok((true, _)) => {}
         Ok((false, output)) => booted.fail(format!(

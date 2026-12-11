@@ -32,6 +32,10 @@ struct Volume {
     metadata_used: Option<u64>,
     /// The blocks /data counts as in use and never wrote; `None` makes reading them fail.
     unwritten_metadata: Option<u64>,
+    /// The metadata of the groups /data grew by, which `used` leaves out.
+    uncounted: u64,
+    /// What the next read of the group descriptors finds /data grown by, for its metadata.
+    grow_while_answering: u64,
     /// The build recorded as having trimmed the disk.
     trimmed: Option<String>,
     /// Set to make trimming /data fail.
@@ -95,11 +99,15 @@ impl DataVolume for Fake {
     }
 
     fn unwritten_metadata_bytes(&mut self) -> std::io::Result<u64> {
-        self.0
-            .lock()
-            .unwrap()
-            .unwritten_metadata
+        let mut v = self.0.lock().unwrap();
+        let grown = std::mem::take(&mut v.grow_while_answering);
+        v.uncounted += grown;
+        v.unwritten_metadata
             .ok_or_else(|| std::io::Error::other("init gave no descriptor"))
+    }
+
+    fn uncounted_bytes(&mut self) -> std::io::Result<u64> {
+        Ok(self.0.lock().unwrap().uncounted)
     }
 
     fn trim(&mut self, fs: FileSystem) -> std::io::Result<u64> {
@@ -191,6 +199,24 @@ fn nfr9_the_reported_use_leaves_out_the_inode_tables_never_written() {
 }
 
 #[test]
+fn nfr9_a_growths_metadata_is_not_taken_off_the_reported_use_twice() {
+    // /data's use leaves out the metadata of the groups it grew by, and its group descriptors
+    // count nearly all of it as never written: taken off as it is, the file would look as if
+    // it held less than it does, by as much. The disk file holds 12 GiB here, and the 2 MiB of
+    // bitmaps the growth wrote.
+    let mut volume = fake(12 * GIB, 4 * GIB);
+    volume.0.lock().unwrap().uncounted = 256 * MIB;
+    volume.0.lock().unwrap().unwritten_metadata = Some(254 * MIB);
+    let told = report(&mut volume);
+    assert_eq!(told.used_bytes, 12 * GIB + 2 * MIB);
+    // The room is counted from the use without it, as the limit the kernel checks is.
+    assert_eq!(told.total_bytes - told.free_bytes, 12 * GIB);
+    // A growth while the answer is made counts as written, so the use is never too low.
+    volume.0.lock().unwrap().grow_while_answering = 256 * MIB;
+    assert_eq!(report(&mut volume).used_bytes, 12 * GIB + 258 * MIB);
+}
+
+#[test]
 fn nfr9_a_reserve_that_cannot_be_read_is_an_error_not_a_use() {
     // Counting the reserve as files would make the disk file look full and never compacted.
     struct NoReserve(Fake);
@@ -214,6 +240,9 @@ fn nfr9_a_reserve_that_cannot_be_read_is_an_error_not_a_use() {
             Ok(0)
         }
         fn unwritten_metadata_bytes(&mut self) -> std::io::Result<u64> {
+            Ok(0)
+        }
+        fn uncounted_bytes(&mut self) -> std::io::Result<u64> {
             Ok(0)
         }
         fn trim(&mut self, fs: FileSystem) -> std::io::Result<u64> {
