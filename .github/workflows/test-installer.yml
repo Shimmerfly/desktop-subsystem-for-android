@@ -550,8 +550,14 @@ jobs:
                 }
                 Open-SettingsPage $window 'widgets' $lang
                 Start-Sleep -Seconds 5
-                Assert-RowsShown $window 'Clock', 'Sticky note', 'Forecast'
+                # One entry per app that offers a widget, closed until it is opened; an open
+                # one shows its widgets as cards.
+                Assert-RowsShown $window 'Clock', 'Notes', 'Weather'
+                if (@(Find-WidgetCards $window 'Sticky note').Count -ne 0) { throw "the Widgets page shows a closed app's widgets" }
                 Save-WindowScreen $window "$PWD\screens\settings-$theme-widgets-$lang.png"
+                foreach ($widgetApp in 'Clock', 'Notes', 'Weather') { Open-WidgetApp $window $widgetApp }
+                Assert-WidgetCards $window 'Clock face', 'Sticky note', 'Forecast'
+                Save-WindowScreen $window "$PWD\screens\settings-$theme-widgets-open-$lang.png"
                 if ($app.HasExited) { throw "DSA Settings exited while showing the Widgets page (code $($app.ExitCode))" }
                 Stop-Process -Id $app.Id -Force
                 $app.WaitForExit(10000) | Out-Null

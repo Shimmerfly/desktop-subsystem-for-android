@@ -781,8 +781,12 @@ fn fr2_the_agent_alone_hears_that_the_host_stops_android() {
     router.subscribe(COMPOSER, composer.clone());
     router.from_guest(AGENT, agent_connected()).unwrap();
 
+    // An agent that has just connected hears what the Bluetooth stack holds, before any stop.
+    let nothing = frame(Body::BluetoothUse(BluetoothUse::default()));
+    assert_eq!(agent.frames(), vec![nothing.clone()]);
+
     router.from_host(&power_off(false));
-    assert_eq!(agent.frames(), vec![power_off(false)]);
+    assert_eq!(agent.frames(), vec![nothing.clone(), power_off(false)]);
     assert!(composer.frames().is_empty());
     assert_eq!(
         thrown.load(Ordering::SeqCst),
@@ -793,7 +797,7 @@ fn fr2_the_agent_alone_hears_that_the_host_stops_android() {
     // Android took too long, so init does it.
     router.from_host(&power_off(true));
     assert_eq!(thrown.load(Ordering::SeqCst), 1);
-    assert_eq!(agent.frames().len(), 1);
+    assert_eq!(agent.frames(), vec![nothing, power_off(false)]);
 }
 
 #[test]
