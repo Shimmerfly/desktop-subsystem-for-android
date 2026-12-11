@@ -442,11 +442,11 @@ fn nfr9_a_template_mke2fs_made_is_laid_and_stays_clean() {
         file.read_exact(&mut block).unwrap();
         let word = [block[0], block[1], block[2], block[3]];
         let filled = block.chunks(4).all(|w| w == word);
-        chunks.push(if filled {
-            Chunk::Fill(1, word)
-        } else {
-            Chunk::Raw(block.clone())
-        });
+        match chunks.last_mut() {
+            Some(Chunk::Fill(count, last)) if filled && *last == word => *count += 1,
+            _ if filled => chunks.push(Chunk::Fill(1, word)),
+            _ => chunks.push(Chunk::Raw(block.clone())),
+        }
     }
     let image = sparse(&chunks);
     let template_uuid = {
