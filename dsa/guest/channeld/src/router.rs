@@ -49,6 +49,9 @@
 //!   with it off; the host says when it is on.
 //! - The host's `DevicePortListening` stops here too: it goes to the platform's count of the
 //!   host's device ports ([`Router::on_device_port`]), which the guest's HALs wait on.
+//! - The host's `PowerOff` goes to the agent alone, which has Android shut down. With
+//!   `at_once`, while no agent is connected, and when the agent that was told goes away, the
+//!   platform's switch ([`Router::on_power_off`]) has init power the VM off instead.
 //! - The host's `FileSharing` goes to the platform's file sharing switch
 //!   ([`Router::on_file_sharing`]), which has init mount or take away the host's folders, and
 //!   on to the listeners too: the agent has the media scanner look at the folders. Its
@@ -229,6 +232,8 @@ struct Task {
 
 #[derive(Default)]
 struct State {
+    /// The agent was told that the host stops Android.
+    powering_off: bool,
     listeners: Vec<Subscription>,
     tasks: BTreeMap<i32, Task>,
     /// The last `AppInfo` of each app, by package.
@@ -432,6 +437,8 @@ pub struct Router {
     developer_mode: Option<DeveloperModeSwitch>,
     /// Counts the device ports the host starts listening on, for the HALs that wait on it.
     device_port: Option<DevicePortSwitch>,
+    /// Powers the VM off through init, as the host asks.
+    power_off: Option<PowerOffSwitch>,
     /// Mounts or takes away the host's folders, as the host says.
     file_sharing: Option<FileSharingSwitch>,
     /// Serves the shared storage to the host, as the host asks.
@@ -508,6 +515,9 @@ type DeveloperModeSwitch = Box<dyn Fn(bool) + Send + Sync>;
 /// Counts a device port the host has just started listening on.
 type DevicePortSwitch = Box<dyn Fn(u32) + Send + Sync>;
 
+/// Has init end every process, unmount /data and power the VM off.
+type PowerOffSwitch = Box<dyn Fn() + Send + Sync>;
+
 /// Mounts the host's folders the host shares, and takes the others away.
 type FileSharingSwitch = Box<dyn Fn(&FileSharing) + Send + Sync>;
 
@@ -551,6 +561,7 @@ impl Router {
             bluetooth_hal_check: None,
             developer_mode: None,
             device_port: None,
+            power_off: None,
             file_sharing: None,
             android_files: None,
             host_certificates: None,
@@ -722,6 +733,13 @@ impl Router {
     /// the guest's HALs wait for it.
     pub fn on_device_port(mut self, switch: impl Fn(u32) + Send + Sync + 'static) -> Router {
         self.device_port = Some(Box::new(switch));
+        self
+    }
+
+    /// Has `switch` power the VM off through init when the host stops Android and the agent
+    /// cannot have Android shut down.
+    pub fn on_power_off(mut self, switch: impl Fn() + Send + Sync + 'static) -> Router {
+        self.power_off = Some(Box::new(switch));
         self
     }
 
@@ -1094,6 +1112,11 @@ impl Router {
             if let Some(touchscreen) = &self.key_map_touches {
                 touchscreen.cancel_all("the agent is gone");
             }
+            // The shutdown it had begun may have died with the framework, as when the zygote
+            // restarts. One that got as far as init goes on unchanged.
+            if state.powering_off {
+                self.power_off_at_once();
+            }
         }
         if state.location_left() {
             let _ = self.to_host.send(state.location_wanted());
@@ -1177,6 +1200,10 @@ impl Router {
             if let Some(switch) = &self.device_port {
                 switch(listening.port);
             }
+            return;
+        }
+        if let Some(Body::PowerOff(off)) = &body {
+            self.host_stops_android(off.at_once, frame);
             return;
         }
         if let Some(Body::AndroidFiles(files)) = &body {
@@ -1296,6 +1323,38 @@ impl Router {
         }
         state.deliver(frame, None);
         self.tell_host_of_departures(&mut state);
+    }
+
+    /// The host stops Android: the agent has it shut down, which lets apps and the system's
+    /// services save what they hold. `at_once`, or while no agent is connected, init powers
+    /// the VM off with no word to them. `frame` is the host's message.
+    fn host_stops_android(&self, at_once: bool, frame: &[u8]) {
+        let mut state = self.lock();
+        if !at_once {
+            let agent = state.agent;
+            let mut told = false;
+            state.listeners.retain(|s| {
+                if Some(s.peer) != agent {
+                    return true;
+                }
+                let delivery = s.listener.deliver(frame);
+                told |= delivery == Delivery::Delivered;
+                delivery != Delivery::Gone
+            });
+            state.powering_off = told;
+            self.tell_host_of_departures(&mut state);
+            if told {
+                return;
+            }
+        }
+        drop(state);
+        self.power_off_at_once();
+    }
+
+    fn power_off_at_once(&self) {
+        if let Some(switch) = &self.power_off {
+            switch();
+        }
     }
 
     /// Tells a host that has just connected the state of every live task. Frames that were

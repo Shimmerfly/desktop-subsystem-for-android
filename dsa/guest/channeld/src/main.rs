@@ -473,6 +473,20 @@ mod daemon {
         }
     }
 
+    /// Has init shut Android down: it ends every process, unmounts /data and powers the VM
+    /// off. Asked while it already does, init goes on as it was.
+    #[cfg(target_os = "android")]
+    fn power_off() {
+        match set_property("sys.powerctl", "shutdown") {
+            Ok(()) => say!("the host stops Android: init powers the VM off"),
+            Err(why) => say!("could not have init power the VM off: {why}"),
+        }
+    }
+
+    /// Off Android there is no init to ask, and the host's own request ends the VM.
+    #[cfg(not(target_os = "android"))]
+    fn power_off() {}
+
     /// Reads a system property through bionic; empty when it is unset.
     #[cfg(target_os = "android")]
     fn read_property(name: &str) -> String {
@@ -1918,6 +1932,9 @@ mod daemon {
         if std::env::args().nth(1).as_deref() == Some("--share-mount") {
             return dsa_guest_channeld::share_mount::run(&read_property, &say_line);
         }
+        if std::env::args().nth(1).as_deref() == Some("--share-unmount") {
+            return dsa_guest_channeld::share_mount::run_unmount(&say_line);
+        }
         if std::env::args().nth(1).as_deref() == Some("--android-files") {
             return dsa_guest_channeld::android_files::run(&read_property, &say_line);
         }
@@ -2102,6 +2119,7 @@ mod daemon {
                 .bluetooth_hal_check(check_bluetooth_hal)
                 .on_developer_mode(switch_adb)
                 .on_device_port(count_device_port)
+                .on_power_off(power_off)
                 .on_file_sharing(switch_shares)
                 .on_android_files(switch_android_files)
                 .on_host_certificates(install_host_certificates)
