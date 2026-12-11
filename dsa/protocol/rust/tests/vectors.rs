@@ -50,7 +50,7 @@ use dsa_protocol::control::{
 use dsa_protocol::control::{
     DevicePortListening, GuestDiskRoom, GuestDiskSpace, GuestDiskSpaceQuery,
 };
-use dsa_protocol::control::{GuestSharedMemory, VideoSlotReturned};
+use dsa_protocol::control::{GuestSharedMemory, PowerOff, VideoSlotReturned};
 use dsa_protocol::control::{NotificationButton, NotificationButtonClicked};
 use dsa_protocol::control::{
     PrintDocument, PrintDuplex, PrintJob, PrintJobCancel, PrintJobChunk, PrintJobResult,
@@ -920,6 +920,14 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             wrap(Body::DevicePortListening(DevicePortListening {
                 port: 5572,
             })),
+        ),
+        (
+            "power_off",
+            wrap(Body::PowerOff(PowerOff { at_once: false })),
+        ),
+        (
+            "power_off_at_once",
+            wrap(Body::PowerOff(PowerOff { at_once: true })),
         ),
         (
             "clipboard_text",
