@@ -270,6 +270,59 @@ function Assert-RowsShown($Window, [string[]]$Labels, [int]$MinVisible = 1, [int
     throw "the list shows no usable row for: $($missing -join ', '); $($visible.Count) rows in view, wanted $MinVisible"
 }
 
+# Opens the entry of the app named $App on the Widgets page, the way a screen reader does, and
+# waits until it says it is open. The entry is an expander named by its app, closed at first.
+function Open-WidgetApp($Window, [string]$App, [int]$Seconds = 30) {
+    $condition = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition($Auto::NameProperty, $App)),
+        (New-Object System.Windows.Automation.PropertyCondition($Auto::IsExpandCollapsePatternAvailableProperty, $true)))
+    $entry = $Window.FindFirst($Scope::Descendants, $condition)
+    if (-not $entry) { throw "the Widgets page has no entry that opens named '$App'" }
+    $pattern = $entry.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    if ($pattern.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) {
+        throw "the Widgets page shows the app '$App' open before anybody opened it"
+    }
+    $pattern.Expand()
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ($pattern.Current.ExpandCollapseState -ne [System.Windows.Automation.ExpandCollapseState]::Expanded) {
+        if ((Get-Date) -ge $deadline) { throw "the app '$App' did not open on the Widgets page within $Seconds seconds" }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+# The widget cards in $Window named $Label: buttons of at least a card's size that can be
+# pressed.
+function Find-WidgetCards($Window, [string]$Label) {
+    $condition = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition($Auto::NameProperty, $Label)),
+        (New-Object System.Windows.Automation.PropertyCondition($Auto::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)))
+    @($Window.FindAll($Scope::Descendants, $condition) | Where-Object {
+            $r = $_.Current.BoundingRectangle
+            $_.Current.IsEnabled -and -not $r.IsEmpty -and $r.Width -ge 100 -and $r.Height -ge 100
+        })
+}
+
+# Fails unless $Window shows exactly one card for each widget in $Labels.
+function Assert-WidgetCards($Window, [string[]]$Labels, [int]$Seconds = 30) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    do {
+        $wrong = @($Labels | Where-Object { @(Find-WidgetCards $Window $_).Count -ne 1 })
+        if ($wrong.Count -eq 0) {
+            Write-Host "widget cards: $($Labels -join ', ')"
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $deadline)
+    $buttons = New-Object System.Windows.Automation.PropertyCondition($Auto::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    foreach ($button in $Window.FindAll($Scope::Descendants, $buttons)) {
+        Write-Host "button '$($button.Current.Name)': $($button.Current.BoundingRectangle) enabled=$($button.Current.IsEnabled)"
+    }
+    if (Test-Path screens) {
+        Save-WindowScreen $Window (Join-Path $PWD "screens\cards-missing-$(Get-Date -Format HHmmss).png")
+    }
+    throw "the opened apps show no single usable card for: $($wrong -join ', ')"
+}
+
 # Scrolls the page's list to its end.
 function Set-PageScrolledToEnd($Window) {
     $condition = New-Object System.Windows.Automation.PropertyCondition($Auto::IsScrollPatternAvailableProperty, $true)
