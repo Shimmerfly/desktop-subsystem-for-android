@@ -14,7 +14,8 @@
 //! - In the file, [`crate::vhdx::checked_layout`] says where that is. The VHDX has to be
 //!   closed cleanly. What nothing in a VHDX names is Hyper-V's, and is left.
 //!
-//! Anything unexpected in either, and the file is left as it is. A [`FreeRange`] is made by
+//! Anything unexpected in either, or in the partition table between them
+//! ([`super::gpt::checked_partitions`]), and the file is left as it is. A [`FreeRange`] is made by
 //! that proof alone, and is all that [`DiskFile::release`] takes. The host keeps every other
 //! program from opening the file from before the proof until after the release, so it holds
 //! for what is released (see [`DiskFile`]).
@@ -26,18 +27,32 @@
 //! Nothing that is free is read. The proof reads the bitmaps, the inodes in use and their
 //! extent trees, some tens of mebibytes, and [`super::space::after_stop`] says when it is
 //! worth it.
+//!
+//! Each hole makes the file one of more pieces on its volume, and a file system keeps only so
+//! many of one file: a release stops well before that ([`MOST_PIECES`]). A compaction would
+//! write the holes full again, so a file that was released into is never compacted.
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
 
-use crate::vhdx::{self, ReadAt};
+use super::{gpt, DATA_PARTITION};
+use crate::vhdx::{self, Layout, ReadAt, VirtualDisk};
 
 pub use proved::{FreeRange, FreeSpace};
 
 /// What is released is whole ones of these: the least NTFS makes a hole of in a sparse file.
 pub const UNIT: u64 = 64 << 10;
+/// The most pieces a file may be in on its volume for a release to make a hole in it. NTFS
+/// keeps a file's pieces in records that are listed in at most 256 KiB, so in at most 8192 of
+/// at least 1 KiB. Were each record but half full of the longest entry there is, 17 bytes,
+/// that would be some 240,000 pieces. Past the limit NTFS refuses what makes another piece,
+/// which for Android is a disk error as it writes into a hole.
+pub const MOST_PIECES: u64 = 100_000;
+/// A release goes on only while this many pieces more are left, so that a file near the limit
+/// is not counted anew for every hole.
+const PIECES_LEFT: u64 = 1024;
 /// How much is read between two looks at whether to stop.
 const CHUNK: u64 = 1 << 20;
 
@@ -54,22 +69,23 @@ pub trait DiskFile {
     fn read_at(&mut self, at: u64, buf: &mut [u8]) -> io::Result<()>;
     /// Which parts of `len` bytes at `at` take space on the volume, `(offset, length)`.
     fn allocated(&mut self, at: u64, len: u64) -> io::Result<Vec<(u64, u64)>>;
+    /// How many pieces the file is in on its volume, its holes among them.
+    fn pieces(&mut self) -> io::Result<u64>;
     /// Makes a hole of `range`.
     fn release(&mut self, range: &FreeRange) -> io::Result<()>;
 }
 
 /// The one way to a [`FreeRange`].
 mod proved {
-    use super::{DiskFile, FileBytes, Stream, UNIT};
-    use crate::disk::{gpt, DATA_PARTITION};
-    use crate::vhdx::{self, ReadAt, VirtualDisk};
+    use super::{DiskFile, FileBytes, UNIT};
+    use crate::vhdx::ReadAt;
     use std::io;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// The most one [`FreeRange`] is, so a release looks at whether to stop between them.
     const LARGEST: u64 = 16 << 20;
 
-    /// A part of the disk file that nothing in it uses. Made by [`FreeSpace::find`] alone.
+    /// A part of the disk file that Android does not use. Made by [`FreeSpace::find`] alone.
     #[derive(Debug, PartialEq, Eq)]
     pub struct FreeRange {
         at: u64,
@@ -126,27 +142,8 @@ mod proved {
     }
 
     fn find(file: &mut dyn DiskFile, stop: &AtomicBool) -> Result<FreeSpace, String> {
-        let file_bytes = file.len();
         let mut bytes = FileBytes(file);
-        let mut stream = Stream {
-            source: &mut bytes,
-            at: 0,
-        };
-        let layout =
-            vhdx::checked_layout(&mut stream, file_bytes).map_err(|e| e.to_string())?;
-        if layout.logical_sector_size != gpt::SECTOR {
-            return Err("the VHDX's sectors are not 512 bytes".into());
-        }
-        let mut disk = VirtualDisk::with_layout(stream, layout.clone());
-        let table = &mut Stream {
-            source: &mut disk,
-            at: 0,
-        };
-        let data = gpt::checked_partitions(table, layout.virtual_size)
-        .map_err(|e| format!("the partition table could not be read: {e}"))?
-        .into_iter()
-        .find(|p| p.name == DATA_PARTITION)
-        .ok_or("there is no userdata partition")?;
+        let (mut disk, layout, data) = super::data_partition(&mut bytes)?;
         let mut read = |at: u64, buf: &mut [u8]| {
             if stop.load(Ordering::Acquire) {
                 return Err(io::Error::from(io::ErrorKind::Interrupted));
@@ -198,65 +195,156 @@ mod proved {
     }
 }
 
+/// The disk in the file whose bytes are `bytes`, where its blocks are, and where on it
+/// `/data` is.
+fn data_partition<'a>(
+    bytes: &'a mut FileBytes<'_>,
+) -> Result<(VirtualDisk<Stream<'a>>, Layout, gpt::Partition), String> {
+    let file_bytes = bytes.len();
+    let mut stream = Stream {
+        source: bytes,
+        at: 0,
+    };
+    let layout = vhdx::checked_layout(&mut stream, file_bytes).map_err(|e| e.to_string())?;
+    if layout.logical_sector_size != gpt::SECTOR {
+        return Err("the VHDX's sectors are not 512 bytes".into());
+    }
+    let mut disk = VirtualDisk::with_layout(stream, layout.clone());
+    let table = &mut Stream {
+        source: &mut disk,
+        at: 0,
+    };
+    let data = gpt::checked_partitions(table, layout.virtual_size)
+        .map_err(|e| format!("the partition table could not be read: {e}"))?
+        .into_iter()
+        .find(|p| p.name == DATA_PARTITION)
+        .ok_or("there is no userdata partition")?;
+    Ok((disk, layout, data))
+}
+
 /// What a run found and did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Run {
-    /// What the file does not use, in whole units.
+    /// What Android does not use of what the file holds or once held, in whole units.
     pub free_bytes: u64,
     /// What the file held of that when the run began, as far as it got.
     pub held_bytes: u64,
-    /// Whether it got to the end, rather than that somebody wants the disk.
+    /// Whether it got to the end, rather than that somebody wants the disk or the file is in
+    /// too many pieces.
     pub finished: bool,
+    /// Whether it ended because the file is near [`MOST_PIECES`].
+    pub in_pieces: bool,
+    /// How many pieces the file was in on its volume before, and after.
+    pub pieces: (u64, u64),
 }
 
-/// Makes holes of what `file` holds and does not use. Ends early, with what was released
+/// Makes holes of what `file` holds and Android does not use. Before the first one it calls
+/// `begin`, which makes sure the file is known from then on as one with holes in it, and
+/// changes nothing when that fails. Ends early, with what was released
 /// released, once `stop` is set: after the read or the release it is in.
 ///
 /// An error says why the file was left alone, or where the run ended. What the file uses reads
 /// the same either way.
-pub fn release(file: &mut dyn DiskFile, stop: &AtomicBool) -> Result<Run, String> {
-    run(file, stop, true)
+pub fn release(
+    file: &mut dyn DiskFile,
+    stop: &AtomicBool,
+    begin: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<Run, String> {
+    run(file, stop, Some(begin))
 }
 
 /// What [`release`] would do, without changing `file`.
 pub fn measure(file: &mut dyn DiskFile, stop: &AtomicBool) -> Result<Run, String> {
-    run(file, stop, false)
+    run(file, stop, None)
 }
 
-fn run(file: &mut dyn DiskFile, stop: &AtomicBool, change: bool) -> Result<Run, String> {
+fn run(
+    file: &mut dyn DiskFile,
+    stop: &AtomicBool,
+    begin: Option<&mut dyn FnMut() -> Result<(), String>>,
+) -> Result<Run, String> {
+    let before = pieces(file)?;
     let mut run = Run {
         free_bytes: 0,
         held_bytes: 0,
         finished: false,
+        in_pieces: false,
+        pieces: (before, before),
     };
     let Some(free) = FreeSpace::find(file, stop)? else {
         return Ok(run);
     };
     run.free_bytes = free.ranges().iter().map(FreeRange::len).sum();
-    for range in free.ranges() {
-        if stop.load(Ordering::Acquire) {
-            return Ok(run);
+    // The long ones first, which give back the most for a hole.
+    let mut ranges: Vec<&FreeRange> = free.ranges().iter().collect();
+    ranges.sort_by_key(|range| std::cmp::Reverse(range.len()));
+    match begin {
+        None => {
+            for range in ranges {
+                run.held_bytes += held_bytes_in(file, range)?;
+            }
+            run.finished = true;
         }
-        let held: u64 = held_in(file, range.at(), range.len())?
-            .iter()
-            .map(|(_, len)| len)
-            .sum();
+        Some(begin) => {
+            make_holes(file, stop, begin, &ranges, &mut run)?;
+            run.pieces.1 = pieces(file)?;
+        }
+    }
+    Ok(run)
+}
+
+fn make_holes(
+    file: &mut dyn DiskFile,
+    stop: &AtomicBool,
+    begin: &mut dyn FnMut() -> Result<(), String>,
+    ranges: &[&FreeRange],
+    run: &mut Run,
+) -> Result<(), String> {
+    let mut begun = false;
+    // The file is in no more pieces than this: a hole in one piece makes three of it at most.
+    let mut most = run.pieces.0;
+    for range in ranges {
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let held = held_bytes_in(file, range)?;
         if held == 0 {
             continue;
         }
-        if change {
-            file.release(range).map_err(|e| {
-                format!(
-                    "giving back {} bytes of the file at {}: {e}",
-                    range.len(),
-                    range.at()
-                )
-            })?;
+        if most + 2 > MOST_PIECES {
+            most = pieces(file)?;
+            if most + PIECES_LEFT > MOST_PIECES {
+                run.in_pieces = true;
+                return Ok(());
+            }
         }
+        if !begun {
+            begin()?;
+            begun = true;
+        }
+        file.release(range).map_err(|e| {
+            format!(
+                "giving back {} bytes of the file at {}: {e}",
+                range.len(),
+                range.at()
+            )
+        })?;
+        most += 2;
         run.held_bytes += held;
     }
     run.finished = true;
-    Ok(run)
+    Ok(())
+}
+
+fn pieces(file: &mut dyn DiskFile) -> Result<u64, String> {
+    file.pieces()
+        .map_err(|e| format!("how many pieces the file is in could not be read: {e}"))
+}
+
+/// How much of `range` the file holds.
+fn held_bytes_in(file: &mut dyn DiskFile, range: &FreeRange) -> Result<u64, String> {
+    let held = held_in(file, range.at(), range.len())?;
+    Ok(held.iter().map(|(_, len)| len).sum())
 }
 
 /// What `file` holds of the `len` bytes at `at`: whole units, in order, none twice.

@@ -22,6 +22,8 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 
 /// `FSCTL_QUERY_ALLOCATED_RANGES`: which parts of a range of a file take space.
 const FSCTL_QUERY_ALLOCATED_RANGES: u32 = 0x0009_40CF;
+/// `FSCTL_GET_RETRIEVAL_POINTER_COUNT`: how many pieces a file is in, its holes among them.
+const FSCTL_GET_RETRIEVAL_POINTER_COUNT: u32 = 0x0009_042B;
 /// `FSCTL_SET_ZERO_DATA`: a range of a file reads as zeros, and of a sparse file is a hole.
 const FSCTL_SET_ZERO_DATA: u32 = 0x0009_80C8;
 
@@ -210,6 +212,17 @@ impl DiskFile for LockedDisk {
             }
         }
         Ok(found)
+    }
+
+    fn pieces(&mut self) -> io::Result<u64> {
+        // From the file's start on. The answer is 4 bytes, the number.
+        let mut count = [[0i64; 2]];
+        let (all, returned) =
+            self.control(FSCTL_GET_RETRIEVAL_POINTER_COUNT, &[0, 0], &mut count)?;
+        if !all || returned != 4 {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
+        Ok((count[0][0] & 0xFFFF_FFFF) as u64)
     }
 
     fn release(&mut self, range: &FreeRange) -> io::Result<()> {

@@ -11,7 +11,7 @@ use dsa_host_core::disk::gpt::{grow_last_partition, partitions};
 use dsa_host_core::disk::space::{
     after_stop, compact_decision, data_space_bootconfig, disk_room, grow_step_bytes, limit_bytes,
     plan_data_disk, room_bytes, room_changed, target_disk_bytes, volume_moved, DataDiskPlan,
-    GuestSpace, HostVolume, Returned, SpaceFollower, COMPACT_SLACK, DATA_DISK_OVERHEAD,
+    GuestSpace, HostVolume, Released, Returned, SpaceFollower, COMPACT_SLACK, DATA_DISK_OVERHEAD,
     DATA_SPACE_BOOTCONFIG_KEY, FOLLOW_STEP, GIB, GROW_BELOW, GROW_STEP_MAX, GROW_STEP_MIN,
     HOST_MARGIN, LARGEST_DATA_DISK, MIB, RELEASE_SLACK, ROOM_STEP,
 };
@@ -734,9 +734,10 @@ fn nfr9_a_stop_with_nothing_to_give_back_still_remembers_the_least() {
         assert!(!after_stop(40 * GIB, Some(&full), &returned).compact.compact);
         let least = returned.after(40 * GIB, Some(&full), false, false);
         assert_eq!(least.surplus_bytes, Some(GIB));
-        assert_eq!(least.released, released);
+        assert_eq!(least.released == Released::Whole, released);
         let next = after_stop(40 * GIB, Some(&using(30 * GIB)), &least);
-        assert!(next.release && next.compact.compact, "{}", next.compact.why);
+        assert!(next.release);
+        assert_eq!(next.compact.compact, !released, "{}", next.compact.why);
         // A file that became smaller by itself is measured from there without a report.
         let smaller = returned.after(21 * GIB, None, false, false);
         assert_eq!(smaller.left_bytes, Some(21 * GIB));
@@ -748,6 +749,35 @@ fn nfr9_a_stop_with_nothing_to_give_back_still_remembers_the_least() {
     }
 }
 
+/// A compaction would write the holes full again.
+#[test]
+fn nfr9_a_file_released_into_is_never_compacted_again() {
+    let guest = using(15 * GIB);
+    // Compacted at most once, before the first hole.
+    let first = after_stop(48 * GIB, Some(&guest), &Returned::default());
+    assert!(first.compact.compact && first.release);
+    let begun = Returned::default().begun();
+    let whole = begun.after(16 * GIB, Some(&guest), true, true);
+    assert_eq!(whole.released, Released::Whole);
+    for mut returned in [begun, whole, whole.begun()] {
+        // However much it holds, whether or not its free space can be found, and whether or
+        // not Android says what it uses.
+        for held in [16 * GIB, 100 * GIB, 900 * GIB] {
+            for guest in [Some(&guest), None] {
+                let next = after_stop(held, guest, &returned);
+                assert!(!next.compact.compact, "{}", next.compact.why);
+                assert!(next.compact.why.contains("given back before"));
+                returned = returned.after(held, guest, false, false);
+                assert_ne!(returned.released, Released::Never);
+            }
+        }
+        let text = returned.text("5c1-9a");
+        assert_ne!(Returned::parse(&text, "5c1-9a").released, Released::Never);
+    }
+    // One begun and not ended is gone on with.
+    assert!(after_stop(16 * GIB, Some(&guest), &begun).release);
+}
+
 #[test]
 fn nfr9_what_was_given_back_is_remembered_for_that_file_alone() {
     let guest = using(14 * GIB);
@@ -755,6 +785,10 @@ fn nfr9_what_was_given_back_is_remembered_for_that_file_alone() {
         Returned::default(),
         Returned::default().after(21 * GIB, Some(&guest), true, false),
         Returned::default().after(21 * GIB, None, true, false),
+        Returned::default().begun(),
+        Returned::default()
+            .begun()
+            .after(21 * GIB, Some(&guest), false, true),
         Returned::default().after(21 * GIB, Some(&guest), false, true),
         Returned::default().after(21 * GIB, None, false, true),
     ] {

@@ -24,6 +24,8 @@ struct Memory {
     stop_after_reads: Option<(usize, Arc<AtomicBool>)>,
     /// After this many releases, fail.
     fail_after: Option<usize>,
+    /// How many pieces it is in after so many releases.
+    in_pieces: fn(usize) -> u64,
 }
 
 fn memory(bytes: Vec<u8>) -> Memory {
@@ -36,6 +38,7 @@ fn memory(bytes: Vec<u8>) -> Memory {
         stop_after: None,
         stop_after_reads: None,
         fail_after: None,
+        in_pieces: |_| 1,
     }
 }
 
@@ -71,6 +74,10 @@ impl DiskFile for Memory {
             .collect())
     }
 
+    fn pieces(&mut self) -> io::Result<u64> {
+        Ok((self.in_pieces)(self.released.len()))
+    }
+
     fn release(&mut self, range: &FreeRange) -> io::Result<()> {
         if self.fail_after.is_some_and(|n| self.released.len() >= n) {
             return Err(io::Error::other("the volume went away"));
@@ -89,7 +96,7 @@ impl DiskFile for Memory {
 }
 
 fn go(file: &mut Memory) -> Result<Run, String> {
-    release(file, &AtomicBool::new(false))
+    release(file, &AtomicBool::new(false), &mut || Ok(()))
 }
 
 fn find(file: &mut Memory) -> FreeSpace {
@@ -143,6 +150,8 @@ fn nfr9_what_is_deleted_is_released_and_every_byte_in_use_stays() {
         free_bytes: free_bytes(),
         held_bytes: free_bytes(),
         finished: true,
+        in_pieces: false,
+        pieces: (1, 1),
     };
     assert_eq!(run, all);
     check_in_use(&file, &before, &free);
@@ -237,6 +246,56 @@ fn nfr9_what_nothing_in_the_file_names_is_left_to_hyper_v() {
         go(&mut file).unwrap();
         assert_eq!(file.holes.range(at / UNIT..).count(), 0, "{state}");
     }
+}
+
+#[test]
+fn nfr9_a_file_in_too_many_pieces_gets_no_more_holes() {
+    // At the limit already, and nearly: each hole may add two.
+    type InPieces = fn(usize) -> u64;
+    let cases: [(InPieces, usize); 2] = [
+        (|_| MOST_PIECES, 0),
+        (|n| MOST_PIECES - 6 + 2 * n as u64, 3),
+    ];
+    for (in_pieces, released) in cases {
+        let mut file = file_of(&disk());
+        let before = file.bytes.clone();
+        file.in_pieces = in_pieces;
+        let run = go(&mut file).unwrap();
+        assert!(run.in_pieces && !run.finished);
+        assert_eq!(file.released.len(), released);
+        assert_eq!(run.pieces, (in_pieces(0), in_pieces(released)));
+        check_in_use(&file, &before, &free_in_the_file(&before));
+        // The longest ones were first.
+        let rest = measure(&mut file, &AtomicBool::new(false)).unwrap();
+        assert_eq!(rest.held_bytes + run.held_bytes, free_bytes());
+        assert!(file.released.iter().all(|(_, len)| *len >= 1 << 20));
+    }
+    // Where the holes make fewer pieces than they might, it goes on.
+    let mut file = file_of(&disk());
+    file.in_pieces = |n| if n == 0 { MOST_PIECES - 6 } else { 7 };
+    let run = go(&mut file).unwrap();
+    assert!(run.finished && !run.in_pieces);
+    assert_eq!(run.pieces, (MOST_PIECES - 6, 7));
+}
+
+#[test]
+fn nfr9_no_hole_is_made_in_a_file_not_known_as_one_with_holes() {
+    let mut file = file_of(&disk());
+    let never = AtomicBool::new(false);
+    let why = release(&mut file, &never, &mut || Err("the volume is full".into())).unwrap_err();
+    assert!(why.contains("full"));
+    assert!(file.released.is_empty());
+    let mut begun = 0;
+    let mut begin = || {
+        begun += 1;
+        Ok(())
+    };
+    release(&mut file, &never, &mut begin).unwrap();
+    // Nor is it said of one nothing is released of.
+    release(&mut file, &never, &mut begin).unwrap();
+    put16(&mut file.bytes, 0, 0);
+    release(&mut file, &never, &mut begin).unwrap_err();
+    assert_eq!(begun, 1);
 }
 
 #[test]
@@ -636,12 +695,12 @@ fn nfr9_a_run_stopped_for_android_ends_at_once_and_the_next_goes_on() {
     let free = free_in_the_file(&before);
     let stop = Arc::new(AtomicBool::new(false));
     file.stop_after = Some((3, Arc::clone(&stop)));
-    let run = release(&mut file, &stop).unwrap();
+    let run = release(&mut file, &stop, &mut || Ok(())).unwrap();
     assert!(!run.finished);
     assert_eq!(file.released.len(), 3);
     check_in_use(&file, &before, &free);
     // One told to stop before it starts changes nothing.
-    let again = release(&mut file, &stop).unwrap();
+    let again = release(&mut file, &stop, &mut || Ok(())).unwrap();
     assert!(!again.finished && again.held_bytes == 0);
     file.stop_after = None;
     let rest = go(&mut file).unwrap();
@@ -660,7 +719,7 @@ fn nfr9_a_run_stopped_while_it_finds_what_is_free_releases_nothing() {
         let mut file = file_of(&disk());
         let stop = Arc::new(AtomicBool::new(false));
         file.stop_after_reads = Some((n, Arc::clone(&stop)));
-        let run = release(&mut file, &stop).unwrap();
+        let run = release(&mut file, &stop, &mut || Ok(())).unwrap();
         assert!(!run.finished && file.released.is_empty(), "{n} of {reads}");
     }
 }

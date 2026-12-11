@@ -8,10 +8,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use dsa_host_core::disk::free_space::{self, test_image};
 use dsa_host_core::disk::space::FOLLOW_STEP;
-use dsa_host_core::disk::{returned_file, space::Returned};
+use dsa_host_core::disk::{
+    returned_file,
+    space::{Released, Returned},
+};
 use dsa_host_windows::disk_return::{
-    check_disk, file_bytes, held_bytes, make_sparse, release_free_space, volume, DiskCheck,
-    VolumeWatch,
+    check_disk, file_bytes, held_bytes, make_sparse, release_free_space, volume,
+    DiskCheck, VolumeWatch,
 };
 use dsa_host_windows::locked_disk::{identity, LockedDisk};
 
@@ -77,7 +80,7 @@ fn nfr9_the_free_space_of_a_real_file_leaves_the_volume_and_nothing_else_changes
     let bytes = std::fs::read(&file).unwrap();
     let held = held_bytes(&file).unwrap();
     let never = std::sync::atomic::AtomicBool::new(false);
-    let run = release_free_space(&file, &never).unwrap();
+    let run = release_free_space(&file, &never, &mut || Ok(())).unwrap();
     assert!(run.finished);
     let free = test_image::free_bytes();
     assert_eq!(run.held_bytes, free);
@@ -96,7 +99,7 @@ fn nfr9_the_free_space_of_a_real_file_leaves_the_volume_and_nothing_else_changes
     }
     assert_eq!(released, free);
     // What is a hole is not released again.
-    let again = release_free_space(&file, &never).unwrap();
+    let again = release_free_space(&file, &never, &mut || Ok(())).unwrap();
     assert_eq!((again.free_bytes, again.held_bytes), (free, 0));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -109,11 +112,11 @@ fn nfr9_a_disk_file_somebody_has_open_is_left_alone() {
     let held = held_bytes(&file).unwrap();
     let never = std::sync::atomic::AtomicBool::new(false);
     let reader = std::fs::File::open(&file).unwrap();
-    assert!(release_free_space(&file, &never).is_err());
+    assert!(release_free_space(&file, &never, &mut || Ok(())).is_err());
     drop(reader);
     // Nor does a run change one once Android is starting.
     let stop = std::sync::atomic::AtomicBool::new(true);
-    assert!(release_free_space(&file, &stop).is_err());
+    assert!(release_free_space(&file, &stop, &mut || Ok(())).is_err());
     assert_eq!(held_bytes(&file).unwrap(), held);
     // While a run has it, nobody else opens it.
     let locked = LockedDisk::open_to_change(&file).unwrap();
@@ -126,7 +129,7 @@ fn nfr9_a_disk_file_somebody_has_open_is_left_alone() {
     // One that is not sparse is left alone.
     let dense = dir.join("dense.vhdx");
     std::fs::write(&dense, test_image::vhdx(&test_image::disk())).unwrap();
-    assert!(release_free_space(&dense, &never)
+    assert!(release_free_space(&dense, &never, &mut || Ok(()))
         .unwrap_err()
         .contains("sparse"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -167,7 +170,10 @@ fn nfr9_a_disk_is_looked_at_without_changing_it_and_then_released() {
     let text = std::fs::read_to_string(returned_file(&file)).unwrap();
     let id = identity(&file).unwrap();
     let returned = Returned::parse(&text, &id);
-    assert!(returned.released);
+    assert_eq!(returned.released, Released::Whole);
+    // So it is not compacted any more, a copy of one or not.
+    let why = check_disk(&file, DiskCheck::Compact, &mut |_| {}).unwrap_err();
+    assert!(why.contains("not compacted"), "{why}");
     assert_eq!(returned.left_bytes, Some(held_bytes(&file).unwrap()));
     // A copy brought back in its place is another file.
     let copy = dir.join("copy.vhdx");
@@ -221,6 +227,49 @@ fn nfr9_a_users_own_disk_is_not_compacted_to_measure_it() {
     std::fs::rename(&file, &theirs).unwrap();
     refused(&theirs);
     assert!(std::fs::read(&theirs).unwrap() == before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nfr9_the_pieces_of_a_real_file_are_counted() {
+    use free_space::DiskFile;
+    let Some((dir, file)) = disk_with_free_space("free-pieces") else {
+        return;
+    };
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let run = release_free_space(&file, &never, &mut || Ok(())).unwrap();
+    // Each hole is a piece, with one after it.
+    let count = LockedDisk::open_to_read(&file).unwrap().pieces().unwrap();
+    assert!(run.pieces.0 >= 1 && run.pieces.1 == count);
+    assert!((10..1000).contains(&count), "{count}");
+    // Made whole again, and released again, it is not in more and more.
+    for _ in 0..3 {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .write_all(&test_image::vhdx(&test_image::disk()))
+            .unwrap();
+        let again = release_free_space(&file, &never, &mut || Ok(())).unwrap();
+        assert!(
+            again.pieces.1 < 4 * count,
+            "{:?} after {count}",
+            again.pieces
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nfr9_no_hole_is_made_when_that_cannot_be_remembered() {
+    let Some((dir, file)) = disk_with_free_space("free-remember") else {
+        return;
+    };
+    let held = held_bytes(&file).unwrap();
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let why = release_free_space(&file, &never, &mut || Err("no room".into())).unwrap_err();
+    assert!(why.contains("no room"));
+    assert_eq!(held_bytes(&file).unwrap(), held);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
