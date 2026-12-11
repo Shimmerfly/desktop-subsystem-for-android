@@ -595,21 +595,19 @@ pub fn prepare_data_disk(disk: &Path, sparse: bool) -> Result<(), String> {
 /// remembered for.
 fn returned(disk: &Path) -> Result<(Returned, String), String> {
     let identity = locked_disk::identity(disk)?;
-    let returned = std::fs::read_to_string(returned_file(disk))
-        .map(|text| Returned::parse(&text, &identity))
+    let returned = crate::safe_fs::read_plain_file(&returned_file(disk), RETURNED_MOST)?
+        .map(|text| Returned::parse(&String::from_utf8_lossy(&text), &identity))
         .unwrap_or_default();
     Ok((returned, identity))
 }
 
+/// More than [`Returned::text`] ever is.
+const RETURNED_MOST: u64 = 256;
+
 /// Remembers `returned` for the disk file `disk`.
 fn remember(disk: &Path, returned: &Returned, identity: &str) -> Result<(), String> {
-    let file = returned_file(disk);
-    std::fs::write(&file, returned.text(identity)).map_err(|e| {
-        format!(
-            "{} could not be written, so the next stop does the same again: {e}",
-            file.display()
-        )
-    })
+    crate::safe_fs::write_plain_file(&returned_file(disk), returned.text(identity).as_bytes())
+        .map_err(|e| format!("{e}; the next stop does the same again"))
 }
 
 /// Gives back the zeros in the unused inode tables of `disk`, which no VM has attached (see
