@@ -593,6 +593,15 @@ pub struct Status {
 }
 
 impl Status {
+    /// How much of the process's memory a pageout between `self` and `after` took out of RAM,
+    /// in KiB: what went to swap, or what is resident less, whichever says more. What the
+    /// process took for itself meanwhile hides the second and not the first.
+    pub fn paged_out_kb(&self, after: &Status) -> u64 {
+        self.rss_anon_kb
+            .saturating_sub(after.rss_anon_kb)
+            .max(after.swap_kb.saturating_sub(self.swap_kb))
+    }
+
     /// Reads the `Uid`, `RssAnon` and `VmSwap` lines; a line it cannot read stays 0.
     pub fn parse(text: &str) -> Status {
         let mut status = Status::default();

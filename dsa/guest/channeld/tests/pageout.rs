@@ -950,3 +950,23 @@ fn nfr3_a_group_gone_before_its_trigger_is_armed_is_no_failure_and_a_refusal_is_
     let why = refused.appeared(GMS_GROUP, 700).unwrap_err();
     assert!(why.contains("cpu.pressure"), "{why}");
 }
+
+#[test]
+fn nfr1_what_a_pageout_took_is_said_whatever_the_process_took_meanwhile() {
+    let before = Status {
+        rss_anon_kb: 60 * 1024,
+        swap_kb: 10 * 1024,
+        ..Status::default()
+    };
+    let after = |rss_anon_kb, swap_kb| Status {
+        rss_anon_kb,
+        swap_kb,
+        ..before
+    };
+    // 45 MiB went to swap, and the process took 50 for itself.
+    assert_eq!(before.paged_out_kb(&after(65 * 1024, 55 * 1024)), 45 * 1024);
+    assert_eq!(before.paged_out_kb(&after(15 * 1024, 55 * 1024)), 45 * 1024);
+    // It read some of it back.
+    assert_eq!(before.paged_out_kb(&after(15 * 1024, 40 * 1024)), 45 * 1024);
+    assert_eq!(before.paged_out_kb(&before), 0);
+}

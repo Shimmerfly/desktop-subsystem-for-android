@@ -642,6 +642,7 @@ mod daemon {
     /// kernel's memory controls; the daemon only asks.
     #[cfg(target_os = "android")]
     fn reclaim_idle_memory(router: Arc<Router>) {
+        use dsa_guest_channeld::pageout::Status;
         use dsa_guest_channeld::reclaim::system::MemoryWakes;
         use dsa_guest_channeld::reclaim::{
             file_refaults_kb, memory_pressure, next_look, package_running, reclaim_outcome_line,
@@ -650,11 +651,11 @@ mod daemon {
             RECLAIM_STEP_PROPERTY, TRIM_PROPERTY, TRIM_SIZE_PROPERTY, TRIM_SWAPPINESS_PROPERTY,
         };
         // The processes of `packages` that run now, each as a pidfd that becomes readable the
-        // moment the process exits.
+        // moment the process exits, with the app memory it has resident, in KiB.
         fn package_processes(
             failures: &mut ReadFailures,
             packages: &[String],
-        ) -> Vec<std::os::fd::OwnedFd> {
+        ) -> Vec<(std::os::fd::OwnedFd, u64)> {
             use std::os::fd::FromRawFd;
             let listing = std::fs::read_dir("/proc");
             if let Some(line) = failures.note(
@@ -693,22 +694,30 @@ mod daemon {
                         return None;
                     }
                     // SAFETY: the descriptor was just made and nothing else owns it.
-                    Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
+                    let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) };
+                    let held_kb = std::fs::read_to_string(format!("/proc/{pid}/status"))
+                        .map_or(0, |text| Status::parse(&text).rss_anon_kb);
+                    Some((fd, held_kb))
                 })
                 .collect()
         }
-        // Waits until every one of `processes` has exited, or `limit` has passed.
-        fn wait_for_exits(mut processes: Vec<std::os::fd::OwnedFd>, limit: std::time::Duration) {
+        // Waits until every one of `processes` has exited, or `limit` has passed, and says how
+        // much app memory those that exited had resident, in KiB.
+        fn wait_for_exits(
+            mut processes: Vec<(std::os::fd::OwnedFd, u64)>,
+            limit: std::time::Duration,
+        ) -> u64 {
             use std::os::fd::AsRawFd;
+            let mut freed_kb = 0u64;
             let deadline = std::time::Instant::now() + limit;
             while !processes.is_empty() {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 if left.is_zero() {
-                    return;
+                    return freed_kb;
                 }
                 let mut fds: Vec<libc::pollfd> = processes
                     .iter()
-                    .map(|fd| libc::pollfd {
+                    .map(|(fd, _)| libc::pollfd {
                         fd: fd.as_raw_fd(),
                         events: libc::POLLIN,
                         revents: 0,
@@ -721,12 +730,19 @@ mod daemon {
                     if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                         continue;
                     }
-                    return;
+                    return freed_kb;
                 }
                 let exited: Vec<bool> = fds.iter().map(|fd| fd.revents != 0).collect();
                 let mut exited = exited.into_iter();
-                processes.retain(|_| !exited.next().unwrap_or(false));
+                processes.retain(|(_, held_kb)| {
+                    let exited = exited.next().unwrap_or(false);
+                    if exited {
+                        freed_kb = freed_kb.saturating_add(*held_kb);
+                    }
+                    !exited
+                });
             }
+            freed_kb
         }
         // SAFETY: sysconf has no preconditions.
         let page_kb = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64) / 1024;
@@ -798,13 +814,10 @@ mod daemon {
             }
             event = false;
             last_look = Some(now);
-            // What the guest used when an app's last window closed, before its processes end.
-            let mut used_at_close_kb = None;
+            // What a closed app's processes held, once they have exited.
+            let mut freed_by_exit_kb = 0;
             if app_closed {
                 closed = router.apps_closed();
-                used_at_close_kb = std::fs::read_to_string("/proc/meminfo")
-                    .ok()
-                    .map(|text| MemInfo::parse(&text).used_kb());
                 // An app's last window closed: the agent ends its processes, and what they
                 // held and the cache they read go back to the host now, not at the next look.
                 // The reclaim starts the moment the processes have exited, so it frees what
@@ -812,7 +825,8 @@ mod daemon {
                 // it back by EXIT_WAIT_LIMIT at most.
                 let packages = router.take_closed_packages();
                 let waited = std::time::Instant::now();
-                wait_for_exits(package_processes(&mut failures, &packages), EXIT_WAIT_LIMIT);
+                freed_by_exit_kb =
+                    wait_for_exits(package_processes(&mut failures, &packages), EXIT_WAIT_LIMIT);
                 say!(
                     "{} closed: returning its memory to the host ({} ms after its window)",
                     packages.join(", "),
@@ -826,9 +840,6 @@ mod daemon {
                     return;
                 }
             };
-            // What a closed app's processes held, now that they have exited.
-            let freed_by_exit_kb =
-                used_at_close_kb.map_or(0, |used_kb| used_kb.saturating_sub(memory.used_kb()));
             ask_for_zram_extra(&memory, &mut zram_extra);
             let tasks = router.tasks_in_use();
             reclaimer.host_short(router.host_memory_low());
@@ -1167,11 +1178,15 @@ mod daemon {
     fn reading(
         memory: dsa_guest_channeld::reclaim::MemInfo,
     ) -> dsa_guest_channeld::reclaim::ReclaimReading {
+        use dsa_guest_channeld::reclaim::ReclaimCounters;
         use dsa_guest_channeld::writeback::{ZramStat, ZRAM};
-        let zram = std::fs::read_to_string(format!("{ZRAM}/mm_stat"))
+        let mm_stat = std::fs::read_to_string(format!("{ZRAM}/mm_stat")).unwrap_or_default();
+        let zram = ZramStat::parse(&mm_stat).map(|stat| (stat.orig_kb, stat.mem_used_kb));
+        // SAFETY: sysconf has no preconditions.
+        let page_kb = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64) / 1024;
+        let counters = std::fs::read_to_string("/proc/vmstat")
             .ok()
-            .and_then(|text| ZramStat::parse(&text))
-            .map(|stat| (stat.orig_kb, stat.mem_used_kb));
+            .map(|vmstat| ReclaimCounters::parse(&vmstat, &mm_stat, page_kb));
         let reported_kb =
             std::fs::read_to_string("/sys/module/page_reporting/parameters/reported_kb")
                 .ok()
@@ -1180,6 +1195,7 @@ mod daemon {
             memory,
             zram,
             reported_kb,
+            counters,
         }
     }
 
@@ -1257,10 +1273,7 @@ mod daemon {
                 let resident = is_resident_service(&target.name);
                 match page_out(&target) {
                     Ok(done) => {
-                        given_back_kb += done
-                            .before
-                            .rss_anon_kb
-                            .saturating_sub(done.after.rss_anon_kb);
+                        given_back_kb += done.before.paged_out_kb(&done.after);
                         pageout.paged(target.pid, done.after.rss_anon_kb);
                         // The wait grows while each wake reads back all a pageout took.
                         let wait = pageout
