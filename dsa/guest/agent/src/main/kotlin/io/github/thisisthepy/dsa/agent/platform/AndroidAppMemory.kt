@@ -1,33 +1,19 @@
 package io.github.thisisthepy.dsa.agent.platform
 
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.provider.DeviceConfig
 import io.github.thisisthepy.dsa.agent.memory.AppMemoryPort
-import io.github.thisisthepy.dsa.agent.memory.CompileRecord
-import io.github.thisisthepy.dsa.agent.memory.InstalledPackage
-import java.io.File
 
 /**
- * The request properties of the image's app memory scripts (dsa-app-memory.rc), which init
- * lets the agent set (sepolicy/app-memory.cil); SystemProperties is not in the SDK and is
- * called by reflection. The scripts' answers come from the control daemon, which waits on them.
- * The records of the apps the user opens are kept in the agent's own preferences, one line per
- * package.
+ * The request property of the image's trim script (dsa-app-memory.rc), which init lets the
+ * agent set (sepolicy/app-memory.cil); SystemProperties is not in the SDK and is called by
+ * reflection. The script's answer comes from the control daemon, which waits on it.
  */
-class AndroidAppMemory(private val context: Context) : AppMemoryPort {
-    private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-
-    private fun set(name: String, value: String) {
+class AndroidAppMemory : AppMemoryPort {
+    override fun requestTrim(value: String) {
         Class.forName("android.os.SystemProperties")
             .getMethod("set", String::class.java, String::class.java)
-            .invoke(null, name, value)
+            .invoke(null, TRIM, value)
     }
-
-    override fun requestTrim(value: String) = set(TRIM, value)
 
     /**
      * Asks the activity manager's dsa-hidden-trim shell command, which DSA's framework adds, to
@@ -53,45 +39,12 @@ class AndroidAppMemory(private val context: Context) : AppMemoryPort {
         false
     }
 
-    override fun requestCompile(value: String) = set(COMPILE, value)
-
-    override fun installed(packageName: String): InstalledPackage? {
-        val info = try {
-            context.packageManager.getPackageInfo(packageName, 0)
-        } catch (e: PackageManager.NameNotFoundException) {
-            return null
-        }
-        val app = info.applicationInfo ?: return null
-        val apks = listOfNotNull(app.sourceDir) + app.splitSourceDirs.orEmpty()
-        return InstalledPackage(info.lastUpdateTime, apks.sumOf { File(it).length() })
-    }
-
-    override fun records(): Map<String, CompileRecord> =
-        preferences.all.mapNotNull { (packageName, value) ->
-            val fields = (value as? String)?.split(',') ?: return@mapNotNull null
-            if (fields.size < 4) return@mapNotNull null
-            packageName to CompileRecord(
-                opens = fields[0].toIntOrNull() ?: 0,
-                compiledUpdate = fields[1].toLongOrNull() ?: 0,
-                result = fields[2],
-                compiledAtMillis = fields[3].toLongOrNull() ?: 0,
-            )
-        }.toMap()
-
-    override fun save(packageName: String, record: CompileRecord) {
-        val line = "${record.opens},${record.compiledUpdate},${record.result.replace(',', ' ')},${record.compiledAtMillis}"
-        preferences.edit().putString(packageName, line).apply()
-    }
-
-    override fun wallMillis(): Long = System.currentTimeMillis()
-
     /**
      * The activity manager compacts a process only while its compaction is on (namespace
      * activity_manager, use_compaction), which is the default but a device configuration sync
-     * may turn off; the agent holds WRITE_DEVICE_CONFIG. An update sends ACTION_PACKAGE_ADDED
-     * and ACTION_PACKAGE_REPLACED; hearing both costs nothing.
+     * may turn off; the agent holds WRITE_DEVICE_CONFIG.
      */
-    override fun start(onPackageChanged: (String) -> Unit) {
+    override fun start() {
         try {
             if (DeviceConfig.getProperty(NAMESPACE, USE_COMPACTION) == "false") {
                 DeviceConfig.setProperty(NAMESPACE, USE_COMPACTION, "true", false)
@@ -99,24 +52,10 @@ class AndroidAppMemory(private val context: Context) : AppMemoryPort {
         } catch (e: SecurityException) {
             // The compaction the trim asks for is skipped; the trim itself is not.
         }
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                intent.data?.schemeSpecificPart?.let(onPackageChanged)
-            }
-        }
-        val changes = IntentFilter().apply {
-            addAction(Intent.ACTION_PACKAGE_ADDED)
-            addAction(Intent.ACTION_PACKAGE_REPLACED)
-            addDataScheme("package")
-        }
-        // Only the system sends these.
-        context.registerReceiver(receiver, changes, Context.RECEIVER_NOT_EXPORTED)
     }
 
     private companion object {
         const val TRIM = "vendor.dsa.app.trim"
-        const val COMPILE = "vendor.dsa.app.compile"
-        const val PREFERENCES = "compiled-apps"
         const val NAMESPACE = "activity_manager"
         const val USE_COMPACTION = "use_compaction"
 

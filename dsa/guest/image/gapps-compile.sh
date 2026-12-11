@@ -7,8 +7,9 @@
 # (speed-profile) this script did not make: the Play Store's install or update, or ART's
 # background job. Those are the compiles that make an app image. ART records the script's own
 # compile with the reason "cmdline", and such a package is left alone, so a boot or a screen
-# going off costs one status read per package and nothing more. The compile keeps the
-# package's profile, so the same code is compiled ahead of time as before.
+# going off costs one status read per package and nothing more. A package an earlier version of
+# DSA compiled with speed, as it did the apps the user opened, is compiled again the same way.
+# The compile keeps the package's profile, so the same code is compiled ahead of time as before.
 #
 # The agent asks again (vendor.dsa.gapps.compile) when either package changes. A request that
 # comes while the script runs is seen at its end, and the packages are looked at again.
@@ -34,6 +35,7 @@ compile_all() {
     for package in $packages; do
         current=$(status "$package")
         case "$current" in
+            "speed cmdline") ;;
             "" | *" cmdline") continue ;;
             speed-profile\ * | everything-profile\ *) ;;
             *) continue ;;
