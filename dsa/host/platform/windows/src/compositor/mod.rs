@@ -575,6 +575,8 @@ impl Compositor {
 
     /// Runs the compositor until `stop` is set.
     pub fn run(mut self, stop: Stop) {
+        // Before any of the threads below uses COM: they come and go.
+        crate::com_apartment::keep_for_process();
         if let Some(logger) = &self.logger {
             logger.log("dsa-wm starting");
         }
