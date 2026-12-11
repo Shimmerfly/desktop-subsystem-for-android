@@ -138,6 +138,7 @@ class AgentApplication : Application() {
             appAudio = AndroidAppAudio(this, log),
             appVolumes = AndroidAppVolumeStore(this),
             appMemory = AndroidAppMemory(),
+            speedUndoPort = AndroidSpeedUndo(this, android.os.Handler(thread.looper)),
             shareNotice = { reason ->
                 val main = android.os.Handler(mainLooper)
                 main.post {

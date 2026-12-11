@@ -12,10 +12,14 @@
 # answer (vendor.dsa.app.trim.done) is "<number> <result>" once it is carried out: sent,
 # refused with the activity manager's reason, or invalid.
 #
+# app-compile.sh: an app an earlier version of DSA compiled with the speed filter is compiled
+# back to speed-profile while the guest is idle, once. The request is the package, and the
+# script answers the agent with a broadcast. It runs at the lowest CPU and I/O priority.
+#
 # A request that comes while its script runs is seen at the script's end, and carried out then:
 # init does not start a service that is running.
 #
-# The agent does not read the answer itself: the control daemon (dsa-channeld) waits on it and
+# The agent does not read the trim's answer itself: the control daemon (dsa-channeld) waits on it and
 # tells the agent its new value. The answer has a value from the start, so the daemon waits on
 # that property alone rather than on every property until the script first answers. No request
 # number is 0.
@@ -31,3 +35,15 @@ service dsa_app_trim /system/bin/sh /system/etc/dsa/app-trim.sh
 
 on property:vendor.dsa.app.trim=*
     start dsa_app_trim
+
+service dsa_app_compile /system/bin/sh /system/etc/dsa/app-compile.sh
+    user shell
+    group shell
+    seclabel u:r:shell:s0
+    priority 19
+    ioprio idle 7
+    oneshot
+    disabled
+
+on property:vendor.dsa.app.compile=*
+    start dsa_app_compile

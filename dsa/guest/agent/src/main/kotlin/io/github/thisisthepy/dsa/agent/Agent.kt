@@ -63,6 +63,8 @@ import io.github.thisisthepy.dsa.agent.memory.BackgroundProcesses
 import io.github.thisisthepy.dsa.agent.memory.AppMemoryPort
 import io.github.thisisthepy.dsa.agent.memory.CachedProcesses
 import io.github.thisisthepy.dsa.agent.memory.HiddenApps
+import io.github.thisisthepy.dsa.agent.memory.SpeedUndo
+import io.github.thisisthepy.dsa.agent.memory.SpeedUndoPort
 import io.github.thisisthepy.dsa.agent.memory.ClosedApps
 import io.github.thisisthepy.dsa.agent.memory.MemoryReporter
 import io.github.thisisthepy.dsa.agent.memory.MemorySource
@@ -265,6 +267,8 @@ class Agent(
     appVolumes: AppVolumeStore = AppVolumeStore.memory(),
     /** Trims the apps the user cannot see. */
     private val appMemory: AppMemoryPort = AppMemoryPort.NONE,
+    /** Takes the apps an earlier agent compiled with speed back, once. */
+    speedUndoPort: SpeedUndoPort = SpeedUndoPort.NONE,
     /** The default display's windows, among them the apps' overlay windows the host shows. */
     private val overlayWindows: io.github.thisisthepy.dsa.agent.overlays.OverlaySource =
         io.github.thisisthepy.dsa.agent.overlays.OverlaySource.NONE,
@@ -677,6 +681,7 @@ class Agent(
             players && services
         },
     )
+    private val speedUndo = SpeedUndo(speedUndoPort, scheduler, log, clock)
     private val networkLocation = NetworkLocation({ frame -> channel.send(frame) }, log, isConnected = { channel.connected })
     private val bluetoothUse = BluetoothUse(
         send = { frame -> channel.send(frame) },
@@ -1333,14 +1338,21 @@ class Agent(
     }
 
     /**
-     * What the trims of the apps the user cannot see follow: which task windows the user can
-     * see, and whether any window is shown. Each frame goes on to whatever else acts on it.
+     * What the trims of the apps the user cannot see and the way back from speed follow: which
+     * task windows the user can see, whether any window is shown, and the host's power. Each
+     * frame goes on to whatever else acts on it.
      */
     private fun appMemoryFrame(envelope: Envelope) {
         try {
             when (envelope.bodyCase) {
-                Envelope.BodyCase.SCREEN_STATE -> hiddenApps.screen(envelope.screenState.on)
+                Envelope.BodyCase.SCREEN_STATE -> {
+                    hiddenApps.screen(envelope.screenState.on)
+                    speedUndo.screen(envelope.screenState.on)
+                }
                 Envelope.BodyCase.TASKS_SHOWN -> hiddenApps.shown(envelope.tasksShown.taskIdsList.toSet())
+                Envelope.BodyCase.POWER_STATE -> envelope.powerState.let {
+                    speedUndo.power(it.acOnline, it.batteryPresent, it.powerSaver)
+                }
                 else -> Unit
             }
         } catch (e: Exception) {
