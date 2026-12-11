@@ -424,6 +424,12 @@ pub fn read_superblock(read: &mut ReadDevice) -> Result<Vec<u8>, String> {
 /// Reads every group's descriptor: the descriptors of all groups one after another, wherever
 /// their blocks are ([`Layout::desc_block_offset`]).
 pub fn read_descriptors(layout: &Layout, read: &mut ReadDevice) -> Result<Vec<u8>, String> {
+    if layout.table_bytes() > LARGEST_TABLE {
+        return Err(format!(
+            "the {} bytes of group descriptors are not plausible",
+            layout.table_bytes()
+        ));
+    }
     let block = layout.block_bytes as usize;
     let mut table = vec![0u8; layout.desc_blocks() as usize * block];
     let mut n = 0u64;
