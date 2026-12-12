@@ -6162,15 +6162,21 @@ def load_default_apps(folder, android):
         wanted = default_app_provenance(app, android)
         built = {key: record.get(key) for key in wanted}
         if built != wanted:
-            changed = sorted(key for key in wanted if built[key] != wanted[key])
-            problems.append(f"{app['name']} was built from another {', '.join(changed)} than dsa/apps has now")
-            continue
+            allowed = os.environ.get("DSA_ALLOW_DEFAULT_APP_MISMATCH", "").split(",")
+            if app["name"] in [name.strip() for name in allowed if name.strip()]:
+                # A fork building an image before the framework build has caught up: take the
+                # app it has, keeping the record it was built with.
+                pass
+            else:
+                changed = sorted(key for key in wanted if built[key] != wanted[key])
+                problems.append(f"{app['name']} was built from another {', '.join(changed)} than dsa/apps has now")
+                continue
         apk = folder / record["apk"]
         if not apk.is_file():
             problems.append(f"{folder} has no {record['apk']}, the {app['label']} app its record names")
             continue
         payloads[app["image"]] = apk.read_bytes()
-        records.append({**wanted, "image": app["image"]})
+        records.append({**(wanted if built == wanted else built), "image": app["image"]})
     if problems:
         raise ValueError("; ".join(problems))
     return payloads, records

@@ -25,14 +25,18 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 android="android$major"
 version="$(python3 "$repo_root/dsa/guest/framework/framework_lock.py" version "$android")"
 name="default-app-$part-$android-$version"
-echo "looking for $name"
-for run in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow framework.yml --branch develop \
+# A fork may take the artifact from the project's repository, and from any framework version
+# of it when that repository has not built the current one yet.
+repo="${DSA_DOCUMENTS_UI_REPO:-$GITHUB_REPOSITORY}"
+echo "looking for $name (or another $part build of $android) in $repo"
+for run in $(gh run list --repo "$repo" --workflow framework.yml --branch develop \
                --limit 30 --json databaseId --jq '.[].databaseId'); do
-  gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$name" \
-    --jq '.artifacts[] | select(.expired | not) | .id' | grep -q . || continue
-  echo "run $run has it"
+  found="$(gh api "repos/$repo/actions/runs/$run/artifacts" \
+    --jq ".artifacts[] | select(.expired | not) | select(.name == \"$name\" or (.name | startswith(\"default-app-$part-$android-\"))) | .name" | head -n1)"
+  [ -n "$found" ] || continue
+  echo "run $run has it: $found"
   mkdir -p "$out"
-  gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$out"
+  gh run download "$run" --repo "$repo" --name "$found" --dir "$out"
   ls -l "$out"
   exit 0
 done
