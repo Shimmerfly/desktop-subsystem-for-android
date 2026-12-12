@@ -1,0 +1,74 @@
+# Builds the guest kernel for Apple silicon (Image, arm64) with KernelSU built in, from the
+# same source tag and the same patch series the shipped image uses, so it can replace the
+# image's Image file as is.
+name: KernelSU kernel (arm64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ ci/ksu-kernel ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ksu-kernel-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Image, arm64, KernelSU built in
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the kernel's build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gcc-aarch64-linux-gnu bc bison flex libssl-dev libelf-dev git
+
+      - name: Fetch the kernel at the image's tag and apply DSA's patches
+        run: |
+          tag="$(tr -d '[:space:]' < dsa/kernel/wsl-kernel.tag)"
+          echo "tag=$tag" >> "$GITHUB_ENV"
+          src="$RUNNER_TEMP/kernel"
+          mkdir -p "$src"
+          git -C "$src" init -q
+          git -C "$src" fetch -q --depth 1 https://github.com/microsoft/WSL2-Linux-Kernel tag "$tag"
+          git -C "$src" checkout -q FETCH_HEAD
+          echo "kernel_src=$src" >> "$GITHUB_ENV"
+          bash dsa/kernel/apply-patches.sh --reset "$src"
+
+      - name: Add KernelSU (latest main) to the kernel tree
+        run: |
+          git clone -q --depth 1 --branch main https://github.com/tiann/KernelSU "$kernel_src/KernelSU"
+          echo "ksu_commit=$(git -C "$kernel_src/KernelSU" rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          ln -sfn "$kernel_src/KernelSU/kernel" "$kernel_src/drivers/kernelsu"
+          grep -q kernelsu "$kernel_src/drivers/Makefile" \
+            || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$kernel_src/drivers/Makefile"
+          grep -q 'drivers/kernelsu/Kconfig' "$kernel_src/drivers/Kconfig" \
+            || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' "$kernel_src/drivers/Kconfig"
+
+      - name: Build the arm64 kernel with KernelSU built in
+        run: |
+          cat > "$RUNNER_TEMP/ksu.config" <<'EOF'
+          CONFIG_KSU=y
+          CONFIG_KPROBES=y
+          CONFIG_EXT4_FS=y
+          CONFIG_KALLSYMS_ALL=y
+          EOF
+          DSA_KERNEL_SRC="$kernel_src" \
+          DSA_KERNEL_EXTRA_CONFIG="$RUNNER_TEMP/ksu.config" \
+          DSA_KERNEL_OUT="$RUNNER_TEMP/out" \
+            bash dsa/kernel/build.sh --arch arm64
+
+      - name: Keep the kernel, its configuration and the KernelSU version
+        uses: actions/upload-artifact@v4
+        with:
+          name: Image-ksu-arm64-${{ env.tag }}-${{ env.ksu_commit }}
+          path: |
+            ${{ runner.temp }}/out/Image-*
+            ${{ runner.temp }}/out/config-*
+          if-no-files-found: error
