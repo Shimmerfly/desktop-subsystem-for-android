@@ -6289,6 +6289,11 @@ def default_apps_problems(names, read, records, android):
         wanted = default_app_provenance(app, android)
         record = recorded.get(app["name"])
         if record is None:
+            allowed_missing = [name.strip() for name in os.environ.get("DSA_ALLOW_MISSING_DEFAULT_APPS", "").split(",") if name.strip()]
+            if "*" in allowed_missing or app["name"] in allowed_missing:
+                # A fork without the AOSP tree keeps the build's own app, which the image does
+                # not claim to have built.
+                continue
             problems.append(f"image.json does not say what the {label} app was built from")
         elif {key: record.get(key) for key in wanted} != wanted:
             problems.append(f"the {label} app was built from another source or other patches than dsa/apps has now")

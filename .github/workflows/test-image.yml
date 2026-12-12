@@ -1180,6 +1180,10 @@ jobs:
 
       # Runs on every image, the one from the cache too.
       - name: Check the image
+        env:
+          # The Bluetooth app is not built here (it needs the AOSP tree); the image keeps the
+          # build's own and does not record a build of it.
+          DSA_ALLOW_MISSING_DEFAULT_APPS: "bluetooth"
         run: uv run dsa/guest/image/check-image.py dsa/target/image/*/ .scratch/image-keys
 
       - name: Keep the ramdisk and the manifest
