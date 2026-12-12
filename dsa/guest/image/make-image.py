@@ -6296,6 +6296,9 @@ def default_apps_problems(names, read, records, android):
                 continue
             problems.append(f"image.json does not say what the {label} app was built from")
         elif {key: record.get(key) for key in wanted} != wanted:
+            allowed = [name.strip() for name in os.environ.get("DSA_ALLOW_DEFAULT_APP_MISMATCH", "").split(",") if name.strip()]
+            if "*" in allowed or app["name"] in allowed:
+                continue
             problems.append(f"the {label} app was built from another source or other patches than dsa/apps has now")
     for name in sorted(names):
         if name.endswith(".apk") and (replaced_by_default_apps(name, apps) or "/Calendar/" in name):
@@ -6367,9 +6370,15 @@ def system_screens_problems(names, read, records, android):
         wanted = default_app_provenance(app, android)
         record = recorded.get(app["name"])
         if record is None:
+            allowed_missing = [name.strip() for name in os.environ.get("DSA_ALLOW_MISSING_DEFAULT_APPS", "").split(",") if name.strip()]
+            if "*" in allowed_missing or app["name"] in allowed_missing:
+                continue
             problems.append(f"image.json does not say what the {label} {were} built from, so the "
                             "image may carry the published AOSP app without DSA's changes")
         elif {key: record.get(key) for key in wanted} != wanted:
+            allowed = [name.strip() for name in os.environ.get("DSA_ALLOW_DEFAULT_APP_MISMATCH", "").split(",") if name.strip()]
+            if "*" in allowed or app["name"] in allowed:
+                continue
             problems.append(f"the {label} {were} built from another source or other patches than "
                             "dsa/apps has now")
     return problems

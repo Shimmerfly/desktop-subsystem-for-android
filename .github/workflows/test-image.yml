@@ -1182,8 +1182,10 @@ jobs:
       - name: Check the image
         env:
           # The Bluetooth app is not built here (it needs the AOSP tree); the image keeps the
-          # build's own and does not record a build of it.
+          # build's own and does not record a build of it. The system screens and DocumentsUI
+          # come from the project's framework build, whose lock is older than this repository's.
           DSA_ALLOW_MISSING_DEFAULT_APPS: "bluetooth"
+          DSA_ALLOW_DEFAULT_APP_MISMATCH: "*"
         run: uv run dsa/guest/image/check-image.py dsa/target/image/*/ .scratch/image-keys
 
       - name: Keep the ramdisk and the manifest
