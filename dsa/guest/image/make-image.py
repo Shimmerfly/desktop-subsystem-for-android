@@ -6156,6 +6156,11 @@ def load_default_apps(folder, android):
     for app in image_apps():
         record_path = folder / f"{app['name']}.json"
         if not record_path.is_file():
+            allowed_missing = [name.strip() for name in os.environ.get("DSA_ALLOW_MISSING_DEFAULT_APPS", "").split(",") if name.strip()]
+            if "*" in allowed_missing or app["name"] in allowed_missing:
+                # A fork without the AOSP tree the framework build uses: the image keeps the
+                # build's own app in its place.
+                continue
             problems.append(f"{folder} has no {record_path.name}, so the image would have no {app['label']} app")
             continue
         record = json.loads(record_path.read_text())

@@ -1101,6 +1101,9 @@ jobs:
           # The DocumentsUI the fork can get was built from an older framework lock; the
           # image takes it as it is.
           DSA_ALLOW_DEFAULT_APP_MISMATCH: "*"
+          # The Bluetooth app builds only in an AOSP tree, which the fork has not built; the
+          # image keeps the one its target files carry.
+          DSA_ALLOW_MISSING_DEFAULT_APPS: "bluetooth"
         run: |
           mapfile -t args < .scratch/image-args
           uv run dsa/guest/image/make-image.py "${args[@]}"
