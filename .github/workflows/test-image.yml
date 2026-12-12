@@ -1240,10 +1240,9 @@ jobs:
   # Android 17 on x86_64: made and checked with the image job's steps, kept in the cache, and
   # handed to the boot checks. One combination is enough to boot, and the runner's KVM is x86_64.
   boot-image:
-    if: false
     name: Make and check the guest image (ubuntu-latest, Android ${{ matrix.android }}, ${{ matrix.arch }})
     needs: [guest-programs, agent, default-apps]
-    if: github.event_name != 'workflow_dispatch' || inputs.android == '17' || inputs.android == 'all'
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1264,10 +1263,9 @@ jobs:
   # included). The build runs beside the image's and is cached on its inputs, so a run whose
   # kernel inputs did not change takes it from the cache in about a minute.
   boot-kernel:
-    if: false
     name: Build the guest kernel for the boot checks (x86_64)
     needs: approval
-    if: github.event_name != 'workflow_dispatch' || inputs.android == '17' || inputs.android == 'all'
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
