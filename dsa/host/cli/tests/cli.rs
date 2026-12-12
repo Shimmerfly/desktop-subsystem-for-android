@@ -776,6 +776,12 @@ impl UserAndroid for Updated {
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+    fn captured(
+        &self,
+        _: &dsa_host_core::input::CaptureInput,
+    ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
+        Ok(())
+    }
     fn share_clipboard(&self, _: bool) {}
     fn host_clipboard(&self, _: String) {}
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
@@ -1096,10 +1102,10 @@ fn fr5_dsa_tap_presses_and_releases_in_the_apps_task_through_the_local_api() {
         "{}",
         stdout(&output)
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while android.pointers.lock().unwrap().len() < 2 && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    // The fake Android rings its bell as it takes each pointer event.
+    android.wait_until(Duration::from_secs(10), |android| {
+        (android.pointers.lock().unwrap().len() >= 2).then_some(())
+    });
     let pointers = android.pointers.lock().unwrap().clone();
     assert_eq!(pointers.len(), 2, "{pointers:?}");
     assert_eq!(pointers[0].task_id, 5);
@@ -1115,6 +1121,95 @@ fn fr5_dsa_tap_presses_and_releases_in_the_apps_task_through_the_local_api() {
     let missing = dsa(&endpoint, "tap com.example.none 1 1");
     assert_eq!(missing.status.code(), Some(1));
     assert!(stderr(&missing).contains("no task"), "{}", stderr(&missing));
+}
+
+#[test]
+fn fr44_dsa_key_names_the_app_the_keys_and_the_hold() {
+    use dsa_host_core::keys::keycode;
+    let key = parse(&args("key com.example.game Ctrl+C W --hold 250 --json")).unwrap();
+    assert_eq!(key.command, Cmd::Key);
+    assert!(key.json);
+    let press = key.key.expect("the keys to press");
+    assert_eq!(press.package, "com.example.game");
+    assert_eq!(
+        press.key_codes,
+        vec![
+            keycode::CTRL_LEFT,
+            keycode::letter('c').unwrap(),
+            keycode::letter('w').unwrap()
+        ]
+    );
+    assert_eq!(press.hold_ms, 250);
+    // The minus key is a key's name, not an option.
+    let minus = parse(&args("key com.example.game -")).unwrap();
+    assert_eq!(minus.key.unwrap().key_codes, vec![keycode::MINUS]);
+    for wrong in [
+        "key",
+        "key com.example.game",
+        "key com.example.game Jump",
+        "key com.example.game W --hold",
+        "key com.example.game W --hold later",
+        "keymap list --hold 5",
+    ] {
+        assert!(parse(&args(wrong)).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn fr44_dsa_key_presses_in_the_apps_window_and_is_refused_without_one() {
+    use dsa_host_core::host_api_conformance::{fake_window_manager, sample_task};
+    use dsa_host_core::keys::{keycode, KeysOutcome, PressedKeys};
+    use dsa_host_core::tasks::TaskEvent;
+    let ((listener, mut connector, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    assert!(dsa(&endpoint, "start").status.success());
+    let android = androids.of(&user).unwrap();
+    let mut focused = sample_task(5, "Focused");
+    focused.focused = true;
+    android.publish(TaskEvent::Updated(focused));
+    android.publish(TaskEvent::Updated(sample_task(9, "Newest")));
+
+    // No window manager runs: the app has no open window.
+    let unshown = dsa(&endpoint, "key com.example.app W");
+    assert_eq!(unshown.status.code(), Some(1));
+    assert!(
+        stderr(&unshown).contains("no window manager"),
+        "{}",
+        stderr(&unshown)
+    );
+    fake_window_manager(
+        &mut *connector,
+        Some(KeysOutcome::Pressed(PressedKeys {
+            mapped: 1,
+            key_events: 0,
+        })),
+    );
+    let output = dsa(&endpoint, "key com.example.app W --hold 100");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "Pressed W in com.example.app for 100 ms, and released: 1 through the key map, 0 as \
+         key events"
+    );
+    // The answer came after the release.
+    let given: Vec<(i32, Vec<u32>, bool)> = android
+        .window_keys
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(keys, _)| (keys.task_id, keys.key_codes.clone(), keys.down))
+        .collect();
+    let w = keycode::letter('w').unwrap();
+    assert_eq!(given, vec![(5, vec![w], true), (5, vec![w], false)]);
+
+    let missing = dsa(&endpoint, "key com.example.none W");
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        stderr(&missing).contains("com.example.none has no open window"),
+        "{}",
+        stderr(&missing)
+    );
 }
 
 #[test]
@@ -1279,6 +1374,7 @@ fn pr3_the_settings_show_the_vulkan_driver_and_what_the_renderer_runs_on() {
     use dsa_host_core::graphics_state::GraphicsState;
     use dsa_host_core::host_api::SettingsReport;
     let report = SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings {
             vulkan_driver: "dozen".into(),
             ..Default::default()
@@ -1289,6 +1385,8 @@ fn pr3_the_settings_show_the_vulkan_driver_and_what_the_renderer_runs_on() {
         touch_gestures: Default::default(),
         graphics: GraphicsState::LayeredOnCpu("Microsoft Basic Render Driver".into()),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
+        root_approver_unrecorded: false,
         imported_certificates: Vec::new(),
     };
     let json = dsa_cli::settings_json(&report);
@@ -1471,6 +1569,7 @@ fn fr28_the_settings_list_the_root_certificates_found_and_where() {
     use dsa_host_core::host_api::SettingsReport;
     use dsa_host_core::host_certificates::ImportedCertificate;
     let report = SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings::default(),
         facts: Default::default(),
         network: None,
@@ -1478,6 +1577,8 @@ fn fr28_the_settings_list_the_root_certificates_found_and_where() {
         touch_gestures: Default::default(),
         graphics: Default::default(),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
+        root_approver_unrecorded: false,
         imported_certificates: vec![ImportedCertificate {
             subject: "CN=Filter Root, O=Example Filter".into(),
             issuer: "CN=Filter Root, O=Example Filter".into(),
@@ -1509,6 +1610,7 @@ fn fr5_the_touch_gestures_line_says_why_it_cannot_be_used_and_is_hidden_without_
     use dsa_host_core::host_api::SettingsReport;
     use dsa_host_core::touch_gestures::TouchGesturesState;
     let report = |state: TouchGesturesState| SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings::default(),
         facts: Default::default(),
         network: None,
@@ -1516,6 +1618,8 @@ fn fr5_the_touch_gestures_line_says_why_it_cannot_be_used_and_is_hidden_without_
         touch_gestures: state,
         graphics: Default::default(),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
+        root_approver_unrecorded: false,
         imported_certificates: Vec::new(),
     };
     let line = |report: &SettingsReport| {
@@ -3918,6 +4022,7 @@ fn fr30_dsa_app_window_is_parsed() {
             fullscreen: None,
             immersive: None,
             below_title_bar: None,
+            title_bar_contract: None,
             keep_focus: None,
             top_edge_reveal: None,
         })
@@ -3934,6 +4039,7 @@ fn fr30_dsa_app_window_is_parsed() {
             fullscreen: None,
             immersive: None,
             below_title_bar: None,
+            title_bar_contract: None,
             keep_focus: None,
             top_edge_reveal: None,
         })
@@ -4017,6 +4123,7 @@ fn fr4_dsa_app_window_dpi_scaling_is_parsed() {
                 fullscreen: None,
                 immersive: None,
                 below_title_bar: None,
+                title_bar_contract: None,
                 keep_focus: None,
                 top_edge_reveal: None,
             })
@@ -4037,6 +4144,7 @@ fn fr4_dsa_app_window_dpi_scaling_is_parsed() {
             fullscreen: None,
             immersive: None,
             below_title_bar: None,
+            title_bar_contract: None,
             keep_focus: None,
             top_edge_reveal: None,
         })
@@ -4105,6 +4213,7 @@ fn fr30_app_window_sets_and_shows_the_below_title_bar_switch() {
             fullscreen: None,
             immersive: None,
             below_title_bar: Some(true),
+            title_bar_contract: None,
             keep_focus: None,
             top_edge_reveal: None,
         })
@@ -4150,6 +4259,88 @@ fn fr30_app_window_sets_and_shows_the_below_title_bar_switch() {
 }
 
 #[test]
+fn fr30_app_window_sets_and_shows_the_title_bar_contract_switch() {
+    use dsa_cli::AppWindowAction;
+    assert_eq!(
+        parse(&args(
+            "app-window org.mozilla.firefox --title-bar-contract off"
+        ))
+        .unwrap()
+        .app_window,
+        Some(AppWindowAction::Set {
+            package: "org.mozilla.firefox".into(),
+            fixed_size: None,
+            start_size: None,
+            dpi_scaling: None,
+            fullscreen: None,
+            immersive: None,
+            below_title_bar: None,
+            title_bar_contract: Some(false),
+            keep_focus: None,
+            top_edge_reveal: None,
+        })
+    );
+    assert!(parse(&args(
+        "app-window org.mozilla.firefox --title-bar-contract maybe"
+    ))
+    .is_err());
+    assert!(parse(&args("app-window --title-bar-contract on")).is_err());
+
+    let ((listener, _, _), endpoint) = local_pair();
+    let _service = settings_service(listener);
+    // On for Firefox and Chrome by the built-in list, off for any other app, and the list is
+    // shown.
+    let firefox = json_of(&dsa(&endpoint, "app-window org.mozilla.firefox --json"));
+    assert_eq!(firefox["apps"][0]["title_bar_contract"], true);
+    assert_eq!(
+        firefox["title_bar_contract_by_default"],
+        serde_json::json!(dsa_host_core::app_windows::TITLE_BAR_CONTRACT_BY_DEFAULT)
+    );
+    let listed = firefox["title_bar_contract_by_default"].as_array().unwrap();
+    assert!(listed.contains(&serde_json::json!("org.mozilla.firefox")));
+    assert!(listed.contains(&serde_json::json!("com.android.chrome")));
+    let chrome = json_of(&dsa(&endpoint, "app-window com.android.chrome --json"));
+    assert_eq!(chrome["apps"][0]["title_bar_contract"], true);
+    let notes = json_of(&dsa(&endpoint, "app-window com.example.notes --json"));
+    assert_eq!(notes["apps"][0]["title_bar_contract"], false);
+    // Turned off for Firefox, the choice is stored and read back, and the app's other settings
+    // stay.
+    let off = json_of(&dsa(
+        &endpoint,
+        "app-window org.mozilla.firefox --title-bar-contract off --fixed-size on --json",
+    ));
+    assert_eq!(off["apps"][0]["title_bar_contract"], false);
+    assert_eq!(off["apps"][0]["fixed_size"], true);
+    let kept = json_of(&dsa(
+        &endpoint,
+        "app-window org.mozilla.firefox --fixed-size off --json",
+    ));
+    assert_eq!(kept["apps"][0]["title_bar_contract"], false);
+    let output = dsa(&endpoint, "app-window org.mozilla.firefox");
+    assert_eq!(
+        stdout(&output).trim(),
+        "org.mozilla.firefox: resizable, opens at the size Android gives it, scales its own way \
+         on another monitor, keeps its top bar below the title bar"
+    );
+    // Turned on again, Firefox is back at the list's choice and has no entry.
+    let on = json_of(&dsa(
+        &endpoint,
+        "app-window org.mozilla.firefox --title-bar-contract on --json",
+    ));
+    assert_eq!(on["apps"][0]["title_bar_contract"], true);
+    let listed = json_of(&dsa(&endpoint, "app-window --json"));
+    assert_eq!(listed["apps"], serde_json::json!([]));
+    // Another app turned on is an entry of its own.
+    let browser = json_of(&dsa(
+        &endpoint,
+        "app-window org.example.browser --title-bar-contract on --json",
+    ));
+    assert_eq!(browser["apps"][0]["title_bar_contract"], true);
+    let output = dsa(&endpoint, "app-window org.example.browser");
+    assert!(stdout(&output).contains("draws its top bar in the title bar"));
+}
+
+#[test]
 fn fr44_app_window_and_games_parse_the_keep_focus_switch() {
     use dsa_cli::{AppWindowAction, GamesAction};
     assert_eq!(
@@ -4164,6 +4355,7 @@ fn fr44_app_window_and_games_parse_the_keep_focus_switch() {
             fullscreen: None,
             immersive: None,
             below_title_bar: None,
+            title_bar_contract: None,
             keep_focus: Some(true),
             top_edge_reveal: None,
         })
@@ -4238,6 +4430,10 @@ fn fr44_games_parses_add_remove_addable_and_watch() {
 fn fr44_dsa_games_lists_only_games_and_the_apps_added_until_removed() {
     let ((listener, _, _), endpoint) = local_pair();
     let _service = settings_service(listener);
+    // The service knows the installed apps once Android has said which; dsa apps list starts
+    // the fake Android, which then reports them.
+    let apps = dsa(&endpoint, "apps list --json");
+    assert!(apps.status.success(), "{}", stderr(&apps));
     // No installed app of the fake Android is a game, so the list starts empty, and Add app
     // offers every installed app.
     let list = json_of(&dsa(&endpoint, "games --json"));
@@ -4398,6 +4594,7 @@ fn fr30_an_apps_full_screen_choice_wins_over_the_default() {
             fullscreen: Some(FullScreenPlace::Window),
             immersive: Some(FullScreenPlace::Screen),
             below_title_bar: None,
+            title_bar_contract: None,
             keep_focus: None,
             top_edge_reveal: None,
         })
@@ -4456,6 +4653,7 @@ fn fr30_the_top_edge_reveal_is_off_by_default_and_each_app_can_override_it() {
             fullscreen: None,
             immersive: None,
             below_title_bar: None,
+            title_bar_contract: None,
             keep_focus: None,
             top_edge_reveal: Some(Some(true)),
         })
@@ -4595,6 +4793,7 @@ fn fr29_android_files_open_as_a_dav_location_on_linux() {
 fn fr15_settings_say_where_program_updates_come_from() {
     use dsa_host_core::host_api::{ServiceFacts, SettingsReport};
     let report = SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings::default(),
         facts: ServiceFacts {
             version: "0.0.9".into(),
@@ -4609,6 +4808,8 @@ fn fr15_settings_say_where_program_updates_come_from() {
         touch_gestures: Default::default(),
         graphics: Default::default(),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
+        root_approver_unrecorded: false,
         imported_certificates: Vec::new(),
     };
     let text = dsa_cli::describe_settings(&report);
@@ -5008,6 +5209,7 @@ fn fr43_dsa_stores_install_names_one_of_three_stores() {
         ("onestore", "onestore"),
         ("Aurora", "aurora"),
         ("fdroid", "fdroid"),
+        ("microG", "microg"),
     ] {
         let install = parse(&args(&format!("stores install {name} --progress --json"))).unwrap();
         assert_eq!(install.command, Cmd::StoresInstall);
@@ -5028,14 +5230,101 @@ fn fr43_dsa_stores_json_lists_every_store_with_its_state() {
         version_name: "4.8.4".into(),
         ..Default::default()
     };
-    let json = dsa_cli::stores_json(&alt_stores::states(&[app]));
+    let json = dsa_cli::stores_json(&dsa_cli::store_rows(
+        &[app],
+        true,
+        false,
+        &alt_stores::PlayPackages::default(),
+    ));
     let stores = json["stores"].as_array().unwrap();
     let ids: Vec<&str> = stores.iter().map(|s| s["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["onestore", "aurora", "fdroid"]);
+    assert_eq!(ids, ["onestore", "aurora", "fdroid", "microg"]);
     assert_eq!(stores[0]["installed"], false);
     assert_eq!(stores[1]["installed"], true);
     assert_eq!(stores[1]["version"], "4.8.4");
     assert_eq!(stores[2]["package"], "org.fdroid.fdroid");
+    assert_eq!(stores[3]["package"], "com.google.android.gms");
+    assert_eq!(stores[3]["homepage"], "https://microg.org/");
+    for store in stores {
+        assert!(store["blocked_by"].is_null(), "{store}");
+    }
+}
+
+#[test]
+fn fr43_microg_and_google_play_exclude_each_other() {
+    use dsa_host_core::alt_stores;
+    // Google Play installed: microG's row says so, with the reason, and the app stores do not.
+    let rows = dsa_cli::store_rows(&[], true, true, &alt_stores::PlayPackages::default());
+    let json = dsa_cli::stores_json(&rows);
+    let stores = json["stores"].as_array().unwrap();
+    assert_eq!(stores[3]["id"], "microg");
+    assert_eq!(stores[3]["blocked_by"], "google_play");
+    assert!(stores[3]["blocked_reason"]
+        .as_str()
+        .unwrap()
+        .contains("Google Play is installed"));
+    for store in &stores[..3] {
+        assert!(store["blocked_by"].is_null(), "{store}");
+    }
+    let text = dsa_cli::describe_stores(&rows);
+    assert!(
+        text.contains("cannot be installed now: Google Play is installed"),
+        "{text}"
+    );
+    // microG installed: Google Play's status says why it cannot be installed.
+    let status = dsa_host_core::host_api::GappsStatus {
+        package: None,
+        guest: None,
+        restart_needed: false,
+        reinstall_needed: false,
+        services_update_needed: false,
+    };
+    let json = dsa_cli::gapps_json(
+        &status,
+        Some(alt_stores::Block::Exclusion(
+            alt_stores::Exclusion::MicrogInstalled,
+        )),
+    );
+    assert_eq!(json["blocked_by"], "microg");
+    assert!(json["blocked_reason"]
+        .as_str()
+        .unwrap()
+        .contains("microG is installed"));
+    assert!(dsa_cli::gapps_json(&status, None)["blocked_by"].is_null());
+}
+
+#[test]
+fn fr45_the_organization_lock_is_shown_before_the_microg_exclusion() {
+    use dsa_host_core::alt_stores;
+    // The policy forbids the alternative stores and microG while Google Play is installed:
+    // every row, microG's included, names the organization, not Google Play.
+    let rows = dsa_cli::store_rows(&[], false, true, &alt_stores::PlayPackages::default());
+    let json = dsa_cli::stores_json(&rows);
+    let stores = json["stores"].as_array().unwrap();
+    assert_eq!(stores.len(), 4);
+    for store in stores {
+        assert_eq!(store["blocked_by"], "organization", "{store}");
+        assert!(store["blocked_reason"]
+            .as_str()
+            .unwrap()
+            .contains("managed by your organization"));
+    }
+    let text = dsa_cli::describe_stores(&rows);
+    assert!(!text.contains("Google Play is installed"), "{text}");
+    // Google Play locked while microG is installed: the organization is named.
+    let status = dsa_host_core::host_api::GappsStatus {
+        package: None,
+        guest: None,
+        restart_needed: false,
+        reinstall_needed: false,
+        services_update_needed: false,
+    };
+    let json = dsa_cli::gapps_json(&status, Some(alt_stores::Block::OrganizationGooglePlay));
+    assert_eq!(json["blocked_by"], "organization");
+    assert!(json["blocked_reason"]
+        .as_str()
+        .unwrap()
+        .contains("google-play"));
 }
 
 /// LiteGapps' file host, from memory: one x86_64 build for API level 36.
@@ -5225,6 +5514,7 @@ fn fr15_dsa_settings_chooses_whether_to_take_prereleases() {
 
     use dsa_host_core::host_api::{ServiceFacts, SettingsReport};
     let report = |prereleases: bool, available: bool| SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings {
             prerelease_updates: prereleases,
             ..Default::default()
@@ -5240,6 +5530,8 @@ fn fr15_dsa_settings_chooses_whether_to_take_prereleases() {
         touch_gestures: Default::default(),
         graphics: Default::default(),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
+        root_approver_unrecorded: false,
         imported_certificates: Vec::new(),
     };
     let channel_line = |report: &SettingsReport| {
@@ -5264,6 +5556,7 @@ fn fr15_dsa_settings_chooses_whether_to_take_prereleases() {
 fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
     use dsa_host_core::host_api::{ServiceFacts, SettingsReport};
     let report = SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings {
             root_elevation: true,
             ..Default::default()
@@ -5274,6 +5567,8 @@ fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
         touch_gestures: Default::default(),
         graphics: Default::default(),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
+        root_approver_unrecorded: false,
         imported_certificates: Vec::new(),
     };
     assert_eq!(dsa_cli::settings_json(&report)["root_elevation"], true);
@@ -5299,4 +5594,134 @@ fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
             .expect("a root line");
         assert!(root.starts_with(&format!("Root: {level}")), "{root}");
     }
+}
+
+#[test]
+fn fr35_dsa_settings_says_when_polkit_does_not_record_the_approver() {
+    use dsa_host_core::host_api::SettingsReport;
+    use dsa_host_core::ui_text::root_approval::POLKIT_INFO_COMMAND;
+    let report = |unrecorded: bool| SettingsReport {
+        install: Default::default(),
+        settings: dsa_host_core::settings::Settings::default(),
+        facts: Default::default(),
+        network: None,
+        adb_auto_connect_state: Default::default(),
+        touch_gestures: Default::default(),
+        graphics: Default::default(),
+        adb_shell_root: String::new(),
+        root_approval: "admin".into(),
+        root_approver_unrecorded: unrecorded,
+        imported_certificates: Vec::new(),
+    };
+    // The notice comes right under the root approval line, with the command that turns the
+    // record on.
+    let text = dsa_cli::describe_settings(&report(true));
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("Root approval:"))
+        .expect("a root approval line");
+    assert!(lines[at + 1].contains("polkit"), "{text}");
+    assert!(lines[at + 1].contains(POLKIT_INFO_COMMAND), "{text}");
+    assert_eq!(
+        dsa_cli::settings_json(&report(true))["root_approver_unrecorded"],
+        true
+    );
+    // A polkit that records it, and every other host, says nothing about it.
+    let text = dsa_cli::describe_settings(&report(false));
+    assert!(!text.contains(POLKIT_INFO_COMMAND), "{text}");
+    assert_eq!(
+        dsa_cli::settings_json(&report(false))["root_approver_unrecorded"],
+        false
+    );
+}
+
+#[test]
+fn fr35_dsa_settings_names_the_approval_mode_in_one_plain_sentence() {
+    use dsa_host_core::host_api::SettingsReport;
+    for mode in ["admin", "owner"] {
+        let report = SettingsReport {
+            install: Default::default(),
+            settings: dsa_host_core::settings::Settings::default(),
+            facts: Default::default(),
+            network: None,
+            adb_auto_connect_state: Default::default(),
+            touch_gestures: Default::default(),
+            graphics: Default::default(),
+            adb_shell_root: String::new(),
+            root_approval: mode.into(),
+            root_approver_unrecorded: false,
+            imported_certificates: Vec::new(),
+        };
+        let text = dsa_cli::describe_settings(&report);
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("Root approval:"))
+            .expect("a root approval line");
+        assert!(line.contains(mode), "{line}");
+        assert!(!line.contains("  "), "a run of spaces in: {line}");
+    }
+}
+
+#[test]
+fn fr45_dsa_settings_sets_the_install_policy_and_refuses_what_the_organization_manages() {
+    use dsa_cli::Change;
+    use dsa_host_core::host_api::{HostApiService, ServiceFacts};
+    use dsa_host_core::install_policy::Mode;
+    use dsa_host_core::org_policy::{ManagedSettings, OrgPolicy, OrganizationPolicy};
+    use dsa_host_core::settings::MemorySettings;
+    assert_eq!(
+        parse(&args("settings set install-policy no-sideload"))
+            .unwrap()
+            .change,
+        Some(Change::InstallPolicy(Mode::NoSideload))
+    );
+    assert!(parse(&args("settings set install-policy closed")).is_err());
+    assert!(parse(&args("settings set install-allowlist-add nothex")).is_err());
+
+    let policy = OrganizationPolicy::fixed(OrgPolicy {
+        developer_mode: Some(false),
+        ..OrgPolicy::default()
+    });
+    let store = Arc::new(ManagedSettings::new(
+        Arc::new(MemorySettings::default()),
+        policy.clone(),
+    ));
+    let ((listener, _, _), endpoint) = local_pair();
+    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_settings(store, ServiceFacts::default())
+        .with_organization_policy(policy);
+    let _service = RunningService::start_service(listener, service);
+
+    let shown = json_of(&dsa(&endpoint, "settings --json"));
+    assert_eq!(shown["install_policy"], "open");
+    assert_eq!(shown["managed"][0], "developer-mode");
+    assert_eq!(shown["alternative_stores_allowed"], true);
+    // Tightening needs no approval.
+    let tightened = json_of(&dsa(
+        &endpoint,
+        "settings set install-policy no-sideload --json",
+    ));
+    assert_eq!(tightened["install_policy"], "no-sideload");
+    let entry = format!("{} com.example.notes", "ab".repeat(32));
+    // Removing what is not there says so.
+    let missing = dsa_words(
+        &endpoint,
+        &["settings", "set", "install-allowlist-remove", &entry],
+    );
+    assert!(!missing.status.success());
+    // A managed setting is refused with why.
+    let refused = dsa(&endpoint, "settings set developer-mode on");
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("managed by your organization"),
+        "{}",
+        stderr(&refused)
+    );
+    let text = stdout(&dsa(&endpoint, "settings"));
+    assert!(text.contains("Install policy: no-sideload"), "{text}");
+    assert!(
+        text.contains("Developer mode: off (adb port 58526) [managed by your organization]"),
+        "{text}"
+    );
 }

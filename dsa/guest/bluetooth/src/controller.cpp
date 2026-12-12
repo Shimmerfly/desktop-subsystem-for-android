@@ -283,6 +283,8 @@ void Controller::close() {
     sendUse();
 }
 
+void Controller::channelConnected() { sendUse(); }
+
 bool Controller::ready(int64_t nowMs) const {
     return mAdapterKnown || nowMs - mOpenedMs >= kAdapterWaitMs;
 }

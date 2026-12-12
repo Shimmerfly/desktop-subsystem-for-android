@@ -57,6 +57,13 @@ data class InjectedMotion(
     val hscroll: Float = 0f,
     /** MotionEvent.FLAG_*: FLAG_CANCELED on an ACTION_CANCEL, which the framework requires. */
     val flags: Int = 0,
+    /**
+     * AXIS_RELATIVE_X and AXIS_RELATIVE_Y of every pointer: how far a captured mouse moved
+     * since its last event ([PointerCapture]); 0 leaves the axis out, as the framework's input
+     * reader does.
+     */
+    val relativeX: Float = 0f,
+    val relativeY: Float = 0f,
 )
 
 /** What puts a motion or key event into the guest's input, as a real device's would be. */
@@ -69,6 +76,20 @@ interface InputInjector {
 
     /** Dispatches [key] without waiting for an app to handle it. False when refused. */
     fun injectKey(key: InjectedKey): Boolean
+
+    /**
+     * The input device ID of the guest's mouse, a real mouse with wheel axes that the wheel's
+     * scrolls and every captured mouse event name as their device, so an app's
+     * MotionEvent.getDevice() finds a mouse, as on Android; null while the guest has none.
+     */
+    fun mouseDevice(): Int? = null
+
+    /**
+     * The input device ID of the guest's keyboard, a physical alphabetic keyboard that every
+     * key names as its device, so an app's KeyEvent.getDevice() finds a real keyboard; null
+     * while the guest has none.
+     */
+    fun keyboardDevice(): Int? = null
 }
 
 /**
@@ -114,7 +135,9 @@ fun interface KeyMapTouchscreen {
  *   (KEYCODE_BACK) and Forward (KEYCODE_FORWARD) go down and up with the button
  *   ([onNavigationKey]), as the framework's input reader makes them of a real mouse's, and
  *   they never touch what is under the pointer.
- * - The wheel is ACTION_SCROLL with AXIS_VSCROLL and AXIS_HSCROLL at the mouse's position.
+ * - The wheel is ACTION_SCROLL with AXIS_VSCROLL and AXIS_HSCROLL at the mouse's position, in
+ *   notches and the parts of a notch the host gives (half a notch is 0.5), never gathered into
+ *   whole notches. It names the guest's mouse ([InputInjector.mouseDevice]) as its device.
  * - Fingers are SOURCE_TOUCHSCREEN, and a pen is SOURCE_STYLUS. Every finger that is down
  *   goes in each event of the touch: the second finger is ACTION_POINTER_DOWN, a move carries
  *   them all, and lifting all but the last is ACTION_POINTER_UP.
@@ -149,6 +172,9 @@ fun interface KeyMapTouchscreen {
  * - The key map's touches (the host's pointer IDs from [KEY_MAP_POINTERS]) go to the guest's
  *   key map touchscreen ([KeyMapTouchscreen]), a device of their own, so a key map touch can
  *   never block the mouse or a finger, nor they it. Without that device they are fingers.
+ * - A key map contact's move or lift waits until the app has had its press in a frame of its
+ *   own, and its next press until the app has had its lift ([KeyMapPacing], on the display's
+ *   frames from [frames]); the host sends a tap's press and lift together.
  * - A task that ends calls off what is down in it, on every device ([retainTasks]).
  *
  * Positions are relative to the task, and the task's place is where the agent last told
@@ -164,6 +190,11 @@ class PointerInput(
     private val log: Log,
     /** The key map's own touchscreen; null to send the key map's touches as fingers. */
     private val keyMap: KeyMapTouchscreen? = null,
+    /**
+     * The display's frames, on this class's thread, which pace the key map's contacts; null
+     * sends each of their events at once, as where nothing draws.
+     */
+    frames: FrameSource? = null,
     /**
      * A mouse's back or forward button went down or up over task `taskId`: the key code
      * (KEYCODE_BACK or KEYCODE_FORWARD) and whether it is down. Called on this class's thread.
@@ -213,6 +244,9 @@ class PointerInput(
     private val keyMapContacts = HashMap<Int, KeyMapContact>()
     private var keyMapFailing = false
 
+    /** Holds a key map contact's later events back until the app has had its press or lift. */
+    private val keyMapPacing = frames?.let { source -> KeyMapPacing(source) { event, x, y -> touchEvent(event, x, y) } }
+
     /**
      * What the framework took for the one stream every injected pointer event belongs to: the
      * last event it took while pointers are down (with those pointers), and the last hover.
@@ -247,8 +281,13 @@ class PointerInput(
         if (!x.isFinite() || !y.isFinite()) return
         when (event.tool) {
             PointerTool.POINTER_TOOL_MOUSE -> mouse(event, x, y)
-            PointerTool.POINTER_TOOL_TOUCH -> if (!keyMapContact(event, x, y)) {
-                contact(event, x, y, InputDevice.SOURCE_TOUCHSCREEN, TOUCH_DEVICE, MotionEvent.TOOL_TYPE_FINGER)
+            PointerTool.POINTER_TOOL_TOUCH -> {
+                val pacing = keyMapPacing
+                if (pacing != null && isKeyMapPointer(event.pointerId)) {
+                    pacing.handle(event, x, y)
+                } else {
+                    touchEvent(event, x, y)
+                }
             }
             PointerTool.POINTER_TOOL_PEN ->
                 contact(event, x, y, InputDevice.SOURCE_STYLUS, PEN_DEVICE, MotionEvent.TOOL_TYPE_STYLUS)
@@ -258,8 +297,17 @@ class PointerInput(
         }
     }
 
+    /** A touch: a key map contact to its touchscreen, any other (or one it did not take) as a finger. */
+    private fun touchEvent(event: PointerEvent, x: Float, y: Float) {
+        if (!keyMapContact(event, x, y)) {
+            contact(event, x, y, InputDevice.SOURCE_TOUCHSCREEN, TOUCH_DEVICE, MotionEvent.TOOL_TYPE_FINGER)
+        }
+    }
+
     /** Forgets the gestures of every task not in [taskIds], as tasks end. */
     fun retainTasks(taskIds: Set<Int>) {
+        // What a key map contact on a task that ended held back goes nowhere.
+        keyMapPacing?.retainTasks(taskIds)
         // The mouse over a task that ended leaves it: its press is called off and its hover
         // ends, so the framework does not hold the mouse down or hovering where nothing is.
         mouse.taskId?.let { taskId ->
@@ -352,7 +400,8 @@ class PointerInput(
     ) = InjectedMotion(
         action = action,
         source = InputDevice.SOURCE_MOUSE,
-        deviceId = MOUSE_DEVICE,
+        // The wheel comes from the guest's mouse; the rest is the injected stream's.
+        deviceId = if (action == MotionEvent.ACTION_SCROLL) injector.mouseDevice() ?: MOUSE_DEVICE else MOUSE_DEVICE,
         downTime = if (mouse.down) mouse.downTime else injector.now(),
         buttonState = buttons,
         actionButton = actionButton,

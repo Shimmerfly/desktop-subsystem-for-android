@@ -1,11 +1,11 @@
 //! `dsa-gfx.exe`: the graphics renderer process on Windows.
 //!
-//! It dials the window manager that started it (`--window-manager <pipe>`), loads
-//! `gfxstream_backend.dll` on the GPU the window manager's `Start` asks for, and serves the
-//! guest's graphics streams on the Hyper-V sockets of the VM the window manager names. Each
-//! display's frame is copied on the GPU into the texture the window manager hands over (its
-//! NT handle duplicated into this process), and the window manager is told once the copy is
-//! done.
+//! It dials the window manager that started it (`--window-manager <pipe>`), starts the
+//! gfxstream renderer linked into it on the GPU the window manager's `Start` asks for, and
+//! serves the guest's graphics streams on the Hyper-V sockets of the VM the window manager
+//! names. Each display's frame is copied on the GPU into the texture the window manager hands
+//! over (its NT handle duplicated into this process), and the window manager is told once the
+//! copy is done.
 //!
 //! A window manager that stops the renderer, or says the VM it served is gone, ends it at once.
 //! One that ends without a word (it crashed, or was ended from outside) leaves it waiting on
@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::accept_wait::{accept_until_stopped, Hold};
 use dsa_host_core::compositor::{GraphicsRenderer, GraphicsStreamKind};
 use dsa_host_core::loaded_modules::ModuleWatch;
 use dsa_host_core::renderer::{
@@ -29,7 +30,7 @@ use dsa_host_core::renderer::{
 use dsa_protocol::renderer::types::{envelope::Body, FrameDone, FramePath, Note, Start, Started};
 use dsa_protocol::renderer::{decode_body, send};
 use dsa_transport::local::LocalListener;
-use dsa_transport::{Connection, Connector, Listener, TransportError};
+use dsa_transport::{Connection, Connector, Listener, Stop, TransportError};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
 use windows_sys::Win32::System::ProcessStatus::{
     K32EmptyWorkingSet, K32EnumProcessModules, K32GetModuleBaseNameW, K32GetProcessMemoryInfo,
@@ -299,7 +300,10 @@ fn device_costs(adapter: &GfxstreamAdapter) -> Option<String> {
 }
 
 /// Accepts the guest's streams of `kind` on `port` of the VM `vm` names, and serves each
-/// through `renderer` on a thread of its own, for as long as the process runs.
+/// through `renderer` on a thread of its own, for as long as the process runs. A listener that
+/// cannot listen for the VM says so and sleeps until the VM changes, since binding for the same
+/// VM again would fail the same way, or until one of its streams ends, which gives back the
+/// handles and memory a new one needs; so each failure is said once.
 fn serve_port(
     renderer: Arc<GfxstreamAdapter>,
     vm: VmIdSlot,
@@ -315,44 +319,34 @@ fn serve_port(
     let _ = thread::Builder::new()
         .name(format!("dsa-gfx-{port}"))
         .spawn(move || {
-            let mut reported = false;
-            loop {
-                match listener.accept(None) {
-                    Ok(connection) => {
-                        reported = false;
-                        let renderer = Arc::clone(&renderer);
-                        let link = Arc::clone(&link);
-                        let _ = thread::Builder::new()
-                            .name(format!("dsa-gfx-stream-{port}"))
-                            .spawn(move || {
-                                if let Err(why) = renderer.serve_stream(kind, connection) {
-                                    link.note(&format!("a stream on port {port} ended: {why}"));
-                                }
-                            });
-                    }
-                    Err(error) => {
-                        if !reported {
-                            link.note(&format!(
-                                "the guest's graphics streams cannot be taken on port {port}: \
-                                 {error}"
-                            ));
-                            reported = true;
+            let failed = |error: &TransportError| {
+                link.note(&format!(
+                    "the guest's graphics streams cannot be taken on port {port}: {error}"
+                ));
+            };
+            let serve = |connection: Box<dyn Connection>, hold: Hold| {
+                let renderer = Arc::clone(&renderer);
+                let link = Arc::clone(&link);
+                let _ = thread::Builder::new()
+                    .name(format!("dsa-gfx-stream-{port}"))
+                    .spawn(move || {
+                        if let Err(why) = renderer.serve_stream(kind, connection) {
+                            link.note(&format!("a stream on port {port} ended: {why}"));
                         }
-                        // A listener that reports itself closed takes nothing more; any other
-                        // failure is tried again a moment later.
-                        if error == TransportError::Closed {
-                            return;
-                        }
-                        thread::sleep(Duration::from_millis(500));
-                    }
-                }
-            }
+                        drop(hold);
+                    });
+            };
+            // Nothing stops the port before the process ends, which it does when its window
+            // manager does.
+            let _ = accept_until_stopped(&mut listener, &Stop::new(), failed, serve);
         });
 }
 
-/// Runs the renderer for the window manager `args` names. Never returns: the process ends
-/// when its window manager does.
-pub fn run(args: &[String]) -> ! {
+/// Runs the renderer for the window manager `args` names, with `renderer` the gfxstream
+/// renderer linked into this program (`dsa_gfx_sys::linked!`); a program built without it passes
+/// `None`, and its task windows show no frames. Never returns: the process ends when its window
+/// manager does.
+pub fn run(args: &[String], renderer: Option<&'static dsa_gfx_sys::EntryPoints>) -> ! {
     let Some(pipe) = address_from(args) else {
         eprintln!(
             "dsa-gfx is the graphics renderer of Desktop Subsystem for Android; the window \
@@ -435,17 +429,16 @@ pub fn run(args: &[String]) -> ! {
         link.note(&line);
     }
     let request = plan.request.clone().unwrap_or_else(|| request_of(&start));
-    // `GFXSTREAM_BACKEND_PATH` names another backend library, as the renderer's tests do;
-    // otherwise it is the one installed beside this program.
-    let backend = std::env::var_os("GFXSTREAM_BACKEND_PATH")
-        .map(std::path::PathBuf::from)
-        .filter(|path| path.is_file());
-    let adapter = Arc::new(if plan.outcome == DriverOutcome::None {
+    let adapter = Arc::new(match renderer {
         // Nothing to run on: gfxstream would only fail, or settle on a device that cannot
         // take the windows' textures.
-        GfxstreamAdapter::without_backend(plan.reason.clone())
-    } else {
-        GfxstreamAdapter::on_gpu_with(backend, &request, &plan.features)
+        _ if plan.outcome == DriverOutcome::None => {
+            GfxstreamAdapter::without_backend(plan.reason.clone())
+        }
+        Some(renderer) => GfxstreamAdapter::on_gpu_with(renderer, &request, &plan.features),
+        None => GfxstreamAdapter::without_backend(
+            "this dsa-gfx was built without the gfxstream renderer".into(),
+        ),
     });
     if let Some(line) = modules.note("gfxstream started on its device", loaded_modules()) {
         link.note(&line);
@@ -519,6 +512,7 @@ pub fn run(args: &[String]) -> ! {
     if let Err(why) = follow_device_state(
         Arc::clone(&link),
         Box::new(move || (watched.device_losses(), watched.device_generation())),
+        |changed| adapter.on_device_state(changed),
     ) {
         link.note(&format!(
             "the renderer's device state cannot be followed, so the window manager learns of \

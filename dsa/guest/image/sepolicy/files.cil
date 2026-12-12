@@ -22,7 +22,7 @@
 (allow vendor_init dsa_shares_prop (file (read open getattr map)))
 (allow vendor_init dsa_files_prop (file (read open getattr map)))
 
-; The mounts.
+; The mounts, made while the host shares folders and taken away as Android shuts down.
 (type dsa_sharemount)
 (roletype object_r dsa_sharemount)
 (typeattributeset domain (dsa_sharemount))

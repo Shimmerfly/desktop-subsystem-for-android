@@ -20,6 +20,15 @@ use std::path::{Path, PathBuf};
 
 use dsa_host_core::host_paths::HostPaths;
 
+/// `path` as a C string for the system's calls. A path with a NUL in it is not one a system
+/// call can take.
+#[cfg(unix)]
+pub fn c_path(path: &Path) -> std::io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "a path with a NUL"))
+}
+
 /// The folder below each root that is DSA's on Linux.
 const LINUX_DSA: &str = "dsa";
 /// The folder below each root that is DSA's on macOS, as applications name theirs there.

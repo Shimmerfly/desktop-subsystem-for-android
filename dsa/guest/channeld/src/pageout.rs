@@ -453,6 +453,13 @@ impl Pageout {
         Some(if paged_now { due.max(PAGEOUT_GAP) } else { due })
     }
 
+    /// Whether the pageouts of the look at `now` end their batch: no other process falls due
+    /// within [`PAGEOUT_GAP`], the pace at which one that was due but left for the next look is
+    /// taken. The batch is reported to the host once, when it ends.
+    pub fn batch_over(&self, now: Duration) -> bool {
+        self.next_look(now).is_none_or(|wait| wait > PAGEOUT_GAP)
+    }
+
     /// How long `pid` now waits between two pageouts, for the log: longer than the policy's
     /// while it keeps reading back all a pageout takes. `None` for a process not tracked.
     pub fn interval(&self, pid: i32) -> Option<Duration> {
@@ -472,9 +479,12 @@ impl Pageout {
 /// What woke the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wake {
-    /// An app's process started, exited, froze or thawed, or the wait's time is up: every app
-    /// process is looked at ([`Pageout::look`]).
+    /// An app's process started, exited, froze or thawed, or the kernel's events are missing
+    /// and the wait's time is up: every app process is looked at ([`Pageout::look`]).
     Any,
+    /// The wait's time is up with the kernel's events working: nothing happened, but a pageout
+    /// fell due. Every app process is looked at, as for [`Wake::Any`].
+    Due,
     /// Only these processes ran where they were: the CPU stall trigger on each one's group fired
     /// and nothing else happened. Only they are read ([`Pageout::ran`]).
     Ran(Vec<i32>),
@@ -583,6 +593,15 @@ pub struct Status {
 }
 
 impl Status {
+    /// How much of the process's memory a pageout between `self` and `after` took out of RAM,
+    /// in KiB: what went to swap, or what is resident less, whichever says more. What the
+    /// process took for itself meanwhile hides the second and not the first.
+    pub fn paged_out_kb(&self, after: &Status) -> u64 {
+        self.rss_anon_kb
+            .saturating_sub(after.rss_anon_kb)
+            .max(after.swap_kb.saturating_sub(self.swap_kb))
+    }
+
     /// Reads the `Uid`, `RssAnon` and `VmSwap` lines; a line it cannot read stays 0.
     pub fn parse(text: &str) -> Status {
         let mut status = Status::default();
@@ -812,7 +831,12 @@ pub mod system {
                     return None;
                 }
                 if n == 0 {
-                    return Some(super::Wake::Any);
+                    // Without some of the kernel's events, the time being up stands for them.
+                    return Some(if self.degraded {
+                        super::Wake::Any
+                    } else {
+                        super::Wake::Due
+                    });
                 }
                 // The triggers are taken in before the cgroups' events, which may close some.
                 let revents: Vec<libc::c_short> = fds[1..].iter().map(|fd| fd.revents).collect();

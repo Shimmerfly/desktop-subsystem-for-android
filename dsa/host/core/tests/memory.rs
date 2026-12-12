@@ -427,15 +427,15 @@ const WAIT: Duration = Duration::from_secs(10);
 const MIB: u64 = 1024;
 
 #[derive(Clone, Default)]
-struct Guest(Arc<Mutex<Option<BootSecret>>>);
+struct Guest(Arc<dsa_host_core::host_api_conformance::Waited<Option<BootSecret>>>);
 
 impl GuestLauncher for Guest {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
-        *self.0.lock().unwrap() = Some(secret.clone());
+        self.0.set(Some(secret.clone()));
         Ok(())
     }
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
-        *self.0.lock().unwrap() = None;
+        self.0.set(None);
         Ok(())
     }
     fn vm_id(&self) -> Option<String> {
@@ -551,14 +551,10 @@ fn setup() -> Setup {
         .with_memory_wait(WAIT);
     let service = RunningService::start_service(Box::new(api_listener), service);
     session.start();
-    let deadline = Instant::now() + WAIT;
-    let secret = loop {
-        if let Some(secret) = guest.0.lock().unwrap().clone() {
-            break secret;
-        }
-        assert!(Instant::now() < deadline, "the guest was never started");
-        thread::sleep(Duration::from_millis(5));
-    };
+    let secret = guest
+        .0
+        .wait_for(WAIT, |secret| secret.clone())
+        .expect("the guest was never started");
     let mut agent = control.connect(WAIT).expect("the agent connects");
     guest_connect(
         agent.as_mut(),
@@ -595,14 +591,31 @@ fn send(agent: &mut Box<dyn Connection>, body: Body) {
 }
 
 fn wait_for_report(session: &Session) -> GuestMemoryReport {
+    wait_for_report_that(session, "the report never arrived", |_| true)
+}
+
+/// The guest's memory report once one that `wanted` takes has arrived, looking again at each
+/// change the session says its memory report shows.
+fn wait_for_report_that(
+    session: &Session,
+    what: &str,
+    wanted: impl Fn(&GuestMemoryReport) -> bool,
+) -> GuestMemoryReport {
+    let changed = dsa_host_core::queue::Bell::new();
+    session.ring_on_memory_change(&changed);
     let deadline = Instant::now() + WAIT;
-    loop {
-        if let Some(report) = session.guest_memory() {
-            return report;
+    // Rung from before the first look, so a report after it is not missed.
+    let mut seen = 0;
+    let report = loop {
+        if let Some(report) = session.guest_memory().filter(|report| wanted(report)) {
+            break report;
         }
-        assert!(Instant::now() < deadline, "the report never arrived");
-        thread::sleep(Duration::from_millis(5));
-    }
+        assert!(Instant::now() < deadline, "{what}");
+        changed.wait_until(&mut seen, Some(deadline));
+    };
+    // The session lets a closed bell go.
+    changed.close();
+    report
 }
 
 #[test]
@@ -633,15 +646,23 @@ fn nfr2_the_session_works_out_how_fast_memory_goes_back_from_two_reports() {
     let mut next = report();
     next.reported_total_kb += 60 * MIB;
     send(&mut setup.agent, Body::GuestMemory(next));
-    let deadline = Instant::now() + WAIT;
-    let rate = loop {
-        let report = wait_for_report(&setup.session);
-        if let Some(rate) = report.memory.page_reporting.unwrap().reported_kb_per_minute {
-            break rate;
-        }
-        assert!(Instant::now() < deadline, "the second report never arrived");
-        thread::sleep(Duration::from_millis(5));
-    };
+    let report = wait_for_report_that(
+        &setup.session,
+        "the second report never arrived",
+        |report| {
+            report
+                .memory
+                .page_reporting
+                .as_ref()
+                .is_some_and(|reporting| reporting.reported_kb_per_minute.is_some())
+        },
+    );
+    let rate = report
+        .memory
+        .page_reporting
+        .unwrap()
+        .reported_kb_per_minute
+        .unwrap();
     // 60 MiB in a bit over a second: at most 60 MiB a second, well above 0.
     assert!(rate > 0 && rate <= 3600 * MIB, "{rate}");
 }
@@ -1083,13 +1104,15 @@ fn nfr1_the_service_logs_one_memory_line_for_each_running_android() {
 #[test]
 fn nfr1_the_memory_log_ends_as_soon_as_the_service_stops() {
     let setup = setup();
-    let stop = std::sync::atomic::AtomicBool::new(true);
-    // Already stopped: the loop returns at once instead of waiting out its interval.
+    let stop = dsa_transport::Stop::new();
+    stop.stop();
+    // Already stopped: the loop returns at once instead of waiting for a report.
     dsa_host_core::memory::log_memory(
         &OneUser(Arc::clone(&setup.session)),
         &FakeHost::default(),
         "test",
         &stop,
+        &dsa_host_core::queue::Bell::new(),
     );
     setup.session.stop();
     assert!(setup.session.wait_for(SessionState::Stopped, WAIT));
@@ -1320,25 +1343,59 @@ fn nfr2_memory_given_is_the_vms_size_when_the_host_set_it_below_the_online_block
 }
 
 #[test]
-fn nfr2_the_window_manager_gives_memory_back_again_while_no_window_is_shown() {
-    use dsa_host_core::memory::{IDLE_TRIM_DELAY, IDLE_TRIM_REPEAT};
+fn nfr3_the_idle_give_back_runs_on_an_event_and_not_again_without_one() {
+    use dsa_host_core::memory::{IDLE_TRIM_DELAY, LET_GO_TRIM_DELAY};
     let start = Instant::now();
+    let hours = |h: u64| start + Duration::from_secs(h * 3600);
     let mut trim = IdleTrim::new(IDLE_TRIM_DELAY, start);
     assert!(trim.due(start));
-    // What the idle window manager touches meanwhile goes back on the next round, not hours
-    // later.
-    assert!(!trim.due(start + IDLE_TRIM_REPEAT - Duration::from_secs(1)));
-    assert!(trim.due(start + IDLE_TRIM_REPEAT));
-    assert!(!trim.due(start + IDLE_TRIM_REPEAT + Duration::from_secs(1)));
-    assert!(trim.due(start + IDLE_TRIM_REPEAT * 2));
-    // A shown window ends the rounds; closing it starts a new stretch at once.
-    let shown = start + IDLE_TRIM_REPEAT * 2 + Duration::from_secs(10);
-    trim.sync(&[opened(1)], shown);
-    assert!(!trim.due(shown + IDLE_TRIM_REPEAT * 3));
-    let closed = shown + IDLE_TRIM_REPEAT * 3;
-    trim.task_event(Some(&TaskEvent::Removed { task_id: 1 }), closed);
-    assert!(trim.due(closed));
-    assert!(IDLE_TRIM_REPEAT <= Duration::from_secs(5 * 60));
+    // While Android dozes with no window shown, nothing makes it due again, however long the
+    // stretch: the trim has no moment to wake for (once every five minutes, it gave back 13 MiB
+    // of working set the next event faulted back in, and no commit).
+    assert!(!trim.due(hours(1)));
+    assert!(!trim.due(hours(24)));
+    assert_eq!(trim.next_due(hours(24), Some(Duration::ZERO)), None);
+    assert_eq!(trim.next_due(hours(24), None), None);
+
+    // The host runs short of memory: one give-back, at the next look, and then none again.
+    trim.memory_low();
+    assert_eq!(trim.next_due(hours(25), None), Some(start));
+    assert!(trim.due(hours(25)));
+    assert!(!trim.due(hours(25)));
+    assert_eq!(trim.next_due(hours(25), None), None);
+
+    // Something large let go (a widget removed, a video decoder closed): what it freed goes
+    // back once, a few seconds later.
+    trim.let_go(hours(26));
+    assert_eq!(
+        trim.next_due(hours(26), None),
+        Some(hours(26) + LET_GO_TRIM_DELAY)
+    );
+    assert!(trim.spare_due(hours(26) + LET_GO_TRIM_DELAY));
+    assert!(!trim.spare_due(hours(27)));
+    assert!(!trim.due(hours(27)));
+    assert_eq!(trim.next_due(hours(27), None), None);
+
+    // A window shown and closed starts a new idle stretch: its give-back comes at once.
+    trim.sync(&[opened(1)], hours(28));
+    assert!(!trim.due(hours(28)));
+    trim.task_event(Some(&TaskEvent::Removed { task_id: 1 }), hours(29));
+    assert!(trim.due(hours(29)));
+    assert!(!trim.due(hours(30)));
+}
+
+#[test]
+fn nfr2_shown_windows_give_back_spare_memory_when_the_host_runs_short() {
+    use dsa_host_core::memory::IDLE_TRIM_DELAY;
+    let start = Instant::now();
+    let mut trim = IdleTrim::new(IDLE_TRIM_DELAY, start);
+    trim.sync(&[opened(1)], start);
+    assert!(!trim.spare_due(start));
+    let low = start + Duration::from_secs(30);
+    trim.memory_low();
+    assert!(trim.next_due(low, None).is_some_and(|at| at <= low));
+    assert!(trim.spare_due(low));
+    assert!(!trim.spare_due(low + Duration::from_secs(1)));
 }
 
 #[test]
@@ -1371,16 +1428,79 @@ fn nfr2_the_window_manager_gives_back_what_the_last_video_left_while_windows_sta
 }
 
 #[test]
-fn nfr2_shown_windows_that_keep_drawing_still_get_a_give_back_every_round() {
-    use dsa_host_core::memory::{IDLE_TRIM_DELAY, IDLE_TRIM_REPEAT};
+fn nfr3_shown_windows_give_back_on_an_event_and_never_because_time_passed() {
+    use dsa_host_core::memory::{IDLE_TRIM_DELAY, LET_GO_TRIM_DELAY, SETTLED_TRIM_DELAY};
     let start = Instant::now();
+    let hours = |h: u64| start + Duration::from_secs(h * 3600);
     let mut trim = IdleTrim::new(IDLE_TRIM_DELAY, start);
-    trim.sync(&[opened(1)], start);
+    assert!(trim.due(start));
+    // Two windows open and keep drawing (no quiet trim); their start settles once.
+    trim.sync(&[opened(1), opened(2)], start);
     assert!(!trim.spare_due(start));
-    assert!(!trim.spare_due(start + IDLE_TRIM_REPEAT - Duration::from_secs(1)));
-    assert!(trim.spare_due(start + IDLE_TRIM_REPEAT));
-    assert!(!trim.spare_due(start + IDLE_TRIM_REPEAT + Duration::from_secs(1)));
-    assert!(trim.spare_due(start + IDLE_TRIM_REPEAT * 2));
+    assert!(trim.settled_due(start + SETTLED_TRIM_DELAY));
+    // Nothing lets go: no give-back, however long they stay shown, and no moment to wake for
+    // (where the platform rings for a still screen). Once every five minutes, it woke the
+    // window manager and gave back what the windows' next frames touched again.
+    for h in [1, 2, 24] {
+        assert!(!trim.spare_due(hours(h)), "hour {h}");
+        assert!(!trim.due(hours(h)), "hour {h}");
+    }
+    assert_eq!(trim.next_due(hours(24), None), None);
+
+    // A swapchain or a video decoder let go: one give-back, a few seconds later, then none.
+    trim.let_go(hours(25));
+    assert_eq!(
+        trim.next_due(hours(25), None),
+        Some(hours(25) + LET_GO_TRIM_DELAY)
+    );
+    assert!(!trim.spare_due(hours(25)));
+    assert!(trim.spare_due(hours(25) + LET_GO_TRIM_DELAY));
+    assert!(!trim.spare_due(hours(26)));
+    assert_eq!(trim.next_due(hours(26), None), None);
+
+    // The host runs short of memory: one give-back at the next look, then none.
+    trim.memory_low();
+    assert!(trim.spare_due(hours(27)));
+    assert!(!trim.spare_due(hours(28)));
+
+    // One of the windows closes while the other stays shown: what it held goes back once.
+    trim.task_event(Some(&TaskEvent::Removed { task_id: 2 }), hours(29));
+    assert_eq!(
+        trim.next_due(hours(29), None),
+        Some(hours(29) + LET_GO_TRIM_DELAY)
+    );
+    assert!(trim.spare_due(hours(29) + LET_GO_TRIM_DELAY));
+    assert!(!trim.spare_due(hours(30)));
+    assert_eq!(trim.next_due(hours(30), None), None);
+
+    // A sync that no longer lists a window counts as its close.
+    trim.sync(&[opened(1), opened(3)], hours(31));
+    trim.sync(&[opened(1)], hours(32));
+    assert!(trim.spare_due(hours(32) + LET_GO_TRIM_DELAY));
+    assert!(!trim.spare_due(hours(33)));
+
+    // The last window closes: the idle give-back takes it, once, with no second give-back.
+    trim.task_event(Some(&TaskEvent::Removed { task_id: 1 }), hours(34));
+    assert!(trim.due(hours(34)));
+    assert!(!trim.spare_due(hours(34) + LET_GO_TRIM_DELAY));
+    assert_eq!(trim.next_due(hours(35), None), None);
+}
+
+#[test]
+fn nfr3_a_window_closed_while_every_window_is_minimized_gives_back_once() {
+    use dsa_host_core::memory::{IDLE_TRIM_DELAY, LET_GO_TRIM_DELAY};
+    let start = Instant::now();
+    let at = |s: u64| start + Duration::from_secs(s);
+    let mut trim = IdleTrim::new(IDLE_TRIM_DELAY, start);
+    trim.sync(&[opened(1), opened(2)], at(0));
+    trim.windows_shown(false, at(10));
+    assert!(trim.due(at(10)));
+    // The idle give-back ran already, so what the closed window held goes back on its own.
+    trim.task_event(Some(&TaskEvent::Removed { task_id: 2 }), at(20));
+    assert!(!trim.due(at(20)));
+    assert!(trim.spare_due(at(20) + LET_GO_TRIM_DELAY));
+    assert!(!trim.spare_due(at(60)));
+    assert_eq!(trim.next_due(at(60), None), None);
 }
 
 #[test]
@@ -1392,7 +1512,7 @@ fn nfr2_with_no_window_shown_the_idle_give_back_takes_what_a_video_let_go() {
     trim.let_go(start);
     assert!(!trim.spare_due(start + LET_GO_TRIM_DELAY));
     assert!(trim.due(start + LET_GO_TRIM_DELAY));
-    // After it ran, the next one is minutes away: the let-go gets its own.
+    // After it ran, it does not come again by itself: the let-go gets its own.
     let later = start + Duration::from_secs(30);
     trim.let_go(later);
     assert!(trim.spare_due(later + LET_GO_TRIM_DELAY));
@@ -1638,7 +1758,7 @@ fn nfr1_the_renderers_idle_memory_is_logged_by_owner() {
         module_data_kb: 14 * MIB,
         largest_modules: vec![
             ("igvk64.dll".into(), 11 * MIB),
-            ("gfxstream_backend.dll".into(), 3 * MIB / 2),
+            ("dsa-gfx.exe".into(), 3 * MIB / 2),
         ],
         process_heap_use: None,
     };
@@ -1649,7 +1769,7 @@ fn nfr1_the_renderers_idle_memory_is_logged_by_owner() {
          window: private 84 MiB (70 found in private pages); default heap 30; 3 other heaps \
          among what was allocated directly; GPU-mapped 20; thread stacks 2 in 17; allocated \
          directly 18 (largest allocations 16.0, 2.5 MiB); module data 14 (igvk64.dll 11.0, \
-         gfxstream_backend.dll 1.5 MiB)"
+         dsa-gfx.exe 1.5 MiB)"
     );
     // With guests or windows the same breakdown follows whose the GPU memory is.
     let busy = renderer_memory_line(Some(&RendererOwners::default()), &floor, 4, 1);
@@ -2017,25 +2137,19 @@ fn nfr1_each_process_line_says_how_much_of_it_is_the_system_disk_mapped_in_place
 
 #[test]
 fn nfr3_the_trim_knows_when_it_is_next_due_and_waits_for_nothing_else() {
-    use dsa_host_core::memory::{
-        IDLE_TRIM_REPEAT, LET_GO_TRIM_DELAY, QUIET_TRIM_DELAY, SETTLED_TRIM_DELAY,
-    };
+    use dsa_host_core::memory::{LET_GO_TRIM_DELAY, QUIET_TRIM_DELAY, SETTLED_TRIM_DELAY};
     let start = Instant::now();
     let at = |s: u64| start + Duration::from_secs(s);
     let mut trim = IdleTrim::new(Duration::ZERO, start);
-    // Idle from the start: due at once, then once every repeat.
+    // Idle from the start: due at once, and then not until something changes.
     assert_eq!(trim.next_due(start, Some(Duration::ZERO)), Some(start));
     assert!(trim.due(start));
-    assert_eq!(
-        trim.next_due(at(1), Some(Duration::ZERO)),
-        Some(start + IDLE_TRIM_REPEAT)
-    );
+    assert_eq!(trim.next_due(at(1), Some(Duration::ZERO)), None);
 
-    // A window opens: the round of spare give-backs starts at the first look.
+    // A window opens: nothing is due at once.
     trim.sync(&[opened(1)], at(10));
-    assert_eq!(trim.next_due(at(10), Some(Duration::ZERO)), Some(at(10)));
     assert!(!trim.spare_due(at(10)));
-    // Then the earliest is a still screen, if no frame comes.
+    // The earliest is a still screen, if no frame comes.
     assert_eq!(
         trim.next_due(at(10), Some(Duration::ZERO)),
         Some(at(10) + QUIET_TRIM_DELAY)
@@ -2054,10 +2168,9 @@ fn nfr3_the_trim_knows_when_it_is_next_due_and_waits_for_nothing_else() {
         Some(at(10) + SETTLED_TRIM_DELAY)
     );
     assert!(trim.settled_due(at(10) + SETTLED_TRIM_DELAY));
-    assert_eq!(
-        trim.next_due(at(30), Some(Duration::from_secs(20))),
-        Some(at(10) + IDLE_TRIM_REPEAT)
-    );
+    // Settled and still: nothing is due until something changes, however long the window
+    // stays shown.
+    assert_eq!(trim.next_due(at(30), Some(Duration::from_secs(20))), None);
 
     // A video decoder let go: its memory goes a few seconds later.
     trim.let_go(at(40));
@@ -2148,4 +2261,45 @@ fn fr17_every_host_role_is_placed_on_the_memory_page_or_left_out() {
     let mut ranks: Vec<u8> = HostRole::ALL.iter().map(|r| r.rank()).collect();
     ranks.dedup();
     assert_eq!(ranks, (0..HostRole::ALL.len() as u8).collect::<Vec<_>>());
+}
+
+#[test]
+fn nfr1_only_a_report_of_something_that_frees_memory_says_any_was_given_back() {
+    use dsa_host_core::memory::GivenBack;
+    use dsa_protocol::control::{GuestMemoryPressure, MemoryReportReason as Reason};
+    let given = |reason: i32, given_back_kb: u64| {
+        GivenBack::from_control(&GuestMemoryPressure {
+            mem_total_kb: 2 * 1024 * 1024,
+            mem_available_kb: 1024 * 1024,
+            stall_centipercent: 0,
+            reason,
+            given_back_kb,
+            stalled: false,
+        })
+    };
+    for (reason, said) in [
+        (Reason::Reclaim, "reclaim 9 MiB"),
+        (Reason::AppExit, "ended apps 9 MiB"),
+        (Reason::Pageout, "pageout 9 MiB"),
+        (Reason::Writeback, "zram writeback 9 MiB"),
+    ] {
+        assert_eq!(given(reason as i32, 9 * 1024).to_string(), said);
+        // It ran and freed nothing.
+        assert!(given(reason as i32, 0).is_empty(), "{reason:?}");
+    }
+    // The rest free nothing, whatever they say, and so does a reason this host does not know.
+    for reason in [
+        Reason::Unspecified,
+        Reason::Started,
+        Reason::Stall,
+        Reason::StallEnded,
+    ] {
+        assert!(given(reason as i32, 9 * 1024).is_empty(), "{reason:?}");
+    }
+    assert!(given(99, 9 * 1024).is_empty());
+
+    let mut both = given(Reason::Pageout as i32, 700);
+    both.add(given(Reason::Reclaim as i32, 634 * 1024));
+    both.add(given(Reason::Pageout as i32, 200));
+    assert_eq!(both.to_string(), "reclaim 634 MiB, pageout 900 KiB");
 }

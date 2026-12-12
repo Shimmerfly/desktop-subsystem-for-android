@@ -138,6 +138,25 @@ impl<T> Sender<T> {
         }
         Ok(())
     }
+
+    /// Waits until the receiver is dropped or closed, for at most until `deadline`. True when
+    /// it was. The receiver's end wakes the wait, so whoever waits looks at nothing on a timer.
+    pub fn wait_closed(&self, deadline: Instant) -> bool {
+        let mut state = self.shared.lock();
+        while !state.closed {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self
+                .shared
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        true
+    }
 }
 
 impl<T> Clone for Sender<T> {

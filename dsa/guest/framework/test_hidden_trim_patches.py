@@ -32,7 +32,9 @@ def patch(android):
 
 
 def lines(text, marker, path=None):
-    """The lines of `path` (or every file) that start with `marker` ("+" added, "-" removed)."""
+    """The lines of `path` (or every file) that start with `marker` ("+" added, "-" removed).
+    Only the diff counts: the commit message above it has lines of its own that start with "-"
+    (its list, and the "---" before the diff)."""
     found = []
     current = None
     for line in text.splitlines():
@@ -40,7 +42,7 @@ def lines(text, marker, path=None):
             current = line[len("+++ b/"):]
         elif line.startswith("--- a/"):
             continue
-        elif line.startswith(marker) and path in (None, current):
+        elif current is not None and line.startswith(marker) and path in (None, current):
             found.append(line[1:])
     return found
 

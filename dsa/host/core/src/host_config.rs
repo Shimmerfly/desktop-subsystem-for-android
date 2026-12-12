@@ -76,7 +76,7 @@ pub fn default_connect_timeout_secs() -> u64 {
     120
 }
 pub fn default_stop_timeout_secs() -> u64 {
-    30
+    crate::session::DEFAULT_STOP_TIMEOUT.as_secs()
 }
 pub fn default_data_disk_size_gb() -> u32 {
     64
@@ -308,6 +308,12 @@ pub trait HostConfigFile {
     fn bundled_image(&self) -> Option<&InstalledImage> {
         None
     }
+    /// The folder of image folders the installer put outside the update store, which the
+    /// store reads in place ([`UpdatesConfig::installed_images_dir`]); `None` for a host whose
+    /// installer puts its image in the store.
+    fn installed_images_dir(&self) -> Option<&Path> {
+        None
+    }
     /// Where new images and program updates come from.
     fn update(&self) -> Option<&UpdateSettings>;
     fn connect_timeout_secs(&self) -> u64;
@@ -350,6 +356,7 @@ pub fn updates_config(config: &dyn HostConfigFile) -> UpdatesConfig<'_> {
     UpdatesConfig {
         images_dir: config.images_dir(),
         first_image: config.first_image(),
+        installed_images_dir: config.installed_images_dir(),
         bundled_image: config.bundled_image(),
         boot_timeout_secs: config.update().map(|u| u.boot_timeout_secs),
         preset_dir: None,

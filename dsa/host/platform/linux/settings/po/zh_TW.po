@@ -462,6 +462,12 @@ msgstr "從標題列下方開始"
 msgid "For apps whose top bar is squeezed or hidden under the title bar.\nThe app starts below the title bar instead of drawing behind it.\nApplies the next time the app's window opens."
 msgstr "適用於頂端列被標題列擠壓或遮住的應用程式。\n應用程式會從標題列下方開始顯示，而不是繪製在標題列後方。\n下次開啟該應用程式的視窗時生效。"
 
+msgid "Draw in the title bar"
+msgstr "在標題列中繪製"
+
+msgid "For apps with tabs or a toolbar at the top, such as a browser.\nThe app's top bar moves up into the title bar, and dragging its empty space moves the window.\nApplies the next time the app's window opens."
+msgstr "適用於頂端有索引標籤或工具列的應用程式，例如瀏覽器。\n應用程式的頂端列會移到標題列中，拖曳其空白處即可移動視窗。\n下次開啟該應用程式的視窗時生效。"
+
 msgid "Window size when it opens"
 msgstr "開啟時的視窗大小"
 
@@ -1881,6 +1887,12 @@ msgstr "其他應用程式商店"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA 會從官方網站下載應用程式商店，確認簽署者後，像其他應用程式一樣安裝。\nDSA 不隨附這些商店，各名稱為其所有者的商標。\n已安裝的商店會像其他應用程式一樣顯示在應用程式清單中，解除安裝也在應用程式清單中進行。"
 
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "已安裝 Google Play 時無法使用：microG 使用相同的套件名稱。請先移除 Google Play。"
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "已安裝 microG 時無法使用：Google Play 使用相同的套件名稱。請先解除安裝 microG。"
+
 msgid "Installed, version {0}"
 msgstr "已安裝，版本 {0}"
 
@@ -2001,8 +2013,8 @@ msgstr "鍵盤觸控對應"
 msgid "Key maps"
 msgstr "按鍵對應"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "用鍵盤和滑鼠玩只支援觸控的遊戲。開啟遊戲後按 Ctrl+Shift+E，或在視窗功能表中選擇按鍵對應。\n遊戲時按 Ctrl+Shift+K 開啟或關閉對應，按 Ctrl+Shift+H 顯示或隱藏按鍵提示。"
+msgid "Play games that only take touch with the keyboard and mouse.\nOpen a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints.\nCtrl+Shift+M turns the mouse view on or off."
+msgstr "用鍵盤和滑鼠玩只支援觸控的遊戲。\n開啟遊戲後按 Ctrl+Shift+E，或在視窗功能表中選擇按鍵對應。\n遊戲時按 Ctrl+Shift+K 開啟或關閉對應，按 Ctrl+Shift+H 顯示或隱藏按鍵提示。\n滑鼠視角用 Ctrl+Shift+M 開啟或關閉。"
 
 msgid "Import"
 msgstr "匯入"
@@ -2019,6 +2031,15 @@ msgstr "還沒有遊戲設定按鍵對應。"
 msgid "{0} controls: {1}"
 msgstr "{0} 個控制項: {1}"
 
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "滑鼠視角（{0}，靈敏度 {1}）"
+
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0}（僅在滑鼠視角開啟時）"
+
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "已略過 {0} 個未指派按鍵或滑鼠按鈕的控制項，它們不會有作用。"
+
 msgid "Export the key map"
 msgstr "匯出按鍵對應"
 
@@ -2027,3 +2048,69 @@ msgstr "匯入按鍵對應"
 
 msgid "DSA key maps (*.json)"
 msgstr "DSA 按鍵對應 (*.json)"
+
+msgid "Who approves root requests"
+msgstr "由誰核准 root 要求"
+
+msgid "Your own setting.\nAn administrator approves each request, and your own password follows when another account approved.\nWith Only you, your own password alone checks that it is you.\nSwitching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "這是您自己的設定。\n每次要求都由系統管理員核准，如果是其他帳戶核准，接著用您自己的密碼驗證。\n選擇僅限本人時，只用您自己的密碼驗證是您本人。\n切換為僅限本人需要系統管理員核准一次，切換回來則不需要。"
+
+msgid "An administrator (default)"
+msgstr "系統管理員 (預設)"
+
+msgid "Only you"
+msgstr "僅限本人"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit 不會記錄核准的系統管理員"
+
+msgid "This PC's polkit does not record which administrator approved a root request.\nTo record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "這部電腦的 polkit 不會記錄核准 root 要求的系統管理員。\n若要記錄，請將 polkit 的記錄層級降低為 INFO，此設定在 polkit 重新啟動前有效：{0}"
+
+msgid "Managed by your organization"
+msgstr "由您的組織管理"
+
+msgid "Open (default)"
+msgstr "不限制 (預設)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "與任何 Android 一樣，允許所有安裝。"
+
+msgid "Block external APKs"
+msgstr "封鎖外部 APK"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "只允許透過商店應用程式安裝，以及由允許清單中的憑證簽署的 APK。"
+
+msgid "Allowlist only"
+msgstr "僅限允許清單"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "只有由允許清單中的憑證簽署的 APK 才能安裝，來自商店應用程式也一樣。"
+
+msgid "Any app this certificate signs"
+msgstr "此憑證簽署的所有應用程式"
+
+msgid "Management"
+msgstr "管理"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "決定 Android 可以安裝哪些應用程式。此設定適用於這台電腦的所有使用者。\n放寬限制時會要求系統管理員權限，收緊限制則不會。"
+
+msgid "The install policy was not changed"
+msgstr "安裝原則未變更"
+
+msgid "Install allowlist"
+msgstr "安裝允許清單"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "由清單中的憑證簽署的應用程式在任何模式下都能安裝。\n請輸入憑證的 SHA-256。若只允許某個應用程式，請在空格後加上其套件名稱。"
+
+msgid "Add a certificate"
+msgstr "新增憑證"
+
+msgid "The allowlist was not changed"
+msgstr "允許清單未變更"
+
+msgid "The allowlist is empty."
+msgstr "允許清單是空的。"

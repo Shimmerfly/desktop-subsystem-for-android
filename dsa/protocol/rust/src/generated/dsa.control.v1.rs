@@ -106,8 +106,10 @@ pub struct TaskUpdated {
     /// transparent. Used only while the appearance is unspecified.
     #[prost(fixed32, tag = "12")]
     pub status_bar_color: u32,
-    /// The orientation the task's top activity is locked to, if any. A task locked to portrait
-    /// opens as a window taller than it is wide.
+    /// The orientation the task's top activity is locked to, if any: the last one it asked for
+    /// while it runs, else its manifest's, also when Android ignores the manifest's on a large
+    /// screen because of the app's target SDK. A task locked to portrait opens as a window taller
+    /// than it is wide, and an open task's window turns when its top activity locks another.
     #[prost(enumeration = "TaskOrientation", tag = "20")]
     pub orientation: i32,
     /// Whether the task's app asked to fill the screen, in either of the ways
@@ -129,7 +131,12 @@ pub struct TaskUpdated {
     /// controls, which take the pointer, relative to the task's top left corner in guest
     /// display pixels. They are what the app asked the system to keep its gestures out of
     /// (View.setSystemGestureExclusionRects) inside the band, less the host's buttons and icon.
-    /// The rest of the band drags the window.
+    /// For a task of an app the host forces the title bar contract on (CaptionCompat's
+    /// `title_bar_contract`), which marks no controls of its own, they are the parts of the band
+    /// where its views can be pressed (clicked, long clicked, checked or typed in), which its
+    /// windows find themselves once the framework tells them the band's height and report as
+    /// their system gesture exclusion there, less the host's buttons and icon. The rest of the
+    /// band drags the window.
     #[prost(message, repeated, tag = "24")]
     pub caption_interactive: ::prost::alloc::vec::Vec<Rect>,
     /// Whether the task has somewhere to go back to: its top activity is not the first one of
@@ -171,6 +178,16 @@ pub struct TaskUpdated {
     /// `transparent_caption` is not and `caption_interactive` is empty: the band is the host's.
     #[prost(bool, tag = "40")]
     pub below_title_bar: bool,
+    /// Whether the task's app has the title bar contract forced on it (CaptionCompat's
+    /// `title_bar_contract`), settled when the task starts: it is reported with
+    /// `transparent_caption` set although it never asked. Such an app is given no top inset, so it
+    /// cannot know where the host's window would draw the app's icon and lays its top bar out from
+    /// the window's left edge. The host's window then draws no icon cell (no icon, no back arrow)
+    /// and leaves that place to the app's controls and the drag area like the rest of the band,
+    /// and its SetTaskCaption says `start_width` 0. The agent says it, rather than the host reading
+    /// it from its own list, because a task keeps what it started with after the list changes.
+    #[prost(bool, tag = "41")]
+    pub title_bar_contract_forced: bool,
 }
 /// An app overlay window: a window an app adds over other apps with the "display over other
 /// apps" permission (SYSTEM_ALERT_WINDOW), such as floating lyrics, a chat head or a screen
@@ -226,6 +243,36 @@ pub struct OverlayWindow {
 /// with, because an app may read its insets once per screen. The host sends it when it
 /// connects and whenever the list changes.
 ///
+/// title_bar_contract: the apps whose tasks are treated as if they had asked for a transparent
+/// caption bar background (WindowInsetsController's
+/// APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND), as the user chose for each or the host's
+/// built-in list says: the app's top bar, such as a browser's tab strip, is drawn under the
+/// host's title bar. A task of one of these packages gets no top inset at all (no status bar
+/// and no caption bar source), because an app that does not draw its own title bar pads its top
+/// bar by its system bar insets, the caption bar's among them, and Android gives a caption bar
+/// source's whole height as a top inset. The agent reports the task with `transparent_caption`
+/// set, and its `caption_interactive` are the parts of the band its views can be pressed in,
+/// which its windows find themselves once the framework tells them the band's height, since
+/// such an app marks no controls of its own there. No accessibility service is turned on for
+/// it. A task in
+/// `below_title_bar` too starts below the title bar, and an app that asks for a transparent
+/// caption itself keeps what it asked for. Like `below_title_bar`, it counts when a task starts.
+///
+/// desktop_caption: the apps whose tasks get the caption bar insets Android's own desktop
+/// windows give, as the host's built-in list says for apps that put their controls in the title
+/// bar themselves once they have them (Chrome), with the user's choice over it: a caption bar
+/// source over the band carrying the host's icon cell and caption buttons as its bounding rects
+/// (WindowInsets.getBoundingRects), and no status bar source, which a freeform window on
+/// Android's desktop never has. Such an app decides from those insets whether it is in a
+/// desktop window: Chrome counts a status bar inset as occupying the caption bar, and a caption
+/// bar without bounding rects as having no room, so with the inset every task otherwise gets it
+/// keeps its tab strip in a row below the title bar. When it then asks for a transparent caption
+/// bar background itself, the task is reported with `transparent_caption` set and the controls
+/// it marks (View.setSystemGestureExclusionRects) as its `caption_interactive`, as for any app
+/// that asks; nothing is forced and no nodes are read. A package in `title_bar_contract` too is
+/// forced instead, and one in `below_title_bar` starts below the title bar. It counts when a
+/// task starts.
+///
 /// keep_focus: the apps the user set to keep game focus. While a task of one of these
 /// packages stays resumed (its window is visible), its app is not told that it lost the focus
 /// to another app's window: no onTopResumedActivityChanged(false) and no
@@ -240,6 +287,43 @@ pub struct CaptionCompat {
     pub below_title_bar: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(string, repeated, tag = "2")]
     pub keep_focus: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, repeated, tag = "3")]
+    pub title_bar_contract: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, repeated, tag = "4")]
+    pub desktop_caption: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// Host to guest: the title bar band the host's task windows draw at each density a task can
+/// draw at on the host's monitors, so a task is given its band before its window opens and
+/// says it (SetTaskCaption). An app that draws in the title bar by Android's desktop caption
+/// contract (CaptionCompat's `desktop_caption`, Chrome) decides from its first insets whether
+/// it has room there, and the icon cell and caption buttons are what tells it where; without
+/// them the first window at a density would start with its tab strip below the band and move up
+/// once its window said. The host sends it when the agent connects and whenever its monitors
+/// or their scales change, and the list replaces the one before. Each entry is the band a
+/// window shows at `density_dpi` (the density the host gives a task on a monitor of that scale),
+/// in that density's pixels: its height, how far the icon cell reaches in from the band's left
+/// end (`start_width`), how far the caption buttons reach in from its right end (`end_width`),
+/// and the height of the band of a window whose app draws its own title bar
+/// (`app_drawn_height`), as SetTaskCaption says them for a window.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CaptionGeometry {
+    #[prost(message, repeated, tag = "1")]
+    pub caption: ::prost::alloc::vec::Vec<DensityCaption>,
+}
+/// One density's title bar band (CaptionGeometry).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DensityCaption {
+    #[prost(uint32, tag = "1")]
+    pub density_dpi: u32,
+    #[prost(uint32, tag = "2")]
+    pub height: u32,
+    #[prost(uint32, tag = "3")]
+    pub start_width: u32,
+    #[prost(uint32, tag = "4")]
+    pub end_width: u32,
+    /// See SetTaskCaption's `app_drawn_height`; 0 means the same as `height`.
+    #[prost(uint32, tag = "5")]
+    pub app_drawn_height: u32,
 }
 /// Guest to host, from the agent: the task ended; the host closes its window.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -405,7 +489,18 @@ pub struct LaunchPlacement {
 /// from its left end (the app's icon) and from its right end (the caption buttons), in guest
 /// display pixels. An app that draws its own title bar (TaskUpdated.transparent_caption)
 /// receives them as the bounding rectangles of its caption bar inset
-/// (WindowInsets.getBoundingRects), so it keeps its controls out of them.
+/// (WindowInsets.getBoundingRects), so it keeps its controls out of them. A window whose task
+/// has the title bar contract forced (TaskUpdated.title_bar_contract_forced) draws no icon cell
+/// and says `start_width` 0.
+///
+/// `app_drawn_height` is the band's height while the task's app draws its own title bar: at
+/// least `height`, and at least as high as Chrome's tab strip (40 dp and its 2 dp top padding
+/// at the task's density), which Chrome never lays out lower, so the window's icon and caption
+/// buttons stand in the middle of the tabs' row. The agent gives it to the tasks it treats as
+/// drawing their own title bar (an app that asked for the transparent caption, a task given the
+/// desktop caption insets, a task with the contract forced) and `height` to the others, so the
+/// band such a task gets does not change when its app's request reaches the host. 0 means the
+/// same as `height`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetTaskCaption {
     #[prost(int32, tag = "1")]
@@ -416,6 +511,8 @@ pub struct SetTaskCaption {
     pub start_width: u32,
     #[prost(uint32, tag = "4")]
     pub end_width: u32,
+    #[prost(uint32, tag = "5")]
+    pub app_drawn_height: u32,
 }
 /// Host to guest: where the task's window shows a clear request of its app to fill the screen,
 /// as the user's setting for the app says. With `in_window`, a task whose app leaves the
@@ -430,6 +527,48 @@ pub struct SetTaskFullScreen {
     pub task_id: i32,
     #[prost(bool, tag = "2")]
     pub in_window: bool,
+}
+/// Host to guest: the size the task returns to when the activity on top of it now finishes, in
+/// guest display pixels, so that the activity below comes back at the size it had and is not
+/// relaunched. The host gives it when the window took another size for that activity: the
+/// window's size before the activity's clear request to fill the screen, or before the window
+/// turned to the fixed orientation the activity declares. A size of 0 by 0 takes it away.
+///
+/// The agent ties the size to the task's top activity when the message arrives, and gives it to
+/// the framework (the window manager's shell command dsa-return-size), which gives the task that
+/// size while the activity finishes, in whatever way it finishes, before the activity below
+/// resumes. Only on an image whose framework lacks that change does the agent give the task the
+/// size itself, as soon as it reads that the activity has gone.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTaskReturnSize {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
+}
+/// Host to guest: the size the task takes when an activity that declares a fixed orientation the
+/// task's size does not have starts on top of it, in guest display pixels: the window's client
+/// area turned on its side, within what the guest can draw and within its monitor's work area.
+/// The host gives it while the window may turn (it is not maximised, snapped, full screen,
+/// dragged or in picture-in-picture, and its app does not ask to fill the screen) and takes it
+/// away (0 by 0) otherwise.
+///
+/// The agent gives it to the framework (the window manager's shell command dsa-turn-size), which
+/// gives the task that size when such an activity starts in it, before the activity is first
+/// laid out, so the activity starts at that size and is not relaunched when the window turns.
+/// The host then turns the window to the size the guest reports. On an image whose framework
+/// lacks that change the host turns the window when the guest reports the activity, and the
+/// task takes the turned size after the activity has started.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTaskTurnSize {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
 }
 /// Guest to host, from the agent: the name and launcher icon of an app the host shows a task
 /// of. The host's window for the app carries them, in the taskbar and the task list. The
@@ -883,6 +1022,54 @@ pub struct ImeSetComposingRegion {
     #[prost(uint32, tag = "3")]
     pub end: u32,
 }
+/// Both ways: whether a view of an app in the task holds pointer capture
+/// (View.requestPointerCapture), as a game that turns its view with the mouse asks for.
+///
+/// Guest to host, from the agent: the app asked for capture and the framework granted it
+/// (`captured` set), or the capture ended (`captured` clear): the app let go, or the guest's focus
+/// left the task, which ends it in Android. While the task holds it, the host hides the pointer
+/// over the task's window, keeps it inside the window, reads the mouse's own motion without the
+/// host's pointer acceleration, and sends it as CapturedPointer instead of PointerEvent. The agent
+/// sends it on each change.
+///
+/// Host to guest, with `captured` clear only: the host let the capture go, because the task's
+/// window lost the focus (the user switched to another window), was minimized or closed. The agent
+/// releases the app's capture as Android does when its window loses the focus, so the app is told
+/// (View.onPointerCaptureChange with false), and the user always gets the pointer back.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PointerCapture {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(bool, tag = "2")]
+    pub captured: bool,
+}
+/// Host to guest: the mouse in a task's window while the task holds pointer capture
+/// (PointerCapture). One message per event of the mouse, sent as it happens. The agent injects it
+/// into the task as Android's own mouse driver reports a captured mouse: a relative mouse event
+/// (InputDevice.SOURCE_MOUSE_RELATIVE) with the motion in AXIS_RELATIVE_X and AXIS_RELATIVE_Y,
+/// which the framework hands to the capturing view's onCapturedPointerEvent. It is dropped while
+/// the task does not hold capture.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct CapturedPointer {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    /// How far the mouse moved since the previous message, in the mouse's own counts, without the
+    /// host's pointer acceleration: positive `dx` is to the right, positive `dy` toward the user.
+    #[prost(float, tag = "2")]
+    pub dx: f32,
+    #[prost(float, tag = "3")]
+    pub dy: f32,
+    /// The buttons held down after this event, as PointerEvent.buttons counts them.
+    #[prost(uint32, tag = "4")]
+    pub buttons: u32,
+    /// How far the wheel turned, in notches, as PointerEvent.scroll_x and scroll_y count them:
+    /// positive `scroll_y` scrolls up, positive `scroll_x` scrolls right. A part of a notch is sent
+    /// as it comes.
+    #[prost(float, tag = "5")]
+    pub scroll_x: f32,
+    #[prost(float, tag = "6")]
+    pub scroll_y: f32,
+}
 /// Host to guest: whether the guest's screen is on. The host turns it off once no task window
 /// has been shown (every window closed or minimized) for the time the host is configured to
 /// wait, and on again as soon as a window is shown. While it is off the agent turns the
@@ -904,8 +1091,9 @@ pub struct TasksShown {
     #[prost(int32, repeated, tag = "1")]
     pub task_ids: ::prost::alloc::vec::Vec<i32>,
 }
-/// Host to guest: the host computer's power, which the agent makes the guest's battery state
-/// match. Sent once after the connection opens, when the host knows it, and on each change.
+/// Host to guest: the host computer's power. The guest's health HAL reports it as the battery,
+/// and the agent follows its battery saver. Sent once after the connection opens, when the host
+/// knows it, and on each change.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PowerState {
     /// Whether the host runs on AC power; false while it runs on its battery.
@@ -951,8 +1139,9 @@ pub struct DisplaySize {
 }
 /// Guest to host, from the control daemon: how much memory the guest has and how hard it
 /// works to find more. The host grows the VM's memory by hot-adding it when the guest runs
-/// short, and gives it back when the guest no longer needs it. Sent every few seconds while
-/// the guest is short, and at least every 30 seconds otherwise.
+/// short, and gives it back when the guest no longer needs it. Sent when the
+/// daemon starts, when tasks begin to wait on memory and while they do, when they cease to, and
+/// when memory came free (MemoryReportReason).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestMemoryPressure {
     #[prost(uint64, tag = "1")]
@@ -963,6 +1152,19 @@ pub struct GuestMemoryPressure {
     /// hundredths of a percent.
     #[prost(uint32, tag = "3")]
     pub stall_centipercent: u32,
+    /// Why the guest reports its memory now.
+    #[prost(enumeration = "MemoryReportReason", tag = "4")]
+    pub reason: i32,
+    /// How much of the guest's memory came free from what `reason` names, in KiB, as the guest
+    /// counts its own pages. Zero when nothing did, and for every reason that gives none back.
+    /// Pages the host took out of its own RAM are still the guest's, so neither taking them nor
+    /// reading them back shows here.
+    #[prost(uint64, tag = "5")]
+    pub given_back_kb: u64,
+    /// Tasks wait on memory: the kernel said so, and a report with
+    /// MEMORY_REPORT_REASON_STALL_ENDED follows once they no longer do.
+    #[prost(bool, tag = "6")]
+    pub stalled: bool,
 }
 /// Host to guest: whether the host computer is short of memory. While it is, the guest gives
 /// memory back the way a phone's low memory killer would, cheapest first: the agent ends the
@@ -990,30 +1192,47 @@ pub struct HostSleep {
     #[prost(uint64, tag = "2")]
     pub host_unix_time_ms: u64,
 }
+/// Host to guest: Android stops now, and powers itself off as an Android device does, which puts
+/// what was written on the disk and unmounts /data. The host then waits for the VM to end;
+/// there is no answer. The host sends it once for each way it asks:
+///
+/// - With `at_once` clear, the agent has Android shut down: apps and the system's services are
+///    told and save what they hold, then init ends every process, unmounts /data and powers the
+///    VM off. The control daemon passes it on to the agent; while no agent is connected, and
+///    when the agent goes away before the VM has ended, the daemon does what `at_once` says.
+/// - With `at_once` set, the daemon has init do its part alone: what Android's services held in
+///    memory is lost, what any process wrote is not. The host sends this when the first way took
+///    too long, or when the daemon connects to a host that is already stopping Android.
+///
+/// Asked again, a guest that is already powering off goes on as it was.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PowerOff {
+    #[prost(bool, tag = "1")]
+    pub at_once: bool,
+}
 /// Guest to host, from the control daemon: the answer to HostSleep with `asleep` set, sent
 /// once the guest's pending file data is on its disk.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestSleepReady {}
 /// Host to guest, to the control daemon: asks how full /data is now, answered with
-/// GuestDiskSpace. /data is as large as the host volume that holds the guest's disk file, and the
-/// guest may write only what that volume still has free; the host asks when its volume's free
-/// space has moved since the last answer, and once after the daemon connects.
+/// GuestDiskSpace. Android sees /data as large as the host volume that holds the guest's disk
+/// file, and the guest may write only what that volume still has free; the host asks when its
+/// volume's free space has moved since the last answer, and once after the daemon connects.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestDiskSpaceQuery {}
 /// Guest to host, from the control daemon: how /data stands, the answer to GuestDiskSpaceQuery.
+/// The sizes are the file system's own, from its sysfs files, not statfs's, which shows the host
+/// volume's once the host has given its room.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestDiskSpace {
-    /// The file system's size (statfs f_blocks times f_bsize).
+    /// The file system's size: what it has in use, its own metadata included, and free
+    /// (used_bytes plus fs_free_bytes in /sys/fs/ext4/<device>/). It grows as /data fills.
     #[prost(uint64, tag = "1")]
     pub total_bytes: u64,
-    /// Its free space no write has claimed yet (statfs f_bfree times f_bsize). What the reserve
-    /// file holds is not free.
+    /// Its free space no write has claimed yet (fs_free_bytes). total_bytes less this is what it
+    /// has in use, which the room in GuestDiskRoom is counted from.
     #[prost(uint64, tag = "2")]
     pub free_bytes: u64,
-    /// What the reserve file holds now: free space on /data the guest may not use, because the
-    /// host volume does not have it.
-    #[prost(uint64, tag = "3")]
-    pub reserve_bytes: u64,
     /// Data the guest has written that is not on its disk yet (Dirty and Writeback in
     /// /proc/meminfo). Once it lands it takes room on the host volume.
     #[prost(uint64, tag = "4")]
@@ -1021,19 +1240,33 @@ pub struct GuestDiskSpace {
     /// Why /data could not be read, when it could not; the other fields are zero then.
     #[prost(string, tag = "5")]
     pub error: ::prost::alloc::string::String,
+    /// The ext4 blocks in use on /data and /metadata that the disk file holds: what the guest's
+    /// disk file must hold at least. Each file system's own metadata (bitmaps, journal, the inode
+    /// table blocks ext4 wrote) counts as well as the files.
+    #[prost(uint64, tag = "6")]
+    pub used_bytes: u64,
 }
-/// Host to guest, to the control daemon: how large /data may be and how much of its free space
-/// the guest must hold back. The daemon grows the file system to `data_partition_bytes` when it is
-/// smaller (online, and never shrinks it), and sizes the reserve file on /data to `reserve_bytes`,
-/// so the space apps see free is what the host volume still has.
+/// Host to guest, to the control daemon: the host volume's size and the room it still has for
+/// /data, which the daemon hands /data's ext4 (sysfs host_volume_bytes, use_limit_bytes,
+/// grow_below_bytes and grow_step_bytes in /sys/fs/ext4/<device>/). The kernel then shows the
+/// volume's size and the room as /data's size and free space, refuses an allocation past the
+/// room, and grows the file system as it fills. Sent after a GuestDiskSpace, when the room moved.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GuestDiskReserve {
-    /// Bytes the reserve file must hold.
+pub struct GuestDiskRoom {
+    /// The host volume's size, which Android sees as /data's.
     #[prost(uint64, tag = "1")]
-    pub reserve_bytes: u64,
-    /// The size of the partition /data is on. Zero leaves the file system's size alone.
+    pub volume_bytes: u64,
+    /// What /data may take beyond what it had in use at the guest's last GuestDiskSpace
+    /// (total_bytes less free_bytes): the host volume's free space less a margin the host keeps
+    /// and less the data not on the disk yet. The guest's limit is that use plus this.
     #[prost(uint64, tag = "2")]
-    pub data_partition_bytes: u64,
+    pub room_bytes: u64,
+    /// The file system grows when fewer bytes than this are free.
+    #[prost(uint64, tag = "3")]
+    pub grow_below_bytes: u64,
+    /// By how much it grows each time.
+    #[prost(uint64, tag = "4")]
+    pub grow_step_bytes: u64,
 }
 /// Guest to host, from the guest's power HAL: the framework turned a power mode on or off, or
 /// asked for a boost. The host runs the guest's processors faster or more frugally to match.
@@ -1243,6 +1476,15 @@ pub struct DeviceIdle {
     #[prost(bool, tag = "1")]
     pub idle: bool,
 }
+/// Guest to host, from the agent: a wake that began while the guest's device was in Doze has
+/// ended, and the device is still in Doze. An alarm or a push woke the guest; the power manager
+/// has just let go of the last wake lock that kept its CPU up. The work may have read back memory
+/// the host had taken, so while no app window is open the host takes this as the guest having
+/// settled again. Sent once per such wake, at its end, and never while the guest sleeps. A wake
+/// that began outside Doze, or that ends in a Doze maintenance window, is not sent: the window's
+/// end is a DeviceIdle.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DozeWakeEnded {}
 /// Host to guest, for the control daemon alone: the host has just started listening on one of
 /// the guest's device ports (sound, video decoding, sensors, cameras). The host sends it each
 /// time it starts listening on one, as when its window manager or device lender starts or binds
@@ -1475,6 +1717,59 @@ pub struct SuDecision {
     #[prost(string, tag = "3")]
     pub reason: ::prost::alloc::string::String,
 }
+/// Guest to host, from the agent, which is Android's required package verifier: an install
+/// (by any path: a store, a browser or file app, the host, adb) waits for the host's answer,
+/// an InstallVerdict with the same request_id. The host decides it by the computer's install
+/// policy. Android refuses the install when the answer does not come in time.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InstallCheck {
+    /// Pairs the check with its InstallVerdict; unique while the agent runs.
+    #[prost(uint64, tag = "1")]
+    pub request_id: u64,
+    /// The package being installed or updated, and its version code.
+    #[prost(string, tag = "2")]
+    pub package_name: ::prost::alloc::string::String,
+    #[prost(int64, tag = "3")]
+    pub version_code: i64,
+    /// The app's name as the APK gives it; empty when it gives none.
+    #[prost(string, tag = "4")]
+    pub label: ::prost::alloc::string::String,
+    /// The SHA-256 of the APK's signing certificates, as lower-case hex.
+    #[prost(string, repeated, tag = "5")]
+    pub signers: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The package that made the install (Android's initiating installer); empty when Android
+    /// names none, as for adb run as root.
+    #[prost(string, tag = "6")]
+    pub installer_package: ::prost::alloc::string::String,
+    /// Whether that package is a system app.
+    #[prost(bool, tag = "7")]
+    pub installer_system: bool,
+    /// The SHA-256 of that package's signing certificates, as lower-case hex.
+    #[prost(string, repeated, tag = "8")]
+    pub installer_signers: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// Host to guest, to the agent: whether the install of an InstallCheck may go on.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InstallVerdict {
+    #[prost(uint64, tag = "1")]
+    pub request_id: u64,
+    #[prost(bool, tag = "2")]
+    pub allowed: bool,
+    /// Why it was refused, in words a person can act on, for the guest's log; empty when
+    /// allowed.
+    #[prost(string, tag = "3")]
+    pub reason: ::prost::alloc::string::String,
+}
+/// Host to guest, to the agent: whether any install is restricted now. The host sends it once
+/// the agent has connected and whenever the policy changes. The agent keeps it, so an install
+/// asked about while the host cannot be reached is refused while installs are restricted, and
+/// it has Android verify every install, adb's included, and refuse one the verifier does not
+/// answer in time.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InstallPolicyState {
+    #[prost(bool, tag = "1")]
+    pub restricted: bool,
+}
 /// Guest to host, from the agent: a notification an app posted, or a new version of one it
 /// posted before under the same key, which replaces it. Only notifications a person would see
 /// come: not the ongoing notice of a foreground service, and not a group's summary, whose
@@ -1704,9 +1999,11 @@ pub struct ProcessMemory {
     #[prost(uint64, tag = "6")]
     pub dax_pss_kb: u64,
 }
-/// Guest to host, from the agent: how the guest uses its memory. Sent every few minutes, and
-/// in answer to RequestGuestMemory. Sizes are in KiB, as the guest kernel counts them, and 0
-/// when the guest cannot read the value.
+/// Guest to host, from the agent: how the guest uses its memory. Sent once after each
+/// connection, once boot has settled, when the agent changes how much memory the guest uses
+/// (a closed app or cached apps ended), and in answer to RequestGuestMemory; never on a
+/// timer. Sizes are in KiB, as the guest kernel counts them, and 0 when the guest cannot
+/// read the value.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GuestMemory {
     #[prost(uint64, tag = "1")]
@@ -4427,7 +4724,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4481,6 +4778,10 @@ pub mod envelope {
         ImeSetSelection(super::ImeSetSelection),
         #[prost(message, tag = "410")]
         ImeSetComposingRegion(super::ImeSetComposingRegion),
+        #[prost(message, tag = "417")]
+        PointerCapture(super::PointerCapture),
+        #[prost(message, tag = "418")]
+        CapturedPointer(super::CapturedPointer),
         #[prost(message, tag = "20")]
         RequestGuestMemory(super::RequestGuestMemory),
         #[prost(message, tag = "21")]
@@ -4539,12 +4840,20 @@ pub mod envelope {
         SuRequest(super::SuRequest),
         #[prost(message, tag = "413")]
         SuDecision(super::SuDecision),
+        #[prost(message, tag = "450")]
+        InstallCheck(super::InstallCheck),
+        #[prost(message, tag = "451")]
+        InstallVerdict(super::InstallVerdict),
+        #[prost(message, tag = "452")]
+        InstallPolicyState(super::InstallPolicyState),
         #[prost(message, tag = "414")]
         AddonImageRead(super::AddonImageRead),
         #[prost(message, tag = "415")]
         AddonImagePart(super::AddonImagePart),
         #[prost(message, tag = "42")]
         DeviceIdle(super::DeviceIdle),
+        #[prost(message, tag = "47")]
+        DozeWakeEnded(super::DozeWakeEnded),
         #[prost(message, tag = "43")]
         HostMemory(super::HostMemory),
         #[prost(message, tag = "44")]
@@ -4737,6 +5046,10 @@ pub mod envelope {
         SetTaskCaption(super::SetTaskCaption),
         #[prost(message, tag = "156")]
         SetTaskFullScreen(super::SetTaskFullScreen),
+        #[prost(message, tag = "834")]
+        SetTaskReturnSize(super::SetTaskReturnSize),
+        #[prost(message, tag = "835")]
+        SetTaskTurnSize(super::SetTaskTurnSize),
         #[prost(message, tag = "340")]
         SystemSettings(super::SystemSettings),
         #[prost(message, tag = "383")]
@@ -4857,6 +5170,8 @@ pub mod envelope {
         LaunchPlacement(super::LaunchPlacement),
         #[prost(message, tag = "715")]
         CaptionCompat(super::CaptionCompat),
+        #[prost(message, tag = "716")]
+        CaptionGeometry(super::CaptionGeometry),
         #[prost(message, tag = "740")]
         GetWidgetPreviews(super::GetWidgetPreviews),
         #[prost(message, tag = "741")]
@@ -4926,9 +5241,11 @@ pub mod envelope {
         #[prost(message, tag = "831")]
         GuestDiskSpace(super::GuestDiskSpace),
         #[prost(message, tag = "832")]
-        GuestDiskReserve(super::GuestDiskReserve),
+        GuestDiskRoom(super::GuestDiskRoom),
         #[prost(message, tag = "833")]
         DevicePortListening(super::DevicePortListening),
+        #[prost(message, tag = "836")]
+        PowerOff(super::PowerOff),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -5472,6 +5789,58 @@ impl ImeInputKind {
             "IME_INPUT_KIND_DATE" => Some(Self::Date),
             "IME_INPUT_KIND_TIME" => Some(Self::Time),
             "IME_INPUT_KIND_SEARCH" => Some(Self::Search),
+            _ => None,
+        }
+    }
+}
+/// Why the guest reports its memory (GuestMemoryPressure).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum MemoryReportReason {
+    Unspecified = 0,
+    /// The control daemon started.
+    Started = 1,
+    /// Tasks began to wait on memory, or still do.
+    Stall = 2,
+    /// Tasks no longer wait on memory.
+    StallEnded = 3,
+    /// The guest reclaimed or trimmed its memory.
+    Reclaim = 4,
+    /// An app's processes ended.
+    AppExit = 5,
+    /// Apps that woke in the background were paged back out to zram.
+    Pageout = 6,
+    /// Cold pages in zram were written to its backing disk.
+    Writeback = 7,
+}
+impl MemoryReportReason {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "MEMORY_REPORT_REASON_UNSPECIFIED",
+            Self::Started => "MEMORY_REPORT_REASON_STARTED",
+            Self::Stall => "MEMORY_REPORT_REASON_STALL",
+            Self::StallEnded => "MEMORY_REPORT_REASON_STALL_ENDED",
+            Self::Reclaim => "MEMORY_REPORT_REASON_RECLAIM",
+            Self::AppExit => "MEMORY_REPORT_REASON_APP_EXIT",
+            Self::Pageout => "MEMORY_REPORT_REASON_PAGEOUT",
+            Self::Writeback => "MEMORY_REPORT_REASON_WRITEBACK",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "MEMORY_REPORT_REASON_UNSPECIFIED" => Some(Self::Unspecified),
+            "MEMORY_REPORT_REASON_STARTED" => Some(Self::Started),
+            "MEMORY_REPORT_REASON_STALL" => Some(Self::Stall),
+            "MEMORY_REPORT_REASON_STALL_ENDED" => Some(Self::StallEnded),
+            "MEMORY_REPORT_REASON_RECLAIM" => Some(Self::Reclaim),
+            "MEMORY_REPORT_REASON_APP_EXIT" => Some(Self::AppExit),
+            "MEMORY_REPORT_REASON_PAGEOUT" => Some(Self::Pageout),
+            "MEMORY_REPORT_REASON_WRITEBACK" => Some(Self::Writeback),
             _ => None,
         }
     }

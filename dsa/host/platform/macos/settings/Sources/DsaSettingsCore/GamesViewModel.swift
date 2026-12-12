@@ -115,6 +115,8 @@ public final class GamesViewModel: ObservableObject {
     @Published public private(set) var controllersRead = false
     /// Every app's key map; nil until read.
     @Published public private(set) var keyMapList: [KeyMapEntry]?
+    /// What the last import left out, said under the key maps; nil when it left out nothing.
+    @Published public private(set) var keyMapNotice: String?
 
     public init(service: DsaService, text: TextSource, stream: LogStream? = nil) {
         self.service = service
@@ -146,9 +148,19 @@ public final class GamesViewModel: ObservableObject {
         (keyMapList ?? []).map {
             KeyMapRow(package: $0.package, label: $0.label.isEmpty ? $0.package : $0.label,
                       detail: text.format("GamesKeyMap_Detail", $0.controls.count,
-                                          $0.controls.map(\.label).joined(separator: ", ")),
+                                          $0.controls.map(controlLabel).joined(separator: ", ")),
                       on: $0.on, icon: $0.iconPng.isEmpty ? nil : $0.iconPng)
         }
+    }
+
+    /// How a control is named in its map's line: its key, or for a mouse view, which takes no
+    /// key, what it is with the shortcut that turns it on and its sensitivity. A control the
+    /// left button works says it does so only while the mouse view is on.
+    private func controlLabel(_ control: KeyMapControl) -> String {
+        if control.kind == "mouse-view" {
+            return text.format("GamesKeyMap_MouseView", control.label, control.sensitivityText)
+        }
+        return control.isLeftButton ? text.format("GamesKeyMap_LeftButton", control.label) : control.label
     }
 
     public var hasNoKeyMaps: Bool { keyMapList?.isEmpty == true }
@@ -351,7 +363,15 @@ public final class GamesViewModel: ObservableObject {
 
     /// Reads a key map from `file`, which the user chose, for the app it names.
     public func importKeyMap(_ file: String) async {
-        await run { keyMapList = try await service.importKeyMap(file) }
+        keyMapNotice = nil
+        await run {
+            let imported = try await service.importKeyMap(file)
+            keyMapList = imported.maps
+            // Controls the file held with no key or mouse button were left out: say how many.
+            if imported.leftOut > 0 {
+                keyMapNotice = text.format("GamesKeyMap_LeftOut", imported.leftOut)
+            }
+        }
     }
 
     /// Follows the controllers through `dsa gamepads watch` once, until it ends or the task is

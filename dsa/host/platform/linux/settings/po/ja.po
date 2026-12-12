@@ -462,6 +462,12 @@ msgstr "タイトルバーの下から開始"
 msgid "For apps whose top bar is squeezed or hidden under the title bar.\nThe app starts below the title bar instead of drawing behind it.\nApplies the next time the app's window opens."
 msgstr "上部のバーがタイトルバーに押しつぶされたり隠れたりするアプリのための設定です。\nアプリはタイトルバーの後ろに描画せず、その下から始まります。\n次にアプリのウィンドウを開いたときから適用されます。"
 
+msgid "Draw in the title bar"
+msgstr "タイトルバーに描画"
+
+msgid "For apps with tabs or a toolbar at the top, such as a browser.\nThe app's top bar moves up into the title bar, and dragging its empty space moves the window.\nApplies the next time the app's window opens."
+msgstr "ブラウザーのように上部にタブやツールバーがあるアプリのための設定です。\nアプリの上部のバーがタイトルバーに上がり、その空いた部分をドラッグするとウィンドウが移動します。\n次にアプリのウィンドウを開いたときから適用されます。"
+
 msgid "Window size when it opens"
 msgstr "開くときのウィンドウサイズ"
 
@@ -1881,6 +1887,12 @@ msgstr "代替ストア"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA はストアを公式サイトからダウンロードし、署名者を確認してから、ほかのアプリと同じようにインストールします。\nDSA にはこれらのストアは含まれておらず、各名称はその所有者の商標です。\nインストールしたストアは他のアプリと同じようにアプリの一覧に表示され、削除もアプリの一覧から行います。"
 
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "Google Play がインストールされている間は使用できません。microG は同じパッケージ名を使います。先に Google Play を削除してください。"
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "microG がインストールされている間は使用できません。Google Play は同じパッケージ名を使います。先に microG をアンインストールしてください。"
+
 msgid "Installed, version {0}"
 msgstr "インストール済み、バージョン {0}"
 
@@ -2001,8 +2013,8 @@ msgstr "キーボードのタッチ割り当て"
 msgid "Key maps"
 msgstr "キー割り当て"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "タッチだけのゲームをキーボードとマウスで遊べます。ゲームを開いて Ctrl+Shift+E を押すか、ウィンドウ メニューの\nキー割り当てを選びます。プレイ中は Ctrl+Shift+K でオン/オフ、Ctrl+Shift+H でキー表示の表示/非表示を切り替えます。"
+msgid "Play games that only take touch with the keyboard and mouse.\nOpen a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints.\nCtrl+Shift+M turns the mouse view on or off."
+msgstr "タッチだけのゲームをキーボードとマウスで遊べます。\nゲームを開いて Ctrl+Shift+E を押すか、ウィンドウ メニューのキー割り当てを選びます。\nプレイ中は Ctrl+Shift+K でオン/オフ、Ctrl+Shift+H でキー表示の表示/非表示を切り替えます。\nマウス視点は Ctrl+Shift+M でオン・オフします。"
 
 msgid "Import"
 msgstr "インポート"
@@ -2019,6 +2031,15 @@ msgstr "キー割り当てのあるゲームはまだありません。"
 msgid "{0} controls: {1}"
 msgstr "コントロール {0} 個: {1}"
 
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "マウス視点（{0}、感度 {1}）"
+
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0}（マウス視点がオンのときのみ）"
+
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "キーもマウスボタンもなく何もしないコントロール {0} 個は読み込みませんでした。"
+
 msgid "Export the key map"
 msgstr "キー割り当てのエクスポート"
 
@@ -2027,3 +2048,69 @@ msgstr "キー割り当てのインポート"
 
 msgid "DSA key maps (*.json)"
 msgstr "DSA キー割り当て (*.json)"
+
+msgid "Who approves root requests"
+msgstr "root 要求を承認する人"
+
+msgid "Your own setting.\nAn administrator approves each request, and your own password follows when another account approved.\nWith Only you, your own password alone checks that it is you.\nSwitching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "このアカウントだけの設定です。\n要求のたびに管理者が承認し、別のアカウントが承認した場合は続けて自分のパスワードで確認します。\n本人のみでは、自分のパスワードで本人であることだけを確認します。\n本人のみに切り替えるには管理者の承認が 1 回必要で、元に戻すときは不要です。"
+
+msgid "An administrator (default)"
+msgstr "管理者 (既定)"
+
+msgid "Only you"
+msgstr "本人のみ"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit は承認した管理者を記録しません"
+
+msgid "This PC's polkit does not record which administrator approved a root request.\nTo record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "この PC の polkit は、root の要求を承認した管理者を記録しません。\n記録するには、polkit のログ レベルを INFO に下げてください。polkit が再起動するまで有効です: {0}"
+
+msgid "Managed by your organization"
+msgstr "組織によって管理されています"
+
+msgid "Open (default)"
+msgstr "制限なし (既定)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "ほかの Android と同じく、すべてのインストールを許可します。"
+
+msgid "Block external APKs"
+msgstr "外部 APK をブロック"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "ストア アプリからのインストールと、許可リストの証明書で署名された APK だけがインストールされます。"
+
+msgid "Allowlist only"
+msgstr "許可リストのみ"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "許可リストの証明書で署名された APK だけがインストールされます。ストア アプリからでも同じです。"
+
+msgid "Any app this certificate signs"
+msgstr "この証明書で署名されたすべてのアプリ"
+
+msgid "Management"
+msgstr "管理"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Android にインストールできるアプリを決めます。このコンピューターのすべてのユーザーに適用されます。\n制限を緩めるときは管理者の許可を求めます。強めるときは求めません。"
+
+msgid "The install policy was not changed"
+msgstr "インストール ポリシーは変更されませんでした"
+
+msgid "Install allowlist"
+msgstr "インストール許可リスト"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "一覧の証明書で署名されたアプリは、どのモードでもインストールできます。\n証明書の SHA-256 を入力してください。そのアプリだけを許可するには、スペースの後にパッケージ名を続けます。"
+
+msgid "Add a certificate"
+msgstr "証明書を追加"
+
+msgid "The allowlist was not changed"
+msgstr "許可リストは変更されませんでした"
+
+msgid "The allowlist is empty."
+msgstr "許可リストは空です。"

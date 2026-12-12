@@ -36,8 +36,14 @@ final class AppModel: ObservableObject {
         general.updating = { update.inProgress }
         settings = SettingsViewModel(service: service, text: appText)
         settings.isAdministrator = Shell.isAdministrator
-        gapps = GappsViewModel(service: service, text: appText)
-        stores = StoresViewModel(service: service, text: appText)
+        // microG and Google Play take the same package names: installing one turns the other's
+        // button off, so each item reads where it stands again after the other changes.
+        let gappsItem = GappsViewModel(service: service, text: appText)
+        let storesItem = StoresViewModel(service: service, text: appText)
+        storesItem.microgChanged = { await gappsItem.load() }
+        gappsItem.googlePlayChanged = { await storesItem.load() }
+        gapps = gappsItem
+        stores = storesItem
         widevine = WidevineViewModel(service: service, text: appText)
         backup = BackupViewModel(service: service, text: appText)
         memory = MemoryViewModel(service: service, text: appText, stream: cli)

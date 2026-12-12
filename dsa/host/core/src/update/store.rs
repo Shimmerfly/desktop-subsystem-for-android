@@ -98,9 +98,58 @@ pub struct State {
     /// updates within that major and never moves to a newer one on its own.
     #[serde(default)]
     pub preset_major: Option<u32>,
+    /// Set once Android did not finish starting from the image on trial while there was no
+    /// image this host could go back to ([`ImageStore::fail_trial`]). The image stays current,
+    /// since nothing else here can run, but a newer image may now replace it. Left out of the
+    /// file while unset, so the state reads the same to a build from before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_failed: Option<FailedTrial>,
+}
+
+/// A trial that ended with Android not starting and no image to go back to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FailedTrial {
+    /// The image on trial that did not start.
+    pub version: String,
+    /// Why it did not start: the first line of the trial's reason.
+    pub reason: String,
 }
 
 impl State {
+    /// Why the image on trial did not start, once its trial failed with no image to go back
+    /// to. `None` while it is not on trial, or has not failed yet (it is still booting, or
+    /// nobody has started Android from it since it was put in place).
+    pub fn failed_trial(&self) -> Option<&str> {
+        self.trial_failed
+            .as_ref()
+            .filter(|failed| self.on_trial && failed.version == self.current.version)
+            .map(|failed| failed.reason.as_str())
+    }
+
+    /// Whether a new image has to wait for the image on trial: it may still start, and a trial
+    /// that would succeed is not thrown away. One that has failed does not hold anything.
+    pub fn trial_holds_updates(&self) -> bool {
+        self.on_trial && self.failed_trial().is_none()
+    }
+
+    /// Records that `version` failed to start here, for `reason` (its first line) when one is
+    /// known, as seen by the DSA build `build`.
+    fn record_failure(&mut self, version: &str, reason: Option<&str>, build: Option<String>) {
+        if !self.failed.iter().any(|failed| failed == version) {
+            self.failed.push(version.to_string());
+        }
+        match reason.and_then(first_line) {
+            Some(line) => {
+                self.failed_reasons
+                    .insert(version.to_string(), line.to_string());
+            }
+            None => {
+                self.failed_reasons.remove(version);
+            }
+        }
+        self.failed_build = build;
+    }
     /// The major this computer is fixed to: the installer's preset, while the channel is still
     /// on it.
     pub fn pinned_major(&self) -> Option<u32> {
@@ -125,6 +174,11 @@ impl State {
     }
 }
 
+/// The first line of `text` that is not blank, trimmed.
+fn first_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| !line.is_empty())
+}
+
 /// The news for a computer fixed to Android `major` once that major lost support.
 pub(crate) fn pinned_unsupported(major: u32) -> String {
     format!(
@@ -140,6 +194,28 @@ fn target_of(state: &State, supported: &[u32]) -> Option<u32> {
     state
         .pinned_major()
         .or_else(|| versions::target_major(state.channel, supported))
+}
+
+/// The supported majors `state` records, or this build's own while it records none.
+fn supported_of(state: &State) -> Vec<u32> {
+    if state.supported_majors.is_empty() {
+        versions::supported_majors()
+    } else {
+        state.supported_majors.clone()
+    }
+}
+
+/// The image the folder `dir` holds, as its `image.json` names it, when that names the folder's
+/// own version (`name`).
+fn described_image(dir: &Path, name: &str) -> Option<InstalledImage> {
+    let text = fs::read(dir.join("image.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&text).ok()?;
+    let image = InstalledImage {
+        version: value["version"].as_str()?.to_string(),
+        android_major: u32::try_from(value["android_major"].as_u64()?).ok()?,
+        build: value["build"].as_u64()?,
+    };
+    (image.version == name).then_some(image)
 }
 
 /// What [`ImageStore::recover`] found and did.
@@ -229,6 +305,12 @@ pub struct ImageStore {
     root: PathBuf,
     /// The DSA build using the store, recorded with each failure.
     build: Option<String>,
+    /// A folder of images an installer put outside the store (`<installed>/<version>/`),
+    /// which the store reads but never writes ([`ImageStore::reading_installed_images`]).
+    installed: Option<PathBuf>,
+    /// The version of the image the package installed last brought with this DSA
+    /// ([`ImageStore::knowing_package_image`]).
+    package_image: Option<String>,
 }
 
 fn store_error(what: &str, path: &Path, error: impl std::fmt::Display) -> UpdateError {
@@ -268,6 +350,8 @@ impl ImageStore {
         let store = ImageStore {
             root: root.to_path_buf(),
             build,
+            installed: None,
+            package_image: None,
         };
         if !store.state_path().exists() {
             if !is_plain_name(&installed.version) {
@@ -287,6 +371,7 @@ impl ImageStore {
                 older_allowed: false,
                 supported_majors: Vec::new(),
                 preset_major: None,
+                trial_failed: None,
             })?;
         }
         store.state()?;
@@ -297,8 +382,46 @@ impl ImageStore {
         self.root.join("state.json")
     }
 
-    /// The folder of the image named `version`.
+    /// Reads images also from `dir`, a folder of image folders (`<dir>/<version>/`) that an
+    /// installer put where this store may not write: on a host whose store is each user's
+    /// own, the installer's first image stays in the computer's folder, which only an
+    /// administrator may change, and every user boots it from there. The store never writes,
+    /// moves or removes anything in `dir`; the images it downloads go into its own folder,
+    /// which comes first when both hold the same version.
+    pub fn reading_installed_images(mut self, dir: &Path) -> ImageStore {
+        self.installed = Some(dir.to_path_buf());
+        self
+    }
+
+    /// Knows `image` as the one the package installed last brought with this DSA: the package
+    /// carries this DSA and that image together, built from the same protocol definition, so
+    /// this DSA can talk to its Android although it has not started here yet. A trial may then
+    /// go back to it ([`way_back_problem`](Self::way_back_problem)), which matters most on a
+    /// fresh installation whose first downloaded image does not start before Android ever
+    /// started from the installer's. What this computer saw stands above it: an image whose
+    /// Android talked here with another protocol is still not gone back to.
+    pub fn knowing_package_image(mut self, image: &InstalledImage) -> ImageStore {
+        self.package_image = Some(image.version.clone());
+        self
+    }
+
+    /// The folder of the image named `version`: the store's own, else the installer's
+    /// ([`reading_installed_images`](Self::reading_installed_images)) when only that one
+    /// holds it.
     pub fn image_dir(&self, version: &str) -> PathBuf {
+        let own = self.own_image_dir(version);
+        if let Some(installed) = &self.installed {
+            let theirs = installed.join(version);
+            if !own.is_dir() && theirs.is_dir() {
+                return theirs;
+            }
+        }
+        own
+    }
+
+    /// The store's own folder for the image named `version`, the only place it writes or
+    /// removes an image.
+    fn own_image_dir(&self, version: &str) -> PathBuf {
         self.root.join("images").join(version)
     }
 
@@ -348,14 +471,21 @@ impl ImageStore {
 
     /// Why going back from the current image to the one before it would leave Android unable
     /// to start under a host built from the control protocol whose schema hash is `schema`, or
-    /// `None` when it would not, or when there is no previous image with files to go back to
-    /// (the rollback reports those itself). An image goes back only to one whose Android has
-    /// talked to such a host here: one built from another protocol definition would be refused
-    /// at every start, and the user would be left with no Android at all.
+    /// `None` when it would not, or when the previous image is only a name without files (the
+    /// first image since an installation without a bundled one, which the rollback gives up
+    /// for a download). An image goes back only to one whose Android has talked to such a
+    /// host here, or, when its Android has not started here yet, to the image the package
+    /// brought with this DSA ([`knowing_package_image`](Self::knowing_package_image)): one
+    /// built from another protocol definition would be refused at every start, and the user
+    /// would be left with no Android at all. With no previous image at all there is nothing to
+    /// go back to either.
     pub fn way_back_problem(&self, schema: &str) -> Result<Option<String>, UpdateError> {
         let state = self.state()?;
         let Some(previous) = state.previous else {
-            return Ok(None);
+            return Ok(Some(format!(
+                "no Android image from before {} is kept on this computer to go back to",
+                state.current.version
+            )));
         };
         if previous.is_none() || !self.has_image(&previous.version) {
             return Ok(None);
@@ -370,6 +500,7 @@ impl ImageStore {
                 short(talked),
                 short(schema)
             )),
+            None if self.package_image.as_deref() == Some(previous.version.as_str()) => None,
             None => Some(format!(
                 "Android {} has not started under this DSA's protocol definition (schema hash \
                  {}), so this DSA cannot tell that it could talk to it",
@@ -420,8 +551,27 @@ impl ImageStore {
         self.stage_reporting(image, manifest, fetch, &mut |_| {})
     }
 
+    /// Why a new image cannot be put in place now: the image on trial may still start, and is
+    /// waited for. `None` when nothing is on trial, or when the image on trial failed to start
+    /// with no image to go back to ([`State::failed_trial`]), which a newer image replaces.
+    pub fn trial_in_the_way(&self) -> Result<Option<String>, UpdateError> {
+        let state = self.state()?;
+        Ok(state.trial_holds_updates().then(|| {
+            format!(
+                "{} is still on trial: it is kept once Android has finished starting from it",
+                state.current.version
+            )
+        }))
+    }
+
     /// [`stage`](Self::stage), telling `progress` how many bytes of the image's files have
     /// been downloaded so far, after every write.
+    ///
+    /// An image on trial that failed to start with no image to go back to is replaced: it is
+    /// recorded as failed, and the image before it stays as previous, since that is the last
+    /// one that started here. Its files are removed unless it is still the image this computer
+    /// would try again, newer than the one that replaces it. An image on trial that has not
+    /// failed keeps the new one waiting.
     pub fn stage_reporting(
         &self,
         image: &ImageEntry,
@@ -430,12 +580,10 @@ impl ImageStore {
         progress: &mut dyn FnMut(u64),
     ) -> Result<(), UpdateError> {
         let mut state = self.state()?;
-        if state.on_trial {
-            return Err(UpdateError::Refused(format!(
-                "{} is still on trial: it is kept once Android has finished starting from it",
-                state.current.version
-            )));
+        if let Some(why) = self.trial_in_the_way()? {
+            return Err(UpdateError::Refused(why));
         }
+        let failed_trial = state.failed_trial().map(str::to_string);
         check_for(
             &state.current,
             image,
@@ -462,13 +610,48 @@ impl ImageStore {
             let _ = fs::remove_dir_all(&staging);
             return Err(error);
         }
-        let target = self.image_dir(&image.version);
+        let target = self.own_image_dir(&image.version);
         let _ = fs::remove_dir_all(&target);
         fs::rename(&staging, &target).map_err(|e| store_error("placing", &target, e))?;
-        let previous = std::mem::replace(&mut state.current, InstalledImage::of(image));
-        state.previous = Some(previous);
+        let replaced = std::mem::replace(&mut state.current, InstalledImage::of(image));
+        let given_up = match failed_trial {
+            Some(reason) => {
+                state.record_failure(&replaced.version, Some(&reason), self.build.clone());
+                Some(replaced)
+            }
+            None => {
+                state.previous = Some(replaced);
+                None
+            }
+        };
         state.on_trial = true;
+        state.trial_failed = None;
         state.older_allowed = false;
+        self.write_state(&state)?;
+        if let Some(given_up) = given_up {
+            self.remove_unless_kept(&state, &given_up.version);
+        }
+        Ok(())
+    }
+
+    /// Records that Android did not finish starting from the image on trial, for `reason`,
+    /// while there was no image this host could go back to. The image stays current and on
+    /// trial, since nothing else here can run, so the next start tries it again; but it no
+    /// longer keeps a newer image waiting ([`State::trial_holds_updates`]). Writes nothing
+    /// when no image is on trial.
+    pub fn fail_trial(&self, reason: &str) -> Result<(), UpdateError> {
+        let mut state = self.state()?;
+        if !state.on_trial {
+            return Ok(());
+        }
+        let failed = FailedTrial {
+            version: state.current.version.clone(),
+            reason: first_line(reason).unwrap_or("it did not start").to_string(),
+        };
+        if state.trial_failed.as_ref() == Some(&failed) {
+            return Ok(());
+        }
+        state.trial_failed = Some(failed);
         self.write_state(&state)
     }
 
@@ -551,10 +734,11 @@ impl ImageStore {
     /// newer major wrote.
     ///
     /// A choice is the user asking for that version, so the images of the major it leads to
-    /// that failed to start here are forgotten: the next check downloads them and boots them on
-    /// trial again, rolling back as before when they fail. Only a choice does this; the
-    /// periodic check keeps skipping them. Choosing the version already followed (the settings
-    /// app's Check now) counts as asking again.
+    /// that failed to start here are forgotten and booted on trial again, rolling back as
+    /// before when they fail: one still on this computer is put on trial at once
+    /// ([`retry_kept_image`](Self::retry_kept_image)), and the next check downloads any other.
+    /// Only a choice does this; the periodic check keeps skipping them. Choosing the version
+    /// already followed (the settings app's Check now) counts as asking again.
     pub fn choose(&self, channel: Channel, erase_data: bool) -> Result<(), ChooseError> {
         self.choose_retrying(channel, erase_data).map(|_| ())
     }
@@ -597,6 +781,7 @@ impl ImageStore {
         state.older_allowed = older;
         let retried = state.forget_failures_of(target);
         self.write_state(&state).map_err(store)?;
+        self.retry_kept_image().map_err(store)?;
         Ok(retried)
     }
 
@@ -640,14 +825,15 @@ impl ImageStore {
         target_of(&state, &supported).is_some_and(|target| target != state.current.android_major)
     }
 
-    /// Records that the current image booted: it stays, and images other than it and the
-    /// previous one are removed.
+    /// Records that the current image booted: it stays, and images other than it, the
+    /// previous one and one newer kept to be tried again are removed.
     pub fn confirm(&self) -> Result<(), UpdateError> {
         let mut state = self.state()?;
         if !state.on_trial {
             return Ok(());
         }
         state.on_trial = false;
+        state.trial_failed = None;
         self.write_state(&state)?;
         self.remove_others(&state);
         Ok(())
@@ -669,7 +855,11 @@ impl ImageStore {
     }
 
     /// Goes back to the previous image after the current one failed to boot. The failed
-    /// version is remembered and its files removed. Returns the image now current.
+    /// version is remembered, so the same build does not try it again. Its files stay while it
+    /// is the image this computer would try again ([`retry_kept_image`](Self::retry_kept_image)):
+    /// a new build of DSA, or choosing its version again, puts it back on trial without a
+    /// download, which a computer whose channel does not offer it (an image installed from a
+    /// folder) could not get again. Otherwise they are removed. Returns the image now current.
     pub fn roll_back(&self) -> Result<InstalledImage, UpdateError> {
         self.give_up(None)
     }
@@ -679,7 +869,8 @@ impl ImageStore {
     /// tried again. A host's service calls this when it starts on a computer that can run VMs
     /// again: an older build, or one that could not tell the sides apart, blamed those images
     /// for the computer's fault, and the user would otherwise be left with no image to start.
-    /// Returns the versions forgotten.
+    /// One of them still on this computer is put back on trial at once
+    /// ([`retry_kept_image`](Self::retry_kept_image)). Returns the versions forgotten.
     pub fn forget_host_failures(&self) -> Result<Vec<String>, UpdateError> {
         let mut state = self.state()?;
         let host_side: Vec<String> = state
@@ -705,6 +896,7 @@ impl ImageStore {
             state.failed_build = None;
         }
         self.write_state(&state)?;
+        self.retry_kept_image()?;
         Ok(host_side)
     }
 
@@ -723,26 +915,54 @@ impl ImageStore {
             ))
         })?;
         let failed = std::mem::replace(&mut state.current, previous);
-        if !state.failed.contains(&failed.version) {
-            state.failed.push(failed.version.clone());
-        }
-        let first_line =
-            reason.and_then(|reason| reason.lines().map(str::trim).find(|line| !line.is_empty()));
-        match first_line {
-            Some(line) => {
-                state
-                    .failed_reasons
-                    .insert(failed.version.clone(), line.to_string());
-            }
-            None => {
-                state.failed_reasons.remove(&failed.version);
-            }
-        }
-        state.failed_build = self.build.clone();
+        state.record_failure(&failed.version, reason, self.build.clone());
         state.on_trial = false;
+        state.trial_failed = None;
         self.write_state(&state)?;
-        let _ = fs::remove_dir_all(self.image_dir(&failed.version));
+        self.remove_unless_kept(&state, &failed.version);
+        self.remove_replaced(&state);
         Ok(state.current)
+    }
+
+    /// Whether the image named `version`, which failed here, still has its files, so that what
+    /// tries it again ([`retry_kept_image`](Self::retry_kept_image)) needs no download.
+    pub fn keeps_failed_image(&self, version: &str) -> bool {
+        self.state().is_ok_and(|state| {
+            state.failed.iter().any(|failed| failed == version)
+                && self.kept_for_retry(&state, version)
+        })
+    }
+
+    /// Puts the image kept on this computer back on trial, when nothing holds it back any more:
+    /// the newest image here of the major the channel leads to, newer than the current one,
+    /// whole, and not recorded as failed by this build ([`State::failed`]). That is an image
+    /// that failed its trial and whose failure was forgotten since: a new build of DSA opened
+    /// the store ([`open_as`](Self::open_as)) and its service started, the user chose its
+    /// version again
+    /// ([`choose_retrying`](Self::choose_retrying)), or the host that kept it from starting can
+    /// run VMs again ([`forget_host_failures`](Self::forget_host_failures)). It boots on trial
+    /// as a new image does, at the next start of Android, or at once where the service
+    /// restarts an Android that shows no app window, and goes back again if it fails again.
+    ///
+    /// Nothing changes while an image is on trial: that trial is decided first, and the next
+    /// start of Android asks again. Returns the image put on trial.
+    pub fn retry_kept_image(&self) -> Result<Option<InstalledImage>, UpdateError> {
+        let mut state = self.state()?;
+        if state.on_trial {
+            return Ok(None);
+        }
+        let Some(image) = self
+            .retry_candidate(&state)
+            .filter(|image| !state.failed.contains(&image.version))
+        else {
+            return Ok(None);
+        };
+        let before = std::mem::replace(&mut state.current, image.clone());
+        state.previous = Some(before);
+        state.on_trial = true;
+        state.trial_failed = None;
+        self.write_state(&state)?;
+        Ok(Some(image))
     }
 
     /// Makes the image an installer just put in the store current, when it is newer than the
@@ -751,10 +971,21 @@ impl ImageStore {
     /// downloaded image: the image before it stays as previous (or, when the current image
     /// is itself still on trial, the previous one stays), and one that fails is not adopted
     /// again by the same build. Returns whether it was adopted.
+    ///
+    /// The image on trial that failed to start with no image to go back to
+    /// ([`State::failed_trial`]) is replaced by the installer's image even when that one is
+    /// older, as long as it is not of a lower major: it comes with this DSA, so this DSA can
+    /// talk to it, and installing DSA again is then a way out. The failed image is recorded as
+    /// failed, and the previous image stays, as the last one that started here. The failed
+    /// image's files are removed unless it is newer than the installer's image, which keeps it
+    /// to be tried again by the next build ([`retry_kept_image`](Self::retry_kept_image)).
     pub fn adopt_bundled(&self, bundled: &InstalledImage) -> Result<bool, UpdateError> {
         let mut state = self.state()?;
+        let failed_trial = state.failed_trial().map(str::to_string);
         let newer = bundled.order() > state.current.order();
-        if !newer
+        let instead_of_failed =
+            failed_trial.is_some() && bundled.android_major >= state.current.android_major;
+        if !(newer || instead_of_failed)
             || bundled.version == state.current.version
             || !is_plain_name(&bundled.version)
             || state.failed.contains(&bundled.version)
@@ -763,6 +994,21 @@ impl ImageStore {
             return Ok(false);
         }
         let before = std::mem::replace(&mut state.current, bundled.clone());
+        if let Some(reason) = failed_trial {
+            state.record_failure(&before.version, Some(&reason), self.build.clone());
+            if state
+                .previous
+                .as_ref()
+                .is_some_and(|previous| previous.version == bundled.version)
+            {
+                state.previous = None;
+            }
+            state.on_trial = true;
+            state.trial_failed = None;
+            self.write_state(&state)?;
+            self.remove_unless_kept(&state, &before.version);
+            return Ok(true);
+        }
         // Only an image that still has its files can be gone back to: removing the older
         // package can take the image it installed with it.
         let usable = |image: &InstalledImage| {
@@ -793,8 +1039,11 @@ impl ImageStore {
         others.sort_by_key(|image| std::cmp::Reverse(image.order()));
         candidates.extend(others);
         candidates.push(installed.clone());
+        // An image that failed here is not made current without a trial: it is kept only to be
+        // tried again ([`retry_kept_image`](Self::retry_kept_image)).
         let usable = candidates.into_iter().find(|image| {
             image.version != broken.version
+                && !state.failed.contains(&image.version)
                 && is_plain_name(&image.version)
                 && image_is_usable(&self.image_dir(&image.version))
         });
@@ -815,33 +1064,110 @@ impl ImageStore {
         })
     }
 
-    /// The images in the store that carry an `image.json` naming them.
+    /// The images in the store, and in the installer's folder when it has one, that carry an
+    /// `image.json` naming them.
     fn complete_images(&self) -> Vec<InstalledImage> {
-        let Ok(entries) = fs::read_dir(self.root.join("images")) else {
+        let mut images: Vec<InstalledImage> = Vec::new();
+        let folders = std::iter::once(self.root.join("images")).chain(self.installed.clone());
+        for folder in folders {
+            for image in Self::complete_images_in(&folder) {
+                if !images.iter().any(|known| known.version == image.version) {
+                    images.push(image);
+                }
+            }
+        }
+        images
+    }
+
+    fn complete_images_in(folder: &Path) -> Vec<InstalledImage> {
+        let Ok(entries) = fs::read_dir(folder) else {
             return Vec::new();
         };
         entries
             .flatten()
             .filter_map(|entry| {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                let text = fs::read(entry.path().join("image.json")).ok()?;
-                let value: serde_json::Value = serde_json::from_slice(&text).ok()?;
-                let image = InstalledImage {
-                    version: value["version"].as_str()?.to_string(),
-                    android_major: u32::try_from(value["android_major"].as_u64()?).ok()?,
-                    build: value["build"].as_u64()?,
-                };
-                (image.version == name).then_some(image)
+                described_image(&entry.path(), &name)
             })
             .collect()
     }
 
+    /// The image this computer tries next without downloading anything: the newest image on
+    /// this computer, whole and described by its `image.json`, that is of the major `state`'s
+    /// channel leads to and newer than the current image. Such an image is one that failed
+    /// here, kept until it is tried again ([`retry_kept_image`](Self::retry_kept_image)), or
+    /// one whose failure has been forgotten since. An image of another major, or one that is
+    /// not newer, would never be moved to, so none is kept for that.
+    fn retry_candidate(&self, state: &State) -> Option<InstalledImage> {
+        let target = target_of(state, &supported_of(state))?;
+        let current = state.current.order();
+        self.complete_images()
+            .into_iter()
+            .filter(|image| {
+                image.android_major == target
+                    && image.order() > current
+                    && image.version != state.current.version
+                    && is_plain_name(&image.version)
+                    && image_is_usable(&self.image_dir(&image.version))
+            })
+            .max_by_key(InstalledImage::order)
+    }
+
+    /// Whether the image named `version` keeps its files after it failed or was replaced: it
+    /// is the image this computer tries again ([`retry_candidate`](Self::retry_candidate)).
+    fn kept_for_retry(&self, state: &State, version: &str) -> bool {
+        self.retry_candidate(state)
+            .is_some_and(|image| image.version == version)
+    }
+
+    /// Removes the store's own folder of the image named `version`, unless it is kept to be
+    /// tried again ([`kept_for_retry`](Self::kept_for_retry)), or is the current or previous
+    /// image.
+    fn remove_unless_kept(&self, state: &State, version: &str) {
+        let in_use = version == state.current.version
+            || state
+                .previous
+                .as_ref()
+                .is_some_and(|p| p.version == version);
+        if !in_use && !self.kept_for_retry(state, version) {
+            // A guest still stalled on it may hold its files; whatever stays is removed once
+            // an image is kept.
+            let _ = fs::remove_dir_all(self.own_image_dir(version));
+        }
+    }
+
+    /// Removes the store's own folders of images newer than the current one that a newer image
+    /// replaced as the one to try again ([`retry_candidate`](Self::retry_candidate)): a newer
+    /// build of them arrived, so they are given up for good.
+    fn remove_replaced(&self, state: &State) {
+        let Some(kept) = self.retry_candidate(state) else {
+            return;
+        };
+        let current = state.current.order();
+        for image in Self::complete_images_in(&self.root.join("images")) {
+            if image.version != kept.version
+                && image.android_major == kept.android_major
+                && image.order() > current
+                && state
+                    .previous
+                    .as_ref()
+                    .is_none_or(|p| p.version != image.version)
+            {
+                let _ = fs::remove_dir_all(self.own_image_dir(&image.version));
+            }
+        }
+    }
+
+    /// Removes the images other than the current one, the previous one and the one kept to be
+    /// tried again ([`retry_candidate`](Self::retry_candidate)).
     fn remove_others(&self, state: &State) {
         let Ok(entries) = fs::read_dir(self.root.join("images")) else {
             return;
         };
+        let kept = self.retry_candidate(state);
         let keep: Vec<&str> = std::iter::once(state.current.version.as_str())
             .chain(state.previous.as_ref().map(|p| p.version.as_str()))
+            .chain(kept.as_ref().map(|image| image.version.as_str()))
             .collect();
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();

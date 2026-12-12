@@ -1,7 +1,7 @@
 //! The keyboard to touch map on the task windows: the compositor's side of
 //! [`dsa_host_core::key_map_windows::KeyMapWindows`].
 //!
-//! What the map does with each key and mouse button, the shortcuts (Ctrl+Shift+K, H and E),
+//! What the map does with each key and mouse button, the shortcuts (Ctrl+Shift+K, H, E and M),
 //! the editor and what shows over the game are core's; this is the Wayland part. The seat
 //! hands each key and mouse button of a task window here before the window takes it; a key
 //! the map takes never makes text or reaches the app, and its touches go to the guest as
@@ -13,8 +13,12 @@
 //! The hints, the editor and the notes are drawn on a subsurface over the window, painted by
 //! core with Pango's text, which exists only while something shows on it. It lets the pointer
 //! through (an empty input region) except while the editor is open. The touches that come
-//! later (a tap's lift, a swipe's steps, a repeat's taps) and a note's end are due at the times
-//! core says, which the compositor's loop waits for ([`State::key_map_due`]).
+//! later (a swipe's steps, a repeat's taps) and a note's end are due at the times core says,
+//! which the compositor's loop waits for ([`State::key_map_due`]).
+//!
+//! `dsa key` presses keys in a window through the window manager
+//! ([`State::key_map_press_keys`]): through the same map, without its shortcuts, whether or
+//! not the window is activated, and without activating it.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -108,17 +112,43 @@ impl State {
         for event in out.input {
             self.input(InputEvent::Pointer(event));
         }
+        // The keys of `dsa key` the map did not take, after its touches.
+        for event in out.keys {
+            self.input(InputEvent::Key(event));
+        }
         if let Some(map) = out.save {
             match &self.key_maps.saver {
                 Some(saver) => saver.save(map),
                 None => log("key map: the map is not kept: no service to keep it"),
             }
         }
+        // The touches the mouse view lifted are out first; then its pointer lock follows.
+        for (task_id, on) in out.view_lock {
+            self.lock_mouse_view(task_id, on);
+        }
         // The window system gives a button's release to the window that saw its press, so
         // the mouse is never taken here.
         for task_id in out.redraw {
             self.key_map_redraw(task_id);
         }
+    }
+
+    /// The mouse moved by (`dx`, `dy`) of its own counts while task `task_id`'s window holds
+    /// the pointer for the mouse view: the view's touch drags by it.
+    pub(crate) fn key_map_view_motion(&mut self, task_id: i32, dx: f32, dy: f32) {
+        let windows = &self.windows;
+        let frame = |task_id: i32| frame_of(windows, task_id);
+        let out = self.key_maps.host.view_motion(task_id, dx, dy, &frame);
+        self.key_map_apply(out);
+    }
+
+    /// Task `task_id`'s pointer lock took the mouse's motion from the mouse view (an app took
+    /// pointer capture): the view's touch lifts, and the view stays on.
+    pub(crate) fn key_map_view_lost(&mut self, task_id: i32) {
+        let windows = &self.windows;
+        let frame = |task_id: i32| frame_of(windows, task_id);
+        let out = self.key_maps.host.view_lost(task_id, &frame);
+        self.key_map_apply(out);
     }
 
     /// The service's maps, every one the user has.
@@ -193,15 +223,49 @@ impl State {
         taken
     }
 
+    /// Keys `dsa key` presses in task `task_id`'s window (`down`), or releases, as the keyboard's
+    /// would there: the map touches for a key it takes and sends the others to the app as key
+    /// events. Every task window has its map from the moment it opens. Nothing activates the
+    /// window. A press (`down`) is answered at once with how the window took it, or that it has
+    /// none.
+    pub(crate) fn key_map_press_keys(
+        &mut self,
+        task_id: i32,
+        key_codes: &[u32],
+        down: bool,
+        press_id: u64,
+    ) {
+        let windows = &self.windows;
+        let frame = |task_id: i32| frame_of(windows, task_id);
+        let (outcome, out) =
+            self.key_maps
+                .host
+                .press_keys(task_id, key_codes, down, &frame, Instant::now());
+        self.key_map_apply(out);
+        if down {
+            self.report(
+                dsa_host_core::compositor::window_hosts::FromHost::KeysAnswered {
+                    task_id,
+                    press_id,
+                    outcome,
+                },
+            );
+        }
+    }
+
     /// A mouse button (evdev `code`) of task `task_id`'s window went down or up: whether the
-    /// map took it.
+    /// map took it. The left button's control needs the window's pointer locked for the mouse
+    /// view, which the window's lock says.
     pub(crate) fn key_map_mouse(&mut self, task_id: i32, code: u32, down: bool) -> bool {
         let Some(button) = key_map_button(code) else {
             return false;
         };
         let windows = &self.windows;
         let frame = |task_id: i32| frame_of(windows, task_id);
-        let mouse = MouseState::default();
+        let mouse = MouseState {
+            view_has_mouse: self.view_has_mouse(task_id),
+            ..MouseState::default()
+        };
         let (taken, out) =
             self.key_maps
                 .host

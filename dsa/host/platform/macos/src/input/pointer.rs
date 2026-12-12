@@ -69,9 +69,157 @@ pub fn pen_tilt((x, y): (f64, f64)) -> (f32, f32) {
     (degrees(x), -degrees(y))
 }
 
+/// `NSEventSubtypeTouch`: a mouse event that a finger on a trackpad made.
+pub const SUBTYPE_TOUCH: i16 = 3;
+
+/// The HID usage page of the generic desktop controls, and its relative X and Y axes: a mouse's
+/// motion in its own counts, before the system's pointer speed and acceleration.
+pub const HID_GENERIC_DESKTOP: u32 = 0x01;
+pub const HID_X: u32 = 0x30;
+pub const HID_Y: u32 = 0x31;
+
+/// A mouse's raw motion while the pointer is locked, gathered from its HID input values
+/// (IOKit's `IOHIDValue`s) until the run loop has delivered all of one report.
+///
+/// A report's X and Y come as separate values, one after the other, in the same turn of the
+/// run loop; they are summed here and taken ([`HidMotion::take`]) once that turn's sources are
+/// done, so an app gets one captured motion per report with both axes, as Android's input
+/// reader makes one per report of a real mouse. The counts are the mouse's own: positive X to
+/// the right, positive Y toward the user, with no scaling.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HidMotion {
+    dx: i64,
+    dy: i64,
+}
+
+impl HidMotion {
+    /// One input value of an element on `page` with `usage`, `relative` when the element
+    /// reports changes rather than places (a mouse's axes do; a tablet's do not).
+    pub fn value(&mut self, page: u32, usage: u32, relative: bool, count: i64) {
+        if page != HID_GENERIC_DESKTOP || !relative {
+            return;
+        }
+        match usage {
+            HID_X => self.dx = self.dx.saturating_add(count),
+            HID_Y => self.dy = self.dy.saturating_add(count),
+            _ => {}
+        }
+    }
+
+    /// The motion gathered since the last take, as (dx, dy); `None` when the mouse has not
+    /// moved.
+    pub fn take(&mut self) -> Option<(f32, f32)> {
+        let motion = std::mem::take(self);
+        (motion != HidMotion::default()).then_some((motion.dx as f32, motion.dy as f32))
+    }
+}
+
+/// Whether the user lets this app read the mice (macOS's Input Monitoring), as
+/// `IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)` says it. Reading a mouse through
+/// `IOHIDManager` needs it: without it, opening the mouse asks the user and waits for the
+/// answer, and fails with `kIOReturnNotPermitted` once the user said no.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputMonitoring {
+    Granted,
+    Denied,
+    /// The user has not been asked yet.
+    Unknown,
+}
+
+impl InputMonitoring {
+    /// The `IOHIDAccessType` value: `kIOHIDAccessTypeGranted` (0), `kIOHIDAccessTypeDenied`
+    /// (1) or `kIOHIDAccessTypeUnknown` (2).
+    pub fn from_access_type(value: u32) -> InputMonitoring {
+        match value {
+            0 => InputMonitoring::Granted,
+            1 => InputMonitoring::Denied,
+            _ => InputMonitoring::Unknown,
+        }
+    }
+}
+
+/// What a pointer lock that begins does for the mouse's raw counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RawMotionStart {
+    /// Open the mice and read their counts.
+    Open,
+    /// Ask the user for Input Monitoring, away from the main thread (the request waits for the
+    /// answer), and use the window's event deltas until the answer comes.
+    Ask,
+    /// Use the window's event deltas: the user said no, or the question is already asked.
+    EventDeltas,
+}
+
+/// What a lock that begins does, with `access` as it is now and `asking` while an earlier
+/// lock's question has no answer yet. The user is asked once; a later lock checks again, so
+/// a grant made in System Settings since is used from the next lock on.
+pub fn raw_motion_start(access: InputMonitoring, asking: bool) -> RawMotionStart {
+    match access {
+        InputMonitoring::Granted => RawMotionStart::Open,
+        InputMonitoring::Denied => RawMotionStart::EventDeltas,
+        InputMonitoring::Unknown if asking => RawMotionStart::EventDeltas,
+        InputMonitoring::Unknown => RawMotionStart::Ask,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr5_captured_motion_asks_for_input_monitoring_once_and_uses_event_deltas_until_granted() {
+        assert_eq!(
+            InputMonitoring::from_access_type(0),
+            InputMonitoring::Granted
+        );
+        assert_eq!(
+            InputMonitoring::from_access_type(1),
+            InputMonitoring::Denied
+        );
+        assert_eq!(
+            InputMonitoring::from_access_type(2),
+            InputMonitoring::Unknown
+        );
+        // Granted: the mice are opened at once.
+        assert_eq!(
+            raw_motion_start(InputMonitoring::Granted, false),
+            RawMotionStart::Open
+        );
+        // Never asked: asked once; a lock that begins before the answer does not ask again.
+        assert_eq!(
+            raw_motion_start(InputMonitoring::Unknown, false),
+            RawMotionStart::Ask
+        );
+        assert_eq!(
+            raw_motion_start(InputMonitoring::Unknown, true),
+            RawMotionStart::EventDeltas
+        );
+        // Refused: the event deltas, and no question the system would not show again.
+        assert_eq!(
+            raw_motion_start(InputMonitoring::Denied, false),
+            RawMotionStart::EventDeltas
+        );
+    }
+
+    #[test]
+    fn fr5_captured_motion_on_macos_is_the_mouses_raw_counts() {
+        let mut motion = HidMotion::default();
+        // One report: X then Y, as the HID values come. The counts go as they are, with none of
+        // the pointer speed or acceleration the system gives the cursor.
+        motion.value(HID_GENERIC_DESKTOP, HID_X, true, 3);
+        motion.value(HID_GENERIC_DESKTOP, HID_Y, true, -2);
+        // A button, a wheel and an absolute axis (a tablet's) are not motion.
+        motion.value(0x09, 0x01, false, 1);
+        motion.value(HID_GENERIC_DESKTOP, 0x38, true, 1);
+        motion.value(HID_GENERIC_DESKTOP, HID_X, false, 500);
+        assert_eq!(motion.take(), Some((3.0, -2.0)));
+        // Taken once; nothing moved since.
+        assert_eq!(motion.take(), None);
+        // Two reports in one turn of the run loop add up.
+        motion.value(HID_GENERIC_DESKTOP, HID_X, true, 1);
+        motion.value(HID_GENERIC_DESKTOP, HID_X, true, 1);
+        assert_eq!(motion.take(), Some((2.0, 0.0)));
+    }
 
     #[test]
     fn fr5_a_pens_tilt_is_in_degrees_toward_the_right_and_the_user() {

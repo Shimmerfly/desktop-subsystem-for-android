@@ -6,9 +6,9 @@ package io.github.thisisthepy.dsa.control.v1;
 /**
  * <pre>
  * Host to guest, to the control daemon: asks how full /data is now, answered with
- * GuestDiskSpace. /data is as large as the host volume that holds the guest's disk file, and the
- * guest may write only what that volume still has free; the host asks when its volume's free
- * space has moved since the last answer, and once after the daemon connects.
+ * GuestDiskSpace. Android sees /data as large as the host volume that holds the guest's disk
+ * file, and the guest may write only what that volume still has free; the host asks when its
+ * volume's free space has moved since the last answer, and once after the daemon connects.
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.GuestDiskSpaceQuery}
@@ -104,9 +104,9 @@ public  final class GuestDiskSpaceQuery extends
   /**
    * <pre>
    * Host to guest, to the control daemon: asks how full /data is now, answered with
-   * GuestDiskSpace. /data is as large as the host volume that holds the guest's disk file, and the
-   * guest may write only what that volume still has free; the host asks when its volume's free
-   * space has moved since the last answer, and once after the daemon connects.
+   * GuestDiskSpace. Android sees /data as large as the host volume that holds the guest's disk
+   * file, and the guest may write only what that volume still has free; the host asks when its
+   * volume's free space has moved since the last answer, and once after the daemon connects.
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.GuestDiskSpaceQuery}

@@ -144,7 +144,7 @@ pub fn general(ctx: &Shared) -> gtk::Widget {
             News::Status(status) => show(Ok(status.clone())),
             News::Unreachable => show(Err(crate::api::Failure::new(
                 crate::api::Problem::ServiceUnreachable,
-                "cannot reach the DSA service",
+                "cannot reach the DSA service", // not translated: the detail is the client's English
             ))),
             _ => {}
         });
@@ -461,7 +461,7 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
                                 Ok(line) => crate::model::Memory::from_watch_line(&line),
                                 Err(failure) => Some(Err(failure)),
                             })
-                            .last();
+                            .next_back();
                         if let Some(memory) = last {
                             show(memory);
                         }
@@ -1160,9 +1160,11 @@ pub fn about(ctx: &Shared) -> gtk::Widget {
     let notices = group(
         "",
         Some(&format!(
-            "{}\n{}",
+            "{}\n{}\n{}",
             tr("Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."),
-            "Android is a trademark of Google LLC."
+            "Android is a trademark of Google LLC.",
+            // The licence of the robot head the window shown while Android starts carries.
+            dsa_host_core::compositor::robot_head::ATTRIBUTION
         )),
     );
     page.add(&notices);

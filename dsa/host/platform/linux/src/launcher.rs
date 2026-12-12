@@ -6,9 +6,10 @@
 //! its first line, and it is deleted then. The user's device identity, when they changed it,
 //! travels in the same copy.
 //!
-//! Stopping asks the guest to sync its disks and power off (SysRq on the console, see
-//! `crosvm::SHUTDOWN_SEQUENCE`), ends the VM through crosvm's control socket if it has not
-//! exited within the stop timeout, and kills crosvm if that does not work either. Every guest
+//! The session stops Android over the control channel; where nothing in Android answers, the
+//! launcher asks the guest's kernel to leave its file systems clean and power off (SysRq on the
+//! console, see `crosvm::READ_ONLY_SEQUENCE`). Stopping ends a VM that still runs after that
+//! through crosvm's control socket, and kills crosvm if that does not work either. Every guest
 //! process has ended once `stop` returns `Ok`, because the VM itself is gone.
 
 use std::collections::HashMap;
@@ -27,12 +28,15 @@ use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::host_api::NetworkStatus;
 use dsa_host_core::memory::growth_failed_line;
-use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, PrerequisiteChange};
 use dsa_host_core::start_failure::FailureSide;
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
 use crate::console::{boot_header, capture, Tail};
-use crate::crosvm::{virtio_mem_bytes, GuestArch, NetworkBackend, VmConfig, SHUTDOWN_SEQUENCE};
+use crate::crosvm::{
+    virtio_mem_bytes, GuestArch, NetworkBackend, VmConfig, POWER_OFF, READ_ONLY_SAID,
+    READ_ONLY_SEQUENCE,
+};
 use crate::crosvm_control::{Control, Request};
 use crate::image::ImageFiles;
 use crate::network::{place_tap, VmNetwork};
@@ -49,8 +53,9 @@ const BOOT_WORDS: BootWords<'static> = BootWords {
 const START_WAIT: Duration = Duration::from_secs(30);
 /// How long crosvm may take to exit after it is told to stop or is killed.
 const QUIT_GRACE: Duration = Duration::from_secs(10);
-/// The pause between the steps of the guest's shutdown, for each to finish.
-const SYSRQ_STEP: Duration = Duration::from_millis(1500);
+/// How long the guest's kernel may take to make its file systems read only. It takes a moment;
+/// one that hangs is powered off all the same.
+const READ_ONLY_WAIT: Duration = Duration::from_secs(5);
 
 /// What one boot starts: the image's files and version, and its memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,20 +140,27 @@ impl RunningVm {
         }
     }
 
-    /// Asks the guest to sync, remount read only and power off.
-    fn ask_guest_to_power_off(&mut self) {
-        let Some(mut input) = self.console_input.take() else {
-            return;
+    /// Has the guest's kernel leave its file systems clean, which it says on the console
+    /// `console`, and power the VM off.
+    fn ask_kernel_to_power_off(&mut self, console: &Tail, within: Duration) -> Result<(), String> {
+        let input = self
+            .console_input
+            .as_mut()
+            .ok_or("the VM's console takes no input")?;
+        let mut write = |keys: &[u8]| {
+            input
+                .write_all(keys)
+                .and_then(|()| input.flush())
+                .map_err(|why| format!("writing to the VM's console failed: {why}"))
         };
-        for step in SHUTDOWN_SEQUENCE {
-            if input.write_all(step).and_then(|_| input.flush()).is_err() {
-                break;
-            }
-            if self.wait_exit(SYSRQ_STEP) {
-                break;
-            }
+        write(READ_ONLY_SEQUENCE)?;
+        if !console.wait_for(READ_ONLY_SAID, within.min(READ_ONLY_WAIT)) {
+            eprintln!(
+                "lifecycle: the guest's kernel did not say its file systems are read only; it \
+                 is powered off all the same"
+            );
         }
-        self.console_input = Some(input);
+        write(POWER_OFF)
     }
 }
 
@@ -195,6 +207,9 @@ pub struct LinuxVmLauncher {
     /// Checks each boot's image before it boots, as a bootloader does (see
     /// `dsa_host_core::verified_boot`).
     verifier: Arc<dsa_host_core::verified_boot::Verifier>,
+    /// The host's problem with the direct-mapped copy of the system disk that this start left
+    /// out, booting the image's own disk instead, for the status (`GuestLauncher::left_out`).
+    copy_left_out: Option<String>,
     /// The size in MiB of the memory shared for print documents; `None` for the default, 0 for
     /// none.
     print_shared_memory_mb: Option<u64>,
@@ -265,6 +280,7 @@ impl LinuxVmLauncher {
             report: None,
             direct_mapped: None,
             verifier: Arc::new(dsa_host_core::verified_boot::Verifier::built_in(None)),
+            copy_left_out: None,
             print_shared_memory_mb: setup.print_shared_memory_mb,
             print_this_start: true,
             print_region: None,
@@ -377,7 +393,7 @@ impl LinuxVmLauncher {
         &self,
         files: &ImageFiles,
         mapped: Option<&crate::crosvm::DirectMapped>,
-    ) -> Result<dsa_host_core::verified_boot::VerifiedBoot, String> {
+    ) -> Result<dsa_host_core::verified_boot::CheckedBoot, String> {
         use dsa_host_core::verified_boot::{BootImage, MappedCopy};
         let system = files
             .system_disk
@@ -399,10 +415,26 @@ impl LinuxVmLauncher {
                 disk: &mapped.support.system_disk,
             }),
         };
-        match self.verifier.verify(&image) {
-            Ok(verified) => {
-                eprintln!("{}: {}", self.name, verified.describe());
-                Ok(verified)
+        // The direct-mapped copy is the host's: one that does not pass while the image's own
+        // disk does is made again from the image, once, as part of this start.
+        let remake = || -> Result<(), String> {
+            let images = self
+                .direct_mapped
+                .as_ref()
+                .ok_or_else(|| "this host makes no direct-mapped copies".to_string())?;
+            let dir = files
+                .initrd
+                .as_deref()
+                .and_then(Path::parent)
+                .ok_or_else(|| "the image's folder cannot be named".to_string())?;
+            let version = dsa_host_core::direct_mapped_disk::worker::image_version(dir)
+                .ok_or_else(|| "the image's version cannot be named".to_string())?;
+            images.remake(&version, dir)
+        };
+        match self.verifier.verify_remaking(&image, &remake) {
+            Ok(checked) => {
+                eprintln!("{}: {}", self.name, checked.verified().describe());
+                Ok(checked)
             }
             Err(why) => {
                 eprintln!("{}: {why}", self.name);
@@ -438,11 +470,12 @@ impl LinuxVmLauncher {
         zram_disk: bool,
         verified: &dsa_host_core::verified_boot::VerifiedBoot,
     ) -> Result<TransientFile, String> {
-        let source = files.initrd.as_ref().ok_or(
-            "the Android image has no initrd, which is what carries the boot's secret to the guest",
-        )?;
-        let mut image = std::fs::read(source)
-            .map_err(|e| format!("could not read the initrd {}: {e}", source.display()))?;
+        // The initrd is the image's: one that is missing is the image's failure, not the host's.
+        let source = files
+            .initrd
+            .as_ref()
+            .ok_or_else(dsa_host_core::start_failure::no_initrd)?;
+        let mut image = dsa_host_core::start_failure::read_image_initrd(source)?;
         if let Some(properties) = self.boot_properties.as_mut().and_then(|p| p(files)) {
             image = append_overlay(&image, &ramdisk_overlay(&properties));
         }
@@ -616,7 +649,7 @@ impl LinuxVmLauncher {
             }
             None => None,
         };
-        let direct_mapped = self.direct_mapped_disks(&plan.files, addon_disk.as_deref());
+        let mut direct_mapped = self.direct_mapped_disks(&plan.files, addon_disk.as_deref());
         if direct_mapped.is_some() {
             // A disk written again in the mode's layout is a new file, which crosvm opens as
             // the user.
@@ -649,7 +682,28 @@ impl LinuxVmLauncher {
             None => None,
         };
         // The host is the guest's bootloader: an image that fails its check is not booted.
-        let verified = self.verify(&plan.files, direct_mapped.as_ref())?;
+        let verified = match self.verify(&plan.files, direct_mapped.as_ref())? {
+            dsa_host_core::verified_boot::CheckedBoot::AsGiven(verified) => verified,
+            // The direct-mapped copy does not pass and could not be made sound again, while the
+            // image's own disk has just passed: this start goes on from that disk, outside the
+            // direct-mapped mode, rather than stopping on a file of the host's. The copy is
+            // given up until the service restarts, and the status says so while Android runs.
+            dsa_host_core::verified_boot::CheckedBoot::OwnDisk {
+                verified,
+                copy_problem,
+            } => {
+                direct_mapped = None;
+                let dir = plan.files.initrd.as_deref().and_then(Path::parent);
+                let version =
+                    dir.and_then(dsa_host_core::direct_mapped_disk::worker::image_version);
+                match (&self.direct_mapped, version) {
+                    (Some(images), Some(version)) => images.give_up(&version, &copy_problem),
+                    _ => eprintln!("{}: direct-mapped: {copy_problem}", self.name),
+                }
+                self.copy_left_out = Some(copy_problem);
+                verified
+            }
+        };
         let initrd = self.boot_initrd(
             &plan.files,
             secret,
@@ -821,6 +875,7 @@ impl GuestLauncher for LinuxVmLauncher {
         }
         self.grow_this_start = self.grow;
         self.print_this_start = true;
+        self.copy_left_out = None;
         let mut started = self.start_vm(secret);
         if started.is_err() && self.grow_this_start && self.vmm_tail.contains("guest memory") {
             // A host that cannot map the VM's virtio-mem region: it keeps its starting size.
@@ -831,7 +886,8 @@ impl GuestLauncher for LinuxVmLauncher {
             // A crosvm or KVM that refuses the file mapping where it was placed: Android starts
             // without it, and printed documents go through the control channel.
             eprintln!(
-                "{}: Android did not start with the memory shared for printed documents ({why});                  it starts without it",
+                "{}: Android did not start with the memory shared for printed documents ({why}); \
+                 it starts without it",
                 self.name
             );
             self.print_this_start = false;
@@ -847,7 +903,16 @@ impl GuestLauncher for LinuxVmLauncher {
         started
     }
 
-    fn stop(&mut self, timeout: Duration) -> Result<(), String> {
+    fn can_power_off(&self) -> bool {
+        self.vm.is_some()
+    }
+
+    fn ask_power_off(&mut self, within: Duration) -> Result<(), String> {
+        let vm = self.vm.as_mut().ok_or("no VM runs")?;
+        vm.ask_kernel_to_power_off(&self.tail, within)
+    }
+
+    fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
         let Some(mut vm) = self.vm.take() else {
             if let Some(networking) = &mut self.networking {
                 networking.network.detach();
@@ -855,26 +920,22 @@ impl GuestLauncher for LinuxVmLauncher {
             return Ok(());
         };
         if !vm.exited() {
-            // A frozen guest cannot take the request.
-            let _ = vm.control.send(Request::Resume);
-            vm.ask_guest_to_power_off();
-            if !vm.wait_exit(timeout) {
-                let _ = vm.control.send(Request::Stop);
+            let _ = vm.control.send(Request::Stop);
+            if !vm.wait_exit(QUIT_GRACE) {
+                let _ = vm.child.kill();
                 if !vm.wait_exit(QUIT_GRACE) {
-                    let _ = vm.child.kill();
-                    if !vm.wait_exit(QUIT_GRACE) {
-                        let pid = vm.child.id();
-                        self.vm = Some(vm);
-                        return Err(format!(
-                            "the Android VM (crosvm, process {pid}) did not exit within {} s of \
-                             being killed",
-                            QUIT_GRACE.as_secs()
-                        ));
-                    }
+                    let pid = vm.child.id();
+                    self.vm = Some(vm);
+                    return Err(format!(
+                        "the Android VM (crosvm, process {pid}) did not exit within {} s of \
+                         being killed",
+                        QUIT_GRACE.as_secs()
+                    ));
                 }
             }
         }
         self.finish(vm);
+        dsa_host_core::disk::left_clean::log_raw_image(self.data_disk.clone());
         Ok(())
     }
 
@@ -914,9 +975,20 @@ impl GuestLauncher for LinuxVmLauncher {
 
     /// The guest ran once its kernel printed on the console. A start that failed before that
     /// (crosvm could not be spawned, or exited or hung before the kernel printed) and a VM
-    /// that ended during boot without a line from the guest failed on the host.
+    /// that ended during boot without a line from the guest failed on the host. So did a boot
+    /// whose crosvm was ended by a signal, whatever the guest printed: crosvm exits with a
+    /// status of its own when the guest powers off, resets or crashes, so a signal means the
+    /// process that runs the VM crashed or was killed, which says nothing about the image.
     fn failure_side(&mut self) -> FailureSide {
-        FailureSide::from_guest_output(!self.tail.text().is_empty())
+        use std::os::unix::process::ExitStatusExt;
+        let killed = self.vm.as_mut().is_some_and(|vm| {
+            vm.child
+                .try_wait()
+                .ok()
+                .flatten()
+                .is_some_and(|status| status.signal().is_some())
+        });
+        FailureSide::from_ended_vm(killed, Some(!self.tail.text().is_empty()))
     }
 
     /// Linux runs the VM on KVM, whose absence the prerequisite check names before a start
@@ -953,6 +1025,12 @@ impl GuestLauncher for LinuxVmLauncher {
         self.vm.as_ref().map(|_| self.guest_cid.to_string())
     }
 
+    /// The direct-mapped copy of the system disk this start left out, booting the image's own
+    /// disk instead, and why.
+    fn left_out(&self) -> Option<String> {
+        self.copy_left_out.clone()
+    }
+
     fn prerequisite(&mut self) -> Option<String> {
         for (device, what) in [
             ("/dev/kvm", "KVM, which runs the Android VM: turn virtualization on in the computer's firmware settings and load the kvm module"),
@@ -970,6 +1048,20 @@ impl GuestLauncher for LinuxVmLauncher {
             ));
         }
         self.prerequisite.as_mut().and_then(|check| check())
+    }
+
+    /// Nothing but the window manager can go missing while the VM runs, and the session hears
+    /// its comings and goings from the window manager itself. crosvm holds `/dev/kvm` and
+    /// `/dev/vhost-vsock` open, so neither the nodes nor their modules can go while it runs
+    /// (a module in use cannot be unloaded), and the crosvm program is read only at a start,
+    /// which is asked about before it begins.
+    fn notify_prerequisite(&mut self, change: PrerequisiteChange) -> bool {
+        let _ = change;
+        true
+    }
+
+    fn keeps_window_manager(&self) -> bool {
+        self.prerequisite.is_some()
     }
 
     fn explain_stall(&mut self, stall: GuestStall) -> Option<String> {

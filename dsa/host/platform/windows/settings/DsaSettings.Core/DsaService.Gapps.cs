@@ -51,6 +51,7 @@ public sealed partial class DsaService
         {
             ReinstallNeeded = Bool(json, "reinstall_needed"),
             ServicesUpdateNeeded = Bool(json, "services_update_needed"),
+            BlockedBy = String(json, "blocked_by"),
         };
     }
 
@@ -124,4 +125,8 @@ public sealed record GappsInfo(
     /// not work, so Google sign-in fails until the image is made again: by an install, or by the
     /// service at Android's next start, which downloads the packages again since none is kept.</summary>
     public bool ServicesUpdateNeeded { get; init; }
+
+    /// <summary>What stands in the way of installing Google Play: <c>microg</c> while microG is
+    /// installed, since both take the same package names; empty when nothing does.</summary>
+    public string BlockedBy { get; init; } = "";
 }

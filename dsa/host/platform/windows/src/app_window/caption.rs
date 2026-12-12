@@ -47,10 +47,10 @@
 //! on it opens the window menu, the Windows 11 menu that replaces the classic system menu, and
 //! a double click closes the window, as Windows' own icon does ([`super::window_menu`]).
 //!
-//! An icon drawn without its plate can vanish into a band of its own colour, as a white logo
-//! on a white title bar. The window measures the logo's contrast against the band each time
-//! it draws, and when too little of it stands out it draws the whole icon with the app's
-//! background, or the logo on a neutral plate ([`caption_icon::choose`]).
+//! An icon drawn with nothing behind it can vanish into a band of its own colour, as a white
+//! logo on a white title bar. Core reads the icon once at each size, and for the band the
+//! window draws over it tells whether the icon's picture stands out; when it does not, the
+//! icon is drawn on a borderless pale plate at its own size ([`caption_icon::TitleIcon`]).
 //!
 //! An app that draws nothing behind the band (an old theme draws no system bar background)
 //! would leave it black. The presenter samples the band and the row under it from the app's
@@ -71,7 +71,9 @@
 //! An app that draws its own title bar (`ToHost::CaptionMode`) fills the band with its own
 //! content. The window then draws only the icon's cell and the buttons over it, and the points
 //! of the band on the app's controls are `HTCLIENT`, so they reach the app as any point of the
-//! client area does; the rest still drags the window.
+//! client area does; the rest still drags the window. The core sets the band's height for such
+//! an app and leaves out the icon's cell of an app with the title bar contract forced
+//! ([`CaptionLayout::for_app`]); the window only passes it what it knows.
 
 use std::cell::{Cell, RefCell};
 
@@ -79,10 +81,11 @@ use std::sync::mpsc::Sender;
 
 use dsa_host_core::compositor::caption::{
     below_title_bar_sample, scaled, shown_band_fill, shown_tone, title_bar_hit, tone_reason,
-    BackButton, BandSample, CaptionBand, CaptionButton, CaptionHit, CaptionLayout, CaptionPalette,
-    CaptionState, CaptionTone, TitleBarContent, TitleBarHit, TitleBarMode, TITLE_TEXT_AT_100,
+    window_band, AppTitleBar, BackButton, BandSample, CaptionBand, CaptionButton, CaptionHit,
+    CaptionLayout, CaptionPalette, CaptionState, CaptionTone, TitleBarContent, TitleBarHit,
+    TitleBarMode, TITLE_TEXT_AT_100,
 };
-use dsa_host_core::compositor::caption_icon::{self, IconLook};
+use dsa_host_core::compositor::caption_icon::{self, IconLook, TitleIcon};
 use dsa_host_core::compositor::caption_pieces::{buttons_slot, paint_caption_image};
 use dsa_host_core::compositor::window_hosts::FromHost;
 use dsa_host_core::compositor::window_sizing::{maximize_command, MaximizeCommand};
@@ -556,34 +559,32 @@ type Drawn = (
     Option<IconLook>,
 );
 
-/// The app's logo and whole icon `side` pixels square, as a title bar draws them: the ones
-/// the window manager sent since the program started, else the adaptive icon's foreground the
-/// program carries and the program's own icon `icon_id`.
-pub(super) fn title_icon(icon_id: usize, side: u32) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+/// The app's icon `side` pixels square, as a title bar draws it: the adaptive icon's logo
+/// alone when there is one, else the whole icon. It is the one the window manager sent since
+/// the program started, else the adaptive icon's foreground the program carries, else the
+/// program's own icon `icon_id`. The whole icon is read only when there is no logo.
+pub(super) fn title_icon(icon_id: usize, side: u32) -> Option<Vec<u8>> {
     if let Some(live) = super::live_icon::current() {
-        let whole = super::live_icon::premultiplied(&live.icon_png, side);
         let logo = (!live.caption_icon_png.is_empty())
             .then(|| super::live_icon::caption_logo(&live.caption_icon_png, side))
             .flatten();
-        if logo.is_some() || whole.is_some() {
-            return (logo, whole);
+        let icon = logo.or_else(|| super::live_icon::premultiplied(&live.icon_png, side));
+        if icon.is_some() {
+            return icon;
         }
     }
-    (
-        super::splash::caption_icon_pixels(side),
+    super::splash::caption_icon_pixels(side).or_else(|| {
         super::splash::icon_pixels(icon_id, side)
             .filter(|(_, size)| *size == (side, side))
-            .map(|(pixels, _)| pixels),
-    )
+            .map(|(pixels, _)| pixels)
+    })
 }
 
-/// The title bar's icon at one side, read once for each side: the adaptive icon's logo alone
-/// (`None` for an app without one), and the whole icon with its background.
-#[derive(Default)]
+/// The title bar's icon at one side, read once for each side: the adaptive icon's logo alone,
+/// else the whole icon; `icon` is `None` when there is neither.
 struct IconPixels {
     side: u32,
-    logo: Option<Vec<u8>>,
-    whole: Option<Vec<u8>>,
+    icon: Option<TitleIcon>,
 }
 
 /// A task window's title bar: the tone and state of its buttons, the app's icon and name,
@@ -625,6 +626,8 @@ pub struct CaptionWindow {
     /// Whether the app draws its own title bar, and where its controls are in the band.
     app_drawn: Cell<bool>,
     interactive: RefCell<Vec<Bounds>>,
+    /// Whether the app has the title bar contract forced on it, so the band has no icon cell.
+    forced: Cell<bool>,
     /// Whether the app starts below the title bar, so the window paints the band opaque, and
     /// the color it is painted with now.
     below: Cell<bool>,
@@ -690,6 +693,7 @@ impl CaptionWindow {
             reported: Cell::new(CaptionBand::default()),
             app_drawn: Cell::new(false),
             interactive: RefCell::new(Vec::new()),
+            forced: Cell::new(false),
             below: Cell::new(false),
             filled: Cell::new(None),
             back: Cell::new(false),
@@ -716,27 +720,46 @@ impl CaptionWindow {
 
     /// Whether the app draws its own title bar, and where its controls are in the band, in
     /// client pixels; or (`below`) that the app starts below the title bar, so the band is
-    /// painted opaque in the color the app's frame has there, and is never the app's.
+    /// painted opaque in the color the app's frame has there, and is never the app's. `forced`,
+    /// with `app_drawn`: the app has the title bar contract forced on it, so the band has no
+    /// icon cell, and the band is reported again with none (`report`) once it was reported.
     ///
     /// # Safety
     ///
     /// `hwnd` is this window, a live window of the calling thread.
+    #[allow(clippy::too_many_arguments)]
     pub unsafe fn set_mode(
         &self,
         hwnd: HWND,
         app_drawn: bool,
         interactive: Vec<Bounds>,
         below: bool,
+        forced: bool,
         presenter: Option<&WindowPresenter>,
+        report: &dyn Fn(FromHost),
     ) {
         let app_drawn = app_drawn && !below;
         self.app_drawn.set(app_drawn);
         *self.interactive.borrow_mut() = if app_drawn { interactive } else { Vec::new() };
+        let forced = forced && app_drawn;
+        // The icon's cell the task was told of goes, or comes back: the band is told again,
+        // unless the window has no title bar now (it said 0 and says the band when it has).
+        if self.forced.replace(forced) != forced && self.reported.get().height > 0 {
+            self.report_height(hwnd, report);
+        }
         if self.below.replace(below) != below {
             self.filled.set(None);
         }
         self.retone(hwnd);
         self.paint(hwnd, presenter);
+    }
+
+    /// What the app does with the band, as the layout needs it.
+    fn app_title_bar(&self) -> AppTitleBar {
+        AppTitleBar {
+            app_drawn: self.app_drawn.get(),
+            forced: self.forced.get(),
+        }
     }
 
     /// Whether the icon's cell shows the back arrow: the task has somewhere to go back to.
@@ -838,7 +861,8 @@ impl CaptionWindow {
         })
     }
 
-    /// Where the title bar and its buttons are in `hwnd` now.
+    /// Where the title bar and its buttons are in `hwnd` now, over an app that draws its own
+    /// title bar or not.
     ///
     /// # Safety
     ///
@@ -859,6 +883,7 @@ impl CaptionWindow {
             dpi,
             border,
         )
+        .for_app(self.app_title_bar(), dpi)
     }
 
     /// Lets DWM draw the window's shadow and border around a client area that reaches the
@@ -990,16 +1015,16 @@ impl CaptionWindow {
         self.shown()
     }
 
-    /// The title bar's icon `side` pixels square, as it is drawn over the band now, and how:
-    /// the adaptive icon's logo alone (enlarged to the size of a whole icon) while it stands
-    /// out against the band, else the whole icon or the logo on a plate
-    /// ([`caption_icon::choose`]). The icons are read once for each side.
-    fn icon_pixels(&self, side: u32, palette: &CaptionPalette) -> Option<(IconLook, Vec<u8>)> {
+    /// How the title bar's icon, `side` pixels square, is drawn over the band now: as it is
+    /// while its picture stands out against the band, else on a borderless plate
+    /// ([`TitleIcon::look`]). The icon is read once for each side, and the look for a band is
+    /// two searches in what was read then.
+    fn choose_icon_look(&self, side: u32, palette: &CaptionPalette) -> Option<IconLook> {
         let mut cache = self.icon.borrow_mut();
         if cache.as_ref().map(|icon| icon.side) != Some(side) {
             *cache = Some(self.read_icon(side));
         }
-        let icon = cache.as_ref()?;
+        let icon = cache.as_ref()?.icon.as_ref()?;
         // Under high contrast the band is the theme's color.
         let background = if palette.rest >> 24 != 0 && !self.app_drawn.get() {
             let fill = BandSample {
@@ -1016,23 +1041,17 @@ impl CaptionWindow {
                 self.shown(),
             )
         };
-        let chosen = caption_icon::choose(
-            icon.logo.as_deref(),
-            icon.whole.as_deref(),
-            side,
-            background,
-            self.icon_look.get(),
-        );
-        self.icon_look.set(chosen.as_ref().map(|(look, _)| *look));
-        chosen
+        let look = icon.look(background, self.icon_look.get());
+        self.icon_look.set(Some(look));
+        Some(look)
     }
 
-    /// The app's logo and whole icon `side` pixels square: the ones the window manager sent
-    /// since the program started, else the adaptive icon's foreground the program carries and
-    /// the program's own icon.
+    /// The title bar's icon `side` pixels square: the adaptive icon's logo alone when there is
+    /// one, else the whole icon, from the ones the window manager sent since the program
+    /// started, else from the ones the program carries.
     fn read_icon(&self, side: u32) -> IconPixels {
-        let (logo, whole) = title_icon(self.icon_id, side);
-        IconPixels { side, logo, whole }
+        let icon = title_icon(self.icon_id, side).and_then(|pixels| TitleIcon::new(pixels, side));
+        IconPixels { side, icon }
     }
 
     /// The app's name laid out for a box of `size` at `dpi`, laid out again only when one of
@@ -1057,8 +1076,9 @@ impl CaptionWindow {
         );
     }
 
-    /// Reports the title bar's band (its height, and how far the icon's cell and the buttons
-    /// reach in) when it differs from the one last reported.
+    /// Reports the title bar's band (its height and its height while the app draws its own
+    /// title bar, and how far the icon's cell and the buttons reach in) when it differs from the
+    /// one last reported.
     ///
     /// # Safety
     ///
@@ -1066,11 +1086,7 @@ impl CaptionWindow {
     pub unsafe fn report_height(&self, hwnd: HWND, report: &dyn Fn(FromHost)) {
         let dpi = GetDpiForWindow(hwnd).max(96);
         let height = title_bar_height(self.style, self.ex_style, dpi);
-        let band = CaptionBand {
-            height,
-            ..CaptionLayout::new(0, height, dpi, 0).band()
-        };
-        self.report_band(band, report);
+        self.report_band(window_band(height, dpi, self.forced.get()), report);
     }
 
     /// Reports `band` when it differs from the one last reported.
@@ -1118,8 +1134,13 @@ impl CaptionWindow {
         if !self.on_screen.get() {
             return;
         }
-        // The icon is chosen again each time the band may have changed under it.
-        let icon = self.icon_pixels(layout.icon, &palette);
+        // How the icon is drawn follows the band, which may have changed under it. A band
+        // without the icon's cell draws no icon, so none is read for it.
+        let look = if layout.icon_cell {
+            self.choose_icon_look(layout.icon, &palette)
+        } else {
+            None
+        };
         let now = Some((
             layout,
             state,
@@ -1129,7 +1150,7 @@ impl CaptionWindow {
             self.fill(),
             self.app_drawn.get(),
             self.back_button(),
-            icon.as_ref().map(|(look, _)| *look),
+            look,
         ));
         if *self.drawn.borrow() == now {
             return;
@@ -1137,9 +1158,15 @@ impl CaptionWindow {
         let title = layout
             .title_rect()
             .and_then(|(_, _, width, height)| self.title_pixels((width, height), dpi));
+        let cache = self.icon.borrow();
+        let icon = cache
+            .as_ref()
+            .and_then(|read| read.icon.as_ref())
+            .zip(look)
+            .map(|(icon, look)| icon.pixels(look));
         let content = TitleBarContent {
             fill: self.fill(),
-            icon: icon.as_ref().map(|(_, pixels)| pixels.as_slice()),
+            icon,
             title: title.as_deref(),
             app_drawn: self.app_drawn.get(),
             back: self.back_button(),
@@ -1581,6 +1608,7 @@ mod tests {
             height: 58,
             start_width: 70,
             end_width: 276,
+            app_drawn_height: 69,
         };
         caption.report_band(band, &report);
         // The same band again says nothing new.
@@ -1633,6 +1661,100 @@ mod tests {
             ..TitleBarMode::default()
         };
         assert_eq!(hit_code(&layout, 100, 20, &withdrawn), HTCAPTION);
+    }
+
+    #[test]
+    fn fr22_a_point_where_a_forced_windows_icon_would_be_goes_to_the_app_or_drags() {
+        // Firefox at 200%: its first tab starts at the window's left edge, under where the icon
+        // of an app drawing its own title bar is.
+        let dpi = 192;
+        let caption = title_bar_height(WS_OVERLAPPEDWINDOW, 0, dpi);
+        let standard = CaptionLayout::new(1600, caption, dpi, 0);
+        let (left, top, side, _) = standard
+            .for_app(
+                AppTitleBar {
+                    app_drawn: true,
+                    forced: false,
+                },
+                dpi,
+            )
+            .icon_rect()
+            .unwrap();
+        let icon = (left + side as i32 / 2, top + side as i32 / 2);
+        let forced = standard.for_app(
+            AppTitleBar {
+                app_drawn: true,
+                forced: true,
+            },
+            dpi,
+        );
+        let first_tab = [Bounds {
+            left: 20,
+            top: 14,
+            right: 471,
+            bottom: forced.height as i32,
+        }];
+        let tabs = TitleBarMode {
+            app_drawn: true,
+            interactive: &first_tab,
+            back: false,
+        };
+        assert_eq!(
+            hit_code(&forced, icon.0, icon.1, &tabs),
+            HTCLIENT,
+            "the tab"
+        );
+        assert_eq!(hit_code(&forced, 8, icon.1, &tabs), HTCAPTION, "left of it");
+        // Even while the task could go back, there is no arrow to press.
+        let back = TitleBarMode { back: true, ..tabs };
+        assert_eq!(hit_code(&forced, icon.0, icon.1, &back), HTCLIENT);
+        let no_tab = TitleBarMode {
+            app_drawn: true,
+            interactive: &[],
+            back: true,
+        };
+        assert_eq!(hit_code(&forced, icon.0, icon.1, &no_tab), HTCAPTION);
+    }
+
+    #[test]
+    fn fr22_a_forced_window_tells_the_guest_no_icon_cell() {
+        let (input, _guest) = std::sync::mpsc::channel();
+        let caption = CaptionWindow::new(7, WS_OVERLAPPEDWINDOW, 0, 1, input);
+        let reports = std::cell::RefCell::new(Vec::new());
+        let report = |message: FromHost| reports.borrow_mut().push(message);
+        let none = std::ptr::null_mut();
+        // SAFETY: with no presenter the window is never drawn, and a null window reads as
+        // 100%, so no window is needed.
+        unsafe {
+            caption.report_height(none, &report);
+            // The task is told it draws its own title bar with the contract forced: the band is
+            // told again, without the icon's cell, at the same heights.
+            caption.set_mode(none, true, Vec::new(), false, true, None, &report);
+            // Told the same again, it says nothing new.
+            caption.set_mode(none, true, Vec::new(), false, true, None, &report);
+        }
+        let reported: Vec<CaptionBand> = reports
+            .borrow()
+            .iter()
+            .map(|message| match message {
+                FromHost::Caption { task_id: 7, band } => *band,
+                other => panic!("unexpected report {other:?}"),
+            })
+            .collect();
+        let height = title_bar_height(WS_OVERLAPPEDWINDOW, 0, 96);
+        assert_eq!(
+            reported,
+            vec![
+                window_band(height, 96, false),
+                window_band(height, 96, true)
+            ]
+        );
+        assert!(reported[0].start_width > 0);
+        assert_eq!(reported[1].start_width, 0);
+        assert_eq!(reported[1].end_width, reported[0].end_width);
+        assert_eq!(reported[1].app_drawn_height, reported[0].app_drawn_height);
+        // SAFETY: as above.
+        assert!(unsafe { caption.layout(none) }.icon_cell().is_none());
     }
 
     #[test]

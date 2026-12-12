@@ -58,7 +58,7 @@ public sealed class ApkInstallViewModel : ObservableObject
 
     /// <summary>The Android processor types of this PC's own processor: an ARM64 PC runs
     /// arm64-v8a code, an x64 PC x86_64 and x86 code.</summary>
-    public static IReadOnlyList<string> HostAbis() => RuntimeInformation.OSArchitecture switch
+    public static IReadOnlyList<string> HostAbis() => MachineArchitecture.Native() switch
     {
         Architecture.Arm64 => new[] { "arm64-v8a" },
         Architecture.X86 => new[] { "x86" },
@@ -135,8 +135,14 @@ public sealed class ApkInstallViewModel : ObservableObject
     /// another, the same version again, or why it cannot be done. Empty for a plain install.</summary>
     public string Summary { get; private set; } = "";
     public ApkInstallKind Kind => _apk?.Kind ?? ApkInstallKind.Unknown;
-    /// <summary>Whether Android would refuse the APK, so the install button is off.</summary>
-    public bool IsBlocked => Kind is ApkInstallKind.Downgrade or ApkInstallKind.SignatureMismatch;
+    /// <summary>Why this computer's install policy would refuse the app, in dsa's words, or
+    /// null.</summary>
+    public string? RefusedByPolicy => _apk?.RefusedByPolicy;
+
+    /// <summary>Whether Android, or this computer's install policy, would refuse the APK, so the
+    /// install button is off.</summary>
+    public bool IsBlocked => RefusedByPolicy is not null
+        || Kind is ApkInstallKind.Downgrade or ApkInstallKind.SignatureMismatch;
     public bool CanInstall => Page == ApkInstallPage.Details && _apk is not null && !IsBlocked;
     public string InstallButton => _text.Get(Kind switch
     {
@@ -269,6 +275,13 @@ public sealed class ApkInstallViewModel : ObservableObject
             ApkInstallKind.SignatureMismatch => _text.Get("ApkWindow_SignatureTitle"),
             _ => "",
         };
+        if (apk.RefusedByPolicy is { } refused)
+        {
+            // The policy refuses the app whatever Android would make of it, so that comes
+            // first, and nothing is sent.
+            SummaryTitle = _text.Get("ApkWindow_PolicyTitle");
+            Summary = F("ApkWindow_SummaryPolicy", Title, refused);
+        }
         if (Summary.Length == 0 && apk.IsBundle)
         {
             // A new install of a split app: which of its files go, and their size together.
@@ -404,8 +417,9 @@ public sealed class ApkInstallViewModel : ObservableObject
                 }
                 var now = ApkDetails.Parse(checkedAgain.Output);
                 // What the user agreed to was a new install; anything else is theirs to see
-                // first, as Android would ask before replacing an app.
-                if (now.Kind != ApkInstallKind.New && now.Kind != _confirmed)
+                // first, as Android would ask before replacing an app. An app the install policy
+                // refuses now is shown with why, and not sent.
+                if (now.RefusedByPolicy is not null || (now.Kind != ApkInstallKind.New && now.Kind != _confirmed))
                 {
                     Show(now);
                     return;
@@ -444,7 +458,7 @@ public sealed class ApkInstallViewModel : ObservableObject
             if (line.StartsWith("progress ", StringComparison.Ordinal) &&
                 int.TryParse(line["progress ".Length..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var percent))
             {
-                Progress(title, _text.Get("ApkWindow_SendingDetail"), Math.Clamp(percent, 0, 100));
+                Progress(title, _text.Get("ApkWindow_SendingDetail"), Math.Min(Math.Max(percent, 0), 100));
             }
             else if (line == "stage starting")
             {

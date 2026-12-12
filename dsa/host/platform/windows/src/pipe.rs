@@ -36,9 +36,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
-    ImpersonateNamedPipeClient, WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+    GetNamedPipeServerProcessId, ImpersonateNamedPipeClient, WaitNamedPipeW, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentThread, OpenEventW, OpenProcess, OpenProcessToken,
@@ -123,11 +123,17 @@ fn closed_by_closer() -> io::Error {
 
 impl PipeStream {
     pub(crate) fn new(handle: OwnedHandle) -> io::Result<PipeStream> {
+        PipeStream::with_stop(handle, StopEvent::new()?)
+    }
+
+    /// A stream whose waits end when `stop` is set, as they do when its closer is used, for a
+    /// thread that already sleeps on that event for another reason.
+    pub(crate) fn with_stop(handle: OwnedHandle, stop: Arc<StopEvent>) -> io::Result<PipeStream> {
         Ok(PipeStream {
             handle: Some(handle),
             event: new_event()?,
             read_timeout: None,
-            stop: StopEvent::new()?,
+            stop,
         })
     }
 
@@ -237,7 +243,7 @@ impl StreamSocket for PipeStream {
     }
 
     /// A second handle on the same pipe, with its own event, so one thread can write while
-    /// another waits in a read. The peer reads end of stream once every handle is closed.
+    /// another waits in a read. The closer ends what waits on either. The peer reads end of stream once every handle is closed.
     fn try_clone(&self) -> io::Result<PipeStream> {
         let handle = match &self.handle {
             Some(handle) => handle.0,
@@ -259,7 +265,7 @@ impl StreamSocket for PipeStream {
         if duplicated == 0 {
             return Err(last_error());
         }
-        PipeStream::new(OwnedHandle(copy))
+        PipeStream::with_stop(OwnedHandle(copy), Arc::clone(&self.stop))
     }
 
     /// Sets the stream's own stop event, which the read waiting on it wakes for at once.
@@ -619,8 +625,8 @@ impl PipeStarts {
         })
     }
 
-    /// Waits for the listening event, the stop, or `deadline` (never, when `None`). True when
-    /// the pipe may listen now.
+    /// Waits for the listening event, the stop, or `deadline` (never, when `None`), and does not
+    /// return false before the deadline. True when the pipe may listen now.
     fn wait_for(&mut self, stop: &dsa_transport::Stop, deadline: Option<Instant>) -> bool {
         let wait_out = |stop: &dsa_transport::Stop| match deadline {
             Some(deadline) => {
@@ -636,8 +642,12 @@ impl PipeStarts {
             return false;
         };
         let _closing = stop.close_on_stop(stopped.closer());
-        let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        matches!(stopped.wait_with(event.0, left), Ok(Woken::Signalled))
+        // It times out only once the deadline has passed, though Windows ends a timed wait on
+        // its clock tick, which can come before it.
+        matches!(
+            stopped.wait_with_until(event.0, deadline),
+            Ok(Woken::Signalled)
+        )
     }
 }
 
@@ -667,65 +677,101 @@ impl LocalListener for NamedPipeListener {
         &mut self,
         timeout: Option<Duration>,
     ) -> Result<(Box<dyn Connection>, Peer), TransportError> {
-        if self.stop.is_set() {
-            return Err(TransportError::Closed);
-        }
-        let instance = match self.pending.take() {
-            Some(instance) => instance,
-            None => self.create_instance()?,
-        };
-        let event = new_event()?;
-        // SAFETY: OVERLAPPED is plain data.
-        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
-        overlapped.hEvent = event.0;
-        // SAFETY: a fresh instance and an OVERLAPPED that outlives the wait below.
-        let connected = unsafe { ConnectNamedPipe(instance.0, &mut overlapped) } != 0;
-        if !connected {
-            let error = last_error();
-            match error.raw_os_error() {
-                // A client connected between creation and this call.
-                Some(code) if code == ERROR_PIPE_CONNECTED as i32 => {}
-                Some(code) if code == ERROR_IO_PENDING as i32 => {
-                    // Sleeps until a client connects, the time passes or the closer is used.
-                    let woken = self.stop.wait_with(event.0, timeout)?;
-                    if woken != Woken::Signalled {
-                        let mut ignored = 0u32;
-                        // SAFETY: cancel and wait for this operation before reusing anything.
-                        unsafe {
-                            CancelIoEx(instance.0, &overlapped);
-                            GetOverlappedResult(instance.0, &overlapped, &mut ignored, 1);
-                        }
-                        // The instance stays pending for the next call.
-                        self.pending = Some(instance);
-                        return Err(match woken {
-                            Woken::Stopped => TransportError::Closed,
-                            _ => TransportError::Timeout,
-                        });
-                    }
-                    let mut ignored = 0u32;
-                    // SAFETY: the operation has completed.
-                    if unsafe { GetOverlappedResult(instance.0, &overlapped, &mut ignored, 0) } == 0
-                    {
-                        return Err(last_error().into());
-                    }
-                }
-                _ => return Err(error.into()),
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        loop {
+            if self.stop.is_set() {
+                return Err(TransportError::Closed);
             }
+            let instance = match self.pending.take() {
+                Some(instance) => instance,
+                None => self.create_instance()?,
+            };
+            let event = new_event()?;
+            // SAFETY: OVERLAPPED is plain data.
+            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+            overlapped.hEvent = event.0;
+            // SAFETY: a listening instance and an OVERLAPPED that outlives the wait below.
+            let connected = unsafe { ConnectNamedPipe(instance.0, &mut overlapped) } != 0;
+            let mut failed = None;
+            if !connected {
+                let error = last_error();
+                match error.raw_os_error() {
+                    // A client connected between creation and this call.
+                    Some(code) if code == ERROR_PIPE_CONNECTED as i32 => {}
+                    Some(code) if code == ERROR_IO_PENDING as i32 => {
+                        // Sleeps until a client connects, the deadline passes or the closer
+                        // is used.
+                        let woken = self.stop.wait_with_until(event.0, deadline)?;
+                        if woken != Woken::Signalled {
+                            let mut ignored = 0u32;
+                            // SAFETY: cancel and wait for this operation before reusing
+                            // anything.
+                            unsafe {
+                                CancelIoEx(instance.0, &overlapped);
+                                GetOverlappedResult(instance.0, &overlapped, &mut ignored, 1);
+                            }
+                            // The instance stays pending for the next call.
+                            self.pending = Some(instance);
+                            return Err(match woken {
+                                Woken::Stopped => TransportError::Closed,
+                                _ => TransportError::Timeout,
+                            });
+                        }
+                        let mut ignored = 0u32;
+                        // SAFETY: the operation has completed.
+                        if unsafe { GetOverlappedResult(instance.0, &overlapped, &mut ignored, 0) }
+                            == 0
+                        {
+                            failed = Some(last_error());
+                        }
+                    }
+                    _ => failed = Some(error),
+                }
+            }
+            if let Some(error) = failed {
+                if !is_closed_pipe(&error) {
+                    return Err(error.into());
+                }
+                // The client opened the pipe and went away before it was accepted (it gave up
+                // waiting for an answer, say). That says nothing about the listener, which
+                // would otherwise report itself closed: the instance lets go of that client and
+                // listens again, so the name is never missing, and the wait goes on.
+                // SAFETY: an instance of this listener; it is not in use by any operation.
+                if unsafe { DisconnectNamedPipe(instance.0) } == 0 {
+                    return Err(last_error().into());
+                }
+                self.pending = Some(instance);
+                continue;
+            }
+            // Keep an instance waiting at all times, so a client that connects before the next
+            // accept finds the pipe instead of "not found". Failing here only delays that.
+            if let Ok(next) = self.create_instance() {
+                self.pending = Some(next);
+            }
+            let (sid, administrator) = match client_sid(instance.0) {
+                Ok(who) => who,
+                // Gone before it could be asked who it is: the next client is waited for.
+                Err(error) if is_closed_pipe(&error) => continue,
+                // Windows could not say who it is (its process ended between the connect and
+                // the question, say). That concerns this client alone: it is turned away, its
+                // instance closed with it, and the next client is waited for. The listener
+                // itself is fine, and its caller never hears of it.
+                Err(error) => {
+                    eprintln!(
+                        "a pipe client was turned away: who it is could not be read ({error})"
+                    );
+                    continue;
+                }
+            };
+            let stream = PipeStream::new(instance)?;
+            return Ok((
+                Box::new(FramedConnection::new(stream)),
+                Peer {
+                    user: sid,
+                    administrator,
+                },
+            ));
         }
-        // Keep an instance waiting at all times, so a client that connects before the next
-        // accept finds the pipe instead of "not found". Failing here only delays that.
-        if let Ok(next) = self.create_instance() {
-            self.pending = Some(next);
-        }
-        let (sid, administrator) = client_sid(instance.0)?;
-        let stream = PipeStream::new(instance)?;
-        Ok((
-            Box::new(FramedConnection::new(stream)),
-            Peer {
-                user: sid,
-                administrator,
-            },
-        ))
     }
 
     fn closer(&self) -> Closer {

@@ -10,7 +10,9 @@ use std::time::Duration;
 use dsa_host_core::apk::{self, InstallPart, InstallStatus};
 use dsa_host_core::apps::UninstallStatus;
 use dsa_host_core::background::{BackgroundCommand, BackgroundEvent, MediaCommand, Playback};
-use dsa_host_core::disk::space::{reserve_bytes, DiskFacts, GuestSpace, HostVolume, GIB};
+use dsa_host_core::disk::space::{
+    disk_room, DiskFacts, GuestSpace, HostVolume, VolumeChanged, GIB, HOST_MARGIN,
+};
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::ime::{ImeCursor, ImeEvent};
 use dsa_host_core::input::{buttons, PointerAction, PointerEvent, PointerTool};
@@ -23,8 +25,9 @@ use dsa_host_core::power::{PowerHub, PowerState};
 use dsa_host_core::power_hints::{mode, PowerHint};
 use dsa_host_core::print::{Duplex, PrintEvent, PrintLayout, PrintOutcome, PrintRequest};
 use dsa_host_core::session::{
-    BackgroundRequest, BootProblem, GuestLauncher, GuestPower, GuestStall, MemoryResizer, Session,
-    SessionConfig, SessionError, SessionEvent, SessionState, StopReason,
+    BackgroundRequest, BootProblem, GuestExit, GuestIdleEvent, GuestLauncher, GuestPower,
+    GuestStall, MemoryResizer, Session, SessionConfig, SessionError, SessionEvent, SessionState,
+    StopReason,
 };
 use dsa_host_core::tasks::{Bounds, StatusBarAppearance, Task, TaskEvent, TaskRequest};
 use dsa_host_core::widgets::{self, Placement, Widget, WidgetEvent, WidgetSize};
@@ -34,7 +37,7 @@ use dsa_protocol::encode;
 use dsa_protocol::handshake::{guest_connect, local_hello, HandshakeError};
 use dsa_transport::memory::{self, MemoryConnector};
 use dsa_transport::stream::{FramedConnection, StreamSocket};
-use dsa_transport::{Connection, Connector, TransportError};
+use dsa_transport::{Closer, Connection, Connector, FrameSender, Listener, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -47,6 +50,9 @@ struct Guest {
     fail_stop: Option<String>,
     /// Set to make the guest end by itself, as a VM that crashes during boot does.
     exited: Option<String>,
+    /// Set when the host ended the guest's VM, as when Hyper-V's VM worker process dies: the
+    /// launcher then reports the failure as the host's.
+    host_ended_it: bool,
     /// What the launcher tells about the boot when a start fails.
     diagnostics: Option<String>,
     /// The console around a kernel crash the launcher saw, as a launcher that watches the
@@ -68,6 +74,8 @@ struct Guest {
     cannot_freeze: Option<String>,
     /// What the guest cannot run without and is missing now.
     missing: Option<String>,
+    /// How many times the session looked for what is missing.
+    prerequisite_looks: usize,
     /// The memory range the launcher offers, and each size the session set.
     memory_range: Option<(u64, u64)>,
     memory_sizes: Vec<u64>,
@@ -80,13 +88,32 @@ struct Guest {
     resize_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     /// What the launcher tells about a guest that is late.
     stall: Option<String>,
-    /// The host volume under the guest's disk, and `/data`'s partition; none by default.
+    /// The host volume under the guest's disk; none by default.
     disk: Option<DiskFacts>,
     /// The memory the guest shares for print documents, as the service maps it; none by
     /// default.
     print_region: Option<Arc<dsa_host_core::video_slots::MemoryRegion>>,
     /// Every report of how `/data` stands the session handed the launcher.
     disk_reports: Vec<GuestSpace>,
+    /// What the session asked to be called when the host volume changes, as the OS would.
+    volume_watch: Option<VolumeChanged>,
+    /// Whether the guest is a VM that can power itself off, and why its hypervisor cannot ask
+    /// it, if it cannot.
+    can_power_off: bool,
+    cannot_ask: Option<String>,
+    /// What the launcher's clock shows while the computer sleeps, in which it stands still.
+    asleep_at: Option<Duration>,
+    /// How long the computer has slept.
+    slept: Duration,
+    /// Set for a VM that powers off as soon as its hypervisor asks it.
+    powers_off_when_asked: bool,
+    /// How many times the session had the hypervisor ask it.
+    asked_to_power_off: usize,
+    /// What the session asked to be told of the guest's end.
+    exit: Option<GuestExit>,
+    /// The launcher's [`GuestLauncher::exited`] when the session had it end the guest, per
+    /// stop: `None` is a guest it ended by force.
+    ended: Vec<Option<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -99,21 +126,104 @@ impl FakeLauncher {
 
     /// Waits for the running boot's secret, which the session hands the launcher as it starts.
     fn secret(&self) -> BootSecret {
-        let deadline = std::time::Instant::now() + WAIT;
-        loop {
-            if let Some(secret) = self.0.lock().unwrap().secret.clone() {
-                return secret;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the guest was never started"
-            );
-            thread::sleep(Duration::from_millis(5));
+        let mut secret = None;
+        wait_until("the guest to be started", || {
+            secret = self.0.lock().unwrap().secret.clone();
+            secret.is_some()
+        });
+        secret.expect("the guest was never started")
+    }
+}
+
+/// Rung after the fake launcher is asked anything that changes it, and at every change of the
+/// sessions' state and memory report ([`watched`]). Shared by the tests of this file, which
+/// only makes a wait look once more than it needs to.
+fn changed() -> &'static dsa_host_core::queue::Bell {
+    static CHANGED: std::sync::OnceLock<dsa_host_core::queue::Bell> = std::sync::OnceLock::new();
+    CHANGED.get_or_init(dsa_host_core::queue::Bell::new)
+}
+
+/// `session`, which rings [`changed`] at each change of its state (its problem and its VM's
+/// ID among them), of its guest's memory report, and of its tasks.
+fn watched(session: Session) -> Session {
+    session.ring_on_memory_change(changed());
+    session
+}
+
+/// How long these tests have run, asleep or not.
+fn running() -> Duration {
+    static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BEGAN.get_or_init(std::time::Instant::now).elapsed()
+}
+
+impl FakeLauncher {
+    /// A guest that is a VM: it can power itself off.
+    fn vm() -> FakeLauncher {
+        let launcher = FakeLauncher::default();
+        launcher.0.lock().unwrap().can_power_off = true;
+        launcher
+    }
+
+    /// The computer falls asleep: the launcher's clock stands still.
+    fn sleep(&self) {
+        let mut guest = self.0.lock().unwrap();
+        guest.asleep_at = Some(running().saturating_sub(guest.slept));
+    }
+
+    fn wake(&self) {
+        let mut guest = self.0.lock().unwrap();
+        if let Some(asleep_at) = guest.asleep_at.take() {
+            guest.slept = running() - asleep_at;
+        }
+    }
+
+    /// The guest powers itself off, and the launcher tells the session.
+    fn power_off(&self) {
+        let exit = {
+            let mut guest = self.0.lock().unwrap();
+            guest.exited = Some("the VM was shut down by the guest".into());
+            guest.exit.clone()
+        };
+        if let Some(exit) = exit {
+            exit.ended();
         }
     }
 }
 
 impl GuestLauncher for FakeLauncher {
+    fn can_power_off(&self) -> bool {
+        self.0.lock().unwrap().can_power_off
+    }
+
+    fn awake_time(&self) -> Duration {
+        let guest = self.0.lock().unwrap();
+        guest
+            .asleep_at
+            .unwrap_or_else(|| running().saturating_sub(guest.slept))
+    }
+
+    fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
+        let powers_off = {
+            let mut guest = self.0.lock().unwrap();
+            guest.asked_to_power_off += 1;
+            if let Some(why) = guest.cannot_ask.clone() {
+                return Err(why);
+            }
+            guest.powers_off_when_asked
+        };
+        changed().ring();
+        if powers_off {
+            self.power_off();
+        }
+        Ok(())
+    }
+
+    fn notify_exit(&mut self, exit: GuestExit) -> bool {
+        let mut guest = self.0.lock().unwrap();
+        guest.exit = Some(exit);
+        guest.can_power_off
+    }
+
     fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
         let region = self.0.lock().unwrap().print_region.clone()?;
         Some(region as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
@@ -123,15 +233,25 @@ impl GuestLauncher for FakeLauncher {
         let mut guest = self.0.lock().unwrap();
         guest.starts += 1;
         guest.secrets.push(secret.clone());
-        if let Some(why) = guest.fail_start.clone() {
-            return Err(why);
+        let failed = guest.fail_start.clone();
+        if failed.is_none() {
+            guest.processes = 3;
+            guest.secret = Some(secret.clone());
         }
-        guest.processes = 3;
-        guest.secret = Some(secret.clone());
-        Ok(())
+        drop(guest);
+        changed().ring();
+        match failed {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
     }
 
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
+        {
+            let mut guest = self.0.lock().unwrap();
+            let exited = guest.exited.clone();
+            guest.ended.push(exited);
+        }
         // Processes end one at a time, so a premature Stopped would see some still running.
         loop {
             {
@@ -141,16 +261,26 @@ impl GuestLauncher for FakeLauncher {
                 }
                 if guest.processes == 0 {
                     guest.secret = None;
+                    drop(guest);
+                    changed().ring();
                     return Ok(());
                 }
                 guest.processes -= 1;
             }
+            // How long a process takes to end, so a premature Stopped would see the others.
             thread::sleep(Duration::from_millis(10));
         }
     }
 
     fn exited(&mut self) -> Option<String> {
         self.0.lock().unwrap().exited.clone()
+    }
+
+    fn failure_side(&mut self) -> dsa_host_core::start_failure::FailureSide {
+        dsa_host_core::start_failure::FailureSide::from_ended_vm(
+            self.0.lock().unwrap().host_ended_it,
+            Some(true),
+        )
     }
 
     fn crash_console(&mut self) -> Option<String> {
@@ -161,7 +291,10 @@ impl GuestLauncher for FakeLauncher {
         let mut guest = self.0.lock().unwrap();
         let stopped = guest.processes == 0;
         guest.diagnostics_asked.push(stopped);
-        guest.diagnostics.clone()
+        let diagnostics = guest.diagnostics.clone();
+        drop(guest);
+        changed().ring();
+        diagnostics
     }
 
     fn vm_id(&self) -> Option<String> {
@@ -169,7 +302,12 @@ impl GuestLauncher for FakeLauncher {
     }
 
     fn prerequisite(&mut self) -> Option<String> {
-        self.0.lock().unwrap().missing.clone()
+        let mut guest = self.0.lock().unwrap();
+        guest.prerequisite_looks += 1;
+        let missing = guest.missing.clone();
+        drop(guest);
+        changed().ring();
+        missing
     }
 
     fn memory_range_mb(&self) -> Option<(u64, u64)> {
@@ -179,17 +317,23 @@ impl GuestLauncher for FakeLauncher {
     fn set_memory_mb(&mut self, mb: u64) -> Result<(), String> {
         let mut guest = self.0.lock().unwrap();
         guest.memory_sizes.push(mb);
-        if let Some(at) = guest.refuse_memory.iter().position(|&size| size == mb) {
+        let refused = guest.refuse_memory.iter().position(|&size| size == mb);
+        if let Some(at) = refused {
             guest.refuse_memory.remove(at);
-            return Err(format!(
-                "HcsModifyComputeSystem failed (HRESULT 0x800705b4) setting {mb} MiB"
-            ));
         }
-        Ok(())
+        drop(guest);
+        changed().ring();
+        match refused {
+            Some(_) => Err(format!(
+                "HcsModifyComputeSystem failed (HRESULT 0x800705b4) setting {mb} MiB"
+            )),
+            None => Ok(()),
+        }
     }
 
     fn memory_growth_failed(&mut self, _why: &str) {
         self.0.lock().unwrap().growth_failed += 1;
+        changed().ring();
     }
 
     fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>> {
@@ -206,6 +350,12 @@ impl GuestLauncher for FakeLauncher {
 
     fn guest_disk_space(&mut self, space: &GuestSpace) {
         self.0.lock().unwrap().disk_reports.push(*space);
+        changed().ring();
+    }
+
+    fn watch_disk_volume(&mut self, volume_changed: VolumeChanged) {
+        self.0.lock().unwrap().volume_watch = Some(volume_changed);
+        changed().ring();
     }
 
     fn explain_stall(&mut self, _stall: GuestStall) -> Option<String> {
@@ -219,6 +369,8 @@ impl GuestLauncher for FakeLauncher {
         }
         guest.frozen = true;
         guest.freezes += 1;
+        drop(guest);
+        changed().ring();
         Ok(())
     }
 
@@ -226,6 +378,8 @@ impl GuestLauncher for FakeLauncher {
         let mut guest = self.0.lock().unwrap();
         guest.frozen = false;
         guest.thaws += 1;
+        drop(guest);
+        changed().ring();
         Ok(())
     }
 }
@@ -258,7 +412,12 @@ fn session_with(launcher: FakeLauncher, connect_timeout: Duration) -> (Session, 
         ..SessionConfig::default()
     };
     (
-        Session::new(launcher, Box::new(listener), handshake, config),
+        watched(Session::new(
+            launcher,
+            Box::new(listener),
+            handshake,
+            config,
+        )),
         connector,
     )
 }
@@ -279,6 +438,23 @@ fn connect_agent(connector: &mut MemoryConnector, launcher: &FakeLauncher) -> Bo
     let mut agent = connect_daemon(connector, launcher);
     report_boot(&mut agent, true, true);
     agent
+}
+
+/// Reports that the guest has booted and its agent is connected or gone, as its channel daemon
+/// does, and waits until `session` has taken that word (it says so through
+/// [`Session::ring_when_agent_changed`]), so what the test does next comes after it.
+fn report_agent(session: &Session, daemon: &mut Box<dyn Connection>, agent_connected: bool) {
+    let taken = dsa_host_core::queue::Bell::new();
+    session.ring_when_agent_changed(&taken);
+    report_boot(daemon, true, agent_connected);
+    let mut seen = 0;
+    taken.wait_until(&mut seen, Some(std::time::Instant::now() + WAIT));
+    // The session lets a closed bell go.
+    taken.close();
+    assert_ne!(
+        seen, 0,
+        "the session never took the word that the agent is connected: {agent_connected}"
+    );
 }
 
 /// Reports how far the guest has got, as its channel daemon does.
@@ -320,10 +496,7 @@ fn fr3_the_vm_id_is_known_while_the_guest_boots() {
     let (session, _connector) = session_with(FakeLauncher::default(), WAIT);
     session.start();
     assert!(session.wait_for(SessionState::Starting, WAIT));
-    let deadline = std::time::Instant::now() + WAIT;
-    while session.vm_id().is_none() && std::time::Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_until("the VM's ID", || session.vm_id().is_some());
     assert_eq!(session.vm_id().as_deref(), Some("fake-vm"));
     assert_eq!(session.state(), SessionState::Starting);
 }
@@ -354,21 +527,25 @@ fn timed_session(launcher: FakeLauncher, config: SessionConfig) -> (Session, Mem
         ..config
     };
     (
-        Session::new(
+        watched(Session::new(
             launcher,
             Box::new(listener),
             ControlHandshake::new("dsa-host test", WAIT),
             config,
-        ),
+        )),
         connector,
     )
 }
 
+/// Waits until `done`, looking again each time [`changed`] rings; fails with `what` after
+/// [`WAIT`].
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = std::time::Instant::now() + WAIT;
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
     while !done() {
         assert!(std::time::Instant::now() < deadline, "never: {what}");
-        thread::sleep(Duration::from_millis(5));
+        changed().wait_until(&mut seen, Some(deadline));
     }
 }
 
@@ -400,7 +577,6 @@ fn fr2_requests_are_refused_until_the_guest_is_ready() {
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     session.start();
     let mut daemon = connect_daemon(&mut connector, &launcher);
-    thread::sleep(Duration::from_millis(50));
     assert_eq!(
         session.request(TaskRequest::Launch {
             package_name: "com.android.settings".into()
@@ -589,8 +765,7 @@ fn fr2_an_agent_that_connects_again_is_told_the_screen_and_the_power() {
         next_body(&mut daemon),
         Body::PowerState(on_battery(40).to_control())
     );
-    report_boot(&mut daemon, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut daemon, false);
     report_boot(&mut daemon, true, true);
     assert_eq!(
         next_body(&mut daemon),
@@ -882,6 +1057,405 @@ fn fr2_stop_while_starting_stops_the_guest() {
     assert_eq!(launcher.processes(), 0);
 }
 
+/// A session whose stop may take `stop_timeout`, over a VM that can power itself off.
+fn vm_session(launcher: &FakeLauncher, stop_timeout: Duration) -> (Session, MemoryConnector) {
+    let (listener, connector) = memory::pair();
+    let config = SessionConfig {
+        connect_timeout: WAIT,
+        stop_timeout,
+        ..SessionConfig::default()
+    };
+    let session = watched(Session::new(
+        launcher.clone(),
+        Box::new(listener),
+        ControlHandshake::new("dsa-host test", WAIT),
+        config,
+    ));
+    (session, connector)
+}
+
+/// Waits for the host's word that it stops Android, past whatever else it sends, and returns
+/// whether init is to power the VM off at once.
+fn told_to_power_off(agent: &mut Box<dyn Connection>) -> bool {
+    loop {
+        let frame = agent
+            .recv(Some(WAIT))
+            .expect("the host says it stops Android");
+        if let Some(Body::PowerOff(power_off)) = dsa_protocol::decode(&frame).unwrap().body {
+            return power_off.at_once;
+        }
+    }
+}
+
+#[test]
+fn fr2_a_stop_has_android_shut_down_and_waits_for_the_vm_to_end() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector) = vm_session(&launcher, WAIT * 10);
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    session.stop();
+    assert!(!told_to_power_off(&mut agent), "Android shuts down first");
+    assert_eq!(session.state(), SessionState::Stopping);
+    // What draws for the guest goes on while it shuts down.
+    assert_eq!(session.vm_id().as_deref(), Some("fake-vm"));
+    // The daemon ends before the VM does; the stop still waits for the VM.
+    drop(agent);
+    assert!(!session.wait_for(SessionState::Stopped, Duration::from_millis(100)));
+    assert!(launcher.0.lock().unwrap().ended.is_empty());
+
+    launcher.power_off();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert_eq!(session.last_reason(), Some(StopReason::Requested));
+    assert_eq!(session.vm_id(), None);
+    let guest = launcher.0.lock().unwrap();
+    assert_eq!(
+        guest.asked_to_power_off, 0,
+        "asking both would cut it short"
+    );
+    assert!(guest.ended[0].is_some(), "nothing was ended by force");
+}
+
+#[test]
+fn fr2_an_android_that_does_not_shut_down_is_left_to_init_and_then_ended_by_force() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector) = vm_session(&launcher, Duration::from_millis(600));
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    let began = std::time::Instant::now();
+    session.stop();
+    assert!(!told_to_power_off(&mut agent));
+    assert!(told_to_power_off(&mut agent), "then init, at once");
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert!(began.elapsed() >= Duration::from_millis(600));
+    let guest = launcher.0.lock().unwrap();
+    assert_eq!(guest.asked_to_power_off, 1);
+    assert_eq!(guest.ended, [None], "it was ended by force");
+}
+
+/// Whether the guest of a [`StallingListener`] takes what it is sent.
+#[derive(Default)]
+struct Stall {
+    state: Mutex<StallState>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct StallState {
+    stalled: bool,
+    closed: bool,
+    /// The sends that wait for the guest.
+    waiting: usize,
+}
+
+impl Stall {
+    /// The guest hangs: what is sent from now on waits for it.
+    fn begin(&self) {
+        self.state.lock().unwrap().stalled = true;
+    }
+
+    fn wait_for_a_send(&self) {
+        wait_until("a send to wait for the guest", || {
+            self.state.lock().unwrap().waiting > 0
+        });
+    }
+}
+
+/// The in-memory transport, of which the host's sends wait while the guest hangs, until the
+/// connection is closed, as on a socket whose peer reads no more.
+struct StallingListener(memory::MemoryListener, Arc<Stall>);
+struct StallingConnection(Box<dyn Connection>, Arc<Stall>);
+struct StallingSender(Box<dyn FrameSender>, Arc<Stall>);
+
+impl Listener for StallingListener {
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let connection = self.0.accept(timeout)?;
+        Ok(Box::new(StallingConnection(
+            connection,
+            Arc::clone(&self.1),
+        )))
+    }
+
+    fn closer(&self) -> Closer {
+        self.0.closer()
+    }
+}
+
+impl Connection for StallingConnection {
+    fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+        self.0.send(frame)
+    }
+
+    fn recv(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, TransportError> {
+        self.0.recv(timeout)
+    }
+
+    fn close(&mut self) {
+        self.0.close()
+    }
+
+    fn try_clone_sender(&self) -> Option<Box<dyn FrameSender>> {
+        let sender = self.0.try_clone_sender()?;
+        Some(Box::new(StallingSender(sender, Arc::clone(&self.1))))
+    }
+
+    fn closer(&self) -> Result<Closer, TransportError> {
+        let (closer, stall) = (self.0.closer()?, Arc::clone(&self.1));
+        Ok(Closer::new(move || {
+            stall.state.lock().unwrap().closed = true;
+            stall.changed.notify_all();
+            closer.close();
+        }))
+    }
+}
+
+impl FrameSender for StallingSender {
+    fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+        let mut state = self.1.state.lock().unwrap();
+        if state.stalled {
+            state.waiting += 1;
+            drop(state);
+            changed().ring();
+            state = self.1.state.lock().unwrap();
+            while !state.closed {
+                state = self.1.changed.wait(state).unwrap();
+            }
+            return Err(TransportError::Closed);
+        }
+        drop(state);
+        self.0.send(frame)
+    }
+}
+
+/// As [`vm_session`], over a guest that can hang.
+fn stalling_session(
+    launcher: &FakeLauncher,
+    stop_timeout: Duration,
+) -> (Session, MemoryConnector, Arc<Stall>) {
+    let (listener, connector) = memory::pair();
+    let stall = Arc::new(Stall::default());
+    let config = SessionConfig {
+        connect_timeout: WAIT,
+        stop_timeout,
+        ..SessionConfig::default()
+    };
+    let session = watched(Session::new(
+        launcher.clone(),
+        Box::new(StallingListener(listener, Arc::clone(&stall))),
+        ControlHandshake::new("dsa-host test", WAIT),
+        config,
+    ));
+    (session, connector, stall)
+}
+
+#[test]
+fn fr2_a_guest_that_hangs_while_another_thread_sends_to_it_is_stopped_in_time() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector, stall) = stalling_session(&launcher, Duration::from_millis(900));
+    session.start();
+    let _agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    stall.begin();
+    thread::scope(|threads| {
+        let sending = threads.spawn(|| session.send(b"input".to_vec()));
+        stall.wait_for_a_send();
+        session.stop();
+        assert!(session.wait_for(SessionState::Stopped, WAIT));
+        assert!(sending.join().unwrap().is_err());
+    });
+    let guest = launcher.0.lock().unwrap();
+    assert_eq!(guest.asked_to_power_off, 1, "its hypervisor asked it");
+    assert_eq!(guest.ended, [None], "it was ended by force");
+}
+
+#[test]
+fn fr2_a_guest_that_takes_no_word_of_its_stop_is_stopped_in_time() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector, stall) = stalling_session(&launcher, Duration::from_millis(900));
+    session.start();
+    let _agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    stall.begin();
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    let guest = launcher.0.lock().unwrap();
+    assert_eq!(guest.asked_to_power_off, 1, "its hypervisor asked it");
+    assert_eq!(guest.ended, [None], "it was ended by force");
+}
+
+#[test]
+fn fr2_a_guest_that_hangs_while_the_session_itself_sends_to_it_is_stopped_in_time() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector, stall) = stalling_session(&launcher, Duration::from_millis(900));
+    session.start();
+    let _agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    stall.begin();
+    let _asleep = session.host_sleeping();
+    stall.wait_for_a_send();
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert_eq!(launcher.0.lock().unwrap().ended, [None]);
+}
+
+#[test]
+fn fr2_the_time_the_computer_sleeps_is_not_the_stops() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector) = vm_session(&launcher, Duration::from_millis(600));
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    launcher.sleep();
+    session.stop();
+    assert!(!told_to_power_off(&mut agent));
+    // More than a whole stop's time, all of it asleep.
+    assert!(!session.wait_for(SessionState::Stopped, Duration::from_millis(1200)));
+    {
+        let guest = launcher.0.lock().unwrap();
+        assert_eq!(guest.asked_to_power_off, 0, "Android has its time yet");
+        assert!(guest.ended.is_empty());
+    }
+    launcher.wake();
+    assert!(told_to_power_off(&mut agent), "then init, at once");
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert_eq!(launcher.0.lock().unwrap().ended, [None]);
+}
+
+#[test]
+fn fr2_a_guest_that_still_boots_is_asked_by_its_hypervisor() {
+    let launcher = FakeLauncher::vm();
+    launcher.0.lock().unwrap().powers_off_when_asked = true;
+    let (session, _connector) = vm_session(&launcher, WAIT);
+    session.start();
+    launcher.secret();
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    let guest = launcher.0.lock().unwrap();
+    assert_eq!(guest.asked_to_power_off, 1);
+    assert!(guest.ended[0].is_some(), "nothing was ended by force");
+}
+
+#[test]
+fn fr2_a_daemon_that_connects_while_android_stops_is_told() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector) = vm_session(&launcher, WAIT);
+    session.start();
+    let secret = launcher.secret();
+    session.stop();
+    wait_until("the hypervisor to be asked", || {
+        launcher.0.lock().unwrap().asked_to_power_off == 1
+    });
+    let mut daemon = connector.connect(WAIT).expect("the daemon connects");
+    guest_connect(
+        daemon.as_mut(),
+        &local_hello(Role::Guest, "dsa-guestd test"),
+        &secret,
+        WAIT,
+    )
+    .expect("the host accepts the daemon");
+    assert!(
+        told_to_power_off(&mut daemon),
+        "nothing else is left to ask"
+    );
+    launcher.power_off();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert!(launcher.0.lock().unwrap().ended[0].is_some());
+}
+
+#[test]
+fn fr2_a_guest_nothing_can_ask_is_ended_by_force_at_once() {
+    let launcher = FakeLauncher::vm();
+    launcher.0.lock().unwrap().cannot_ask = Some("its devices are gone".into());
+    let (session, _connector) = vm_session(&launcher, WAIT * 10);
+    session.start();
+    launcher.secret();
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert_eq!(launcher.0.lock().unwrap().ended, [None]);
+}
+
+#[test]
+fn fr2_a_guest_that_died_is_asked_nothing() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector) = vm_session(&launcher, WAIT * 10);
+    session.start();
+    let _agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    launcher.power_off();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert_eq!(launcher.0.lock().unwrap().asked_to_power_off, 0);
+}
+
+#[test]
+fn fr2_a_frozen_android_is_thawed_and_then_shuts_down() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector) = vm_session(&launcher, WAIT * 10);
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    session.freeze().expect("frozen");
+    session.stop();
+    assert!(!told_to_power_off(&mut agent));
+    assert!(!launcher.0.lock().unwrap().frozen);
+    launcher.power_off();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+}
+
+#[test]
+fn fr2_requests_made_while_android_stops_are_answered_and_a_start_follows_the_stop() {
+    let launcher = FakeLauncher::vm();
+    let (session, mut connector) = vm_session(&launcher, WAIT * 10);
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    session.stop();
+    told_to_power_off(&mut agent);
+
+    assert_eq!(
+        session.freeze(),
+        Err(SessionError::NotActive(SessionState::Stopping))
+    );
+    session.start();
+    // A frame the guest still sends keeps nothing up.
+    report_boot(&mut agent, true, true);
+    launcher.power_off();
+    wait_until("the second start", || {
+        launcher.0.lock().unwrap().starts == 2
+    });
+    assert!(launcher.0.lock().unwrap().ended[0].is_some());
+}
+
+#[test]
+fn fr2_a_guest_left_running_by_a_failed_start_is_stopped_as_any_other() {
+    let launcher = FakeLauncher::vm();
+    {
+        let mut guest = launcher.0.lock().unwrap();
+        guest.fail_start = Some("the graphics port did not open".into());
+        guest.powers_off_when_asked = true;
+    }
+    let (session, _connector) = vm_session(&launcher, WAIT);
+    let events = session.events();
+    session.start();
+    assert_eq!(
+        states(&next_states(&events, 3)),
+        [
+            SessionState::Starting,
+            SessionState::Stopping,
+            SessionState::Stopped
+        ]
+    );
+    let guest = launcher.0.lock().unwrap();
+    assert_eq!(guest.asked_to_power_off, 1);
+    assert!(guest.ended[0].is_some(), "nothing was ended by force");
+}
+
 #[test]
 fn fr2_a_lost_control_channel_stops_the_session_and_says_so() {
     let launcher = FakeLauncher::default();
@@ -1031,6 +1605,48 @@ fn nfr5_a_guest_that_ends_while_its_channel_stays_open_is_reported_stopped() {
     session.start();
     let _second_agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
+}
+
+/// Starts a guest whose channel daemon connects and says Android has not finished booting, then
+/// ends its VM with `why`, with `host_ended_it` set as the launcher would report it. Returns how
+/// the session said it stopped.
+fn vm_ended_after_the_daemon_connected(why: &str, host_ended_it: bool) -> Option<StopReason> {
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.start();
+    let mut daemon = connect_daemon(&mut connector, &launcher);
+    report_boot(&mut daemon, false, false);
+    assert_eq!(session.state(), SessionState::Starting);
+    {
+        let mut guest = launcher.0.lock().unwrap();
+        guest.exited = Some(why.into());
+        guest.host_ended_it = host_ended_it;
+    }
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert_eq!(
+        launcher.processes(),
+        0,
+        "what was left of the VM was stopped"
+    );
+    session.last_reason()
+}
+
+#[test]
+fn fr14_nfr5_a_vm_the_host_ended_after_the_daemon_connected_is_the_hosts_failure() {
+    // Hyper-V's VM worker died under a guest whose channel daemon was already up, before
+    // Android finished booting: the host failed, not the image.
+    let why = "Hyper-V's VM worker process ended unexpectedly, and the Android VM with it";
+    match vm_ended_after_the_daemon_connected(why, true) {
+        Some(StopReason::HostFailed { why: said, .. }) => assert_eq!(said, why),
+        other => panic!("{other:?}"),
+    }
+    // A guest that ended by itself at the same point is still the guest's failure.
+    match vm_ended_after_the_daemon_connected("the Android VM exited by itself", false) {
+        Some(StopReason::GuestExited { why, .. }) => {
+            assert_eq!(why, "the Android VM exited by itself")
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// The end of a console whose kernel panicked in binder, after a bad rss-counter 17 s before,
@@ -1441,6 +2057,44 @@ fn active_session() -> (Session, Box<dyn Connection>, FakeLauncher) {
     (session, agent, launcher)
 }
 
+/// Each new agent hears whether app installs are restricted, also when they are not: Android
+/// keeps the restriction it was last told across restarts, so a guest restricted before is
+/// opened up again. A change reaches the running agent at once. The other tests read past this
+/// message (`common::PastConnectSettings`), so this one reads the channel as it comes.
+#[test]
+fn fr45_a_new_agent_hears_whether_installs_are_restricted() {
+    use dsa_host_core::install_policy::{InstallPolicy, Locks, Mode};
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.start();
+    let secret = launcher.secret();
+    let mut agent = connector.connect(WAIT).expect("the agent connects");
+    guest_connect(
+        agent.as_mut(),
+        &local_hello(Role::Guest, "dsa-guestd test"),
+        &secret,
+        WAIT,
+    )
+    .expect("the host accepts the agent");
+    report_boot(&mut agent, true, true);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    let restricted = |agent: &mut Box<dyn Connection>| loop {
+        if let Body::InstallPolicyState(state) = next_body(agent) {
+            return state.restricted;
+        }
+    };
+    assert!(!restricted(&mut agent), "an open policy is said too");
+    session.set_install_policy(
+        InstallPolicy {
+            mode: Mode::NoSideload,
+            ..InstallPolicy::default()
+        },
+        Locks::default(),
+    );
+    assert!(restricted(&mut agent));
+    session.stop();
+}
+
 #[test]
 fn nfr2_the_guest_memory_grows_when_its_daemon_says_it_is_short() {
     let launcher = FakeLauncher::default();
@@ -1456,6 +2110,7 @@ fn nfr2_the_guest_memory_grows_when_its_daemon_says_it_is_short() {
             mem_total_kb: 2900 * 1024,
             mem_available_kb: 200 * 1024,
             stall_centipercent: 1200,
+            ..Default::default()
         }),
     );
     wait_until("the memory is grown", || {
@@ -1477,6 +2132,7 @@ fn nfr2_a_guest_short_without_stalls_keeps_the_vm_at_its_size() {
             mem_total_kb: 1474 * 1024,
             mem_available_kb: 435 * 1024,
             stall_centipercent,
+            ..Default::default()
         })
     };
     send_body(&mut agent, short(0));
@@ -1503,6 +2159,7 @@ fn nfr2_memory_ballooned_back_to_the_host_is_not_counted_as_reserved_by_the_kern
             mem_total_kb: total_mb * 1024,
             mem_available_kb: available_mb * 1024,
             stall_centipercent,
+            ..Default::default()
         })
     };
     // Short and stalling: the VM grows by hot-add, to what the guest uses plus 768 MiB of
@@ -1552,6 +2209,7 @@ fn nfr2_a_resize_that_times_out_is_tried_again_smaller_and_later_resizes_still_h
             mem_total_kb: 2900 * 1024,
             mem_available_kb: 200 * 1024,
             stall_centipercent: 1200,
+            ..Default::default()
         })
     };
     send_body(&mut agent, short());
@@ -1591,6 +2249,7 @@ fn nfr2_a_slow_resize_runs_beside_the_session_which_keeps_serving_and_asks_for_n
             mem_total_kb: 2900 * 1024,
             mem_available_kb: 200 * 1024,
             stall_centipercent: 1200,
+            ..Default::default()
         })
     };
     send_body(&mut agent, short());
@@ -1724,6 +2383,78 @@ fn fr3_closing_a_task_and_launching_an_app_reach_the_guest() {
 }
 
 #[test]
+fn fr7_the_window_manager_hears_that_an_app_was_opened() {
+    // `dsa launch` and the APK Installer's Open bring a task the app has forward in Android,
+    // which no task event says; a window of it that never showed opens when this is heard.
+    let (session, mut agent, _launcher) = active_session();
+    let watch = session.watch_tasks();
+    session
+        .request(TaskRequest::Launch {
+            package_name: "com.example.clock".into(),
+        })
+        .expect("the launch is sent");
+    session
+        .request(TaskRequest::LaunchShortcut {
+            package_name: "com.example.chat".into(),
+            shortcut_id: "new-chat".into(),
+        })
+        .expect("the shortcut is sent");
+    for _ in 0..2 {
+        agent
+            .recv(Some(WAIT))
+            .expect("the request reaches the guest");
+    }
+    assert_eq!(
+        watch.events.recv_timeout(WAIT).expect("the first launch"),
+        TaskEvent::Launched {
+            package_name: "com.example.clock".into()
+        }
+    );
+    assert_eq!(
+        watch.events.recv_timeout(WAIT).expect("the second launch"),
+        TaskEvent::Launched {
+            package_name: "com.example.chat".into()
+        }
+    );
+    // It is not part of the tasks a late watcher starts from.
+    assert!(!session
+        .watch_tasks()
+        .current
+        .iter()
+        .any(|event| matches!(event, TaskEvent::Launched { .. })));
+}
+
+#[test]
+fn fr22_the_host_hears_which_task_has_the_contract_forced() {
+    let (session, mut agent, _launcher) = active_session();
+    let watch = session.watch_tasks();
+    let forced = |task_id| match task_updated(task_id, "Firefox") {
+        Body::TaskUpdated(update) => Body::TaskUpdated(dsa_protocol::control::TaskUpdated {
+            transparent_caption: true,
+            title_bar_contract_forced: true,
+            ..update
+        }),
+        other => other,
+    };
+    send_body(&mut agent, forced(4));
+    send_body(&mut agent, task_updated(5, "Clock"));
+    let events: Vec<TaskEvent> = (0..2)
+        .map(|_| watch.events.recv_timeout(WAIT).expect("a task event"))
+        .collect();
+    assert_eq!(
+        events,
+        vec![
+            TaskEvent::Updated(Task {
+                transparent_caption: true,
+                title_bar_contract_forced: true,
+                ..clock(4, "Firefox")
+            }),
+            TaskEvent::Updated(clock(5, "Clock")),
+        ]
+    );
+}
+
+#[test]
 fn fr22_a_windows_caption_height_reaches_the_guest() {
     let (session, mut agent, _launcher) = active_session();
     session
@@ -1732,6 +2463,7 @@ fn fr22_a_windows_caption_height_reaches_the_guest() {
             height: 62,
             start_width: 48,
             end_width: 138,
+            app_drawn_height: 69,
         })
         .expect("the caption height is sent");
     let sent = dsa_protocol::decode(&agent.recv(Some(WAIT)).unwrap()).unwrap();
@@ -1743,6 +2475,7 @@ fn fr22_a_windows_caption_height_reaches_the_guest() {
                 height: 62,
                 start_width: 48,
                 end_width: 138,
+                app_drawn_height: 69,
             }
         ))
     );
@@ -2173,7 +2906,7 @@ impl StreamSocket for Tcp {
         self.0.set_read_timeout(timeout)
     }
     fn shutdown(&mut self) {
-        let _ = self.0.shutdown(std::net::Shutdown::Both);
+        dsa_transport::stream::shut_down_both_ways(|how| self.0.shutdown(how));
     }
     fn try_clone(&self) -> std::io::Result<Self> {
         self.0.try_clone().map(Tcp)
@@ -2232,7 +2965,7 @@ fn fr5_pointer_input_does_not_wait_for_the_session_to_stop_reading_the_channel()
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let address = listener.local_addr().unwrap();
     let launcher = FakeLauncher::default();
-    let session = Session::new(
+    let session = watched(Session::new(
         launcher.clone(),
         Box::new(TcpListener::new(listener)),
         ControlHandshake::new("dsa-host test", WAIT),
@@ -2241,7 +2974,7 @@ fn fr5_pointer_input_does_not_wait_for_the_session_to_stop_reading_the_channel()
             stop_timeout: WAIT,
             ..SessionConfig::default()
         },
-    );
+    ));
     session.start();
     let secret = launcher.secret();
     let mut agent: Box<dyn Connection> = Box::new(FramedConnection::new(Tcp(
@@ -2287,7 +3020,7 @@ fn lifecycle_session(
 ) -> (Session, Box<dyn Connection>, FakeLauncher) {
     let launcher = FakeLauncher::default();
     let (listener, mut connector) = memory::pair();
-    let session = Session::new(
+    let session = watched(Session::new(
         launcher.clone(),
         Box::new(listener),
         ControlHandshake::new("dsa-host test", WAIT),
@@ -2298,7 +3031,7 @@ fn lifecycle_session(
             freeze_after,
             ..SessionConfig::default()
         },
-    );
+    ));
     session.start();
     let agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
@@ -2346,6 +3079,96 @@ fn fr10_with_every_window_closed_the_session_dozes_once_the_guest_is_idle() {
 }
 
 #[test]
+fn nfr1_the_session_tells_the_idle_vm_trim_when_the_guest_settles() {
+    use dsa_host_core::memory::GivenBack;
+    use dsa_protocol::control::MemoryReportReason;
+    let (session, mut agent, _launcher) = lifecycle_session(None);
+    let watch = session.watch_guest_idle();
+    assert!(!watch.deep_idle);
+    let next = |watch: &dsa_host_core::session::GuestIdleWatch| {
+        watch
+            .events
+            .recv_timeout(WAIT)
+            .expect("the guest's word on its idleness")
+    };
+
+    // The guest dozes; the session is Dozing by the time the watch hears of it.
+    dozing(&session, &mut agent);
+    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(true));
+    assert_eq!(session.state(), SessionState::Dozing);
+
+    // A maintenance window, and its end.
+    send_body(&mut agent, device_idle(false));
+    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(false));
+    send_body(&mut agent, device_idle(true));
+    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(true));
+    // A watch that begins now finds the device in deep idle.
+    assert!(session.watch_guest_idle().deep_idle);
+
+    // The control daemon reports its memory, as it does after giving some back.
+    send_body(
+        &mut agent,
+        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
+            mem_total_kb: 1_572_864,
+            mem_available_kb: 1_048_576,
+            stall_centipercent: 50,
+            reason: MemoryReportReason::Reclaim as i32,
+            given_back_kb: 40 * 1024,
+            stalled: true,
+        }),
+    );
+    assert_eq!(
+        next(&watch),
+        GuestIdleEvent::MemoryReported {
+            stalled: true,
+            given_back: GivenBack {
+                reclaim_kb: 40 * 1024,
+                ..GivenBack::default()
+            },
+        }
+    );
+    // And as it does once tasks no longer wait on memory, with nothing given back. How much
+    // they waited lately is not whether they do: only the guest knows that a report follows.
+    send_body(
+        &mut agent,
+        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
+            mem_total_kb: 1_572_864,
+            mem_available_kb: 1_048_576,
+            stall_centipercent: 300,
+            reason: MemoryReportReason::StallEnded as i32,
+            given_back_kb: 0,
+            stalled: false,
+        }),
+    );
+    assert_eq!(
+        next(&watch),
+        GuestIdleEvent::MemoryReported {
+            stalled: false,
+            given_back: GivenBack::default(),
+        }
+    );
+
+    // An alarm woke the guest in deep idle, and the agent says the wake ended there: once per
+    // message, and the session stays Dozing.
+    send_body(
+        &mut agent,
+        Body::DozeWakeEnded(dsa_protocol::control::DozeWakeEnded {}),
+    );
+    assert_eq!(next(&watch), GuestIdleEvent::DozeWakeEnded);
+    assert_eq!(session.state(), SessionState::Dozing);
+
+    // A window is shown: the screen comes on, and the device is out of deep idle at once.
+    session
+        .request(TaskRequest::WindowsShown { shown: true })
+        .expect("the word is taken");
+    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(false));
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    // The agent's own word that it left deep idle changes nothing more.
+    send_body(&mut agent, device_idle(false));
+    assert!(watch.events.recv_timeout(DOZE_DELAY).is_err());
+}
+
+#[test]
 fn fr10_showing_a_window_while_dozing_makes_the_session_active_within_a_second() {
     let (session, mut agent, _launcher) = lifecycle_session(None);
     dozing(&session, &mut agent);
@@ -2380,7 +3203,7 @@ fn fr10_a_shown_window_keeps_the_screen_on() {
 fn fr10_the_word_on_shown_windows_is_kept_while_the_guest_is_stopped() {
     let launcher = FakeLauncher::default();
     let (listener, mut connector) = memory::pair();
-    let session = Session::new(
+    let session = watched(Session::new(
         launcher.clone(),
         Box::new(listener),
         ControlHandshake::new("dsa-host test", WAIT),
@@ -2391,7 +3214,7 @@ fn fr10_the_word_on_shown_windows_is_kept_while_the_guest_is_stopped() {
             freeze_after: None,
             ..SessionConfig::default()
         },
-    );
+    ));
     session
         .request(TaskRequest::WindowsShown { shown: true })
         .expect("taken while stopped");
@@ -2860,8 +3683,7 @@ fn fr10_an_agent_that_reconnects_after_the_host_woke_is_told_the_clock() {
     assert_eq!(next_body(&mut daemon), screen(false));
     assert_eq!(next_body(&mut daemon), host_sleep(true, 0));
     // The agent went away while the host slept.
-    report_boot(&mut daemon, true, false);
-    thread::sleep(Duration::from_millis(200));
+    report_agent(&session, &mut daemon, false);
     let host_clock = std::time::SystemTime::now();
     session.host_woke(host_clock);
     // Nothing of the clock reaches a guest without its agent; the screen does.
@@ -2972,7 +3794,10 @@ fn nfr2_a_guest_memory_report_and_the_vms_stop_are_memory_moments() {
     let moments = Arc::new(Mutex::new(Vec::new()));
     {
         let moments = Arc::clone(&moments);
-        hub.on_memory_moment(move |moment| moments.lock().unwrap().push(moment));
+        hub.on_memory_moment(move |moment| {
+            moments.lock().unwrap().push(moment);
+            changed().ring();
+        });
     }
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
@@ -3028,8 +3853,7 @@ fn nfr2_a_host_short_of_memory_asks_nothing_while_the_agent_is_gone_and_tells_it
     let mut daemon = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
     // The agent goes, as when Android's framework restarts or the guest is dying.
-    report_boot(&mut daemon, true, false);
-    thread::sleep(Duration::from_millis(200));
+    report_agent(&session, &mut daemon, false);
     hub.update_memory(true);
     assert_eq!(
         host_memory_words(&mut daemon, Duration::from_millis(500)),
@@ -3088,6 +3912,60 @@ fn next_caption_compat(daemon: &mut Box<dyn Connection>) -> Body {
     }
 }
 
+fn next_caption_geometry(daemon: &mut Box<dyn Connection>) -> Body {
+    loop {
+        let body = next_body(daemon);
+        if matches!(body, Body::CaptionGeometry(_)) {
+            return body;
+        }
+    }
+}
+
+#[test]
+fn fr22_the_guest_is_told_the_title_bar_band_at_each_density_when_it_connects_and_on_each_change() {
+    // The band an app drawing its own title bar gets goes with each density's band.
+    let band = |density_dpi, height, start_width, end_width| dsa_host_core::tasks::DensityCaption {
+        density_dpi,
+        height,
+        start_width,
+        end_width,
+        app_drawn_height: height + 5,
+    };
+    let geometry = |bands: &[dsa_host_core::tasks::DensityCaption]| {
+        Body::CaptionGeometry(dsa_protocol::control::CaptionGeometry {
+            caption: bands
+                .iter()
+                .map(|band| dsa_protocol::control::DensityCaption {
+                    density_dpi: band.density_dpi,
+                    height: band.height,
+                    start_width: band.start_width,
+                    end_width: band.end_width,
+                    app_drawn_height: band.app_drawn_height,
+                })
+                .collect(),
+        })
+    };
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.windows_shown(true).unwrap();
+    // Said before the guest runs: told as soon as it connects, so the first task at a density
+    // is given its icon cell and caption buttons before its window opens.
+    let first = vec![band(130, 32, 48, 138), band(196, 48, 72, 207)];
+    session
+        .request(TaskRequest::CaptionGeometry {
+            bands: first.clone(),
+        })
+        .unwrap();
+    session.start();
+    let mut daemon = connect_daemon(&mut connector, &launcher);
+    assert_eq!(next_caption_geometry(&mut daemon), geometry(&first));
+    // The same bands again are not news; another monitor's are.
+    session.caption_geometry(first).unwrap();
+    let second = vec![band(262, 64, 96, 276)];
+    session.caption_geometry(second.clone()).unwrap();
+    assert_eq!(next_caption_geometry(&mut daemon), geometry(&second));
+}
+
 #[test]
 fn fr22_the_guest_is_told_which_apps_start_below_the_title_bar_when_it_connects_and_on_each_change()
 {
@@ -3095,6 +3973,8 @@ fn fr22_the_guest_is_told_which_apps_start_below_the_title_bar_when_it_connects_
         Body::CaptionCompat(dsa_protocol::control::CaptionCompat {
             below_title_bar: packages.iter().map(|package| package.to_string()).collect(),
             keep_focus: Vec::new(),
+            title_bar_contract: Vec::new(),
+            desktop_caption: Vec::new(),
         })
     };
     let launcher = FakeLauncher::default();
@@ -3106,6 +3986,8 @@ fn fr22_the_guest_is_told_which_apps_start_below_the_title_bar_when_it_connects_
         .request(TaskRequest::CaptionCompat {
             below_title_bar: vec!["com.example.player".into()],
             keep_focus: Vec::new(),
+            title_bar_contract: Vec::new(),
+            desktop_caption: Vec::new(),
         })
         .unwrap();
     session.start();
@@ -3116,9 +3998,60 @@ fn fr22_the_guest_is_told_which_apps_start_below_the_title_bar_when_it_connects_
     );
     // The same list again is not news; an emptied one is.
     session
-        .caption_compat(vec!["com.example.player".into()], Vec::new())
+        .caption_compat(
+            vec!["com.example.player".into()],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
         .unwrap();
-    session.caption_compat(Vec::new(), Vec::new()).unwrap();
+    session
+        .caption_compat(Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        .unwrap();
+    assert_eq!(next_caption_compat(&mut daemon), compat(&[]));
+}
+
+#[test]
+fn fr22_the_guest_is_told_which_apps_draw_in_the_title_bar_when_it_connects_and_on_each_change() {
+    let compat = |packages: &[&str]| {
+        Body::CaptionCompat(dsa_protocol::control::CaptionCompat {
+            below_title_bar: Vec::new(),
+            keep_focus: Vec::new(),
+            title_bar_contract: packages.iter().map(|package| package.to_string()).collect(),
+            desktop_caption: Vec::new(),
+        })
+    };
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.windows_shown(true).unwrap();
+    // Said before the guest runs: told as soon as it connects, so Firefox's first task already
+    // starts with its top bar under the title bar.
+    session
+        .request(TaskRequest::CaptionCompat {
+            below_title_bar: Vec::new(),
+            keep_focus: Vec::new(),
+            title_bar_contract: vec!["org.mozilla.firefox".into()],
+            desktop_caption: Vec::new(),
+        })
+        .unwrap();
+    session.start();
+    let mut daemon = connect_daemon(&mut connector, &launcher);
+    assert_eq!(
+        next_caption_compat(&mut daemon),
+        compat(&["org.mozilla.firefox"])
+    );
+    // The same list again is not news; the user turning Firefox off is.
+    session
+        .caption_compat(
+            Vec::new(),
+            Vec::new(),
+            vec!["org.mozilla.firefox".into()],
+            Vec::new(),
+        )
+        .unwrap();
+    session
+        .caption_compat(Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        .unwrap();
     assert_eq!(next_caption_compat(&mut daemon), compat(&[]));
 }
 
@@ -3131,6 +4064,8 @@ fn fr44_the_guest_is_told_which_apps_keep_their_focus_when_it_connects_and_on_ea
                 .iter()
                 .map(|package| package.to_string())
                 .collect(),
+            title_bar_contract: Vec::new(),
+            desktop_caption: Vec::new(),
         })
     };
     let launcher = FakeLauncher::default();
@@ -3141,6 +4076,8 @@ fn fr44_the_guest_is_told_which_apps_keep_their_focus_when_it_connects_and_on_ea
         .request(TaskRequest::CaptionCompat {
             below_title_bar: Vec::new(),
             keep_focus: vec!["com.ustwo.monumentvalley".into()],
+            title_bar_contract: Vec::new(),
+            desktop_caption: Vec::new(),
         })
         .unwrap();
     session.start();
@@ -3151,9 +4088,16 @@ fn fr44_the_guest_is_told_which_apps_keep_their_focus_when_it_connects_and_on_ea
     );
     // The same lists again are not news; turning the app off is.
     session
-        .caption_compat(Vec::new(), vec!["com.ustwo.monumentvalley".into()])
+        .caption_compat(
+            Vec::new(),
+            vec!["com.ustwo.monumentvalley".into()],
+            Vec::new(),
+            Vec::new(),
+        )
         .unwrap();
-    session.caption_compat(Vec::new(), Vec::new()).unwrap();
+    session
+        .caption_compat(Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        .unwrap();
     assert_eq!(next_caption_compat(&mut daemon), compat(&[]));
 }
 
@@ -3257,8 +4201,7 @@ fn fr10_a_freeze_does_not_age_the_wait_for_an_agent_that_has_gone() {
     let mut agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
 
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(100));
+    report_agent(&session, &mut agent, false);
     session.freeze().expect("the guest is frozen");
     thread::sleep(agent_timeout + Duration::from_millis(200));
     session.windows_shown(true).unwrap();
@@ -3286,9 +4229,16 @@ fn fr10_a_freeze_does_not_age_the_wait_for_a_missing_prerequisite() {
     let _agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
 
-    launcher.0.lock().unwrap().missing = Some("the window manager has gone".into());
-    // Long enough for the session, which looks once a second, to have seen it.
-    thread::sleep(Duration::from_millis(1200));
+    let looks = {
+        let mut guest = launcher.0.lock().unwrap();
+        guest.missing = Some("the window manager has gone".into());
+        guest.prerequisite_looks
+    };
+    // The session, which looks once a second, has seen it once it looked again. It takes the
+    // freeze after the look, on the same thread.
+    wait_until("the session to look for what is missing", || {
+        launcher.0.lock().unwrap().prerequisite_looks > looks
+    });
     session.freeze().expect("the guest is frozen");
     thread::sleep(limit + Duration::from_millis(200));
     session.windows_shown(true).unwrap();
@@ -3439,8 +4389,7 @@ fn fr9_links_kept_in_android_are_not_sent_to_the_host_and_the_agent_is_told() {
     send_body(&mut agent, open_link("https://example.com/"));
     assert!(links.recv_timeout(Duration::from_millis(200)).is_err());
     // An agent that connects again takes links to go to the host, so it is told again.
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut agent, false);
     report_boot(&mut agent, true, true);
     assert_eq!(
         next_body(&mut agent),
@@ -3715,8 +4664,7 @@ fn fr29_the_guest_is_told_to_mount_the_shared_folders_and_to_take_them_away() {
         file_sharing(true, &["Documents", "Pictures"])
     );
     // A guest boots with nothing mounted, so an agent that connects again is told.
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut agent, false);
     report_boot(&mut agent, true, true);
     assert_eq!(
         next_body(&mut agent),
@@ -5199,7 +6147,7 @@ fn fr25_a_notice_left_from_before_is_withdrawn_and_shown_again_so_it_pops_up() {
     use dsa_host_core::native_abi::Notice;
     let launcher = FakeLauncher::default();
     let (listener, mut connector) = memory::pair();
-    let session = Session::new(
+    let session = watched(Session::new(
         launcher.clone(),
         Box::new(listener),
         ControlHandshake::new("dsa-host test", WAIT),
@@ -5209,7 +6157,7 @@ fn fr25_a_notice_left_from_before_is_withdrawn_and_shown_again_so_it_pops_up() {
             notice_burst: Duration::ZERO,
             ..SessionConfig::default()
         },
-    );
+    ));
     session.start();
     let mut agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
@@ -5687,8 +6635,7 @@ fn fr18_the_agent_hears_when_a_screen_reader_listens_for_a_task() {
     // A new agent hears it again for a task a screen reader listens for.
     first.set_listening(true);
     assert_eq!(next_body(&mut agent), accessibility_listening(7, true));
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut agent, false);
     report_boot(&mut agent, true, true);
     assert_eq!(next_body(&mut agent), accessibility_watch(7, true));
     assert_eq!(next_body(&mut agent), accessibility_listening(7, true));
@@ -5701,8 +6648,7 @@ fn fr18_a_new_agent_is_asked_again_for_every_watched_tree() {
     let (session, mut agent, _launcher) = active_session();
     let _watch = session.watch_accessibility(7);
     assert_eq!(next_body(&mut agent), accessibility_watch(7, true));
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut agent, false);
     report_boot(&mut agent, true, true);
     assert_eq!(next_body(&mut agent), accessibility_watch(7, true));
 }
@@ -5806,8 +6752,7 @@ fn fr18_widget_tree_watch_names_the_widget() {
         other => panic!("expected the result, got {other:?}"),
     }
     // A new agent is asked again; the last watch ending stops the reading.
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut agent, false);
     report_boot(&mut agent, true, true);
     assert_eq!(next_body(&mut agent), widget_accessibility_watch(12, true));
     drop(watch);
@@ -5859,6 +6804,9 @@ fn clock_widget() -> dsa_protocol::control::WidgetProvider {
 fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
     let (session, mut agent, _launcher) = active_session();
     let session = Arc::new(session);
+    // A watch of the widgets rings the file's bell for each change.
+    let widgets = session.watch_widgets();
+    widgets.events.ring(changed());
     let weather = dsa_protocol::control::WidgetProvider {
         provider: "com.example.weather/.WeatherWidget".into(),
         needs_configuration: true,
@@ -5873,14 +6821,8 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
         }),
     );
     send_body(&mut agent, widget_updated(12));
-    let deadline = std::time::Instant::now() + WAIT;
-    while session.widgets().len() < 2 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the widgets never came"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_until("the widgets to come", || session.widgets().len() >= 2);
+    drop(widgets);
     let settable = session
         .widgets()
         .into_iter()
@@ -6316,8 +7258,12 @@ fn fr12_a_widget_keeps_showing_while_dozing_and_a_press_wakes_the_guest_first() 
 #[test]
 fn fr12_widgets_stay_while_the_guest_is_stopped() {
     let (session, mut agent, _launcher) = active_session();
+    // A watch of the widgets rings the file's bell for each change.
+    let widgets = session.watch_widgets();
+    widgets.events.ring(changed());
     send_body(&mut agent, widget_updated(12));
     wait_until("the widget is placed", || session.widgets().len() == 1);
+    drop(widgets);
     session.stop();
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     assert_eq!(session.widgets().len(), 1);
@@ -6622,8 +7568,7 @@ fn fr20_developer_mode_starts_adbd_and_opens_a_loopback_port_that_reaches_it() {
     assert_eq!(*reached.lock().unwrap(), vec!["fake-vm".to_string()]);
 
     // An agent that connects again is told, since a guest boots with adbd stopped.
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut agent, false);
     report_boot(&mut agent, true, true);
     assert_eq!(next_body(&mut agent), developer_mode(true));
 
@@ -6938,6 +7883,11 @@ fn fr26_a_document_in_a_slot_that_is_not_a_pdf_fails_the_job() {
         result.outcome,
         dsa_protocol::control::PrintOutcome::Failed as i32
     );
+    // The job failed on the host's side too: its dialog is told the job is gone.
+    assert_eq!(
+        watch.recv_timeout(WAIT).unwrap(),
+        PrintEvent::Withdrawn { job_id: job.job_id }
+    );
     // Larger than the slot it was lent.
     let job = print_from_guest(&mut agent, &watch, 9);
     session
@@ -6947,6 +7897,14 @@ fn fr26_a_document_in_a_slot_that_is_not_a_pdf_fails_the_job() {
     send_body(&mut agent, in_slot(9, 1, layout.slot_length + 1));
     let result = next_print_result(&mut agent);
     assert_eq!(result.job_id, 9);
+    assert_eq!(
+        result.outcome,
+        dsa_protocol::control::PrintOutcome::Failed as i32
+    );
+    assert_eq!(
+        watch.recv_timeout(WAIT).unwrap(),
+        PrintEvent::Withdrawn { job_id: job.job_id }
+    );
 }
 
 #[test]
@@ -7431,8 +8389,7 @@ fn fr35_the_root_elevation_config_is_sent_once_the_agent_connects() {
     );
 
     // An agent that connects again (the framework restarted) has it sent again.
-    report_boot(&mut agent, true, false);
-    thread::sleep(Duration::from_millis(50));
+    report_agent(&session, &mut agent, false);
     report_boot(&mut agent, true, true);
     assert!(next_root_config(&mut agent).enabled);
 }
@@ -7971,13 +8928,15 @@ fn boundary_fixture() -> std::path::PathBuf {
 }
 
 /// Sends `request` until a watcher has it (one that comes before the watcher has connected is
-/// refused at once), and returns the result.
+/// refused at once), and returns the result. It is sent again only once a watch of the lookups
+/// began, which the session says ([`Session::ring_when_requests_watched`] rings [`changed`]).
 fn geocode_until_answered(
     agent: &mut Box<dyn Connection>,
     request: dsa_protocol::control::GeocodeRequest,
 ) -> dsa_protocol::control::GeocodeResult {
     use dsa_protocol::control::GeocodeStatus;
     let deadline = std::time::Instant::now() + WAIT;
+    let mut seen = 0;
     loop {
         send_body(agent, Body::GeocodeRequest(request.clone()));
         let result = next_matching(agent, |body| match body {
@@ -7988,7 +8947,7 @@ fn geocode_until_answered(
         if result.status != GeocodeStatus::Refused as i32 || std::time::Instant::now() > deadline {
             return result;
         }
-        thread::sleep(Duration::from_millis(50));
+        changed().wait_until(&mut seen, Some(deadline));
     }
 }
 
@@ -8023,6 +8982,7 @@ fn fr36_network_location_and_geocoder_come_from_the_host() {
 
     // Without Google Play the host's geocoder answers, through a watcher in the user's
     // session, from the boundary data the host keeps.
+    session.ring_when_requests_watched(changed());
     let (_service, connector) = service_over(&session);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let stop = dsa_transport::Stop::new();
@@ -8211,6 +9171,7 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
 
     let (session, mut agent, _launcher) = lifecycle_session(None);
     let session = Arc::new(session);
+    session.ring_when_requests_watched(changed());
     let (_service, connector) = service_over(&session);
     let spool = std::env::temp_dir().join(format!("dsa-share-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&spool);
@@ -8247,7 +9208,10 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
     };
 
     // A share that comes before the watcher has connected fails at once and gives the
-    // access back; the next one is taken.
+    // access back; the next one is taken. The next is sent once a watch of the shares began,
+    // which the session says.
+    let deadline = std::time::Instant::now() + WAIT;
+    let mut rings = 0;
     let mut share_id = 1;
     let read = loop {
         send_body(&mut agent, Body::ShareToHost(share(share_id)));
@@ -8267,7 +9231,11 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
                 });
                 assert_eq!(end.drag_id, share_id);
                 share_id += 1;
-                thread::sleep(Duration::from_millis(50));
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the share watcher never connected"
+                );
+                changed().wait_until(&mut rings, Some(deadline));
             }
         }
     };
@@ -8381,10 +9349,7 @@ fn fr10_a_request_for_the_address_of_android_files_starts_a_stopped_android() {
 fn next_disk_body(daemon: &mut Box<dyn Connection>) -> Body {
     loop {
         let body = next_body(daemon);
-        if matches!(
-            body,
-            Body::GuestDiskSpaceQuery(_) | Body::GuestDiskReserve(_)
-        ) {
+        if matches!(body, Body::GuestDiskSpaceQuery(_) | Body::GuestDiskRoom(_)) {
             return body;
         }
     }
@@ -8403,38 +9368,67 @@ fn disk_bodies(daemon: &mut Box<dyn Connection>, within: Duration) -> Vec<Body> 
             return bodies;
         };
         let body = dsa_protocol::decode(&frame).unwrap().body;
-        if let Some(body @ (Body::GuestDiskSpaceQuery(_) | Body::GuestDiskReserve(_))) = body {
+        if let Some(body @ (Body::GuestDiskSpaceQuery(_) | Body::GuestDiskRoom(_))) = body {
             bodies.push(body);
         }
     }
 }
 
-fn disk_report(total: u64, free: u64, reserve: u64) -> Body {
+/// A report of a `/data` whose file system holds `total` bytes, `free` of them free.
+fn disk_report(total: u64, free: u64) -> Body {
     Body::GuestDiskSpace(dsa_protocol::control::GuestDiskSpace {
         total_bytes: total,
         free_bytes: free,
-        reserve_bytes: reserve,
         unwritten_bytes: 0,
         error: String::new(),
+        // The guest's own count; here the files on /data, as it would report them.
+        used_bytes: total - free,
     })
 }
 
-fn disk_launcher(volume_total: u64, volume_free: u64, partition: u64) -> FakeLauncher {
+/// What the session handed the launcher for [`disk_report`].
+fn reported(total: u64, free: u64) -> GuestSpace {
+    GuestSpace {
+        total_bytes: total,
+        free_bytes: free,
+        unwritten_bytes: 0,
+        used_bytes: total - free,
+    }
+}
+
+/// The room the guest is sent for a report of `total` and `free` while the host volume of
+/// `volume_total` bytes has `volume_free` free.
+fn room_for(total: u64, free: u64, volume_total: u64, volume_free: u64) -> Body {
+    let room = disk_room(
+        &reported(total, free),
+        &HostVolume {
+            total_bytes: volume_total,
+            free_bytes: volume_free,
+        },
+    );
+    Body::GuestDiskRoom(dsa_protocol::control::GuestDiskRoom {
+        volume_bytes: room.volume_bytes,
+        room_bytes: room.room_bytes,
+        grow_below_bytes: room.grow_below_bytes,
+        grow_step_bytes: room.grow_step_bytes,
+    })
+}
+
+fn disk_launcher(volume_total: u64, volume_free: u64) -> FakeLauncher {
     let launcher = FakeLauncher::default();
     launcher.0.lock().unwrap().disk = Some(DiskFacts {
         volume: HostVolume {
             total_bytes: volume_total,
             free_bytes: volume_free,
         },
-        data_partition_bytes: partition,
     });
     launcher
 }
 
 #[test]
-fn nfr9_the_guest_holds_back_what_the_host_volume_does_not_have() {
-    // A 1000 GiB volume with 300 GiB free; /data already fills its partition.
-    let launcher = disk_launcher(1000 * GIB, 300 * GIB, 1000 * GIB);
+fn nfr9_the_guest_is_given_the_room_the_host_volume_has() {
+    // A 1000 GiB volume with 300 GiB free; /data's ext4 holds 20 GiB, 12 of them in use.
+    let launcher = disk_launcher(1000 * GIB, 300 * GIB);
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     session.windows_shown(true).unwrap();
     session.start();
@@ -8445,28 +9439,119 @@ fn nfr9_the_guest_holds_back_what_the_host_volume_does_not_have() {
         next_disk_body(&mut daemon),
         Body::GuestDiskSpaceQuery(_)
     ));
-    send_body(&mut daemon, disk_report(1000 * GIB, 900 * GIB, 0));
-    let space = GuestSpace {
-        total_bytes: 1000 * GIB,
-        free_bytes: 900 * GIB,
-        reserve_bytes: 0,
-        unwritten_bytes: 0,
-    };
+    send_body(&mut daemon, disk_report(20 * GIB, 8 * GIB));
+    // It is given the volume's size, and the volume's free space less the host's margin.
     assert_eq!(
         next_disk_body(&mut daemon),
-        Body::GuestDiskReserve(dsa_protocol::control::GuestDiskReserve {
-            reserve_bytes: reserve_bytes(&space, 300 * GIB),
-            data_partition_bytes: 1000 * GIB,
+        Body::GuestDiskRoom(dsa_protocol::control::GuestDiskRoom {
+            volume_bytes: 1000 * GIB,
+            room_bytes: 300 * GIB - HOST_MARGIN,
+            grow_below_bytes: 4 * GIB,
+            grow_step_bytes: 8 * GIB,
         })
     );
     // The launcher has the report, to decide on compacting the disk file after a stop.
-    assert_eq!(launcher.0.lock().unwrap().disk_reports, [space]);
+    assert_eq!(
+        launcher.0.lock().unwrap().disk_reports,
+        [reported(20 * GIB, 8 * GIB)]
+    );
+}
+
+/// The host volume now has `free` bytes free, and the OS says it changed.
+fn volume_changed(launcher: &FakeLauncher, free: u64) {
+    let watch = {
+        let mut guest = launcher.0.lock().unwrap();
+        if let Some(disk) = guest.disk.as_mut() {
+            disk.volume.free_bytes = free;
+        }
+        guest.volume_watch.clone()
+    };
+    (watch.expect("the session asked for the volume to be watched once Android booted"))();
 }
 
 #[test]
-fn nfr9_a_guest_whose_data_is_smaller_than_its_partition_is_told_to_grow_it() {
-    // A disk made at 64 GiB, grown to a 512 GiB volume that is mostly free.
-    let launcher = disk_launcher(512 * GIB, 500 * GIB, 512 * GIB);
+fn nfr9_the_host_volume_is_followed_by_its_events_not_by_a_timer() {
+    let launcher = disk_launcher(1000 * GIB, 300 * GIB);
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.windows_shown(true).unwrap();
+    session.start();
+    let mut daemon = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    // The start of Android asks, and has the launcher watch the volume.
+    assert!(matches!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskSpaceQuery(_)
+    ));
+    send_body(&mut daemon, disk_report(20 * GIB, 8 * GIB));
+    assert_eq!(
+        next_disk_body(&mut daemon),
+        room_for(20 * GIB, 8 * GIB, 1000 * GIB, 300 * GIB)
+    );
+    assert!(launcher.0.lock().unwrap().volume_watch.is_some());
+    // With no event, nothing asks again: the session does not look on a period.
+    assert_eq!(
+        disk_bodies(&mut daemon, Duration::from_secs(6)),
+        Vec::<Body>::new()
+    );
+    // An event that left the free space where it was asks nothing either.
+    volume_changed(&launcher, 300 * GIB);
+    assert_eq!(
+        disk_bodies(&mut daemon, Duration::from_secs(1)),
+        Vec::<Body>::new()
+    );
+    // A host file of 50 GiB: the OS says the volume changed, and the guest is asked, then
+    // given the smaller room.
+    volume_changed(&launcher, 250 * GIB);
+    assert!(matches!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskSpaceQuery(_)
+    ));
+    send_body(&mut daemon, disk_report(20 * GIB, 8 * GIB));
+    assert_eq!(
+        next_disk_body(&mut daemon),
+        room_for(20 * GIB, 8 * GIB, 1000 * GIB, 250 * GIB)
+    );
+}
+
+#[test]
+fn nfr9_a_report_the_guest_sends_by_itself_gets_the_room_for_the_volume_now() {
+    // The guest wrote to the host's volume outside /data (zram's backing disk), which no event
+    // on the host reports: it says how /data stands without being asked.
+    let launcher = disk_launcher(1000 * GIB, 300 * GIB);
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.windows_shown(true).unwrap();
+    session.start();
+    let mut daemon = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    assert!(matches!(
+        next_disk_body(&mut daemon),
+        Body::GuestDiskSpaceQuery(_)
+    ));
+    send_body(&mut daemon, disk_report(20 * GIB, 8 * GIB));
+    assert_eq!(
+        next_disk_body(&mut daemon),
+        room_for(20 * GIB, 8 * GIB, 1000 * GIB, 300 * GIB)
+    );
+    launcher
+        .0
+        .lock()
+        .unwrap()
+        .disk
+        .as_mut()
+        .unwrap()
+        .volume
+        .free_bytes = 297 * GIB;
+    send_body(&mut daemon, disk_report(20 * GIB, 8 * GIB));
+    assert_eq!(
+        next_disk_body(&mut daemon),
+        room_for(20 * GIB, 8 * GIB, 1000 * GIB, 297 * GIB)
+    );
+}
+
+#[test]
+fn nfr9_a_file_system_that_grew_is_given_its_larger_step() {
+    // /data's ext4 grew to 100 GiB: it grows by a quarter of that from now on.
+    let launcher = disk_launcher(1000 * GIB, 300 * GIB);
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     session.start();
     let mut daemon = connect_agent(&mut connector, &launcher);
@@ -8474,20 +9559,21 @@ fn nfr9_a_guest_whose_data_is_smaller_than_its_partition_is_told_to_grow_it() {
         next_disk_body(&mut daemon),
         Body::GuestDiskSpaceQuery(_)
     ));
-    // Nothing to hold back, but /data is still the old size.
-    send_body(&mut daemon, disk_report(64 * GIB, 52 * GIB, 0));
+    send_body(&mut daemon, disk_report(20 * GIB, 8 * GIB));
     assert_eq!(
         next_disk_body(&mut daemon),
-        Body::GuestDiskReserve(dsa_protocol::control::GuestDiskReserve {
-            reserve_bytes: 0,
-            data_partition_bytes: 512 * GIB,
-        })
+        room_for(20 * GIB, 8 * GIB, 1000 * GIB, 300 * GIB)
     );
+    send_body(&mut daemon, disk_report(100 * GIB, 88 * GIB));
+    let Body::GuestDiskRoom(room) = next_disk_body(&mut daemon) else {
+        panic!("the guest was not sent its room");
+    };
+    assert_eq!(room.grow_step_bytes, 25 * GIB);
 }
 
 #[test]
 fn nfr9_a_guest_that_needs_no_change_is_sent_nothing() {
-    let launcher = disk_launcher(1000 * GIB, 900 * GIB, 1000 * GIB);
+    let launcher = disk_launcher(1000 * GIB, 900 * GIB);
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     session.start();
     let mut daemon = connect_agent(&mut connector, &launcher);
@@ -8495,8 +9581,22 @@ fn nfr9_a_guest_that_needs_no_change_is_sent_nothing() {
         next_disk_body(&mut daemon),
         Body::GuestDiskSpaceQuery(_)
     ));
-    // The guest's free space is what the host has, and it holds nothing back.
-    send_body(&mut daemon, disk_report(1000 * GIB, 899 * GIB, 0));
+    send_body(&mut daemon, disk_report(20 * GIB, 8 * GIB));
+    assert_eq!(
+        next_disk_body(&mut daemon),
+        room_for(20 * GIB, 8 * GIB, 1000 * GIB, 900 * GIB)
+    );
+    // The guest wrote 1 GiB, which the host volume lost too: its limit is where it was.
+    launcher
+        .0
+        .lock()
+        .unwrap()
+        .disk
+        .as_mut()
+        .unwrap()
+        .volume
+        .free_bytes = 899 * GIB;
+    send_body(&mut daemon, disk_report(20 * GIB, 7 * GIB));
     assert_eq!(
         disk_bodies(&mut daemon, Duration::from_secs(1)),
         Vec::<Body>::new()

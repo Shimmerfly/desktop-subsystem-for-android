@@ -224,8 +224,8 @@ pub struct PicturesGivenBack {
 }
 
 /// Gives back the pages of every open region that no slot holds now
-/// ([`PictureSlots::give_back_unused`]), for the window manager's periodic give-back while
-/// windows are shown.
+/// ([`PictureSlots::give_back_unused`]), for the window manager's give-back while windows are
+/// shown, which follows a decoder closing or its stream going idle.
 pub fn give_back_unused_pictures() -> PicturesGivenBack {
     let open: Vec<Arc<PictureSlots>> = OPEN
         .lock()

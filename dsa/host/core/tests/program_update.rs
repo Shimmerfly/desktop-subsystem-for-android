@@ -111,6 +111,7 @@ impl MemoryFetch {
 impl Fetch for MemoryFetch {
     fn fetch(&self, url: &str, out: &mut dyn Write) -> Result<u64, String> {
         self.fetched.lock().unwrap().push(url.into());
+        changed().ring();
         let bytes = self
             .files
             .lock()
@@ -188,6 +189,7 @@ impl RunningSetup for FakeSetup {
 
 impl ProgramInstaller for FakeInstaller {
     fn install(&self, setup: &Path, log: &Path) -> Result<Box<dyn RunningSetup>, String> {
+        changed().ring();
         if let Some(why) = &self.refuse {
             return Err(why.clone());
         }
@@ -200,6 +202,8 @@ impl ProgramInstaller for FakeInstaller {
         let mut setups = self.setups.lock().unwrap();
         let id = self.named.then(|| format!("setup-{}", setups.len()));
         setups.push(Arc::clone(&ending));
+        drop(setups);
+        changed().ring();
         Ok(Box::new(FakeSetup {
             ending,
             id,
@@ -227,13 +231,17 @@ impl ProgramInstaller for FakeInstaller {
         }))
     }
     fn installed_version(&self) -> Option<String> {
-        self.on_disk.lock().unwrap().clone()
+        let version = self.on_disk.lock().unwrap().clone();
+        changed().ring();
+        version
     }
     fn installation_running(&self) -> bool {
+        changed().ring();
         self.elsewhere.load(Ordering::SeqCst)
     }
     fn restart_into_installed(&self) -> Result<(), String> {
         self.restarts.fetch_add(1, Ordering::SeqCst);
+        changed().ring();
         Ok(())
     }
 }
@@ -271,14 +279,24 @@ impl FakeInstaller {
     }
 }
 
-/// Waits up to ten seconds for `done`.
+/// Rung after the fake installer or the fake download is asked anything, and when an
+/// update's install begins or ends ([`ProgramStatus::ring_on_installing`]). Shared by the tests
+/// of this file, which only makes a wait look once more than it needs to.
+fn changed() -> &'static dsa_host_core::queue::Bell {
+    static CHANGED: std::sync::OnceLock<dsa_host_core::queue::Bell> = std::sync::OnceLock::new();
+    CHANGED.get_or_init(dsa_host_core::queue::Bell::new)
+}
+
+/// Waits up to ten seconds for `done`, looking again each time [`changed`] rings.
 fn eventually(mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
     while !done() {
         if Instant::now() >= deadline {
             return false;
         }
-        thread::sleep(Duration::from_millis(20));
+        changed().wait_until(&mut seen, Some(deadline));
     }
     true
 }
@@ -296,16 +314,15 @@ fn run_in_background(
 /// Joins the service's loop, and fails the test with `what` if it has not ended within
 /// ten seconds of being stopped, instead of leaving the whole test run waiting for it.
 fn join_within(worker: thread::JoinHandle<()>, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !worker.is_finished() {
-        assert!(
-            Instant::now() < deadline,
-            "the update loop did not end within 10 seconds of being stopped: {what}"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
-    if let Err(panic) = worker.join() {
-        std::panic::resume_unwind(panic);
+    // A thread of its own joins the loop and says when it has, so this wait wakes on its end.
+    let (ended, end) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = ended.send(worker.join());
+    });
+    match end.recv_timeout(Duration::from_secs(10)) {
+        Ok(Ok(())) => {}
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(_) => panic!("the update loop did not end within 10 seconds of being stopped: {what}"),
     }
 }
 
@@ -710,10 +727,7 @@ fn fr15_an_update_waits_while_an_android_runs_and_installs_when_all_stop() {
 
     alice.stop();
     bob.stop();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while h.installer.runs() == 0 && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
+    eventually(|| h.installer.runs() != 0);
     stop.store(true, Ordering::Relaxed);
     join_within(runner, "an update waiting for every Android to stop");
     assert_eq!(
@@ -979,6 +993,7 @@ fn fr15_a_service_started_while_setup_runs_reports_why_once_setup_fails() {
     drop(old);
     h.installer.service_stopped();
     let (_again, status) = h.service("0.1.0");
+    status.ring_on_installing(changed());
     h.installer.end(0, 1603);
     assert!(eventually(|| status.installing().is_none()));
     let told = status.notices.get().unwrap();
@@ -1061,11 +1076,9 @@ fn fr15_a_setup_that_ends_without_replacing_the_service_is_reported_as_failed() 
         .publish(&list_of("0.1.1", b"setup"), b"setup", &project_key());
     let (updates, status) = h.service("0.1.0");
     updates.install_now().unwrap();
+    status.ring_on_installing(changed());
     h.installer.end(0, 1603);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while status.installing().is_some() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
+    eventually(|| status.installing().is_none());
     assert_eq!(status.installing(), None, "Android may start again");
     let told = status.notices.get().unwrap();
     assert!(told.starts_with("updating DSA to 0.1.1 failed"), "{told}");
@@ -1151,10 +1164,8 @@ fn fr15_a_setup_file_still_in_use_after_the_update_is_removed_later() {
             )
         })
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while leftover.exists() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
+    // The loop asks the installer each round, after which the file has gone.
+    eventually(|| !leftover.exists());
     stop.store(true, Ordering::Relaxed);
     join_within(runner, "removing a leftover setup file");
     assert!(!leftover.exists(), "the leftover setup file is removed");
@@ -1752,11 +1763,51 @@ fn fr15_the_status_reports_a_failed_update_and_a_finished_download_reports_no_ph
     assert_eq!(status_on_desktop(&service.status), None);
 
     service.updates.install_now().unwrap();
+    service.status.ring_on_installing(changed());
     h.installer.end(0, 1603);
     assert!(eventually(|| service.status.installing().is_none()));
     let failed = status_on_desktop(&service.status).unwrap();
     assert_eq!(failed, ProgramProgress::new(ProgramPhase::Failed, "0.1.1"));
     assert!(!failed.phase.in_progress());
+}
+
+/// A desktop that watches the status reads why the update failed with the news that it
+/// failed. The failure's words were set after the progress, which is what wakes the watch, so
+/// a watch that woke on it kept saying setup was installing, and nothing woke it again.
+#[test]
+fn fr15_a_status_watch_reads_why_an_update_failed_with_the_failure() {
+    let h = Harness::new();
+    h.fetch
+        .publish(&list_of("0.1.1", b"setup"), b"setup", &project_key());
+    let (updates, status) = h.service("0.1.0");
+    let (_service, desktop) = desktops(&status);
+    let mut watch = dsa_host_core::host_api::HostApiClient::connect(
+        &mut DesktopOf(desktop, "alice"),
+        "settings",
+        Duration::from_secs(10),
+    )
+    .unwrap()
+    .watch_status()
+    .unwrap();
+    updates.install_now().unwrap();
+    h.installer.end(0, 1603);
+    let failed = loop {
+        match watch.next(Duration::from_secs(10)).unwrap() {
+            Some(dsa_host_core::host_api::StatusNews::Status(now))
+                if now
+                    .program_update
+                    .as_ref()
+                    .is_some_and(|progress| progress.phase == ProgramPhase::Failed) =>
+            {
+                break now
+            }
+            Some(_) => {}
+            None => panic!("the watch never heard that the update failed"),
+        }
+    };
+    let told = failed.update_notice.unwrap_or_default();
+    assert!(told.contains("updating DSA to 0.1.1 failed"), "{told}");
+    assert!(told.contains("exit code 1603"), "{told}");
 }
 
 #[test]

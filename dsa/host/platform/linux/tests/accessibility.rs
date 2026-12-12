@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use dsa_host_core::accessibility::{
     ActionRequest, Collection, CollectionItem, Node, NodeAction, NodeRange, NodeStates, TreeUpdate,
 };
+use dsa_host_core::follower::ServiceStarts;
+use dsa_host_core::queue::Bell;
 use dsa_host_core::tasks::Bounds;
 use dsa_host_core::ui_language::UiLanguage;
 use dsa_host_core::ui_text::caption::back_name;
@@ -1101,33 +1103,56 @@ fn fr18_text_reads_by_character_word_and_line() {
     assert_eq!(Unit::from_boundary(5), Unit::Line);
 }
 
-/// A service that is never there, which counts how often it is dialled.
-struct Counting(Arc<AtomicUsize>);
+/// A service that is never there, which counts how often it is dialled and rings its bell
+/// after each.
+struct Counting(Arc<AtomicUsize>, Bell);
 
 impl Connector for Counting {
     fn connect(&mut self, _: Duration) -> Result<Box<dyn Connection>, TransportError> {
         self.0.fetch_add(1, Ordering::SeqCst);
+        self.1.ring();
         Err(TransportError::Closed)
     }
 }
 
-fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
-    let until = Instant::now() + limit;
-    while Instant::now() < until {
-        if done() {
-            return true;
+/// Says the service started each time the test sends on its channel; once the test drops the
+/// sender, it waits for the watch's stop.
+struct StartsByHand(Arc<std::sync::Mutex<mpsc::Receiver<()>>>);
+
+impl ServiceStarts for StartsByHand {
+    fn arm(&mut self) {}
+    fn wait(&mut self, stop: &dsa_transport::Stop) {
+        let started = self.0.lock().unwrap().recv();
+        if started.is_err() {
+            stop.wait();
         }
-        std::thread::sleep(Duration::from_millis(20));
     }
-    done()
+}
+
+/// Waits up to `limit` for `done`, looking again each time `bell` rings.
+fn wait_until(limit: Duration, bell: &Bell, done: impl Fn() -> bool) -> bool {
+    let until = Instant::now() + limit;
+    let mut seen = 0;
+    while !done() {
+        // The bell's wait returns at the deadline too, so the deadline is looked at here.
+        if Instant::now() >= until {
+            return false;
+        }
+        bell.wait_until(&mut seen, Some(until));
+    }
+    true
 }
 
 #[test]
 fn fr18_no_client_no_requests() {
     let dials = Arc::new(AtomicUsize::new(0));
+    let dialled = Bell::new();
     let connect: ApiConnect = {
         let dials = Arc::clone(&dials);
-        Arc::new(move || Box::new(Counting(Arc::clone(&dials))) as Box<dyn Connector>)
+        let dialled = dialled.clone();
+        Arc::new(move || {
+            Box::new(Counting(Arc::clone(&dials), dialled.clone())) as Box<dyn Connector>
+        })
     };
     let shared = Shared::new(
         Access::new(UiLanguage::English, Duration::from_millis(300)),
@@ -1154,7 +1179,7 @@ fn fr18_no_client_no_requests() {
     // A client reads into the window: the service is asked for the task's tree.
     let task = Access::wants_tree(Object::Window(TASK), "GetChildren", None).unwrap();
     shared.asked(task);
-    assert!(wait_until(Duration::from_secs(3), || dials
+    assert!(wait_until(Duration::from_secs(3), &dialled, || dials
         .load(Ordering::SeqCst)
         >= 1));
     // Nobody asks again and nobody listens: after the grace the watch ends and stops
@@ -1177,9 +1202,13 @@ fn fr18_no_client_no_requests() {
 #[test]
 fn fr18_a_listening_client_keeps_the_tree() {
     let dials = Arc::new(AtomicUsize::new(0));
+    let dialled = Bell::new();
     let connect: ApiConnect = {
         let dials = Arc::clone(&dials);
-        Arc::new(move || Box::new(Counting(Arc::clone(&dials))) as Box<dyn Connector>)
+        let dialled = dialled.clone();
+        Arc::new(move || {
+            Box::new(Counting(Arc::clone(&dials), dialled.clone())) as Box<dyn Connector>
+        })
     };
     let shared = Shared::new(
         Access::new(UiLanguage::English, Duration::from_millis(200)),
@@ -1187,16 +1216,33 @@ fn fr18_a_listening_client_keeps_the_tree() {
         Arc::new(|_: TitleCommand| {}),
         Arc::new(|_: &str| {}),
     );
+    // A watch that cannot reach the service tries again when the service starts, which the
+    // test says by hand.
+    let (start, started) = mpsc::channel::<()>();
+    let started = Arc::new(std::sync::Mutex::new(started));
+    shared.wait_for_service_with(Arc::new(move || {
+        Box::new(StartsByHand(Arc::clone(&started))) as Box<dyn ServiceStarts>
+    }));
     shared.sync(TASK, facts_of(&model(1), false));
     shared.set_listeners(true);
     assert!(shared.listening());
     shared.asked(TASK);
-    // Past the grace the watch still runs, so it dials again after its retry.
-    std::thread::sleep(Duration::from_millis(2500));
-    assert!(dials.load(Ordering::SeqCst) >= 2, "the watch kept trying");
+    assert!(wait_until(Duration::from_secs(3), &dialled, || dials
+        .load(Ordering::SeqCst)
+        >= 1));
+    // Past the grace the watch still runs, so it dials again once the service starts.
+    std::thread::sleep(Duration::from_millis(500));
+    start.send(()).unwrap();
+    assert!(
+        wait_until(Duration::from_secs(3), &dialled, || dials
+            .load(Ordering::SeqCst)
+            >= 2),
+        "the watch kept trying"
+    );
     // Accessibility goes off: every watch ends.
     shared.set_listeners(false);
     shared.end_watches();
+    drop(start);
     std::thread::sleep(Duration::from_millis(300));
     let settled = dials.load(Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(1500));

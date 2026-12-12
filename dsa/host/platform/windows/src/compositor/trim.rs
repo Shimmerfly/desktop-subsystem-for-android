@@ -3,14 +3,19 @@
 //! The window manager holds every task's frames. While windows are shown
 //! that memory is in use; once the last one has closed or been minimized, most of it is not,
 //! but Windows takes it back only when it runs short, so until then it counts as the window
-//! manager's. As soon as no task window is shown ([`IdleTrim`]), and again every five minutes
-//! while none is (`IDLE_TRIM_REPEAT`), the window manager asks the GPU driver to free what it keeps for its device beyond live resources,
-//! decommits the free memory of every heap in the process (heaps keep freed blocks committed
-//! for the next allocation, so a window's worth of freed buffers would otherwise stay charged
-//! to the process), and empties its working set: pages it touches again come back on their
-//! own, and the rest go to the standby list, free for anything else on the host. Emptying the
-//! working set alone frees nothing: the pages stay committed, only paged out. The renderer
-//! itself stays: the guest's surfaces live in it, and a window that opens again shows at once.
+//! manager's. As soon as no task window is shown ([`IdleTrim`]), the window manager asks the GPU
+//! driver to free what it keeps for its device beyond live resources, decommits the free memory
+//! of every heap in the process (heaps keep freed blocks committed for the next allocation, so
+//! a window's worth of freed buffers would otherwise stay charged to the process), and empties
+//! its working set: pages it touches again come back on their own, and the rest go to the
+//! standby list, free for anything else on the host. Emptying the working set alone frees
+//! nothing: the pages stay committed, only paged out. The renderer itself stays: the guest's
+//! surfaces live in it, and a window that opens again shows at once.
+//!
+//! While no window is shown that happens again only on an event: Windows says physical memory
+//! is low (its low-memory resource notification, waited on by the system thread pool:
+//! [`LowMemoryWatch`]), or the window manager let go of something large (a video decoder, a
+//! widget removed). Nothing wakes the trim on a timer while Android dozes.
 //!
 //! While windows are shown, everything above goes back as well, the working set and the
 //! renderer's included, twice: once a window's start has settled
@@ -20,12 +25,19 @@
 //! window touches nothing; what the next frame needs comes back from the standby list.
 //!
 //! Otherwise, the GPU driver's spare memory and the default heap's free memory go back and the
-//! working set stays: every five minutes whether or not windows draw, and a few seconds after
-//! the last video decoder closed (the decoders, their Direct3D device and Media Foundation free
-//! their memory into the heap and the driver, which keep it committed until asked to give it
-//! back). With each give-back the pages of the video pictures shared with the guest that no
-//! picture holds now go back as well: they are mapped memory, in the working set but not in the
-//! private commit, and a player kept open otherwise held every page its slots ever reached.
+//! working set stays, only on an event that makes memory free to give back or wanted: when
+//! Windows says memory is low, and a few seconds after the window manager let go of something
+//! (a task window closed or was minimized and its swapchains went, a swapchain or frame texture
+//! was made again smaller, a video decoder closed or its stream went idle, a widget was
+//! removed). What those free goes into the heap and the driver, which keep it committed until
+//! asked to give it back. Nothing gives back on a timer while windows are shown: windows that
+//! keep drawing free nothing until something lets go, and that says so
+//! ([`Gpu::let_go`]). With each give-back the pages of the video pictures shared with the
+//! guest that no picture holds now go back as well: they are mapped memory, in the working set
+//! but not in the private commit, and a player kept open otherwise held every page its slots
+//! ever reached.
+//!
+//! [`Gpu::let_go`]: super::gpu::Gpu::let_go
 //!
 //! [`SETTLED_TRIM_DELAY`]: dsa_host_core::memory::SETTLED_TRIM_DELAY
 //!
@@ -70,6 +82,7 @@ use dsa_host_core::queue::{Bell, Bells};
 use dsa_host_core::renderer::{renderer_line, RendererProcessMemory};
 use dsa_host_core::video_slots::{give_back_unused_pictures, PicturesGivenBack};
 use dsa_transport::Stop;
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::ProcessStatus::{
     K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     PROCESS_MEMORY_COUNTERS_EX,
@@ -334,6 +347,218 @@ fn release_idle_device(device: &Mutex<IdleDevice>, gpu: &Gpu, logger: Option<&Co
     note(logger, &by_owner(&after));
 }
 
+/// Follows Windows' word that physical memory is low (`CreateMemoryResourceNotification`),
+/// through waits the system thread pool keeps, so no thread of this process waits or looks for
+/// it: each time memory turns low it sets a flag and rings the trim's bell. The low
+/// notification stays set for as long as memory is low, so after it the watch waits for the
+/// high one (memory plentiful again) before it waits for the next low one: one ring for each
+/// time memory runs short, not a ring for every look while it is.
+pub(super) struct LowMemoryWatch {
+    watch: Arc<LowWatch>,
+}
+
+/// What the thread pool's callbacks share with [`LowMemoryWatch`].
+struct LowWatch {
+    low: HANDLE,
+    /// `None` where Windows would not make it: the watch then rings for the first low memory
+    /// only, since waiting on the low notification again would ring at once, for ever.
+    high: Option<HANDLE>,
+    bell: Bell,
+    turned_low: AtomicBool,
+    waiting: Mutex<Waiting>,
+}
+
+/// The wait registered now. Its callback holds one reference to the [`LowWatch`]
+/// (`context`, from `Arc::into_raw`); whoever takes `pending` gives that reference back.
+struct Waiting {
+    pending: Option<Pending>,
+    ended: bool,
+}
+
+struct Pending {
+    wait: usize,
+    context: usize,
+    /// Whether it waits for the low notification (else the high one).
+    low: bool,
+}
+
+// SAFETY: the handles are kernel objects any thread may wait on and close; the rest is behind
+// atomics and a lock.
+unsafe impl Send for LowWatch {}
+unsafe impl Sync for LowWatch {}
+
+/// Registers a one-time wait on `watch`'s low or high notification. The callback's reference
+/// is one more on `watch`, given back by whoever takes the wait from `pending`.
+///
+/// # Safety
+///
+/// `watch` comes from `Arc::into_raw` or `Arc::as_ptr` of a live `Arc<LowWatch>`.
+unsafe fn register_memory_wait(watch: *const LowWatch, low: bool) -> Option<Pending> {
+    use windows_sys::Win32::System::Threading::{
+        RegisterWaitForSingleObject, INFINITE, WT_EXECUTEONLYONCE,
+    };
+    // SAFETY: the caller's live watch.
+    let object = if low {
+        unsafe { (*watch).low }
+    } else {
+        unsafe { (*watch).high? }
+    };
+    // SAFETY: the callback's own reference, given back by whoever takes the wait.
+    unsafe { Arc::increment_strong_count(watch) };
+    let mut wait: HANDLE = std::ptr::null_mut();
+    // SAFETY: a notification handle that lives as long as the watch, a callback of the right
+    // signature, and a context that holds its own reference.
+    let registered = unsafe {
+        RegisterWaitForSingleObject(
+            &mut wait,
+            object,
+            Some(memory_signaled),
+            watch as *const std::ffi::c_void,
+            INFINITE,
+            WT_EXECUTEONLYONCE,
+        )
+    } != 0;
+    if !registered {
+        // SAFETY: the reference taken above, which no callback holds.
+        unsafe { Arc::decrement_strong_count(watch) };
+        return None;
+    }
+    Some(Pending {
+        wait: wait as usize,
+        context: watch as usize,
+        low,
+    })
+}
+
+/// The thread pool's callback: the notification a wait was registered on is set.
+unsafe extern "system" fn memory_signaled(context: *mut std::ffi::c_void, _timed_out: bool) {
+    use windows_sys::Win32::System::Threading::UnregisterWaitEx;
+    let watch = context as *const LowWatch;
+    // SAFETY: the reference this wait's registration took, alive until given back below or
+    // by the watch's drop.
+    let shared = unsafe { &*watch };
+    let mut waiting = shared.waiting.lock().unwrap_or_else(|e| e.into_inner());
+    // The watch's drop took it: the reference is the drop's to give back.
+    let Some(pending) = waiting.pending.take() else {
+        return;
+    };
+    // The one-time wait is done; this frees it without waiting for this callback.
+    // SAFETY: the wait this callback belongs to, unregistered once.
+    unsafe { UnregisterWaitEx(pending.wait as HANDLE, std::ptr::null_mut()) };
+    if !waiting.ended {
+        if pending.low {
+            shared.turned_low.store(true, Ordering::SeqCst);
+            shared.bell.ring();
+        }
+        // SAFETY: this callback's reference keeps the watch alive here.
+        waiting.pending = unsafe { register_memory_wait(watch, !pending.low) };
+    }
+    drop(waiting);
+    // SAFETY: this registration's reference, given back once.
+    unsafe { Arc::decrement_strong_count(watch) };
+}
+
+impl LowMemoryWatch {
+    /// Starts following low memory for `bell`. `None`, said in the log, where Windows makes no
+    /// low-memory notification or the wait cannot be registered: the give-back then comes
+    /// only on the other events.
+    pub(super) fn start(bell: &Bell, logger: Option<&CompositorLogger>) -> Option<LowMemoryWatch> {
+        use windows_sys::Win32::System::Memory::{
+            CreateMemoryResourceNotification, HighMemoryResourceNotification,
+            LowMemoryResourceNotification,
+        };
+        // SAFETY: plain calls that return a handle or null.
+        let low = unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification) };
+        if low.is_null() {
+            note(
+                logger,
+                &format!(
+                    "Windows' low-memory notification is not there, so the window manager gives \
+                     memory back only when it lets go of something: {}",
+                    std::io::Error::last_os_error()
+                ),
+            );
+            return None;
+        }
+        // SAFETY: as above.
+        let high = unsafe { CreateMemoryResourceNotification(HighMemoryResourceNotification) };
+        if high.is_null() {
+            note(
+                logger,
+                "Windows' high-memory notification is not there, so the window manager gives \
+                 memory back for the first low memory only",
+            );
+        }
+        let watch = Arc::new(LowWatch {
+            low,
+            high: (!high.is_null()).then_some(high),
+            bell: bell.clone(),
+            turned_low: AtomicBool::new(false),
+            waiting: Mutex::new(Waiting {
+                pending: None,
+                ended: false,
+            }),
+        });
+        {
+            let mut waiting = watch.waiting.lock().unwrap_or_else(|e| e.into_inner());
+            // SAFETY: a live Arc, which the registration's own reference keeps alive.
+            waiting.pending = unsafe { register_memory_wait(Arc::as_ptr(&watch), true) };
+            if waiting.pending.is_none() {
+                note(
+                    logger,
+                    &format!(
+                        "the wait for Windows' low-memory notification cannot be registered, so \
+                         the window manager gives memory back only when it lets go of something: \
+                         {}",
+                        std::io::Error::last_os_error()
+                    ),
+                );
+                return None;
+            }
+        }
+        Some(LowMemoryWatch { watch })
+    }
+
+    /// Whether memory turned low since the last call.
+    fn take(&self) -> bool {
+        self.watch.turned_low.swap(false, Ordering::SeqCst)
+    }
+}
+
+impl Drop for LowMemoryWatch {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Threading::UnregisterWaitEx;
+        let pending = {
+            let mut waiting = self.watch.waiting.lock().unwrap_or_else(|e| e.into_inner());
+            waiting.ended = true;
+            waiting.pending.take()
+        };
+        if let Some(pending) = pending {
+            // SAFETY: the wait registered last; INVALID_HANDLE_VALUE returns only after a
+            // callback under way has finished, and that callback, finding no pending wait,
+            // leaves the reference to this drop.
+            unsafe {
+                UnregisterWaitEx(pending.wait as HANDLE, INVALID_HANDLE_VALUE);
+                Arc::decrement_strong_count(pending.context as *const LowWatch);
+            }
+        }
+    }
+}
+
+impl Drop for LowWatch {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        // SAFETY: the notifications made in `start`, closed once, after every wait on them.
+        unsafe {
+            CloseHandle(self.low);
+            if let Some(high) = self.high {
+                CloseHandle(high);
+            }
+        }
+    }
+}
+
 /// What the trim gives back memory of: the task windows' devices, the renderer process,
 /// whether Android runs (`None` where the window manager does not follow it), and whether any
 /// task window exists, which says when the devices go while Android runs (`None`: they stay).
@@ -366,8 +591,11 @@ pub struct Wakes {
 /// until what it follows changes ([`Wakes`]); with nothing due it sleeps until a change. Once
 /// windows shown are still, or their start has settled, the working set goes back with the
 /// rest, here and in the renderer, and the next frame brings back what it touches. When the
-/// window manager let go of something large (its video decoders, once the last video closed),
-/// what that freed goes back a few seconds later, whether or not windows are shown.
+/// window manager let go of something (a task window's swapchains or frame texture, a video
+/// decoder, a removed widget's window), what that freed goes back a few seconds later, whether
+/// or not windows are shown; when Windows says memory is low, a give-back follows at once. With
+/// nothing of that happening, and once the windows shown have settled and are still or keep
+/// drawing, the thread sleeps with no time limit.
 pub fn run(
     idle: Arc<Mutex<IdleTrim>>,
     held: Holdings,
@@ -396,9 +624,12 @@ pub fn run(
     if let Some(gpu) = &gpu {
         gpu.ring_on_make(&bell);
         gpu.ring_on_free(&bell);
+        // A swapchain or frame texture that goes or shrinks says so.
+        gpu.ring_on_let_go(&bell);
     }
     // Frames that keep coming wake nothing: the alarm rings once they have stopped.
     let alarm = ring_when_still(&bell);
+    let low_memory = LowMemoryWatch::start(&bell, logger.as_deref());
     // The stop closes the bell, which ends the wait; a closed bell is let go by whoever rings.
     let _closing = stop.close_on_stop(bell.closer());
     let mut seen = 0;
@@ -423,11 +654,16 @@ pub fn run(
             release_idle_device(device, gpu, logger.as_deref());
         }
         let quiet = quiet_for();
+        let low = low_memory.as_ref().is_some_and(LowMemoryWatch::take);
+        let surfaces_let_go = gpu.as_ref().is_some_and(|gpu| gpu.take_let_go());
         let (due, settled_due, quiet_due, spare_due) = {
             let mut idle = idle.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
-            if let_go.swap(false, Ordering::SeqCst) {
+            if let_go.swap(false, Ordering::SeqCst) | surfaces_let_go {
                 idle.let_go(now);
+            }
+            if low {
+                idle.memory_low();
             }
             let spare_due = idle.spare_due(now);
             (
@@ -437,7 +673,14 @@ pub fn run(
                 spare_due,
             )
         };
-        if due {
+        if due && low {
+            give_back_because(
+                gpu.as_deref(),
+                renderer.as_deref(),
+                logger.as_deref(),
+                "no task window is shown and Windows says memory is low",
+            );
+        } else if due {
             give_back(gpu.as_deref(), renderer.as_deref(), logger.as_deref());
         } else if settled_due {
             // What the start of the windows shown touched goes, in this process and the
@@ -462,7 +705,12 @@ pub fn run(
                 gpu.as_deref(),
                 renderer.as_deref(),
                 logger.as_deref(),
-                "windows are shown, or the last video decoder closed",
+                if low {
+                    "Windows says memory is low"
+                } else {
+                    "the window manager let go of something (a task window, a swapchain, a video \
+                     decoder or a widget)"
+                },
             );
         }
 

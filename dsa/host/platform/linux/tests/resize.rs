@@ -43,9 +43,9 @@ use boot_check::{lock, Process as Service, Watchdog};
 
 use dsa_host_core::compositor::window_sizing::guest_choice;
 use dsa_host_core::guest_log::LogFilter;
-use dsa_host_core::host_api::HostApiClient;
-use dsa_host_core::tasks::Task;
-use dsa_host_unix::socket::UnixLocalConnector;
+use dsa_host_core::host_api::{HostApiClient, TaskStream};
+use dsa_host_core::queue::Bell;
+use dsa_host_core::tasks::{Task, TaskEvent};
 
 /// The whole check, boot included.
 const BUDGET: Duration = Duration::from_secs(900);
@@ -106,19 +106,7 @@ fn scratch() -> PathBuf {
 }
 
 fn client(socket: &Path, wait: Duration) -> HostApiClient {
-    let mut connector = UnixLocalConnector {
-        path: socket.to_path_buf(),
-    };
-    let deadline = Instant::now() + wait;
-    loop {
-        match HostApiClient::connect(&mut connector, "resize-test", Duration::from_secs(30)) {
-            Ok(client) => return client,
-            Err(why) if Instant::now() >= deadline => {
-                panic!("the service did not answer on {}: {why}", socket.display())
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(250)),
-        }
-    }
+    boot_check::client(socket, "resize-test", wait)
 }
 
 /// Fails the check with what the service and the window manager printed and the guest log's
@@ -436,49 +424,97 @@ fn fr4_the_check_fails_what_the_owners_pc_measured_and_passes_a_fast_guest() {
     assert_eq!(median(&[3.0, 1.0, 2.0]), 2.0);
 }
 
-/// The task of `package`, once it is listed with its frames placed in a window.
-fn app_task(api: &mut HostApiClient, package: &str, deadline: Instant) -> Result<Task, String> {
-    loop {
-        let tasks = api.tasks().map_err(|why| format!("listing tasks: {why}"))?;
-        if let Some(task) = tasks
-            .tasks
-            .iter()
-            .find(|task| task.package_name == package)
-            .filter(|task| {
-                tasks
-                    .frames
-                    .iter()
-                    .any(|(id, display)| *id == task.task_id && *display != 0)
-            })
-        {
-            return Ok(task.clone());
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "{package} never got a task whose frames reach a window (tasks {:?}, frames {:?})",
-                tasks
-                    .tasks
-                    .iter()
-                    .map(|task| &task.package_name)
-                    .collect::<Vec<_>>(),
-                tasks.frames
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
+/// The tasks and where their frames go, as a watch of the tasks tells them, kept current from
+/// its events.
+struct Tasks {
+    watch: TaskStream,
+    tasks: std::collections::BTreeMap<i32, Task>,
+    frames: Vec<(i32, u32)>,
 }
 
-/// `task_id`'s size as the guest reports it.
-fn reported_size(api: &mut HostApiClient, task_id: i32) -> Option<(u32, u32)> {
-    let tasks = api.tasks().ok()?;
-    let task = tasks
-        .tasks
-        .into_iter()
-        .find(|task| task.task_id == task_id)?;
-    Some((
-        (task.bounds.right - task.bounds.left).max(0) as u32,
-        (task.bounds.bottom - task.bounds.top).max(0) as u32,
-    ))
+impl Tasks {
+    fn new(watch: TaskStream) -> Tasks {
+        let tasks = watch
+            .current()
+            .tasks
+            .iter()
+            .map(|task| (task.task_id, task.clone()))
+            .collect();
+        let frames = watch.current().frames.clone();
+        Tasks {
+            watch,
+            tasks,
+            frames,
+        }
+    }
+
+    /// Takes in the next change, waiting for it until `deadline` at most.
+    fn follow(&mut self, deadline: Instant) -> Result<(), String> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        match self
+            .watch
+            .next(left)
+            .map_err(|why| format!("listing tasks: {why}"))?
+        {
+            Some(TaskEvent::Updated(task)) => {
+                self.tasks.insert(task.task_id, task);
+            }
+            Some(TaskEvent::Removed { task_id }) => {
+                self.tasks.remove(&task_id);
+                self.frames.retain(|(id, _)| *id != task_id);
+            }
+            Some(TaskEvent::Frames {
+                task_id,
+                display_id,
+            }) => {
+                self.frames.retain(|(id, _)| *id != task_id);
+                self.frames.push((task_id, display_id));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The task of `package`, once it is listed with its frames placed in a window.
+    fn app_task(&mut self, package: &str, deadline: Instant) -> Result<Task, String> {
+        loop {
+            if let Some(task) = self
+                .tasks
+                .values()
+                .find(|task| task.package_name == package)
+                .filter(|task| {
+                    self.frames
+                        .iter()
+                        .any(|(id, display)| *id == task.task_id && *display != 0)
+                })
+            {
+                return Ok(task.clone());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "{package} never got a task whose frames reach a window (tasks {:?}, frames {:?})",
+                    self.tasks
+                        .values()
+                        .map(|task| &task.package_name)
+                        .collect::<Vec<_>>(),
+                    self.frames
+                ));
+            }
+            self.follow(deadline)?;
+        }
+    }
+
+    /// `task_id`'s size as the guest reports it.
+    fn reported_size(&self, task_id: i32) -> Option<(u32, u32)> {
+        let task = self.tasks.get(&task_id)?;
+        Some((
+            (task.bounds.right - task.bounds.left).max(0) as u32,
+            (task.bounds.bottom - task.bounds.top).max(0) as u32,
+        ))
+    }
 }
 
 #[test]
@@ -529,11 +565,14 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
     );
     let mut api = client(&socket, Duration::from_secs(30));
     let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    // Rung after each batch of the guest log is kept.
+    let logged = Bell::new();
     {
         let reader = client(&socket, Duration::from_secs(10))
             .watch_log(&LogFilter::default(), false)
             .expect("reading the guest log");
         let log = Arc::clone(&log);
+        let logged = logged.clone();
         std::thread::spawn(move || {
             let mut reader = reader;
             loop {
@@ -543,6 +582,8 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
                         for entry in batch.entries {
                             log.push(entry.threadtime());
                         }
+                        drop(log);
+                        logged.ring();
                     }
                     Ok(None) => {}
                     Err(_) => return,
@@ -568,10 +609,16 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
         started.elapsed().as_secs()
     );
 
+    // Watched before the launch, so the task and its frames are not missed; the guest's
+    // reports of the task's size come on it too.
+    let mut tasks = match client(&socket, Duration::from_secs(10)).watch_tasks() {
+        Ok(watch) => Tasks::new(watch),
+        Err(why) => fail(format!("listing tasks: {why}"), &service, &log),
+    };
     if let Err(why) = api.launch_app(APP) {
         fail(format!("opening {APP}: {why}"), &service, &log);
     }
-    let task = match app_task(&mut api, APP, Instant::now() + APP_WAIT) {
+    let task = match tasks.app_task(APP, Instant::now() + APP_WAIT) {
         Ok(task) => task,
         Err(why) => fail(why, &service, &log),
     };
@@ -586,6 +633,8 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
     // its stream ended, if it did, goes into the failure.
     let watched = Arc::new(Mutex::new(0usize));
     let ended: Arc<Mutex<Option<String>>> = Arc::default();
+    // Rung at each tree, and when the stream ends.
+    let treed = Bell::new();
     {
         let stream = client(&socket, Duration::from_secs(10)).watch_accessibility(task.task_id);
         let mut stream = match stream {
@@ -598,12 +647,17 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
         };
         let watched = Arc::clone(&watched);
         let ended = Arc::clone(&ended);
+        let treed = treed.clone();
         std::thread::spawn(move || loop {
             match stream.next(Duration::from_secs(5)) {
-                Ok(Some(_)) => *watched.lock().unwrap() += 1,
+                Ok(Some(_)) => {
+                    *watched.lock().unwrap() += 1;
+                    treed.ring();
+                }
                 Ok(None) => {}
                 Err(why) => {
                     *ended.lock().unwrap() = Some(why.to_string());
+                    treed.ring();
                     return;
                 }
             }
@@ -614,6 +668,7 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
     // its accessibility service right after boot, but a tree that never comes is a broken
     // export, and the check says so with what the agent and the service said about it.
     let tree_wait = Instant::now();
+    let mut trees_seen = 0;
     while *watched.lock().unwrap() == 0 {
         let why = ended.lock().unwrap().clone();
         if why.is_some() || tree_wait.elapsed() >= TREE_WAIT {
@@ -634,7 +689,7 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
                 &log,
             );
         }
-        std::thread::sleep(Duration::from_millis(100));
+        treed.wait_until(&mut trees_seen, Some(tree_wait + TREE_WAIT));
     }
     eprintln!(
         "the accessibility client got task {}'s first tree {} ms after it asked",
@@ -678,11 +733,13 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
         // The window manager reconfigures the task once the guest reports it at the size.
         let mut reported = None;
         while asked.elapsed() < FRAME_WAIT {
-            if reported_size(&mut api, task.task_id) == Some(given) {
+            if tasks.reported_size(task.task_id) == Some(given) {
                 reported = Some(asked.elapsed());
                 break;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            if tasks.follow(asked + FRAME_WAIT).is_err() {
+                break;
+            }
         }
         let Some(reported) = reported else {
             fail(
@@ -703,6 +760,7 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
         }
         // The frame of the size, as the guest's trace tells it.
         let mut guest = None;
+        let mut log_seen = 0;
         while asked.elapsed() < FRAME_WAIT {
             let lines: Vec<TraceLine> = lock(&log)[from..]
                 .iter()
@@ -713,7 +771,7 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
                 guest = Some(found);
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            logged.wait_until(&mut log_seen, Some(asked + FRAME_WAIT));
         }
         let resize = Measured {
             size,

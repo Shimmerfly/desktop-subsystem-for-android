@@ -66,6 +66,7 @@ fn config() -> AndroidVmConfig {
         addon_disk: None,
         zram_disk: None,
         socket_sids: vec![USER_SID.into()],
+        socket_ports: dsa_host_windows::vm::SocketPorts::default(),
         page_reporting_order: 5,
         console_pipe: Some(r"\\.\pipe\dsa-console-dsa-android-S-1-5-21-1".into()),
         image_version: Some("17.0.0-1".into()),
@@ -129,57 +130,168 @@ fn pr7_the_hcs_document_shares_the_picture_section_read_only_with_the_guest() {
 }
 
 #[test]
-fn pr7_the_hcs_document_shares_the_graphics_memory_and_its_read_only_grants() {
+fn pr7_the_hcs_document_gives_the_graphics_memory_as_a_device_with_a_window_that_follows_use() {
     use dsa_host_windows::graphics_region::{
-        data_section_name, grants_section_name, graphics_region,
+        grants_section_name, graphics_region, EMULATOR_ID, INSTANCE_ID,
     };
     use dsa_host_windows::picture_region::{hcs_section_name, picture_region};
+    const GIB: u64 = 1 << 30;
     let mut vm = config();
-    vm.graphics_region = graphics_region(Some(USER_SID), None);
+    vm.graphics_region = graphics_region(Some(USER_SID), None, 32 * GIB);
     let region = vm.graphics_region.clone().expect("on by default");
-    assert_eq!(region.data_section, data_section_name(USER_SID));
-    assert_eq!(region.grants_section, grants_section_name(USER_SID));
-    assert!(region.data_section.starts_with(r"Global\") && region.data_section.ends_with(USER_SID));
-    assert_ne!(region.data_section, region.grants_section);
-    assert_eq!(region.data_length, 256 << 20);
-    assert_eq!(region.grants_length, 2 << 20);
+    assert_eq!(region.grants_section(), grants_section_name(USER_SID));
+    assert!(
+        region.grants_section().starts_with(r"Global\")
+            && region.grants_section().ends_with(USER_SID)
+    );
+    // No cap: the window is the host's memory, far past the 512 MiB the region once was.
+    assert_eq!(region.window.window_bytes, 32 * GIB);
+    assert_eq!(region.window.cap_bytes, None);
     let doc = document(&vm);
-    let regions = &doc["VirtualMachine"]["Devices"]["SharedMemory"]["Regions"];
-    assert_eq!(regions.as_array().map(Vec::len), Some(2));
-    // The guest writes its host-visible memory, and only reads the grants.
-    assert_eq!(regions[0]["Length"], 256u64 << 20);
-    assert_eq!(regions[0]["AllowGuestWrite"], true);
-    assert_eq!(regions[1]["AllowGuestWrite"], false);
-    // HCS opens each section by its kernel object path; the Win32 `Global\` name fails to
-    // start the VM.
+    let devices = &doc["VirtualMachine"]["Devices"];
+    // No shared memory region of a fixed size: the device, whose host the service is.
+    assert!(devices.get("SharedMemory").is_none(), "{devices}");
     assert_eq!(
-        regions[0]["SectionName"],
-        format!(r"\BaseNamedObjects\DSA-GraphicsMemory-{USER_SID}")
+        devices["FlexibleIov"][INSTANCE_ID]["EmulatorId"],
+        EMULATOR_ID
     );
     assert_eq!(
-        regions[1]["SectionName"],
-        format!(r"\BaseNamedObjects\DSA-GraphicsGrants-{USER_SID}")
+        devices["FlexibleIov"][INSTANCE_ID]["HostingModel"],
+        "External"
     );
-    // With the pictures' region too: all three, the pictures' first.
+    // Room in the high MMIO window for the data bar wherever HCS places it, and for the table's
+    // bars at their largest.
+    let gap = doc["VirtualMachine"]["ComputeTopology"]["Memory"]["HighMmioGapInMB"]
+        .as_u64()
+        .unwrap();
+    let most = dsa_host_core::graphics_memory::grants_bar_bytes(&region.window)
+        + dsa_host_core::graphics_memory::slots_bar_bytes(&region.window);
+    assert!(gap * (1 << 20) >= 2 * (32 * GIB + most), "{gap}");
+    // With the pictures' region: that region alone in SharedMemory, under its kernel path.
     vm.picture_region = picture_region(Some(USER_SID), None);
     let doc = document(&vm);
     let regions = &doc["VirtualMachine"]["Devices"]["SharedMemory"]["Regions"];
-    assert_eq!(regions.as_array().map(Vec::len), Some(3));
+    assert_eq!(regions.as_array().map(Vec::len), Some(1));
     assert_eq!(
         regions[0]["SectionName"],
         hcs_section_name(&vm.picture_region.unwrap().section_name)
     );
-    for entry in regions.as_array().unwrap() {
-        let name = entry["SectionName"].as_str().unwrap();
-        assert!(name.starts_with(r"\BaseNamedObjects\"), "{name}");
-    }
-    // 0 turns it off; a size is whole 2 MiB; no user, none.
-    assert_eq!(graphics_region(Some(USER_SID), Some(0)), None);
+    // A cap is kept as set; 0 turns it off; no user, none. The window holds the cap's layout,
+    // in which a grant that fits under the cap always finds a free range, so the cap is what
+    // refuses (768 MiB: 23 GiB, a 32 GiB window; the 1 GiB power of two past the cap it was ran
+    // out of free ranges before the cap). The VM's high MMIO room follows it.
+    let capped = graphics_region(Some(USER_SID), Some(768), 32 * GIB).unwrap();
+    assert_eq!(capped.window.cap_bytes, Some(768 << 20));
+    assert_eq!(capped.window.window_bytes, 32 * GIB);
+    let mut capped_vm = config();
+    capped_vm.graphics_region = Some(capped.clone());
+    let capped_gap = document(&capped_vm)["VirtualMachine"]["ComputeTopology"]["Memory"]
+        ["HighMmioGapInMB"]
+        .as_u64()
+        .unwrap();
+    assert!(capped_gap * (1 << 20) >= 2 * 32 * GIB, "{capped_gap}");
+    assert_eq!(graphics_region(Some(USER_SID), Some(0), 32 * GIB), None);
+    assert_eq!(graphics_region(None, None, 32 * GIB), None);
+}
+
+#[test]
+fn pr7_a_vm_without_the_device_shares_graphics_memory_through_two_fixed_regions() {
+    use dsa_host_windows::graphics_region::{
+        data_section_name, fixed_grants_section_name, grants_section_name, graphics_region,
+    };
+    use dsa_host_windows::picture_region::hcs_section_name;
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    // The device was refused: the memory goes where it went before the device, two shared
+    // memory regions the guest maps, not copies through the stream.
+    let mut vm = config();
+    vm.graphics_region =
+        graphics_region(Some(USER_SID), None, 32 * GIB).map(|region| region.in_fixed_regions());
+    let region = vm.graphics_region.clone().unwrap();
+    assert!(!region.is_device());
+    let doc = document(&vm);
+    let devices = &doc["VirtualMachine"]["Devices"];
+    assert!(devices.get("FlexibleIov").is_none(), "{devices}");
+    assert!(doc["VirtualMachine"]["ComputeTopology"]["Memory"]
+        .get("HighMmioGapInMB")
+        .is_none());
+    let regions = devices["SharedMemory"]["Regions"].as_array().unwrap();
+    assert_eq!(regions.len(), 2, "{regions:?}");
+    // The data region, which the guest writes: 512 MiB with no cap, as before the device.
     assert_eq!(
-        graphics_region(Some(USER_SID), Some(33)).map(|r| r.data_length),
-        Some(34 << 20)
+        regions[0]["SectionName"],
+        hcs_section_name(&data_section_name(USER_SID, 512 * MIB))
     );
-    assert_eq!(graphics_region(None, None), None);
+    assert_eq!(regions[0]["Length"], 512 * MIB);
+    assert_eq!(regions[0]["AllowGuestWrite"], true);
+    // The grants table, which it only reads, under a name of its own: the device's first unit,
+    // which a renderer may still hold from a boot before at a smaller size, is never in its way.
+    assert_eq!(
+        regions[1]["SectionName"],
+        hcs_section_name(&fixed_grants_section_name(USER_SID))
+    );
+    assert_ne!(
+        fixed_grants_section_name(USER_SID),
+        grants_section_name(USER_SID)
+    );
+    assert_eq!(regions[1]["Length"], 2 * MIB);
+    assert_eq!(regions[1]["AllowGuestWrite"], false);
+    // A cap is kept, up to what the guest kernel's release slots cover.
+    let capped = graphics_region(Some(USER_SID), Some(256), 32 * GIB)
+        .unwrap()
+        .in_fixed_regions();
+    assert_eq!(capped.fixed.unwrap().data_bytes, 256 * MIB);
+    // A data region of another size has another name, so one a renderer still holds from a boot
+    // with another cap is never in the way either.
+    assert_eq!(
+        capped.data_section(),
+        data_section_name(USER_SID, 256 * MIB)
+    );
+    assert_ne!(capped.data_section(), region.data_section());
+    // Beside the pictures' region, all three are in SharedMemory.
+    vm.picture_region = dsa_host_windows::picture_region::picture_region(Some(USER_SID), None);
+    let doc = document(&vm);
+    let regions = doc["VirtualMachine"]["Devices"]["SharedMemory"]["Regions"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(regions, 3);
+    // A Windows 10 host still gets none of them.
+    let mut old = vm.clone();
+    assert!(old.fit_to_build(19045, 3392));
+    assert!(document(&old)["VirtualMachine"]["Devices"]
+        .get("SharedMemory")
+        .is_none());
+}
+
+#[test]
+fn pr7_each_piece_has_a_section_name_of_its_own_boot_and_offset() {
+    use dsa_host_windows::graphics_region::piece_section_name;
+    let a = piece_section_name(USER_SID, 0x1234, 0x10000);
+    assert!(
+        a.starts_with(r"Global\DSA-GraphicsPiece-") && a.contains(USER_SID),
+        "{a}"
+    );
+    assert_ne!(a, piece_section_name(USER_SID, 0x1234, 0x20000));
+    // A piece a renderer kept from the boot before is never this boot's.
+    assert_ne!(a, piece_section_name(USER_SID, 0x1235, 0x10000));
+}
+
+#[test]
+fn pr7_each_unit_of_the_grants_table_has_a_section_name_of_its_own_boot_and_unit() {
+    use dsa_host_windows::graphics_region::{
+        grants_section_name, piece_section_name, table_unit_section_name,
+    };
+    let a = table_unit_section_name(USER_SID, 0x1234, 1);
+    assert!(
+        a.starts_with(r"Global\DSA-GraphicsTable-") && a.contains(USER_SID),
+        "{a}"
+    );
+    assert_ne!(a, table_unit_section_name(USER_SID, 0x1234, 2));
+    assert_ne!(a, table_unit_section_name(USER_SID, 0x1235, 1));
+    // Never a piece's, nor the first unit's, which is there for the whole boot.
+    assert_ne!(a, piece_section_name(USER_SID, 0x1234, 1));
+    assert_ne!(a, grants_section_name(USER_SID));
 }
 
 #[test]
@@ -205,25 +317,6 @@ fn pr7_the_guest_address_of_the_picture_section_is_read_from_the_vms_properties(
     assert_eq!(guest_address_from_properties(reported, name), Some(131072));
     assert_eq!(guest_address_from_properties("not json", name), None);
     assert_eq!(guest_address_from_properties("{}", name), None);
-}
-
-#[test]
-fn pr7_the_graphics_sections_are_found_under_the_kernel_paths_hcs_reports() {
-    use dsa_host_windows::graphics_region::{data_section_name, grants_section_name};
-    use dsa_host_windows::picture_region::guest_address_from_properties;
-    let data = data_section_name(USER_SID);
-    let grants = grants_section_name(USER_SID);
-    let properties = format!(
-        r#"{{"SharedMemoryRegionInfo":[{{"SectionName":"\\BaseNamedObjects\\DSA-GraphicsMemory-{USER_SID}","GuestPhysicalAddress":131072}},{{"SectionName":"\\BaseNamedObjects\\DSA-GraphicsGrants-{USER_SID}","GuestPhysicalAddress":196608}}]}}"#
-    );
-    assert_eq!(
-        guest_address_from_properties(&properties, &data),
-        Some(131072)
-    );
-    assert_eq!(
-        guest_address_from_properties(&properties, &grants),
-        Some(196608)
-    );
 }
 
 fn document(config: &AndroidVmConfig) -> Value {
@@ -292,8 +385,11 @@ fn fr27_an_arm64_kernel_keeps_to_its_ram_and_off_the_shared_memory() {
     // RAM and faulted writing its page tables into the grants table; told its RAM (the size
     // HCS gives, rounded down to 2 MiB), it leaves everything above alone.
     let mut shared = arm64_config();
-    shared.graphics_region =
-        dsa_host_windows::graphics_region::graphics_region(Some("S-1-5-21-1-2-3-1001"), None);
+    shared.graphics_region = dsa_host_windows::graphics_region::graphics_region(
+        Some("S-1-5-21-1-2-3-1001"),
+        None,
+        16 << 30,
+    );
     let doc = arm64_document(&shared);
     assert_eq!(
         doc["VirtualMachine"]["ComputeTopology"]["Memory"]["SizeInMB"],
@@ -661,33 +757,153 @@ fn fr21_the_kernel_keeps_its_last_log_on_the_pstore_disk_not_in_ram() {
     assert!(doc["VirtualMachine"]["Devices"]["Scsi"]["0"]["Attachments"]["2"].is_null());
 }
 
+const SYSTEM_ONLY: &str = "D:P(A;;FA;;;SY)";
+
+/// The service table entry of vsock `port` in `doc`.
+fn socket_entry(doc: &Value, port: u32) -> Value {
+    let guid = Guid::vsock_service(port).to_string();
+    doc["VirtualMachine"]["Devices"]["HvSocket"]["HvSocketConfig"]["ServiceTable"][&guid].clone()
+}
+
 #[test]
-fn pr1_only_system_and_the_vms_user_may_use_its_hyper_v_sockets() {
+fn pr1_a_port_the_table_does_not_name_is_systems_alone() {
     let doc = document(&config());
     let sockets = &doc["VirtualMachine"]["Devices"]["HvSocket"]["HvSocketConfig"];
-    let expected = format!("D:P(A;;FA;;;SY)(A;;FA;;;{USER_SID})");
-    assert_eq!(sockets["DefaultBindSecurityDescriptor"], expected.as_str());
+    assert_eq!(sockets["DefaultBindSecurityDescriptor"], SYSTEM_ONLY);
+    assert_eq!(sockets["DefaultConnectSecurityDescriptor"], SYSTEM_ONLY);
+}
+
+#[test]
+fn pr1_only_system_binds_the_services_ports() {
+    let doc = document(&config());
+    // Control, log, folder sharing, KeyMint and DNS.
+    for port in [5000, 5001, 5590, 5604, 5605] {
+        let entry = socket_entry(&doc, port);
+        assert_eq!(entry["BindSecurityDescriptor"], SYSTEM_ONLY, "port {port}");
+        assert_eq!(
+            entry["ConnectSecurityDescriptor"], SYSTEM_ONLY,
+            "port {port}"
+        );
+    }
+}
+
+#[test]
+fn pr1_the_vms_user_binds_the_window_managers_and_renderers_ports() {
+    let doc = document(&config());
+    let user = format!("D:P(A;;FA;;;SY)(A;;FA;;;{USER_SID})");
+    // Graphics command stream and process pipe, audio, video, camera, sensors.
+    for port in [5566, 5567, 5568, 5569, 5572, 5580] {
+        let entry = socket_entry(&doc, port);
+        assert_eq!(
+            entry["BindSecurityDescriptor"],
+            user.as_str(),
+            "port {port}"
+        );
+        // The guest dials these; nobody on the host does.
+        assert_eq!(
+            entry["ConnectSecurityDescriptor"], SYSTEM_ONLY,
+            "port {port}"
+        );
+    }
+}
+
+#[test]
+fn pr1_only_system_dials_the_guests_own_ports() {
+    let doc = document(&config());
+    // adb in developer mode, and Android's shared storage.
+    for port in [5555, 5591] {
+        let entry = socket_entry(&doc, port);
+        assert_eq!(
+            entry["ConnectSecurityDescriptor"], SYSTEM_ONLY,
+            "port {port}"
+        );
+        assert_eq!(entry["BindSecurityDescriptor"], SYSTEM_ONLY, "port {port}");
+    }
+}
+
+#[test]
+fn pr1_the_table_names_every_port_dsa_uses_and_no_other() {
+    let doc = document(&config());
+    let table = doc["VirtualMachine"]["Devices"]["HvSocket"]["HvSocketConfig"]["ServiceTable"]
+        .as_object()
+        .expect("a service table");
+    let mut ports: Vec<u32> = table
+        .keys()
+        .map(|guid| {
+            guid.parse::<Guid>()
+                .ok()
+                .and_then(|g| g.vsock_port())
+                .unwrap_or_else(|| panic!("{guid} is not a vsock port's service ID"))
+        })
+        .collect();
+    ports.sort_unstable();
     assert_eq!(
-        sockets["DefaultConnectSecurityDescriptor"],
-        expected.as_str()
+        ports,
+        [5000, 5001, 5555, 5566, 5567, 5568, 5569, 5572, 5580, 5590, 5591, 5604, 5605]
     );
 }
 
 #[test]
-fn fr3_default_bind_security_descriptor_grants_user_sid_bind_access() {
+fn pr1_moved_control_and_log_ports_keep_their_rights() {
+    let mut cfg = config();
+    cfg.socket_ports.control_port = 6000;
+    cfg.socket_ports.log_port = 6001;
+    let doc = document(&cfg);
+    for port in [6000, 6001] {
+        assert_eq!(
+            socket_entry(&doc, port)["BindSecurityDescriptor"],
+            SYSTEM_ONLY
+        );
+    }
+    assert!(socket_entry(&doc, 5000).is_null());
+}
+
+#[test]
+fn pr1_dsa_hostd_run_by_hand_binds_the_services_ports_as_its_own_account() {
+    let admin = "S-1-5-21-1004336348-1177238915-682003330-500";
+    let mut cfg = config();
+    cfg.socket_ports.service_sid = Some(admin.into());
+    let doc = document(&cfg);
+    let service = format!("D:P(A;;FA;;;SY)(A;;FA;;;{admin})");
+    assert_eq!(
+        socket_entry(&doc, 5000)["BindSecurityDescriptor"],
+        service.as_str()
+    );
+    assert_eq!(
+        doc["VirtualMachine"]["Devices"]["HvSocket"]["HvSocketConfig"]
+            ["DefaultBindSecurityDescriptor"],
+        service.as_str()
+    );
+    assert_eq!(
+        socket_entry(&doc, 5566)["BindSecurityDescriptor"],
+        format!("{service}(A;;FA;;;{USER_SID})").as_str()
+    );
+    // Running for themselves, the account is named once.
+    cfg.socket_ports.service_sid = Some(USER_SID.into());
+    let doc = document(&cfg);
+    assert_eq!(
+        socket_entry(&doc, 5566)["BindSecurityDescriptor"],
+        format!("D:P(A;;FA;;;SY)(A;;FA;;;{USER_SID})").as_str()
+    );
+}
+
+#[test]
+fn fr3_every_user_of_the_vm_binds_the_window_managers_ports() {
     let mut cfg = config();
     let second_sid = "S-1-5-21-999999999-888888888-777777777-1002";
     cfg.socket_sids.push(second_sid.to_string());
     let doc = document(&cfg);
-    let sockets = &doc["VirtualMachine"]["Devices"]["HvSocket"]["HvSocketConfig"];
-    let bind_sddl = sockets["DefaultBindSecurityDescriptor"]
+    let bind_sddl = socket_entry(&doc, 5566)["BindSecurityDescriptor"]
         .as_str()
-        .expect("DefaultBindSecurityDescriptor string");
-
-    // The bind security descriptor must grant the user full access so user-session listeners can bind.
+        .expect("BindSecurityDescriptor string")
+        .to_string();
     assert!(bind_sddl.contains(&format!("(A;;FA;;;{USER_SID})")));
     assert!(bind_sddl.contains(&format!("(A;;FA;;;{second_sid})")));
-    assert!(bind_sddl.contains("(A;;FA;;;SY)"));
+    assert!(bind_sddl.starts_with(SYSTEM_ONLY));
+    assert_eq!(
+        socket_entry(&doc, 5000)["BindSecurityDescriptor"],
+        SYSTEM_ONLY
+    );
 }
 
 #[test]
@@ -720,6 +936,10 @@ fn fr2_configurations_that_cannot_make_a_vm_are_refused_with_the_reason() {
         (
             "not a SID",
             Box::new(|c| c.socket_sids = vec!["S-1-5-x)(A;;FA;;;WD".into()]),
+        ),
+        (
+            "not a SID",
+            Box::new(|c| c.socket_ports.service_sid = Some("S-1-5-x)(A;;FA;;;WD".into())),
         ),
         ("outside 0 to 10", Box::new(|c| c.page_reporting_order = 12)),
     ];
@@ -1066,8 +1286,11 @@ fn fr2_a_windows_10_host_gets_a_document_with_schema_2_3_settings_only() {
     let mut config = config();
     config.picture_region =
         dsa_host_windows::picture_region::picture_region(Some("S-1-5-21-1-2-3-1001"), None);
-    config.graphics_region =
-        dsa_host_windows::graphics_region::graphics_region(Some("S-1-5-21-1-2-3-1001"), None);
+    config.graphics_region = dsa_host_windows::graphics_region::graphics_region(
+        Some("S-1-5-21-1-2-3-1001"),
+        None,
+        16 << 30,
+    );
     for (build, ubr) in [(19041, 1), (19044, 6456), (19045, 3392)] {
         let mut fitted = config.clone();
         assert!(fitted.fit_to_build(build, ubr));
@@ -1103,8 +1326,11 @@ fn pr3_without_gpu_paravirtualization_the_vm_has_no_gpu_settings() {
 #[test]
 fn fr2_a_newer_host_keeps_sparse_disks_and_shared_memory() {
     let mut config = config();
-    config.graphics_region =
-        dsa_host_windows::graphics_region::graphics_region(Some("S-1-5-21-1-2-3-1001"), None);
+    config.graphics_region = dsa_host_windows::graphics_region::graphics_region(
+        Some("S-1-5-21-1-2-3-1001"),
+        None,
+        16 << 30,
+    );
     assert!(!config.fit_to_build(26100, 1));
     let doc = document(&config);
     let vm = &doc["VirtualMachine"];
@@ -1112,7 +1338,7 @@ fn fr2_a_newer_host_keeps_sparse_disks_and_shared_memory() {
         vm["Devices"]["Scsi"]["0"]["Attachments"]["1"]["AlwaysAllowSparseFiles"],
         true
     );
-    assert!(vm["Devices"].get("SharedMemory").is_some());
+    assert!(vm["Devices"].get("FlexibleIov").is_some());
     assert_eq!(
         vm["ComputeTopology"]["Memory"]["HostingProcessNameSuffix"],
         HOSTING_PROCESS_NAME_SUFFIX
@@ -1271,21 +1497,100 @@ fn start_against(
     Vec<String>,
     Result<(), String>,
 ) {
+    let (attempts, log, result) = start_with_device_against(false, graphics, pictures, answers);
+    (
+        attempts.into_iter().map(|(attempt, _)| attempt).collect(),
+        log,
+        result,
+    )
+}
+
+/// An attempt at starting the VM, with the refusal of the attempt before.
+type AttemptHeard = (dsa_host_windows::vm::StartAttempt, Option<String>);
+
+/// As [`start_against`], with the graphics memory device or without it; each attempt comes
+/// with the refusal it was told of.
+fn start_with_device_against(
+    graphics_device: bool,
+    graphics: bool,
+    pictures: bool,
+    answers: &[Result<(), &str>],
+) -> (Vec<AttemptHeard>, Vec<String>, Result<(), String>) {
     use dsa_host_windows::vm::start_dropping_shared_memory;
     let mut attempts = Vec::new();
     let mut log = Vec::new();
     let result = start_dropping_shared_memory(
         "dsa-android-test",
+        graphics_device,
         graphics,
         pictures,
-        &mut |attempt| {
+        &mut |attempt, refused| {
             let answer = answers[attempts.len()];
-            attempts.push(attempt);
+            attempts.push((attempt, refused.map(str::to_string)));
             answer.map_err(str::to_string)
         },
         &mut |line| log.push(line.to_string()),
     );
     (attempts, log, result)
+}
+
+#[test]
+fn pr7_a_refused_graphics_memory_device_still_starts_android_with_shared_memory_not_copies() {
+    use dsa_host_windows::vm::StartAttempt;
+    // HDV would not let the service host the device: the same start goes on at once without
+    // it, the graphics memory in fixed shared memory regions as before the device (never copied
+    // through the stream), and nothing is reported as a failed start.
+    let refused = "HCS would not let the service host the VM's devices (0x80070032)";
+    let (attempts, log, result) =
+        start_with_device_against(true, true, true, &[Err(refused), Ok(())]);
+    assert_eq!(result, Ok(()), "no failed start");
+    assert_eq!(
+        attempts,
+        [
+            (StartAttempt::AsConfigured, None),
+            (
+                StartAttempt::WithoutGraphicsDevice,
+                Some(refused.to_string())
+            ),
+        ],
+        "only the device is left out, and the attempt hears why"
+    );
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(log[0].contains(refused), "{log:?}");
+    assert!(
+        log[0].contains("goes through shared memory of a fixed size instead"),
+        "{log:?}"
+    );
+    assert!(!log[0].contains("copied"), "{log:?}");
+    assert!(!log[0].contains("  "), "one space between words: {log:?}");
+
+    // A VM that HCS refuses as it is created with the device, or as it starts, goes the same way.
+    let refused = "HcsCreateComputeSystem failed (HRESULT 0x80070057)";
+    let (attempts, _, result) =
+        start_with_device_against(true, false, false, &[Err(refused), Ok(())]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[1].0, StartAttempt::WithoutGraphicsDevice);
+
+    // A host that refuses every VM is not blamed on the device: every step is tried, and the
+    // reason keeps the first and the last.
+    let refused = Err(HYPER_V_NOT_INSTALLED);
+    let (attempts, log, result) =
+        start_with_device_against(true, true, true, &[refused, refused, refused, refused]);
+    assert_eq!(
+        attempts
+            .iter()
+            .map(|(attempt, _)| *attempt)
+            .collect::<Vec<_>>(),
+        [
+            StartAttempt::AsConfigured,
+            StartAttempt::WithoutGraphicsDevice,
+            StartAttempt::WithoutGraphicsMemory,
+            StartAttempt::WithoutPictureMemory
+        ]
+    );
+    assert_eq!(log.len(), 4, "{log:?}");
+    assert!(result.unwrap_err().contains("all 4 attempts"));
 }
 
 #[test]

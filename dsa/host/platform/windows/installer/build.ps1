@@ -27,7 +27,7 @@
 # -PlaceholderKernel makes a test package, which must never be taken for the real one: its
 # files are dsa-test-<version>.msi and setup-test-<version>.exe, its product name ends in
 # "(test package)", and its service says it is a test package each time it starts. A real
-# package needs -Kernel and -GfxstreamBackend (or the library a local graphics build left).
+# package needs -Kernel and -GfxstreamBackend (or the renderer a local graphics build left).
 #
 # -Arch is the platform the package is for: x64 or arm64. Without it the package is for the
 # machine that builds it. The programs are built for that platform's Rust target
@@ -143,26 +143,42 @@ if ($avbModulus) {
     Remove-Item Env:DSA_AVB_PUBLIC_KEY -ErrorAction SilentlyContinue
     Write-Warning "no -AvbKey: this build's service boots every image unverified"
 }
+# gfxstream's renderer is linked into dsa-gfx.exe from its static library: -GfxstreamBackend
+# names the folder with dsa_gfx_backend.lib and dsa_gfx_backend.link (the dist\lib of
+# dsa/graphics/host/build.ps1), or a local graphics build's is taken. No library is installed
+# beside dsa-gfx.exe. A test package (-PlaceholderKernel) without one gets a dsa-gfx.exe that
+# starts and says it has no renderer.
+$localRenderer = Join-Path $dsa "..\..\..\.scratch\$localGraphics\dist\lib"
+$gfxstreamDir = if ($GfxstreamBackend) {
+    $GfxstreamBackend
+} elseif (Test-Path (Join-Path $localRenderer "dsa_gfx_backend.lib")) {
+    $localRenderer
+} elseif ($PlaceholderKernel) {
+    $null
+} else {
+    throw "name the folder with the renderer's static library with -GfxstreamBackend (or -PlaceholderKernel for an installer test)"
+}
+$rendererFeature = @()
+if ($gfxstreamDir) {
+    if (-not (Test-Path (Join-Path $gfxstreamDir "dsa_gfx_backend.lib"))) {
+        throw "-GfxstreamBackend $gfxstreamDir holds no dsa_gfx_backend.lib"
+    }
+    $gfxstreamDir = (Resolve-Path $gfxstreamDir).Path
+    $rendererFeature = @("--features", "dsa-host-windows/gfxstream")
+}
 Push-Location $dsa
 try {
-    cargo build --release --target $rustTarget -p dsa-host-windows --bin dsa-hostd --bin dsa-wm --bin dsa-gfx --bin dsa-app-window -p dsa-cli --bin dsa
+    # The renderer's folder is in the environment for this one cargo command only.
+    if ($gfxstreamDir) { $env:DSA_GFX_BACKEND_DIR = $gfxstreamDir }
+    cargo build --release --target $rustTarget -p dsa-host-windows --bin dsa-hostd --bin dsa-wm --bin dsa-gfx --bin dsa-app-window -p dsa-cli --bin dsa @rendererFeature
     if ($LASTEXITCODE -ne 0) { throw "cargo build for $rustTarget failed (rustup target add $rustTarget adds the target)" }
-} finally { Pop-Location }
+} finally {
+    Remove-Item Env:DSA_GFX_BACKEND_DIR -ErrorAction SilentlyContinue
+    Pop-Location
+}
 $built = Join-Path $dsa "target\$rustTarget\release"
 foreach ($program in @("dsa-hostd.exe", "dsa-wm.exe", "dsa-gfx.exe", "dsa-app-window.exe", "dsa.exe")) {
     Copy-Item (Join-Path $built $program) $stage
-}
-
-if ($GfxstreamBackend) {
-    Copy-Item $GfxstreamBackend (Join-Path $stage "gfxstream_backend.dll")
-} elseif (Test-Path (Join-Path $stage "gfxstream_backend.dll")) {
-    # Already staged.
-} elseif (Test-Path (Join-Path $dsa "..\..\..\.scratch\$localGraphics\dist\bin\gfxstream_backend.dll")) {
-    Copy-Item (Join-Path $dsa "..\..\..\.scratch\$localGraphics\dist\bin\gfxstream_backend.dll") (Join-Path $stage "gfxstream_backend.dll")
-} elseif ($PlaceholderKernel) {
-    Set-Content -Path (Join-Path $stage "gfxstream_backend.dll") -Value "" -NoNewline
-} else {
-    throw "name the gfxstream backend library with -GfxstreamBackend (or -PlaceholderKernel for an installer test)"
 }
 
 # Generate the licence bundle for all shipped components and dependencies.
@@ -276,20 +292,39 @@ $setupUi = Join-Path $out "setup-ui"
 dotnet build (Join-Path $installer "setup-ui\DsaSetup.csproj") -c Release -o $setupUi -p:Version=$packageVersion -p:InformationalVersion=$Version
 if ($LASTEXITCODE -ne 0) { throw "building the setup screens failed" }
 
-# The settings app: a self-contained WPF app (the .NET runtime in its own folder), installed
-# in the program folder's settings\ folder beside dsa.exe.
+# The settings app and the APK Installer, the program .apk files open in: WPF apps for the
+# .NET Framework 4.8 in Windows, installed in the program folder's settings\ folder beside
+# dsa.exe. Each build merges the app's libraries (DsaSettings.Core, WPF UI and the packages
+# they use) into its executable, so the folder gets each app's .exe, its .exe.config and its
+# language folders, and nothing else: no runtime, no library. The installer makes their native
+# images (dsa.wxs). Each is built for the package's processor, so an ARM64 package's apps run
+# as ARM64 processes.
 $settingsApp = Join-Path $out "settings-app"
 Remove-Item -Recurse -Force $settingsApp -ErrorAction SilentlyContinue
-dotnet publish (Join-Path $installer "..\settings\DsaSettings\DsaSettings.csproj") -c Release -r win-$Arch `
-    -p:Version=$packageVersion -p:InformationalVersion=$Version -o $settingsApp
-if ($LASTEXITCODE -ne 0) { throw "building the settings app failed" }
-if (-not (Test-Path (Join-Path $settingsApp "DsaSettings.exe"))) { throw "the settings app has no DsaSettings.exe" }
-# The APK Installer, the program .apk files open in: published into the same folder, where it
-# shares the settings app's copy of the .NET runtime and WPF UI.
-dotnet publish (Join-Path $installer "..\settings\DsaApkInstaller\DsaApkInstaller.csproj") -c Release -r win-$Arch `
-    -p:Version=$packageVersion -p:InformationalVersion=$Version -o $settingsApp
-if ($LASTEXITCODE -ne 0) { throw "building the APK Installer failed" }
-if (-not (Test-Path (Join-Path $settingsApp "DsaApkInstaller.exe"))) { throw "the settings folder has no DsaApkInstaller.exe" }
+New-Item -ItemType Directory -Force $settingsApp | Out-Null
+$settingsPlatform = if ($Arch -eq "arm64") { "ARM64" } else { "x64" }
+foreach ($app in @("DsaSettings", "DsaApkInstaller")) {
+    dotnet build (Join-Path $installer "..\settings\$app\$app.csproj") -c Release -p:Platform=$settingsPlatform `
+        -p:Version=$packageVersion -p:InformationalVersion=$Version
+    if ($LASTEXITCODE -ne 0) { throw "building $app failed" }
+    # Where Directory.Build.props puts the build: dsa\target\settings\<project>\bin\<platform>\Release\net48.
+    $appBuild = Join-Path $dsa "target\settings\$app\bin\$settingsPlatform\Release\net48"
+    if (-not (Test-Path (Join-Path $appBuild "$app.exe"))) { throw "building $app made no $app.exe in $appBuild" }
+    Copy-Item (Join-Path $appBuild "$app.exe"), (Join-Path $appBuild "$app.exe.config") $settingsApp
+    foreach ($satellite in Get-ChildItem $appBuild -Directory) {
+        $resources = Join-Path $satellite.FullName "$app.resources.dll"
+        if (Test-Path $resources) {
+            New-Item -ItemType Directory -Force (Join-Path $settingsApp $satellite.Name) | Out-Null
+            Copy-Item $resources (Join-Path $settingsApp $satellite.Name)
+        }
+    }
+}
+# Only the two executables, their .exe.config and their own satellite resources.
+$unexpected = Get-ChildItem $settingsApp -Recurse -File | Where-Object {
+    $_.Name -notin @("DsaSettings.exe", "DsaSettings.exe.config", "DsaApkInstaller.exe", "DsaApkInstaller.exe.config",
+        "DsaSettings.resources.dll", "DsaApkInstaller.resources.dll")
+}
+if ($unexpected) { throw "the settings folder has files besides the two apps: $($unexpected.FullName -join ', ')" }
 
 $balVersion = "5.0.2"
 $balDir = Join-Path $out "ext\bal-$balVersion"

@@ -4,8 +4,6 @@
 //! `vsock-loopback-tests` feature, as CI does after loading the module.
 #![cfg(all(target_os = "linux", feature = "vsock-loopback-tests"))]
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -14,7 +12,7 @@ use dsa_guest_transport::vsock::{VsockConnector, VsockListener, VMADDR_CID_ANY, 
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::Role;
 use dsa_protocol::handshake::{host_accept, local_hello};
-use dsa_transport::Listener;
+use dsa_transport::{Listener, Stop};
 
 #[test]
 fn pr1_the_guest_daemon_connects_and_is_accepted_over_vsock() {
@@ -36,12 +34,12 @@ fn pr1_the_guest_daemon_connects_and_is_accepted_over_vsock() {
         port,
     };
     // Without working vsock loopback the daemon would retry forever; fail instead.
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     {
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(15));
-            stop.store(true, Ordering::Relaxed);
+            stop.stop();
         });
     }
     let (_connection, host_hello) = connect(

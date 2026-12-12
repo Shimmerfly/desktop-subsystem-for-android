@@ -221,6 +221,128 @@ impl PointerEvent {
     }
 }
 
+/// The mouse of a task window while the task holds pointer capture: the mouse's own motion
+/// since the previous one, without the host's pointer acceleration, the buttons held after it,
+/// and the wheel's turn. Android hands it to the view that holds capture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CapturedPointer {
+    pub task_id: i32,
+    /// In the mouse's own counts: positive `dx` to the right, positive `dy` toward the user.
+    pub dx: f32,
+    pub dy: f32,
+    /// The buttons held down after this event ([`buttons`]).
+    pub buttons: u32,
+    /// Notches, as [`PointerEvent::scroll_x`]: positive scrolls right.
+    pub scroll_x: f32,
+    /// Notches, as [`PointerEvent::scroll_y`]: positive scrolls up.
+    pub scroll_y: f32,
+}
+
+/// What a task window sends Android about pointer capture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CaptureInput {
+    /// The mouse, while the task holds capture and the window holds the pointer for it.
+    Pointer(CapturedPointer),
+    /// The window let the task's capture go (it lost the focus, was minimized or closed), so
+    /// Android ends it and the app is told.
+    Release { task_id: i32 },
+}
+
+impl CaptureInput {
+    /// The task the event is for.
+    pub fn task_id(&self) -> i32 {
+        match self {
+            CaptureInput::Pointer(pointer) => pointer.task_id,
+            CaptureInput::Release { task_id } => *task_id,
+        }
+    }
+
+    /// The event as the control channel carries it to the guest.
+    pub fn to_control(&self) -> control::envelope::Body {
+        match self {
+            CaptureInput::Pointer(pointer) => {
+                control::envelope::Body::CapturedPointer(control::CapturedPointer {
+                    task_id: pointer.task_id,
+                    dx: pointer.dx,
+                    dy: pointer.dy,
+                    buttons: pointer.buttons,
+                    scroll_x: pointer.scroll_x,
+                    scroll_y: pointer.scroll_y,
+                })
+            }
+            CaptureInput::Release { task_id } => {
+                control::envelope::Body::PointerCapture(control::PointerCapture {
+                    task_id: *task_id,
+                    captured: false,
+                })
+            }
+        }
+    }
+
+    /// The event as the local API carries it to the service.
+    pub fn to_wire(&self) -> wire::envelope::Body {
+        match self {
+            CaptureInput::Pointer(pointer) => {
+                wire::envelope::Body::CapturedPointer(wire::CapturedPointer {
+                    task_id: pointer.task_id,
+                    dx: pointer.dx,
+                    dy: pointer.dy,
+                    buttons: pointer.buttons,
+                    scroll_x: pointer.scroll_x,
+                    scroll_y: pointer.scroll_y,
+                })
+            }
+            CaptureInput::Release { task_id } => {
+                wire::envelope::Body::PointerCapture(wire::PointerCapture {
+                    task_id: *task_id,
+                    captured: false,
+                })
+            }
+        }
+    }
+
+    /// The captured mouse the local API carried, or a reason it makes no sense: a motion or a
+    /// wheel that is not a number.
+    pub fn from_wire_pointer(pointer: &wire::CapturedPointer) -> Result<CaptureInput, String> {
+        let numbers = [pointer.dx, pointer.dy, pointer.scroll_x, pointer.scroll_y];
+        if numbers.iter().any(|number| !number.is_finite()) {
+            return Err("a captured motion or wheel is not a number".into());
+        }
+        Ok(CaptureInput::Pointer(CapturedPointer {
+            task_id: pointer.task_id,
+            dx: pointer.dx,
+            dy: pointer.dy,
+            buttons: pointer.buttons,
+            scroll_x: pointer.scroll_x,
+            scroll_y: pointer.scroll_y,
+        }))
+    }
+
+    /// The release the local API carried, or a reason it makes no sense: a window takes a
+    /// capture only from Android, so it never asks for one.
+    pub fn from_wire_capture(capture: &wire::PointerCapture) -> Result<CaptureInput, String> {
+        if capture.captured {
+            return Err(format!(
+                "a window asked for pointer capture of task {}, which only the app in it takes",
+                capture.task_id
+            ));
+        }
+        Ok(CaptureInput::Release {
+            task_id: capture.task_id,
+        })
+    }
+
+    /// The same event for task `task_id` ([`InputEvent::for_task`]).
+    fn for_task(self, task_id: i32) -> CaptureInput {
+        match self {
+            CaptureInput::Pointer(pointer) => {
+                CaptureInput::Pointer(CapturedPointer { task_id, ..pointer })
+            }
+            CaptureInput::Release { .. } => CaptureInput::Release { task_id },
+        }
+    }
+}
+
 /// One event of a task window's input, of any kind, in the order the window saw them.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputEvent {
@@ -228,6 +350,8 @@ pub enum InputEvent {
     Key(crate::keys::KeyEvent),
     /// Text the window's input method composed or committed, or a key typed.
     Ime(crate::ime::ImeEvent),
+    /// The mouse of a task that holds pointer capture, or the end of the capture.
+    Capture(CaptureInput),
 }
 
 impl InputEvent {
@@ -237,6 +361,7 @@ impl InputEvent {
             InputEvent::Pointer(event) => event.task_id,
             InputEvent::Key(event) => event.task_id,
             InputEvent::Ime(event) => event.task_id(),
+            InputEvent::Capture(event) => event.task_id(),
         }
     }
 
@@ -247,6 +372,7 @@ impl InputEvent {
         match self {
             InputEvent::Pointer(event) => InputEvent::Pointer(PointerEvent { task_id, ..event }),
             InputEvent::Key(event) => InputEvent::Key(crate::keys::KeyEvent { task_id, ..event }),
+            InputEvent::Capture(event) => InputEvent::Capture(event.for_task(task_id)),
             InputEvent::Ime(event) => InputEvent::Ime(match event {
                 ImeEvent::Composition { text, cursor, .. } => ImeEvent::Composition {
                     task_id,
@@ -283,6 +409,12 @@ impl From<crate::ime::ImeEvent> for InputEvent {
 impl From<PointerEvent> for InputEvent {
     fn from(event: PointerEvent) -> InputEvent {
         InputEvent::Pointer(event)
+    }
+}
+
+impl From<CaptureInput> for InputEvent {
+    fn from(event: CaptureInput) -> InputEvent {
+        InputEvent::Capture(event)
     }
 }
 
@@ -505,6 +637,25 @@ impl PointerMapper {
         self.buttons
     }
 
+    /// The window stops sending the mouse as a pointer (it holds the pointer for a pointer
+    /// capture): a press it left down is called off, as when the window loses the mouse, and a
+    /// hover ends where it last was, as when the mouse leaves. Afterwards nothing is down or
+    /// hovering.
+    pub fn end_mouse(&mut self) -> Vec<PointerEvent> {
+        let mut events = Vec::new();
+        if self.buttons != 0 {
+            let mut cancel = self.mouse(PointerAction::Cancel, self.last);
+            self.buttons = 0;
+            cancel.buttons = 0;
+            events.push(cancel);
+        }
+        if self.hovering {
+            self.hovering = false;
+            events.push(self.mouse(PointerAction::HoverExit, self.last));
+        }
+        events
+    }
+
     fn mouse(&self, action: PointerAction, position: (f32, f32)) -> PointerEvent {
         let mut event = PointerEvent::new(self.task_id, action, PointerTool::Mouse, position);
         event.buttons = self.buttons;
@@ -654,6 +805,9 @@ pub struct StreamPointers {
     down: Vec<PointerEvent>,
     /// The last hover of each mouse or pen, by task and kind.
     hovering: Vec<PointerEvent>,
+    /// The tasks the stream sent a captured mouse for and has not let go of since: their
+    /// window held the pointer for an app's pointer capture.
+    captured: Vec<i32>,
 }
 
 /// The kinds of pointer that are one device each in the guest: a pen and its eraser are one.
@@ -705,6 +859,28 @@ impl StreamPointers {
             }
             PointerAction::Scroll => {}
         }
+    }
+
+    /// Notes `event`, which the stream sent on to Android.
+    pub fn saw_capture(&mut self, event: &CaptureInput) {
+        match event {
+            CaptureInput::Pointer(pointer) => {
+                if !self.captured.contains(&pointer.task_id) {
+                    self.captured.push(pointer.task_id);
+                }
+            }
+            CaptureInput::Release { task_id } => self.captured.retain(|task| task != task_id),
+        }
+    }
+
+    /// The stream ended: the releases of every pointer capture its window held the pointer
+    /// for, each once, so the app is told and a window that comes back starts without one.
+    /// Afterwards it holds none.
+    pub fn ended_captures(&mut self) -> Vec<CaptureInput> {
+        self.captured
+            .drain(..)
+            .map(|task_id| CaptureInput::Release { task_id })
+            .collect()
     }
 
     /// The stream ended: the events that drop what it left, each once. Afterwards it holds
@@ -1179,6 +1355,30 @@ mod tests {
         let event = scroll.events[0];
         assert_eq!((event.x, event.y), (200.0, 100.0));
         assert_eq!((event.scroll_x, event.scroll_y), (0.0, -2.0));
+    }
+
+    #[test]
+    fn fr5_parts_of_a_notch_reach_the_guest_as_they_came_never_gathered() {
+        // A high resolution wheel or a precise touchpad turns less than a notch at a time;
+        // each turn goes to the guest at once, as the part of a notch it is.
+        let mut mapper = PointerMapper::new(7);
+        let mut sent = Vec::new();
+        for notches in [(0.0, 0.5), (0.0, 0.25), (0.125, 0.0), (0.0, -0.5)] {
+            let mapped = mapper.handle(
+                WindowInput::Wheel {
+                    position: (200.0, 100.0),
+                    notches,
+                },
+                geometry(),
+            );
+            assert_eq!(actions(&mapped), vec![(PointerAction::Scroll, 0)]);
+            let control = mapped.events[0].to_control();
+            sent.push((control.scroll_x, control.scroll_y));
+        }
+        assert_eq!(
+            sent,
+            vec![(0.0, 0.5), (0.0, 0.25), (0.125, 0.0), (0.0, -0.5)]
+        );
     }
 
     #[test]

@@ -22,6 +22,7 @@ on:
   #     - ".github/workflows/test-linux-package.yml"
   #     - ".github/scripts/release/build-linux-repo.sh"
   #     - ".github/scripts/linux-vm/**"
+  #     - ".github/actions/linux-packages/**"
   workflow_dispatch:
   # Checks (checks.yml) runs it as one of its jobs, with every other test, in one run.
   workflow_call:
@@ -56,22 +57,6 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Keep the VM programs between runs
-        uses: actions/cache@v4
-        with:
-          path: .scratch/vm-programs
-          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsa/host/platform/linux/crosvm/**', 'dsa/graphics/host/**', 'dsa/graphics/patches/**', '.github/scripts/linux-vm/**') }}
-
-      # Fails when anything crosvm links is GPL, LGPL or AGPL (check-licenses.py).
-      - name: Build crosvm, passt and gfxstream's renderer, and check crosvm's licences
-        run: bash .github/scripts/linux-vm/build-vm-programs.sh .scratch/vm-programs
-
-      - name: Install the packaging tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y rpm desktop-file-utils gnupg dpkg-dev apt-utils createrepo-c appstream \
-            libgtk-4-dev libadwaita-1-dev gettext libxml2-utils
-
       # A key made for this run only. The real one is a repository secret that only the
       # release workflow reads.
       - name: Make a throwaway repository key
@@ -85,34 +70,6 @@ jobs:
             --armor --export-secret-keys > .scratch/repo-secret.asc
           gpgconf --kill all
 
-      # The release build's dependencies come from this job's target folder of the last
-      # develop run.
-      - name: Keep the Rust build between runs
-        uses: Swatinem/rust-cache@v2.9.3
-        with:
-          workspaces: dsa -> target
-          key: package-${{ matrix.arch }}
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
-
-      - name: Build the host programs
-        working-directory: dsa
-        run: cargo build --release -p dsa-cli -p dsa-host-linux -p dsa-settings-linux
-
-      # The lock file the build resolved, so a dependency added without one can be checked
-      # in from here.
-      - name: Keep the resolved lock file
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: cargo-lock-${{ matrix.arch }}
-          path: dsa/Cargo.lock
-
-      - name: Make the licence bundle with crosvm's crates
-        run: |
-          uv run dsa/host/platform/windows/installer/generate-licenses.py --workspace dsa \
-            --out-dir .scratch/licenses --crosvm-crates .scratch/vm-programs/crosvm-crates.txt
-          cp .scratch/vm-programs/libgfxstream_backend.so dsa/target/release/
-
       - name: Make a stand-in image
         run: |
           dir=.scratch/stand-in-image
@@ -125,14 +82,52 @@ jobs:
             "files": { "disk.img": {}, "initrd.img": {}, "NOTICE.txt": {} } }
           EOF
 
-      - name: Build the packages
+      # The build steps the image release runs too (.github/actions/linux-packages), with the
+      # placeholder kernel, the stand-in image and the throwaway key.
+      - name: Read the version
+        id: version
+        run: echo "version=$(grep -m1 '^version' dsa/host/platform/linux/Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Build the host programs and the packages
+        uses: ./.github/actions/linux-packages
+        with:
+          version: ${{ steps.version.outputs.version }}
+          arch: ${{ matrix.arch }}
+          out: .scratch/packages
+          image-dir: .scratch/stand-in-image
+          # Nothing serves this list here; the installed configuration only has to name it.
+          image-list-url: http://127.0.0.1:8080/images.json
+          # The public key of RFC 8032's first test vector.
+          trusted-key: d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+          repo-key: .scratch/repo-key.asc
+          repo-url: http://127.0.0.1:8080
+          channel: stable
+
+      # The service updates its image as on every host: the package puts its image in the
+      # service's update store and names it, with the list it updates from, in the configuration.
+      - name: Check the packages' image is the update store's first image
         run: |
-          version="$(grep -m1 '^version' dsa/host/platform/linux/Cargo.toml | cut -d'"' -f2)"
-          dsa/host/platform/linux/packaging/build-packages.sh \
-            --bin-dir dsa/target/release --version "$version" --arch "${{ matrix.arch }}" \
-            --placeholder-kernel --image-dir .scratch/stand-in-image --out .scratch/packages \
-            --repo-key .scratch/repo-key.asc --repo-url http://127.0.0.1:8080 --channel stable \
-            --vm-programs .scratch/vm-programs --licenses .scratch/licenses
+          config=.scratch/packages/stage/etc/dsa/dsa-hostd.json
+          jq -e '.images_dir == "/var/lib/dsa"' "$config"
+          jq -e '.first_image.version == "17.0.0-1" and .first_image.android_major == 17' "$config"
+          jq -e '.update.list_url == "http://127.0.0.1:8080/images.json" and (.update.trusted_keys | length) == 1' "$config"
+          jq -e '.update.channel == "stable"' "$config"
+          jq -e 'has("image_dir") | not' "$config"
+          test -f .scratch/packages/stage/var/lib/dsa/images/17.0.0-1/image.json
+          grep -q 'rm -rf /var/lib/dsa/images' .scratch/packages/deb/DEBIAN/postrm
+          grep -q 'rm -rf /var/lib/dsa/images' .scratch/packages/rpmbuild/SPECS/dsa.spec
+
+      # The lock file the build resolved, so a dependency added without one can be checked
+      # in from here.
+      - name: Keep the resolved lock file
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock-${{ matrix.arch }}
+          path: dsa/Cargo.lock
+
+      - name: Check the packages register both channels
+        run: |
           ls -l .scratch/packages
           # A first installation writes the entry of the package's channel, and an upgrade
           # keeps the channel the entry has: both channels' entries are in the scripts.
@@ -155,8 +150,8 @@ jobs:
               /usr/lib/modules-load.d/dsa.conf /usr/share/applications/dsa-open.desktop \
               /usr/share/applications/dsa-apk.desktop /etc/geoclue/conf.d/90-dsa.conf \
               /usr/share/mime/packages/io.github.thisisthepy.DSA.apk-bundles.xml \
-              /etc/dsa/dsa-hostd.json /usr/lib/dsa/vm/image/image.json \
-              /usr/lib/dsa/bin/crosvm /usr/lib/dsa/bin/passt /usr/lib/dsa/bin/libgfxstream_backend.so \
+              /etc/dsa/dsa-hostd.json /var/lib/dsa/images/17.0.0-1/image.json \
+              /usr/lib/dsa/bin/crosvm /usr/lib/dsa/bin/passt \
               /etc/apparmor.d/dsa-vm \
               /usr/share/polkit-1/actions/io.github.thisisthepy.DSA.policy \
               /usr/share/doc/desktop-subsystem-for-android/crosvm-crates.txt \
@@ -187,6 +182,12 @@ jobs:
             grep -q "\.$path\$\|\.$path -> " .scratch/deb-contents || { echo "the .deb has no $path"; exit 1; }
             grep -qx "$path" .scratch/rpm-contents || { echo "the .rpm has no $path"; exit 1; }
           done
+          # gfxstream is linked into dsa-gfx: no gfxstream library is in either package, and
+          # dsa-gfx holds the renderer and needs no gfxstream library.
+          if grep -q 'gfxstream_backend' .scratch/deb-contents .scratch/rpm-contents; then
+            echo "a package carries a gfxstream library"; exit 1
+          fi
+          uv run dsa/graphics/host/check_packaged_renderer.py .scratch/packages/stage
           case "${{ matrix.arch }}" in
             amd64) kernel=/usr/lib/dsa/vm/bzImage ;;
             arm64) kernel=/usr/lib/dsa/vm/Image ;;
@@ -277,7 +278,11 @@ jobs:
             systemd-analyze verify /usr/lib/systemd/system/dsa-hostd.service
           fi
           udevadm verify /usr/lib/udev/rules.d/70-dsa.rules || udevadm test /dev/null >/dev/null 2>&1 || true
+          # The package put its image in the service's update store.
+          test -f /var/lib/dsa/images/17.0.0-1/image.json
           sudo apt-get remove -y desktop-subsystem-for-android
+          # Removing the package removes the update store with it.
+          test ! -e /var/lib/dsa/images
           test ! -e /usr/lib/dsa/bin/dsa
           test ! -e /usr/bin/dsa
           test ! -e /etc/apt/sources.list.d/dsa.sources
@@ -334,7 +339,9 @@ jobs:
           test -L /usr/bin/dsa
           test -f /usr/lib/systemd/user/dsa-devices.service
           rpm -V desktop-subsystem-for-android
+          test -f /var/lib/dsa/images/17.0.0-1/image.json
           dnf remove -y desktop-subsystem-for-android
+          test ! -e /var/lib/dsa/images
           test ! -e /usr/lib/dsa/bin/dsa
           test ! -e /etc/yum.repos.d/dsa.repo
           test ! -e /etc/pki/rpm-gpg/RPM-GPG-KEY-dsa

@@ -22,9 +22,38 @@ public struct GamepadList: Equatable, Sendable {
     public var controllers: [Gamepad]
 }
 
-/// One control of a key map, as the Games page names it.
+/// One control of a key map, as the Games page names it. A `mouse-view` takes no key: its
+/// label is the shortcut that turns it on.
 public struct KeyMapControl: Equatable, Sendable {
     public var kind, label: String
+    /// A mouse view's touch pixels for each count of the mouse; 0 for the other kinds.
+    public var sensitivity: Double = 0
+    /// The mouse button that works it, as a bit (1 is the left one, which works it only while
+    /// the mouse view is on); 0 for a key.
+    public var mouseButton: Int = 0
+
+    public init(kind: String, label: String, sensitivity: Double = 0, mouseButton: Int = 0) {
+        self.kind = kind
+        self.label = label
+        self.sensitivity = sensitivity
+        self.mouseButton = mouseButton
+    }
+
+    /// Whether the left button works it, which it does only while the mouse view is on.
+    public var isLeftButton: Bool { mouseButton == 1 }
+
+    /// The sensitivity as the page writes it: "1.5", with no needless zeros.
+    public var sensitivityText: String {
+        let hundredths = max(0, Int((sensitivity * 100).rounded()))
+        let (whole, part) = (hundredths / 100, hundredths % 100)
+        if part == 0 {
+            return "\(whole)"
+        }
+        if part % 10 == 0 {
+            return "\(whole).\(part / 10)"
+        }
+        return "\(whole)." + (part < 10 ? "0\(part)" : "\(part)")
+    }
 }
 
 /// One app's keyboard to touch map.
@@ -33,6 +62,13 @@ public struct KeyMapEntry: Equatable, Sendable {
     public var iconPng: Data
     public var on: Bool
     public var controls: [KeyMapControl]
+}
+
+/// What an import gave: every map then, and how many of the file's controls were left out
+/// because they had no key or mouse button and would do nothing.
+public struct KeyMapImport: Equatable, Sendable {
+    public var maps: [KeyMapEntry]
+    public var leftOut: Int
 }
 
 /// An app's key map as the Games page lists it.
@@ -164,7 +200,9 @@ extension DsaService {
                 KeyMapEntry(package: map.string("package"), label: map.string("label"),
                             iconPng: map.base64("icon_png"), on: map.bool("on"),
                             controls: map["controls"].items.filter(\.isObject).map {
-                                KeyMapControl(kind: $0.string("kind"), label: $0.string("label"))
+                                KeyMapControl(kind: $0.string("kind"), label: $0.string("label"),
+                                              sensitivity: $0["sensitivity"].number?.doubleValue ?? 0,
+                                              mouseButton: $0["mouse_button"].number?.intValue ?? 0)
                             })
             }
             .filter { !$0.package.isEmpty }
@@ -190,8 +228,10 @@ extension DsaService {
         _ = try await runJson(["keymap", "export", package, file])
     }
 
-    /// Reads a key map from `file` for the app it names, and gives every map then.
-    public func importKeyMap(_ file: String) async throws -> [KeyMapEntry] {
-        DsaService.readKeyMaps(try await runJson(["keymap", "import", file]))
+    /// Reads a key map from `file` for the app it names, and gives every map then, with how
+    /// many of its controls it left out.
+    public func importKeyMap(_ file: String) async throws -> KeyMapImport {
+        let json = try await runJson(["keymap", "import", file])
+        return KeyMapImport(maps: DsaService.readKeyMaps(json), leftOut: json.int("left_out"))
     }
 }

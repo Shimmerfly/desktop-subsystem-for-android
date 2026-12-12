@@ -15,12 +15,17 @@ public static partial class UpdateNoticeText
     public const string AndroidInstalled = "UpdateNotice_AndroidInstalled";
     public const string AndroidChosen = "UpdateNotice_AndroidChosen";
     public const string AndroidRolledBack = "UpdateNotice_AndroidRolledBack";
+    public const string AndroidRolledBackRemoved = "UpdateNotice_AndroidRolledBackRemoved";
     public const string AndroidRolledBackNotReady = "UpdateNotice_AndroidRolledBackNotReady";
     public const string AndroidGaveUp = "UpdateNotice_AndroidGaveUp";
+    public const string AndroidGaveUpRemoved = "UpdateNotice_AndroidGaveUpRemoved";
     public const string AndroidOnTrial = "UpdateNotice_AndroidOnTrial";
+    public const string AndroidTrial = "UpdateNotice_AndroidTrial";
+    public const string AndroidTrialFailed = "UpdateNotice_AndroidTrialFailed";
     public const string AndroidFailedHere = "UpdateNotice_AndroidFailedHere";
     public const string AndroidNoImageAvailable = "UpdateNotice_AndroidNoImageAvailable";
     public const string AndroidRetried = "UpdateNotice_AndroidRetried";
+    public const string AndroidRetriedKept = "UpdateNotice_AndroidRetriedKept";
     public const string DsaUpdated = "UpdateNotice_DsaUpdated";
     public const string DsaDownloaded = "UpdateNotice_DsaDownloaded";
     public const string DsaInstalling = "UpdateNotice_DsaInstalling";
@@ -33,12 +38,17 @@ public static partial class UpdateNoticeText
         [AndroidInstalled] = 1,
         [AndroidChosen] = 1,
         [AndroidRolledBack] = 3,
+        [AndroidRolledBackRemoved] = 3,
         [AndroidRolledBackNotReady] = 4,
         [AndroidGaveUp] = 2,
+        [AndroidGaveUpRemoved] = 2,
         [AndroidOnTrial] = 2,
+        [AndroidTrial] = 1,
+        [AndroidTrialFailed] = 2,
         [AndroidFailedHere] = 2,
         [AndroidNoImageAvailable] = 1,
         [AndroidRetried] = 1,
+        [AndroidRetriedKept] = 1,
         [DsaUpdated] = 1,
         [DsaDownloaded] = 1,
         [DsaInstalling] = 1,
@@ -52,6 +62,8 @@ public static partial class UpdateNoticeText
         (new(@"^Android was updated to (\S+)$"), AndroidUpdated),
         (new(@"^Android (\S+) is installed$"), AndroidInstalled),
         (new(@"^Android (\S+) is chosen; "), AndroidChosen),
+        (new(@"^Android (.+) did not start on this computer before and is tried again: it is still on this computer"),
+            AndroidRetriedKept),
         (new(@"^Android (.+) did not start on this computer before and is tried again: "), AndroidRetried),
         // Which images failed and why stays in the service's words, as every reason does.
         (new(@"^No Android image is installed, because the images available for this computer failed to start on it\. (.*) The service does not download them again by itself\. .*`dsa android use ([^`\s]+)`"),
@@ -60,9 +72,19 @@ public static partial class UpdateNoticeText
             AndroidNoImageAvailable),
         (new(@"^Android (\S+) did not start \((.*)\), so Android (\S+) is in use again, but it has not finished starting yet \((.*)\)\. "),
             AndroidRolledBackNotReady),
-        (new(@"^Android (\S+) did not start \((.*)\), so Android (\S+) is in use again\. "), AndroidRolledBack),
-        (new(@"^Android (\S+) did not start \((.*)\); no other image is installed\. "), AndroidGaveUp),
+        // A failed image is either kept on this computer until it is tried again, or removed; the
+        // sentence says which, since each has its own way back.
+        (new(@"^Android (\S+) did not start \((.*)\), so Android (\S+) is in use again\. Android \S+ is not tried again until a new version of DSA starts "),
+            AndroidRolledBack),
+        (new(@"^Android (\S+) did not start \((.*)\), so Android (\S+) is in use again\. Android \S+ is not tried again until it or a newer build of it is installed again"),
+            AndroidRolledBackRemoved),
+        (new(@"^Android (\S+) did not start \((.*)\); no other image is installed\. .*the next version of DSA also tries it again$"),
+            AndroidGaveUp),
+        (new(@"^Android (\S+) did not start \((.*)\); no other image is installed\. .*is not tried again until it or a newer build of it is installed again"),
+            AndroidGaveUpRemoved),
         (new(@"^Android (\S+) is kept on trial and is not to blame: (.*)$"), AndroidOnTrial),
+        (new(@"^Android (\S+) is on trial and did not start \((.*)\); the next start of Android tries it again"), AndroidTrialFailed),
+        (new(@"^Android (\S+) is on trial: it is kept once Android has finished starting from it"), AndroidTrial),
         (new(@"^DSA was updated to (\S+)$"), DsaUpdated),
         (new(@"^DSA (\S+) is downloaded and installs when Android is not running"), DsaDownloaded),
         (new(@"^installing DSA (\S+); the service restarts when it is done$"), DsaInstalling),

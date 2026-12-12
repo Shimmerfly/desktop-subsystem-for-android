@@ -5,7 +5,11 @@ a virtual controller: it answers Android's Bluetooth stack over HCI itself, and 
 stack asks of the radio into control messages, which the host does with its own Bluetooth.
 The host's adapter is never handed to the guest, so the host and its other Bluetooth devices
 keep it. It takes the place of Cuttlefish's Bluetooth HAL, which the image does not carry, and
-reaches the host through `dsa-channeld`'s binder service, as the GNSS HAL does.
+reaches the host through `dsa-channeld`'s binder service with the client the GNSS, power and
+health HALs share (`dsa/guest/channel_link/`). The service
+manager tells it each time that service is registered (`AServiceManager_registerForServiceNotifications`),
+at once if the daemon is up and again each time init starts the daemon, and it subscribes then.
+It hears the daemon's death through `linkToDeath`. Nothing looks for the daemon on a timer.
 
 ## What an app sees
 
@@ -124,7 +128,12 @@ Nothing of Bluetooth runs in the guest while no app uses it:
 3. `dsa-channeld` tells the host what the guest uses (`BluetoothUse`), and the host runs its
    Bluetooth only while something does. When this HAL exits, the host lets go of its scans,
    connections, advertisements and the database it published. It tells the agent too, so the
-   agent hears when the stack holds something for an app.
+   agent hears when the stack holds something for an app. An agent that connects hears it at
+   once, even when nothing is held, and turns no adapter off before it has: an agent that
+   starts again while the stack holds an app's background scan leaves the adapter on. A
+   `dsa-channeld` that starts again while this HAL runs (servicemanager has it registered)
+   cannot know that yet, so it tells the agent nothing until this HAL has said what the stack
+   holds, which it does each time it subscribes, closed or not, or until it dies.
 4. While it runs, this HAL sleeps until its next deadline (an unanswered request's time limit,
    the end of a discovery) or until a packet or a host message comes; it wakes on no fixed
    period.
@@ -156,10 +165,13 @@ Compare readings of the same image and the same host only. `scripts/memory-scena
   connections, GATT through ATT, pairing, SDP and RFCOMM, the advertising sets and the
   database the stack serves, remote centrals' requests, and the connections the stack waits
   for, against a fake host.
+- How it reaches `dsa-channeld` is shared with the GNSS, power and health HALs and lives in
+  `dsa/guest/channel_link/`, whose `test.sh` tests it against fake daemons.
 
 `make-image.py --bluetooth-hal <out>` installs it, with its init script, VINTF fragment and
 label (`hal_bluetooth_default`), and declares the Bluetooth features again.
-`sepolicy/bluetooth.cil` lets it reach the daemon.
+`sepolicy/bluetooth.cil` lets it reach the daemon, the service manager tell it the daemon is
+registered, and the daemon look it up.
 
 ## Checking on a running guest
 

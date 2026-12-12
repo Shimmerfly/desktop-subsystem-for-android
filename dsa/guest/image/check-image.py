@@ -342,6 +342,11 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         if not re.search(r"\(allow\s+system_server\s+self\s+\(\s*vsock_socket\s*\(.*connect", plat_sepolicy):
             problems.append("the SELinux policy does not allow system_server to connect vsock_socket, "
                             "so any window system_server draws aborts it")
+        # gpuservice loads the same driver for `cmd gpu vkjson`; without the socket the driver
+        # finds no device and the memory types an app sees cannot be read.
+        if not re.search(r"\(allow\s+gpuservice\s+self\s+\(\s*vsock_socket\s*\(.*connect", plat_sepolicy):
+            problems.append("the SELinux policy does not allow gpuservice to connect vsock_socket, "
+                            "so `cmd gpu vkjson` finds no Vulkan device")
         # The guest kernel puts every wakeup source under /sys/devices/virtual/wakeup. The
         # suspend service may read them only there and through /sys/class/wakeup, as
         # sysfs_wakeup; anywhere else they are plain sysfs and each read is refused.
@@ -441,6 +446,14 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         for client in ["system_app", "platform_app", "hal_graphics_composer_server"]:
             if f"(allow {client} dsa_channel_service (service_manager (find)))" not in plat_sepolicy:
                 problems.append(f"plat_sepolicy.cil does not let {client} find the daemon's binder service")
+        # The hwcomposer and the power, health, GNSS and Bluetooth HALs subscribe when
+        # servicemanager calls them back with the daemon's registration. The image's own policy
+        # names each one's domain: the platform's names neither the composer's nor the power
+        # HAL's, and lets the others only through its macros.
+        for program, domain, _, loss in make_image.CHANNEL_CALLBACK_HALS:
+            if f"(allow servicemanager {domain} (binder (call transfer)))" not in plat_sepolicy:
+                problems.append(f"plat_sepolicy.cil does not let servicemanager tell {program} the daemon is "
+                                f"registered, so it never subscribes and {loss}")
     # The agent, which tells the host about each app task, so each gets its own window. It
     # uses framework interfaces only a platform app may, so it must carry our platform
     # certificate, and the framework refuses to boot without its privileged permission list.
@@ -463,14 +476,23 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         problems.append(f"{make_image.AGENT_SYSCONFIG} is missing, so Android's backup manager does not use "
                         "the agent's backup transport and app data never reaches the host's backup")
 
-    # The default apps: each under the AOSP package name it takes, built from the pin and the
-    # patches dsa/apps has now, and none of the AOSP apps they replace (nor Calendar) beside them.
-    problems.extend(make_image.default_apps_problems(
-        names, z.read, manifest.get("default_apps"), f"android{manifest['android_major']}"))
-    # The system screens (Settings, PermissionController, PackageInstaller, the share sheet): each
-    # the one dsa/apps builds with DSA's design, not the published AOSP app.
-    problems.extend(make_image.system_screens_problems(
-        names, z.read, manifest.get("default_apps"), f"android{manifest['android_major']}"))
+    # The default apps and the system screens are pinned per Android release, which image.json
+    # names. Without it neither can be checked, which is a problem of its own, not the end of
+    # the check.
+    android_major = manifest.get("android_major")
+    if android_major is None:
+        problems.append("image.json does not say which Android release the image is, so its default "
+                        "apps and system screens cannot be checked against their pins")
+    else:
+        # The default apps: each under the AOSP package name it takes, built from the pin and the
+        # patches dsa/apps has now, and none of the AOSP apps they replace (nor Calendar) beside
+        # them.
+        problems.extend(make_image.default_apps_problems(
+            names, z.read, manifest.get("default_apps"), f"android{android_major}"))
+        # The system screens (Settings, PermissionController, PackageInstaller, the share sheet):
+        # each the one dsa/apps builds with DSA's design, not the published AOSP app.
+        problems.extend(make_image.system_screens_problems(
+            names, z.read, manifest.get("default_apps"), f"android{android_major}"))
     # Nothing the image lays over them puts the published cards, spacing or titles back.
     problems.extend(make_image.system_screen_override_problems())
 

@@ -457,11 +457,14 @@ class ApkInstaller(
     }
 
     companion object {
-        /** The largest APK the host sends; it refuses larger ones itself. */
-        const val MAX_APK_BYTES = 2L * 1024 * 1024 * 1024
-
         /** The most an install of several files holds, all of them together. */
         const val MAX_INSTALL_BYTES = 8L * 1024 * 1024 * 1024
+
+        /**
+         * The largest APK the host sends, as much as a whole install: Android takes an APK of any
+         * size its storage holds, and sizes and offsets are 64-bit all the way to the session.
+         */
+        const val MAX_APK_BYTES = MAX_INSTALL_BYTES
 
         /** The most files one install holds. */
         const val MAX_PARTS = 256

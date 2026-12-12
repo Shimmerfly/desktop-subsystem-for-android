@@ -16,10 +16,19 @@ public sealed record Gamepad(
 public sealed record GamepadList(bool Watched, IReadOnlyList<Gamepad> Controllers);
 
 /// <summary>One control of a key map, as the Games page names it.</summary>
-public sealed record KeyMapControl(string Kind, string Label);
+/// <param name="Sensitivity">A mouse view's touch pixels for each count of the mouse; 0 for the
+/// other kinds.</param>
+/// <summary>One control of a key map: its kind, its label (its key, mouse button or shortcut),
+/// a mouse view's sensitivity, and the mouse button that works it (1 is the left one, which
+/// works it only while the mouse view is on; 0 for a key).</summary>
+public sealed record KeyMapControl(string Kind, string Label, double Sensitivity = 0, ulong MouseButton = 0);
 
 /// <summary>One app's keyboard to touch map.</summary>
 public sealed record KeyMapEntry(string Package, string Label, byte[] IconPng, bool On, IReadOnlyList<KeyMapControl> Controls);
+
+/// <summary>What an import gave: every map then, and how many of the file's controls were left
+/// out because they had no key or mouse button and would do nothing.</summary>
+public sealed record KeyMapImport(IReadOnlyList<KeyMapEntry> Maps, int LeftOut);
 
 /// <summary>The Games page's controllers and key maps: <c>dsa gamepads</c> and
 /// <c>dsa keymap</c>.</summary>
@@ -87,7 +96,9 @@ public sealed partial class DsaService
         .Select(m => new KeyMapEntry(String(m, "package"), String(m, "label"), Base64(m, "icon_png"), Bool(m, "on"),
             Items(m, "controls")
                 .Where(c => c.ValueKind == JsonValueKind.Object)
-                .Select(c => new KeyMapControl(String(c, "kind"), String(c, "label")))
+                .Select(c => new KeyMapControl(String(c, "kind"), String(c, "label"),
+                    c.TryGetProperty("sensitivity", out var s) && s.ValueKind == JsonValueKind.Number ? s.GetDouble() : 0,
+                    Number(c, "mouse_button")))
                 .ToList()))
         .Where(m => m.Package.Length > 0)
         .ToList();
@@ -108,7 +119,10 @@ public sealed partial class DsaService
     public Task ExportKeyMapAsync(string package, string file) => RunJsonAsync("keymap", "export", package, file);
 
     /// <summary>Reads a key map from <paramref name="file"/> for the app it names, and returns every
-    /// map then.</summary>
-    public async Task<IReadOnlyList<KeyMapEntry>> ImportKeyMapAsync(string file) =>
-        ReadKeyMaps(await RunJsonAsync("keymap", "import", file).ConfigureAwait(true));
+    /// map then, with how many controls it left out.</summary>
+    public async Task<KeyMapImport> ImportKeyMapAsync(string file)
+    {
+        var json = await RunJsonAsync("keymap", "import", file).ConfigureAwait(true);
+        return new KeyMapImport(ReadKeyMaps(json), Int(json, "left_out"));
+    }
 }

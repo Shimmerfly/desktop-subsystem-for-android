@@ -21,18 +21,31 @@
  * allocations were never counted. A few allocations made while the renderer started are not
  * seen, and a free of one of them is ignored.
  *
- * And the trim: a thread that, once a second, lets go of what nothing uses any more without
- * waiting for the guest's next call (the color buffers the guest closed whose close delay has
- * passed, the Vulkan objects of destroyed color buffers, whose GPU work has finished, and the
- * staging buffer once no copy used it for a while), and, a moment after a guest's device went
- * away, what that device left in the renderer's command pool and heaps. */
+ * The same wrapped tables carry every pipeline a guest asks for, so a pipeline the driver
+ * refuses is handled here (dsa_pipeline_failure.h): made again without the app's pipeline
+ * cache, and one log line per guest process says what the driver answered, what the renderer
+ * did, how many pipelines the device holds and how much of the GPU's memory the driver counts
+ * for this process. The tables are written only here, before gfxstream hands the device to the
+ * guest; after that every thread only reads them.
+ *
+ * And the trim: a thread that lets go of what nothing uses any more without waiting for the
+ * guest's next call (the color buffers the guest closed whose close delay has passed, the
+ * Vulkan objects of destroyed color buffers, whose GPU work has finished, and the staging buffer
+ * once no copy used it for a while), and, a moment after a guest's device went away, what that
+ * device left in the renderer's command pool and heaps. It sleeps until something that can
+ * leave it such work happens (a guest's graphics stream carries commands, a guest process ends,
+ * a window's display is let go of, the renderer revokes shared graphics memory, the guest kernel
+ * lets go of memory the renderer revoked), and looks once a second only while something it saw
+ * waits for its time (dsa_trim_wake.h). */
 
 #include "dsa_allocation_note.h"
 #include "dsa_device_gone_trim.h"
 #include "dsa_gfx_backend.h"
 #include "dsa_gfx_memory.h"
 #include "dsa_graphics_memory.h"
+#include "dsa_pipeline_failure.h"
 #include "dsa_stencil_format.h"
+#include "dsa_trim_wake.h"
 
 #include <algorithm>
 #include <atomic>
@@ -43,6 +56,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -96,6 +110,11 @@ struct DeviceEntries {
     PFN_vkFreeMemory free = nullptr;
     PFN_vkCreateGraphicsPipelines graphics = nullptr;
     PFN_vkCreateComputePipelines compute = nullptr;
+    /* For a refused pipeline (dsa_pipeline_failure.h): what a failed try made is destroyed,
+     * a destroyed pipeline leaves the device's count, and a refused cache is forgotten when
+     * the app destroys it. */
+    PFN_vkDestroyPipeline destroy_pipeline = nullptr;
+    PFN_vkDestroyPipelineCache destroy_cache = nullptr;
 };
 
 /* What a guest process's Vulkan device costs the renderer beside its allocations: the GPU
@@ -136,6 +155,18 @@ std::map<uint64_t, Identity> s_identities;
 /* What each guest process's device costs beside its allocations, by the renderer's number for
  * the process. Under s_mutex; one goes when its process pipe closes. */
 std::map<uint64_t, ProcessCost> s_costs;
+/* The pipeline caches the driver refused a pipeline with, by device; under s_mutex. One goes
+ * when the app destroys it or its device goes. */
+std::set<std::pair<VkDevice, VkPipelineCache>> s_refused_caches;
+/* The guest processes whose refused pipeline is in the log; under s_mutex. One goes when its
+ * process pipe closes. */
+dsa::PipelineFailureLog s_pipeline_failures;
+/* The pipelines each device holds (made and not destroyed), for the refusal's log line; under
+ * s_mutex. One goes with its device. */
+std::map<VkDevice, int64_t> s_device_pipelines;
+/* Whether the renderer's GPU reports the driver's own memory budget (VK_EXT_memory_budget),
+ * found once when the renderer starts. */
+bool s_memory_budget = false;
 
 /* The driver's vkDestroyDevice behind the two tables a device is destroyed through: the
  * decoder's (a guest's device) and the renderer's instance table (its own device). */
@@ -229,7 +260,8 @@ VKAPI_ATTR VkResult VKAPI_CALL counted_allocate(VkDevice device,
     if (allocation.import != Import::Nothing) {
         allocation.kind = Kind::Imported;
     } else if (info->memoryTypeIndex < s_types.memoryTypeCount &&
-               (s_types.memoryTypes[info->memoryTypeIndex].propertyFlags &
+               (dsa::guestTypeFlags(s_types.memoryTypes[info->memoryTypeIndex].propertyFlags,
+                                    why) &
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
         allocation.kind = Kind::HostVisible;
     }
@@ -268,18 +300,147 @@ void count_pipelines(uint32_t count, uint64_t before, uint64_t after) {
     cost.pipeline_growth += static_cast<int64_t>(after) - static_cast<int64_t>(before);
 }
 
+/* "name (pid N)" for a guest process, defined with the memory report below. Under s_mutex. */
+std::string process_label_locked(uint64_t puid);
+
+/* The driver's own numbers for the heap of the renderer's GPU that holds its device-local
+ * memory: what this process uses of it and its budget (VK_EXT_memory_budget). Left unset when
+ * the GPU does not report them. */
+void driver_heap_state(dsa::PipelineState* state) {
+    VkEmulation* emu = emulation();
+    if (!s_memory_budget || !emu) {
+        return;
+    }
+    VulkanDispatch* ivk = emu->getInstanceDispatch();
+    if (!ivk || !ivk->vkGetPhysicalDeviceMemoryProperties2) {
+        return;
+    }
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {};
+    budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+    VkPhysicalDeviceMemoryProperties2 properties = {};
+    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    properties.pNext = &budget;
+    ivk->vkGetPhysicalDeviceMemoryProperties2(emu->getPhysicalDevice(), &properties);
+    const VkPhysicalDeviceMemoryProperties& memory = properties.memoryProperties;
+    uint32_t heap = 0;
+    for (uint32_t i = 0; i < memory.memoryTypeCount; i++) {
+        if (memory.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+            heap = memory.memoryTypes[i].heapIndex;
+            break;
+        }
+    }
+    if (heap >= memory.memoryHeapCount) {
+        return;
+    }
+    state->heapUsageBytes = budget.heapUsage[heap];
+    state->heapBudgetBytes = budget.heapBudget[heap];
+    state->heapSizeBytes = memory.memoryHeaps[heap].size;
+}
+
+/* Writes the one line a guest process gets for a pipeline call that failed or was made only
+ * after the renderer stepped in: the call, the process, what the driver said, what the
+ * renderer did and the state the refusal may come from. Later failures of the same process are
+ * not written, since a refused pipeline is usually asked for again at the next draw. */
+void log_pipeline_failure(const char* call, VkDevice device, uint64_t process,
+                          int32_t driver_result, const std::string& what_was_done) {
+    std::string label;
+    dsa::PipelineState state;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (!s_pipeline_failures.first(process)) {
+            return;
+        }
+        label = process_label_locked(process);
+        const auto held = s_device_pipelines.find(device);
+        state.devicePipelines = held != s_device_pipelines.end() ? held->second : -1;
+    }
+    /* Asked once, for this line only: the driver's count of the GPU memory this process uses,
+     * which the renderer's own counts leave out (the driver's memory for pipelines, devices
+     * and shader binaries). */
+    driver_heap_state(&state);
+    char line[1024];
+    std::snprintf(line, sizeof(line),
+                  "%s failed for %s with %s: %s%s. Later pipeline failures of this process are "
+                  "not logged.",
+                  call, label.c_str(), dsa::vkResultName(driver_result), what_was_done.c_str(),
+                  dsa::pipelineStateText(state).c_str());
+    dsa_gfx_log_line('W', line);
+}
+
+/* The pipelines a call made on `device` count for the device until destroyed. Under s_mutex. */
+void count_device_pipelines_locked(VkDevice device, uint32_t count, const VkPipeline* pipelines) {
+    int64_t made = 0;
+    for (uint32_t i = 0; pipelines && i < count; i++) {
+        made += pipelines[i] != VK_NULL_HANDLE ? 1 : 0;
+    }
+    if (made != 0) {
+        s_device_pipelines[device] += made;
+    }
+}
+
+/* A pipeline call on `device`, with the steps of dsa_pipeline_failure.h when the driver refuses
+ * it. `call(cache)` runs the device's driver entry with the pipeline cache the steps chose. */
+template <typename Call>
+VkResult create_pipelines(const char* name, VkDevice device, VkPipelineCache cache,
+                          uint32_t count, const VkAllocationCallbacks* callbacks,
+                          VkPipeline* pipelines, const DeviceEntries& entries, Call&& call) {
+    const uint64_t process = calling_process();
+    /* The renderer's own device logs under no guest process: its pipelines may be made on a
+     * guest's render thread too. */
+    VkEmulation* emu = emulation();
+    const bool own_device = emu != nullptr && emu->getDevice() == device;
+    bool refused_before = false;
+    if (cache != VK_NULL_HANDLE) {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        refused_before = s_refused_caches.count({device, cache}) != 0;
+    }
+    const uint64_t before = dsa_gfx_private_bytes();
+    const dsa::PipelineOutcome outcome = dsa::createPipelines(
+        cache != VK_NULL_HANDLE, refused_before,
+        [&](bool with_cache) {
+            return static_cast<int32_t>(call(with_cache ? cache : VK_NULL_HANDLE));
+        },
+        [&] {
+            for (uint32_t i = 0; pipelines && i < count; i++) {
+                if (pipelines[i] != VK_NULL_HANDLE && entries.destroy_pipeline) {
+                    entries.destroy_pipeline(device, pipelines[i], callbacks);
+                }
+                pipelines[i] = VK_NULL_HANDLE;
+            }
+        });
+    count_pipelines(count, before, dsa_gfx_private_bytes());
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        count_device_pipelines_locked(device, count, pipelines);
+        if (outcome.recovery == dsa::PipelineRecovery::WithoutCache) {
+            s_refused_caches.insert({device, cache});
+        }
+    }
+    if (outcome.recovery == dsa::PipelineRecovery::FirstTry) {
+        return static_cast<VkResult>(outcome.result);
+    }
+    log_pipeline_failure(name, device, own_device ? 0 : process, outcome.driverResult,
+                         dsa::pipelineRecoveryText(outcome));
+    return static_cast<VkResult>(outcome.result);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL counted_graphics_pipelines(
     VkDevice device, VkPipelineCache cache, uint32_t count,
     const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks* callbacks,
     VkPipeline* pipelines) {
     const DeviceEntries entries = entries_of(device);
     if (!entries.graphics) {
+        /* Not the driver's answer: the renderer never saw this device's table. */
+        log_pipeline_failure("vkCreateGraphicsPipelines", device, calling_process(),
+                             VK_ERROR_INITIALIZATION_FAILED,
+                             "the renderer has no driver entry for this device");
         return VK_ERROR_INITIALIZATION_FAILED;
     }
-    const uint64_t before = dsa_gfx_private_bytes();
-    const VkResult result = entries.graphics(device, cache, count, infos, callbacks, pipelines);
-    count_pipelines(count, before, dsa_gfx_private_bytes());
-    return result;
+    return create_pipelines("vkCreateGraphicsPipelines", device, cache, count, callbacks,
+                            pipelines, entries, [&](VkPipelineCache with) {
+                                return entries.graphics(device, with, count, infos, callbacks,
+                                                        pipelines);
+                            });
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL counted_compute_pipelines(
@@ -288,12 +449,52 @@ VKAPI_ATTR VkResult VKAPI_CALL counted_compute_pipelines(
     VkPipeline* pipelines) {
     const DeviceEntries entries = entries_of(device);
     if (!entries.compute) {
+        log_pipeline_failure("vkCreateComputePipelines", device, calling_process(),
+                             VK_ERROR_INITIALIZATION_FAILED,
+                             "the renderer has no driver entry for this device");
         return VK_ERROR_INITIALIZATION_FAILED;
     }
-    const uint64_t before = dsa_gfx_private_bytes();
-    const VkResult result = entries.compute(device, cache, count, infos, callbacks, pipelines);
-    count_pipelines(count, before, dsa_gfx_private_bytes());
-    return result;
+    return create_pipelines("vkCreateComputePipelines", device, cache, count, callbacks,
+                            pipelines, entries, [&](VkPipelineCache with) {
+                                return entries.compute(device, with, count, infos, callbacks,
+                                                       pipelines);
+                            });
+}
+
+/* The app destroyed a pipeline: it leaves its device's count. */
+VKAPI_ATTR void VKAPI_CALL counted_destroy_pipeline(VkDevice device, VkPipeline pipeline,
+                                                    const VkAllocationCallbacks* callbacks) {
+    DeviceEntries entries;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (pipeline != VK_NULL_HANDLE) {
+            const auto held = s_device_pipelines.find(device);
+            if (held != s_device_pipelines.end() && held->second > 0) {
+                held->second--;
+            }
+        }
+        const auto found = s_devices.find(device);
+        entries = found != s_devices.end() ? found->second : s_fallback;
+    }
+    if (entries.destroy_pipeline) {
+        entries.destroy_pipeline(device, pipeline, callbacks);
+    }
+}
+
+/* The app destroyed a pipeline cache: a refused one is forgotten, so a new cache that gets
+ * the same handle is given to the driver. */
+VKAPI_ATTR void VKAPI_CALL counted_destroy_pipeline_cache(VkDevice device, VkPipelineCache cache,
+                                                          const VkAllocationCallbacks* callbacks) {
+    DeviceEntries entries;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        s_refused_caches.erase({device, cache});
+        const auto found = s_devices.find(device);
+        entries = found != s_devices.end() ? found->second : s_fallback;
+    }
+    if (entries.destroy_cache) {
+        entries.destroy_cache(device, cache, callbacks);
+    }
 }
 
 /* A device is destroyed: what it still held goes with it. */
@@ -305,6 +506,11 @@ void forget_device(VkDevice device) {
     }
     s_devices.erase(device);
     s_device_process.erase(device);
+    s_device_pipelines.erase(device);
+    for (auto it = s_refused_caches.lower_bound({device, VkPipelineCache{}});
+         it != s_refused_caches.end() && it->first == device;) {
+        it = s_refused_caches.erase(it);
+    }
 }
 
 /* Guest devices that went away, for the trim of what they left behind (dsa_device_gone_trim.h). */
@@ -317,8 +523,11 @@ VKAPI_ATTR void VKAPI_CALL counted_destroy_through_decoder(VkDevice device,
     s_decoder_destroy(device, callbacks);
     /* Only a guest's device is destroyed through the decoder. The trim thread gives back what
      * it left once no other device has gone for a moment; nothing waits for it here. */
-    std::lock_guard<std::mutex> lock(s_gone_mutex);
-    s_gone.deviceGone(dsa::DeviceGoneTrim::Clock::now());
+    {
+        std::lock_guard<std::mutex> lock(s_gone_mutex);
+        s_gone.deviceGone(dsa::DeviceGoneTrim::Clock::now());
+    }
+    dsa_gfx_trim_work();
 }
 
 VKAPI_ATTR void VKAPI_CALL counted_destroy_through_instance(VkDevice device,
@@ -344,6 +553,8 @@ void wrap_device_table(VkDevice device, VulkanDispatch* dispatch) {
         DeviceEntries entries{dispatch->vkAllocateMemory, dispatch->vkFreeMemory};
         entries.graphics = dispatch->vkCreateGraphicsPipelines;
         entries.compute = dispatch->vkCreateComputePipelines;
+        entries.destroy_pipeline = dispatch->vkDestroyPipeline;
+        entries.destroy_cache = dispatch->vkDestroyPipelineCache;
         s_devices[device] = entries;
         if (!s_fallback.allocate) {
             s_fallback = entries;
@@ -364,6 +575,12 @@ void wrap_device_table(VkDevice device, VulkanDispatch* dispatch) {
     if (dispatch->vkCreateComputePipelines) {
         dispatch->vkCreateComputePipelines = counted_compute_pipelines;
     }
+    if (dispatch->vkDestroyPipeline) {
+        dispatch->vkDestroyPipeline = counted_destroy_pipeline;
+    }
+    if (dispatch->vkDestroyPipelineCache) {
+        dispatch->vkDestroyPipelineCache = counted_destroy_pipeline_cache;
+    }
 }
 
 void wrap_destroy(VulkanDispatch* table, PFN_vkDestroyDevice wrapper,
@@ -375,14 +592,12 @@ void wrap_destroy(VulkanDispatch* table, PFN_vkDestroyDevice wrapper,
     table->vkDestroyDevice = wrapper;
 }
 
-/* The trim's thread, and how it is told to end. */
+/* The trim's thread, and when it looks (dsa_trim_wake.h): it sleeps until something that can
+ * leave it work happens, and looks again a second later only while a look left something
+ * waiting for its time. s_trim_mutex guards s_trim. */
 std::mutex s_trim_mutex;
-std::condition_variable s_trim_wake;
-bool s_trim_stop = false;
+dsa::TrimWake s_trim_wake;
 std::thread s_trim;
-
-/* How often the trim looks. Freeing waits for nothing, so a look costs a lock and a check. */
-constexpr std::chrono::seconds kTrimInterval{1};
 
 /* How long the staging buffer stays with no copy using it. A video whose frames a guest CPU
  * writes uses it every frame and keeps it; a screenshot makes it again in a millisecond. */
@@ -428,10 +643,11 @@ void trim_after_devices_gone() {
     dsa_gfx_log_line('N', line);
 }
 
-void trim_run() {
-    std::unique_lock<std::mutex> lock(s_trim_mutex);
-    while (!s_trim_wake.wait_for(lock, kTrimInterval, [] { return s_trim_stop; })) {
-        lock.unlock();
+/* One look of the trim: gives back what can go now, and returns whether something it saw still
+ * waits for its time (a close delay, the GPU, the guest, the moment after a device went). */
+bool trim_look() {
+    bool waiting = false;
+    {
         if (FrameBuffer* fb = FrameBuffer::getFB()) {
             /* The color buffers the guest closed last wait for their close delay on a list that
              * was looked at only when the next buffer closed: a video's whole queue, closed in
@@ -442,26 +658,39 @@ void trim_run() {
                 INFO("Destroyed %d color buffers the guest closed and nothing opened again.",
                      closed);
             }
+            waiting |= fb->hasDelayedColorBuffers();
         }
-        if (VkEmulation* emu = emulation()) {
-            /* A destroyed color buffer's image and memory are freed once the GPU is done with
-             * them; without this they waited for the next color buffer to be made or
-             * destroyed, so those of a window that closed last stayed. */
-            emu->freeFinishedRetired();
-            /* The staging buffer of CPU reads and writes of color buffers, made as large as
-             * the copy that needed it, goes when no copy used it for a while. It used to be
-             * 128 MiB of host-visible memory held from the start. */
-            emu->releaseIdleStaging(kStagingIdle);
-        }
-        /* Graphics memory shared with the guest that the renderer revoked while a guest file
-         * still held it: once the guest kernel says it let go, the pages are zeroed and given
-         * back here, rather than when the next allocation looks (dsa_graphics_memory.h). */
-        dsa::graphicsMemory().reclaim();
-        /* What a guest's device that went away left behind, while windows may still be open:
-         * before, the heaps were compacted only once no task window was left. */
-        trim_after_devices_gone();
-        lock.lock();
     }
+    if (VkEmulation* emu = emulation()) {
+        /* A destroyed color buffer's image and memory are freed once the GPU is done with
+         * them; without this they waited for the next color buffer to be made or
+         * destroyed, so those of a window that closed last stayed. */
+        emu->freeFinishedRetired();
+        /* The staging buffer of CPU reads and writes of color buffers, made as large as
+         * the copy that needed it, goes when no copy used it for a while. It used to be
+         * 128 MiB of host-visible memory held from the start. */
+        emu->releaseIdleStaging(kStagingIdle);
+        waiting |= emu->hasRetiredOrStaging();
+    }
+    /* Graphics memory shared with the guest that the renderer revoked: what the guest has let
+     * go of is zeroed and given back here, rather than when the next allocation looks
+     * (dsa_graphics_memory.h). What a guest file still holds waits for no time: the revoke
+     * woke this look, and the guest kernel's note when it lets go wakes the next one, so the
+     * trim sleeps meanwhile. */
+    dsa::graphicsMemory().reclaim();
+    /* What a guest's device that went away left behind, while windows may still be open:
+     * before, the heaps were compacted only once no task window was left. */
+    trim_after_devices_gone();
+    {
+        std::lock_guard<std::mutex> lock(s_gone_mutex);
+        waiting |= s_gone.pending();
+    }
+    return waiting;
+}
+
+void trim_run() {
+    dsa_gfx_name_thread("dsa-gfx-trim");
+    s_trim_wake.run(trim_look);
 }
 
 void start_trim() {
@@ -469,7 +698,7 @@ void start_trim() {
     if (s_trim.joinable()) {
         return;
     }
-    s_trim_stop = false;
+    s_trim_wake.reset();
     s_trim = std::thread(trim_run);
 }
 
@@ -477,10 +706,9 @@ void stop_trim() {
     std::thread trim;
     {
         std::lock_guard<std::mutex> lock(s_trim_mutex);
-        s_trim_stop = true;
         trim.swap(s_trim);
     }
-    s_trim_wake.notify_all();
+    s_trim_wake.stop();
     if (trim.joinable()) {
         trim.join();
     }
@@ -505,6 +733,32 @@ void say_window_stencil(VulkanDispatch* ivk, VkPhysicalDevice physical) {
     dsa_gfx_log_line('N', note.c_str());
 }
 
+/* Whether the GPU reports the driver's own memory budget (VK_EXT_memory_budget), which a
+ * refused pipeline's log line gives. Asked once, when the renderer starts. */
+bool reports_memory_budget(VulkanDispatch* ivk, VkPhysicalDevice physical) {
+    if (!ivk || !ivk->vkEnumerateDeviceExtensionProperties ||
+        !ivk->vkGetPhysicalDeviceMemoryProperties2 || physical == VK_NULL_HANDLE) {
+        return false;
+    }
+    uint32_t count = 0;
+    if (ivk->vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, nullptr) !=
+            VK_SUCCESS ||
+        count == 0) {
+        return false;
+    }
+    std::vector<VkExtensionProperties> extensions(count);
+    if (ivk->vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, extensions.data()) <
+        0) {
+        return false;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (std::strcmp(extensions[i].extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 void dsa_gfx_memory_install(void) {
@@ -516,6 +770,7 @@ void dsa_gfx_memory_install(void) {
     if (ivk && ivk->vkGetPhysicalDeviceMemoryProperties) {
         ivk->vkGetPhysicalDeviceMemoryProperties(emu->getPhysicalDevice(), &s_types);
     }
+    s_memory_budget = reports_memory_budget(ivk, emu->getPhysicalDevice());
     say_window_stencil(ivk, emu->getPhysicalDevice());
     wrap_destroy(gfxstream::vk::vkDispatch(), counted_destroy_through_decoder, &s_decoder_destroy);
     wrap_destroy(ivk, counted_destroy_through_instance, &s_instance_destroy);
@@ -527,9 +782,13 @@ void dsa_gfx_memory_install(void) {
     wrap_device_table(emu->getDevice(), emu->getDeviceDispatch());
     gfxstream::vk::setDeviceDispatchHook(wrap_device_table);
     start_trim();
+    /* A revoke of shared graphics memory wakes the trim after it: the guest's stream woke it
+     * before the command that freed the memory was decoded. */
+    dsa::graphicsMemory().setRevokeWake([] { dsa_gfx_trim_work(); });
 }
 
 void dsa_gfx_memory_uninstall(void) {
+    dsa::graphicsMemory().setRevokeWake(nullptr);
     /* Before the renderer is torn down, which the trim must not reach into. */
     stop_trim();
     /* The wrapped entries stay: they forward to the driver, and the teardown still calls
@@ -541,7 +800,13 @@ void dsa_gfx_memory_uninstall(void) {
 
 void dsa_gfx_memory_process_started(void) { s_processes.fetch_add(1, std::memory_order_relaxed); }
 
-void dsa_gfx_memory_process_ended(void) { s_processes.fetch_sub(1, std::memory_order_relaxed); }
+void dsa_gfx_memory_process_ended(void) {
+    s_processes.fetch_sub(1, std::memory_order_relaxed);
+    /* Its grants were revoked and its objects destroyed: the trim gives them back. */
+    dsa_gfx_trim_work();
+}
+
+void dsa_gfx_trim_work(void) { s_trim_wake.work(); }
 
 extern "C" DSA_GFX_EXPORT int dsa_gfx_get_memory_stats(dsa_gfx_memory_stats* out) {
     if (!out) {
@@ -631,6 +896,7 @@ void dsa_gfx_memory_process_forget(uint64_t puid) {
     std::lock_guard<std::mutex> lock(s_mutex);
     s_identities.erase(puid);
     s_costs.erase(puid);
+    s_pipeline_failures.forget(puid);
 }
 
 namespace {
@@ -924,9 +1190,14 @@ extern "C" DSA_GFX_EXPORT size_t dsa_gfx_describe_guest_allocations(char* out, s
             dsa::AllocationRecord record;
             record.bytes = entry.allocation.bytes;
             record.memoryType = entry.allocation.memory_type;
-            record.typeFlags = entry.allocation.memory_type < s_types.memoryTypeCount
-                                   ? s_types.memoryTypes[entry.allocation.memory_type].propertyFlags
-                                   : 0;
+            /* What the guest asked for: memory only the GPU sees reads as device-local, though
+             * the host type behind it is host visible. */
+            record.typeFlags =
+                entry.allocation.memory_type < s_types.memoryTypeCount
+                    ? dsa::guestTypeFlags(
+                          s_types.memoryTypes[entry.allocation.memory_type].propertyFlags,
+                          entry.allocation.why)
+                    : 0;
             record.dedicated = entry.allocation.dedicated;
             record.why = entry.allocation.why;
             const std::string age = dsa::ageText(now, entry.allocation.created_us);

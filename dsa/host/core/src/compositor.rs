@@ -18,7 +18,8 @@
 //! window's content in a resize, and its band's colour reaches them;
 //! [`early_frames`] keeps a task's first frames until its window host connects, and
 //! [`splash`] draws what a window shows before its first frame, [`boot_splash`] how the
-//! window shown while Android starts is sized and fades, and [`boot_animation`] what it shows;
+//! window shown while Android starts is sized and fades, [`boot_animation`] what it shows,
+//! and [`robot_head`] the robot head its title bar and its taskbar item carry;
 //! [`window_mode`] says whether a window fills its monitor or floats as picture-in-picture;
 //! the platform only carries it out.
 
@@ -43,6 +44,7 @@ pub mod program_exit;
 pub mod resize_latency;
 pub mod resize_pacing;
 pub mod resize_queue;
+pub mod robot_head;
 pub mod shown_windows;
 pub mod splash;
 pub mod surface_calls;
@@ -115,11 +117,19 @@ pub struct FakeRenderer {
     process_pipe_streams: AtomicUsize,
     active_streams: AtomicUsize,
     record: Mutex<Vec<GraphicsStreamKind>>,
+    /// Rung after each stream it served is recorded ([`FakeRenderer::ring_when_served`]).
+    served: crate::queue::Bells,
 }
 
 impl FakeRenderer {
     pub fn new() -> FakeRenderer {
         FakeRenderer::default()
+    }
+
+    /// Rings `bell` after each stream it serves is counted and recorded, so a test waits for
+    /// a stream rather than looking again on a timer.
+    pub fn ring_when_served(&self, bell: &crate::queue::Bell) {
+        self.served.add(bell.clone());
     }
 
     /// The number of command stream connections served.
@@ -166,6 +176,7 @@ impl GraphicsRenderer for FakeRenderer {
             .unwrap_or_else(|e| e.into_inner())
             .push(kind);
         self.active_streams.fetch_sub(1, Ordering::Relaxed);
+        self.served.ring();
         Ok(())
     }
 }

@@ -36,6 +36,7 @@ on:
   #     - "dsa/guest/power/**"
   #     - "dsa/guest/gnss/**"
   #     - "dsa/guest/bluetooth/**"
+  #     - "dsa/guest/channel_link/**"
   #     - "dsa/guest/aidl/**"
   #     - "dsa/guest/transport/**"
   #     - "dsa/guest/agent/**"
@@ -54,6 +55,7 @@ on:
   #     - "dsa/host/platform/linux/tests/resize.rs"
   #     - "dsa/host/platform/linux/tests/overlays.rs"
   #     - "dsa/host/platform/linux/tests/dns.rs"
+  #     - "dsa/host/platform/linux/tests/disk.rs"
   #     - "dsa/host/core/src/dns/**"
   #     - "dsa/host/platform/unix/src/dns_resolver.rs"
   #     - "dsa/host/platform/linux/tests/boot_check/**"
@@ -440,6 +442,7 @@ jobs:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
         run: bash dsa/guest/sensors/build.sh .scratch .scratch/build-sensors
 
+      # libm.so holds the arc tangent and arc sine of the legacy orientation's angles.
       - name: Verify the sensors HAL links only the platform's C libraries
         id: sensors-verify
         if: ${{ !cancelled() && steps.sensors.outcome == 'success' }}
@@ -448,7 +451,7 @@ jobs:
           readelf -h "$target" | grep -Fq "$GUEST_MACHINE"
           needed=$(readelf -d "$target" | sed -nE 's/.*NEEDED.*\[(.*)\]/\1/p' | sort | xargs)
           echo "needs: $needed"
-          test "$needed" = "libbinder_ndk.so libc.so libdl.so liblog.so"
+          test "$needed" = "libbinder_ndk.so libc.so libdl.so liblog.so libm.so"
 
       - name: Keep the sensors HAL
         if: ${{ !cancelled() && steps.sensors-verify.outcome == 'success' }}
@@ -670,8 +673,8 @@ jobs:
 
 
   # What the boot checks below run, built once on a runner of its own while the guest programs
-  # and the images are made: the VM programs (crosvm, passt and gfxstream's renderer), and the
-  # Linux host's programs with the five boot check binaries. The boot checks take them as
+  # and the images are made: the VM programs (crosvm and passt), and the Linux host's programs,
+  # dsa-gfx with gfxstream's renderer linked in, with the five boot check binaries. The boot checks take them as
   # artifacts and need no Rust build of their own.
   boot-checks:
     needs: approval
@@ -701,7 +704,6 @@ jobs:
           path: |
             .scratch/vm-programs/crosvm
             .scratch/vm-programs/passt
-            .scratch/vm-programs/libgfxstream_backend.so
           retention-days: 1
           if-no-files-found: error
 
@@ -718,12 +720,17 @@ jobs:
       # The checks start the host's programs by the paths Cargo built them at
       # (CARGO_BIN_EXE_<name>), so each program is listed with that path and put back there on
       # the runner that boots.
+      # gfxstream is linked into dsa-gfx from the static library build-vm-programs.sh made; the
+      # folder is in the environment of each cargo command only.
       - name: Build the widget boot check
         working-directory: dsa
         run: |
-          cargo test -p dsa-host-linux --test widgets --test system_screens --test media --test graphics --test resize --test dns --test overlays --no-run \
+          renderer="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream"
+          DSA_GFX_BACKEND_DIR="$renderer" cargo test -p dsa-host-linux --features gfxstream \
+            --test widgets --test system_screens --test media --test graphics --test resize --test dns --test disk --test overlays --no-run \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/boot-checks.json"
-          cargo build -p dsa-host-linux --bin dsa-compositor --message-format=json-render-diagnostics >> "$RUNNER_TEMP/boot-checks.json"
+          DSA_GFX_BACKEND_DIR="$renderer" cargo build -p dsa-host-linux --features gfxstream --bin dsa-compositor \
+            --message-format=json-render-diagnostics >> "$RUNNER_TEMP/boot-checks.json"
           out="$GITHUB_WORKSPACE/.scratch/boot-checks"
           mkdir -p "$out/tests" "$out/bin"
           jq -r 'select(.reason == "compiler-artifact" and .executable != null and (.target.kind | index("test")) and .profile.test)
@@ -736,7 +743,7 @@ jobs:
           while IFS=$'\t' read -r name executable; do
             cp "$executable" "$out/bin/$name"
           done < "$out/bin/programs.tsv"
-          for check in widgets system_screens media graphics resize overlays dns; do
+          for check in widgets system_screens media graphics resize overlays dns disk; do
             test -x "$out/tests/$check" || { echo "cargo built no $check boot check"; exit 1; }
           done
           for program in dsa-linux-hostd dsa-compositor dsa-devices dsa-gfx; do
@@ -1429,6 +1436,19 @@ jobs:
             logs: |
               /tmp/dns-test-*/*.log
               ~/.local/share/dsa/logs/android-console.log*
+          # /data in the host's room: with a Windows host's numbers, the small file system laid
+          # on a new disk shows the host volume, grows as writes and small files fill it and as
+          # an allocation outgrows it, keeps its reserved blocks, and stops every write at the
+          # room without a kernel error; a second boot without the numbers shows Android's own
+          # /data.
+          - check: Grow /data within the host's room on the booted image
+            test: disk
+            timeout: 35
+            keep: Keep the /data check's logs
+            artifact: data-check-logs
+            logs: |
+              /tmp/disk-test-*/*.log
+              ~/.local/share/dsa/logs/android-console.log*
           - check: Run the Vulkan CTS subset and the graphics test apps on the booted image
             test: graphics
             timeout: 28
@@ -1438,6 +1458,7 @@ jobs:
               /tmp/graphics-test-*/cts/
               /tmp/graphics-test-*/*.png
               /tmp/graphics-test-*/*.log
+              /tmp/graphics-test-*/vkjson.json
           # Settings resized at sizes across Android's size classes while a host accessibility
           # client watches it, as on a desktop: each new size must reach the agent at once and
           # its frame must come within the runner's budget.
@@ -1515,7 +1536,7 @@ jobs:
       - name: Install the VM programs as the package does
         run: |
           sudo install -d /usr/lib/dsa/bin
-          sudo install -m 0755 .scratch/vm-programs/crosvm .scratch/vm-programs/passt .scratch/vm-programs/libgfxstream_backend.so /usr/lib/dsa/bin/
+          sudo install -m 0755 .scratch/vm-programs/crosvm .scratch/vm-programs/passt /usr/lib/dsa/bin/
           sudo install -m 0644 dsa/host/platform/linux/packaging/apparmor/dsa-vm /etc/apparmor.d/dsa-vm
           sudo apparmor_parser -r -W /etc/apparmor.d/dsa-vm
           echo "DSA_CROSVM=/usr/lib/dsa/bin/crosvm" >> "$GITHUB_ENV"
@@ -1650,7 +1671,6 @@ jobs:
           sudo mkdir -p "$XDG_RUNTIME_DIR"
           sudo chown "$(id -u):$(id -g)" "$XDG_RUNTIME_DIR"
           chmod 0700 "$XDG_RUNTIME_DIR"
-          export GFXSTREAM_BACKEND_PATH=/usr/lib/dsa/bin/libgfxstream_backend.so
           # A session bus at the place a desktop has it.
           dbus-daemon --session --address="unix:path=$XDG_RUNTIME_DIR/bus" --fork
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"

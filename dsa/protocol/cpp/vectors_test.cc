@@ -396,6 +396,20 @@ std::map<std::string, v1::Envelope> Cases() {
     region->set_start(0);
     region->set_end(1);
   }
+  {
+    v1::PointerCapture* capture = cases["pointer_capture"].mutable_pointer_capture();
+    capture->set_task_id(42);
+    capture->set_captured(true);
+  }
+  cases["pointer_capture_released"].mutable_pointer_capture()->set_task_id(42);
+  {
+    v1::CapturedPointer* captured = cases["captured_pointer"].mutable_captured_pointer();
+    captured->set_task_id(42);
+    captured->set_dx(1.5f);
+    captured->set_dy(-2.0f);
+    captured->set_buttons(1);
+    captured->set_scroll_y(0.5f);
+  }
   cases["screen_state_off"].mutable_screen_state()->set_on(false);
   cases["screen_state_on"].mutable_screen_state()->set_on(true);
   {
@@ -566,6 +580,8 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   cases["device_idle"].mutable_device_idle()->set_idle(true);
   cases["device_port_listening"].mutable_device_port_listening()->set_port(5572);
+  cases["power_off"].mutable_power_off();
+  cases["power_off_at_once"].mutable_power_off()->set_at_once(true);
   cases["clipboard_text"].mutable_clipboard_text()->set_text("hello \xec\x95\x88\xeb\x85\x95");
   cases["clipboard_sharing_off"].mutable_clipboard_sharing()->set_on(false);
   {
@@ -691,15 +707,17 @@ std::map<std::string, v1::Envelope> Cases() {
     v1::GuestDiskSpace* space = cases["guest_disk_space"].mutable_guest_disk_space();
     space->set_total_bytes(1ULL << 40);
     space->set_free_bytes(500ULL << 30);
-    space->set_reserve_bytes(200ULL << 30);
     space->set_unwritten_bytes(64ULL << 20);
+    space->set_used_bytes(12ULL << 30);
   }
   cases["guest_disk_space_error"].mutable_guest_disk_space()->set_error(
       "/data could not be read: Permission denied");
   {
-    v1::GuestDiskReserve* reserve = cases["guest_disk_reserve"].mutable_guest_disk_reserve();
-    reserve->set_reserve_bytes(200ULL << 30);
-    reserve->set_data_partition_bytes((1ULL << 40) + (4ULL << 20));
+    v1::GuestDiskRoom* room = cases["guest_disk_room"].mutable_guest_disk_room();
+    room->set_volume_bytes(1ULL << 40);
+    room->set_room_bytes(300ULL << 30);
+    room->set_grow_below_bytes(4ULL << 30);
+    room->set_grow_step_bytes(64ULL << 30);
   }
   cases["clock_probe"].mutable_clock_probe()->set_host_sent_ns(1234567890123ULL);
   {

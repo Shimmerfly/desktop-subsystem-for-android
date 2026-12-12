@@ -41,10 +41,11 @@ use dsa_protocol::renderer::types::{
 use dsa_protocol::renderer::{
     decode_body, local_hello, renderer_connect, send_on, window_manager_accept,
 };
-use dsa_transport::{Connection, FrameSender, TransportError};
+use dsa_transport::{Closer, Connection, FrameSender, Stop as StopSignal, TransportError};
 
 use crate::android_presence::SharedPresence;
 use crate::memory::{floor_line, mib, FloorMemory, HeldMemory, RendererMemory};
+use crate::queue::Bell;
 
 /// The renderer's program name, without the platform's extension.
 pub const RENDERER_PROGRAM: &str = "dsa-gfx";
@@ -726,18 +727,81 @@ pub trait RendererHandler: Send + Sync {
     fn start_failed(&self) {}
 }
 
-/// Waits up to `limit` for `stop`, in small steps. True when it was set.
-fn sleep_unless(stop: &AtomicBool, limit: Duration) -> bool {
-    let deadline = Instant::now() + limit;
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return true;
+/// What wakes the supervisor: one bell for its whole life, rung when the window manager stops,
+/// when whether the renderer is wanted may have changed, and when a renderer's connection
+/// ended. Nothing else wakes it, and it never looks on a timer.
+struct Wakes<'a> {
+    bell: Bell,
+    stop: &'a StopSignal,
+    wanted: &'a dyn RendererWanted,
+}
+
+impl Wakes<'_> {
+    fn stopping(&self) -> bool {
+        self.stop.is_stopped()
+    }
+
+    /// Sleeps until `deadline` (at most), the stop, or a change of whether the renderer is
+    /// wanted; true when the stop came.
+    fn sleep_until(&self, seen: &mut u64, deadline: Instant) -> bool {
+        loop {
+            if self.stopping() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            self.bell.wait_until(seen, Some(deadline));
         }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return false;
+    }
+
+    /// Sleeps until the renderer is wanted, or the stop; true when the stop came.
+    fn sleep_until_wanted(&self, seen: &mut u64) -> bool {
+        loop {
+            if self.stopping() {
+                return true;
+            }
+            if self.wanted.wanted() {
+                return false;
+            }
+            self.bell.wait_until(seen, self.wanted.changes_at());
         }
-        thread::sleep(left.min(Duration::from_millis(50)));
+    }
+}
+
+/// Whether the renderer should run, and when that may change: the supervisor sleeps until
+/// it rings or until [`changes_at`](RendererWanted::changes_at), and never looks on a timer.
+pub trait RendererWanted: Send + Sync {
+    /// Whether the renderer should run now.
+    fn wanted(&self) -> bool;
+    /// When [`wanted`](RendererWanted::wanted) may change with nothing ringing (the end of a
+    /// linger); `None` when only a ring changes it.
+    fn changes_at(&self) -> Option<Instant> {
+        None
+    }
+    /// Rings `bell` each time [`wanted`](RendererWanted::wanted) may have changed. A closed
+    /// bell is let go.
+    fn ring_on_want_change(&self, _bell: &Bell) {}
+}
+
+/// A renderer that is always wanted: [`supervise`].
+struct Always;
+
+impl RendererWanted for Always {
+    fn wanted(&self) -> bool {
+        true
+    }
+}
+
+impl RendererWanted for SharedPresence {
+    fn wanted(&self) -> bool {
+        self.renderer_wanted()
+    }
+    fn changes_at(&self) -> Option<Instant> {
+        self.wanted_changes_at()
+    }
+    fn ring_on_want_change(&self, bell: &Bell) {
+        self.ring_on_change(bell);
     }
 }
 
@@ -773,59 +837,132 @@ enum Ending {
     Ended,
 }
 
-/// Whether the renderer is wanted now; [`supervise`] wants it always.
-pub type Wanted<'a> = &'a (dyn Fn() -> bool + Sync);
+/// What a renderer's watch shares with the thread that reads the renderer's messages: the link
+/// once the renderer started, whether the watch asked the renderer to stop, and whether the
+/// reading ended.
+#[derive(Default)]
+struct LifeShared {
+    link: Mutex<Option<RendererLink>>,
+    asked_to_stop: AtomicBool,
+    ended: AtomicBool,
+}
 
-/// Runs one started renderer: the handshake, `Start`, and its messages until it ends.
+/// Watches one renderer's life on a thread of its own, which sleeps on the supervisor's bell:
+/// when the window manager stops or the renderer is no longer wanted, it tells the renderer to
+/// stop, and the renderer ending its connection ends the read that waits for it. A renderer
+/// that does not end within [`STOP_GRACE`], or that has not started yet, has its connection
+/// closed instead. The thread that reads the renderer's messages so waits with no time limit.
+fn watch_life(wakes: &Wakes<'_>, shared: &LifeShared, closer: Option<Closer>) {
+    let mut seen = 0;
+    loop {
+        if shared.ended.load(Ordering::SeqCst) {
+            return;
+        }
+        if wakes.stopping() || !wakes.wanted.wanted() {
+            break;
+        }
+        wakes.bell.wait_until(&mut seen, wakes.wanted.changes_at());
+    }
+    shared.asked_to_stop.store(true, Ordering::SeqCst);
+    let link = shared
+        .link
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let told = link.is_some_and(|link| link.send(Body::Stop(Stop {})));
+    if told {
+        let deadline = Instant::now() + STOP_GRACE;
+        while !shared.ended.load(Ordering::SeqCst) && Instant::now() < deadline {
+            wakes.bell.wait_until(&mut seen, Some(deadline));
+        }
+    }
+    if !shared.ended.load(Ordering::SeqCst) {
+        if let Some(closer) = closer {
+            closer.close();
+        }
+    }
+}
+
+/// Runs one started renderer: the handshake, `Start`, and its messages until it ends. The
+/// thread waits for each message with no time limit; the renderer's watch ([`watch_life`])
+/// ends the wait when the renderer should stop.
 fn run_one(
     launched: &mut Launched,
     handler: &dyn RendererHandler,
     build: &str,
-    stop: &AtomicBool,
-    wanted: Wanted<'_>,
+    wakes: &Wakes<'_>,
     backoff: &mut RestartBackoff,
 ) -> Result<Ending, String> {
+    let shared = LifeShared::default();
+    let closer = launched.connection.closer().ok();
+    thread::scope(|scope| {
+        let watched = &shared;
+        let watch = thread::Builder::new()
+            .name("dsa-wm-renderer-watch".into())
+            .spawn_scoped(scope, move || watch_life(wakes, watched, closer));
+        if let Err(why) = &watch {
+            handler.log(&format!(
+                "the graphics renderer's stop cannot be watched ({why}); it is stopped when it \
+                 ends by itself"
+            ));
+        }
+        let outcome = serve_one(launched, handler, build, wakes, &shared, backoff);
+        shared.ended.store(true, Ordering::SeqCst);
+        wakes.bell.ring();
+        outcome
+    })
+}
+
+/// [`run_one`]'s reading of the renderer's messages, on the supervisor's thread.
+fn serve_one(
+    launched: &mut Launched,
+    handler: &dyn RendererHandler,
+    build: &str,
+    wakes: &Wakes<'_>,
+    shared: &LifeShared,
+    backoff: &mut RestartBackoff,
+) -> Result<Ending, String> {
+    let ending = |shared: &LifeShared| {
+        if wakes.stopping() {
+            Ending::Stopping
+        } else if !wakes.wanted.wanted() || shared.asked_to_stop.load(Ordering::SeqCst) {
+            Ending::Unwanted
+        } else {
+            Ending::Ended
+        }
+    };
     let connection = &mut launched.connection;
-    window_manager_accept(
+    let process = &mut launched.process;
+    let started = window_manager_accept(
         &mut **connection,
         &local_hello(Role::WindowManager, build),
         HELLO_TIMEOUT,
     )
-    .map_err(|e| e.to_string())?;
-    send(&mut **connection, Body::Start(handler.start())).map_err(|e| e.to_string())?;
-    let started = wait_started(
-        &mut **connection,
-        &mut *launched.process,
-        handler,
-        stop,
-        wanted,
-    )?;
-    let Some(started) = started else {
-        return Ok(if stop.load(Ordering::Relaxed) {
-            Ending::Stopping
-        } else {
-            Ending::Unwanted
-        });
+    .map_err(|e| e.to_string())
+    .and_then(|_| send(&mut **connection, Body::Start(handler.start())).map_err(|e| e.to_string()))
+    .and_then(|_| wait_started(&mut **connection, &mut **process, handler));
+    let started = match started {
+        Ok(started) => started,
+        // A start the watch cut short, because the window manager stops or Android stopped.
+        Err(_) if shared.asked_to_stop.load(Ordering::SeqCst) => {
+            return Ok(ending(shared));
+        }
+        Err(why) => return Err(why),
     };
     if !started.error.is_empty() {
         return Err(format!("it could not start: {}", started.error));
     }
     backoff.started(Instant::now());
     let link = RendererLink::new(connection.try_clone_sender(), launched.process.id());
+    *shared.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(link.clone());
+    // A stop that came while the renderer started is passed on now.
+    wakes.bell.ring();
     handler.connected(&started, &link);
     if launched.process.adopted() {
         handler.log(&adopted_line(launched.process.id()));
     }
-    let ending = loop {
-        if stop.load(Ordering::Relaxed) {
-            link.send(Body::Stop(Stop {}));
-            break Ending::Stopping;
-        }
-        if !wanted() {
-            link.send(Body::Stop(Stop {}));
-            break Ending::Unwanted;
-        }
-        match connection.recv(Some(Duration::from_millis(100))) {
+    loop {
+        match connection.recv(None) {
             Ok(frame) => match decode_body(&frame) {
                 Ok(body) => {
                     // A failure in the platform's part must not end the supervision; the
@@ -842,17 +979,17 @@ fn run_one(
                         "the graphics renderer sent something that is not a message ({why}); \
                          it is ended"
                     ));
-                    break Ending::Ended;
+                    break;
                 }
             },
-            Err(TransportError::Timeout) => {
-                if launched.process.exited().is_some() {
-                    break Ending::Ended;
-                }
-            }
-            Err(_) => break Ending::Ended,
+            // A wait with no time limit does not time out; a transport that says so anyway is
+            // read again.
+            Err(TransportError::Timeout) => {}
+            Err(_) => break,
         }
-    };
+    }
+    let ending = ending(shared);
+    *shared.link.lock().unwrap_or_else(|e| e.into_inner()) = None;
     link.close();
     handler.disconnected();
     Ok(ending)
@@ -862,29 +999,26 @@ fn send(connection: &mut dyn Connection, body: Body) -> Result<(), TransportErro
     dsa_protocol::renderer::send(connection, body)
 }
 
-/// Waits for the renderer's `Started`. `None` when the window manager is stopping, or the
-/// renderer is no longer wanted.
+/// Waits for the renderer's `Started`, up to [`START_TIMEOUT`], in one wait: log lines that come
+/// meanwhile are passed on. The renderer ending, or its watch closing the connection (the window
+/// manager stops, or Android stopped), ends the wait at once.
 fn wait_started(
     connection: &mut dyn Connection,
     child: &mut dyn RendererChild,
     handler: &dyn RendererHandler,
-    stop: &AtomicBool,
-    wanted: Wanted<'_>,
-) -> Result<Option<Started>, String> {
+) -> Result<Started, String> {
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
-        if stop.load(Ordering::Relaxed) || !wanted() {
-            return Ok(None);
-        }
-        if Instant::now() >= deadline {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
             return Err(format!(
                 "it did not start within {} s",
                 START_TIMEOUT.as_secs()
             ));
         }
-        match connection.recv(Some(Duration::from_millis(200))) {
+        match connection.recv(Some(left)) {
             Ok(frame) => match decode_body(&frame) {
-                Ok(Body::Started(started)) => return Ok(Some(started)),
+                Ok(Body::Started(started)) => return Ok(started),
                 // Log lines may come while gfxstream starts; anything else is out of order.
                 Ok(body @ (Body::RendererLog(_) | Body::Note(_))) => {
                     handler.message(body, &RendererLink::detached());
@@ -892,49 +1026,66 @@ fn wait_started(
                 Ok(_) => return Err("it sent another message before Started".into()),
                 Err(why) => return Err(format!("it sent something that is not a message: {why}")),
             },
-            Err(TransportError::Timeout) => {
-                if child.exited().is_some() {
-                    return Err("it ended while it started".into());
-                }
+            Err(TransportError::Timeout) => {}
+            Err(_) if child.exited().is_some() => {
+                return Err("it ended while it started".into());
             }
             Err(error) => return Err(format!("its connection broke while it started: {error}")),
         }
     }
 }
 
-/// Keeps a renderer running until `stop` is set: starts it through `launcher`, hands it to
-/// `handler`, and starts it again whenever it ends, logging why. Returns once `stop` is set
-/// and the renderer has ended.
+/// Keeps a renderer running until `stop` comes: starts it through `launcher`, hands it to
+/// `handler`, and starts it again whenever it ends, logging why. Returns once `stop` came and
+/// the renderer has ended.
 pub fn supervise(
     launcher: &mut dyn RendererLauncher,
     handler: &dyn RendererHandler,
     build: &str,
-    stop: &AtomicBool,
+    stop: &StopSignal,
 ) {
-    supervise_while(launcher, handler, build, stop, &|| true)
+    supervise_while(launcher, handler, build, stop, &Always)
 }
-
-/// How often a supervisor without a renderer looks whether one is wanted again.
-const WANTED_POLL: Duration = Duration::from_millis(50);
 
 /// [`supervise`], with the renderer running only while `wanted` says so: while it does not,
 /// no renderer process runs; when it does again, one is started at once. A window manager
-/// passes what its [`SharedPresence`](crate::android_presence::SharedPresence) says, so the
-/// renderer runs only while Android does.
+/// passes its [`SharedPresence`](crate::android_presence::SharedPresence), so the renderer
+/// runs only while Android does.
+///
+/// The thread sleeps between events: the stop, a change of `wanted` (and the moment it says it
+/// changes by itself), a renderer's message or the end of its connection, and the end of a
+/// wait before a restart. Nothing wakes it on a timer.
 pub fn supervise_while(
     launcher: &mut dyn RendererLauncher,
     handler: &dyn RendererHandler,
     build: &str,
-    stop: &AtomicBool,
-    wanted: Wanted<'_>,
+    stop: &StopSignal,
+    wanted: &dyn RendererWanted,
 ) {
+    let wakes = Wakes {
+        bell: Bell::new(),
+        stop,
+        wanted,
+    };
+    wanted.ring_on_want_change(&wakes.bell);
+    let ringer = wakes.bell.clone();
+    let _ringing = stop.close_on_stop(Closer::new(move || ringer.ring()));
+    supervise_with(launcher, handler, build, &wakes);
+    // Whoever rings the bell lets it go.
+    wakes.bell.close();
+}
+
+fn supervise_with(
+    launcher: &mut dyn RendererLauncher,
+    handler: &dyn RendererHandler,
+    build: &str,
+    wakes: &Wakes<'_>,
+) {
+    let mut seen = 0;
     let mut backoff = RestartBackoff::new();
-    while !stop.load(Ordering::Relaxed) {
-        if !wanted() {
-            if sleep_unless(stop, WANTED_POLL) {
-                return;
-            }
-            continue;
+    while !wakes.stopping() {
+        if wakes.sleep_until_wanted(&mut seen) {
+            return;
         }
         let mut launched = match launcher.launch() {
             Ok(launched) => launched,
@@ -946,14 +1097,14 @@ pub fn supervise_while(
                      trying again in {:.1} s",
                     wait.as_secs_f64()
                 ));
-                if sleep_unless(stop, wait.max(RestartBackoff::FIRST)) {
+                if wakes.sleep_until(&mut seen, Instant::now() + wait.max(RestartBackoff::FIRST)) {
                     return;
                 }
                 continue;
             }
         };
         let process_id = launched.process.id();
-        let outcome = run_one(&mut launched, handler, build, stop, wanted, &mut backoff);
+        let outcome = run_one(&mut launched, handler, build, wakes, &mut backoff);
         if matches!(outcome, Ok(Ending::Unwanted)) {
             launched.connection.close();
             let reason = reap(&mut *launched.process, STOP_GRACE);
@@ -965,8 +1116,7 @@ pub fn supervise_while(
             backoff = RestartBackoff::new();
             continue;
         }
-        let stopping = matches!(outcome, Ok(Ending::Stopping));
-        if stopping {
+        if matches!(outcome, Ok(Ending::Stopping)) {
             launched.connection.close();
             let reason = reap(&mut *launched.process, STOP_GRACE);
             handler.log(&format!(
@@ -990,18 +1140,18 @@ pub fn supervise_while(
         };
         let wait = backoff.ended(Instant::now());
         handler.log(&restart_line(process_id, &reason, wait, backoff.restarts()));
-        if sleep_unless(stop, wait) {
+        if wakes.sleep_until(&mut seen, Instant::now() + wait) {
             return;
         }
     }
 }
 
-/// Runs [`supervise`] on a thread of its own, which ends after `stop` is set.
+/// Runs [`supervise`] on a thread of its own, which ends after `stop` comes.
 pub fn spawn_supervisor(
     mut launcher: Box<dyn RendererLauncher>,
     handler: Arc<dyn RendererHandler>,
     build: String,
-    stop: Arc<AtomicBool>,
+    stop: StopSignal,
 ) -> std::io::Result<thread::JoinHandle<()>> {
     thread::Builder::new()
         .name("dsa-wm-renderer".into())
@@ -1038,7 +1188,7 @@ impl RendererHandler for EndsProbe {
 }
 
 /// Runs [`supervise_while`] on a thread of its own, with the renderer running only while
-/// `presence` says Android runs; the thread ends after `stop` is set. The first renderer
+/// `presence` says Android runs; the thread ends after `stop` comes. The first renderer
 /// starts at once whatever Android's state (a probe): the window manager learns which GPU
 /// and which Vulkan it has, and the service whether Android would have anything to draw on,
 /// before anything asks; while Android is stopped it ends as soon as it has started.
@@ -1046,7 +1196,7 @@ pub fn spawn_supervisor_for(
     mut launcher: Box<dyn RendererLauncher>,
     handler: Arc<dyn RendererHandler>,
     build: String,
-    stop: Arc<AtomicBool>,
+    stop: StopSignal,
     presence: Arc<SharedPresence>,
 ) -> std::io::Result<thread::JoinHandle<()>> {
     presence.probe();
@@ -1056,10 +1206,7 @@ pub fn spawn_supervisor_for(
     };
     thread::Builder::new()
         .name("dsa-wm-renderer".into())
-        .spawn(move || {
-            let wanted = move || presence.renderer_wanted();
-            supervise_while(&mut *launcher, &handler, &build, &stop, &wanted)
-        })
+        .spawn(move || supervise_while(&mut *launcher, &handler, &build, &stop, &*presence))
 }
 
 /// How many textures one display keeps on each side: a display may take turns between two
@@ -1269,6 +1416,10 @@ pub struct WindowManagerLink {
     targets: Pending<Target>,
     gone: AtomicBool,
     ended: AtomicBool,
+    /// Set when the renderer's device state or the link changed since the thread that tells
+    /// the window manager last looked; that thread sleeps on `device_wake` until it is.
+    device_changed: Mutex<bool>,
+    device_wake: Condvar,
 }
 
 impl WindowManagerLink {
@@ -1279,7 +1430,37 @@ impl WindowManagerLink {
             targets: Pending::new(),
             gone: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            device_changed: Mutex::new(false),
+            device_wake: Condvar::new(),
         })
+    }
+
+    /// The renderer's device was found lost or made again: wakes the thread
+    /// [`follow_device_state`] started, which tells the window manager. Cheap and never
+    /// blocks for long, so the renderer calls it on the thread that changed the counts.
+    pub fn device_changed(&self) {
+        let mut changed = self
+            .device_changed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *changed = true;
+        self.device_wake.notify_all();
+    }
+
+    /// Sleeps until [`device_changed`](Self::device_changed) is called, or the link is
+    /// attached or closed, with no time limit: nothing else wakes the thread.
+    fn wait_device_change(&self) {
+        let mut changed = self
+            .device_changed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        while !*changed {
+            changed = self
+                .device_wake
+                .wait(changed)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        *changed = false;
     }
 
     /// The window manager's connection broke: nothing waits for it, and nothing is sent, until
@@ -1300,6 +1481,9 @@ impl WindowManagerLink {
         *current = sender;
         self.targets.reopen();
         self.gone.store(false, Ordering::Relaxed);
+        drop(current);
+        // A change while no window manager was connected goes to this one.
+        self.device_changed();
     }
 
     /// Sends `body`. False when the window manager is gone.
@@ -1375,6 +1559,8 @@ impl WindowManagerLink {
         self.ended.store(true, Ordering::Relaxed);
         self.gone.store(true, Ordering::Relaxed);
         self.targets.close();
+        // The device state's thread ends.
+        self.device_changed();
     }
 
     /// Whether no window manager is connected now.
@@ -1468,11 +1654,6 @@ pub fn adopted_line(process_id: u32) -> String {
          their text, images and icons"
     )
 }
-
-/// How often the renderer process looks whether its Vulkan device was lost or made again.
-/// Reading the two counts costs two atomic loads, and the window manager hears of a GPU reset
-/// within this of the renderer finding it.
-pub const DEVICE_STATE_POLL: Duration = Duration::from_millis(50);
 
 /// Which guest VM a renderer serves, and whether it should end because that VM is gone.
 ///
@@ -1616,27 +1797,43 @@ pub fn device_resets(state: &DeviceState) -> u64 {
 }
 
 /// Tells the window manager on `link` of the renderer's device, as `read` gives its counts
-/// (losses, then generation), every [`DEVICE_STATE_POLL`] until the link ends. A change while
-/// no window manager is connected is told to the one that takes the renderer over.
+/// (losses, then generation), each time the renderer says they changed, until the link ends. A
+/// change while no window manager is connected is told to the one that takes the renderer
+/// over.
+///
+/// `listen` hands the renderer the call it makes when it finds its device lost or has made it
+/// again ([`WindowManagerLink::device_changed`]); it returns false when the renderer cannot
+/// say, and then no thread is started. The thread sleeps until such a call, an attach or the
+/// end of the link: a renderer whose device stays as it is never wakes it.
 pub fn follow_device_state(
     link: Arc<WindowManagerLink>,
     read: Box<dyn Fn() -> (u64, u64) + Send>,
+    listen: impl FnOnce(Box<dyn Fn() + Send + Sync>) -> bool,
 ) -> std::io::Result<thread::JoinHandle<()>> {
+    let woken = Arc::clone(&link);
+    if !listen(Box::new(move || woken.device_changed())) {
+        // Nothing would ever wake a thread for a change, so none is started.
+        return Err(std::io::Error::other(
+            "the renderer cannot say when its device is lost or made again",
+        ));
+    }
+    // A call that comes before the thread first sleeps is kept in the link, not lost.
+    let looking = link;
     thread::Builder::new()
         .name("dsa-gfx-device-state".into())
         .spawn(move || {
             let mut watch = DeviceWatch::new();
-            while !link.is_ended() {
-                if !link.is_gone() {
+            while !looking.is_ended() {
+                if !looking.is_gone() {
                     let (losses, generation) = read();
                     if let Some(state) = watch.look(losses, generation) {
-                        if !link.send(Body::DeviceState(state)) {
+                        if !looking.send(Body::DeviceState(state)) {
                             // Not heard: told again once a window manager is back.
                             watch = DeviceWatch::new();
                         }
                     }
                 }
-                thread::sleep(DEVICE_STATE_POLL);
+                looking.wait_device_change();
             }
         })
 }
@@ -1745,11 +1942,98 @@ mod tests {
         );
     }
 
+    /// The call the renderer is handed.
+    type Changed = Box<dyn Fn() + Send + Sync>;
+
+    /// Sends every frame on to the test.
+    struct ToTest(std::sync::mpsc::Sender<Vec<u8>>);
+
+    impl dsa_transport::FrameSender for ToTest {
+        fn send(&mut self, frame: &[u8]) -> Result<(), dsa_transport::TransportError> {
+            self.0
+                .send(frame.to_vec())
+                .map_err(|_| dsa_transport::TransportError::Closed)
+        }
+    }
+
     #[test]
-    fn nfr5_the_device_state_is_looked_at_well_within_androids_input_timeout() {
+    fn nfr5_the_device_state_is_told_the_moment_the_renderer_says_it_changed() {
         // Android ends an app whose input goes unanswered for five seconds; the window
-        // manager must know of the reset long before.
-        assert!(DEVICE_STATE_POLL <= Duration::from_millis(100));
+        // manager must know of the reset long before, so the renderer's own call sends it.
+        let (frames, sent) = std::sync::mpsc::channel();
+        let link = WindowManagerLink::new(Box::new(ToTest(frames)));
+        let counts = Arc::new(Mutex::new((0u64, 0u64)));
+        let read_counts = Arc::clone(&counts);
+        let heard: Arc<Mutex<Option<Changed>>> = Arc::new(Mutex::new(None));
+        let listener = Arc::clone(&heard);
+        let thread = follow_device_state(
+            Arc::clone(&link),
+            Box::new(move || *read_counts.lock().unwrap()),
+            move |changed| {
+                *listener.lock().unwrap() = Some(changed);
+                true
+            },
+        )
+        .expect("the thread starts");
+        *counts.lock().unwrap() = (1, 0);
+        (heard
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("the renderer was given the call"))();
+        let frame = sent
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the loss is told");
+        match decode_body(&frame) {
+            Ok(Body::DeviceState(state)) => assert_eq!((state.losses, state.generation), (1, 0)),
+            other => panic!("expected the device state, got {other:?}"),
+        }
+        link.close();
+        thread.join().expect("the thread ends with the link");
+    }
+
+    #[test]
+    fn nfr3_the_device_state_thread_reads_nothing_until_the_renderer_calls() {
+        // A quiet renderer's device-state thread sleeps: it reads the counts once when it
+        // starts and then only when woken.
+        let (frames, _sent) = std::sync::mpsc::channel();
+        let link = WindowManagerLink::new(Box::new(ToTest(frames)));
+        let reads = Arc::new(AtomicU64::new(0));
+        let counted = Arc::clone(&reads);
+        let thread = follow_device_state(
+            Arc::clone(&link),
+            Box::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                (0, 0)
+            }),
+            |_| true,
+        )
+        .expect("the thread starts");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while reads.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        let first = reads.load(Ordering::SeqCst);
+        assert_eq!(first, 1, "the counts are read once at the start");
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "nothing woke the thread");
+        link.device_changed();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while reads.load(Ordering::SeqCst) == 1 && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "one call, one look");
+        link.close();
+        thread.join().expect("the thread ends with the link");
+    }
+
+    #[test]
+    fn nfr5_a_renderer_that_cannot_say_starts_no_device_state_thread_for_nothing() {
+        let (frames, _sent) = std::sync::mpsc::channel();
+        let link = WindowManagerLink::new(Box::new(ToTest(frames)));
+        let refused = follow_device_state(Arc::clone(&link), Box::new(|| (0, 0)), |_| false);
+        assert!(refused.is_err());
+        link.close();
     }
 
     #[test]

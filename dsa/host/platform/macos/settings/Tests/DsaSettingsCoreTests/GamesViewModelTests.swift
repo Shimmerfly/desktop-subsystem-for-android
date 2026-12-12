@@ -313,6 +313,28 @@ final class GamesViewModelTests: XCTestCase {
         XCTAssertNil(vm.error)
     }
 
+    func test_fr44_a_mouse_view_is_listed_with_its_shortcut_and_sensitivity() async throws {
+        let controls = #"{"kind":"tap","label":"Space"},{"kind":"mouse-view","label":"⇧⌘M","sensitivity":1.5}"#
+        let cli = FakeCli()
+        cli.answer("keymap list --json", maps(map("com.example.shooter", "Shooter", on: true, controls: controls)))
+        let vm = model(cli, text: try LanguageText("en"))
+        await vm.refresh()
+        XCTAssertEqual(vm.keyMaps[0].detail, "2 controls: Space, Mouse view (⇧⌘M, sensitivity ×1.5)")
+        XCTAssertEqual(KeyMapControl(kind: "mouse-view", label: "", sensitivity: 0.25).sensitivityText, "0.25")
+        XCTAssertEqual(KeyMapControl(kind: "mouse-view", label: "", sensitivity: 2).sensitivityText, "2")
+    }
+
+    func test_fr44_a_left_button_control_says_it_works_with_the_mouse_view() async throws {
+        let controls = #"{"kind":"repeat","label":"LMB","mouse_button":1},{"kind":"tap","label":"RMB","mouse_button":2},"#
+            + #"{"kind":"mouse-view","label":"⇧⌘M","sensitivity":1}"#
+        let cli = FakeCli()
+        cli.answer("keymap list --json", maps(map("com.example.shooter", "Shooter", on: true, controls: controls)))
+        let vm = model(cli, text: try LanguageText("en"))
+        await vm.refresh()
+        XCTAssertEqual(vm.keyMaps[0].detail,
+                       "3 controls: LMB (only while the mouse view is on), RMB, Mouse view (⇧⌘M, sensitivity ×1)")
+    }
+
     func test_fr44_key_maps_are_imported_exported_and_deleted_through_dsa_keymap() async {
         let file = "/Users/me/Documents/com.example.chess.keymap.json"
         let cli = FakeCli()
@@ -333,6 +355,24 @@ final class GamesViewModelTests: XCTestCase {
         await vm.deleteKeyMap("com.example.chess")
         XCTAssertTrue(cli.called("keymap delete com.example.chess --json"))
         XCTAssertTrue(vm.hasNoKeyMaps)
+    }
+
+    func test_fr44_an_import_that_left_out_controls_without_a_key_says_how_many() async throws {
+        let cli = FakeCli()
+        cli.answer("keymap list --json", maps())
+        let chess = map("com.example.chess", "Chess", on: true, controls: chessControls)
+        cli.answer("keymap import /Users/me/old.json --json", #"{"maps":["# + chess + #"],"left_out":2}"#)
+        cli.answer("keymap import /Users/me/chess.json --json", #"{"maps":["# + chess + #"],"left_out":0}"#)
+        let vm = model(cli, text: try LanguageText("en"))
+        await vm.refresh()
+        XCTAssertNil(vm.keyMapNotice)
+        await vm.importKeyMap("/Users/me/old.json")
+        XCTAssertNil(vm.error)
+        XCTAssertEqual(vm.keyMaps.map(\.package), ["com.example.chess"])
+        XCTAssertEqual(vm.keyMapNotice, "Left out 2 controls with no key or mouse button, which would do nothing.")
+        // The next import that leaves out nothing takes the notice away.
+        await vm.importKeyMap("/Users/me/chess.json")
+        XCTAssertNil(vm.keyMapNotice)
     }
 
     func test_fr44_a_refused_import_shows_why_and_keeps_the_maps() async {

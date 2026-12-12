@@ -22,7 +22,25 @@ class FakeBackgroundProcesses : BackgroundProcesses {
     var readable = true
     var playing: Set<String>? = emptySet()
 
+    /** Whether the activity manager's changes can be followed, and who follows them. */
+    var followable = true
+    private var follower: ((Int) -> Unit)? = null
+
+    /** How many times the processes were listed: one for each look. */
+    var lists = 0
+
     override fun playingPackages(): Set<String>? = playing
+
+    override fun follow(changed: (uid: Int) -> Unit): Boolean {
+        if (!followable) return false
+        follower = changed
+        return true
+    }
+
+    /** The activity manager says [uid]'s processes changed. */
+    fun changed(uid: Int) {
+        follower?.invoke(uid)
+    }
 
     fun score(process: AppProcess): Int = scores[process.pid] ?: when {
         process.persistent -> -800
@@ -31,7 +49,10 @@ class FakeBackgroundProcesses : BackgroundProcesses {
         else -> 100
     }
 
-    override fun running(): List<AppProcess> = processes.toList()
+    override fun running(): List<AppProcess> {
+        lists++
+        return processes.toList()
+    }
 
     override fun records(): List<ProcessRecord>? = if (!readable) {
         null
@@ -262,7 +283,7 @@ class CachedProcessesTest {
         assertEquals(setOf("com.apkpure.aegon", "com.android.webview:webview_service"), names())
         // Kept processes are looked at again later, not on every look.
         val kept = log.lines.count { it.startsWith("info: kept cached com.android.webview:webview_service") }
-        scheduler.advance(CachedProcesses.INTERVAL_MILLIS)
+        scheduler.advance(CachedProcesses.FALLBACK_INTERVAL_MILLIS)
         policy.check()
         assertEquals(kept, log.lines.count { it.startsWith("info: kept cached com.android.webview:webview_service") })
     }
@@ -336,13 +357,125 @@ class CachedProcessesTest {
     }
 
     @Test
-    fun nfr2_the_policy_looks_at_the_processes_periodically_once_boot_settled() {
+    fun nfr2_without_the_activity_managers_changes_the_policy_looks_on_the_clock_once_boot_settled() {
+        processes.followable = false
         processes.processes += cachedEmpty(7529, 10110, "com.google.android.gms.unstable", GMS)
         policy.start()
         scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
         assertTrue(processes.ended.isEmpty())
-        scheduler.advance(CachedProcesses.IDLE_MILLIS + CachedProcesses.INTERVAL_MILLIS)
+        scheduler.advance(CachedProcesses.IDLE_MILLIS + CachedProcesses.FALLBACK_INTERVAL_MILLIS)
         assertEquals(listOf(GMS), processes.ended)
+    }
+
+    private val day = 24 * 60 * 60 * 1000L
+
+    @Test
+    fun nfr3_with_no_change_of_the_processes_the_policy_never_looks() {
+        // A guest in Doze: Google Play's main process and a service, nothing cached.
+        processes.processes += AppProcess(7000, 10110, "com.google.android.gms.persistent", listOf(GMS), state = 4)
+        processes.processes += AppProcess(7001, 10130, "org.example.player", listOf("org.example.player"), state = 4)
+        policy.start()
+        scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
+        assertEquals(1, processes.lists)
+        scheduler.advance(day)
+        assertEquals("the policy looked with nothing changed", 1, processes.lists)
+        assertEquals("work is left on the agent's thread", 0, scheduler.waiting)
+    }
+
+    @Test
+    fun nfr3_each_change_of_the_processes_wakes_one_look() {
+        policy.start()
+        scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
+        assertEquals(1, processes.lists)
+        // Changes in a burst share one look.
+        processes.changed(10130)
+        processes.changed(10131)
+        processes.changed(-1)
+        scheduler.runDue()
+        assertEquals(2, processes.lists)
+        processes.changed(10130)
+        scheduler.runDue()
+        assertEquals(3, processes.lists)
+        // The tasks changing is a change; the same tasks again are not.
+        policy.tasks(setOf("org.example.reader"))
+        scheduler.runDue()
+        policy.tasks(setOf("org.example.reader"))
+        scheduler.runDue()
+        assertEquals(4, processes.lists)
+        scheduler.advance(day)
+        assertEquals(4, processes.lists)
+    }
+
+    @Test
+    fun nfr3_a_cached_process_is_ended_when_it_falls_due_without_another_change() {
+        policy.start()
+        scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
+        // A job's process is cached once the job is done: its uid crosses into the cached states.
+        processes.processes += cachedEmpty(7232, 10112, "com.android.vending", VENDING)
+        processes.changed(10112)
+        scheduler.runDue()
+        val looks = processes.lists
+        scheduler.advance(CachedProcesses.IDLE_MILLIS - 1)
+        assertTrue(processes.ended.isEmpty())
+        scheduler.advance(1)
+        assertEquals(listOf(VENDING), processes.ended)
+        assertEquals("one look when it fell due", looks + 1, processes.lists)
+        scheduler.advance(day)
+        assertEquals(looks + 1, processes.lists)
+    }
+
+    @Test
+    fun nfr3_a_kept_service_is_looked_at_again_when_its_app_changes_not_on_the_clock() {
+        policy.start()
+        scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
+        processes.processes += serving(300, 10150, "org.example.radio", "org.example.radio")
+        processes.playing = setOf("org.example.radio")
+        processes.changed(10150)
+        scheduler.runDue()
+        scheduler.advance(CachedProcesses.SERVICE_IDLE_MILLIS)
+        assertTrue(processes.ended.isEmpty())
+        val looks = processes.lists
+        // Kept while it plays: nothing looks again by itself.
+        scheduler.advance(day)
+        assertEquals(looks, processes.lists)
+        // The music stops, and with it the app's foreground service: its uid changes.
+        processes.playing = emptySet()
+        processes.changed(10150)
+        scheduler.runDue()
+        assertEquals(listOf("org.example.radio"), processes.ended)
+    }
+
+    @Test
+    fun nfr3_a_process_that_falls_while_its_uid_stays_is_seen_when_its_score_changes() {
+        // Google Play's processes share one uid, which its persistent process keeps in front:
+        // the uid's state never shows another of them falling to the service level. The score
+        // the activity manager applies to that process changes, and it says so for the uid.
+        processes.processes += AppProcess(7000, 10110, "com.google.android.gms.persistent", listOf(GMS), state = 1, persistent = true)
+        processes.processes += AppProcess(7529, 10110, "com.google.android.gms.unstable", listOf(GMS), state = 5)
+        policy.start()
+        scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
+        val looks = processes.lists
+        // With no word from the activity manager nothing looks, however long it waits.
+        processes.processes[1] = processes.processes[1].copy(state = CachedProcesses.STATE_SERVICE)
+        scheduler.advance(day)
+        assertEquals("the policy looked with no change told", looks, processes.lists)
+        // The score change wakes one look, and the process is ended when its time comes.
+        processes.changed(10110)
+        scheduler.runDue()
+        assertEquals(looks + 1, processes.lists)
+        scheduler.advance(CachedProcesses.SERVICE_IDLE_MILLIS)
+        assertEquals(listOf(GMS), processes.ended)
+        assertEquals("one more look when it fell due", looks + 2, processes.lists)
+        // Then the cached ones as well: the same process, started again and cached.
+        processes.processes += AppProcess(7530, 10110, "com.google.android.gms.unstable", listOf(GMS), state = 5)
+        processes.changed(10110)
+        scheduler.runDue()
+        processes.processes[1] = processes.processes[1].copy(state = CACHED_EMPTY)
+        scheduler.advance(day)
+        assertEquals(looks + 3, processes.lists)
+        processes.changed(10110)
+        scheduler.runDue()
+        assertEquals(looks + 4, processes.lists)
     }
 
     @Test

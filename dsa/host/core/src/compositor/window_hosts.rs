@@ -27,6 +27,7 @@ use super::caption::{CaptionBand, CaptionTone};
 use super::task_windows::WindowChange;
 use super::window_mode::WindowMode;
 use crate::background::{MediaCommand, MediaSession, Playback};
+use crate::keys::{KeysOutcome, PressedKeys};
 use crate::tasks::{AppInfo, AppSettingsPage, Bounds, TaskRequest};
 
 /// The argument that names the package a window host shows, for a program started by hand or by
@@ -103,6 +104,14 @@ pub enum ToHost {
         width: u32,
         height: u32,
     },
+    /// The window turns to a client area of this size, the orientation its task's top activity
+    /// declares or back from it: it keeps its centre and fits its monitor's work area
+    /// ([`super::window_sizing::turned_rect`]).
+    Turn {
+        task_id: i32,
+        width: u32,
+        height: u32,
+    },
     Close {
         task_id: i32,
     },
@@ -126,6 +135,21 @@ pub enum ToHost {
         task_id: i32,
         editor: crate::ime::ImeEditor,
     },
+    /// Whether a view of the task's app holds pointer capture, which the window holds the
+    /// pointer for while it is the active one ([`crate::pointer_lock`]).
+    PointerCapture {
+        task_id: i32,
+        captured: bool,
+    },
+    /// Keys `dsa key` presses in the window (`down`), or releases, which the window runs through
+    /// its app's key map as the keyboard's keys, without activating itself.
+    Keys {
+        task_id: i32,
+        key_codes: Vec<u32>,
+        down: bool,
+        /// The press the window answers ([`FromHost::KeysAnswered`]) when the keys go down.
+        press_id: u64,
+    },
     /// The tone of the window's caption buttons, which follows the app's status bar; `None`
     /// when the app expressed nothing, so the window reads it from the pixels under its band.
     /// On the wire, `None` is the tone left unspecified.
@@ -143,12 +167,15 @@ pub enum ToHost {
     },
     /// Whether the app draws its own title bar, and where its controls are in the band, in
     /// client pixels; or (`below`) that the app starts below the title bar, so the window
-    /// paints its band itself and the app draws nothing of its own there.
+    /// paints its band itself and the app draws nothing of its own there. `forced`, only with
+    /// `app_drawn`: the app has the title bar contract forced on it, so the window draws no
+    /// icon cell.
     CaptionMode {
         task_id: i32,
         app_drawn: bool,
         interactive: Vec<Bounds>,
         below: bool,
+        forced: bool,
     },
     /// Whether the title bar shows a back arrow in the place of the app's icon.
     CaptionBack {
@@ -261,9 +288,12 @@ impl ToHost {
             ToHost::Show { task_id, .. }
             | ToHost::Retitle { task_id, .. }
             | ToHost::Resize { task_id, .. }
+            | ToHost::Turn { task_id, .. }
             | ToHost::TaskSize { task_id, .. }
             | ToHost::ImeCursor { task_id, .. }
             | ToHost::ImeEditor { task_id, .. }
+            | ToHost::PointerCapture { task_id, .. }
+            | ToHost::Keys { task_id, .. }
             | ToHost::CaptionTone { task_id, .. }
             | ToHost::Mode { task_id, .. }
             | ToHost::CaptionMode { task_id, .. }
@@ -322,6 +352,14 @@ pub enum FromHost {
     /// gives it; or it takes its frames' size again. A window that opens does not keep its size
     /// until it says so.
     Held { task_id: i32, held: bool },
+    /// The largest client area the window can have within its monitor's work area, with its
+    /// frame around it: `width` x `height` pixels. Sent when it opens and whenever that
+    /// changes; a window host that cannot know its work area does not send it.
+    Room {
+        task_id: i32,
+        width: u32,
+        height: u32,
+    },
     /// The window draws its title bar over its top `band.height` client pixels, with its
     /// icon's cell and its caption buttons reaching `band.start_width` and `band.end_width`
     /// in from the ends.
@@ -330,6 +368,13 @@ pub enum FromHost {
     MenuChosen { task_id: i32, action: MenuAction },
     /// The user clicked `button` in the taskbar preview of the window.
     MediaButton { task_id: i32, button: MediaButton },
+    /// How the window took the keys of press `press_id` of `dsa key` ([`ToHost::Keys`]), or
+    /// that it has none for the task.
+    KeysAnswered {
+        task_id: i32,
+        press_id: u64,
+        outcome: crate::keys::KeysOutcome,
+    },
 }
 
 impl FromHost {
@@ -343,8 +388,10 @@ impl FromHost {
             | FromHost::Dragging { task_id, .. }
             | FromHost::Shown { task_id, .. }
             | FromHost::Held { task_id, .. }
+            | FromHost::Room { task_id, .. }
             | FromHost::Caption { task_id, .. }
-            | FromHost::MenuChosen { task_id, .. } => *task_id,
+            | FromHost::MenuChosen { task_id, .. }
+            | FromHost::KeysAnswered { task_id, .. } => *task_id,
         }
     }
 }
@@ -369,6 +416,10 @@ pub enum HostAction {
     },
     /// Close the connection `host`; its window host then exits. `why` is for the log.
     Disconnect { host: HostId, why: String },
+    /// Open the window `window` again, as it first opened: its app's window program could not
+    /// be started, so it never showed, while its task goes on in the guest. The app was opened
+    /// again since, and the window opens with it.
+    Reopen { window: i32 },
 }
 
 /// How long a window host may take to connect after it was started.
@@ -417,6 +468,33 @@ fn icon_of(app: &AppInfo) -> Option<Icon> {
     (!app.icon_png.is_empty()).then(|| (app.icon_png.clone(), app.caption_icon_png.clone()))
 }
 
+/// Whether an app's icon described as `icon` with the title bar's icon `caption_icon` leaves
+/// in place the title bar's icon `known_caption_icon` known for `known_icon`: the app's icon is
+/// the same and this description has no title bar's icon, so the one known for it still holds.
+/// The list of installed apps never carries the title bar's icon, and the guest may fail to
+/// draw it once; neither means the app lost its adaptive icon. It compares images and their
+/// digests alike.
+pub fn keeps_caption_icon(
+    icon: &[u8],
+    caption_icon: &[u8],
+    known_icon: &[u8],
+    known_caption_icon: &[u8],
+) -> bool {
+    caption_icon.is_empty() && !known_caption_icon.is_empty() && icon == known_icon
+}
+
+/// The icon to send a window host that shows `shown` (`None` while what it shows is not
+/// known) when the app's latest icon is `latest`: `None` when it shows that icon already, or
+/// the same icon with the title bar's icon that `latest` lacks.
+fn icon_news(shown: Option<&Icon>, latest: Option<Icon>) -> Option<Icon> {
+    let latest = latest?;
+    match shown {
+        Some(shown) if *shown == latest => None,
+        Some(shown) if keeps_caption_icon(&latest.0, &latest.1, &shown.0, &shown.1) => None,
+        _ => Some(latest),
+    }
+}
+
 /// The message that shows `icon` on every window of an app.
 fn icon_message(host: HostId, icon: &Icon) -> HostAction {
     HostAction::Send {
@@ -438,6 +516,17 @@ pub struct WindowHosts {
     /// The media buttons of each app that has a media session, whether or not its windows
     /// are open, so a window host that attaches later shows them at once.
     media: BTreeMap<String, MediaButtons>,
+    /// The presses of `dsa key` given to a window host and not answered yet, with their task.
+    presses: BTreeMap<u64, i32>,
+    /// The answers to presses no window host can give, until the window manager takes them
+    /// ([`WindowHosts::take_key_answers`]).
+    key_answers: Vec<TaskRequest>,
+    /// The windows whose app's window program could not be started, by window, with their
+    /// package: their tasks go on in the guest with no window. Each opens again when its app
+    /// is opened again ([`WindowHosts::launched`], or a window host the user started), since
+    /// a launch only brings the task forward in the guest, and a task brought forward is not
+    /// a new one whose window would open.
+    windowless: BTreeMap<i32, String>,
 }
 
 impl WindowHosts {
@@ -497,6 +586,20 @@ impl WindowHosts {
             return Vec::new();
         }
         let offered = self.offers_new_window(&app.package_name);
+        // The same icon without the title bar's: the title bar's icon known for it stays, so
+        // no window host started or told later loses it.
+        let mut app = app.clone();
+        if let Some(known) = self.apps.get(&app.package_name) {
+            if keeps_caption_icon(
+                &app.icon_png,
+                &app.caption_icon_png,
+                &known.icon_png,
+                &known.caption_icon_png,
+            ) {
+                app.caption_icon_png = known.caption_icon_png.clone();
+            }
+        }
+        let app = &app;
         self.apps.insert(app.package_name.clone(), app.clone());
         let Some(host) = self.hosts.get_mut(&app.package_name) else {
             return Vec::new();
@@ -516,7 +619,7 @@ impl WindowHosts {
                     });
                 }
                 // Its windows show a new icon at once; its program takes it once it ends.
-                if let Some(icon) = icon_of(app).filter(|icon| host.icon.as_ref() != Some(icon)) {
+                if let Some(icon) = icon_news(host.icon.as_ref(), icon_of(app)) {
                     actions.push(icon_message(id, &icon));
                     host.icon = Some(icon);
                 }
@@ -626,6 +729,8 @@ impl WindowHosts {
                 if !is_valid_package(package_name) {
                     return Vec::new();
                 }
+                // A window that never showed opens now, with a window host of its own.
+                self.windowless.remove(task_id);
                 self.packages.insert(*task_id, package_name.clone());
                 let message = ToHost::Show {
                     task_id: *task_id,
@@ -685,6 +790,15 @@ impl WindowHosts {
                 width: *width,
                 height: *height,
             }),
+            WindowChange::Turn {
+                task_id,
+                width,
+                height,
+            } => self.forward(ToHost::Turn {
+                task_id: *task_id,
+                width: *width,
+                height: *height,
+            }),
             WindowChange::Close { task_id } => self.close(*task_id),
             WindowChange::TaskSize {
                 task_id,
@@ -709,6 +823,37 @@ impl WindowHosts {
                 task_id: *task_id,
                 editor: editor.clone(),
             }),
+            WindowChange::PointerCapture { task_id, captured } => {
+                self.forward(ToHost::PointerCapture {
+                    task_id: *task_id,
+                    captured: *captured,
+                })
+            }
+            WindowChange::Keys {
+                task_id,
+                key_codes,
+                down,
+                press_id,
+            } => {
+                let actions = self.forward(ToHost::Keys {
+                    task_id: *task_id,
+                    key_codes: key_codes.clone(),
+                    down: *down,
+                    press_id: *press_id,
+                });
+                if *down {
+                    if self.packages.contains_key(task_id) {
+                        self.presses.insert(*press_id, *task_id);
+                    } else {
+                        // No window host shows the task: the press is answered so at once.
+                        self.key_answers.push(TaskRequest::AnswerKeys {
+                            press_id: *press_id,
+                            outcome: KeysOutcome::NoWindow,
+                        });
+                    }
+                }
+                actions
+            }
             WindowChange::CaptionTone { task_id, tone } => self.forward(ToHost::CaptionTone {
                 task_id: *task_id,
                 tone: *tone,
@@ -729,11 +874,13 @@ impl WindowHosts {
                 app_drawn,
                 interactive,
                 below,
+                forced,
             } => self.forward(ToHost::CaptionMode {
                 task_id: *task_id,
                 app_drawn: *app_drawn,
                 interactive: interactive.clone(),
                 below: *below,
+                forced: *forced,
             }),
             WindowChange::CaptionBack { task_id, back } => self.forward(ToHost::CaptionBack {
                 task_id: *task_id,
@@ -787,6 +934,8 @@ impl WindowHosts {
     }
 
     fn close(&mut self, task_id: i32) -> Vec<HostAction> {
+        // A window that never showed has nothing to open again once its task ends.
+        self.windowless.remove(&task_id);
         let Some(package) = self.packages.remove(&task_id) else {
             return Vec::new();
         };
@@ -840,7 +989,25 @@ impl WindowHosts {
     /// shortcuts (`shortcut`, with `launch`): the shortcut is started rather than the app,
     /// whether the app's window host runs already or not. An ID no command line could carry
     /// starts the app.
+    /// A window of the app that never showed, because its window program could not be started,
+    /// opens now with the window host the user started ([`WindowHosts::launched`]).
     pub fn attached_for(
+        &mut self,
+        host: HostId,
+        package: &str,
+        launch: bool,
+        shortcut: Option<&str>,
+        now: Instant,
+    ) -> Vec<HostAction> {
+        let mut actions = self.attach_host(host, package, launch, shortcut, now);
+        if launch && is_valid_package(package) {
+            // After the window host is recorded, so the windows go to it.
+            actions.extend(self.launched(package));
+        }
+        actions
+    }
+
+    fn attach_host(
         &mut self,
         host: HostId,
         package: &str,
@@ -887,7 +1054,7 @@ impl WindowHosts {
                 let Some(app) = self.hosts.get_mut(package) else {
                     unreachable!("matched above");
                 };
-                let icon = latest.filter(|icon| app.icon.as_ref() != Some(icon));
+                let icon = icon_news(app.icon.as_ref(), latest);
                 if icon.is_some() {
                     app.icon = icon.clone();
                 }
@@ -971,8 +1138,24 @@ impl WindowHosts {
         tasks.into_iter().collect()
     }
 
+    /// The window host of `package` was started from a program that could not be made again
+    /// with the app's icon (it runs already, or its file is held), so its windows show the
+    /// icon it was made with before. They are sent the app's latest icon when it connects.
+    pub fn started_with_older_icon(&mut self, package: &str) {
+        if let Some(AppHost {
+            link: Link::Starting { .. },
+            icon,
+            ..
+        }) = self.hosts.get_mut(package)
+        {
+            *icon = None;
+        }
+    }
+
     /// The window host of `package` could not be started. Its windows are dropped; the next
-    /// window of the app tries again. Returns the tasks that got no window.
+    /// window of the app tries again, and so does the next time the app is opened, which
+    /// opens these windows again ([`HostAction::Reopen`]). Returns the tasks that got no
+    /// window.
     pub fn start_failed(&mut self, package: &str) -> Vec<i32> {
         match self.hosts.get(package) {
             Some(AppHost {
@@ -988,8 +1171,20 @@ impl WindowHosts {
             .unwrap_or_default();
         for task_id in &tasks {
             self.packages.remove(task_id);
+            self.windowless.insert(*task_id, package.to_string());
         }
         tasks.into_iter().collect()
+    }
+
+    /// The app `package` was opened (`dsa launch`, the APK Installer, a shortcut): the guest
+    /// brings its task forward. A window of it whose window program could not be started
+    /// opens now, so the app does not go on without a window.
+    pub fn launched(&self, package: &str) -> Vec<HostAction> {
+        self.windowless
+            .iter()
+            .filter(|(_, of)| of.as_str() == package)
+            .map(|(window, _)| HostAction::Reopen { window: *window })
+            .collect()
     }
 
     /// Gives up on window hosts that did not connect in [`START_TIMEOUT`], and ends the ones
@@ -1082,8 +1277,34 @@ impl WindowHosts {
 
     /// Checks a report from the window host on `host`: it is passed on only when that window
     /// host shows the task it names.
-    pub fn from_host(&self, host: HostId, report: FromHost) -> Option<FromHost> {
-        (self.host_of(report.task_id()) == Some(host)).then_some(report)
+    /// The answer to a key press is taken off the presses that wait.
+    pub fn from_host(&mut self, host: HostId, report: FromHost) -> Option<FromHost> {
+        if self.host_of(report.task_id()) != Some(host) {
+            return None;
+        }
+        if let FromHost::KeysAnswered { press_id, .. } = &report {
+            self.presses.remove(press_id);
+        }
+        Some(report)
+    }
+
+    /// The answers to presses of `dsa key` whose window host went, or never came, since this
+    /// was last asked: the window manager sends them to the service, which refuses the press.
+    pub fn take_key_answers(&mut self) -> Vec<TaskRequest> {
+        let gone: Vec<u64> = self
+            .presses
+            .iter()
+            .filter(|(_, task_id)| !self.packages.contains_key(task_id))
+            .map(|(press_id, _)| *press_id)
+            .collect();
+        for press_id in gone {
+            self.presses.remove(&press_id);
+            self.key_answers.push(TaskRequest::AnswerKeys {
+                press_id,
+                outcome: KeysOutcome::NoWindow,
+            });
+        }
+        std::mem::take(&mut self.key_answers)
     }
 
     /// Forgets every window host, as when the window manager stops. Returns the
@@ -1102,6 +1323,7 @@ impl WindowHosts {
             .collect();
         self.hosts.clear();
         self.packages.clear();
+        self.windowless.clear();
         actions
     }
 }
@@ -1131,6 +1353,17 @@ pub fn to_wire(message: &ToHost) -> Body {
             task_id,
             width,
             height,
+            turn: false,
+        }),
+        ToHost::Turn {
+            task_id,
+            width,
+            height,
+        } => Body::SetSize(SetSize {
+            task_id,
+            width,
+            height,
+            turn: true,
         }),
         ToHost::Close { task_id } => Body::CloseWindow(CloseWindow { task_id }),
         ToHost::TaskSize {
@@ -1216,12 +1449,14 @@ pub fn to_wire(message: &ToHost) -> Body {
             app_drawn,
             interactive,
             below,
+            forced,
         } => {
             use dsa_protocol::window_host::types::{ClientRect, SetCaptionMode};
             Body::SetCaptionMode(SetCaptionMode {
                 task_id,
                 below,
                 app_drawn,
+                forced,
                 interactive: interactive
                     .iter()
                     .map(|area| ClientRect {
@@ -1236,6 +1471,23 @@ pub fn to_wire(message: &ToHost) -> Body {
         ToHost::CaptionBack { task_id, back } => {
             Body::SetCaptionBack(dsa_protocol::window_host::types::SetCaptionBack { task_id, back })
         }
+        ToHost::PointerCapture { task_id, captured } => {
+            Body::SetPointerCapture(dsa_protocol::window_host::types::SetPointerCapture {
+                task_id,
+                captured,
+            })
+        }
+        ToHost::Keys {
+            task_id,
+            key_codes,
+            down,
+            press_id,
+        } => Body::PressWindowKeys(dsa_protocol::window_host::types::PressWindowKeys {
+            task_id,
+            key_codes,
+            down,
+            press_id,
+        }),
         ToHost::ShownTask {
             task_id,
             shown_task_id,
@@ -1296,6 +1548,11 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
         Body::SetTitle(set) => ToHost::Retitle {
             task_id: set.task_id,
             title: set.title,
+        },
+        Body::SetSize(set) if set.turn => ToHost::Turn {
+            task_id: set.task_id,
+            width: set.width,
+            height: set.height,
         },
         Body::SetSize(set) => ToHost::Resize {
             task_id: set.task_id,
@@ -1388,10 +1645,22 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             } else {
                 Vec::new()
             },
+            // The contract counts only while the app draws in the band.
+            forced: set.forced && set.app_drawn && !set.below,
         },
         Body::SetCaptionBack(set) => ToHost::CaptionBack {
             task_id: set.task_id,
             back: set.back,
+        },
+        Body::SetPointerCapture(set) => ToHost::PointerCapture {
+            task_id: set.task_id,
+            captured: set.captured,
+        },
+        Body::PressWindowKeys(keys) => ToHost::Keys {
+            task_id: keys.task_id,
+            key_codes: keys.key_codes,
+            down: keys.down,
+            press_id: keys.press_id,
         },
         Body::SetShownTask(set) => ToHost::ShownTask {
             task_id: set.task_id,
@@ -1431,7 +1700,7 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
 pub fn report_to_wire(report: &FromHost) -> Body {
     use dsa_protocol::window_host::types::{
         WindowClosed, WindowDpi, WindowDragging, WindowFocus, WindowHeld, WindowResized,
-        WindowShown,
+        WindowRoom, WindowShown,
     };
     match *report {
         FromHost::Closed { task_id } => Body::WindowClosed(WindowClosed { task_id }),
@@ -1451,12 +1720,22 @@ pub fn report_to_wire(report: &FromHost) -> Body {
         }
         FromHost::Shown { task_id, shown } => Body::WindowShown(WindowShown { task_id, shown }),
         FromHost::Held { task_id, held } => Body::WindowHeld(WindowHeld { task_id, held }),
+        FromHost::Room {
+            task_id,
+            width,
+            height,
+        } => Body::WindowRoom(WindowRoom {
+            task_id,
+            width,
+            height,
+        }),
         FromHost::Caption { task_id, band } => {
             Body::WindowCaption(dsa_protocol::window_host::types::WindowCaption {
                 task_id,
                 height: band.height,
                 start_width: band.start_width,
                 end_width: band.end_width,
+                app_drawn_height: band.app_drawn_height,
             })
         }
         FromHost::MenuChosen { task_id, action } => {
@@ -1483,6 +1762,27 @@ pub fn report_to_wire(report: &FromHost) -> Body {
             Body::MediaButtonPressed(MediaButtonPressed {
                 task_id,
                 button: button as i32,
+            })
+        }
+        FromHost::KeysAnswered {
+            task_id,
+            press_id,
+            outcome,
+        } => {
+            use dsa_protocol::window_host::types::{
+                KeysOutcome as WireOutcome, WindowKeysAnswered,
+            };
+            let (kind, pressed) = match outcome {
+                KeysOutcome::Pressed(pressed) => (WireOutcome::Pressed, pressed),
+                KeysOutcome::EditorOpen => (WireOutcome::EditorOpen, PressedKeys::default()),
+                KeysOutcome::NoWindow => (WireOutcome::NoWindow, PressedKeys::default()),
+            };
+            Body::WindowKeysAnswered(WindowKeysAnswered {
+                task_id,
+                press_id,
+                outcome: kind as i32,
+                mapped: pressed.mapped,
+                key_events: pressed.key_events,
             })
         }
     }
@@ -1519,12 +1819,18 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
             task_id: held.task_id,
             held: held.held,
         },
+        Body::WindowRoom(ref room) => FromHost::Room {
+            task_id: room.task_id,
+            width: room.width,
+            height: room.height,
+        },
         Body::WindowCaption(ref caption) => FromHost::Caption {
             task_id: caption.task_id,
             band: CaptionBand {
                 height: caption.height,
                 start_width: caption.start_width,
                 end_width: caption.end_width,
+                app_drawn_height: caption.app_drawn_height,
             },
         },
         Body::MenuChosen(ref chosen) => {
@@ -1552,6 +1858,23 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
                     WireButton::Pause => MediaButton::Pause,
                     WireButton::Next => MediaButton::Next,
                     WireButton::Unspecified => return None,
+                },
+            }
+        }
+        Body::WindowKeysAnswered(ref answered) => {
+            use dsa_protocol::window_host::types::KeysOutcome as WireOutcome;
+            FromHost::KeysAnswered {
+                task_id: answered.task_id,
+                press_id: answered.press_id,
+                // An outcome this build does not know answers nothing.
+                outcome: match answered.outcome() {
+                    WireOutcome::Pressed => KeysOutcome::Pressed(PressedKeys {
+                        mapped: answered.mapped,
+                        key_events: answered.key_events,
+                    }),
+                    WireOutcome::EditorOpen => KeysOutcome::EditorOpen,
+                    WireOutcome::NoWindow => KeysOutcome::NoWindow,
+                    WireOutcome::Unspecified => return None,
                 },
             }
         }
@@ -1688,6 +2011,49 @@ mod tests {
         hosts.app(&info(CLOCK), now);
         hosts.app(&info(MAPS), now);
         hosts
+    }
+
+    #[test]
+    fn fr44_dsa_key_is_answered_by_the_window_host_or_as_no_window() {
+        let now = Instant::now();
+        let mut hosts = named_hosts(now);
+        let keys = |task_id, press_id| WindowChange::Keys {
+            task_id,
+            key_codes: vec![crate::keys::keycode::SPACE],
+            down: true,
+            press_id,
+        };
+        let no_window = |press_id| TaskRequest::AnswerKeys {
+            press_id,
+            outcome: KeysOutcome::NoWindow,
+        };
+        // No window host shows task 9.
+        assert!(hosts.change(&keys(9, 1), now).is_empty());
+        assert_eq!(hosts.take_key_answers(), vec![no_window(1)]);
+        // The window host of task 1 is given the press, and its answer is taken off.
+        hosts.change(&open(1, CLOCK), now);
+        let host = HostId(1);
+        hosts.attached(host, CLOCK, false, now);
+        let sent = hosts.change(&keys(1, 2), now);
+        assert!(sent.iter().any(|action| matches!(
+            action,
+            HostAction::Send {
+                message: ToHost::Keys { press_id: 2, .. },
+                ..
+            }
+        )));
+        let answer = FromHost::KeysAnswered {
+            task_id: 1,
+            press_id: 2,
+            outcome: KeysOutcome::EditorOpen,
+        };
+        assert_eq!(hosts.from_host(host, answer.clone()), Some(answer));
+        assert!(hosts.take_key_answers().is_empty());
+        // A press its window host never answers, because it went away, is answered no window.
+        hosts.change(&keys(1, 3), now);
+        assert!(hosts.take_key_answers().is_empty(), "it may still answer");
+        hosts.detached(host);
+        assert_eq!(hosts.take_key_answers(), vec![no_window(3)]);
     }
 
     #[test]
@@ -2063,6 +2429,72 @@ mod tests {
     }
 
     #[test]
+    fn fr7_opening_an_app_again_opens_the_window_its_program_could_not_start() {
+        // The app was opened right after its install; its window program could not be made,
+        // so its task goes on in Android with no window.
+        let now = Instant::now();
+        let mut hosts = named_hosts(now);
+        assert!(matches!(
+            hosts.change(&open(1, CLOCK), now)[..],
+            [HostAction::Start { .. }]
+        ));
+        assert_eq!(hosts.start_failed(CLOCK), vec![1]);
+        // Another app's launch opens nothing of it.
+        assert!(hosts.launched(MAPS).is_empty());
+        // `dsa launch` or the APK Installer's Open: the window opens again, not only the task
+        // brought forward in Android.
+        assert_eq!(
+            hosts.launched(CLOCK),
+            vec![HostAction::Reopen { window: 1 }]
+        );
+        // Its shortcut or Start menu entry: the window host the user started gets it.
+        let host = HostId(4);
+        let attached = hosts.attached(host, CLOCK, true, now);
+        assert_eq!(
+            attached.last(),
+            Some(&HostAction::Reopen { window: 1 }),
+            "{attached:?}"
+        );
+        assert!(attached.contains(&HostAction::Launch {
+            package: CLOCK.into(),
+            shortcut: None,
+        }));
+        // The window manager opens it again, and it goes to that window host.
+        assert_eq!(
+            hosts.change(&open(1, CLOCK), now),
+            vec![HostAction::Send {
+                host,
+                message: show(1)
+            }]
+        );
+        // It has a window now: the next launch opens nothing more.
+        assert!(hosts.launched(CLOCK).is_empty());
+    }
+
+    #[test]
+    fn fr7_a_window_that_never_showed_is_not_opened_again_once_its_task_ends() {
+        let now = Instant::now();
+        let mut hosts = named_hosts(now);
+        hosts.change(&open(1, CLOCK), now);
+        let (failed, _) = hosts.tick(now + START_TIMEOUT);
+        assert_eq!(failed, vec![(CLOCK.to_string(), vec![1])]);
+        // A window host that never connected leaves its window to open with the next launch.
+        assert_eq!(
+            hosts.launched(CLOCK),
+            vec![HostAction::Reopen { window: 1 }]
+        );
+        assert!(hosts
+            .change(&WindowChange::Close { task_id: 1 }, now)
+            .is_empty());
+        assert!(hosts.launched(CLOCK).is_empty());
+        // A window host the user starts then only asks for the app.
+        assert!(!hosts
+            .attached(HostId(4), CLOCK, true, now)
+            .iter()
+            .any(|action| matches!(action, HostAction::Reopen { .. })));
+    }
+
+    #[test]
     fn nfr5_a_window_host_that_never_connects_is_given_up_and_tried_again() {
         let now = Instant::now();
         let mut hosts = named_hosts(now);
@@ -2138,6 +2570,11 @@ mod tests {
                 task_id: 3,
                 width: 10,
                 height: 20,
+            },
+            ToHost::Turn {
+                task_id: 3,
+                width: 20,
+                height: 10,
             },
             ToHost::Close { task_id: 4 },
             ToHost::Mode {
@@ -2221,22 +2658,46 @@ mod tests {
                     bottom: 31,
                 }],
                 below: false,
+                forced: false,
             },
             ToHost::CaptionMode {
                 task_id: 10,
                 app_drawn: false,
                 interactive: Vec::new(),
                 below: false,
+                forced: false,
             },
             ToHost::CaptionMode {
                 task_id: 12,
                 app_drawn: false,
                 interactive: Vec::new(),
                 below: true,
+                forced: false,
+            },
+            ToHost::CaptionMode {
+                task_id: 13,
+                app_drawn: true,
+                interactive: Vec::new(),
+                below: false,
+                forced: true,
             },
             ToHost::CaptionBack {
                 task_id: 11,
                 back: true,
+            },
+            ToHost::PointerCapture {
+                task_id: 11,
+                captured: true,
+            },
+            ToHost::PointerCapture {
+                task_id: 11,
+                captured: false,
+            },
+            ToHost::Keys {
+                task_id: 11,
+                key_codes: vec![crate::keys::keycode::CTRL_LEFT, crate::keys::keycode::A],
+                down: true,
+                press_id: 9,
             },
             ToHost::ShownTask {
                 task_id: 12,
@@ -2286,12 +2747,18 @@ mod tests {
                 task_id: 8,
                 held: false,
             },
+            FromHost::Room {
+                task_id: 8,
+                width: 2544,
+                height: 1352,
+            },
             FromHost::Caption {
                 task_id: 9,
                 band: CaptionBand {
                     height: 62,
                     start_width: 80,
                     end_width: 276,
+                    app_drawn_height: 69,
                 },
             },
             FromHost::MenuChosen {
@@ -2309,6 +2776,24 @@ mod tests {
             FromHost::MenuChosen {
                 task_id: 13,
                 action: MenuAction::AppInfo,
+            },
+            FromHost::KeysAnswered {
+                task_id: 14,
+                press_id: 3,
+                outcome: KeysOutcome::Pressed(PressedKeys {
+                    mapped: 1,
+                    key_events: 2,
+                }),
+            },
+            FromHost::KeysAnswered {
+                task_id: 14,
+                press_id: 4,
+                outcome: KeysOutcome::EditorOpen,
+            },
+            FromHost::KeysAnswered {
+                task_id: 14,
+                press_id: 5,
+                outcome: KeysOutcome::NoWindow,
             },
         ] {
             assert_eq!(report_from_wire(&report_to_wire(&report)), Some(report));
@@ -2462,6 +2947,73 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn fr22_a_running_copy_that_cannot_be_remade_still_shows_the_foreground_it_was_sent() {
+        let now = Instant::now();
+        let mut hosts = WindowHosts::new();
+        hosts.app(&drawn(CLOCK, 1, 2), now);
+        assert!(matches!(
+            hosts.change(&open(1, CLOCK), now).as_slice(),
+            [HostAction::Start { .. }]
+        ));
+        // Its program runs already, so it starts with the icon it was made with before.
+        hosts.started_with_older_icon(CLOCK);
+        assert_eq!(
+            hosts.attached(HostId(1), CLOCK, false, now),
+            vec![
+                menu(HostId(1), false),
+                icon_sent(HostId(1), 1, 2),
+                HostAction::Send {
+                    host: HostId(1),
+                    message: show(1)
+                }
+            ]
+        );
+        // Told once.
+        assert!(hosts.app(&drawn(CLOCK, 1, 2), now).is_empty());
+    }
+
+    #[test]
+    fn fr22_the_same_icon_without_its_foreground_never_takes_the_foreground_away() {
+        let now = Instant::now();
+        let mut hosts = WindowHosts::new();
+        hosts.app(&drawn(CLOCK, 1, 2), now);
+        hosts.change(&open(1, CLOCK), now);
+        hosts.attached(HostId(1), CLOCK, false, now);
+        let bare = AppInfo {
+            caption_icon_png: Vec::new(),
+            ..drawn(CLOCK, 1, 0)
+        };
+        // The running window keeps the foreground it shows, and the next program made for
+        // the app is made with it.
+        assert!(hosts.app(&bare, now).is_empty());
+        assert_eq!(hosts.app_info(CLOCK).unwrap().caption_icon_png, vec![2]);
+    }
+
+    #[test]
+    fn fr22_a_changed_app_icon_replaces_both_icons() {
+        let now = Instant::now();
+        let mut hosts = WindowHosts::new();
+        hosts.app(&drawn(CLOCK, 1, 2), now);
+        hosts.change(&open(1, CLOCK), now);
+        hosts.attached(HostId(1), CLOCK, false, now);
+        let updated = AppInfo {
+            caption_icon_png: Vec::new(),
+            ..drawn(CLOCK, 3, 0)
+        };
+        assert_eq!(
+            hosts.app(&updated, now),
+            vec![HostAction::Send {
+                host: HostId(1),
+                message: ToHost::AppIcon {
+                    icon_png: vec![3],
+                    caption_icon_png: Vec::new(),
+                },
+            }]
+        );
+        assert!(hosts.app_info(CLOCK).unwrap().caption_icon_png.is_empty());
     }
 
     #[test]

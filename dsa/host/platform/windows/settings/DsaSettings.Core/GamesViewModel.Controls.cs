@@ -92,6 +92,7 @@ public sealed partial class GamesViewModel
     private bool _controllersWatched;
     private bool _controllersRead;
     private IReadOnlyList<KeyMapEntry>? _keyMaps;
+    private string? _keyMapNotice;
 
     public IReadOnlyList<GamepadRow> Controllers => _controllers.ToList();
     public bool HasControllers => _controllers.Count > 0;
@@ -103,12 +104,31 @@ public sealed partial class GamesViewModel
             m.Package,
             m.Label.Length > 0 ? m.Label : m.Package,
             string.Format(CultureInfo.CurrentCulture, _text.Get("GamesKeyMap_Detail"), m.Controls.Count,
-                string.Join(", ", m.Controls.Select(c => c.Label))),
+                string.Join(", ", m.Controls.Select(ControlLabel))),
             m.On,
             m.IconPng.Length > 0 ? m.IconPng : null))
         .ToList();
 
+    /// <summary>How a control is named in its map's line: its key, or for a mouse view, which
+    /// takes no key, what it is with the shortcut that turns it on and its sensitivity. A
+    /// control the left button works says it does so only while the mouse view is on.</summary>
+    private string ControlLabel(KeyMapControl control) => control.Kind == "mouse-view"
+        ? string.Format(CultureInfo.CurrentCulture, _text.Get("GamesKeyMap_MouseView"), control.Label,
+            control.Sensitivity.ToString("0.##", CultureInfo.CurrentCulture))
+        : control.MouseButton == LeftButton
+            ? string.Format(CultureInfo.CurrentCulture, _text.Get("GamesKeyMap_LeftButton"), control.Label)
+            : control.Label;
+
+    /// <summary>The left mouse button, as a key map names it.</summary>
+    private const ulong LeftButton = 1;
+
     public bool HasNoKeyMaps => _keyMaps is { Count: 0 };
+
+    /// <summary>What the last import left out, said under the key maps; empty when it left
+    /// out nothing.</summary>
+    public string KeyMapNotice => _keyMapNotice ?? "";
+
+    public bool HasKeyMapNotice => _keyMapNotice is not null;
 
     /// <summary>Takes the controllers as dsa last reported them. A controller already shown
     /// keeps its row; only the list's members change when one comes or goes.</summary>
@@ -164,8 +184,26 @@ public sealed partial class GamesViewModel
     public Task ExportKeyMapAsync(string package, string file) =>
         RunControls(() => _service.ExportKeyMapAsync(package, file));
 
-    public Task ImportKeyMapAsync(string file) =>
-        RunControls(async () => _keyMaps = await _service.ImportKeyMapAsync(file).ConfigureAwait(true));
+    /// <summary>Imports a key map file; when the file held controls with no key or mouse
+    /// button, the page says how many were left out.</summary>
+    public Task ImportKeyMapAsync(string file) => RunControls(async () =>
+    {
+        SetKeyMapNotice(null);
+        var imported = await _service.ImportKeyMapAsync(file).ConfigureAwait(true);
+        _keyMaps = imported.Maps;
+        if (imported.LeftOut > 0)
+        {
+            SetKeyMapNotice(string.Format(CultureInfo.CurrentCulture, _text.Get("GamesKeyMap_LeftOut"),
+                imported.LeftOut));
+        }
+    });
+
+    private void SetKeyMapNotice(string? notice)
+    {
+        _keyMapNotice = notice;
+        Changed(nameof(KeyMapNotice));
+        Changed(nameof(HasKeyMapNotice));
+    }
 
     private async Task RunControls(Func<Task> work)
     {

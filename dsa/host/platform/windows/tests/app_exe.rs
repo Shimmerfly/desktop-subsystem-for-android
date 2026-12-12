@@ -463,6 +463,89 @@ fn hold(path: &Path) -> std::fs::File {
         .unwrap()
 }
 
+/// The copies in the app's folder `folder` that were begun and never took the program's
+/// place (`*.new`), by name.
+fn unfinished_copies(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.to_ascii_lowercase().ends_with(".new"))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn fr11_an_app_opened_as_it_is_installed_gets_its_window_program() {
+    // "Launch when ready": the app's window opens while the list of installed apps, which
+    // now names the app, makes the same program for its Start menu shortcut. Each used to
+    // copy the window host to the same `<App>.exe.new`, and the one that came second failed
+    // with "being used by another process", so the window never opened.
+    let template = Path::new(TEMPLATE);
+    for round in 0..12 {
+        let dir = fresh_dir(&format!("installed-and-opened-{round}"));
+        let start = std::sync::Barrier::new(2);
+        let (window, listed) = std::thread::scope(|scope| {
+            let window = scope.spawn(|| {
+                start.wait();
+                ensure(template, &dir, "com.example.clock", Some(&clock()))
+            });
+            let listed = scope.spawn(|| {
+                start.wait();
+                ensure_installed(template, &dir, &listed_clock(png(), 1))
+            });
+            (window.join().unwrap(), listed.join().unwrap())
+        });
+        let (program, _) = window.unwrap_or_else(|why| panic!("round {round}, window: {why}"));
+        let (same, _) = listed.unwrap_or_else(|why| panic!("round {round}, list: {why}"));
+        assert_eq!(program, same);
+        assert_eq!(program, dir.join("com.example.clock").join("Clock.exe"));
+        assert_eq!(description(&program), "Clock");
+        // The note describes the program that is there.
+        assert_eq!(note_of(&dir, "com.example.clock")["label"], "Clock");
+        assert_eq!(
+            note_of(&dir, "com.example.clock")["template"],
+            template_stamp(template).unwrap()
+        );
+        assert_eq!(
+            unfinished_copies(&dir.join("com.example.clock")),
+            Vec::<String>::new()
+        );
+    }
+}
+
+#[test]
+fn fr11_a_copy_something_else_holds_never_stops_the_program_being_made() {
+    // The earlier temporary name, held open the way the other maker's copy held it.
+    let dir = fresh_dir("held-copy");
+    let folder = dir.join("com.example.clock");
+    std::fs::create_dir_all(&folder).unwrap();
+    let stale = folder.join("Clock.exe.new");
+    std::fs::write(&stale, "").unwrap();
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&stale)
+            .unwrap()
+    };
+    let (program, _) = ensure(
+        Path::new(TEMPLATE),
+        &dir,
+        "com.example.clock",
+        Some(&clock()),
+    )
+    .expect("the program is made beside a held copy");
+    assert_eq!(description(&program), "Clock");
+    drop(held);
+}
+
 #[test]
 fn fr7_the_start_menu_keeps_the_program_its_window_made_until_the_app_is_updated() {
     let dir = fresh_dir("sources");
@@ -603,12 +686,82 @@ fn fr7_a_program_of_an_older_window_host_is_made_again_at_start_with_its_name_an
         template_stamp(Path::new(TEMPLATE)).unwrap()
     );
     assert_eq!(without_template(after), without_template(before));
-    assert!(!dir.join("com.example.clock").join("Clock.exe.new").exists());
+    assert_eq!(
+        unfinished_copies(&dir.join("com.example.clock")),
+        Vec::<String>::new()
+    );
 
     // The next start has nothing left to do.
     let again = refresh_all(Path::new(TEMPLATE), &dir).unwrap();
     assert_eq!(again.current, 1);
     assert!(again.remade.is_empty(), "{again:?}");
+}
+
+#[test]
+fn fr22_a_window_host_update_followed_by_the_installed_list_keeps_the_caption_icon() {
+    let dir = fresh_dir("list-after-update");
+    let template = Path::new(TEMPLATE);
+    let program = clock_made_from_both(&dir);
+    made_from_an_older_window_host(&dir, "com.example.clock");
+    // The list of installed apps comes before the window manager made the program again: it
+    // draws the same icon smaller, and has no title bar's icon.
+    let (same, note) = ensure_installed(template, &dir, &listed_clock(other_png(), 1)).unwrap();
+    assert_eq!(same, program);
+    assert!(note.is_none(), "{note:?}");
+    // Made from the installed window host, with the icons the window's description drew.
+    let after = note_of(&dir, "com.example.clock");
+    assert_eq!(after["template"], template_stamp(template).unwrap());
+    assert_eq!(after["source"], "window");
+    assert_ne!(after["caption_icon"], "");
+    assert_eq!(resource(&program, RT_ICON, 1, 0), Some(png()));
+    assert_eq!(
+        resource(&program, RT_RCDATA, CAPTION_ICON_ID, 0),
+        Some(png())
+    );
+}
+
+#[test]
+fn fr22_a_changed_app_icon_replaces_both_icons_of_the_program() {
+    let dir = fresh_dir("list-new-icon");
+    let template = Path::new(TEMPLATE);
+    let program = clock_made_from_both(&dir);
+    made_from_an_older_window_host(&dir, "com.example.clock");
+    // The app was updated with a new icon while DSA was updated too.
+    ensure_installed(template, &dir, &listed_clock(other_png(), 2)).unwrap();
+    assert_eq!(resource(&program, RT_ICON, 1, 0), Some(other_png()));
+    assert_eq!(resource(&program, RT_RCDATA, CAPTION_ICON_ID, 0), None);
+    assert_eq!(note_of(&dir, "com.example.clock")["caption_icon"], "");
+}
+
+#[test]
+fn fr22_a_program_that_lost_its_caption_icon_takes_it_from_the_next_window() {
+    // An earlier release made the program again from the list, without the title bar's icon.
+    let dir = fresh_dir("recover-caption");
+    let template = Path::new(TEMPLATE);
+    let (program, _) = ensure_installed(template, &dir, &listed_clock(png(), 1)).unwrap();
+    made_from_an_older_window_host(&dir, "com.example.clock");
+    // DSA is updated again: the window manager carries over what the program holds, and the
+    // list leaves it as it is.
+    refresh_all(template, &dir).unwrap();
+    ensure_installed(template, &dir, &listed_clock(png(), 1)).unwrap();
+    assert_eq!(resource(&program, RT_RCDATA, CAPTION_ICON_ID, 0), None);
+    // The first description the agent sends for the app brings the foreground back.
+    let window = AppInfo {
+        icon_png: other_png(),
+        caption_icon_png: png(),
+        ..clock()
+    };
+    ensure(template, &dir, "com.example.clock", Some(&window)).unwrap();
+    assert_eq!(
+        resource(&program, RT_RCDATA, CAPTION_ICON_ID, 0),
+        Some(png())
+    );
+    // And the next list keeps it.
+    ensure_installed(template, &dir, &listed_clock(png(), 1)).unwrap();
+    assert_eq!(
+        resource(&program, RT_RCDATA, CAPTION_ICON_ID, 0),
+        Some(png())
+    );
 }
 
 #[test]
@@ -627,7 +780,10 @@ fn fr7_a_running_program_of_an_older_window_host_is_skipped_and_made_again_later
     );
     assert_eq!(note_of(&dir, "com.example.clock")["template"], "1-1");
     assert!(program.exists());
-    assert!(!dir.join("com.example.clock").join("Clock.exe.new").exists());
+    assert_eq!(
+        unfinished_copies(&dir.join("com.example.clock")),
+        Vec::<String>::new()
+    );
 
     // Its windows close: it is made again then, as any outdated program is.
     drop(held);
@@ -703,6 +859,7 @@ fn fr7_a_launch_of_an_outdated_program_waits_for_its_refresh_at_most_two_seconds
     made_from_an_older_window_host(&dir, "com.example.clock");
 
     // The copy the user started hands over and ends a moment later: the refresh waits for it.
+    // Its end is what lets go of the program, so the wait for it is the wait for the release.
     let held = hold(&program);
     let release = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
@@ -713,9 +870,11 @@ fn fr7_a_launch_of_an_outdated_program_waits_for_its_refresh_at_most_two_seconds
         template,
         &program,
         Instant::now() + Duration::from_secs(2),
-        || waited.set(true),
+        || {
+            release.join().unwrap();
+            waited.set(true)
+        },
     );
-    release.join().unwrap();
     assert!(waited.get(), "it waits for the copy that handed over first");
     assert_eq!(outcome, Ok(Refresh::Remade));
     assert_eq!(description(&program), "Clock");
@@ -757,6 +916,113 @@ fn nfr5_a_package_that_is_not_one_never_becomes_a_file() {
         );
     }
     assert!(!dir.exists());
+}
+
+/// Rings a bell at each window event of one process (a window made, shown, hidden or
+/// renamed), heard through `SetWinEventHook` on a thread of its own, whose message loop the
+/// out-of-context hook needs. The hook is in place when [`WindowEvents::of`] returns, and is
+/// removed when this is dropped.
+struct WindowEvents {
+    thread_id: u32,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WindowEvents {
+    fn of(pid: u32, bell: dsa_host_core::queue::Bell) -> WindowEvents {
+        use std::cell::RefCell;
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::UI::Accessibility::{
+            SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, GetMessageW, PeekMessageW, EVENT_OBJECT_CREATE,
+            EVENT_OBJECT_NAMECHANGE, MSG, PM_NOREMOVE, WINEVENT_OUTOFCONTEXT,
+        };
+
+        thread_local! {
+            static RINGS: RefCell<Option<dsa_host_core::queue::Bell>> = const { RefCell::new(None) };
+        }
+        unsafe extern "system" fn heard(
+            _hook: HWINEVENTHOOK,
+            _event: u32,
+            _hwnd: HWND,
+            _object: i32,
+            _child: i32,
+            _thread: u32,
+            _time: u32,
+        ) {
+            RINGS.with(|bell| {
+                if let Some(bell) = &*bell.borrow() {
+                    bell.ring();
+                }
+            });
+        }
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            RINGS.with(|rings| *rings.borrow_mut() = Some(bell));
+            // SAFETY: this thread's own hook and message queue; the hook is removed before
+            // the thread ends.
+            unsafe {
+                let mut message: MSG = std::mem::zeroed();
+                // Makes the queue, so the quit posted on drop is not lost.
+                PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+                // Made, destroyed, shown, hidden, ... renamed: a run of event numbers.
+                let hook = SetWinEventHook(
+                    EVENT_OBJECT_CREATE,
+                    EVENT_OBJECT_NAMECHANGE,
+                    std::ptr::null_mut(),
+                    Some(heard),
+                    pid,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                );
+                let _ = ready_tx.send((GetCurrentThreadId(), !hook.is_null()));
+                if hook.is_null() {
+                    return;
+                }
+                while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                    DispatchMessageW(&message);
+                }
+                UnhookWinEvent(hook);
+            }
+        });
+        let (thread_id, hooked) = ready_rx.recv().expect("the window event thread started");
+        assert!(
+            hooked,
+            "no window event hook: {}",
+            std::io::Error::last_os_error()
+        );
+        WindowEvents {
+            thread_id,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for WindowEvents {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+        // SAFETY: ends the hook thread's message loop.
+        unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Waits at most `limit` for `child` to end, on its process handle, and returns how it ended.
+fn wait_for_exit(
+    child: &mut std::process::Child,
+    limit: std::time::Duration,
+) -> Option<std::process::ExitStatus> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    let millis = limit.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+    // SAFETY: the child's own process handle, which `child` keeps open.
+    unsafe { WaitForSingleObject(child.as_raw_handle() as _, millis) };
+    child.try_wait().unwrap()
 }
 
 /// The windows of process `pid` titled `title`.
@@ -836,6 +1102,9 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
     assert_eq!(attach.process_id, child.id());
     assert!(!attach.launch);
     answer_attached(&mut *connection, None).unwrap();
+    // Heard from before the window is asked for, so its opening is not missed.
+    let opened = dsa_host_core::queue::Bell::new();
+    let window_events = WindowEvents::of(child.id(), opened.clone());
     send(
         &mut *connection,
         Body::ShowWindow(ShowWindow {
@@ -848,10 +1117,13 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
     )
     .unwrap();
     let deadline = Instant::now() + WAIT;
+    let mut seen = 0;
     while windows_titled(child.id(), "Alarm").is_empty() {
+        // The bell's wait returns at the deadline too, so the deadline is looked at here.
         assert!(Instant::now() < deadline, "the window did not open");
-        std::thread::sleep(Duration::from_millis(20));
+        opened.wait_until(&mut seen, Some(deadline));
     }
+    drop(window_events);
 
     match Gpu::new(None) {
         Err(why) => eprintln!("skipping the frame: no Direct3D 11 device here ({why})"),
@@ -940,13 +1212,6 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
     .unwrap();
     connection.close();
     drop(connection);
-    let deadline = Instant::now() + WAIT;
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        assert!(Instant::now() < deadline, "the window host did not end");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let status = wait_for_exit(&mut child, WAIT).expect("the window host did not end");
     assert!(status.success(), "{status}");
 }

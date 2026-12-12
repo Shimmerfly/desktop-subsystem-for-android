@@ -22,6 +22,29 @@ fn fr14_a_boot_whose_console_was_not_kept_does_not_blame_the_image() {
 }
 
 #[test]
+fn fr14_nfr5_a_vm_the_host_ended_is_the_hosts_failure_whatever_the_guest_printed() {
+    // Hyper-V's worker, crosvm or the Virtualization framework ended the VM under a guest that
+    // had already printed: the image is not to blame.
+    for printed in [None, Some(false), Some(true)] {
+        assert_eq!(
+            FailureSide::from_ended_vm(true, printed),
+            FailureSide::Host,
+            "{printed:?}"
+        );
+    }
+    // The host did not end it: the console decides, as for any boot.
+    assert_eq!(FailureSide::from_ended_vm(false, None), FailureSide::Host);
+    assert_eq!(
+        FailureSide::from_ended_vm(false, Some(false)),
+        FailureSide::Host
+    );
+    assert_eq!(
+        FailureSide::from_ended_vm(false, Some(true)),
+        FailureSide::Guest
+    );
+}
+
+#[test]
 fn fr14_a_host_problem_keeps_its_reason() {
     let reason = host_problem("HcsStartComputeSystem failed (HRESULT 0x8007042b)");
     assert_eq!(
@@ -96,6 +119,122 @@ fn fr14_a_failure_recorded_for_the_host_is_told_apart_from_the_images() {
     assert!(!host_side_reason(
         "the guest did not start: 17.0.0-1 has no kernel"
     ));
+}
+
+#[test]
+fn fr14_an_initrd_the_image_does_not_bring_is_the_images_failure_not_the_hosts() {
+    use dsa_host_core::start_failure::{
+        host_side_reason, is_image_problem, no_initrd, read_image_initrd,
+    };
+    // An image without an initrd: no host boots it.
+    let none = no_initrd();
+    assert!(is_image_problem(&none), "{none}");
+    assert!(none.contains("initrd"), "{none}");
+    assert!(!host_side_reason(&none), "{none}");
+
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("start-failure-initrd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // One the image names, or the host looked for in its folder, that is not there.
+    let missing = read_image_initrd(&dir.join("initrd.img")).unwrap_err();
+    assert!(is_image_problem(&missing), "{missing}");
+    assert!(missing.contains("initrd.img"), "{missing}");
+    // One that is there but cannot be read as a file (here a folder in its place) is the
+    // host's: the same image boots once the host can read it.
+    let folder = dir.join("folder.img");
+    std::fs::create_dir_all(&folder).unwrap();
+    let unreadable = read_image_initrd(&folder).unwrap_err();
+    assert!(!is_image_problem(&unreadable), "{unreadable}");
+    // One that is there is read as it is.
+    std::fs::write(dir.join("initrd.img"), b"a ramdisk").unwrap();
+    assert_eq!(
+        read_image_initrd(&dir.join("initrd.img")).unwrap(),
+        b"a ramdisk"
+    );
+    // A host problem, and a console line below the first, are not the image's.
+    assert!(!is_image_problem(&host_problem(
+        "HcsCreateComputeSystem failed"
+    )));
+    assert!(!is_image_problem(&format!(
+        "the guest did not start: x\n{none}"
+    )));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fr14_a_file_of_the_image_that_is_missing_or_not_what_its_boot_needs_is_the_images_failure() {
+    use dsa_host_core::start_failure::{
+        host_side_reason, image_read_error, is_image_problem, read_error_side,
+    };
+    use std::io::{Error, ErrorKind};
+    // Contents that are not what the boot needs: a file cut short, or not the format it should
+    // be (a system disk that is not a disk, one with no partition table, a bad header). In a
+    // file the image brings, no host boots it. In a file the host made (its copy of the
+    // image's disk, cut short by a crash or a full disk; a user's disk) it is the host's: the
+    // copy is made again, and a user's disk says nothing about the image.
+    for kind in [ErrorKind::InvalidData, ErrorKind::UnexpectedEof] {
+        assert_eq!(
+            read_error_side(&Error::new(kind, "not a disk"), true),
+            FailureSide::Guest,
+            "{kind:?} in a file the image brings"
+        );
+        assert_eq!(
+            read_error_side(&Error::new(kind, "not a disk"), false),
+            FailureSide::Host,
+            "{kind:?} in a file the host made"
+        );
+        assert_eq!(
+            image_read_error("cut short", &Error::new(kind, "not a disk"), false),
+            None,
+            "{kind:?} in a file the host made"
+        );
+    }
+    // A file the image brings that is not there is the image's; a file of the host's that is
+    // not there (its own copy of a disk, a user's disk) is the host's to make again.
+    let missing = Error::from(ErrorKind::NotFound);
+    assert_eq!(read_error_side(&missing, true), FailureSide::Guest);
+    assert_eq!(read_error_side(&missing, false), FailureSide::Host);
+    // What the host can fix stays the host's: access denied, a file another program locked or
+    // holds without sharing. The same image boots once the host can read it.
+    let mut fixable = vec![Error::from(ErrorKind::PermissionDenied)];
+    #[cfg(windows)]
+    fixable.extend([
+        Error::from_raw_os_error(5),  // ERROR_ACCESS_DENIED
+        Error::from_raw_os_error(32), // ERROR_SHARING_VIOLATION
+        Error::from_raw_os_error(33), // ERROR_LOCK_VIOLATION
+    ]);
+    #[cfg(unix)]
+    fixable.extend([
+        Error::from_raw_os_error(13), // EACCES
+        Error::from_raw_os_error(16), // EBUSY
+    ]);
+    for error in &fixable {
+        for image_brings in [true, false] {
+            assert_eq!(
+                read_error_side(error, image_brings),
+                FailureSide::Host,
+                "{error}, a file the image brings: {image_brings}"
+            );
+        }
+    }
+
+    // The account of a start says which, so the session counts it against the image.
+    let not_a_disk = Error::new(ErrorKind::InvalidData, "a read past the end of the disk");
+    let why = format!("cannot read the system disk's partitions: {not_a_disk}");
+    let account = image_read_error(&why, &not_a_disk, true).expect("the image's");
+    assert!(is_image_problem(&account), "{account}");
+    assert!(account.contains(&why), "{account}");
+    assert!(!host_side_reason(&account), "{account}");
+    let why = format!("cannot read system.vhdx: {missing}");
+    let account = image_read_error(&why, &missing, true).expect("the image's");
+    assert!(is_image_problem(&account), "{account}");
+    assert!(account.contains(&why), "{account}");
+    // The host's leaves the account to the caller, which says the host could not read it.
+    assert_eq!(image_read_error(&why, &missing, false), None);
+    for error in &fixable {
+        assert_eq!(image_read_error(&why, error, true), None, "{error}");
+    }
 }
 
 #[test]

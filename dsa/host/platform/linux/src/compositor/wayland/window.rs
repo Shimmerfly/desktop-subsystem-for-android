@@ -4,10 +4,12 @@
 use std::time::Instant;
 
 use dsa_host_core::compositor::caption::{
-    scaled, shown_tone, BandSample, CaptionButton, CaptionLayout, CaptionState, CaptionTone,
-    TITLE_TEXT_AT_100,
+    scaled, shown_tone, AppTitleBar, BandSample, CaptionButton, CaptionLayout, CaptionState,
+    CaptionTone, TITLE_TEXT_AT_100,
 };
-use dsa_host_core::compositor::caption_icon::caption_icon_source;
+use dsa_host_core::compositor::caption_icon::{
+    background_luminance, caption_icon_source, IconLook,
+};
 use dsa_host_core::compositor::task_windows::WindowChange;
 use dsa_host_core::compositor::window_hosts::FromHost;
 use dsa_host_core::compositor::window_mode::{picture_in_picture_place, WindowMode};
@@ -60,6 +62,10 @@ pub struct Window {
     /// the band decide ([`shown_tone`]).
     pub tone: Option<CaptionTone>,
     pub pointer: PointerMapper,
+    /// Whether the pointer is locked, and for what: a pointer capture of the task's app.
+    pub lock: dsa_host_core::pointer_lock::PointerLock,
+    /// What holds the pointer while it is locked.
+    pub(crate) held: Option<super::pointer_lock::HeldPointer>,
     pub keys: KeyMapper,
     pub ime: TextInputV3,
     pub ime_cursor: Option<ImeCursor>,
@@ -109,6 +115,8 @@ struct BandKey {
     title_bar: TitleBar,
     title: String,
     fill: Option<u32>,
+    /// How the icon is drawn: as it is, or on a plate over a band it would vanish into.
+    icon: Option<IconLook>,
 }
 
 /// What a window shows of its app besides its frames.
@@ -187,6 +195,9 @@ impl State {
                 caption: CaptionState::default(),
                 tone: None,
                 pointer: PointerMapper::new(task_id),
+                // The desktop says when the window is activated, in its configure.
+                lock: dsa_host_core::pointer_lock::PointerLock::new(task_id, false),
+                held: None,
                 keys: KeyMapper::new(task_id),
                 ime: TextInputV3::new(task_id),
                 ime_cursor: None,
@@ -268,6 +279,27 @@ impl State {
                         window.model.frame_shown((*width, *height));
                     }
                 }
+            }
+            WindowChange::Turn {
+                task_id,
+                width,
+                height,
+            } => {
+                // The window turns to the orientation its task's top activity declares, or back.
+                // A Wayland client cannot place its own window, so it keeps the place the
+                // compositor gives it. It takes the size with the task's next frame, and the task
+                // is asked for that size as for any size the window takes.
+                let Some(window) = self.windows.get_mut(task_id) else {
+                    return;
+                };
+                if window.last.is_none() {
+                    window.model.frame_shown((*width, *height));
+                }
+                self.report(FromHost::Resized {
+                    task_id: *task_id,
+                    width: *width,
+                    height: *height,
+                });
             }
             WindowChange::Close { task_id } => self.close_window(*task_id),
             WindowChange::TaskSize {
@@ -353,12 +385,24 @@ impl State {
                 app_drawn,
                 interactive,
                 below,
+                forced,
             } => {
+                let mut band_changed = false;
                 if let Some(window) = self.windows.get_mut(task_id) {
                     window.title_bar.set_mode(*app_drawn, interactive.clone());
                     window.title_bar.set_below(*below);
+                    // An app that draws its own title bar gets the taller band, and a forced
+                    // one no icon cell; the guest is told the band again when it changed.
+                    band_changed = window.model.set_app(AppTitleBar {
+                        app_drawn: *app_drawn && !*below,
+                        forced: *forced,
+                    });
                 }
-                self.redraw(*task_id);
+                if band_changed {
+                    self.after_mode(*task_id);
+                } else {
+                    self.redraw(*task_id);
+                }
             }
             WindowChange::CaptionBack { task_id, back } => {
                 if let Some(window) = self.windows.get_mut(task_id) {
@@ -369,6 +413,17 @@ impl State {
             // The compositor's session sends each window's input to the task it shows (its
             // `GpuResetWindows`); the window itself has nothing to change.
             WindowChange::ShownTask { .. } => {}
+            WindowChange::PointerCapture { task_id, captured } => {
+                self.pointer_capture(*task_id, *captured)
+            }
+            // `dsa key`: the window's key map takes the keys as the keyboard's; the window is
+            // not activated for them.
+            WindowChange::Keys {
+                task_id,
+                key_codes,
+                down,
+                press_id,
+            } => self.key_map_press_keys(*task_id, key_codes, *down, *press_id),
         }
     }
 
@@ -426,6 +481,8 @@ impl State {
         }
         self.leave_pip(task_id);
         self.key_map_closed(task_id);
+        // A pointer held for a pointer capture is let go with the window.
+        self.lock_closed(task_id);
         if let Some(window) = self.windows.remove(&task_id) {
             if let Some(viewport) = &window.viewport {
                 viewport.destroy();
@@ -607,6 +664,9 @@ impl Window {
         self.shown_tone = shown_tone(self.tone, sample, self.title_bar.app_drawn, self.shown_tone);
         let tone = self.shown_tone.unwrap_or_default();
         let fill = sample.fill;
+        // How the icon is drawn follows the band, which may have changed under it.
+        let background = background_luminance(sample, self.title_bar.app_drawn, tone);
+        let icon_look = self.icon.look_on_band(layout.icon, background);
         let key = BandKey {
             layout,
             dpi,
@@ -619,6 +679,7 @@ impl Window {
             title_bar: self.title_bar.clone(),
             title: self.model.title.clone(),
             fill,
+            icon: icon_look,
         };
         if self.band.as_ref().map(|(drawn, _)| drawn) != Some(&key) {
             self.update_title_text(&layout, dpi, text);
@@ -626,7 +687,7 @@ impl Window {
                 .title_text
                 .as_ref()
                 .map(|(_, _, coverage)| coverage.as_slice());
-            let icon = self.icon.at(layout.icon);
+            let icon = icon_look.and_then(|look| self.icon.drawn(look));
             let pixels = self.title_bar.paint(
                 &layout,
                 dpi,
@@ -875,6 +936,15 @@ impl Dispatch<XdgToplevel, i32> for State {
                 let reported = window.model.configure((width, height), states(&raw));
                 let maximized_changed = window.model.states.maximized != maximized;
                 let activated_changed = window.model.states.activated != activated;
+                for report in &reported {
+                    // Losing the activation or being minimized takes the pointer back from a
+                    // pointer capture.
+                    match report {
+                        Reported::Focus(focused) => state.lock_focus(task_id, *focused),
+                        Reported::Shown(shown) => state.lock_shown(task_id, *shown),
+                        _ => {}
+                    }
+                }
                 for report in reported {
                     let report = match report {
                         Reported::Resized { width, height } => FromHost::Resized {
@@ -893,7 +963,25 @@ impl Dispatch<XdgToplevel, i32> for State {
                     state.redraw(task_id);
                 }
             }
+            // xdg-shell 4 and later: the largest size the compositor suggests for the window,
+            // its output's work area as the compositor sees it. A window that turns takes no
+            // more, so Android is told in advance a turned size the window can have.
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                if width <= 0 || height <= 0 {
+                    return;
+                }
+                let Some(window) = state.windows.get(&task_id) else {
+                    return;
+                };
+                let (width, height) = window.model.to_pixels((width, height));
+                state.report(FromHost::Room {
+                    task_id,
+                    width,
+                    height,
+                });
+            }
             xdg_toplevel::Event::Close => {
+                state.lock_close_requested(task_id);
                 state.report(FromHost::Closed { task_id });
             }
             _ => {}

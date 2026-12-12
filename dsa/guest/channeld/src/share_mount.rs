@@ -194,6 +194,22 @@ pub fn run(read_property: &dyn Fn(&str) -> String, say: &dyn Fn(&str)) -> i32 {
     }
 }
 
+/// Takes every mount away: `dsa-channeld --share-unmount`, as init starts it while Android shuts
+/// down. The mounts are inside /data, which init cannot unmount with them there, and init itself
+/// unmounts only what is on a disk. The folders stay for the next start. Returns the exit status.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn run_unmount(say: &dyn Fn(&str)) -> i32 {
+    let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    let mut status = 0;
+    for target in mounted(&mounts, STORAGE) {
+        if let Err(error) = sys::unmount(&target) {
+            say(&format!("could not take away {target}: {error}"));
+            status = 1;
+        }
+    }
+    status
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn apply(wanted: Option<&Wanted>, say: &dyn Fn(&str)) {
     let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();

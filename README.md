@@ -512,6 +512,9 @@ Each shipped third-party component keeps its own licence, listed in the installe
 Android is a trademark of Google LLC. Windows is a trademark of the Microsoft group of
 companies. DSA is not affiliated with, endorsed by or sponsored by Microsoft or Google.
 
+The Android robot is reproduced or modified from work created and shared by Google and used
+according to terms described in the Creative Commons 3.0 Attribution License.
+
 ## Star history
 
 <a href="https://www.star-history.com/#thisisthepy/desktop-subsystem-for-android&Date">

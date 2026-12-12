@@ -26,8 +26,12 @@
 //!   app uses Bluetooth, the Bluetooth HAL while Android's stack runs and whether it holds
 //!   something for an app) and tells the host what they use together, again each time it
 //!   connects, and again when a process that used it dies, so the host lets go of its
-//!   Bluetooth once nothing uses it. The processes that use Bluetooth hear the same each time
-//!   it changes, so the agent learns from the HAL when the stack holds something. The host's
+//!   Bluetooth once nothing uses it. The agent hears the same each time it changes, and when
+//!   it connects even if nothing uses Bluetooth, so it learns from the HAL when the stack
+//!   holds something and knows when it does not; no other process reads it. A daemon that
+//!   starts while the HAL runs does not know what the stack holds until the HAL says it (the
+//!   HAL does each time it subscribes) or dies, so until then the agent hears nothing of
+//!   Bluetooth ([`Router::bluetooth_hal_running`]). The host's
 //!   Bluetooth messages go only to the processes that use Bluetooth, not to every listener:
 //!   they carry a device's data, which nothing else in the guest reads.
 //! - The agent says it is there (`AgentConnected`); that stops here. The host hears how far the
@@ -35,12 +39,19 @@
 //!   finished booting, and whether the agent is connected, which ends when its process dies.
 //!   Only the agent may say so: the platform gives the router a check for the caller, and
 //!   [`agent_caller`] is the rule it applies to what binder and the kernel say of the caller.
+//! - The daemon keeps the last value of each system property it watches for the agent
+//!   ([`Router::agent_property`], [`crate::agent_properties`]) and calls the agent's listener
+//!   with each change, and with every value when the agent says it is there; no other process
+//!   is called.
 //!
 //! - The host's `DeveloperMode` stops here too: it goes to the platform's developer mode
 //!   switch ([`Router::on_developer_mode`]), which has init start or stop adbd. A guest boots
 //!   with it off; the host says when it is on.
 //! - The host's `DevicePortListening` stops here too: it goes to the platform's count of the
 //!   host's device ports ([`Router::on_device_port`]), which the guest's HALs wait on.
+//! - The host's `PowerOff` goes to the agent alone, which has Android shut down. With
+//!   `at_once`, while no agent is connected, and when the agent that was told goes away, the
+//!   platform's switch ([`Router::on_power_off`]) has init power the VM off instead.
 //! - The host's `FileSharing` goes to the platform's file sharing switch
 //!   ([`Router::on_file_sharing`]), which has init mount or take away the host's folders, and
 //!   on to the listeners too: the agent has the media scanner look at the folders. Its
@@ -123,6 +134,27 @@ pub fn agent_caller(context: Option<&str>, cmdline: Option<&[u8]>) -> Result<(),
     Ok(())
 }
 
+/// The SELinux domain the guest's Bluetooth HAL runs in: the image labels
+/// `/vendor/bin/hw/dsa-bluetooth` `hal_bluetooth_default_exec`.
+pub const BLUETOOTH_HAL_DOMAIN: &str = "hal_bluetooth_default";
+
+/// Whether a caller is the Bluetooth HAL, from its SELinux context as binder reports it. The
+/// domain comes from the kernel, so no other process can pass for the HAL. An error says what
+/// did not match.
+pub fn bluetooth_hal_caller(context: Option<&str>) -> Result<(), String> {
+    let context = context.ok_or_else(|| "binder did not say the caller's context".to_string())?;
+    let domain = context
+        .strip_prefix("u:r:")
+        .and_then(|rest| rest.split(':').next())
+        .unwrap_or_default();
+    if domain != BLUETOOTH_HAL_DOMAIN {
+        return Err(format!(
+            "the caller runs in {context:?}, not as the Bluetooth HAL"
+        ));
+    }
+    Ok(())
+}
+
 /// The guest process a call came from (its process ID, as binder reports the caller).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Peer(pub i32);
@@ -146,6 +178,12 @@ pub enum Delivery {
 /// state locked, which keeps every listener's frames in the order they were routed.
 pub trait Listener: Send + Sync {
     fn deliver(&self, frame: &[u8]) -> Delivery;
+
+    /// Tells the listener that the system property `name` holds `value` now. Only the agent's
+    /// listener is called. One that cannot be told does not take it.
+    fn property(&self, _name: &str, _value: &str) -> Delivery {
+        Delivery::Failed
+    }
 }
 
 /// Why a frame a guest client sent was not passed on.
@@ -194,6 +232,8 @@ struct Task {
 
 #[derive(Default)]
 struct State {
+    /// The agent was told that the host stops Android.
+    powering_off: bool,
     listeners: Vec<Subscription>,
     tasks: BTreeMap<i32, Task>,
     /// The last `AppInfo` of each app, by package.
@@ -208,6 +248,9 @@ struct State {
     /// The host's last `CaptionCompat`, for a client that subscribes after it: the host sends
     /// it as soon as it connects, which is before the agent has started.
     caption_compat_frame: Option<Vec<u8>>,
+    /// The host's last `CaptionGeometry`, for a client that subscribes after it, for the same
+    /// reason: the agent gives a task its band when the task starts.
+    caption_geometry_frame: Option<Vec<u8>>,
     /// The host's last `DisplaySize`, for a hwcomposer that restarts: it starts at the size
     /// Android booted with, and grows to this one again.
     display_size_frame: Option<Vec<u8>>,
@@ -227,11 +270,35 @@ struct State {
     location_requests: BTreeMap<i32, u32>,
     /// What each process that uses Bluetooth uses of it, by its process ID, while it does.
     bluetooth_uses: BTreeMap<i32, BluetoothUse>,
-    /// What they use together, as the processes that use Bluetooth were last told.
+    /// What they use together, as the agent was last told.
     bluetooth_joint: BluetoothUse,
+    /// Whether the agent has heard what they use together since it connected.
+    agent_heard_bluetooth: bool,
+    /// While the Bluetooth HAL that ran when the daemon started has not said what Android's
+    /// stack holds, nor died: what the platform keeps to hear of its death, dropped once
+    /// either comes.
+    bluetooth_hal_unheard: Option<Box<dyn Send>>,
+    /// The last value of each property the daemon watches for the agent, by name.
+    agent_properties: BTreeMap<String, String>,
 }
 
 impl State {
+    /// Tells the agent, if it is connected, the value of each property in `names` the daemon
+    /// knows, and drops its listener if its process is gone.
+    fn tell_agent_properties<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
+        let Some(agent) = self.agent else {
+            return;
+        };
+        for name in names {
+            let Some(value) = self.agent_properties.get(name) else {
+                continue;
+            };
+            let value = value.clone();
+            self.listeners
+                .retain(|s| s.peer != agent || s.listener.property(name, &value) != Delivery::Gone);
+        }
+    }
+
     /// Hands `frame` to every listener not in `except`'s process, and drops those whose
     /// process is gone.
     fn deliver(&mut self, frame: &[u8], except: Option<Peer>) {
@@ -300,17 +367,35 @@ impl State {
         }
     }
 
-    /// Tells the processes that use Bluetooth what they use together when that changed, so
-    /// the agent hears from the HAL that Android's stack holds something for an app.
-    fn tell_bluetooth_users(&mut self) {
-        let together = self.bluetooth_together();
-        if together != self.bluetooth_joint {
-            self.bluetooth_joint = together;
-            let frame = dsa_protocol::encode(&Envelope {
-                body: Some(Body::BluetoothUse(together)),
-            });
-            self.deliver_bluetooth(&frame);
+    /// Tells the agent what the processes use of Bluetooth together when that changed, so it
+    /// hears from the HAL that Android's stack holds something for an app. The agent is told
+    /// whether or not an app of its own uses Bluetooth: what the stack holds is what keeps
+    /// Bluetooth on for an app without a window. No other process reads it, so none is sent it.
+    ///
+    /// An agent that has not heard it since it connected is told even when nothing is used: it
+    /// leaves Android's adapter as it is until it hears, so it never turns the adapter off under
+    /// a scan the stack holds for an app, and when nothing is held, this is what lets it turn
+    /// the adapter off. While the HAL that ran when the daemon started has not said what the
+    /// stack holds, the agent is told nothing: it would take the sum without the HAL's part for
+    /// the stack's word, and turn the adapter off under the scan the HAL has yet to name.
+    fn tell_agent_bluetooth(&mut self) {
+        if self.bluetooth_hal_unheard.is_some() {
+            return;
         }
+        let together = self.bluetooth_together();
+        if together == self.bluetooth_joint && self.agent_heard_bluetooth {
+            return;
+        }
+        self.bluetooth_joint = together;
+        let Some(agent) = self.agent else {
+            return;
+        };
+        self.agent_heard_bluetooth = true;
+        let frame = dsa_protocol::encode(&Envelope {
+            body: Some(Body::BluetoothUse(together)),
+        });
+        self.listeners
+            .retain(|s| s.peer != agent || s.listener.deliver(&frame) != Delivery::Gone);
     }
 
     /// What the processes use of Bluetooth together, as the frame the host is told.
@@ -347,9 +432,13 @@ pub struct Router {
     to_host: ToHost,
     state: Mutex<State>,
     agent_check: AgentCheck,
+    /// Says whether a caller is the Bluetooth HAL.
+    bluetooth_hal_check: Option<CallerCheck>,
     developer_mode: Option<DeveloperModeSwitch>,
     /// Counts the device ports the host starts listening on, for the HALs that wait on it.
     device_port: Option<DevicePortSwitch>,
+    /// Powers the VM off through init, as the host asks.
+    power_off: Option<PowerOffSwitch>,
     /// Mounts or takes away the host's folders, as the host says.
     file_sharing: Option<FileSharingSwitch>,
     /// Serves the shared storage to the host, as the host asks.
@@ -371,7 +460,7 @@ pub struct Router {
     gamepads: Option<Arc<GamepadDevices>>,
     /// The touchscreen the host's key map touches on.
     key_map_touches: Option<Arc<KeyMapTouchscreen>>,
-    /// Sizes /data and its reserve as the host says, and says how /data stands.
+    /// Hands the host's room to /data, and says how /data stands.
     data_disk: Option<Arc<DataDisk>>,
     /// Drives the kernel's su guard for the host's root elevation config.
     root_elevation: Option<RootElevationSwitch>,
@@ -383,13 +472,51 @@ pub struct Router {
     apps_closed: (Mutex<u64>, Condvar),
     /// The packages whose last task ended since the reclaim last asked.
     closed_packages: Mutex<Vec<String>>,
+    /// What the memory threads follow ([`MemoryChanges`]), and the wake-up for whoever waits on
+    /// it.
+    memory_changes: (Mutex<MemoryChanges>, Condvar),
+    /// Called at each change of the tasks and each memory event, for a thread that waits on a
+    /// descriptor of its own beside the kernel's (the reclaim's eventfd).
+    memory_wakes: Mutex<Vec<MemoryWake>>,
 }
+
+/// How many times what the memory threads (the reclaim, the zram writeback) decide by has
+/// changed, so a thread can sleep until it does instead of looking on a clock.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MemoryChanges {
+    /// The tasks the decisions count changed: a task opened or ended, the host showed or hid a
+    /// window, the screen went off or on, or the host's memory ran short or recovered.
+    pub tasks: u64,
+    /// Anything that can move the guest's memory happened: each change of the tasks, and each
+    /// event a thread reports ([`Router::memory_changed`]).
+    pub memory: u64,
+    /// The reclaim gave memory back or moved some to zram ([`Router::reclaimed`]).
+    pub reclaims: u64,
+}
+
+/// Which changes end a wait in [`Router::wait_for_memory_change`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryFollow {
+    /// Only a change of the tasks.
+    Tasks,
+    /// A change of the tasks or a memory event: what the reclaim follows, which is not woken by
+    /// its own reclaims.
+    Memory,
+    /// Any of them, the reclaims too: what the zram writeback follows while no task is in use.
+    All,
+}
+
+/// Wakes a thread that waits on a descriptor of its own: see [`Router::on_memory_change`].
+type MemoryWake = Box<dyn Fn() + Send + Sync>;
 
 /// Turns the guest's developer mode (adbd) on or off, as the host says.
 type DeveloperModeSwitch = Box<dyn Fn(bool) + Send + Sync>;
 
 /// Counts a device port the host has just started listening on.
 type DevicePortSwitch = Box<dyn Fn(u32) + Send + Sync>;
+
+/// Has init end every process, unmount /data and power the VM off.
+type PowerOffSwitch = Box<dyn Fn() + Send + Sync>;
 
 /// Mounts the host's folders the host shares, and takes the others away.
 type FileSharingSwitch = Box<dyn Fn(&FileSharing) + Send + Sync>;
@@ -413,8 +540,12 @@ type GoogleDeviceIdSource = Box<dyn Fn() -> Option<String> + Send + Sync>;
 /// when its mappings could not be read.
 type DaxShareSource = Box<dyn Fn(i32) -> Option<u64> + Send + Sync>;
 
-/// Says whether the caller of the current call is the agent. It runs on the caller's thread.
-type AgentCheck = Box<dyn Fn(Peer) -> Result<(), String> + Send + Sync>;
+/// Says whether the caller of the current call is a given process: the agent, or the Bluetooth
+/// HAL. It runs on the caller's thread.
+type CallerCheck = Box<dyn Fn(Peer) -> Result<(), String> + Send + Sync>;
+
+/// Says whether the caller of the current call is the agent.
+type AgentCheck = CallerCheck;
 
 impl Router {
     /// A router that hands the host's share of guest frames to `to_host`, the channel the
@@ -427,8 +558,10 @@ impl Router {
             to_host,
             state: Mutex::new(State::default()),
             agent_check: Box::new(agent_check),
+            bluetooth_hal_check: None,
             developer_mode: None,
             device_port: None,
+            power_off: None,
             file_sharing: None,
             android_files: None,
             host_certificates: None,
@@ -445,6 +578,105 @@ impl Router {
             diagnostics: Mutex::new(None),
             apps_closed: (Mutex::new(0), Condvar::new()),
             closed_packages: Mutex::new(Vec::new()),
+            memory_changes: (Mutex::new(MemoryChanges::default()), Condvar::new()),
+            memory_wakes: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// How many times the tasks and the guest's memory have changed so far.
+    pub fn memory_changes(&self) -> MemoryChanges {
+        *self
+            .memory_changes
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits until what `follow` names has changed since `seen`, or `timeout` passes (`None`:
+    /// no limit), and returns the counts then. The zram writeback, which runs only while no
+    /// task is in use, follows only the tasks while one is, so it sleeps through the memory
+    /// events of the apps the user is using.
+    pub fn wait_for_memory_change(
+        &self,
+        seen: MemoryChanges,
+        follow: MemoryFollow,
+        timeout: Option<Duration>,
+    ) -> MemoryChanges {
+        let (changes, wake) = &self.memory_changes;
+        let guard = changes.lock().unwrap_or_else(|e| e.into_inner());
+        let unchanged = |now: &mut MemoryChanges| match follow {
+            MemoryFollow::Tasks => now.tasks == seen.tasks,
+            MemoryFollow::Memory => now.tasks == seen.tasks && now.memory == seen.memory,
+            MemoryFollow::All => *now == seen,
+        };
+        let guard = match timeout {
+            Some(timeout) => {
+                wake.wait_timeout_while(guard, timeout, unchanged)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            }
+            None => wake
+                .wait_while(guard, unchanged)
+                .unwrap_or_else(|e| e.into_inner()),
+        };
+        *guard
+    }
+
+    /// Calls `wake` at each change of the tasks and each memory event from now on, after the
+    /// counts have moved, for a thread that waits on a descriptor of its own (the reclaim waits
+    /// on the kernel's triggers and an eventfd this writes). It must not block.
+    pub fn on_memory_change(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.memory_wakes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Box::new(wake));
+    }
+
+    /// Something that can move the guest's memory happened outside the router: an app's
+    /// process started, exited, froze, thawed or ran, or the kernel reported a memory stall.
+    /// The memory threads look again.
+    pub fn memory_changed(&self) {
+        self.count_change(
+            |changes| changes.memory = changes.memory.wrapping_add(1),
+            true,
+        );
+    }
+
+    /// The reclaim gave memory back or moved some to zram: the zram writeback looks again. The
+    /// reclaim itself is not woken by its own work.
+    pub fn reclaimed(&self) {
+        self.count_change(
+            |changes| changes.reclaims = changes.reclaims.wrapping_add(1),
+            false,
+        );
+    }
+
+    /// The tasks the memory decisions count changed.
+    fn tasks_changed(&self) {
+        self.count_change(
+            |changes| {
+                changes.tasks = changes.tasks.wrapping_add(1);
+                changes.memory = changes.memory.wrapping_add(1);
+            },
+            true,
+        );
+    }
+
+    /// Counts a change with `count`, wakes the waiters, and calls the descriptor wakes with
+    /// `wake_all`.
+    fn count_change(&self, count: impl FnOnce(&mut MemoryChanges), wake_all: bool) {
+        let (changes, wake) = &self.memory_changes;
+        count(&mut changes.lock().unwrap_or_else(|e| e.into_inner()));
+        wake.notify_all();
+        if wake_all {
+            for wake in self
+                .memory_wakes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+            {
+                wake();
+            }
         }
     }
 
@@ -501,6 +733,13 @@ impl Router {
     /// the guest's HALs wait for it.
     pub fn on_device_port(mut self, switch: impl Fn(u32) + Send + Sync + 'static) -> Router {
         self.device_port = Some(Box::new(switch));
+        self
+    }
+
+    /// Has `switch` power the VM off through init when the host stops Android and the agent
+    /// cannot have Android shut down.
+    pub fn on_power_off(mut self, switch: impl Fn() + Send + Sync + 'static) -> Router {
+        self.power_off = Some(Box::new(switch));
         self
     }
 
@@ -630,7 +869,7 @@ impl Router {
     /// The host went away: no window it showed lifts the key map's touches any more.
     pub fn host_lost(&self) {
         if let Some(touchscreen) = &self.key_map_touches {
-            touchscreen.cancel_all("lost the host");
+            touchscreen.host_lost();
         }
     }
 
@@ -638,6 +877,23 @@ impl Router {
     pub fn on_data_disk(mut self, disk: Arc<DataDisk>) -> Router {
         self.data_disk = Some(disk);
         self
+    }
+
+    /// The guest wrote to the host's volume outside /data (zram's backing disk): the host is
+    /// told how /data stands, so it gives the room its volume has left.
+    pub fn disk_written_elsewhere(&self) {
+        if let Some(disk) = &self.data_disk {
+            disk.tell_host();
+        }
+    }
+
+    /// Android's own writes took a step of the room the host last gave /data (the
+    /// kernel's free space watch fired): the host is told how /data stands, so its answer
+    /// comes from the volume as it is now.
+    pub fn disk_free_space_taken(&self) {
+        if let Some(disk) = &self.data_disk {
+            disk.tell_host();
+        }
     }
 
     /// Takes the host's message about /data's space `body`, and says whether it was one. A
@@ -657,7 +913,7 @@ impl Router {
                 }));
                 true
             }
-            Body::GuestDiskReserve(_) => true,
+            Body::GuestDiskRoom(_) => true,
             _ => false,
         }
     }
@@ -757,6 +1013,20 @@ impl Router {
         }
     }
 
+    /// The system property `name`, which the daemon watches for the agent, holds `value` now:
+    /// the agent is told if it is connected, and otherwise when it says it is. A value that did
+    /// not change tells it nothing.
+    pub fn agent_property(&self, name: &str, value: &str) {
+        let mut state = self.lock();
+        if state.agent_properties.get(name).map(String::as_str) == Some(value) {
+            return;
+        }
+        state
+            .agent_properties
+            .insert(name.to_string(), value.to_string());
+        state.tell_agent_properties([name]);
+    }
+
     /// Whether the agent is connected.
     pub fn agent_connected(&self) -> bool {
         self.lock().agent.is_some()
@@ -781,6 +1051,11 @@ impl Router {
         }
         // Before the agent reads its tasks, so each task starts with the insets its app is set to.
         if let Some(frame) = &state.caption_compat_frame {
+            if listener.deliver(frame) == Delivery::Gone {
+                return id;
+            }
+        }
+        if let Some(frame) = &state.caption_geometry_frame {
             if listener.deliver(frame) == Delivery::Gone {
                 return id;
             }
@@ -824,6 +1099,9 @@ impl Router {
         if !state.boot_completed {
             state.boot_completed = true;
             let _ = self.to_host.send(state.boot_report());
+            drop(state);
+            // The reclaim and the writeback decide differently once Android has booted.
+            self.tasks_changed();
         }
     }
 
@@ -834,13 +1112,18 @@ impl Router {
             if let Some(touchscreen) = &self.key_map_touches {
                 touchscreen.cancel_all("the agent is gone");
             }
+            // The shutdown it had begun may have died with the framework, as when the zygote
+            // restarts. One that got as far as init goes on unchanged.
+            if state.powering_off {
+                self.power_off_at_once();
+            }
         }
         if state.location_left() {
             let _ = self.to_host.send(state.location_wanted());
         }
         if state.bluetooth_left() {
             let _ = self.to_host.send(state.bluetooth_used());
-            state.tell_bluetooth_users();
+            state.tell_agent_bluetooth();
         }
     }
 
@@ -919,6 +1202,10 @@ impl Router {
             }
             return;
         }
+        if let Some(Body::PowerOff(off)) = &body {
+            self.host_stops_android(off.at_once, frame);
+            return;
+        }
         if let Some(Body::AndroidFiles(files)) = &body {
             // For the daemon alone, like developer mode.
             if let Some(switch) = &self.android_files {
@@ -977,7 +1264,7 @@ impl Router {
             if self.gamepad_message(body) {
                 return;
             }
-            // For the daemon alone: it sizes /data and its reserve.
+            // For the daemon alone: it hands the host's room to /data.
             if self.data_disk_message(body) {
                 return;
             }
@@ -986,7 +1273,11 @@ impl Router {
             // The reclaim keeps less cache for a task the user cannot see, and the agent trims
             // its app; a client that subscribes later is told the last word too.
             let mut state = self.lock();
-            state.shown_tasks = Some(shown.task_ids.iter().copied().collect());
+            let shown = Some(shown.task_ids.iter().copied().collect());
+            if state.shown_tasks != shown {
+                state.shown_tasks = shown;
+                self.tasks_changed();
+            }
             state.tasks_shown_frame = Some(frame.to_vec());
         }
         let mut state = self.lock();
@@ -994,10 +1285,21 @@ impl Router {
             // The agent settles a task's insets when the task starts, and it starts after the
             // host has said this: a client that subscribes later is told the last word.
             Some(Body::CaptionCompat(_)) => state.caption_compat_frame = Some(frame.to_vec()),
+            Some(Body::CaptionGeometry(_)) => state.caption_geometry_frame = Some(frame.to_vec()),
             // The display only grows, so the last size is the largest.
             Some(Body::DisplaySize(_)) => state.display_size_frame = Some(frame.to_vec()),
-            Some(Body::ScreenState(screen)) => state.screen_off = !screen.on,
-            Some(Body::HostMemory(memory)) => state.host_memory_low = memory.low,
+            Some(Body::ScreenState(screen)) => {
+                if state.screen_off == screen.on {
+                    state.screen_off = !screen.on;
+                    self.tasks_changed();
+                }
+            }
+            Some(Body::HostMemory(memory)) => {
+                if state.host_memory_low != memory.low {
+                    state.host_memory_low = memory.low;
+                    self.tasks_changed();
+                }
+            }
             Some(Body::PowerState(_)) => state.power_state = Some(frame.to_vec()),
             Some(
                 Body::HostBluetoothAdapter(_)
@@ -1023,6 +1325,38 @@ impl Router {
         self.tell_host_of_departures(&mut state);
     }
 
+    /// The host stops Android: the agent has it shut down, which lets apps and the system's
+    /// services save what they hold. `at_once`, or while no agent is connected, init powers
+    /// the VM off with no word to them. `frame` is the host's message.
+    fn host_stops_android(&self, at_once: bool, frame: &[u8]) {
+        let mut state = self.lock();
+        if !at_once {
+            let agent = state.agent;
+            let mut told = false;
+            state.listeners.retain(|s| {
+                if Some(s.peer) != agent {
+                    return true;
+                }
+                let delivery = s.listener.deliver(frame);
+                told |= delivery == Delivery::Delivered;
+                delivery != Delivery::Gone
+            });
+            state.powering_off = told;
+            self.tell_host_of_departures(&mut state);
+            if told {
+                return;
+            }
+        }
+        drop(state);
+        self.power_off_at_once();
+    }
+
+    fn power_off_at_once(&self) {
+        if let Some(switch) = &self.power_off {
+            switch();
+        }
+    }
+
     /// Tells a host that has just connected the state of every live task. Frames that were
     /// waiting for the connection go first, so the host ends with the latest state.
     pub fn host_connected(&self) {
@@ -1030,13 +1364,21 @@ impl Router {
         if let Some(devices) = &self.gamepads {
             devices.reset();
         }
+        // Its key map's touches go down again.
+        if let Some(touchscreen) = &self.key_map_touches {
+            touchscreen.host_connected();
+        }
         let mut state = self.lock();
+        let moved = state.screen_off || state.host_memory_low || state.shown_tasks.is_some();
         // The host takes the screen to be on when it connects, and says so if not; it says
         // again if it is short of memory.
         state.screen_off = false;
         state.host_memory_low = false;
         // It says again which task windows it shows.
         state.shown_tasks = None;
+        if moved {
+            self.tasks_changed();
+        }
         let _ = self.to_host.send(state.boot_report());
         for frame in state.power_modes.values() {
             let _ = self.to_host.send(frame.clone());
@@ -1078,6 +1420,9 @@ impl Router {
                 frame = dsa_protocol::encode(&envelope);
             }
         }
+        // The watch on the Bluetooth HAL's death, once the HAL has spoken: released after the
+        // lock is, since releasing it calls into binder.
+        let mut hal_watch: Option<Box<dyn Send>> = None;
         let mut state = self.lock();
         match envelope.body {
             None => {
@@ -1174,20 +1519,36 @@ impl Router {
                 if state.agent != Some(sender) {
                     state.agent = Some(sender);
                     let _ = self.to_host.send(state.boot_report());
+                    // A new agent hears what the stack holds for an app now, nothing included,
+                    // or once the HAL that ran when the daemon started has said it.
+                    state.agent_heard_bluetooth = false;
+                    state.tell_agent_bluetooth();
+                    // It may have asked for an answer before it went away.
+                    let names: Vec<String> = state.agent_properties.keys().cloned().collect();
+                    state.tell_agent_properties(names.iter().map(String::as_str));
                 }
                 return Ok(());
             }
             Some(Body::TaskUpdated(updated)) => {
                 let task = state.tasks.entry(updated.task_id).or_default();
+                let opened = task.updated.is_none();
                 task.updated = Some((sender, frame.clone()));
                 task.package = updated.package_name;
+                if opened {
+                    self.tasks_changed();
+                }
                 state.deliver(&frame, Some(sender));
             }
             Some(Body::TaskRemoved(removed)) => {
                 if let Some(task) = state.tasks.remove(&removed.task_id) {
-                    if !state.tasks.values().any(|t| t.package == task.package) {
+                    let closed = !state.tasks.values().any(|t| t.package == task.package);
+                    if closed {
                         state.apps.remove(&task.package);
                         self.app_closed(&task.package);
+                    }
+                    // After the count of closed apps: whoever wakes for this finds the close.
+                    if closed || task.updated.is_some() {
+                        self.tasks_changed();
                     }
                 }
                 state.deliver(&frame, Some(sender));
@@ -1244,6 +1605,16 @@ impl Router {
                 frame = state.location_wanted();
             }
             Some(Body::BluetoothUse(using)) => {
+                // The HAL that ran when the daemon started has said what the stack holds: the
+                // agent may hear it now, and its death need not be watched any longer.
+                if state.bluetooth_hal_unheard.is_some()
+                    && self
+                        .bluetooth_hal_check
+                        .as_ref()
+                        .is_some_and(|check| check(sender).is_ok())
+                {
+                    hal_watch = state.bluetooth_hal_unheard.take();
+                }
                 // Kept only for a process that listens, so its death can be seen.
                 let listens = state.listeners.iter().any(|s| s.peer == sender);
                 if (using.radio || using.hal || using.busy) && listens {
@@ -1252,9 +1623,9 @@ impl Router {
                     state.bluetooth_uses.remove(&sender.0);
                 }
                 // The host hears what every process uses together, not this one alone, and so
-                // do the processes that use it.
+                // does the agent.
                 frame = state.bluetooth_used();
-                state.tell_bluetooth_users();
+                state.tell_agent_bluetooth();
             }
             Some(Body::PowerHint(hint)) if hint.kind == PowerHintKind::Mode as i32 => {
                 if !hint.enabled {
@@ -1272,7 +1643,41 @@ impl Router {
         // changed. The pump owns the other end for as long as the daemon runs; if it has
         // gone, the daemon is stopping and the frame has nowhere to go.
         let _ = self.to_host.send(frame);
+        drop(state);
+        drop(hal_watch);
         Ok(())
+    }
+
+    /// The Bluetooth HAL was running when the daemon started, so Android's stack may hold an
+    /// app's scan, connection or advertisement that only the HAL can tell of. Until the HAL says
+    /// what the stack holds (which it does each time it subscribes) or
+    /// [`Router::bluetooth_hal_gone`] says it died, the agent hears nothing of Bluetooth, and so
+    /// leaves Android's adapter on. Called before any client can reach the daemon. `watch` is
+    /// what the platform keeps to hear of the HAL's death; it is dropped once either comes.
+    pub fn bluetooth_hal_running(&self, watch: impl Send + 'static) {
+        self.lock().bluetooth_hal_unheard = Some(Box::new(watch));
+    }
+
+    /// The Bluetooth HAL that was running when the daemon started died before it said what the
+    /// stack holds: the stack holds nothing through it, and the agent hears what the others use.
+    pub fn bluetooth_hal_gone(&self) {
+        let mut state = self.lock();
+        let watch = state.bluetooth_hal_unheard.take();
+        if watch.is_some() {
+            state.tell_agent_bluetooth();
+        }
+        drop(state);
+        drop(watch);
+    }
+
+    /// Says whether a caller is the Bluetooth HAL, whose word on what the stack holds ends the
+    /// wait [`Router::bluetooth_hal_running`] begins. Without it, no caller ends that wait.
+    pub fn bluetooth_hal_check(
+        mut self,
+        check: impl Fn(Peer) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Router {
+        self.bluetooth_hal_check = Some(Box::new(check));
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

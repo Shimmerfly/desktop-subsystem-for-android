@@ -306,6 +306,14 @@ pub struct Settings {
     /// Whether apps in Android may ask for root through an administrator's approval. The
     /// machine's, off by default; it applies from the next start of Android.
     pub root_elevation: bool,
+    /// How this account's root requests are approved: "admin" (an administrator's approval,
+    /// and a check that it is you when another account gave it) or "owner" (only that check).
+    /// "admin" from a service that does not say.
+    pub root_approval: String,
+    /// Whether this computer's polkit keeps no record of the administrator who approved a
+    /// root request at its default log level, as the service read it from polkit. False from a
+    /// service that does not say.
+    pub root_approver_unrecorded: bool,
     /// Whether Android trusts the root certificates a user or an administrator added to this
     /// computer. On by default; it applies at once.
     pub host_certificates: bool,
@@ -316,7 +324,25 @@ pub struct Settings {
     /// The root certificates the service found added to this computer, whether or not
     /// [`Settings::host_certificates`] is on. Those the system ships are left out.
     pub imported_certificates: Vec<ImportedCertificate>,
+    /// Which installs Android lets through: "open" (the default), "no-sideload" or
+    /// "allowlist". The computer's; loosening it asks an administrator.
+    pub install_policy: String,
+    /// The install allowlist, one entry per item: a signing certificate's SHA-256, then the
+    /// package after a space when the entry allows only that app.
+    pub install_allowlist: Vec<String>,
+    /// The settings the organization's policy decides on this computer, by the names
+    /// `dsa settings set` takes ("install-policy", "developer-mode", "alternative-stores" and
+    /// so on). The app locks each of them and says it is managed by the organization.
+    pub managed: Vec<String>,
+    /// Whether the alternative stores (and microG) may be installed. True from a service that
+    /// does not say.
+    pub alternative_stores_allowed: bool,
+    /// Whether Google Play may be installed. True from a service that does not say.
+    pub google_play_allowed: bool,
 }
+
+/// The settings names the organization's policy can decide, as [`Settings::managed`] lists them.
+pub use dsa_host_core::org_policy::settings_names as managed_names;
 
 /// A root certificate the service found added to this computer's trust stores.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -425,6 +451,11 @@ impl Settings {
             prerelease_updates: flag(json, "prerelease_updates", false),
             update_channel_available: flag(json, "update_channel_available", false),
             root_elevation: flag(json, "root_elevation", false),
+            root_approval: match text(json, "root_approval").as_str() {
+                "" => "admin".to_string(),
+                mode => mode.to_string(),
+            },
+            root_approver_unrecorded: flag(json, "root_approver_unrecorded", false),
             host_certificates: flag(json, "host_certificates", true),
             app_fullscreen: FullScreenPlace::read_or(
                 json["app_fullscreen"].as_str().unwrap_or_default(),
@@ -439,7 +470,21 @@ impl Settings {
                 .filter(|c| c.is_object())
                 .map(ImportedCertificate::read)
                 .collect(),
+            install_policy: match text(json, "install_policy").as_str() {
+                "" => "open".to_string(),
+                mode => mode.to_string(),
+            },
+            install_allowlist: texts(json, "install_allowlist"),
+            managed: texts(json, "managed"),
+            alternative_stores_allowed: flag(json, "alternative_stores_allowed", true),
+            google_play_allowed: flag(json, "google_play_allowed", true),
         }
+    }
+
+    /// Whether the organization's policy decides the setting `name` (as `dsa settings set`
+    /// names it), so it cannot be changed here.
+    pub fn is_managed(&self, name: &str) -> bool {
+        self.managed.iter().any(|managed| managed == name)
     }
 
     /// What to type to connect adb while developer mode is on.
@@ -826,11 +871,15 @@ pub struct AppWindow {
     /// Whether the app starts below the title bar instead of drawing behind it. Off from a
     /// `dsa` that does not name it.
     pub below_title_bar: bool,
+    /// Whether the app draws its top bar, such as a browser's tab strip, in the title bar. Off
+    /// from a `dsa` that does not name it.
+    pub title_bar_contract: bool,
 }
 
 /// Every app's window settings, whether this build of Android scales an app the System
-/// (forced) way yet, the apps whose automatic choice is System, and the apps that start below
-/// the title bar unless the user chose otherwise.
+/// (forced) way yet, the apps whose automatic choice is System, the apps that start below the
+/// title bar unless the user chose otherwise, and those that draw in it unless the user chose
+/// otherwise.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppWindows {
     pub apps: Vec<AppWindow>,
@@ -841,6 +890,9 @@ pub struct AppWindows {
     /// DSA's built-in list of apps that start below the title bar unless the user chose
     /// otherwise. Empty from a `dsa` that does not name it.
     pub below_title_bar_by_default: Vec<String>,
+    /// DSA's built-in list of apps that draw in the title bar unless the user chose otherwise
+    /// (Firefox and Chrome). Empty from a `dsa` that does not name it.
+    pub title_bar_contract_by_default: Vec<String>,
     /// Where every app without its own choice shows a clear full screen request, and its bars
     /// hidden alone: DSA's own defaults (the whole screen, inside the window) from a `dsa` that
     /// does not name them.
@@ -870,6 +922,7 @@ impl AppWindow {
                 FullScreenPlace::Default,
             ),
             below_title_bar: flag(json, "below_title_bar", false),
+            title_bar_contract: flag(json, "title_bar_contract", false),
         }
     }
 }
@@ -1152,8 +1205,15 @@ impl GamepadList {
 pub struct KeyMapControl {
     /// What it does on the screen, such as `tap` or `joystick`.
     pub kind: String,
-    /// The keys it takes, as the map's hints show them.
+    /// The keys it takes, as the map's hints show them; for a `mouse-view`, which takes no
+    /// key, the shortcut that turns it on.
     pub label: String,
+    /// A mouse view's sensitivity in hundredths of a touch pixel for each count of the mouse;
+    /// 0 for the other kinds.
+    pub sensitivity: u32,
+    /// The mouse button that works it, as a bit (1 is the left one, which works it only while
+    /// the mouse view is on); 0 for a key.
+    pub mouse_button: u32,
 }
 
 /// One app's keyboard to touch map, as `dsa keymap` prints it.
@@ -1181,12 +1241,27 @@ impl KeyMapEntry {
                     .map(|c| KeyMapControl {
                         kind: text(c, "kind"),
                         label: text(c, "label"),
+                        sensitivity: dsa_host_core::key_map::sensitivity_hundredths(
+                            c["sensitivity"].as_f64().unwrap_or(0.0) as f32,
+                        ),
+                        mouse_button: c["mouse_button"]
+                            .as_u64()
+                            .and_then(|button| u32::try_from(button).ok())
+                            .unwrap_or(0),
                     })
                     .collect(),
             })
             .filter(|m| !m.package.is_empty())
             .collect()
     }
+}
+
+/// What `dsa keymap import --json` gave: every map then, and how many of the file's controls
+/// it left out because they had no key or mouse button and would do nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyMapImport {
+    pub maps: Vec<KeyMapEntry>,
+    pub left_out: u64,
 }
 
 /// An app that keeps running in the background, with the notification it keeps shown.
@@ -1376,7 +1451,7 @@ pub const GOOGLE_ARM_SOURCE: &str = "https://dl.google.com/android/repository/sy
 /// One alternative store, as `dsa stores` describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AltStore {
-    /// The name `dsa stores install` takes: `onestore`, `aurora` or `fdroid`.
+    /// The name `dsa stores install` takes: `onestore`, `aurora`, `fdroid` or `microg`.
     pub id: String,
     /// The store's plain name, a trademark of its owner.
     pub name: String,
@@ -1385,6 +1460,11 @@ pub struct AltStore {
     pub installed: bool,
     /// The installed version; empty when it is not installed or Android does not say.
     pub version: String,
+    /// What stands in the way of installing it, in the order every host checks: `organization`
+    /// while the organization's policy forbids the stores and microG, then `google_play` for
+    /// microG while Google Play is installed, since both take the same package names; empty
+    /// when nothing does.
+    pub blocked_by: String,
 }
 
 impl AltStore {
@@ -1410,6 +1490,12 @@ impl AltStore {
                 "org.fdroid.fdroid",
                 "https://f-droid.org/",
             ),
+            (
+                "microg",
+                "microG",
+                "com.google.android.gms",
+                "https://microg.org/",
+            ),
         ]
         .into_iter()
         .map(|(id, name, package, homepage)| AltStore {
@@ -1419,6 +1505,7 @@ impl AltStore {
             homepage: homepage.into(),
             installed: false,
             version: String::new(),
+            blocked_by: String::new(),
         })
         .collect()
     }
@@ -1443,14 +1530,39 @@ impl AltStore {
                 homepage: text(s, "homepage"),
                 installed: s.get("installed").and_then(Value::as_bool).unwrap_or(false),
                 version: text(s, "version"),
+                blocked_by: text(s, "blocked_by"),
             })
             .filter(|s| !s.id.is_empty())
             .collect()
     }
 
-    /// Install is offered while the store is not installed and nothing is being installed.
+    /// Install is offered while the store is not installed, nothing stands in its way and
+    /// nothing is being installed.
     pub fn can_install(&self, busy: bool) -> bool {
-        !busy && !self.installed
+        !busy && !self.installed && self.blocked_by.is_empty()
+    }
+
+    /// The store as the organization's policy leaves it (`stores_allowed`), in the order every
+    /// host checks an install: the policy first (`organization`), then Google Play for microG.
+    /// The policy is taken from the settings, which follow its changes as they come; a list
+    /// read before a change may still name the organization.
+    pub fn under_policy(&self, stores_allowed: bool) -> AltStore {
+        let blocked_by = if !stores_allowed {
+            "organization".to_string()
+        } else if self.blocked_by == "organization" {
+            String::new()
+        } else {
+            self.blocked_by.clone()
+        };
+        AltStore {
+            blocked_by,
+            ..self.clone()
+        }
+    }
+
+    /// Whether Google Play stands in the way: microG takes its package names.
+    pub fn blocked_by_google_play(&self) -> bool {
+        self.blocked_by == "google_play" && !self.installed
     }
 
     pub fn can_open(&self, busy: bool) -> bool {
@@ -1531,6 +1643,10 @@ pub struct Gapps {
     /// work, so Google sign-in fails until the image is made again: by an install, or by the
     /// service at Android's next start, which downloads the packages again since none is kept.
     pub services_update_needed: bool,
+    /// What stands in the way of installing Google Play, in the order every host checks:
+    /// `organization` while the organization's policy forbids it, then `microg` while microG is
+    /// installed, since both take the same package names; empty when nothing does.
+    pub blocked_by: String,
     pub terms_url: String,
     pub registration_url: String,
 }
@@ -1568,6 +1684,7 @@ impl Gapps {
             restart_needed: flag(json, "restart_needed", false),
             reinstall_needed: flag(json, "reinstall_needed", false),
             services_update_needed: flag(json, "services_update_needed", false),
+            blocked_by: optional_text(json, "blocked_by").unwrap_or_default(),
             terms_url: optional_text(json, "terms_url")
                 .unwrap_or_else(|| GAPPS_TERMS_URL.to_string()),
             registration_url: optional_text(json, "registration_url")
@@ -1592,9 +1709,34 @@ impl Gapps {
     /// and not while a request is under way.
     pub fn can_install(&self, busy: bool) -> bool {
         !busy
+            && !self.blocked()
+            && self.blocked_by != "organization"
             && (self.package.is_none()
                 || self.state() == GappsState::ReinstallNeeded
                 || self.services_update_needed())
+    }
+
+    /// Google Play as the organization's policy leaves it (`google_play_allowed`), in the order
+    /// every host checks an install: the policy first (`organization`), then microG. The
+    /// policy is taken from the settings, which follow its changes as they come.
+    pub fn under_policy(&self, google_play_allowed: bool) -> Gapps {
+        let blocked_by = if !google_play_allowed {
+            "organization".to_string()
+        } else if self.blocked_by == "organization" {
+            String::new()
+        } else {
+            self.blocked_by.clone()
+        };
+        Gapps {
+            blocked_by,
+            ..self.clone()
+        }
+    }
+
+    /// Whether microG is installed, which takes the same package names as Google Play, so
+    /// Google Play cannot be installed until microG is removed.
+    pub fn blocked(&self) -> bool {
+        self.blocked_by == "microg"
     }
 
     /// Whether the installed package's own Google Play services do not work on this Android.
@@ -2297,6 +2439,28 @@ impl Client {
         ])?))
     }
 
+    /// Sets which installs Android lets through: "open", "no-sideload" or "allowlist". A less
+    /// restricted mode makes the service ask an administrator first; a refusal, by the
+    /// administrator or by the organization's policy, is a failure with the service's reason.
+    pub fn set_install_policy(&self, mode: &str) -> Result<Settings, Failure> {
+        self.set("install-policy", mode)
+    }
+
+    /// Adds an entry to the install allowlist: a signing certificate's SHA-256, optionally
+    /// with a package. The entry is read here first, so one that is not a certificate or a
+    /// package name is refused with why before anything is sent. Adding an entry loosens the
+    /// policy, so the service asks an administrator first.
+    pub fn add_install_allowlist_entry(&self, entry: &str) -> Result<Settings, Failure> {
+        let entry = dsa_host_core::install_policy::AllowEntry::parse(entry)
+            .map_err(|why| Failure::new(Problem::Refused, why))?;
+        self.set("install-allowlist-add", &entry.to_string())
+    }
+
+    /// Takes an entry, as [`Settings::install_allowlist`] lists it, off the install allowlist.
+    pub fn remove_install_allowlist_entry(&self, entry: &str) -> Result<Settings, Failure> {
+        self.set("install-allowlist-remove", entry)
+    }
+
     /// Whether Android trusts the root certificates a user or an administrator added to this
     /// computer. The user's own setting; it applies at once.
     pub fn set_host_certificates(&self, on: bool) -> Result<Settings, Failure> {
@@ -2599,6 +2763,7 @@ impl Client {
             system_forced_available: flag(&json, "system_forced_available", false),
             system_scaled_by_default: packages("system_scaled_by_default"),
             below_title_bar_by_default: packages("below_title_bar_by_default"),
+            title_bar_contract_by_default: packages("title_bar_contract_by_default"),
             default_fullscreen: default_place(
                 &json["defaults"]["fullscreen"],
                 FullScreenPlace::Screen,
@@ -2614,6 +2779,13 @@ impl Client {
     /// settings stay as they are.
     pub fn set_app_below_title_bar(&self, package: &str, on: bool) -> Result<(), Failure> {
         self.json(&["app-window", package, "--below-title-bar", on_off(on)])
+            .map(|_| ())
+    }
+
+    /// Lets an app draw its top bar in the title bar (`on`) or keeps it below; its other window
+    /// settings stay as they are.
+    pub fn set_app_title_bar_contract(&self, package: &str, on: bool) -> Result<(), Failure> {
+        self.json(&["app-window", package, "--title-bar-contract", on_off(on)])
             .map(|_| ())
     }
 
@@ -2863,10 +3035,13 @@ impl Client {
         self.json(&["keymap", "export", package, file]).map(|_| ())
     }
 
-    /// Reads a key map from `file` for the app it names, and gives the maps then.
-    pub fn key_map_import(&self, file: &str) -> Result<Vec<KeyMapEntry>, Failure> {
-        Ok(KeyMapEntry::read_list(
-            &self.json(&["keymap", "import", file])?,
-        ))
+    /// Reads a key map from `file` for the app it names, and gives the maps then, with how
+    /// many of its controls it left out.
+    pub fn key_map_import(&self, file: &str) -> Result<KeyMapImport, Failure> {
+        let json = self.json(&["keymap", "import", file])?;
+        Ok(KeyMapImport {
+            maps: KeyMapEntry::read_list(&json),
+            left_out: number(&json, "left_out"),
+        })
     }
 }

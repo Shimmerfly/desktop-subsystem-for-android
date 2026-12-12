@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dsa_guest_channeld::router::{
-    agent_caller, Delivery, Listener, Peer, Router, SendError, AGENT_PROCESS,
+    agent_caller, bluetooth_hal_caller, Delivery, Listener, Peer, Router, SendError, AGENT_PROCESS,
 };
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
@@ -18,12 +18,16 @@ use dsa_protocol::control::{
 #[derive(Default)]
 struct Recorder {
     frames: Mutex<Vec<Vec<u8>>>,
+    properties: Mutex<Vec<(String, String)>>,
     dead: AtomicBool,
 }
 
 impl Recorder {
     fn frames(&self) -> Vec<Vec<u8>> {
         self.frames.lock().unwrap().clone()
+    }
+    fn properties(&self) -> Vec<(String, String)> {
+        self.properties.lock().unwrap().clone()
     }
     fn die(&self) {
         self.dead.store(true, Ordering::Relaxed);
@@ -36,6 +40,17 @@ impl Listener for Recorder {
             return Delivery::Gone;
         }
         self.frames.lock().unwrap().push(frame.to_vec());
+        Delivery::Delivered
+    }
+
+    fn property(&self, name: &str, value: &str) -> Delivery {
+        if self.dead.load(Ordering::Relaxed) {
+            return Delivery::Gone;
+        }
+        self.properties
+            .lock()
+            .unwrap()
+            .push((name.to_string(), value.to_string()));
         Delivery::Delivered
     }
 }
@@ -122,6 +137,8 @@ fn fr22_an_agent_that_starts_after_the_host_spoke_hears_which_apps_start_below_t
         frame(Body::CaptionCompat(CaptionCompat {
             below_title_bar: packages.iter().map(|package| package.to_string()).collect(),
             keep_focus: Vec::new(),
+            title_bar_contract: Vec::new(),
+            desktop_caption: Vec::new(),
         }))
     };
     // The host says it as soon as it connects, before the agent has started.
@@ -132,6 +149,38 @@ fn fr22_an_agent_that_starts_after_the_host_spoke_hears_which_apps_start_below_t
     assert_eq!(agent.frames(), vec![first]);
     // A later word reaches the agent at once, and is the one a later subscriber hears.
     let second = compat(&[]);
+    router.from_host(&second);
+    assert_eq!(agent.frames().last(), Some(&second));
+    let again = Arc::new(Recorder::default());
+    router.subscribe(AGENT, again.clone());
+    assert_eq!(again.frames(), vec![second]);
+}
+
+#[test]
+fn fr22_an_agent_that_starts_after_the_host_spoke_hears_the_title_bar_band_at_each_density() {
+    let (router, _host) = router();
+    let geometry = |height: u32| {
+        frame(Body::CaptionGeometry(
+            dsa_protocol::control::CaptionGeometry {
+                caption: vec![dsa_protocol::control::DensityCaption {
+                    density_dpi: 262,
+                    height,
+                    start_width: 96,
+                    end_width: 276,
+                    // 0: an app that draws its own title bar gets the same band.
+                    app_drawn_height: 0,
+                }],
+            },
+        ))
+    };
+    // The host says it as soon as it connects, before the agent has started.
+    let first = geometry(64);
+    router.from_host(&first);
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    assert_eq!(agent.frames(), vec![first]);
+    // A later word reaches the agent at once, and is the one a later subscriber hears.
+    let second = geometry(66);
     router.from_host(&second);
     assert_eq!(agent.frames().last(), Some(&second));
     let again = Arc::new(Recorder::default());
@@ -576,6 +625,68 @@ fn fr2_a_client_cannot_report_how_far_the_guest_has_got() {
     assert!(reports(&host).is_empty());
 }
 
+/// A property the router holds like any other: it keeps each by its name.
+const OTHER: &str = "vendor.dsa.another.done";
+
+fn told(name: &str, value: &str) -> (String, String) {
+    (name.to_string(), value.to_string())
+}
+
+#[test]
+fn nfr3_the_agent_hears_each_answer_of_its_scripts_once_and_nothing_while_none_changes() {
+    let [trim] = dsa_guest_channeld::agent_properties::WATCHED;
+    let (router, _host) = router();
+    let agent = Arc::new(Recorder::default());
+    let composer = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    router.subscribe(COMPOSER, composer.clone());
+    // What there is before the agent says it is there, it hears when it does.
+    router.agent_property(trim, "0");
+    assert!(agent.properties().is_empty());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    assert_eq!(agent.properties(), vec![told(trim, "0")]);
+
+    // The watch reporting a value that did not change tells the agent nothing.
+    router.agent_property(trim, "0");
+    assert_eq!(agent.properties().len(), 1);
+
+    // Each answer is told once, to the agent alone.
+    router.agent_property(trim, "7 sent");
+    router.agent_property(OTHER, "9 done");
+    router.agent_property(trim, "8 refused it is not running");
+    assert_eq!(
+        agent.properties(),
+        vec![
+            told(trim, "0"),
+            told(trim, "7 sent"),
+            told(OTHER, "9 done"),
+            told(trim, "8 refused it is not running"),
+        ]
+    );
+    assert!(composer.properties().is_empty());
+    assert!(composer.frames().is_empty());
+}
+
+#[test]
+fn nfr3_an_agent_that_starts_again_hears_the_answers_that_came_while_it_was_away() {
+    let [trim] = dsa_guest_channeld::agent_properties::WATCHED;
+    let (router, _host) = router();
+    let agent = Arc::new(Recorder::default());
+    let id = router.subscribe(AGENT, agent.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    router.agent_property(trim, "7 sent");
+    assert!(router.remove(id));
+    router.agent_property(OTHER, "9 done");
+    assert_eq!(agent.properties(), vec![told(trim, "7 sent")]);
+
+    let again = Arc::new(Recorder::default());
+    router.subscribe(AGENT, again.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    let mut heard = again.properties();
+    heard.sort();
+    assert_eq!(heard, vec![told(OTHER, "9 done"), told(trim, "7 sent")]);
+}
+
 #[test]
 fn fr2_the_host_hears_when_the_agent_dies() {
     let (router, host) = router();
@@ -640,6 +751,92 @@ fn fr26_each_device_port_the_host_listens_on_reaches_the_count_and_no_client() {
 
     assert_eq!(*counted.lock().unwrap(), vec![5572, 5568]);
     assert!(agent.frames().is_empty(), "the agent is not told");
+}
+
+/// A router whose power-off switch counts how often it was thrown.
+fn router_that_powers_off() -> (
+    Router,
+    dsa_guest_channeld::to_host::FromGuest,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let (router, host) = router();
+    let thrown = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&thrown);
+    let router = router.on_power_off(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    (router, host, thrown)
+}
+
+fn power_off(at_once: bool) -> Vec<u8> {
+    frame(Body::PowerOff(dsa_protocol::control::PowerOff { at_once }))
+}
+
+#[test]
+fn fr2_the_agent_alone_hears_that_the_host_stops_android() {
+    let (router, _host, thrown) = router_that_powers_off();
+    let agent = Arc::new(Recorder::default());
+    let composer = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    router.subscribe(COMPOSER, composer.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+
+    // An agent that has just connected hears what the Bluetooth stack holds, before any stop.
+    let nothing = frame(Body::BluetoothUse(BluetoothUse::default()));
+    assert_eq!(agent.frames(), vec![nothing.clone()]);
+
+    router.from_host(&power_off(false));
+    assert_eq!(agent.frames(), vec![nothing.clone(), power_off(false)]);
+    assert!(composer.frames().is_empty());
+    assert_eq!(
+        thrown.load(Ordering::SeqCst),
+        0,
+        "Android shuts itself down"
+    );
+
+    // Android took too long, so init does it.
+    router.from_host(&power_off(true));
+    assert_eq!(thrown.load(Ordering::SeqCst), 1);
+    assert_eq!(agent.frames(), vec![nothing, power_off(false)]);
+}
+
+#[test]
+fn fr2_without_an_agent_init_powers_the_vm_off() {
+    let (router, _host, thrown) = router_that_powers_off();
+    // A process that has not said it is the agent is not told, and cannot do it.
+    let other = Arc::new(Recorder::default());
+    router.subscribe(COMPOSER, other.clone());
+    router.from_host(&power_off(false));
+    assert_eq!(thrown.load(Ordering::SeqCst), 1);
+    assert!(other.frames().is_empty());
+}
+
+#[test]
+fn fr2_an_agent_that_dies_before_the_vm_is_off_leaves_it_to_init() {
+    let (router, _host, thrown) = router_that_powers_off();
+    let agent = Arc::new(Recorder::default());
+    let id = router.subscribe(AGENT, agent.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    router.from_host(&power_off(false));
+    assert_eq!(thrown.load(Ordering::SeqCst), 0);
+    router.remove(id);
+    assert_eq!(thrown.load(Ordering::SeqCst), 1);
+
+    // One that was dead already cannot be told at all.
+    let (router, _host, thrown) = router_that_powers_off();
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    agent.die();
+    router.from_host(&power_off(false));
+    assert_eq!(thrown.load(Ordering::SeqCst), 1);
+
+    // An agent that dies while Android runs powers nothing off.
+    let (router, _host, thrown) = router_that_powers_off();
+    let id = router.subscribe(AGENT, Arc::new(Recorder::default()));
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    router.remove(id);
+    assert_eq!(thrown.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -1099,6 +1296,7 @@ fn fr26_a_background_app_keeps_using_bluetooth_the_agent_hears_the_stack_is_busy
     let (router, host) = router();
     let agent = Arc::new(Recorder::default());
     router.subscribe(AGENT, agent.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
     router.subscribe(BLUETOOTH_HAL, Arc::new(Recorder::default()));
     router
         .from_guest(AGENT, bluetooth_use(true, false))
@@ -1124,4 +1322,204 @@ fn fr26_a_background_app_keeps_using_bluetooth_the_agent_hears_the_stack_is_busy
         .from_guest(BLUETOOTH_HAL, bluetooth_busy(true, true))
         .unwrap();
     assert_eq!(agent.frames().len(), before);
+}
+
+/// What the stack holds keeps Bluetooth on for an app without a window, so the agent hears it
+/// whether or not an app of its own uses Bluetooth, and again when it starts anew. The HAL,
+/// which never reads it, is not sent it.
+#[test]
+fn fr26_the_agent_hears_the_stack_is_busy_without_a_window_of_its_own() {
+    let (router, _host) = router();
+    let hal = Arc::new(Recorder::default());
+    router.subscribe(BLUETOOTH_HAL, hal.clone());
+    let first = Arc::new(Recorder::default());
+    let first_agent = router.subscribe(AGENT, first.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(true, true))
+        .unwrap();
+    let busy = frame(Body::BluetoothUse(BluetoothUse {
+        radio: false,
+        hal: true,
+        busy: true,
+    }));
+    let nothing = frame(Body::BluetoothUse(BluetoothUse::default()));
+    assert_eq!(first.frames(), vec![nothing, busy.clone()]);
+
+    // The agent's process ends and a new one connects: it hears what the stack still holds.
+    assert!(router.remove(first_agent));
+    let again = Arc::new(Recorder::default());
+    router.subscribe(AGENT, again.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    assert_eq!(again.frames(), vec![busy]);
+    assert!(hal.frames().is_empty());
+}
+
+/// An agent that has just started leaves Android's adapter as it is until it hears what the
+/// stack holds, so it never turns the adapter off under an app's background scan. It hears
+/// that once it connects even when nothing uses Bluetooth: otherwise it would never hear, and
+/// an adapter the system left on would stay on.
+#[test]
+fn fr26_an_agent_that_connects_hears_the_stack_holds_nothing() {
+    let (router, _host) = router();
+    router.subscribe(BLUETOOTH_HAL, Arc::new(Recorder::default()));
+    let first = Arc::new(Recorder::default());
+    let first_agent = router.subscribe(AGENT, first.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    let nothing = frame(Body::BluetoothUse(BluetoothUse::default()));
+    assert_eq!(first.frames(), vec![nothing.clone()]);
+
+    // The HAL held a scan and let it go before the agent started again: the new agent hears
+    // that nothing is held now.
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(true, true))
+        .unwrap();
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(false, false))
+        .unwrap();
+    assert!(router.remove(first_agent));
+    let again = Arc::new(Recorder::default());
+    router.subscribe(AGENT, again.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    assert_eq!(again.frames(), vec![nothing]);
+}
+
+/// What the platform keeps to hear of the Bluetooth HAL's death, standing in for its binder:
+/// it says when the router lets it go.
+struct HalWatch(Arc<AtomicBool>);
+
+impl Drop for HalWatch {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+const ANOTHER_PROCESS: Peer = Peer(950);
+
+/// A daemon that has just started while the Bluetooth HAL runs, with the platform's checks for
+/// the agent and the HAL. Returns the router, the host's end, and whether the router has let
+/// go of its watch on the HAL.
+fn router_started_under_a_running_bluetooth_hal() -> (
+    Router,
+    dsa_guest_channeld::to_host::FromGuest,
+    Arc<AtomicBool>,
+) {
+    let (to_host, host) = dsa_guest_channeld::to_host::channel();
+    let only = |who: Peer, what: &'static str| {
+        move |peer: Peer| {
+            if peer == who {
+                Ok(())
+            } else {
+                Err(format!("not the {what}"))
+            }
+        }
+    };
+    let router = Router::new(to_host, only(AGENT, "agent"))
+        .bluetooth_hal_check(only(BLUETOOTH_HAL, "Bluetooth HAL"));
+    let released = Arc::new(AtomicBool::new(false));
+    router.bluetooth_hal_running(HalWatch(released.clone()));
+    (router, host, released)
+}
+
+/// dsa-channeld restarts while Android's stack holds an app's background scan. The agent may
+/// connect to the new daemon before the HAL does; the daemon does not know yet what the stack
+/// holds, so it tells the agent nothing, and the agent leaves the adapter on. Once the HAL
+/// says the stack holds the scan, the agent hears it.
+#[test]
+fn fr26_a_daemon_that_starts_again_tells_the_agent_nothing_until_the_running_bluetooth_hal_says_what_the_stack_holds(
+) {
+    let (router, host, released) = router_started_under_a_running_bluetooth_hal();
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    assert!(agent.frames().is_empty());
+
+    // What the agent itself uses is not the stack's word: the host hears it, the agent does
+    // not hear it back.
+    router
+        .from_guest(AGENT, bluetooth_use(true, false))
+        .unwrap();
+    router
+        .from_guest(AGENT, bluetooth_use(false, false))
+        .unwrap();
+    assert_eq!(
+        apart_from_boot(&host),
+        vec![bluetooth_use(true, false), bluetooth_use(false, false)]
+    );
+    assert!(agent.frames().is_empty());
+    assert!(!released.load(Ordering::Relaxed));
+
+    // The HAL subscribes to the new daemon and says the stack holds the scan.
+    router.subscribe(BLUETOOTH_HAL, Arc::new(Recorder::default()));
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(true, true))
+        .unwrap();
+    assert_eq!(agent.frames(), vec![bluetooth_busy(true, true)]);
+    assert!(released.load(Ordering::Relaxed));
+}
+
+/// The HAL ran but the stack had it closed: once the HAL says so, the agent hears that nothing
+/// is held, which lets it turn the adapter off. No other process's word ends the wait.
+#[test]
+fn fr26_a_daemon_that_starts_again_tells_the_agent_the_stack_holds_nothing_once_the_bluetooth_hal_says_so(
+) {
+    let (router, _host, released) = router_started_under_a_running_bluetooth_hal();
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+
+    router.subscribe(ANOTHER_PROCESS, Arc::new(Recorder::default()));
+    router
+        .from_guest(ANOTHER_PROCESS, bluetooth_busy(false, false))
+        .unwrap();
+    assert!(agent.frames().is_empty());
+    assert!(!released.load(Ordering::Relaxed));
+
+    router.subscribe(BLUETOOTH_HAL, Arc::new(Recorder::default()));
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(false, false))
+        .unwrap();
+    let nothing = frame(Body::BluetoothUse(BluetoothUse::default()));
+    assert_eq!(agent.frames(), vec![nothing]);
+    assert!(released.load(Ordering::Relaxed));
+}
+
+/// The HAL that ran when the daemon started dies before it reaches the new daemon: the stack
+/// holds nothing through it, the agent hears so, and an agent that connects later hears at once.
+#[test]
+fn fr26_a_daemon_that_starts_again_tells_the_agent_the_stack_holds_nothing_once_the_bluetooth_hal_dies(
+) {
+    let (router, _host, released) = router_started_under_a_running_bluetooth_hal();
+    let first = Arc::new(Recorder::default());
+    let first_agent = router.subscribe(AGENT, first.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    assert!(first.frames().is_empty());
+
+    router.bluetooth_hal_gone();
+    let nothing = frame(Body::BluetoothUse(BluetoothUse::default()));
+    assert_eq!(first.frames(), vec![nothing.clone()]);
+    assert!(released.load(Ordering::Relaxed));
+    // A death heard twice says nothing more.
+    router.bluetooth_hal_gone();
+    assert_eq!(first.frames(), vec![nothing.clone()]);
+
+    assert!(router.remove(first_agent));
+    let again = Arc::new(Recorder::default());
+    router.subscribe(AGENT, again.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    assert_eq!(again.frames(), vec![nothing]);
+}
+
+/// Only the Bluetooth HAL's domain ends the wait: the kernel names a caller's domain, so no
+/// other process can pass for the HAL.
+#[test]
+fn fr26_the_bluetooth_hal_is_told_by_its_domain() {
+    assert_eq!(
+        bluetooth_hal_caller(Some("u:r:hal_bluetooth_default:s0")),
+        Ok(())
+    );
+    assert!(bluetooth_hal_caller(Some("u:r:platform_app:s0:c512,c768")).is_err());
+    assert!(bluetooth_hal_caller(Some("u:r:hal_bluetooth_default_exec:s0")).is_err());
+    assert!(bluetooth_hal_caller(Some("u:object_r:hal_bluetooth_default:s0")).is_err());
+    assert!(bluetooth_hal_caller(None).is_err());
 }

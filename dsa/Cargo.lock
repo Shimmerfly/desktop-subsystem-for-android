@@ -511,9 +511,21 @@ name = "dsa-exe-resources"
 version = "0.1.0"
 
 [[package]]
+name = "dsa-ext4"
+version = "0.1.0"
+
+[[package]]
+name = "dsa-gfx-sys"
+version = "0.1.0"
+dependencies = [
+ "dsa-host-core",
+]
+
+[[package]]
 name = "dsa-guest-channeld"
 version = "0.1.0"
 dependencies = [
+ "dsa-ext4",
  "dsa-guest-transport",
  "dsa-host-core",
  "dsa-protocol",
@@ -535,6 +547,7 @@ name = "dsa-host-core"
 version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
+ "dsa-ext4",
  "dsa-host-core",
  "dsa-protocol",
  "dsa-transport",
@@ -550,6 +563,7 @@ dependencies = [
 name = "dsa-host-linux"
 version = "0.1.0"
 dependencies = [
+ "dsa-gfx-sys",
  "dsa-host-core",
  "dsa-host-unix",
  "dsa-protocol",
@@ -574,6 +588,7 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "dispatch2",
+ "dsa-gfx-sys",
  "dsa-host-core",
  "dsa-host-unix",
  "dsa-protocol",
@@ -600,6 +615,7 @@ name = "dsa-host-windows"
 version = "0.1.0"
 dependencies = [
  "dsa-exe-resources",
+ "dsa-gfx-sys",
  "dsa-host-core",
  "dsa-protocol",
  "dsa-transport",

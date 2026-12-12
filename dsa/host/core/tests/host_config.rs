@@ -128,7 +128,7 @@ mod shared_file {
     use dsa_host_core::update::program::ReleaseChannel;
 
     /// A host's file reduced to the keys every host's file has, with the defaults every host's
-    /// file gives them.
+    /// file gives them, but for the time a stop may take.
     struct Shared {
         images_dir: Option<PathBuf>,
         first_image: Option<InstalledImage>,
@@ -153,7 +153,8 @@ mod shared_file {
             dsa_host_core::host_config::default_ready_timeout_secs()
         }
         fn stop_timeout_secs(&self) -> u64 {
-            30
+            // Not the default, so a session that took the default instead shows.
+            50
         }
         fn doze_delay_secs(&self) -> u64 {
             30
@@ -195,7 +196,7 @@ mod shared_file {
         let mut config = shared(None);
         let session = config.session_config();
         assert_eq!(session.connect_timeout, Duration::from_secs(120));
-        assert_eq!(session.stop_timeout, Duration::from_secs(30));
+        assert_eq!(session.stop_timeout, Duration::from_secs(50));
         assert_eq!(session.doze_delay, Duration::from_secs(30));
         assert_eq!(session.freeze_after, None);
         config.freeze_after_minutes = Some(60);

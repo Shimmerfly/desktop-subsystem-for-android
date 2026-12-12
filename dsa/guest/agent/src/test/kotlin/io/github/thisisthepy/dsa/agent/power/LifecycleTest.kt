@@ -14,6 +14,7 @@ import io.github.thisisthepy.dsa.control.v1.DisplayRefresh
 import io.github.thisisthepy.dsa.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.HostMemory
 import io.github.thisisthepy.dsa.control.v1.HostSleep
+import io.github.thisisthepy.dsa.control.v1.PowerOff
 import io.github.thisisthepy.dsa.control.v1.PowerState
 import io.github.thisisthepy.dsa.control.v1.ScreenState
 import org.junit.Assert.assertEquals
@@ -24,7 +25,6 @@ import org.junit.Test
 class FakePower : DevicePower {
     val calls = mutableListOf<String>()
     var idle = false
-    val batteries = mutableListOf<Battery>()
     var saver: Boolean? = null
     var failing = false
     private var onIdle: (() -> Unit)? = null
@@ -63,14 +63,26 @@ class FakePower : DevicePower {
         onIdle = onChange
     }
 
-    override fun setBattery(battery: Battery) {
-        batteries += battery
+    private var onWakeEnded: (() -> Unit)? = null
+
+    override fun listenDozeWakeEnded(onEnded: () -> Unit) {
+        onWakeEnded = onEnded
+    }
+
+    /** The power manager let go of the last wake lock of a wake that began in deep idle. */
+    fun dozeWakeEnded() {
+        onWakeEnded?.invoke()
     }
 
     val times = mutableListOf<Long>()
 
     override fun setTime(unixTimeMillis: Long) {
         times += unixTimeMillis
+    }
+
+    override fun shutDown() {
+        calls += "shutDown"
+        if (failing) throw SecurityException("android.permission.REBOOT")
     }
 
     override fun setPowerSaver(on: Boolean) {
@@ -142,6 +154,20 @@ class LifecycleTest {
     }
 
     @Test
+    fun fr2_the_host_stopping_android_shuts_it_down() {
+        val lifecycle = Lifecycle(power, { true }, log)
+        val stop = Envelope.newBuilder().setPowerOff(PowerOff.getDefaultInstance()).build()
+
+        assertTrue(lifecycle.handle(stop))
+        assertEquals(listOf("shutDown"), power.calls)
+
+        // A shutdown the framework refuses does not end the agent: the host asks another way.
+        power.failing = true
+        assertTrue(lifecycle.handle(stop))
+        assertEquals(listOf("shutDown", "shutDown"), power.calls)
+    }
+
+    @Test
     fun nfr2_a_host_short_of_memory_ends_cached_apps_even_with_tasks_open() {
         val lifecycle = Lifecycle(power, { true }, log, hasOpenTasks = { true })
 
@@ -208,6 +234,29 @@ class LifecycleTest {
     }
 
     @Test
+    fun nfr1_each_wake_that_ends_in_doze_is_told_to_the_host_once() {
+        started()
+        screen(false)
+        fun wakesEnded() = daemon.sentMessages().count { it.hasDozeWakeEnded() }
+
+        // No wake, nothing told.
+        scheduler.runDue()
+        assertEquals(0, wakesEnded())
+
+        // Two alarms, each ending its wake: one message each, on the agent's thread.
+        power.dozeWakeEnded()
+        assertEquals(0, wakesEnded())
+        scheduler.runDue()
+        assertEquals(1, wakesEnded())
+        power.dozeWakeEnded()
+        scheduler.runDue()
+        assertEquals(2, wakesEnded())
+
+        // Nothing else is said for it: the Doze the host knows of stays as it was.
+        assertEquals(listOf(true), idleReports())
+    }
+
+    @Test
     fun fr10_a_reconnecting_agent_turns_the_screen_it_left_off_back_on() {
         started()
         screen(false)
@@ -225,20 +274,54 @@ class LifecycleTest {
         assertEquals(emptyList<Boolean>(), restarted.sentMessages().filter { it.hasDeviceIdle() }.map { it.deviceIdle.idle })
     }
 
-    @Test
-    fun fr10_the_hosts_battery_becomes_the_guests() {
-        started()
-        val onBattery = PowerState.newBuilder()
-            .setAcOnline(false)
-            .setBatteryPresent(true)
-            .setBatteryPercent(57)
-            .setPowerSaver(true)
-            .build()
-        daemon.deliver(Envelope.newBuilder().setPowerState(onBattery).build().toByteArray())
+    private fun hostPower(state: PowerState.Builder) {
+        daemon.deliver(Envelope.newBuilder().setPowerState(state).build().toByteArray())
         scheduler.runDue()
+    }
 
-        assertEquals(listOf(Battery(acOnline = false, present = true, percent = 57, charging = false)), power.batteries)
-        assertEquals(true, power.saver)
+    /**
+     * The host's power in each case the guest's battery takes: a battery that discharges, one
+     * that charges, one held on AC, one full on AC, and no battery (with the AC line known and
+     * not known, since Windows may not know it on a computer without a battery).
+     */
+    private val hostPowers = mapOf(
+        "a battery, discharging" to battery(ac = false, percent = 57),
+        "a battery, charging" to battery(ac = true, percent = 40).setCharging(true),
+        "a battery on AC, not charging" to battery(ac = true, percent = 80),
+        "a battery on AC, full" to battery(ac = true, percent = 100),
+        "no battery, on AC" to PowerState.newBuilder().setAcOnline(true).setBatteryPresent(false),
+        "no battery, AC line not known" to PowerState.newBuilder().setAcOnline(false).setBatteryPresent(false),
+    )
+
+    private fun battery(ac: Boolean, percent: Int): PowerState.Builder =
+        PowerState.newBuilder().setAcOnline(ac).setBatteryPresent(true).setBatteryPercent(percent)
+
+    @Test
+    fun fr10_the_hosts_battery_saver_becomes_the_guests_in_every_battery_case() {
+        started()
+        for ((case, state) in hostPowers) {
+            for (saver in listOf(true, false)) {
+                hostPower(state.clone().setPowerSaver(saver))
+                assertEquals("$case, battery saver $saver", saver, power.saver)
+            }
+        }
+    }
+
+    @Test
+    fun fr10_the_agent_leaves_the_battery_to_the_health_hal() {
+        // The battery service follows the health HAL until something sets the battery itself
+        // (its `battery set` command), so the agent's whole answer to the host's power, in every
+        // battery case, is battery saver: nothing else on the device is touched.
+        started()
+        val before = log.lines.size
+        for ((_, state) in hostPowers) hostPower(state.clone())
+
+        assertEquals(emptyList<String>(), power.calls)
+        assertEquals(0, power.killedCached)
+        assertEquals(emptyList<Long>(), power.times)
+        assertEquals(emptyList<Int>(), power.refreshRates)
+        assertEquals(false, power.saver)
+        assertTrue(log.lines.drop(before).none { it.startsWith("warn:") })
     }
 
     @Test
@@ -259,40 +342,6 @@ class LifecycleTest {
         refresh(0)
 
         assertEquals(listOf(120, 60, 120), power.refreshRates)
-    }
-
-    @Test
-    fun fr10_a_host_without_a_battery_is_a_full_battery_on_ac_power() {
-        started()
-        val desktop = PowerState.newBuilder().setAcOnline(true).setBatteryPresent(false).build()
-        daemon.deliver(Envelope.newBuilder().setPowerState(desktop).build().toByteArray())
-        scheduler.runDue()
-
-        // Plugged in and full, not a missing battery: charging-gated jobs such as background
-        // dexopt wait for exactly this.
-        assertEquals(listOf(Battery(acOnline = true, present = true, percent = 100, charging = false)), power.batteries)
-        assertEquals(BatteryStatus.FULL, power.batteries.single().status)
-        assertEquals(false, power.saver)
-    }
-
-    @Test
-    fun fr10_a_host_without_a_battery_reports_ac_power_even_if_the_host_says_otherwise() {
-        started()
-        // Windows may not know the AC line status of a computer without a battery.
-        val desktop = PowerState.newBuilder().setAcOnline(false).setBatteryPresent(false).build()
-        daemon.deliver(Envelope.newBuilder().setPowerState(desktop).build().toByteArray())
-        scheduler.runDue()
-
-        assertEquals(BatteryStatus.FULL, power.batteries.single().status)
-        assertTrue(power.batteries.single().acOnline)
-    }
-
-    @Test
-    fun fr10_a_host_battery_keeps_its_real_status() {
-        assertEquals(BatteryStatus.DISCHARGING, Battery(acOnline = false, present = true, percent = 57, charging = false).status)
-        assertEquals(BatteryStatus.CHARGING, Battery(acOnline = true, present = true, percent = 40, charging = true).status)
-        assertEquals(BatteryStatus.NOT_CHARGING, Battery(acOnline = true, present = true, percent = 80, charging = false).status)
-        assertEquals(BatteryStatus.FULL, Battery(acOnline = true, present = true, percent = 100, charging = false).status)
     }
 
     @Test

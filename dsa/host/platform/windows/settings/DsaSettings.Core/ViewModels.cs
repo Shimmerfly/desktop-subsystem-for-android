@@ -594,7 +594,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     }
 
     public Task SetDeveloperModeAsync(bool on) =>
-        on == DeveloperMode && Loaded ? Task.CompletedTask : ChangeAsync(() => _service.SetDeveloperModeAsync(on));
+        (on == DeveloperMode && Loaded) || DeveloperModeManaged
+            ? Task.CompletedTask
+            : ChangeAsync(() => _service.SetDeveloperModeAsync(on));
 
     public Task SetAdbAutoConnectAsync(bool on) =>
         on == AdbAutoConnect && Loaded ? Task.CompletedTask : ChangeAsync(() => _service.SetAdbAutoConnectAsync(on));

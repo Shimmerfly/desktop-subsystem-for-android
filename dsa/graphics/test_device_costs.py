@@ -39,11 +39,13 @@ class DeviceCostTests(unittest.TestCase):
         self.assertIn("dispatch->vkCreateComputePipelines = counted_compute_pipelines;", wrap)
         for name in ("counted_graphics_pipelines(", "counted_compute_pipelines("):
             body = function(self.memory, "VKAPI_ATTR VkResult VKAPI_CALL " + name)
-            # Measured around the driver's call, and the driver's result returned as it is.
-            self.assertLess(body.index("const uint64_t before = dsa_gfx_private_bytes();"),
-                            body.index("const VkResult result = entries."))
-            self.assertIn("count_pipelines(count, before, dsa_gfx_private_bytes());", body)
-            self.assertIn("return result;", body)
+            self.assertIn("return create_pipelines(", body)
+        # Measured around the driver's calls (a refused pipeline may be tried twice).
+        create = function(self.memory, "VkResult create_pipelines(")
+        self.assertLess(create.index("const uint64_t before = dsa_gfx_private_bytes();"),
+                        create.index("dsa::createPipelines("))
+        self.assertLess(create.index("dsa::createPipelines("),
+                        create.index("count_pipelines(count, before, dsa_gfx_private_bytes());"))
 
     def test_nfr1_a_guest_device_is_noted_on_its_own_process_only(self):
         wrap = function(self.memory, "void wrap_device_table(VkDevice device, VulkanDispatch* dispatch)")
@@ -70,9 +72,13 @@ class DeviceCostTests(unittest.TestCase):
         self.assertIn("dsa_gfx_compact_heaps();", given)
 
     def test_nfr1_the_renderer_process_uses_both(self):
+        # dsa-gfx links the renderer and hands the adapter its entry points as a table.
+        entries = read(HERE / "host" / "sys" / "src" / "lib.rs")
+        self.assertIn("describe_device_costs: dsa_gfx_describe_device_costs,", entries)
+        self.assertIn("give_back_spare: dsa_gfx_give_back_spare,", entries)
         adapter = read(WINDOWS / "compositor" / "adapter.rs")
-        self.assertIn('b"dsa_gfx_describe_device_costs\\0"', adapter)
-        self.assertIn('b"dsa_gfx_give_back_spare\\0"', adapter)
+        self.assertIn("self.entry.device_costs()", adapter)
+        self.assertIn("(self.entry.give_back_spare)(&mut before, &mut after)", adapter)
         process = read(WINDOWS / "renderer" / "process.rs")
         self.assertIn("adapter.give_back_spare()", process)
         self.assertIn("dsa_host_core::renderer::device_costs_line(", process)

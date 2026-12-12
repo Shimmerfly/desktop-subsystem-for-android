@@ -306,8 +306,10 @@ public partial class InstallerWindow : FluentWindow
         {
             var peer = System.Windows.Automation.Peers.UIElementAutomationPeer.FromElement(this)
                 ?? System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(this);
-            peer?.RaiseNotificationEvent(System.Windows.Automation.AutomationNotificationKind.ActionCompleted,
-                System.Windows.Automation.AutomationNotificationProcessing.ImportantMostRecent, words, "DsaApkInstallResult");
+            if (peer is not null)
+            {
+                Dsa.Settings.UiaNotification.Send(peer, "ActionCompleted", "ImportantMostRecent", words, "DsaApkInstallResult");
+            }
         }, System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 

@@ -225,6 +225,68 @@ pub fn entry_with(
     text
 }
 
+/// The app ID of the window shown while Android starts, from core's name for its taskbar
+/// item: no app's entry carries it, so the desktop shows that window apart from the app it
+/// was opened for, under the boot splash entry's robot head ([`boot_splash_entry`]).
+pub fn boot_splash_app_id() -> String {
+    app_id(dsa_host_core::compositor::boot_splash::TaskbarItem::BootSplash.name())
+}
+
+/// The file name of the boot splash entry, which the desktop matches to
+/// [`boot_splash_app_id`].
+pub fn boot_splash_file_name() -> String {
+    format!("{}.desktop", boot_splash_app_id())
+}
+
+/// Where the boot splash entry's icon, the robot head as a scalable image, is kept in the
+/// icons folder `icons`.
+pub fn boot_splash_icon_path(icons: &Path) -> PathBuf {
+    icons.join(format!("{}.svg", boot_splash_app_id()))
+}
+
+/// The entry the desktop shows the window shown while Android starts under: titled that
+/// Android is starting in every interface language, with the robot head at `icon`. It is not
+/// listed in the app menu (`NoDisplay`), as it starts nothing of its own; started anyway, it
+/// shows the boot animation through `program`.
+pub fn boot_splash_entry(program: &Path, icon: &Path) -> String {
+    use dsa_host_core::compositor::boot_splash::PREVIEW_ARGUMENT;
+    let mut text = String::new();
+    text.push_str("[Desktop Entry]\n");
+    text.push_str("Type=Application\n");
+    text.push_str("Version=1.5\n");
+    text.push_str(&translated(
+        "Name",
+        dsa_host_core::ui_text::caption::starting_android_title,
+    ));
+    text.push_str("Comment=Desktop Subsystem for Android\n");
+    text.push_str(&format!("Icon={}\n", escape(&icon.to_string_lossy())));
+    text.push_str(&format!("Exec={}\n", exec(program, &[PREVIEW_ARGUMENT])));
+    text.push_str("Terminal=false\n");
+    text.push_str("NoDisplay=true\n");
+    text.push_str(&format!("StartupWMClass={}\n", boot_splash_app_id()));
+    text.push_str("StartupNotify=false\n");
+    text
+}
+
+/// Writes the boot splash entry and its robot head icon into `folders`, each only when it
+/// differs from what is there, so the window shown while Android starts has its own item with
+/// the robot on the desktop's taskbar or dock. [`sync`] keeps both, as they belong to no app.
+pub fn write_boot_splash(folders: &Folders, program: &Path) -> io::Result<()> {
+    fs::create_dir_all(&folders.applications)?;
+    fs::create_dir_all(&folders.icons)?;
+    let icon = boot_splash_icon_path(&folders.icons);
+    dsa_host_core::file_write::replace_if_changed(
+        &icon,
+        dsa_host_core::compositor::robot_head::svg().as_bytes(),
+        "partial",
+    )?;
+    dsa_host_core::file_write::replace_if_changed(
+        &folders.applications.join(boot_splash_file_name()),
+        boot_splash_entry(program, &icon).as_bytes(),
+        "partial",
+    )
+}
+
 /// The desktop entry of `shortcut`, an app's pinned shortcut: it starts the shortcut through
 /// `program`, under the shortcut's name and icon (`icon`, when it has one).
 pub fn pinned_entry(
@@ -256,18 +318,12 @@ pub fn pinned_entry(
     text
 }
 
-/// The package an entry this host wrote is for; `None` for any other file.
-pub fn package_of(text: &str) -> Option<&str> {
-    text.lines()
-        .find_map(|line| line.strip_prefix(PACKAGE_KEY)?.strip_prefix('='))
-        .map(str::trim)
-}
-
-/// The app's name and its icon's path in an entry this host wrote ([`entry`]), as the window
-/// shown while Android starts draws them in its title bar: the `Name` and `Icon` of the
-/// `[Desktop Entry]` group, unescaped. Either is `None` when the entry has none.
-pub fn name_and_icon(text: &str) -> (Option<String>, Option<String>) {
-    let (mut name, mut icon) = (None, None);
+/// The value of `key` in the `[Desktop Entry]` group of an entry, as it was before [`escape`]
+/// wrote it: the first line of that key, with a line's trailing carriage return dropped and
+/// the spaces the spec allows around `=` ignored. Every value this file reads back from an
+/// entry goes through here, so what it reads is always what it wrote. `None` when the group
+/// has no such key.
+fn entry_value(text: &str, key: &str) -> Option<String> {
     let mut in_entry = false;
     for line in text.lines() {
         let line = line.trim_end_matches('\r');
@@ -275,18 +331,31 @@ pub fn name_and_icon(text: &str) -> (Option<String>, Option<String>) {
             in_entry = line == "[Desktop Entry]";
             continue;
         }
-        if !in_entry {
+        if !in_entry || line.starts_with('#') {
             continue;
         }
-        if let Some(value) = line.strip_prefix("Name=") {
-            name.get_or_insert_with(|| unescape(value));
-        } else if let Some(value) = line.strip_prefix("Icon=") {
-            icon.get_or_insert_with(|| unescape(value));
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        if name.trim_end() == key {
+            return Some(unescape(value.trim_start()));
         }
     }
+    None
+}
+
+/// The package an entry this host wrote is for; `None` for any other file.
+pub fn package_of(text: &str) -> Option<String> {
+    entry_value(text, PACKAGE_KEY).map(|package| package.trim().to_string())
+}
+
+/// The app's name and its icon's path in an entry this host wrote ([`entry`]), as the window
+/// shown while Android starts draws them in its title bar: the `Name` and `Icon` of the
+/// `[Desktop Entry]` group, unescaped. Either is `None` when the entry has none.
+pub fn name_and_icon(text: &str) -> (Option<String>, Option<String>) {
     (
-        name.filter(|n| !n.is_empty()),
-        icon.filter(|i| !i.is_empty()),
+        entry_value(text, "Name").filter(|n| !n.is_empty()),
+        entry_value(text, "Icon").filter(|i| !i.is_empty()),
     )
 }
 
@@ -313,10 +382,7 @@ fn unescape(value: &str) -> String {
 
 /// Whether an entry this host wrote is a pinned shortcut's.
 pub fn is_pinned_entry(text: &str) -> bool {
-    text.lines().any(|line| {
-        line.strip_prefix(SHORTCUT_KEY)
-            .is_some_and(|rest| rest.starts_with('='))
-    })
+    entry_value(text, SHORTCUT_KEY).is_some()
 }
 
 /// The desktop folder `user-dirs.dirs` (its text, when there is one) gives, below `home`:
@@ -459,7 +525,7 @@ pub fn sync(folders: &Folders, apps: &[AppInfo], program: &Path) -> io::Result<u
             let copy = desktop.join(file_name(&app.package_name));
             let ours = fs::read_to_string(&copy)
                 .ok()
-                .is_some_and(|old| package_of(&old) == Some(app.package_name.as_str()));
+                .is_some_and(|old| package_of(&old).as_deref() == Some(app.package_name.as_str()));
             if ours {
                 write_desktop_file(&copy, text.as_bytes())?;
             }
@@ -484,7 +550,7 @@ pub fn sync(folders: &Folders, apps: &[AppInfo], program: &Path) -> io::Result<u
                 continue;
             };
             if let Some(package) = package_of(&text) {
-                if gone(package) {
+                if gone(&package) {
                     let _ = fs::remove_file(&path);
                 }
             }
@@ -552,12 +618,8 @@ fn pinned_icons(folders: &Folders, package: &str) -> Vec<PathBuf> {
     items
         .flatten()
         .filter_map(|item| fs::read_to_string(item.path()).ok())
-        .filter(|text| is_pinned_entry(text) && package_of(text) == Some(package))
-        .filter_map(|text| {
-            text.lines()
-                .find_map(|line| line.strip_prefix("Icon="))
-                .map(PathBuf::from)
-        })
+        .filter(|text| is_pinned_entry(text) && package_of(text).as_deref() == Some(package))
+        .filter_map(|text| name_and_icon(&text).1.map(PathBuf::from))
         .collect()
 }
 
@@ -582,7 +644,7 @@ pub fn place_on_desktop_in(folders: &Folders, app: &AppInfo) -> Result<PathBuf, 
             source.display()
         )
     })?;
-    if package_of(&text) != Some(app.package_name.as_str()) {
+    if package_of(&text).as_deref() != Some(app.package_name.as_str()) {
         return Err(format!("{} is not DSA's entry", source.display()));
     }
     fs::create_dir_all(desktop).map_err(|e| format!("{}: {e}", desktop.display()))?;
@@ -590,7 +652,7 @@ pub fn place_on_desktop_in(folders: &Folders, app: &AppInfo) -> Result<PathBuf, 
     if path.exists()
         && fs::read_to_string(&path)
             .ok()
-            .and_then(|old| package_of(&old).map(str::to_string))
+            .and_then(|old| package_of(&old))
             .as_deref()
             != Some(app.package_name.as_str())
     {
@@ -786,7 +848,7 @@ mod tests {
         assert!(text.contains("--app-settings com.example.notes"));
         assert!(text.contains("--uninstall com.example.notes"));
         assert!(text.contains("\nActions=settings;uninstall;\n"));
-        assert_eq!(package_of(&text), Some("com.example.notes"));
+        assert_eq!(package_of(&text).as_deref(), Some("com.example.notes"));
     }
 
     #[test]
@@ -1042,6 +1104,91 @@ mod tests {
         assert!(!shortcut_icon_path(&folders.icons, "com.example.chat", "ana").exists());
         assert!(!folders.icons.join("com.example.chat.png").exists());
         assert!(theirs.exists() && other.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fr7_a_pinned_shortcut_in_a_folder_with_a_backslash_keeps_its_icon_after_a_sync() {
+        // The entry writes the icon's path as a desktop entry string, which doubles a
+        // backslash. On Linux a backslash is a character of a folder's name, so the pinned
+        // shortcut's icon is found only when its entry is read back unescaped. On Windows the
+        // backslash below separates two folders instead, and the test checks the same there.
+        let (root, mut folders) = temp_folders("fr7-pinned-backslash");
+        let data = root.join("data\\with backslash");
+        folders.applications = data.join("applications");
+        folders.icons = data.join("dsa/icons");
+        folders.theme_icons = data.join("icons/hicolor");
+        let program = Path::new("/usr/lib/dsa/dsa-compositor");
+        let mut chat = app("com.example.chat", "Chat");
+        chat.shortcuts = vec![shortcut("new-chat", "New chat", 0)];
+        sync(&folders, std::slice::from_ref(&chat), program).unwrap();
+        let ana = shortcut("ana", "Ana", 1);
+        let pinned = place_pinned_in(&folders, "com.example.chat", &ana, program).unwrap();
+        let icon = shortcut_icon_path(&folders.icons, "com.example.chat", "ana");
+        assert!(icon.is_file());
+        let pinned_text = fs::read_to_string(&pinned).unwrap();
+        assert_eq!(
+            name_and_icon(&pinned_text).1.as_deref(),
+            Some(&*icon.to_string_lossy())
+        );
+
+        // The app's shortcuts change and the pinned one is no longer in the jump list: the
+        // pinned shortcut on the desktop still shows its icon.
+        chat.shortcuts = vec![shortcut("archive", "Archive", 0)];
+        sync(&folders, std::slice::from_ref(&chat), program).unwrap();
+        assert!(
+            icon.is_file(),
+            "the pinned shortcut keeps {}",
+            icon.display()
+        );
+
+        // The same when the entry was saved again with Windows line ends.
+        fs::write(&pinned, pinned_text.replace('\n', "\r\n")).unwrap();
+        chat.shortcuts = vec![shortcut("search", "Search", 0)];
+        sync(&folders, std::slice::from_ref(&chat), program).unwrap();
+        assert!(
+            icon.is_file(),
+            "the pinned shortcut keeps {}",
+            icon.display()
+        );
+
+        // Uninstalled, the icon goes with the app.
+        sync(&folders, &[], program).unwrap();
+        assert!(!icon.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fr7_the_starting_window_has_its_own_entry_with_the_robot_head() {
+        let (root, folders) = temp_folders("fr7-boot-splash-entry");
+        let program = Path::new("/usr/lib/dsa/dsa-compositor");
+        write_boot_splash(&folders, program).unwrap();
+        let path = folders.applications.join(boot_splash_file_name());
+        let text = fs::read_to_string(&path).unwrap();
+        // Apart from every app's: its own app ID, and no package.
+        assert_ne!(boot_splash_app_id(), app_id("com.example.notes"));
+        assert!(text.contains(&format!("\nStartupWMClass={}\n", boot_splash_app_id())));
+        assert_eq!(package_of(&text), None);
+        assert!(text.contains("\nNoDisplay=true\n"));
+        // Titled that Android is starting, in every interface language.
+        assert!(text.contains("\nName=Starting Android\n"));
+        for language in UiLanguage::ALL {
+            let title = dsa_host_core::ui_text::caption::starting_android_title(language);
+            assert!(text.contains(&format!("={title}\n")), "{language:?}");
+        }
+        // The robot head, drawn from core's geometry. The entry holds the path as a desktop
+        // entry string, with a backslash written as two (a Windows temporary folder has them),
+        // so it is compared as a desktop reads it back.
+        let icon = boot_splash_icon_path(&folders.icons);
+        let named = name_and_icon(&text).1;
+        assert_eq!(named.as_deref(), Some(&*icon.to_string_lossy()));
+        assert_eq!(
+            fs::read_to_string(&icon).unwrap(),
+            dsa_host_core::compositor::robot_head::svg()
+        );
+        // Syncing the apps keeps both.
+        sync(&folders, &[app("com.example.chat", "Chat")], program).unwrap();
+        assert!(path.exists() && icon.exists());
         let _ = fs::remove_dir_all(&root);
     }
 

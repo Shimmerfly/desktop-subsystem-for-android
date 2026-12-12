@@ -462,6 +462,12 @@ msgstr "Démarrer sous la barre de titre"
 msgid "For apps whose top bar is squeezed or hidden under the title bar.\nThe app starts below the title bar instead of drawing behind it.\nApplies the next time the app's window opens."
 msgstr "Pour les apps dont la barre supérieure est écrasée ou masquée par la barre de titre.\nL'app démarre sous la barre de titre au lieu de dessiner derrière elle.\nS'applique à la prochaine ouverture de la fenêtre de l'app."
 
+msgid "Draw in the title bar"
+msgstr "Dessiner dans la barre de titre"
+
+msgid "For apps with tabs or a toolbar at the top, such as a browser.\nThe app's top bar moves up into the title bar, and dragging its empty space moves the window.\nApplies the next time the app's window opens."
+msgstr "Pour les apps avec des onglets ou une barre d'outils en haut, comme un navigateur.\nLa barre supérieure de l'app monte dans la barre de titre, et faire glisser son espace vide déplace la fenêtre.\nS'applique à la prochaine ouverture de la fenêtre de l'app."
+
 msgid "Window size when it opens"
 msgstr "Taille de la fenêtre à l'ouverture"
 
@@ -1881,6 +1887,12 @@ msgstr "Magasins alternatifs"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA télécharge un magasin depuis son site officiel, vérifie qui l'a signé et l'installe comme toute autre app.\nDSA ne fournit pas ces magasins, et chaque nom est une marque de son propriétaire.\nLes magasins installés apparaissent dans la liste des apps comme toute autre app, et vous les désinstallez depuis cette liste."
 
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "Indisponible tant que Google Play est installé : microG utilise les mêmes noms de paquets. Supprimez d'abord Google Play."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "Indisponible tant que microG est installé : Google Play utilise les mêmes noms de paquets. Désinstallez d'abord microG."
+
 msgid "Installed, version {0}"
 msgstr "Installé, version {0}"
 
@@ -2001,8 +2013,8 @@ msgstr "Mappage du clavier vers le tactile"
 msgid "Key maps"
 msgstr "Mappages des touches"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "Jouez au clavier et à la souris aux jeux uniquement tactiles. Ouvrez un jeu et appuyez sur Ctrl+Maj+E, ou choisissez\nMappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le mappage et Ctrl+Maj+H affiche ou masque les touches."
+msgid "Play games that only take touch with the keyboard and mouse.\nOpen a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints.\nCtrl+Shift+M turns the mouse view on or off."
+msgstr "Jouez au clavier et à la souris aux jeux uniquement tactiles.\nOuvrez un jeu et appuyez sur Ctrl+Maj+E, ou choisissez Mappage des touches dans son menu.\nEn jeu, Ctrl+Maj+K active ou désactive le mappage et Ctrl+Maj+H affiche ou masque les touches.\nCtrl+Maj+M active ou désactive la vue à la souris."
 
 msgid "Import"
 msgstr "Importer"
@@ -2019,6 +2031,15 @@ msgstr "Aucun jeu n'a encore de mappage des touches."
 msgid "{0} controls: {1}"
 msgstr "{0} commandes : {1}"
 
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "Vue à la souris ({0}, sensibilité {1})"
+
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0} (seulement avec la vue à la souris activée)"
+
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "{0} commandes sans touche ni bouton de souris ont été ignorées, car elles ne feraient rien."
+
 msgid "Export the key map"
 msgstr "Exporter le mappage des touches"
 
@@ -2027,3 +2048,69 @@ msgstr "Importer un mappage des touches"
 
 msgid "DSA key maps (*.json)"
 msgstr "Mappages des touches DSA (*.json)"
+
+msgid "Who approves root requests"
+msgstr "Qui approuve les demandes root"
+
+msgid "Your own setting.\nAn administrator approves each request, and your own password follows when another account approved.\nWith Only you, your own password alone checks that it is you.\nSwitching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "Un réglage propre à votre compte.\nUn administrateur approuve chaque demande, puis votre propre mot de passe si un autre compte a approuvé.\nAvec Vous seul, seul votre mot de passe vérifie qu'il s'agit bien de vous.\nPasser à Vous seul demande une fois l'approbation d'un administrateur ; revenir en arrière n'en demande aucune."
+
+msgid "An administrator (default)"
+msgstr "Un administrateur (par défaut)"
+
+msgid "Only you"
+msgstr "Vous seul"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit n'enregistre pas l'administrateur qui approuve"
+
+msgid "This PC's polkit does not record which administrator approved a root request.\nTo record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "Le polkit de ce PC n'enregistre pas l'administrateur qui a approuvé une demande root.\nPour l'enregistrer, abaissez le niveau de journalisation de polkit à INFO, ce qui dure jusqu'au redémarrage de polkit : {0}"
+
+msgid "Managed by your organization"
+msgstr "Géré par votre organisation"
+
+msgid "Open (default)"
+msgstr "Ouverte (par défaut)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "Toute installation est acceptée, comme sur n'importe quel Android."
+
+msgid "Block external APKs"
+msgstr "Bloquer les APK externes"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "Les applications de magasin peuvent installer, ainsi que tout APK signé par un certificat de la liste d'autorisation."
+
+msgid "Allowlist only"
+msgstr "Liste d'autorisation uniquement"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "Seuls les APK signés par un certificat de la liste d'autorisation s'installent, même depuis une application de magasin."
+
+msgid "Any app this certificate signs"
+msgstr "Toute application signée par ce certificat"
+
+msgid "Management"
+msgstr "Gestion"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Les applications qu'Android peut installer. Cela s'applique à tous les utilisateurs de cet ordinateur.\nL'assouplir demande l'autorisation d'un administrateur ; la durcir, non."
+
+msgid "The install policy was not changed"
+msgstr "La stratégie d'installation n'a pas été modifiée"
+
+msgid "Install allowlist"
+msgstr "Liste d'autorisation des installations"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "Les applications signées par un certificat de la liste s'installent dans tous les modes.\nSaisissez le SHA-256 du certificat, puis un nom de paquet après une espace pour n'autoriser que cette application."
+
+msgid "Add a certificate"
+msgstr "Ajouter un certificat"
+
+msgid "The allowlist was not changed"
+msgstr "La liste d'autorisation n'a pas été modifiée"
+
+msgid "The allowlist is empty."
+msgstr "La liste d'autorisation est vide."

@@ -66,7 +66,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertRegex(cil, r"\(allow dsa_channeld self \(capability \([^)]*\bsys_nice\b[^)]*\bsys_ptrace\b")
         rc = (here / "dsa-channeld.rc").read_text()
         service = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
-        self.assertIn("capabilities SYS_NICE SYS_PTRACE SYS_RESOURCE DAC_OVERRIDE\n", service)
+        self.assertIn("capabilities SYS_NICE SYS_PTRACE SYS_RESOURCE SYS_ADMIN DAC_OVERRIDE\n", service)
 
     def test_nfr2_channeld_may_arm_a_cpu_stall_trigger_on_each_app_process_group(self):
         # An app process that runs where it is is heard through a CPU stall trigger on its
@@ -89,36 +89,327 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn('pub const CPU_PRESSURE: &str = "cpu.pressure";', source)
         self.assertIn('pub const RUN_TRIGGER: &str = "some 1 2000000";', source)
 
+    def test_nfr2_channeld_watches_an_app_group_before_libprocessgroup_hands_it_over(self):
+        # libprocessgroup makes each uid_<uid> and pid_<pid> group as root and gives it its owner
+        # and mode after the mkdir, which the kernel already reported. On Image test 48232230512
+        # (Android 17) the daemon's watch landed in between and the folder's mode refused it
+        # ("cannot watch .../uid_10037: Permission denied") with no SELinux denial. So the watch
+        # is added with CAP_DAC_OVERRIDE in effect, which init gives the daemon and the policy
+        # lets it use, on Android 16 and 17 alike (one rc file and one policy file for both).
+        here = Path(__file__).parent
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        self.assertRegex(cil, r"\(allow dsa_channeld self \(capability \([^)]*\bdac_override\b")
+        self.assertRegex(cil, r"\(allow dsa_channeld cgroup_v2 \(dir \([^)]*\bwatch\b")
+        self.assertRegex(cil, r"\(allow dsa_channeld cgroup_v2 \(file \([^)]*\bwatch\b")
+        rc = (here / "dsa-channeld.rc").read_text()
+        service = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
+        self.assertIn(" DAC_OVERRIDE\n", service)
+        source = (here.parent / "channeld" / "src" / "app_cgroups.rs").read_text()
+        add = source[source.index("fn add(&self, path: &Path, mask: u32)"):]
+        add = add[:add.index("\n        }\n")]
+        self.assertIn("with_capability(CAP_DAC_OVERRIDE", add)
+        self.assertIn("inotify_add_watch", add)
+
     def test_nfr9_data_is_mounted_with_discard_at_its_whole_size(self):
         # The guest's discards reach the host's sparse disk file, which gives the space back,
         # and df shows /data's whole size, the host volume's, on Android 16 and 17 alike (one
         # mount table, one kernel).
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
-        data = next(line.split() for line in fstab.splitlines() if " /data " in line)
-        metadata = next(line.split() for line in fstab.splitlines() if " /metadata " in line)
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
+        metadata = next(line.split() for line in fstab.splitlines() if " /metadata " in line and not line.startswith("#"))
         self.assertIn("discard", data[3].split(","))
         self.assertIn("minixdf", data[3].split(","))
         self.assertIn("discard", metadata[3].split(","))
+        # statfs counts every block in use on both, their own metadata too: the daemon reports
+        # that as what the host's disk file must hold at least.
+        self.assertIn("minixdf", metadata[3].split(","))
         # The direct-mapped mode's table keeps the same options.
         mapped = make_image.direct_mapped_fstab(fstab)
         self.assertIn(" ".join(data), mapped)
+        self.assertIn(" ".join(metadata), mapped)
 
-    def test_nfr9_channeld_may_grow_data_and_hold_its_reserve(self):
-        # The daemon grows /data online (EXT4_IOC_RESIZE_FS, which asks CAP_SYS_RESOURCE) and
-        # keeps a reserve file in /data/vendor/dsa/disk, which init makes for it as the system
-        # user. Every type named is in both Android 16's and 17's policy.
+    # The fstab flag by which each release's fs_mgr sets /data's reserved blocks at each mount
+    # (tune_reserved_size: tune2fs -r and -g reserved_disk, at most 2% of the file system), as
+    # ParseFsMgrFlags in fs_mgr/libfstab/fstab.cpp spells it. A flag spelled otherwise is
+    # skipped with only a warning, and /data keeps mke2fs's 1%.
+    RESERVED_SIZE_BY_ANDROID = {"16": "reservedsize=", "17": "reservedsize="}
+
+    def test_nfr9_data_reserves_a_fixed_128_mib(self):
+        # The blocks only root and the reserved_disk group may take are 128 MiB, as on devices
+        # built from AOSP's own configuration, not mke2fs's 1% (9.3 GiB of a 933 GiB volume),
+        # which apps never saw as free. One mount table for Android 16 and 17.
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.RESERVED_SIZE_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "say how every supported Android release's fs_mgr spells the reserved size")
+        fstab = Path(__file__).with_name("fstab.dsa").read_text()
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
+        self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
+        for android, flag in self.RESERVED_SIZE_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertIn(f"{flag}128M", data[4].split(","), f"Android {android}'s fs_mgr reserves 1% of /data")
+
+    # The types the trim names, which AOSP's platform policy has declared since Android 9 and
+    # each supported release still does: /metadata is metadata_file, /data/vendor is
+    # vendor_data_file, and an ext4 with labels is labeledfs.
+    TRIM_TYPES_BY_ANDROID = {
+        "16": {"vendor_data_file", "metadata_file", "labeledfs", "system_data_root_file"},
+        "17": {"vendor_data_file", "metadata_file", "labeledfs", "system_data_root_file"},
+    }
+
+    def test_nfr9_channeld_trims_data_and_metadata_once_for_each_build(self):
+        # FITRIM (_IOWR('X', 121, struct fstrim_range), 0xC0185879) asks CAP_SYS_ADMIN. init
+        # gives it to the daemon, which keeps it out of effect but for that call, and the
+        # policy allows the ioctl on a file on /data (the record of the last trim) and on
+        # /metadata's folder, with
+        # types that Android 16 and 17 both declare.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.TRIM_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        rules = [
+            "(allow dsa_channeld self (capability (sys_admin)))",
+            "(allowx dsa_channeld vendor_data_file (ioctl file (0x5879)))",
+            "(allow dsa_channeld metadata_file (dir (search open read getattr ioctl)))",
+            "(allowx dsa_channeld metadata_file (ioctl dir (0x5879)))",
+            "(allow dsa_channeld labeledfs (filesystem (getattr)))",
+        ]
+        for rule in rules:
+            self.assertIn(rule, cil)
+        named = {"vendor_data_file", "metadata_file", "labeledfs"}
+        for android, types in self.TRIM_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        rc = (here / "dsa-channeld.rc").read_text()
+        service = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
+        self.assertRegex(service, r"capabilities [A-Z_ ]*\bSYS_ADMIN\b")
+        source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
+        self.assertIn("pub const FITRIM: u32 = 0xC018_5879;", source)
+        self.assertIn('pub const TRIMMED: &str = "/data/vendor/dsa/disk/trimmed";', source)
+        self.assertIn('pub const METADATA: &str = "/metadata";', source)
+        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
+        self.assertIn("app_cgroups::system::CAP_SYS_ADMIN,", main)
+
+    # The types the inode table work names, in each supported release's platform policy:
+    # /data's partition is userdata_block_device, /dev/block and its links block_device.
+    ITABLE_TYPES_BY_ANDROID = {
+        "16": {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device", "fsck"},
+        "17": {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device", "fsck"},
+    }
+
+    def test_nfr9_data_inode_tables_are_never_zeroed_and_older_ones_given_back(self):
+        # /data's inode tables take about 3.1% of its size (512-byte inodes, one per 16 KiB). The kernel no longer zeroes
+        # their unused part (noinit_itable), a helper gives back what an older disk zeroed before
+        # /data is mounted, and the daemon reads the group descriptors to leave what was never
+        # written out of the use it reports. One mount table and one rc for Android 16 and 17.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.ITABLE_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        fstab = Path(__file__).with_name("fstab.dsa").read_text()
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
+        self.assertIn("noinit_itable", data[3].split(","))
+        self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
+        rc = (here / "dsa-channeld.rc").read_text()
+        helper = rc[rc.index("service dsa_data_itable"):]
+        helper = helper[:helper.index("\n\n")]
+        self.assertIn("/vendor/bin/dsa-channeld --data-itable", helper)
+        self.assertIn("seclabel u:r:dsa_data_itable:s0", helper)
+        self.assertIn("user root", helper)
+        self.assertIn("oneshot", helper)
+        # Before late-fs, where /data (latemount) is mounted, and waited for. No stop of the VM
+        # unmounts /data, so the journal is replayed first, by Android's e2fsck in the fsck
+        # domain, or the helper would never find the file system clean.
+        self.assertIn(
+            "on post-fs\n"
+            "    exec u:r:fsck:s0 root root -- /system/bin/e2fsck -y -E journal_only /dev/block/by-name/userdata\n"
+            "    exec_start dsa_data_itable\n",
+            rc,
+        )
+        daemon = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
+        self.assertIn("    file /dev/block/by-name/userdata r\n", daemon)
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        rules = [
+            "(allow dsa_channeld userdata_block_device (blk_file (read getattr)))",
+            "(allow init dsa_data_itable (process (transition siginh rlimitinh)))",
+            "(allow dsa_data_itable dsa_channeld_exec (file (entrypoint read getattr map execute open)))",
+            "(allow dsa_data_itable userdata_block_device (blk_file (open read write getattr ioctl)))",
+            "(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277 0x1272)))",
+            "(allow fsck block_device (lnk_file (read getattr)))",
+        ]
+        for rule in rules:
+            self.assertIn(rule, cil)
+        policy = re.sub(r";[^\n]*", "", cil)
+        # The daemon never opens a block device, and neither domain touches the raw type.
+        self.assertFalse(re.search(r"\(allow dsa_channeld userdata_block_device \(blk_file \([^)]*\b(open|write|ioctl)\b", policy))
+        self.assertFalse(re.search(r"\(allow dsa_(channeld|data_itable) block_device \(blk_file", policy))
+        named = {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device", "fsck"}
+        for android, types in self.ITABLE_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        # The partition has its label, and a build that labels it keeps its own line.
+        labelled = make_image.update_vendor_file_contexts("", channeld=True)
+        self.assertIn(make_image.USERDATA_DEVICE_CONTEXT, labelled.splitlines())
+        own = "/dev/block/by-name/userdata  u:object_r:userdata_block_device:s0"
+        kept = make_image.update_vendor_file_contexts(own + "\n", channeld=True)
+        self.assertEqual([line for line in kept.splitlines() if "by-name/userdata" in line], [own])
+        source = (here.parent / "channeld" / "src" / "ext4_groups.rs").read_text()
+        self.assertIn("pub const BLKDISCARD: u32 = 0x1277;", source)
+        self.assertIn('pub const MODE: &str = "--data-itable";', source)
+        self.assertIn('pub const USERDATA: &str = "/dev/block/by-name/userdata";', source)
+        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
+        self.assertIn("Device::open_unmounted(ext4_groups::system::USERDATA)", main)
+
+    # The types the free space watch names, in each supported release's platform policy.
+    FREE_WATCH_TYPES_BY_ANDROID = {
+        "16": {"sysfs", "fs_type", "sysfs_type"},
+        "17": {"sysfs", "fs_type", "sysfs_type"},
+    }
+
+    def test_nfr9_channeld_waits_on_the_kernels_free_space_watch(self):
+        # The guest asks the host once Android's own writes take a step of the free space the
+        # host last gave it: the daemon writes a level to /sys/fs/ext4/<device>/free_watch and
+        # polls it. Its folder has a type of its own, so the daemon writes no other sysfs file,
+        # and no other release labels /sys/fs/ext4 itself (features keeps its longer path).
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.FREE_WATCH_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        for rule in [
+            '(genfscon sysfs "/fs/ext4" (u object_r dsa_sysfs_ext4 ((s0) (s0))))',
+            "(typeattributeset sysfs_type (dsa_sysfs_ext4))",
+            "(allow dsa_channeld sysfs (lnk_file (read getattr)))",
+            "(allow dsa_channeld dsa_sysfs_ext4 (dir (search)))",
+            "(allow dsa_channeld dsa_sysfs_ext4 (file (read write open getattr)))",
+        ]:
+            self.assertIn(rule, cil)
+        policy = re.sub(r";[^\n]*", "", cil)
+        self.assertFalse(re.search(r"\(allow dsa_channeld sysfs \(file \([^)]*\bwrite\b", policy))
+        self.assertEqual(make_image.genfs_label(cil, "sysfs", "/fs/ext4/sdb5/free_watch"), "dsa_sysfs_ext4")
+        named = {"sysfs", "fs_type", "sysfs_type"}
+        for android, types in self.FREE_WATCH_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
+        self.assertIn('pub const FREE_WATCH: &str = "free_watch";', source)
+        self.assertIn('pub const SYSFS_EXT4: &str = "/sys/fs/ext4";', source)
+        self.assertIn('format!("/sys/dev/block/{major}:{minor}")', source)
+        kernel = (here.parents[1] / "kernel" / "patches" / "ext4-free-watch.patch").read_text()
+        self.assertIn("+EXT4_ATTR_FUNC(free_watch, 0600);", kernel)
+
+    def test_nfr9_channeld_hands_data_the_hosts_space(self):
+        # The daemon hands the host's numbers to /data's ext4 through the files DSA's kernel adds
+        # to /sys/fs/ext4/<device>/: at boot, before Android starts (dsa-channeld --data-space,
+        # in the daemon's domain as the system user), and after each of the host's answers. The
+        # files are root's, mode 0600, so it opens them with DAC_OVERRIDE. A reserve file an
+        # older build left in /data/vendor/dsa/disk goes once the limit is set; nothing grows
+        # /data from user space any more (EXT4_IOC_RESIZE_FS is gone).
         here = Path(__file__).parent
         cil = (here / "sepolicy" / "channeld.cil").read_text()
-        self.assertRegex(cil, r"\(allow dsa_channeld self \(capability \([^)]*\bsys_resource\b")
-        self.assertIn("(allow dsa_channeld labeledfs (filesystem (getattr)))", cil)
-        self.assertIn("(allow dsa_channeld vendor_data_file (file (ioctl)))", cil)
-        self.assertIn("(allowx dsa_channeld vendor_data_file (ioctl file (0x6610)))", cil)
+        policy = re.sub(r";[^\n]*", "", cil)
+        self.assertRegex(policy, r"\(allow dsa_channeld self \(capability \([^)]*\bdac_override\b")
+        self.assertIn("(allow dsa_channeld labeledfs (filesystem (getattr)))", policy)
+        self.assertIn("(allow dsa_channeld dsa_sysfs_ext4 (file (read write open getattr)))", policy)
+        self.assertNotIn("0x6610", policy)
         rc = (here / "dsa-channeld.rc").read_text()
         self.assertIn("    mkdir /data/vendor/dsa 0770 system system\n", rc)
         self.assertIn("    mkdir /data/vendor/dsa/disk 0700 system system\n", rc)
+        # After the folder is made, before the zygote starts, and only when the host gave numbers.
+        self.assertLess(rc.index("    mkdir /data/vendor/dsa/disk 0700 system system\n"),
+                        rc.index("on post-fs-data && property:ro.boot.dsa.data_space=*\n"
+                                 "    exec_start dsa_data_space\n"))
+        helper = rc[rc.index("service dsa_data_space"):]
+        helper = helper[:helper.index("\n\n")]
+        self.assertIn("/vendor/bin/dsa-channeld --data-space ${ro.boot.dsa.data_space}", helper)
+        self.assertIn("user system", helper)
+        self.assertIn("capabilities DAC_OVERRIDE", helper)
+        self.assertNotIn("seclabel", helper, "the daemon's own domain, by its executable's type")
         source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
-        self.assertIn("EXT4_IOC_RESIZE_FS: u32 = 0x4008_6610", source)
+        self.assertNotIn("EXT4_IOC_RESIZE_FS", source)
         self.assertIn('pub const DIR: &str = "/data/vendor/dsa/disk";', source)
+        self.assertIn('pub const DATA_SPACE_MODE: &str = "--data-space";', source)
+        self.assertIn("CAP_DAC_OVERRIDE", source)
+        kernel = "".join((here.parents[1] / "kernel" / "patches" / name).read_text()
+                         for name in ("ext4-host-space.patch", "ext4-on-demand-grow.patch"))
+        for name, mode in [("host_volume_bytes", "0600"), ("use_limit_bytes", "0600"),
+                           ("grow_below_bytes", "0600"), ("grow_step_bytes", "0600"),
+                           ("used_bytes", "0444"), ("fs_free_bytes", "0444"),
+                           ("uncounted_bytes", "0444")]:
+            with self.subTest(file=name):
+                self.assertIn(f'"{name}"', source)
+                self.assertIn(f"+EXT4_ATTR_FUNC({name}, {mode});", kernel)
+
+    # The types the /data template names, in each supported release's platform policy.
+    TEMPLATE_TYPES_BY_ANDROID = {
+        "16": {"vendor_file", "vendor_configs_file", "userdata_block_device"},
+        "17": {"vendor_file", "vendor_configs_file", "userdata_block_device"},
+    }
+
+    def test_nfr9_the_data_template_matches_fs_mgr(self):
+        # A new /data starts at 8 GiB: the image carries an ext4 made with the same tools and
+        # arguments as fs_mgr's format_ext4 (fs_mgr_format.cpp, the same in Android 16 and 17):
+        # "mke2fs -t ext4 -b 4096", "-I 512" because /data's entry has quota, no metadata_csum
+        # because it lacks ext_meta_csum, the build's mke2fs.conf, then "e2fsdroid -e -a /data"
+        # with the image's file contexts.
+        cmds = make_image.data_template_commands("/ota", "/w/mke2fs.conf", "/w/fc", "/w/raw", "/w/img")
+        (mke2fs, mke2fs_env), (e2fsdroid, _), (img2simg, _) = cmds
+        mke2fs = [str(a) for a in mke2fs]
+        self.assertEqual(mke2fs[0], "/ota/bin/mke2fs")
+        self.assertEqual(mke2fs[1:7], ["-t", "ext4", "-b", "4096", "-I", "512"])
+        self.assertEqual(mke2fs_env, {"MKE2FS_CONFIG": "/w/mke2fs.conf"})
+        self.assertEqual(mke2fs[mke2fs.index("-J") + 1], "size=128")
+        self.assertIn("lazy_itable_init=1", mke2fs[mke2fs.index("-E") + 1].split(","))
+        self.assertNotIn("-O", mke2fs)
+        self.assertEqual(mke2fs[-2:], ["/w/raw", str((8 << 30) // 4096)])
+        self.assertEqual([str(a) for a in e2fsdroid],
+                         ["/ota/bin/e2fsdroid", "-e", "-a", "/data", "-S", "/w/fc", "/w/raw"])
+        self.assertEqual([str(a) for a in img2simg], ["/ota/bin/img2simg", "/w/raw", "/w/img"])
+        fstab = Path(__file__).with_name("fstab.dsa").read_text()
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
+        flags = data[4].split(",")
+        self.assertIn("quota", flags, "-I 512 is fs_mgr's for an entry with quota")
+        self.assertNotIn("ext_meta_csum", flags, "fs_mgr would add metadata_csum")
+        self.assertEqual(make_image.DATA_TEMPLATE, "VENDOR/etc/dsa/userdata-8g.img")
+        self.assertEqual(make_image.DATA_TEMPLATE_FS_CONFIG, "vendor/etc/dsa/userdata-8g.img 0 0 644 capabilities=0x0")
+        self.assertEqual(make_image.DATA_TEMPLATE_MKE2FS_CONF, "SYSTEM/etc/mke2fs.conf")
+        source = (Path(__file__).parent.parent / "channeld" / "src" / "data_template.rs").read_text()
+        self.assertIn('pub const TEMPLATE: &str = "/vendor/etc/dsa/userdata-8g.img";', source)
+
+    def test_nfr9_the_data_template_is_laid_before_data_is_mounted(self):
+        # Only with the host's numbers, before the journal replay and the inode table helper, in
+        # that helper's domain, which may open the partition, read its size and the template.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.TEMPLATE_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        rc = (here / "dsa-channeld.rc").read_text()
+        action = "on post-fs && property:ro.boot.dsa.data_space=*\n    exec_start dsa_data_template\n"
+        self.assertIn(action, rc)
+        self.assertLess(rc.index(action), rc.index("on post-fs\n    exec u:r:fsck:s0"))
+        helper = rc[rc.index("service dsa_data_template"):]
+        helper = helper[:helper.index("\n\n")]
+        self.assertIn("/vendor/bin/dsa-channeld --data-template ${ro.boot.dsa.data_space}", helper)
+        self.assertIn("seclabel u:r:dsa_data_itable:s0", helper)
+        self.assertIn("user root", helper)
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        for rule in [
+            "(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277 0x1272)))",
+            "(allow dsa_data_itable vendor_file (dir (search)))",
+            "(allow dsa_data_itable vendor_configs_file (dir (search)))",
+            "(allow dsa_data_itable vendor_configs_file (file (read open getattr)))",
+        ]:
+            self.assertIn(rule, cil)
+        named = {"vendor_file", "vendor_configs_file", "userdata_block_device"}
+        for android, types in self.TEMPLATE_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        source = (here.parent / "channeld" / "src" / "ext4_groups.rs").read_text()
+        self.assertIn("pub const BLKGETSIZE64: u32 = 0x8008_1272;", source)
+        source = (here.parent / "channeld" / "src" / "data_template.rs").read_text()
+        self.assertIn('pub const MODE: &str = "--data-template";', source)
+        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
+        self.assertIn("Device::open_unmounted(USERDATA)", main)
 
     def test_fr32_a_root_helper_reads_the_android_id_google_play_services_keep(self):
         # Google Play services refuse their gservices provider to the agent and keep the ID in a
@@ -186,6 +477,9 @@ class ImageLayoutTests(unittest.TestCase):
         "/proc/meminfo": [("proc_meminfo", "file")],
         # Read, and written with the stall trigger the pressure reports wait on.
         "/proc/pressure/memory": [("proc_pressure_mem", "file"), ("proc_pressure_mem", "file", "write")],
+        # Opened read and write for the I/O stall trigger the reclaim sleeps on between looks
+        # (reclaim.rs, PSI_IO and arm_trigger).
+        "/proc/pressure/io": [("proc_pressure_io", "file"), ("proc_pressure_io", "file", "write")],
         "/proc/vmstat": [("proc_vmstat", "file")],
         # The apps' cgroup v2 groups, whose folders are listed and watched, each process group's
         # cgroup.events, which is watched, and its cpu.pressure, opened for writing the CPU stall
@@ -251,10 +545,19 @@ class ImageLayoutTests(unittest.TestCase):
             ("sysfs_loop", "dir"),
             ("sysfs_loop", "file"),
         ],
+        # zram1's size and statistics, which the daemon reads to see whether it has emptied.
+        # Only the second zram device's helper writes it (zram_grow.rs, below).
         "/sys/devices/virtual/block/zram1": [
             ("sysfs_zram", "dir"),
             ("sysfs_zram", "file"),
-            ("sysfs_zram", "file", "write"),
+        ],
+        # /data's ext4 folder, named after its block device: the files for the host's space the
+        # daemon reads and writes, and free_watch, which it writes a level to, reads and polls
+        # (data_disk.rs).
+        "/sys/fs/ext4": [
+            ("dsa_sysfs_ext4", "dir"),
+            ("dsa_sysfs_ext4", "file"),
+            ("dsa_sysfs_ext4", "file", "write"),
         ],
         # The kernel's su guard on securityfs, which only the elevation helper writes.
         "/sys/kernel/security/dsa_su/control": [
@@ -271,6 +574,14 @@ class ImageLayoutTests(unittest.TestCase):
     # What a source's mode needs from a path where it is not what the daemon needs: the memory
     # report lists the processes through /proc with the permission every domain has on it.
     CHANNELD_SOURCE_PATHS = {
+        # The second zram device's helper sizes zram1 and resets it.
+        "zram_grow.rs": {
+            "/sys/devices/virtual/block/zram1": [
+                ("sysfs_zram", "dir"),
+                ("sysfs_zram", "file"),
+                ("sysfs_zram", "file", "write"),
+            ],
+        },
         # The block devices the host's disk for zram is found among, the processes whose
         # swapped pages stay in zram, what is swapped, the backing device's read time, and the
         # free page report after a run. /sys/class/block and its links are sysfs_block on
@@ -308,6 +619,15 @@ class ImageLayoutTests(unittest.TestCase):
                 ("sysfs", "dir"),
                 ("sysfs", "file"),
                 ("sysfs", "lnk_file"),
+            ],
+            # Each persistent memory disk's read-only flag, through its link in /sys/block: plain
+            # sysfs on Hyper-V, sysfs_devices_block for a virtio-pmem disk.
+            "/sys/block": [
+                ("sysfs", "dir"),
+                ("sysfs", "lnk_file"),
+                ("sysfs", "file"),
+                ("sysfs_devices_block", "dir"),
+                ("sysfs_devices_block", "file"),
             ],
         },
     }
@@ -381,13 +701,52 @@ class ImageLayoutTests(unittest.TestCase):
                     found += 1
                     for target, cls, *asked in paths[path]:
                         perm = asked[0] if asked else "search" if cls == "dir" else "read"
+                        # inotify_add_watch asks read of what it watches as well as watch: with
+                        # watch alone, every cgroup.events watch was refused on Development
+                        # build 85 and no freeze, thaw or emptied group was heard.
+                        for perm in [perm, "read"] if perm == "watch" else [perm]:
+                            self.assertRegex(
+                                policy,
+                                rf"\(allow\s+{domain}\s+{target}\s+\(\s*{cls}\s+\([^)]*\b{perm}\b",
+                                f"{where}, but sepolicy/{policy_file} does not let {domain} "
+                                f"{perm} {target} ({cls})",
+                            )
+        self.assertGreaterEqual(found, 5, "the scan found none of the daemon's kernel reads")
+
+    # What the Android 16 and 17 platform policies say of the stall files the daemon arms its
+    # triggers on: the types, which AOSP's public/file.te declares, and their labels, from its
+    # private/genfs_contexts (system/sepolicy at the commits framework-lock.json pins, 43e4494a
+    # for 16 and e066568e for 17). Both releases carry the same lines.
+    PRESSURE_POLICY_BY_ANDROID = {
+        release: "(type proc_pressure_io)\n(type proc_pressure_mem)\n"
+                 '(genfscon proc "/pressure/io" (u object_r proc_pressure_io ((s0) (s0))))\n'
+                 '(genfscon proc "/pressure/memory" (u object_r proc_pressure_mem ((s0) (s0))))\n'
+        for release in ("16", "17")
+    }
+
+    def test_nfr3_the_daemon_may_arm_its_stall_triggers_on_every_android_release(self):
+        # The reclaim sleeps on an I/O stall trigger and the pressure reports on a memory one.
+        # A rule naming a type a release does not declare stops that release's policy compiling,
+        # and a type other than the one the release labels the file with is refused at the open.
+        here = Path(__file__).parent
+        supported = json.loads((here.parents[1] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.PRESSURE_POLICY_BY_ANDROID),
+                         sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its labels here")
+        policy = self._daemon_policy(here)
+        for release, platform in self.PRESSURE_POLICY_BY_ANDROID.items():
+            for path in ("/proc/pressure/io", "/proc/pressure/memory"):
+                with self.subTest(android=release, path=path):
+                    label = make_image.genfs_label(platform, "proc", path[len("/proc"):])
+                    self.assertIsNotNone(label)
+                    self.assertIn(f"(type {label})", platform)
+                    self.assertEqual({target for target, *_ in self.CHANNELD_KERNEL_PATHS[path]}, {label})
+                    for perm in ("open", "read", "write"):
                         self.assertRegex(
                             policy,
-                            rf"\(allow\s+{domain}\s+{target}\s+\(\s*{cls}\s+\([^)]*\b{perm}\b",
-                            f"{where}, but sepolicy/{policy_file} does not let {domain} "
-                            f"{perm} {target} ({cls})",
+                            rf"\(allow\s+dsa_channeld\s+{label}\s+\(\s*file\s+\([^)]*\b{perm}\b",
+                            f"Android {release}: dsa_channeld may not {perm} {path} ({label})",
                         )
-        self.assertGreaterEqual(found, 5, "the scan found none of the daemon's kernel reads")
 
     # Every folder on the way down to a place on /data the daemon uses, with the label the
     # Android 16 and 17 file_contexts give it. /data/media is media_userdir_file, not the
@@ -396,7 +755,7 @@ class ImageLayoutTests(unittest.TestCase):
         "/data/media/0": ["system_data_root_file", "media_userdir_file", "media_rw_data_file"],
         "/data/vendor/dsa/arm-translation": ["system_data_root_file", "vendor_data_file"],
         "/data/vendor/dsa/gapps": ["system_data_root_file", "vendor_data_file"],
-        # The reserve file that keeps /data's free space to the host volume's.
+        # /data's space: the record of the last trim, and the reserve file an older build left.
         "/data/vendor/dsa/disk": ["system_data_root_file", "vendor_data_file"],
         # The package manager's list, where root elevation finds each named app's uid.
         "/data/system/packages.list": ["system_data_root_file", "system_data_file"],
@@ -735,7 +1094,7 @@ class ImageLayoutTests(unittest.TestCase):
 
     def test_fr1_userdata_keeps_fbe_without_metadata_encryption(self):
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
-        userdata = next(line for line in fstab.splitlines() if " /data " in line)
+        userdata = next(line for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
         self.assertIn("fileencryption=aes-256-xts:aes-256-hctr2", userdata)
         self.assertNotIn("keydirectory=", userdata)
 
@@ -851,6 +1210,54 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIsNotNone(rule, "system_server has no vsock rule")
         self.assertIn("connect", rule)
         self.assertIn("(allow system_server gpu_device (chr_file (open read write ioctl getattr map)))", patched)
+
+    def test_pr3_gpuservice_can_reach_the_host_renderer_on_each_android_release(self):
+        # `cmd gpu vkjson` loads the Vulkan driver in gpuservice to list the device's memory
+        # types and heaps. Refused vsock, the driver found no device and vkjson printed {}.
+        # Android 16 and 17 both declare gpuservice in the platform policy.
+        for release, plat_cil in (
+            ("16", "(type gpuservice)\n(type gpu_device)\n(type system_server)\n"),
+            ("17", "(type gpuservice)\n(type gpu_device)\n(type system_server)\n"
+                   "(type platform_app_36)\n"),
+        ):
+            with self.subTest(android=release):
+                patched = make_image.patch_plat_sepolicy(plat_cil, make_image.SEPOLICY_FRAGMENT.read_text())
+                self.assertIn("(allow gpuservice self (vsock_socket (create connect read write getattr "
+                              "setopt getopt shutdown)))", patched)
+                self.assertIn("(allow gpuservice gpu_device (chr_file (open read write ioctl getattr map)))",
+                              patched)
+                self.assertIn("(allow gpuservice gpu_device (dir (search)))", patched)
+        # A policy without the domain gets no rule it cannot compile.
+        patched = make_image.patch_plat_sepolicy("(type system_server)\n", make_image.SEPOLICY_FRAGMENT.read_text())
+        self.assertNotIn("(allow gpuservice", patched)
+
+    def test_pr3_check_image_rejects_a_gpuservice_without_vsock(self):
+        check_script = Path(__file__).with_name("check-image.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img_dir = root / "image"
+            img_dir.mkdir()
+            keys_dir = root / "keys"
+            keys_dir.mkdir()
+            (keys_dir / "test.x509.pem").write_text("-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n")
+            (img_dir / "image.json").write_text(json.dumps({"files": {}, "kernel_cmdline": ""}))
+            (img_dir / "initrd.img").write_bytes(gzip.compress(b""))
+            with zipfile.ZipFile(img_dir / "signed-target_files.zip", "w") as archive:
+                archive.writestr("SYSTEM/build.prop", "ro.debuggable=0\n")
+                archive.writestr("META/apkcerts.txt", "")
+                archive.writestr(
+                    "SYSTEM/etc/selinux/plat_sepolicy.cil",
+                    "(allow appdomain self (vsock_socket (create connect read write)))\n"
+                    "(allow system_server self (vsock_socket (create connect read write)))\n",
+                )
+            proc = subprocess.run(
+                [sys.executable, str(check_script), str(img_dir), str(keys_dir)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("does not allow gpuservice to connect vsock_socket", proc.stdout)
+            self.assertNotIn("does not allow system_server to connect", proc.stdout)
 
     def test_nfr2_pr3_the_driver_may_scan_its_own_pagemap_and_nothing_else(self):
         # The Vulkan driver lists the pages an app wrote with PAGEMAP_SCAN on /proc/self/pagemap;
@@ -1579,6 +1986,9 @@ class ImageLayoutTests(unittest.TestCase):
                 self.assertIn("write /proc/sys/kernel/printk 1", console)
                 fs_config = archive.read("META/filesystem_config.txt").decode()
                 self.assertIn("system/etc/init/dsa-console.rc 0 0 644 capabilities=0x0", fs_config)
+                self.assertIn("write /proc/sys/kernel/poweroff_cmd",
+                              archive.read(make_image.POWER_OFF_RC).decode())
+                self.assertIn("system/etc/init/dsa-power-off.rc 0 0 644 capabilities=0x0", fs_config)
                 vendor_fs = archive.read("META/vendor_filesystem_config.txt").decode()
                 self.assertNotIn("console-logcat", vendor_fs)
         # logd keeps the kernel's log, which `dsa logcat -b kernel` reads.
@@ -1669,6 +2079,9 @@ class ImageLayoutTests(unittest.TestCase):
                     self.assertIn(f"(allow {client} dsa_channeld (binder (call transfer)))", policy)
                     # The listener callbacks go the other way.
                     self.assertIn(f"(allow dsa_channeld {client} (binder (call transfer)))", policy)
+                # servicemanager tells the hwcomposer each time the daemon's service is
+                # registered, a call back the platform's policy does not allow the composer HAL.
+                self.assertIn("(allow servicemanager hal_graphics_composer_server (binder (call transfer)))", policy)
                 # Only the daemon registers the service. (The other add is Widevine's service,
                 # declared because this vendor policy has none of its types.)
                 self.assertEqual(re.findall(r"\(allow (\S+) dsa_channel_service \(service_manager \(add", policy),
@@ -1680,6 +2093,151 @@ class ImageLayoutTests(unittest.TestCase):
                     self.assertIn(f"(allow dsa_channeld {client} (dir (search)))", policy)
                     self.assertIn(f"(allow dsa_channeld {client} (file (read open getattr)))", policy)
                 self.assertIn("(typeattributeset mlstrustedsubject (dsa_channeld))", policy)
+
+    # What each supported release's platform policy says about the hwcomposer's domain, read in
+    # AOSP's system/sepolicy (private/hal_graphics_composer.te, private/servicemanager.te,
+    # vendor/hal_graphics_composer_default.te, public/te_macros) and Cuttlefish's
+    # shared/graphics/sepolicy and shared/sepolicy, at android16-release, android16-qpr2-release
+    # and android17-release. Both declare the two types the rule names. Neither lets
+    # servicemanager call the composer HAL back: no binder_use names it, servicemanager's own
+    # rules give every domain only transfer, and the composer HAL has only
+    # binder_call(hal_graphics_composer_server, servicemanager), its calls to servicemanager.
+    COMPOSER_CALLBACK_BY_ANDROID = {
+        "16": {"declares": {"servicemanager", "hal_graphics_composer_server"}, "platform_calls_back": False},
+        "17": {"declares": {"servicemanager", "hal_graphics_composer_server"}, "platform_calls_back": False},
+    }
+
+    def test_fr3_servicemanager_may_tell_the_hwcomposer_the_daemon_is_registered(self):
+        # The hwcomposer never looks for dsa-channeld: it asks servicemanager to tell it each time
+        # the daemon's service is registered, and subscribes then. That notice is a binder call
+        # from servicemanager into the hwcomposer, which SELinux refuses unless a rule allows it,
+        # and then the hwcomposer never hears of the daemon and no task gets a window.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.COMPOSER_CALLBACK_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its case here")
+        policy = re.sub(r";[^\n]*", "", (here / "sepolicy" / "channeld.cil").read_text())
+        callback = "(allow servicemanager hal_graphics_composer_server (binder (call transfer)))"
+        for android, case in self.COMPOSER_CALLBACK_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual({"servicemanager", "hal_graphics_composer_server"} - case["declares"], set(),
+                                 f"Android {android} does not declare them")
+                if not case["platform_calls_back"]:
+                    self.assertIn(callback, policy, f"Android {android} refuses servicemanager's call back")
+                # servicemanager reports the service only to a process that may find it.
+                self.assertIn("(allow hal_graphics_composer_server dsa_channel_service (service_manager (find)))", policy)
+                self.assertIn("(allow hal_graphics_composer_server dsa_channeld (binder (call transfer)))", policy)
+        # The hwcomposer builds the shared client, and its link-time stand-in for libbinder_ndk
+        # names the two platform calls that client makes, which the NDK's copy leaves out.
+        cmake = (here.parent / "hwcomposer" / "CMakeLists.txt").read_text()
+        self.assertIn("dsa/guest/channel_link/channel_client.cpp", cmake)
+        self.assertIn("dsa/guest/channel_link/channel_link.cpp", cmake)
+        client = (here.parent / "channel_link" / "channel_client.cpp").read_text()
+        stub = (here.parent / "hwcomposer" / "binder_ndk_platform_stub.c").read_text()
+        for call in ["AServiceManager_registerForServiceNotifications", "AServiceManager_NotificationRegistration_delete"]:
+            self.assertIn(f"{call}(", client)
+            self.assertIn(f"{call}(", stub)
+
+    # What each supported release's platform policy lets servicemanager call back, among the
+    # domains of the programs that build the shared channel client. Read in AOSP's system/sepolicy
+    # at android16-release, android16-qpr2-release and android17-release (private/hal_power.te,
+    # private/hal_health.te, private/hal_bluetooth.te, private/hal_gnss.te,
+    # private/hal_graphics_composer.te, public/te_macros), and in the compiled policy AOSP keeps
+    # for each release (prebuilts/api/202504 and 202604, *_plat_sepolicy.cil). The GNSS HAL has
+    # binder_use(hal_gnss_server). The health and Bluetooth HALs have wakelock_use(hal_health_server)
+    # and wakelock_use(hal_bluetooth), and wakelock_use calls binder_use, so the compiled policy
+    # lets servicemanager call hal_health_server and hal_bluetooth, the attribute every Bluetooth
+    # HAL server domain carries. The power and composer HALs have only
+    # binder_call(hal_power_server, servicemanager) and binder_call(hal_graphics_composer_server,
+    # servicemanager), their own calls to servicemanager, which give servicemanager transfer and
+    # no call.
+    CHANNEL_CALLBACK_BY_ANDROID = {
+        "16": {"platform_calls_back": {"hal_gnss_server", "hal_health_server", "hal_bluetooth_server"}},
+        "17": {"platform_calls_back": {"hal_gnss_server", "hal_health_server", "hal_bluetooth_server"}},
+    }
+
+    def test_fr3_fr26_pr4_servicemanager_may_tell_every_channel_hal_the_daemon_is_registered(self):
+        # Every program that builds the shared channel client subscribes only when servicemanager
+        # calls it back with dsa-channeld's registration. Refused, the program never hears of the
+        # daemon: on Development build 83 (Android 17) dsa-power logged "the control channel daemon
+        # is not there" from boot on and the host never got a power hint. The power and health
+        # HALs moved to the notice in 7c5eac4f2 (#1186) and the Bluetooth HAL in 44b561832 (#1290),
+        # and none of their tests looked at the policy that lets the notice in.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.CHANNEL_CALLBACK_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its case here")
+
+        # Each program that builds the client, found from the CMake files, so a HAL moved to it
+        # later fails here until it has an entry and a rule.
+        builders = {}
+        for cmake in sorted(here.parent.glob("*/CMakeLists.txt")):
+            text = cmake.read_text()
+            if "dsa/guest/channel_link/channel_client.cpp" in text:
+                for program in re.findall(r"add_executable\(\s*([\w-]+)", text):
+                    builders[program] = cmake.parent.name
+        entries = {program: (domain, policy_file) for program, domain, policy_file, _ in make_image.CHANNEL_CALLBACK_HALS}
+        self.assertEqual(sorted(builders), sorted(entries),
+                         "give every program that builds dsa/guest/channel_link an entry in CHANNEL_CALLBACK_HALS")
+
+        # The domain each program runs in, from the label make-image.py gives its binary.
+        labels = {}
+        def collect(value):
+            if isinstance(value, str):
+                match = re.fullmatch(r"/vendor/bin/hw/(\S+) u:object_r:(\S+)_default_exec:s0", value)
+                if match:
+                    labels[match.group(1)] = match.group(2) + "_server"
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    collect(item)
+        for value in vars(make_image).values():
+            collect(value)
+
+        for program, (domain, policy_file) in entries.items():
+            with self.subTest(program=program):
+                self.assertEqual(labels.get(program), domain,
+                                 f"{program} runs in another domain than its entry names")
+                policy = re.sub(r";[^\n]*", "", (here / "sepolicy" / policy_file).read_text())
+                callback = f"(allow servicemanager {domain} (binder (call transfer)))"
+                # The image names every one, so none depends on how the platform's macros grant it.
+                self.assertIn(callback, policy, f"{policy_file} does not let servicemanager call {program} back")
+                # servicemanager reports the service only to a process that may find it.
+                self.assertIn(f"(allow {domain} dsa_channel_service (service_manager (find)))", policy)
+                self.assertIn(f"(allow {domain} dsa_channeld (binder (call transfer)))", policy)
+                for android, case in self.CHANNEL_CALLBACK_BY_ANDROID.items():
+                    if domain not in case["platform_calls_back"]:
+                        self.assertIn(callback, policy, f"Android {android} refuses servicemanager's call back")
+
+    def test_fr3_fr26_pr4_check_image_rejects_a_policy_that_refuses_the_registration_notice(self):
+        # An image whose policy lets servicemanager call back the hwcomposer and nothing else.
+        check_script = Path(__file__).with_name("check-image.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img_dir = root / "image"
+            img_dir.mkdir()
+            keys_dir = root / "keys"
+            keys_dir.mkdir()
+            (keys_dir / "test.x509.pem").write_text("-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n")
+            (img_dir / "image.json").write_text(json.dumps({"files": {}, "kernel_cmdline": ""}))
+            (img_dir / "initrd.img").write_bytes(gzip.compress(b""))
+            with zipfile.ZipFile(img_dir / "signed-target_files.zip", "w") as archive:
+                archive.writestr("SYSTEM/build.prop", "ro.debuggable=0\n")
+                archive.writestr("META/apkcerts.txt", "")
+                archive.writestr(
+                    "SYSTEM/etc/selinux/plat_sepolicy.cil",
+                    "(allow servicemanager hal_graphics_composer_server (binder (call transfer)))\n"
+                    "(allow hal_power_server servicemanager (binder (call transfer)))\n"
+                    "(allow servicemanager hal_power_server (binder (transfer)))\n",
+                )
+            proc = subprocess.run(
+                [sys.executable, str(check_script), str(img_dir), str(keys_dir)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertNotIn("tell dsa-hwcomposer the daemon is registered", proc.stdout)
+            for program in ["dsa-power", "dsa-health", "dsa-gnss", "dsa-bluetooth"]:
+                self.assertIn(f"does not let servicemanager tell {program} the daemon is registered", proc.stdout)
 
     def test_fr3_the_channel_service_is_labelled_without_vendor_service_contexts(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1831,9 +2389,16 @@ class ImageLayoutTests(unittest.TestCase):
         manifest = (make_image.REPO / "dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
         self.assertIn('android.permission.WRITE_EXTERNAL_STORAGE', manifest)
 
-    def test_fr10_the_agent_may_put_the_guest_into_doze_and_set_its_battery(self):
-        # The agent calls the deviceidle and battery shell commands over binder, handing
-        # system_server the descriptors the commands write to.
+    def test_fr10_the_agent_may_put_the_guest_into_doze_and_leaves_the_battery_to_the_health_hal(self):
+        # The agent calls the deviceidle shell command over binder, handing system_server the
+        # descriptors the command writes to. It never calls the battery service: the guest's
+        # battery is the health HAL's, and the battery service stops following the HAL once
+        # anything runs its `battery set` command. Until Development build 85 the agent ran it
+        # on every power frame, so the guest's battery had two writers.
+        sources = make_image.REPO / "dsa/guest/agent/src/main"
+        for source in sources.rglob("*.kt"):
+            with self.subTest(source=source.name):
+                self.assertNotRegex(source.read_text(), r'\b(?:serviceShell|shell)\(\s*"battery"')
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = self._target_files_with_system_ext(root)
@@ -1846,7 +2411,7 @@ class ImageLayoutTests(unittest.TestCase):
             with zipfile.ZipFile(modified) as archive:
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertIn("(allow platform_app deviceidle_service (service_manager (find)))", policy)
-                self.assertIn("(allow platform_app battery_service (service_manager (find)))", policy)
+                self.assertNotIn("(allow platform_app battery_service (service_manager (find)))", policy)
                 self.assertIn("(allow system_server platform_app (fd (use)))", policy)
                 self.assertIn("(allow system_server platform_app (fifo_file (write getattr)))", policy)
 
@@ -1953,6 +2518,303 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertEqual(requested - runtime, granted)
         self.assertFalse(runtime & granted)
         self.assertEqual(make_image.AGENT_PERMISSIONS_SOURCE.read_text(), listed)
+
+    def test_fr45_the_agent_is_the_required_package_verifier_on_every_release(self):
+        # The package manager finds its required verifiers once at boot: the system apps whose
+        # receiver takes PACKAGE_NEEDS_VERIFICATION for the APK MIME type, and sends each one
+        # the broadcast with PACKAGE_VERIFICATION_AGENT as the receiver permission (frameworks/
+        # base at the commits the Android 16 and 17 images are built from, 45034f06 and
+        # 94b4c163, VerifyingSession and PackageManagerService). An install the agent does not
+        # answer in time is refused (framework patch 0018, checked below); the agent sets the
+        # user restriction ensure_verify_apps while installs are restricted, so that adb's
+        # installs are verified too. Each release's case: the names below are the ones that
+        # release declares.
+        names = {
+            16: {"android.intent.action.PACKAGE_NEEDS_VERIFICATION",
+                 "android.permission.PACKAGE_VERIFICATION_AGENT",
+                 "android.permission.BIND_PACKAGE_VERIFIER", "android.permission.MANAGE_USERS",
+                 "apk_tmp_file", "platform_app"},
+            17: {"android.intent.action.PACKAGE_NEEDS_VERIFICATION",
+                 "android.permission.PACKAGE_VERIFICATION_AGENT",
+                 "android.permission.BIND_PACKAGE_VERIFIER", "android.permission.MANAGE_USERS",
+                 "apk_tmp_file", "platform_app"},
+        }
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        agent = make_image.REPO / "dsa/guest/agent"
+        manifest = (agent / "src/main/AndroidManifest.xml").read_text()
+        listed = (agent / "privapp-permissions-dsa-agent.xml").read_text()
+        policy = (Path(make_image.__file__).with_name("sepolicy") / "agent.cil").read_text()
+        receiver = manifest[manifest.index('android:name=".platform.InstallVerificationReceiver"'):]
+        receiver = receiver[:receiver.index("</receiver>")]
+        for major in supported["supported_majors"]:
+            with self.subTest(android=major):
+                declared = names[major]
+                self.assertIn('android:permission="android.permission.BIND_PACKAGE_VERIFIER"', receiver)
+                self.assertIn('<action android:name="android.intent.action.PACKAGE_NEEDS_VERIFICATION" />', receiver)
+                self.assertIn('<data android:mimeType="application/vnd.android.package-archive" />', receiver)
+                for permission in ("android.permission.PACKAGE_VERIFICATION_AGENT",
+                                   "android.permission.MANAGE_USERS"):
+                    self.assertIn(permission, declared)
+                    self.assertIn(f'<uses-permission android:name="{permission}" />', manifest)
+                    self.assertIn(f'<permission name="{permission}" />', listed)
+                self.assertIn("(allow platform_app apk_tmp_file (file (open read getattr map)))", policy)
+                for rule in re.findall(r"^\(allow (\S+) (apk_\w+)", policy, re.M):
+                    self.assertLessEqual(set(rule), declared)
+        # Nothing in the image turns package verification off.
+        image = Path(make_image.__file__).parent
+        for path in image.rglob("*"):
+            if path.is_file() and path.suffix in (".rc", ".prop", ".py", ".xml") and path.name != "test_make_image.py":
+                text = path.read_text(errors="replace")
+                for setting in ("package_verifier_enable", "verifier_verify_adb_installs"):
+                    self.assertNotIn(setting, text, path)
+
+    def test_fr45_the_image_with_google_play_keeps_within_the_required_verifier_limit(self):
+        # The package manager finds its required verifiers once at boot (every system app with
+        # a receiver for PACKAGE_NEEDS_VERIFICATION and the APK type) and stops system_server,
+        # at every boot, when there are more than REQUIRED_VERIFIERS_MAX_COUNT
+        # (PackageManagerService.getRequiredButNotReallyRequiredVerifiersLPr). With Google Play
+        # the Play Store adds its own verifier beside the agent. Each required verifier gets the
+        # broadcast with its own timeout; a refusal from any one ends the install at once, and
+        # the install goes on only once every one has allowed it (PackageVerificationState), so
+        # the agent's refusal ends it whatever Play answers, and Play can neither answer for the
+        # agent nor extend the agent's timeout (verifyPendingInstall, extendTimeout take the
+        # caller's uid). Each release's case: the limit read at the frameworks/base commits the
+        # images are built from (16: 45034f06, 17: 94b4c163).
+        limits = {16: 2, 17: 2}
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        agent = (make_image.REPO / "dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
+        receivers = agent.count('<action android:name="android.intent.action.PACKAGE_NEEDS_VERIFICATION" />')
+        # The host refuses to make a Google image that would pass the limit beside the agent.
+        package = (make_image.REPO / "dsa/host/core/src/gapps/package.rs").read_text()
+        host_limit = int(re.search(r"pub const REQUIRED_VERIFIERS_MAX: usize = (\d+);", package).group(1))
+        host_guest = int(re.search(r"pub const GUEST_REQUIRED_VERIFIERS: usize = (\d+);", package).group(1))
+        self.assertEqual(receivers, 1)
+        self.assertEqual(host_guest, receivers)
+        play_store_verifiers = 1
+        for major in supported["supported_majors"]:
+            with self.subTest(android=major):
+                self.assertEqual(host_limit, limits[major])
+                self.assertLessEqual(receivers + play_store_verifiers, limits[major])
+        # The agent's receiver takes the APK type, which the boot's search and every install's
+        # broadcast both carry; without it the agent would not be a verifier at all.
+        receiver = agent[agent.index('android:name=".platform.InstallVerificationReceiver"'):]
+        receiver = receiver[:receiver.index("</receiver>")]
+        self.assertIn('<data android:mimeType="application/vnd.android.package-archive" />', receiver)
+
+    def test_fr45_the_agents_timeout_is_a_refusal_and_another_verifiers_keeps_the_platform_default(self):
+        # Android gives all the required verifiers of an install one code at timeout
+        # (VerifyingSession.verificationCodeAtTimeout). Framework patch 0018 chooses it for each
+        # one: a refusal for the agent, known by its package name and the platform's
+        # certificate, and for any other required verifier, such as Google Play's, Android's own
+        # code, without the ensure_verify_apps the agent sets. The image takes the patched
+        # package manager in the framework build's services.jar and signs the agent with the
+        # platform key, the certificate the patch compares the agent's with. Each release's
+        # case: the names the patch uses, read at the frameworks/base commits the images are
+        # built from (16: 45034f06, 17: 94b4c163).
+        declared = {
+            16: {"VerifyingSession.verificationCodeAtTimeout",
+                 "VerifyingSession.getDefaultVerificationResponse",
+                 "Computer.getPackage(String)", "PackageManagerService.PLATFORM_PACKAGE_NAME",
+                 "PackageManagerServiceUtils.compareSignatures(SigningDetails, SigningDetails)",
+                 "UserManagerService.getUserRestrictionSource", "UserManager.ENSURE_VERIFY_APPS",
+                 "UserManager.RESTRICTION_SOURCE_DEVICE_OWNER",
+                 "UserManager.RESTRICTION_SOURCE_PROFILE_OWNER"},
+            17: {"VerifyingSession.verificationCodeAtTimeout",
+                 "VerifyingSession.getDefaultVerificationResponse",
+                 "Computer.getPackage(String)", "PackageManagerService.PLATFORM_PACKAGE_NAME",
+                 "PackageManagerServiceUtils.compareSignatures(SigningDetails, SigningDetails)",
+                 "UserManagerService.getUserRestrictionSource", "UserManager.ENSURE_VERIFY_APPS",
+                 "UserManager.RESTRICTION_SOURCE_DEVICE_OWNER",
+                 "UserManager.RESTRICTION_SOURCE_PROFILE_OWNER"},
+        }
+        uses = {
+            "VerifyingSession.verificationCodeAtTimeout": "verificationCodeAtTimeout",
+            "VerifyingSession.getDefaultVerificationResponse": "getDefaultVerificationResponse",
+            "Computer.getPackage(String)": "snapshot.getPackage(",
+            "PackageManagerService.PLATFORM_PACKAGE_NAME": "PackageManagerService.PLATFORM_PACKAGE_NAME",
+            "PackageManagerServiceUtils.compareSignatures(SigningDetails, SigningDetails)":
+                "PackageManagerServiceUtils.compareSignatures(platform.getSigningDetails(),",
+            "UserManagerService.getUserRestrictionSource": "mPm.mUserManager.getUserRestrictionSource(",
+            "UserManager.ENSURE_VERIFY_APPS": "UserManager.ENSURE_VERIFY_APPS",
+            "UserManager.RESTRICTION_SOURCE_DEVICE_OWNER": "UserManager.RESTRICTION_SOURCE_DEVICE_OWNER",
+            "UserManager.RESTRICTION_SOURCE_PROFILE_OWNER": "UserManager.RESTRICTION_SOURCE_PROFILE_OWNER",
+        }
+        repo = make_image.REPO
+        supported = json.loads((repo / "dsa/android-versions.json").read_text())
+        base = repo / "dsa/guest/framework/patches/frameworks/base"
+        manifest = (repo / "dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
+        agent_package = re.search(r'package="([^"]+)"', manifest).group(1)
+        # The agent is signed with the platform key, and the image takes services.jar from the
+        # framework build, which applies every patch of its release.
+        self.assertIn('certificate="build/make/target/product/security/platform.x509.pem"', make_image.AGENT_APKCERTS)
+        self.assertEqual(make_image.SERVICES_JAR, "SYSTEM/framework/services.jar")
+        self.assertIn('SERVICES_JAR: "system/framework/services.jar"',
+                      (repo / "dsa/guest/framework/framework_lock.py").read_text())
+        for major in supported["supported_majors"]:
+            with self.subTest(android=major):
+                (timeout,) = (base / f"android{major}").glob("0018-*.patch")
+                (signature,) = (base / f"android{major}").glob("0017-*.patch")
+                text = timeout.read_text().replace("\r\n", "\n")
+                added = "\n".join(line[1:] for line in text.splitlines()
+                                  if line.startswith("+") and not line.startswith("+++"))
+                # The agent's own code at timeout is a refusal...
+                self.assertIn("dsaIsAgent(snapshot, requiredVerifierPackage)\n"
+                              "                            ? PackageManager.VERIFICATION_REJECT : verificationCodeAtTimeout,",
+                              added)
+                # ...known by the name 0017 gives the agent and by the platform's certificate.
+                self.assertIn(f'static final String DSA_AGENT_PACKAGE = "{agent_package}";', signature.read_text())
+                self.assertIn("ComputerEngine.DSA_AGENT_PACKAGE.equals(packageName)", added)
+                self.assertIn("agent.getSigningDetails()) == PackageManager.SIGNATURE_MATCH;", added)
+                # Another verifier's is Android's, with only the agent's restriction left out.
+                self.assertIn("} else if (dsaDefaultVerificationResponseOfOthers()\n"
+                              "                == PackageManager.VERIFICATION_ALLOW) {", added)
+                self.assertIn("-        } else if (getDefaultVerificationResponse() == PackageManager.VERIFICATION_ALLOW) {",
+                              text)
+                for name, written in uses.items():
+                    self.assertIn(name, declared[major])
+                    self.assertIn(written, text, name)
+        # The agent keeps ensure_verify_apps for adb's installs and no longer turns every
+        # verifier's timeout into a refusal through verifier_default_response.
+        port = (repo / "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/"
+                "AndroidInstallVerifier.kt").read_text()
+        self.assertIn("users.setUserRestriction(UserManager.ENSURE_VERIFY_APPS, restricted)", port)
+        for source in (repo / "dsa/guest").rglob("*.kt"):
+            self.assertNotIn("verifier_default_response", source.read_text(errors="replace"), source)
+
+    def test_fr5_the_mouse_wheel_stretches_framework_lists_and_comes_from_the_guests_mouse(self):
+        # Framework patch 0023 (framework.jar) gives ScrollView, HorizontalScrollView and
+        # AbsListView the edge stretch under a mouse's wheel, and 0024 (services.jar) keeps the
+        # guest's mouse, which the control daemon makes on uinput, as the device of the wheel
+        # the agent injects. The image takes both jars from the framework build, which applies
+        # every patch of its release. Each release's case: the names the patches use, read at
+        # the frameworks/base commits the images are built from (16: 45034f06, 17: 94b4c163).
+        widget_names = {"ScrollView.canOverscroll", "HorizontalScrollView.canOverscroll",
+                        "AbsListView.contentFits", "AbsListView.motionView"}
+        input_names = {"InputManagerService.getInputDevice(int)",
+                       "InputManagerService.LocalService.setDisplayInteractivities",
+                       "NativeInputManagerService.setNonInteractiveDisplays(int[])",
+                       "WindowManagerPolicy.FLAG_DISABLE_KEY_REPEAT", "WindowManagerPolicy.FLAG_FILTERED",
+                       "WindowManagerPolicy.FLAG_INTERACTIVE", "WindowManagerPolicy.FLAG_PASS_TO_USER",
+                       "android.view.Display", "android.view.InputDevice", "android.view.InputEvent"}
+        declared = {16: widget_names | input_names, 17: widget_names | input_names}
+        uses = {
+            "ScrollView.canOverscroll": ("ScrollView.java", "boolean canOverscroll = (overscrollMode"),
+            "HorizontalScrollView.canOverscroll": ("HorizontalScrollView.java",
+                                                   "boolean canOverscroll = (overscrollMode"),
+            "AbsListView.contentFits": ("AbsListView.java", "&& !contentFits()))) {"),
+            "AbsListView.motionView": ("AbsListView.java", "} else if (motionView != null"),
+            "InputManagerService.getInputDevice(int)": ("InputManagerService.java",
+                                                        "getInputDevice(motion.getDeviceId())"),
+            "InputManagerService.LocalService.setDisplayInteractivities": (
+                "InputManagerService.java", "nonInteractiveDisplays.add(displayId);"),
+            "NativeInputManagerService.setNonInteractiveDisplays(int[])": (
+                "InputManagerService.java", "mNative.setNonInteractiveDisplays(nonInteractive);"),
+            "WindowManagerPolicy.FLAG_DISABLE_KEY_REPEAT": ("InputManagerService.java",
+                                                            "WindowManagerPolicy.FLAG_DISABLE_KEY_REPEAT"),
+            "WindowManagerPolicy.FLAG_FILTERED": ("InputManagerService.java", "WindowManagerPolicy.FLAG_FILTERED"),
+            "WindowManagerPolicy.FLAG_INTERACTIVE": ("InputManagerService.java",
+                                                     "WindowManagerPolicy.FLAG_INTERACTIVE"),
+            "WindowManagerPolicy.FLAG_PASS_TO_USER": ("InputManagerService.java",
+                                                      "WindowManagerPolicy.FLAG_PASS_TO_USER"),
+            "android.view.Display": ("InputManagerService.java", "Display.INVALID_DISPLAY"),
+            "android.view.InputDevice": ("InputManagerService.java", "InputDevice.SOURCE_MOUSE"),
+            "android.view.InputEvent": ("InputManagerService.java", "dsaWheelPolicyFlags(InputEvent event"),
+        }
+        repo = make_image.REPO
+        supported = json.loads((repo / "dsa/android-versions.json").read_text())
+        base = repo / "dsa/guest/framework/patches/frameworks/base"
+        lock = (repo / "dsa/guest/framework/framework_lock.py").read_text()
+        # The image takes both jars from the framework build.
+        self.assertEqual(make_image.SERVICES_JAR, "SYSTEM/framework/services.jar")
+        self.assertIn('SERVICES_JAR: "system/framework/services.jar"', lock)
+        self.assertIn('FRAMEWORK_JAR: "system/framework/framework.jar"', lock)
+        self.assertIn('FRAMEWORK_JAR: ["core/java", "graphics/java"]', lock)
+        self.assertIn('SERVICES_JAR: ["services"]', lock)
+        for major in supported["supported_majors"]:
+            with self.subTest(android=major):
+                self.assertIn(major, declared)
+                (stretch,) = (base / f"android{major}").glob("0023-*.patch")
+                (device,) = (base / f"android{major}").glob("0024-*.patch")
+                texts = {"stretch": stretch.read_text().replace("\r\n", "\n"),
+                         "device": device.read_text().replace("\r\n", "\n")}
+                for name, (file_name, written) in uses.items():
+                    self.assertIn(name, declared[major])
+                    text = texts["device" if file_name == "InputManagerService.java" else "stretch"]
+                    self.assertIn(f"+++ b/", text)
+                    self.assertIn(file_name, text)
+                    self.assertIn(written, text, name)
+                # The mouse's exclusion goes from each widget, and only it.
+                removed = [line for line in texts["stretch"].splitlines()
+                           if line.startswith("-") and not line.startswith("---")]
+                self.assertEqual(len(removed), 5)
+                self.assertEqual(sum("!event.isFromSource(InputDevice.SOURCE_MOUSE)" in line for line in removed), 3)
+        # The device the patch keeps is the one the daemon makes and the agent names.
+        daemon = (repo / "dsa/guest/channeld/src/guest_mouse.rs").read_text()
+        agent = (repo / "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/"
+                 "AndroidInputInjector.kt").read_text()
+        name = re.search(r'pub const NAME: &str = "([^"]+)";', daemon).group(1)
+        self.assertIn(f'const val GUEST_MOUSE = "{name}"', agent)
+        # The daemon may open uinput, as for the key map's touchscreen and the gamepads.
+        policy = (repo / "dsa/guest/image/sepolicy/channeld.cil").read_text()
+        self.assertIn("(allow dsa_channeld uhid_device (chr_file (ioctl read write open getattr)))", policy)
+        self.assertIn("group system readproc uhid", (repo / "dsa/guest/image/dsa-channeld.rc").read_text())
+
+    def test_fr5_captured_mouse_events_come_from_the_guests_mouse(self):
+        # Framework patch 0028 (services.jar) keeps the guest's mouse as the device of the
+        # captured mouse events the agent injects while a window holds pointer capture, as 0024
+        # does for the wheel and 0026 for the keys, whose lines it stacks on. The image takes
+        # services.jar from the framework build, which applies every patch of its release. Each
+        # release's case: the names the patch uses, read at the frameworks/base commits the
+        # images are built from (16: 45034f06, 17: 94b4c163), and those it takes from 0024 and
+        # 0026 of the same release.
+        names = {"InputManagerService.getInputDevice(int)", "InputDevice.SOURCE_MOUSE",
+                 "InputDevice.SOURCE_MOUSE_RELATIVE", "InputDevice.isVirtual()",
+                 "InputDevice.supportsSource(int)", "InputEvent.isFromSource(int)",
+                 "WindowManagerPolicy.FLAG_FILTERED", "WindowManagerPolicy.FLAG_INTERACTIVE",
+                 "WindowManagerPolicy.FLAG_PASS_TO_USER", "android.view.Display"}
+        declared = {16: names, 17: names}
+        uses = {
+            "InputManagerService.getInputDevice(int)": "getInputDevice(motion.getDeviceId())",
+            "InputDevice.SOURCE_MOUSE": "device.supportsSource(InputDevice.SOURCE_MOUSE)",
+            "InputDevice.SOURCE_MOUSE_RELATIVE": "motion.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)",
+            "InputDevice.isVirtual()": "device.isVirtual()",
+            "InputDevice.supportsSource(int)": "device.supportsSource(InputDevice.SOURCE_MOUSE_RELATIVE)",
+            "InputEvent.isFromSource(int)": "motion.isFromSource(",
+            "WindowManagerPolicy.FLAG_FILTERED": "WindowManagerPolicy.FLAG_FILTERED",
+            "WindowManagerPolicy.FLAG_INTERACTIVE": "WindowManagerPolicy.FLAG_INTERACTIVE",
+            "WindowManagerPolicy.FLAG_PASS_TO_USER": "WindowManagerPolicy.FLAG_PASS_TO_USER",
+            "android.view.Display": "Display.INVALID_DISPLAY",
+        }
+        repo = make_image.REPO
+        supported = json.loads((repo / "dsa/android-versions.json").read_text())
+        base = repo / "dsa/guest/framework/patches/frameworks/base"
+        self.assertEqual(make_image.SERVICES_JAR, "SYSTEM/framework/services.jar")
+        self.assertIn('SERVICES_JAR: ["services"]', (repo / "dsa/guest/framework/framework_lock.py").read_text())
+        for major in supported["supported_majors"]:
+            with self.subTest(android=major):
+                self.assertIn(major, declared)
+                (captured,) = (base / f"android{major}").glob("0028-*.patch")
+                (keys,) = (base / f"android{major}").glob("0026-*.patch")
+                (wheel,) = (base / f"android{major}").glob("0024-*.patch")
+                text = captured.read_text().replace("\r\n", "\n")
+                self.assertIn("+++ b/services/core/java/com/android/server/input/InputManagerService.java", text)
+                for name, written in uses.items():
+                    self.assertIn(name, declared[major])
+                    self.assertIn(written, text, name)
+                # The interactivity it reads is kept by 0024, and the helper it calls added by 0026.
+                self.assertIn("private volatile int[] mDsaNonInteractiveDisplays", wheel.read_text())
+                self.assertIn("private boolean dsaDisplayInteractive(int displayId) {", keys.read_text())
+                self.assertIn("dsaDisplayInteractive(displayId)", text)
+        # The device the patch keeps is the one the daemon makes and the agent names.
+        daemon = (repo / "dsa/guest/channeld/src/guest_mouse.rs").read_text()
+        agent = (repo / "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/"
+                 "AndroidInputInjector.kt").read_text()
+        capture = (repo / "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/input/"
+                   "PointerCapture.kt").read_text()
+        name = re.search(r'pub const NAME: &str = "([^"]+)";', daemon).group(1)
+        self.assertIn(f'const val GUEST_MOUSE = "{name}"', agent)
+        self.assertIn("InputDevice.SOURCE_MOUSE_RELATIVE", agent)
+        self.assertIn("deviceId = injector.mouseDevice()", capture)
 
     def test_fr3_an_agent_needs_a_system_ext_partition(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2091,6 +2953,9 @@ class ImageLayoutTests(unittest.TestCase):
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertIn("(allow hal_power_server dsa_channel_service (service_manager (find)))", policy)
                 self.assertIn("(allow dsa_channeld hal_health_server (binder (call transfer)))", policy)
+                # Both subscribe when servicemanager calls them back with the daemon's registration.
+                self.assertIn("(allow servicemanager hal_power_server (binder (call transfer)))", policy)
+                self.assertIn("(allow servicemanager hal_health_server (binder (call transfer)))", policy)
 
     def test_pr4_the_power_hals_need_the_channel_daemon(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2155,6 +3020,8 @@ class ImageLayoutTests(unittest.TestCase):
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertIn("(allow hal_gnss_server dsa_channel_service (service_manager (find)))", policy)
                 self.assertIn("(allow dsa_channeld hal_gnss_server (binder (call transfer)))", policy)
+                # It subscribes when servicemanager calls it back with the daemon's registration.
+                self.assertIn("(allow servicemanager hal_gnss_server (binder (call transfer)))", policy)
 
     def test_fr26_the_gnss_hal_needs_the_channel_daemon(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2223,6 +3090,12 @@ class ImageLayoutTests(unittest.TestCase):
                         self.assertIn("(allow hal_bluetooth_server dsa_channel_service (service_manager (find)))",
                                       policy)
                         self.assertIn("(allow dsa_channeld hal_bluetooth_server (binder (call transfer)))", policy)
+                        # It subscribes when servicemanager calls it back with the daemon's registration.
+                        self.assertIn("(allow servicemanager hal_bluetooth_server (binder (call transfer)))",
+                                      policy)
+                        # A daemon that starts while the HAL runs looks it up, to wait for its word.
+                        self.assertIn("(allow dsa_channeld hal_bluetooth_service (service_manager (find)))",
+                                      policy)
                         self.assertIn("/data/vendor/dsa_bluetooth(/.*)? u:object_r:dsa_bluetooth_data_file:s0",
                                       contexts.splitlines())
                         self.assertIn("(typeattributeset data_file_type (dsa_bluetooth_data_file))", policy)
@@ -3092,7 +3965,9 @@ class GuestMemoryTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp), extra=contexts) as archive:
             for directory in make_image.FSTAB_DIRS:
-                self.assertNotIn(b"zram_backingdev_size", archive.read(directory + "fstab.dsa"))
+                # The option, as check-image.py looks for it; the table's comments name it to say
+                # why it is gone.
+                self.assertNotIn(b"zram_backingdev_size=", archive.read(directory + "fstab.dsa"))
             self.assertNotIn("SYSTEM/etc/init/dsa-zram-backing.rc", archive.namelist())
             self.assertNotIn(
                 "dsa-zram-backing.rc", archive.read("META/filesystem_config.txt").decode())
@@ -3155,9 +4030,11 @@ class GuestMemoryTests(unittest.TestCase):
             "(allow dsa_zram_backing swap_block_device (blk_file (read open getattr)))",
             "(allow dsa_zram_backing ram_device (blk_file (read open getattr)))",
             "(allow dsa_zram_backing domain (file (read open getattr)))",
-            "(allow dsa_zram_backing dsa_memory_prop (property_service (set)))",
+            # It ends its own run, and sets no other memory property.
+            "(allow dsa_zram_backing dsa_memory_writeback_prop (property_service (set)))",
         ]:
             self.assertIn(rule, policy)
+        self.assertNotIn("(allow dsa_zram_backing dsa_memory_prop (property_service", policy)
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing block_device \(blk_file")
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing dm_device \(blk_file")
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing ram_device \(blk_file \([^)]*write")
@@ -3999,6 +4876,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.TRIM_PROPERTY_CONTEXT + "\n"
             + make_image.TRIM_SIZE_PROPERTY_CONTEXT + "\n"
             + make_image.TRIM_SWAPPINESS_PROPERTY_CONTEXT + "\n"
+            + make_image.MEMORY_REPORT_PROPERTY_CONTEXT + "\n"
             + "".join(context + "\n" for context in make_image.WRITEBACK_PROPERTY_CONTEXTS.values())
             + make_image.BOOT_PROPERTY_CONTEXT + "\n"
             + make_image.ADB_PROPERTY_CONTEXT + "\n"
@@ -4012,6 +4890,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.HOST_MEMORY_REAL_PROPERTY_CONTEXT + "\n"
             + make_image.VIDEO_PICTURES_PROPERTY_CONTEXT + "\n"
             + make_image.GRAPHICS_MEMORY_PROPERTY_CONTEXT + "\n"
+            + make_image.PRINT_DOCUMENTS_PROPERTY_CONTEXT + "\n"
             + "".join(context + "\n" for context in make_image.GAPPS_COMPILE_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.APP_MEMORY_PROPERTY_CONTEXTS.values())
         )
@@ -5402,6 +6281,71 @@ class BootLogTests(unittest.TestCase):
         source = Path(make_image.__file__).read_text()
         self.assertIn('plat_patched += "\\n" + KERNEL_POLICY.read_text()', source)
 
+    # The platform's types the stop's rules name, and what declares them in each release's
+    # sepolicy (android16-release and android17-release): toolbox.te, property.te, file.te.
+    POWER_OFF_TYPES_BY_ANDROID = {
+        "16": {"toolbox_exec", "powerctl_prop", "property_socket", "kernel", "init", "domain"},
+        "17": {"toolbox_exec", "powerctl_prop", "property_socket", "kernel", "init", "domain"},
+    }
+
+    def test_fr2_a_power_off_the_host_asks_the_kernel_for_shuts_android_down(self):
+        # The kernel runs /sbin/poweroff by default, which Android does not have, and then turns
+        # the VM off with /data mounted. Only init itself may write what it runs (the platform's
+        # usermodehelper files), so the script is the system's, and what it runs changes domain,
+        # as the kernel may run nothing in its own.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.POWER_OFF_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        rc = (here / "dsa-power-off.rc").read_text()
+        self.assertIn('on init\n    write /proc/sys/kernel/poweroff_cmd '
+                      '"/system/bin/toolbox setprop sys.powerctl shutdown"\n', rc)
+        self.assertTrue(make_image.POWER_OFF_RC.startswith("SYSTEM/"))
+        self.assertIn("system/etc/init/dsa-power-off.rc 0 0 644 capabilities=0x0", make_image.TRACE_FS_CONFIG)
+        rules = [line for line in make_image.POWER_OFF_POLICY.read_text().splitlines() if line.startswith("(")]
+        for rule in [
+            "(typetransition kernel toolbox_exec process dsa_power_off)",
+            "(allow kernel dsa_power_off (process (transition siginh rlimitinh)))",
+            "(allow dsa_power_off toolbox_exec (file (entrypoint read getattr map execute open)))",
+            "(allow dsa_power_off property_socket (sock_file (write)))",
+            "(allow dsa_power_off init (unix_stream_socket (connectto)))",
+            "(allow dsa_power_off powerctl_prop (property_service (set)))",
+        ]:
+            self.assertIn(rule, rules)
+        # It can set that one property, and the kernel runs nothing without changing domain.
+        self.assertEqual([r for r in rules if "property_service" in r],
+                         ["(allow dsa_power_off powerctl_prop (property_service (set)))"])
+        self.assertFalse([r for r in rules if "execute_no_trans" in r])
+        named = {word for rule in rules for word in re.findall(r"[a-z_]+", rule)}
+        named &= {"toolbox_exec", "powerctl_prop", "property_socket", "kernel", "init", "domain"}
+        for android, types in self.POWER_OFF_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        source = Path(make_image.__file__).read_text()
+        self.assertIn('plat_patched += "\\n" + POWER_OFF_POLICY.read_text()', source)
+
+    def test_fr2_the_daemon_may_have_init_power_the_vm_off(self):
+        here = Path(__file__).parent
+        policy = (here / "sepolicy" / "channeld.cil").read_text()
+        self.assertIn("(allow dsa_channeld powerctl_prop (property_service (set)))", policy)
+        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
+        self.assertIn('set_property("sys.powerctl", "shutdown")', main)
+
+    def test_fr2_the_shared_folders_are_taken_away_before_data_is_unmounted(self):
+        # init unmounts what is on a disk; the folders' 9p mounts are inside /data, and with one
+        # of them there /data stays busy.
+        here = Path(__file__).parent
+        rc = (here / "dsa-channeld.rc").read_text()
+        self.assertIn("on shutdown\n    exec_start dsa_shareunmount\n", rc)
+        service = rc[rc.index("service dsa_shareunmount"):].split("\n\n")[0]
+        for option in ["/vendor/bin/dsa-channeld --share-unmount", "user root",
+                       "seclabel u:r:dsa_sharemount:s0", "oneshot", "disabled"]:
+            self.assertIn(option, service)
+        self.assertIn("(allow dsa_sharemount media_rw_data_file (filesystem (mount unmount)))",
+                      (here / "sepolicy" / "files.cil").read_text())
+        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
+        self.assertIn('Some("--share-unmount")', main)
+
 
 class FilesystemConfigTests(unittest.TestCase):
     def test_fr42_a_file_in_a_folder_the_partition_lacks_gets_the_folder_in_its_filesystem_config(self):
@@ -6762,9 +7706,9 @@ class SystemScreenDesignTests(unittest.TestCase):
         named = {name for apk in make_image.SYSTEM_OVERLAY_FILES
                  for name, _ in overlay_framework_references(apk).values()}
         overlaid = make_image.overlaid_resources("DsaFrameworkOverlay.apk")
-        # The cards' highlight is gone and the primary text colour is private.
+        # The search bar's press highlight is gone and the primary text colour is private.
         tables["DsaFrameworkOverlay.apk"] = table_of(
-            sorted((named | set(overlaid)) - {"attr/colorControlHighlight"}),
+            sorted((named | set(overlaid)) - {"attr/selectableItemBackground"}),
             public=named - {"attr/textColorPrimary"})
         with tempfile.TemporaryDirectory() as tmp, patch.object(make_image, "run") as run:
             with self.assertRaises(ValueError) as raised:
@@ -6772,8 +7716,8 @@ class SystemScreenDesignTests(unittest.TestCase):
                                                  Path(tmp), tables)
             run.assert_not_called()
         message = str(raised.exception)
-        self.assertIn("DsaSettingsOverlay.apk: ?android:attr/colorControlHighlight names "
-                      "attr/colorControlHighlight, which this image's framework-res does not have", message)
+        self.assertIn("DsaSettingsOverlay.apk: ?android:attr/selectableItemBackground names "
+                      "attr/selectableItemBackground, which this image's framework-res does not have", message)
         self.assertIn("DsaPackageInstallerOverlay.apk: ?android:attr/textColorPrimary", message)
         self.assertIn("DsaSettingsOverlay.apk: ?android:attr/textColorPrimary", message)
         self.assertIn("keeps private", message)
@@ -7288,13 +8232,15 @@ class SystemScreenDesignTests(unittest.TestCase):
         framework = ET.fromstring(overlays["DsaFrameworkOverlay.apk"]["res/values/dsa_design.xml"])
         styles = {s.get("name"): s for s in framework.findall("style")}
         self.assertEqual(set(styles), set(make_image.DESIGN_FRAMEWORK_TITLES))
-        settings = ET.fromstring(overlays["DsaSettingsOverlay.apk"]["res/values-v36/dsa_design.xml"])
+        # Settings' titles are the patched SettingsLib's own, which dsa/apps' tests check; its
+        # overlay sets none.
+        self.assertNotIn("res/values-v36/dsa_design.xml", overlays["DsaSettingsOverlay.apk"])
         installer = ET.fromstring(overlays["DsaPackageInstallerOverlay.apk"]["res/values/dsa.xml"])
         permission = [ET.fromstring(overlays["DsaPermissionControllerOverlay.apk"][f"res/{folder}/dsa.xml"])
                       for folder in ("values-v36", "values-night-v36")]
-        every = [*styles.values(), *settings.findall("style"), *installer.findall("style"),
+        every = [*styles.values(), *installer.findall("style"),
                  *(style for values in permission for style in values.findall("style"))]
-        self.assertGreaterEqual(len(every), 9)
+        self.assertGreaterEqual(len(every), 7)
         for style in every:
             items = {item.get("name"): item.text for item in style.findall("item")}
             self.assertEqual(items["android:textStyle"], "bold", style.get("name"))
@@ -8839,6 +9785,11 @@ echo "$*" >> {state}/log
         self.assertIn("checked com.google.android.gms com.android.vending", log)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
+    def test_nfr1_a_package_an_earlier_version_compiled_with_speed_goes_back_without_an_app_image(self):
+        compiles, _ = self._run_script({"com.android.vending": ("speed", "cmdline")})
+        self.assertEqual(compiles, ["package compile -m speed-profile -p PRIORITY_BACKGROUND -f com.android.vending"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
     def test_nfr2_a_package_without_an_app_image_is_left_alone(self):
         # Its own earlier compile, a compile without a profile, and Google Play not installed.
         for packages in [
@@ -8861,27 +9812,33 @@ echo "$*" >> {state}/log
 
 
 class AppMemoryTests(unittest.TestCase):
-    """The agent's trims and compactions of the apps the user cannot see, and its speed compiles
-    of the apps the user opens, which init runs as the shell (dsa-app-memory.rc)."""
+    """The agent's trims and compactions of the apps the user cannot see, and the way back for the
+    apps an earlier version compiled with speed, which init runs as the shell (dsa-app-memory.rc)."""
 
     RC = Path(__file__).with_name("dsa-app-memory.rc")
     TRIM = Path(__file__).with_name("app-trim.sh")
     COMPILE = Path(__file__).with_name("app-compile.sh")
 
-    def test_nfr1_init_runs_the_trim_and_the_compile_as_the_shell_when_the_agent_asks(self):
+    def test_nfr1_init_runs_the_trim_as_the_shell_when_the_agent_asks(self):
         sections = dict(GoogleAppsCompileTests._sections(self.RC.read_text()))
-        for service, script, request in [
-            ("dsa_app_trim", "app-trim.sh", "vendor.dsa.app.trim"),
-            ("dsa_app_compile", "app-compile.sh", "vendor.dsa.app.compile"),
-        ]:
-            commands = sections[f"service {service} /system/bin/sh /system/etc/dsa/{script}"]
-            for line in ["user shell", "seclabel u:r:shell:s0", "oneshot", "disabled"]:
-                self.assertIn(line, commands)
-            self.assertEqual(sections[f"on property:{request}=*"], [f"start {service}"])
+        commands = sections["service dsa_app_trim /system/bin/sh /system/etc/dsa/app-trim.sh"]
+        for line in ["user shell", "seclabel u:r:shell:s0", "oneshot", "disabled"]:
+            self.assertIn(line, commands)
+        self.assertEqual(sections["on property:vendor.dsa.app.trim=*"], ["start dsa_app_trim"])
+
+    def test_nfr1_init_runs_the_way_back_from_speed_as_the_shell_when_the_agent_asks(self):
+        sections = dict(GoogleAppsCompileTests._sections(self.RC.read_text()))
+        commands = sections["service dsa_app_compile /system/bin/sh /system/etc/dsa/app-compile.sh"]
         # The compile takes nothing from the user's work.
-        compile_service = sections["service dsa_app_compile /system/bin/sh /system/etc/dsa/app-compile.sh"]
-        self.assertIn("priority 19", compile_service)
-        self.assertIn("ioprio idle 7", compile_service)
+        for line in ["user shell", "seclabel u:r:shell:s0", "priority 19", "ioprio idle 7", "oneshot", "disabled"]:
+            self.assertIn(line, commands)
+        self.assertEqual(sections["on property:vendor.dsa.app.compile=*"], ["start dsa_app_compile"])
+
+    def test_nfr1_nothing_in_the_image_compiles_an_app_with_speed_at_run_time(self):
+        # Android's own way stands: the install's and the background job's speed-profile.
+        here = Path(__file__).parent
+        for source in sorted([*here.glob("*.rc"), *here.glob("*.sh")]):
+            self.assertIsNone(re.search(r"compile\b.*-m\s*(speed|everything)(\s|$)", source.read_text()), source.name)
 
     def test_nfr1_the_image_carries_the_scripts_their_properties_and_their_policy(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -8908,6 +9865,22 @@ class AppMemoryTests(unittest.TestCase):
         setters = set(re.findall(r"\(allow (\S+) dsa_app_memory_prop \(property_service \(set\)\)\)", policy))
         self.assertEqual(setters, {"platform_app", "shell"})
         self.assertIn("(allow platform_app dsa_app_memory_prop (file (read open getattr map)))", policy)
+
+    def test_nfr3_the_daemon_waits_on_each_answer_alone_and_reads_it_for_the_agent(self):
+        # Each answer has a value from the start, so the daemon's wait is on that property and
+        # no other change wakes it; 0 is no request's number.
+        sections = dict(GoogleAppsCompileTests._sections(self.RC.read_text()))
+        self.assertEqual(sections["on post-fs-data"], [
+            "setprop vendor.dsa.app.trim.done 0",
+        ])
+        # The daemon only reads them, and its rule goes with its own domain's policy, which
+        # declares dsa_channeld; app-memory.cil goes in every image and must not name it.
+        here = Path(__file__).parent
+        channeld = (here / "sepolicy" / "channeld.cil").read_text()
+        app_memory = (here / make_image.APP_MEMORY_POLICY_FILE).read_text()
+        self.assertIn("(allow dsa_channeld dsa_app_memory_prop (file (read open getattr map)))", channeld)
+        self.assertNotIn("(allow dsa_channeld dsa_app_memory_prop (property_service", channeld)
+        self.assertNotIn("dsa_channeld", app_memory)
 
     def _run(self, script, request, tools):
         """Runs `script` with the request property set to `request`, fake `getprop`, `setprop`
@@ -9031,7 +10004,7 @@ class AppMemoryTests(unittest.TestCase):
         done = (state / "prop.vendor.dsa.app.trim.done").read_text()
         self.assertEqual(done, "8 refused The host has not hidden the tasks of com.android.deskclock")
         # Android keeps a property's value under 92 bytes.
-        self.assertLess(len(f"{2**63} refused " + "x" * 64), 92)
+        self.assertLess(len(f"{2**63} refused " + "x" * 63), 92)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
     def test_nfr1_hidden_trim_reports_a_failed_compaction(self):
@@ -9042,43 +10015,73 @@ class AppMemoryTests(unittest.TestCase):
                       (state / "log").read_text())
         self.assertEqual((state / "prop.vendor.dsa.app.trim.done").read_text(), "7 sent")
 
-    def _cmd(self, status):
+    @staticmethod
+    def _package_manager(status, after=("speed-profile", "cmdline"), then=None):
         """The package manager, whose ART dump gives `status` (filter, reason) or nothing, and
-        whose compile records its arguments and leaves the package compiled with speed."""
-        dump = "" if status is None else ART_DUMP.format(package="com.spotify.music", status=status[0], reason=status[1])
-        compiled = ART_DUMP.format(package="com.spotify.music", status="speed", reason="cmdline")
+        `after` once the package was compiled; and the activity manager, whose broadcast is the
+        agent's turn: it asks for `then` at the first one."""
+        def dump(status):
+            return "" if status is None else ART_DUMP.format(
+                package="com.spotify.music", status=status[0], reason=status[1])
+        following = (f'[ -f "$s/told" ] || printf %s {then} > "$s/prop.vendor.dsa.app.compile"; touch "$s/told"'
+                     if then else ":")
         return {"cmd": f"""#!/bin/sh
 s={{s}}
 if [ "$1 $2 $3" = "package art dump" ]; then
-    if [ -f "$s/compiled" ]; then
+    if [ -f "$s/compiled-$4" ]; then
         cat <<'EOF'
-{compiled}EOF
+{dump(after)}EOF
     else
         cat <<'EOF'
-{dump}EOF
+{dump(status)}EOF
     fi
     exit 0
 fi
-if [ "$1 $2" = "package compile" ]; then echo "$*" >> "$s/calls"; touch "$s/compiled"; exit 0; fi
+echo "$*" >> "$s/calls"
+if [ "$1 $2" = "package compile" ]; then for last; do :; done; touch "$s/compiled-$last"; exit 0; fi
+if [ "$1 $2" = "activity broadcast" ]; then {following}; exit 0; fi
 exit 1
 """}
 
+    @staticmethod
+    def _answer(package, result):
+        return ("activity broadcast --user 0 -a io.github.thisisthepy.dsa.agent.SPEED_UNDO_ANSWER "
+                f"-p io.github.thisisthepy.dsa.agent --es package {package} --es result {result}")
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
-    def test_nfr1_used_apps_are_compiled_with_speed_one_at_a_time_while_idle(self):
-        for status, calls, result in [
-            (("speed-profile", "install-dm"), ["package compile -m speed -p PRIORITY_BACKGROUND com.spotify.music"],
-             "3 compiled"),
-            (("speed", "cmdline"), [], "3 current"),
-            (None, [], "3 missing"),
+    def test_nfr1_only_an_app_compiled_with_speed_from_a_shell_goes_back_to_speed_profile(self):
+        package = "com.spotify.music"
+        compile_call = f"package compile -m speed-profile -p PRIORITY_BACKGROUND -f {package}"
+        for status, after, compiles, result in [
+            (("speed", "cmdline"), ("speed-profile", "cmdline"), True, "lowered"),
+            # No profile: what the install would have given, which ART raises later.
+            (("speed", "cmdline"), ("verify", "cmdline"), True, "lowered"),
+            # The compile failed, and the code is still speed's.
+            (("speed", "cmdline"), ("speed", "cmdline"), True, "failed"),
+            # Compiled otherwise since, by an update, the image or the background job.
+            (("speed", "prebuilt"), None, False, "kept"),
+            (("speed-profile", "install-dm"), None, False, "kept"),
+            (("speed-profile", "cmdline"), None, False, "kept"),
+            (("verify", "vdex"), None, False, "kept"),
+            # The package manager knows no such package.
+            (None, None, False, "failed"),
         ]:
-            state = self._run(self.COMPILE, "3 com.spotify.music", self._cmd(status))
-            self.assertEqual((state / "calls").read_text().splitlines() if (state / "calls").exists() else [],
-                             calls, status)
-            self.assertEqual((state / "prop.vendor.dsa.app.compile.done").read_text(), result, status)
-        # No forced recompile: an update's speed-profile is compiled again, speed is left alone.
-        self.assertNotIn(" -f ", self.COMPILE.read_text())
-        state = self._run(self.COMPILE, "4 com.x;reboot", self._cmd(None))
-        self.assertEqual((state / "prop.vendor.dsa.app.compile.done").read_text(), "4 invalid")
+            state = self._run(self.COMPILE, package, self._package_manager(status, after))
+            self.assertEqual((state / "calls").read_text().splitlines(),
+                             ([compile_call] if compiles else []) + [self._answer(package, result)], (status, after))
+        state = self._run(self.COMPILE, "com.x;reboot", self._package_manager(("speed", "cmdline")))
+        self.assertEqual((state / "calls").read_text().splitlines(), [self._answer("com.x;reboot", "failed")])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
+    def test_nfr1_the_app_the_agent_asks_for_at_an_answer_goes_back_in_the_same_run(self):
+        state = self._run(self.COMPILE, "com.spotify.music",
+                          self._package_manager(("speed", "cmdline"), then="org.example.notes"))
+        self.assertEqual((state / "calls").read_text().splitlines(), [
+            "package compile -m speed-profile -p PRIORITY_BACKGROUND -f com.spotify.music",
+            self._answer("com.spotify.music", "lowered"),
+            "package compile -m speed-profile -p PRIORITY_BACKGROUND -f org.example.notes",
+            self._answer("org.example.notes", "lowered"),
+        ])
 
 
 class DefaultArmTranslationTests(unittest.TestCase):
@@ -10451,12 +11454,17 @@ class KeyMintKeyImageTests(unittest.TestCase):
     def test_fr36_keymint_root_key_is_fetched_once_before_keymint_starts(self):
         rc = (self.HERE / "dsa-channeld.rc").read_text()
         service = self._block(rc, make_image.KEYMINT_KEY_SERVICE)
-        for option in ["user nobody", "group nobody", "seclabel u:r:dsa_keymint_key:s0", "oneshot", "disabled"]:
+        # The system group: /proc/bootconfig, where the boot's secret is, is 0440, and nobody
+        # without the group cannot read the secret.
+        for option in ["user nobody", "group nobody system", "seclabel u:r:dsa_keymint_key:s0", "oneshot", "disabled"]:
             self.assertIn(option, service)
         script = (self.HERE / "dsa-keymint-key.rc").read_text()
-        # On init: before late-fs, where init starts KeyMint with class early_hal.
+        # On init: before late-fs, where init starts KeyMint with class early_hal. First stage
+        # init leaves /proc/bootconfig root's alone and init.rc gives it to the system group only
+        # on boot, so the script gives it to the group before it starts the helper.
         block = self._block(script, "on init\n")
-        self.assertEqual(block[1:], ["mkdir /dev/dsa_keymint 0700 nobody nobody", "start dsa_keymint_key"])
+        self.assertEqual(block[1:], ["mkdir /dev/dsa_keymint 0700 nobody nobody",
+                                     "chown root system /proc/bootconfig", "start dsa_keymint_key"])
         self.assertNotIn("/data", script + "\n".join(service))
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             names = archive.namelist()
@@ -10485,13 +11493,15 @@ class KeyMintKeyImageTests(unittest.TestCase):
         del files[make_image.KEYMINT_KEY_RC]
         rc = files[make_image.CHANNELD_RC].decode()
         files[make_image.CHANNELD_RC] = "\n".join(
-            line for line in rc.splitlines() if line != "    seclabel u:r:dsa_keymint_key:s0").encode()
+            line for line in rc.splitlines()
+            if line not in ("    seclabel u:r:dsa_keymint_key:s0", "    group nobody system")).encode()
         files["SYSTEM/etc/selinux/plat_sepolicy.cil"] += (
             b"\n(allow untrusted_app dsa_keymint_key_file (file (read open)))\n")
         files["VENDOR/etc/selinux/vendor_file_contexts"] = b"/vendor/bin/sh u:object_r:vendor_shell_exec:s0\n"
         problems = make_image.keymint_key_problems(list(files), files.__getitem__)
         expected = [
             'lacks "seclabel u:r:dsa_keymint_key:s0"',
+            'lacks "group nobody system"',
             "dsa-keymint-key.rc is missing",
             "vendor_file_contexts lacks",
             "lets untrusted_app read KeyMint's root key",
@@ -10499,6 +11509,19 @@ class KeyMintKeyImageTests(unittest.TestCase):
         for text in expected:
             self.assertTrue(any(text in p for p in problems), (text, problems))
         self.assertEqual(len(problems), len(expected), problems)
+
+    def test_fr36_check_image_needs_bootconfig_given_to_system_before_the_helper(self):
+        with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+        script = files[make_image.KEYMINT_KEY_RC].decode().splitlines()
+        chown = make_image.KEYMINT_BOOTCONFIG_CHOWN
+        without = [line for line in script if line != chown]
+        late = without + [chown]
+        for lines in (without, late):
+            files[make_image.KEYMINT_KEY_RC] = "\n".join(lines).encode()
+            problems = make_image.keymint_key_problems(list(files), files.__getitem__)
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn("chown root system /proc/bootconfig", problems[0])
 
 
 class HostDnsTests(unittest.TestCase):
@@ -10560,6 +11583,34 @@ class HostDnsTests(unittest.TestCase):
             self.assertRegex(self.POLICY, rf"\(allow\s+dsa_channeld\s+port\s+\(\s*{cls}\s+\(\s*name_bind")
         self.assertIn(make_image.DNS_PROPERTY_CONTEXT,
                       make_image.update_vendor_property_contexts("").splitlines())
+
+    def test_fr28_iptables_in_the_redirects_domain_may_read_a_port_and_find_the_kernels_tables(self):
+        # Development build 85: Android's iptables and ip6tables read "--dport 53" and
+        # "--to-ports 5553" through getaddrinfo, which makes a UDP socket of each family first.
+        # The domain could not make one, every rule with a port failed ('Port "53" does not
+        # resolve to anything'), the chain stayed empty and OUTPUT never jumped to it, so the
+        # guest asked its network's DNS servers. Their look for the kernel's tables
+        # (/proc/<pid>/net/ip_tables_names, proc_net) was refused too, which sent them reading
+        # the modprobe path. proc_net and usermodehelper are AOSP's public types on Android 16
+        # and 17 alike (system/sepolicy public/file.te of android16-release and
+        # android17-release), and the steps name a port on every release.
+        def rule(kind, target, cls, perm):
+            return rf"\({kind}\s+dsa_dns_redirect\s+{target}\s+\(\s*{cls}\s+\([^)]*\b{perm}\b"
+
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        for android in supported["supported_majors"]:
+            with self.subTest(android=android):
+                self.assertRegex(self.POLICY, rule("allow", "self", "udp_socket", "create"))
+                self.assertRegex(self.POLICY, rule("allow", "proc_net", "file", "getattr"))
+                # What they try only for a family whose tables the kernel lacks, and never need.
+                self.assertRegex(self.POLICY, rule("dontaudit", "usermodehelper", "file", "read"))
+        # The socket is only made and closed: nothing is sent, bound or connected through it,
+        # and nothing under /proc is opened.
+        for perm in ("bind", "connect", "write", "sendto", "name_bind"):
+            self.assertNotRegex(self.POLICY, rule("allow", r"\S+", "udp_socket", perm))
+        for perm in ("read", "open"):
+            self.assertNotRegex(self.POLICY, rule("allow", "proc_net", "file", perm))
+            self.assertNotRegex(self.POLICY, rule("allow", "usermodehelper", "file", perm))
 
     def test_fr26_the_hals_wait_on_the_daemons_count_of_the_hosts_device_ports(self):
         # The same names on every supported release: the HAL attributes and mediacodec are
@@ -11775,7 +12826,7 @@ class DxgDriverTests(unittest.TestCase):
         self.assertIn("ro.boot.dsa.egl", make_image.DXG_IMPORTS[1])
 
 
-def fake_apk(package):
+def package_apk(package):
     """An APK whose compiled manifest names `package`."""
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as z:
@@ -11788,7 +12839,7 @@ class DefaultAppsTests(unittest.TestCase):
 
     def setUp(self):
         self.apps = make_image.default_apps()
-        self.files = {app["image"]: fake_apk(app["package"]) for app in self.apps}
+        self.files = {app["image"]: package_apk(app["package"]) for app in self.apps}
         self.records = [{**make_image.default_app_provenance(app, self.ANDROID), "image": app["image"]}
                         for app in self.apps]
 
@@ -11815,7 +12866,7 @@ class DefaultAppsTests(unittest.TestCase):
         missing = {k: v for k, v in self.files.items() if "DsaClock" not in k}
         self.assertTrue(any("no Clock app" in p for p in self.problems(missing)))
         renamed = dict(self.files)
-        renamed["SYSTEM/app/DsaCamera/DsaCamera.apk"] = fake_apk("org.lineageos.aperture")
+        renamed["SYSTEM/app/DsaCamera/DsaCamera.apk"] = package_apk("org.lineageos.aperture")
         self.assertTrue(any("org.lineageos.aperture, not com.android.camera2" in p for p in self.problems(renamed)))
 
         # An app built without dsa/apps' patches, or with no record at all, is refused.
@@ -11826,8 +12877,8 @@ class DefaultAppsTests(unittest.TestCase):
 
         # The AOSP apps they replace, and Calendar, are not left beside them.
         left = dict(self.files)
-        left["PRODUCT/app/DeskClock/DeskClock.apk"] = fake_apk("com.android.deskclock")
-        left["SYSTEM/app/BasicDreams/BasicDreams.apk"] = fake_apk("com.android.calendar")
+        left["PRODUCT/app/DeskClock/DeskClock.apk"] = package_apk("com.android.deskclock")
+        left["SYSTEM/app/Calendar/Calendar.apk"] = package_apk("com.android.calendar")
         problems = self.problems(left)
         self.assertTrue(any("DeskClock/DeskClock.apk is still in the image" in p for p in problems))
         self.assertTrue(any("Calendar/Calendar.apk is still in the image" in p for p in problems))
@@ -11883,7 +12934,7 @@ class DefaultAppsTests(unittest.TestCase):
             every = make_image.image_apps()
             for app in every:
                 apk = Path(tmp) / f"{app['name']}.apk"
-                apk.write_bytes(fake_apk(app["package"]))
+                apk.write_bytes(package_apk(app["package"]))
                 apps_script.write_record(app, apk, folder, self.ANDROID)
             payloads, records = make_image.load_default_apps(folder, self.ANDROID)
             self.assertEqual(set(payloads), {app["image"] for app in every})
@@ -11906,7 +12957,7 @@ class SystemScreensTests(unittest.TestCase):
 
     def setUp(self):
         self.apps = make_image.system_screen_apps()
-        self.files = {app["image"]: fake_apk(app["package"]) for app in self.apps if not make_image.in_apex(app)}
+        self.files = {app["image"]: package_apk(app["package"]) for app in self.apps if not make_image.in_apex(app)}
         self.files["SYSTEM/apex/com.android.permission.apex"] = b"apex"
         # The module apps are checked the same way: the Bluetooth app is in the Bluetooth APEX.
         self.files["SYSTEM/apex/com.android.bt.capex"] = b"apex"
@@ -11930,7 +12981,9 @@ class SystemScreensTests(unittest.TestCase):
             # In place of the published app: nothing of it is taken out, and it is not a default app.
             self.assertEqual(app["replaces"], [])
             self.assertNotIn(app, make_image.default_apps())
-        self.assertTrue(make_image.replaced_by_default_apps("SYSTEM_EXT/priv-app/Settings/oat/x86_64/Settings.odex"))
+        # Its compiled code is not taken out with a replaced app's: the image compiles it again
+        # for the new APK's dex, as the published build compiled it.
+        self.assertFalse(make_image.replaced_by_default_apps("SYSTEM_EXT/priv-app/Settings/oat/x86_64/Settings.odex"))
 
     def test_fr34_the_image_check_refuses_a_published_system_screen(self):
         # No record: the image may carry the published AOSP app.
@@ -11951,7 +13004,7 @@ class SystemScreensTests(unittest.TestCase):
         missing = {k: v for k, v in self.files.items() if "IntentResolver" not in k}
         self.assertTrue(any("no Share sheet screens" in p for p in self.problems(missing)))
         renamed = dict(self.files)
-        renamed["SYSTEM/priv-app/PackageInstaller/PackageInstaller.apk"] = fake_apk("com.example")
+        renamed["SYSTEM/priv-app/PackageInstaller/PackageInstaller.apk"] = package_apk("com.example")
         self.assertTrue(any("is com.example, not com.android.packageinstaller" in p for p in self.problems(renamed)))
         no_apex = {k: v for k, v in self.files.items() if "apex" not in k}
         self.assertTrue(any("no permission APEX" in p for p in self.problems(no_apex)))

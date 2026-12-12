@@ -387,6 +387,22 @@ public final class VectorsTest {
                         .setStart(0)
                         .setEnd(1))
                 .build());
+        cases.put("pointer_capture", Envelope.newBuilder()
+                .setPointerCapture(PointerCapture.newBuilder()
+                        .setTaskId(42)
+                        .setCaptured(true))
+                .build());
+        cases.put("pointer_capture_released", Envelope.newBuilder()
+                .setPointerCapture(PointerCapture.newBuilder().setTaskId(42))
+                .build());
+        cases.put("captured_pointer", Envelope.newBuilder()
+                .setCapturedPointer(CapturedPointer.newBuilder()
+                        .setTaskId(42)
+                        .setDx(1.5f)
+                        .setDy(-2.0f)
+                        .setButtons(1)
+                        .setScrollY(0.5f))
+                .build());
         cases.put("screen_state_off", Envelope.newBuilder()
                 .setScreenState(ScreenState.newBuilder().setOn(false))
                 .build());
@@ -573,6 +589,12 @@ public final class VectorsTest {
         cases.put("device_port_listening", Envelope.newBuilder()
                 .setDevicePortListening(DevicePortListening.newBuilder().setPort(5572))
                 .build());
+        cases.put("power_off", Envelope.newBuilder()
+                .setPowerOff(PowerOff.getDefaultInstance())
+                .build());
+        cases.put("power_off_at_once", Envelope.newBuilder()
+                .setPowerOff(PowerOff.newBuilder().setAtOnce(true))
+                .build());
         cases.put("clipboard_text", Envelope.newBuilder()
                 .setClipboardText(ClipboardText.newBuilder().setText("hello \uc548\ub155"))
                 .build());
@@ -685,16 +707,17 @@ public final class VectorsTest {
                 .build());
         cases.put("guest_disk_space", Envelope.newBuilder()
                 .setGuestDiskSpace(GuestDiskSpace.newBuilder().setTotalBytes(1L << 40)
-                        .setFreeBytes(500L << 30).setReserveBytes(200L << 30)
-                        .setUnwrittenBytes(64L << 20))
+                        .setFreeBytes(500L << 30)
+                        .setUnwrittenBytes(64L << 20).setUsedBytes(12L << 30))
                 .build());
         cases.put("guest_disk_space_error", Envelope.newBuilder()
                 .setGuestDiskSpace(GuestDiskSpace.newBuilder()
                         .setError("/data could not be read: Permission denied"))
                 .build());
-        cases.put("guest_disk_reserve", Envelope.newBuilder()
-                .setGuestDiskReserve(GuestDiskReserve.newBuilder().setReserveBytes(200L << 30)
-                        .setDataPartitionBytes((1L << 40) + (4L << 20)))
+        cases.put("guest_disk_room", Envelope.newBuilder()
+                .setGuestDiskRoom(GuestDiskRoom.newBuilder().setVolumeBytes(1L << 40)
+                        .setRoomBytes(300L << 30).setGrowBelowBytes(4L << 30)
+                        .setGrowStepBytes(64L << 30))
                 .build());
         cases.put("clock_probe", Envelope.newBuilder()
                 .setClockProbe(ClockProbe.newBuilder().setHostSentNs(1_234_567_890_123L))

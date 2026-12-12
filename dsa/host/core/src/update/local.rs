@@ -7,7 +7,9 @@
 //! list's signature is checked against the keys the service trusts, the rules choose the image
 //! (a supported version, never a lower major, never one that failed here), every file is
 //! checked against the size and SHA-256 the signed list gives, and the image becomes current
-//! on trial, with the one before it kept until it has booted. Only where the bytes come from
+//! on trial, with the one before it kept until it has booted. An image on trial that failed to
+//! start with no image to go back to is replaced, and one that may still start keeps the new
+//! image out until it has. Only where the bytes come from
 //! differs: the folder instead of the list's URLs. A folder whose list is not signed by a
 //! trusted key installs nothing, so this is no way around the signature.
 //!
@@ -72,11 +74,13 @@ pub fn install_from_folder(
     copying: &mut dyn FnMut(&Download),
 ) -> Result<InstalledImage, UpdateError> {
     let before = store.state()?;
-    if before.on_trial {
+    // An image on trial that failed to start with no image to go back to does not hold this
+    // one: the new image replaces it ([`ImageStore::stage_reporting`]).
+    if before.trial_holds_updates() {
         return Err(UpdateError::Refused(format!(
             "{} is still on trial: it is kept once Android has finished starting from it, and \
-             undone if it cannot start. Start Android (dsa start), wait until it has started, \
-             then install again",
+             undone if it cannot start. Start Android (dsa start) and wait until it has \
+             started, or has failed to start, then install again",
             before.current.version
         )));
     }

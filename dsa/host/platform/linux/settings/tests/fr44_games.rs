@@ -4,9 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use dsa_settings_linux::api::{Dsa, Failure, Problem};
-use dsa_settings_linux::model::{
-    Client, GameApp, GamepadList, KeyMapEntry, GAMEPADS_WATCH, GAMES_WATCH,
-};
+use dsa_settings_linux::model::{Client, GameApp, GamepadList, GAMEPADS_WATCH, GAMES_WATCH};
 use dsa_settings_linux::pages::Page;
 use dsa_settings_linux::view;
 use serde_json::json;
@@ -373,8 +371,10 @@ fn fr44_key_maps_are_listed_turned_on_and_off_exported_imported_and_deleted() {
     assert!(!c.key_map_on("com.example.chess", false).unwrap()[0].on);
     c.key_map_export("com.example.chess", "/home/user/chess.keymap.json")
         .unwrap();
-    let imported: Vec<KeyMapEntry> = c.key_map_import("/home/user/chess.keymap.json").unwrap();
-    assert!(imported[0].on);
+    let imported = c.key_map_import("/home/user/chess.keymap.json").unwrap();
+    assert!(imported.maps[0].on);
+    assert_eq!(imported.left_out, 0);
+    assert_eq!(view::key_map_left_out(imported.left_out), None);
     assert!(c.key_map_delete("com.example.chess").unwrap().is_empty());
     assert_eq!(
         fake.calls(),
@@ -412,4 +412,63 @@ fn fr44_nfr3_the_controllers_watch_starts_again_on_a_status_and_never_on_a_timer
     ] {
         assert!(!text.contains(timer), "the Games page uses {timer}");
     }
+}
+
+#[test]
+fn fr44_an_import_that_left_out_controls_without_a_key_says_how_many() {
+    let fake = Fake::new(&[(
+        "keymap import /home/user/old.keymap.json --json",
+        json!({"maps": [key_map("com.example.chess", "Chess", true)], "left_out": 2}),
+    )]);
+    let imported = client(fake)
+        .key_map_import("/home/user/old.keymap.json")
+        .unwrap();
+    assert_eq!(imported.left_out, 2);
+    assert_eq!(imported.maps.len(), 1);
+    assert_eq!(
+        view::key_map_left_out(imported.left_out).as_deref(),
+        Some("Left out 2 controls with no key or mouse button, which would do nothing.")
+    );
+}
+
+#[test]
+fn fr44_a_left_button_control_says_it_works_with_the_mouse_view() {
+    let fake = Fake::new(&[(
+        "keymap list --json",
+        json!({"maps": [{"package": "com.example.shooter", "label": "Shooter",
+                         "icon_png": "", "on": true,
+                         "controls": [{"kind": "repeat", "label": "LMB", "mouse_button": 1},
+                                      {"kind": "tap", "label": "RMB", "mouse_button": 2},
+                                      {"kind": "mouse-view", "label": "Ctrl+Shift+M",
+                                       "sensitivity": 1.0}]}]}),
+    )]);
+    let maps = client(fake).key_maps().unwrap();
+    let shooter = &maps[0];
+    assert_eq!(shooter.controls[0].mouse_button, 1);
+    assert_eq!(
+        view::key_map_detail(shooter),
+        "3 controls: LMB (only while the mouse view is on), RMB, \
+         Mouse view (Ctrl+Shift+M, sensitivity \u{d7}1)"
+    );
+}
+
+#[test]
+fn fr44_a_mouse_view_is_listed_with_its_shortcut_and_sensitivity() {
+    let fake = Fake::new(&[(
+        "keymap list --json",
+        json!({"maps": [{"package": "com.example.shooter", "label": "Shooter",
+                         "icon_png": "", "on": true,
+                         "controls": [{"kind": "tap", "label": "Space"},
+                                      {"kind": "mouse-view", "label": "Ctrl+Shift+M",
+                                       "sensitivity": 1.5}]}]}),
+    )]);
+    let maps = client(fake).key_maps().unwrap();
+    let shooter = &maps[0];
+    assert_eq!(shooter.controls[1].kind, "mouse-view");
+    assert_eq!(shooter.controls[1].sensitivity, 150);
+    assert_eq!(shooter.controls[0].sensitivity, 0);
+    assert_eq!(
+        view::key_map_detail(shooter),
+        "2 controls: Space, Mouse view (Ctrl+Shift+M, sensitivity \u{d7}1.5)"
+    );
 }

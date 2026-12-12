@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use dsa_guest_channeld::reclaim::{MemInfo, Reason, ReclaimPolicy, Reclaimer, RECLAIM_PROPERTY};
+use dsa_guest_channeld::reclaim::{
+    MemInfo, Reason, ReclaimCounters, ReclaimPolicy, ReclaimReading, Reclaimer, RECLAIM_PROPERTY,
+};
 use dsa_guest_channeld::router::{Peer, Router};
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
@@ -165,6 +167,74 @@ fn nfr2_a_host_short_of_memory_gets_it_back_with_tasks_open_and_again_while_shor
         reclaimer.decide_under(secs(360), 2, &grown, true),
         Some(Reason::HostShort)
     );
+}
+
+#[test]
+fn nfr1_a_host_short_of_memory_waits_longer_while_the_idle_guest_reads_its_files_straight_back() {
+    // The owner's PC, 1.1.1-dev.82, no app open, the host short of memory: a HostShort reclaim
+    // every 61 s. Each dropped the page cache to 63-212 MiB, and within half a minute the
+    // processes still running (system_server, Play services, the agent) had read their own
+    // files back (framework.jar, services.jar, Play services' APK and odex), some 300 MiB, so
+    // the next minute found it grown back and dropped it again: about 390 MiB read from the
+    // disks in 52 s, where an idle guest left alone read 10 MiB in 61 s.
+    let policy = ReclaimPolicy::default();
+    assert_eq!(policy.host_short_gap, secs(60));
+    let mut reclaimer = Reclaimer::new(policy);
+    // The last app closed: its full reclaim starts the idle stretch.
+    assert_eq!(
+        reclaimer.app_closed(secs(0), 0, &memory(1800, 500)),
+        Some(Reason::AppClosed)
+    );
+    reclaimer.host_short(true);
+    let mut host_short = Vec::new();
+    let mut idle = Vec::new();
+    let mut last = 0;
+    for t in (5..3600).step_by(5) {
+        // Back near 300 MiB of page cache within 30 s of each full reclaim.
+        let cached = if t - last >= 30 { 300 } else { 80 };
+        match reclaimer.decide_under(secs(t), 0, &memory(2000, cached), false) {
+            Some(Reason::HostShort) => {
+                host_short.push(t);
+                last = t;
+            }
+            Some(Reason::Idle) => {
+                idle.push(t);
+                last = t;
+            }
+            _ => {}
+        }
+    }
+    // A minute after the closed app's reclaim, then twice as long each time the memory was back
+    // before the wait ended, up to 24 minutes, as the idle reclaim's own repeats do: 9 full
+    // reclaims in the hour, where the rule before ran 59, one a minute.
+    assert_eq!(host_short, [60, 120, 240, 660, 1500, 3180]);
+    assert_eq!(idle, [420, 1020, 2220]);
+    assert_eq!(reclaimer.host_short_regrown_after(), Some(secs(30)));
+    assert_eq!(reclaimer.host_short_wait(), secs(24 * 60));
+
+    // A reclaim whose saving outlasts the wait keeps the wait at a minute, and so does a new
+    // shortage. (Under pressure, so no working set trim runs between them.)
+    let mut lasting = Reclaimer::new(policy);
+    lasting.host_short(true);
+    assert_eq!(
+        lasting.decide_under(secs(0), 2, &memory(2000, 600), true),
+        Some(Reason::HostShort)
+    );
+    for t in (5..120).step_by(5) {
+        assert_eq!(
+            lasting.decide_under(secs(t), 2, &memory(2000, 600), true),
+            None,
+            "{t} s"
+        );
+    }
+    assert_eq!(
+        lasting.decide_under(secs(120), 2, &memory(2000, 700), true),
+        Some(Reason::HostShort)
+    );
+    assert_eq!(lasting.host_short_regrown_after(), Some(secs(120)));
+    assert_eq!(lasting.host_short_wait(), secs(60));
+    reclaimer.host_short(false);
+    assert_eq!(reclaimer.host_short_wait(), secs(60));
 }
 
 #[test]
@@ -459,7 +529,7 @@ fn nfr1_file_refaults_raise_the_working_set_target_and_hold_the_trim() {
 
 #[test]
 fn nfr1_the_log_says_what_each_reclaim_step_returned() {
-    use dsa_guest_channeld::reclaim::{reclaim_outcome_line, ReclaimReading};
+    use dsa_guest_channeld::reclaim::reclaim_outcome_line;
     let parsed = MemInfo::parse(
         "MemFree: 100 kB\nSUnreclaim:  106496 kB\nSwapTotal: 1009664 kB\nSwapFree: 450560 kB\n",
     );
@@ -476,6 +546,7 @@ fn nfr1_the_log_says_what_each_reclaim_step_returned() {
         },
         zram: Some((536 * MIB, 119 * MIB)),
         reported_kb: Some(200 * MIB),
+        counters: None,
     };
     let after = ReclaimReading {
         memory: MemInfo {
@@ -487,7 +558,23 @@ fn nfr1_the_log_says_what_each_reclaim_step_returned() {
         },
         zram: Some((536 * MIB, 101 * MIB)),
         reported_kb: Some(780 * MIB),
+        counters: None,
     };
+    // The total is unknown in this reading; with it, and no counts of the kernel's, what came
+    // free is what is used less.
+    let sized = |reading: ReclaimReading, total_mib: u64| ReclaimReading {
+        memory: MemInfo {
+            mem_total_kb: total_mib * MIB,
+            ..reading.memory
+        },
+        ..reading
+    };
+    let (b, a) = (sized(before, 2048), sized(after, 2048));
+    assert_eq!(b.given_back_kb(&a), 490 * MIB);
+    // The host added 400 MiB to the VM meanwhile, which is free and which the guest did not give
+    // back; and a guest that took more than the reclaim freed gave nothing back.
+    assert_eq!(b.given_back_kb(&sized(after, 2448)), 90 * MIB);
+    assert_eq!(a.given_back_kb(&b), 0);
     let line = reclaim_outcome_line("the reclaim (AppClosed)", &before, &after, secs(1));
     assert_eq!(
         line,
@@ -505,6 +592,98 @@ fn nfr1_the_log_says_what_each_reclaim_step_returned() {
     let line = reclaim_outcome_line("the working set trim", &before, &unread, secs(0));
     assert!(!line.contains("zram"), "{line}");
     assert!(!line.contains("taken back"), "{line}");
+}
+
+/// `/proc/vmstat` and zram's `mm_stat` with these counts, in pages but for `pgpgin`.
+fn counted(
+    [anon, file, kswapd, direct, pgpgin, pswpin, drops, compacted]: [u64; 8],
+) -> ReclaimCounters {
+    let vmstat = format!(
+        "pgpgin {pgpgin}\npgpgout 7\npswpin {pswpin}\npswpout 9\npgsteal_kswapd {kswapd}\n\
+         pgsteal_direct {direct}\npgsteal_khugepaged 0\npgsteal_proactive 0\n\
+         pgscan_anon 999999\npgsteal_anon {anon}\npgsteal_file {file}\n\
+         drop_pagecache {drops}\ndrop_slab {drops}\n"
+    );
+    let mm_stat = format!("4096 1024 8192 0 9000 3 {compacted} 5 6\n");
+    ReclaimCounters::parse(&vmstat, &mm_stat, 4)
+}
+
+#[test]
+fn nfr1_what_a_reclaim_freed_is_counted_whatever_processes_took_meanwhile() {
+    let pages = |mib: u64| mib * 256;
+    let before = ReclaimReading {
+        memory: MemInfo {
+            mem_total_kb: 2048 * MIB,
+            mem_free_kb: 300 * MIB,
+            cached_kb: 400 * MIB,
+            slab_reclaimable_kb: 60 * MIB,
+            ..MemInfo::default()
+        },
+        counters: Some(counted([1000, 2000, 1500, 100, 50_000, 10, 4, 70])),
+        ..ReclaimReading::default()
+    };
+    let at = |memory: MemInfo, grown: [u64; 8]| {
+        let mut now = [1000, 2000, 1500, 100, 50_000, 10, 4, 70];
+        for (count, more) in now.iter_mut().zip(grown) {
+            *count += more;
+        }
+        ReclaimReading {
+            memory,
+            counters: Some(counted(now)),
+            ..ReclaimReading::default()
+        }
+    };
+
+    // `memory.reclaim` took 40 MiB of app memory and 30 MiB of page cache, and the kernel 8 MiB
+    // of its own accord. Processes took 200 MiB meanwhile, so more is used than before.
+    let taken = MemInfo {
+        mem_free_kb: 170 * MIB,
+        ..before.memory
+    };
+    let after = at(
+        taken,
+        [pages(45), pages(33), pages(6), pages(2), 0, 0, 0, 0],
+    );
+    assert_eq!(before.given_back_kb(&after), 70 * MIB);
+
+    // The caches were dropped too: 400 MiB of page cache came down to 20, with 10 MiB read
+    // back in meanwhile (and 5 MiB swapped in, which the page cache does not hold), of which
+    // the kernel's own count already has 33; the kernel's caches shrank by 42 MiB, and zram's
+    // compaction freed 3 MiB.
+    let dropped = MemInfo {
+        cached_kb: 20 * MIB,
+        slab_reclaimable_kb: 18 * MIB,
+        ..taken
+    };
+    let read_kb = (10 + 5) * MIB;
+    let after = at(
+        dropped,
+        [
+            pages(45),
+            pages(33),
+            pages(6),
+            pages(2),
+            read_kb,
+            pages(5),
+            1,
+            pages(3),
+        ],
+    );
+    assert_eq!(
+        before.given_back_kb(&after),
+        (70 + (400 + 10 - 20 - 33) + 42 + 3) * MIB
+    );
+
+    // Reading more than the cache held cannot make a drop free more than there was.
+    let after = at(dropped, [0, 0, 0, 0, 900 * MIB, 0, 1, 0]);
+    assert_eq!(before.given_back_kb(&after), (400 + 42) * MIB);
+
+    // What the kernel reclaims of itself, and cache that went another way, is no reclaim's.
+    let after = at(
+        dropped,
+        [pages(5), pages(3), pages(6), pages(2), 0, 0, 0, 0],
+    );
+    assert_eq!(before.given_back_kb(&after), 0);
 }
 
 #[test]
@@ -710,8 +889,9 @@ fn nfr1_the_idle_reclaim_repeats_after_the_last_app_closes_once_memory_grows_bac
         anon_pages_kb: anon * MIB,
         ..memory(free, cached)
     };
+    // FLO in use, with less page cache than the floor plus a trim's worth: nothing is trimmed.
     assert_eq!(
-        reclaimer.decide_under(secs(0), 1, &with(2000, 200, 300), false),
+        reclaimer.decide_under(secs(0), 1, &with(2000, 100, 300), false),
         None
     );
     assert_eq!(
@@ -846,9 +1026,247 @@ fn nfr2_an_idle_guest_keeps_its_cache_at_the_working_set_between_full_reclaims()
 }
 
 #[test]
-fn nfr2_the_daemon_looks_at_the_guests_memory_every_few_seconds() {
-    use dsa_guest_channeld::reclaim::CHECK_INTERVAL;
+fn nfr3_the_memory_threads_sleep_until_a_task_or_memory_event_and_each_wakes_them_once() {
+    use dsa_guest_channeld::router::MemoryFollow;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let (to_host, _host) = dsa_guest_channeld::to_host::channel();
+    let router = Router::new(to_host, |_| Ok(()));
+    let rung = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&rung);
+    router.on_memory_change(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    let short = Some(Duration::from_millis(20));
+    // No event: every wait runs out with nothing changed, and nothing is rung.
+    let seen = router.memory_changes();
+    for follow in [MemoryFollow::Tasks, MemoryFollow::Memory, MemoryFollow::All] {
+        assert_eq!(router.wait_for_memory_change(seen, follow, short), seen);
+    }
+    assert_eq!(rung.load(Ordering::SeqCst), 0);
+
+    // An app's process or a stall: the reclaim and the writeback wake, once; a thread that
+    // follows the tasks alone sleeps on.
+    router.memory_changed();
+    let after_memory = router.wait_for_memory_change(seen, MemoryFollow::Memory, None);
+    assert_eq!(after_memory.memory, seen.memory + 1);
+    assert_eq!(
+        router.wait_for_memory_change(seen, MemoryFollow::Tasks, short),
+        after_memory
+    );
+    assert_eq!(rung.load(Ordering::SeqCst), 1);
+
+    // The reclaim's own work wakes the writeback, not the reclaim.
+    router.reclaimed();
+    let after_reclaim = router.wait_for_memory_change(after_memory, MemoryFollow::All, None);
+    assert_eq!(after_reclaim.reclaims, after_memory.reclaims + 1);
+    assert_eq!(
+        router.wait_for_memory_change(after_memory, MemoryFollow::Memory, short),
+        after_reclaim
+    );
+    assert_eq!(rung.load(Ordering::SeqCst), 1);
+
+    // A task opening wakes every one of them, once; the same task updated again is no change.
+    let task = frame(Body::TaskUpdated(TaskUpdated {
+        task_id: 1,
+        package_name: "org.example.app".to_string(),
+        ..Default::default()
+    }));
+    router.from_guest(Peer(10), task.clone()).unwrap();
+    let opened = router.wait_for_memory_change(after_reclaim, MemoryFollow::Tasks, None);
+    assert_eq!(opened.tasks, after_reclaim.tasks + 1);
+    assert_eq!(rung.load(Ordering::SeqCst), 2);
+    router.from_guest(Peer(10), task).unwrap();
+    assert_eq!(
+        router.wait_for_memory_change(opened, MemoryFollow::All, short),
+        opened
+    );
+    assert_eq!(rung.load(Ordering::SeqCst), 2);
+
+    // The screen going off changes the tasks in use; saying it again does not.
+    router.from_host(&frame(Body::ScreenState(ScreenState { on: false })));
+    let off = router.wait_for_memory_change(opened, MemoryFollow::Tasks, None);
+    assert_eq!(off.tasks, opened.tasks + 1);
+    router.from_host(&frame(Body::ScreenState(ScreenState { on: false })));
+    assert_eq!(
+        router.wait_for_memory_change(off, MemoryFollow::All, short),
+        off
+    );
+
+    // The task ending: once more.
+    router
+        .from_guest(
+            Peer(10),
+            frame(Body::TaskRemoved(TaskRemoved { task_id: 1 })),
+        )
+        .unwrap();
+    let removed = router.wait_for_memory_change(off, MemoryFollow::Tasks, None);
+    assert_eq!(removed.tasks, off.tasks + 1);
+    assert_eq!(rung.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn nfr3_the_reclaim_looks_only_on_an_event_or_a_decision_falling_due_and_paced() {
+    use dsa_guest_channeld::reclaim::{next_look, CHECK_INTERVAL};
+    // Looks during activity stay a few seconds apart, as on the clock before.
     assert!(CHECK_INTERVAL <= Duration::from_secs(5));
+    // Nothing happened and nothing waits for time: no look at all, however long.
+    assert_eq!(next_look(secs(100), Some(secs(10)), false, None), None);
+    // An event: a look now, or a CHECK_INTERVAL after the last, whichever is later.
+    assert_eq!(
+        next_look(secs(100), Some(secs(10)), true, None),
+        Some(secs(100))
+    );
+    assert_eq!(
+        next_look(secs(12), Some(secs(10)), true, None),
+        Some(secs(15))
+    );
+    // The first look comes at once.
+    assert_eq!(next_look(secs(3), None, true, None), Some(secs(3)));
+    // A decision due: a look then, paced the same way.
+    assert_eq!(
+        next_look(secs(12), Some(secs(10)), false, Some(secs(200))),
+        Some(secs(200))
+    );
+    assert_eq!(
+        next_look(secs(12), Some(secs(10)), false, Some(secs(11))),
+        Some(secs(15))
+    );
+}
+
+/// How a reclaimer decides over `until` with memory standing still between its reclaims:
+/// `before` until the first decision, `after` from then on, `tasks` in use and shown, and no
+/// cache read back. `paced` looks only when the reclaimer's next_due says (no event happens);
+/// otherwise it looks every CHECK_INTERVAL, as the daemon did on its clock. Returns the
+/// decisions, how many looks were made, and whether the reclaimer asked for no further look.
+fn decisions_over(
+    paced: bool,
+    tasks: usize,
+    before: MemInfo,
+    after: MemInfo,
+    until: u64,
+) -> (Vec<(Duration, Reason)>, usize, bool) {
+    use dsa_guest_channeld::reclaim::{next_look, CHECK_INTERVAL};
+    let mut reclaimer = Reclaimer::new(sized());
+    if paced {
+        reclaimer = reclaimer.paced_by_events();
+    }
+    let mut now = Duration::ZERO;
+    let mut decisions = Vec::new();
+    let mut looks = 0;
+    while now <= secs(until) {
+        looks += 1;
+        reclaimer.booted(true);
+        reclaimer.tasks_seen(now, tasks, tasks);
+        reclaimer.refaults(0);
+        let memory = if decisions.is_empty() { before } else { after };
+        if let Some(reason) = reclaimer.decide_under(now, tasks, &memory, false) {
+            decisions.push((now, reason));
+        }
+        let next = if paced {
+            next_look(now, Some(now), false, reclaimer.next_due())
+        } else {
+            Some(now + CHECK_INTERVAL)
+        };
+        match next {
+            Some(at) => now = at,
+            None => return (decisions, looks, true),
+        }
+    }
+    (decisions, looks, false)
+}
+
+#[test]
+fn nfr3_looking_only_when_a_decision_falls_due_decides_as_looking_on_the_clock_did() {
+    // An idle guest with cache (the idle reclaim), one app in use with cache above its working
+    // set (the trim), and one whose cache is mostly what it holds (the reclaim of mostly cache):
+    // the same decisions at the same moments, with a handful of looks where the clock made
+    // 721 in the hour, and then none at all.
+    for (tasks, before, after) in [
+        (0, memory(2000, 600), memory(3000, 100)),
+        (1, memory(2000, 700), memory(2600, 100)),
+        (1, memory(300, 3000), memory(3000, 100)),
+    ] {
+        let (clocked, clock_looks, _) = decisions_over(false, tasks, before, after, 3600);
+        let (paced, paced_looks, rests) = decisions_over(true, tasks, before, after, 3600);
+        assert!(
+            !clocked.is_empty(),
+            "{tasks} tasks: the clock decided nothing"
+        );
+        assert_eq!(
+            clocked.iter().map(|(_, r)| *r).collect::<Vec<_>>(),
+            paced.iter().map(|(_, r)| *r).collect::<Vec<_>>(),
+            "{tasks} tasks"
+        );
+        for ((on_clock, _), (when_due, _)) in clocked.iter().zip(&paced) {
+            // The clock looked up to a CHECK_INTERVAL after the moment; the paced look comes
+            // at the moment itself.
+            assert!(
+                when_due <= on_clock && *on_clock < *when_due + secs(5),
+                "{tasks} tasks: due at {when_due:?}, on the clock at {on_clock:?}"
+            );
+        }
+        assert_eq!(clock_looks, 721);
+        assert!(paced_looks <= 12, "{tasks} tasks: {paced_looks} looks");
+        assert!(rests, "{tasks} tasks: the reclaimer kept asking for looks");
+    }
+}
+
+/// [`learnt_high`] with the daemon's clock: the refaults taken in at 55 s, the trim at 60 s,
+/// what came back at 65 s and nothing more at 70 s. Its working set target is 656 MiB.
+fn learnt_high_at(paced: bool) -> Reclaimer {
+    let mut reclaimer = Reclaimer::new(wide());
+    if paced {
+        reclaimer = reclaimer.paced_by_events();
+    }
+    let mut look = |t: u64, refaults: u64| {
+        reclaimer.tasks_seen(secs(t), 1, 1);
+        reclaimer.refaults(refaults * MIB);
+    };
+    look(55, 0);
+    assert_eq!(
+        reclaimer.decide_under(secs(60), 1, &memory(1000, 756), false),
+        Some(Reason::Gradual)
+    );
+    let mut look = |t: u64, refaults: u64| {
+        reclaimer.tasks_seen(secs(t), 1, 1);
+        reclaimer.refaults(refaults * MIB);
+    };
+    look(65, 400);
+    look(70, 400);
+    assert_eq!(reclaimer.working_set_target_kb(), 656 * MIB);
+    reclaimer
+}
+
+#[test]
+fn nfr3_quiet_looks_the_daemon_did_not_make_lower_the_working_set_target_as_on_the_clock() {
+    // The cache stays just under the target plus a trim's worth. On the clock, the 24th quiet
+    // look steps the floor down and the trim follows at once; paced by events, the reclaimer
+    // asks for that one look and counts the quiet looks it stands for.
+    let cache = memory(1000, 700);
+    let mut clocked = learnt_high_at(false);
+    let mut trimmed_at = None;
+    for t in (75..=600).step_by(5) {
+        clocked.tasks_seen(secs(t), 1, 1);
+        clocked.refaults(400 * MIB);
+        if clocked.decide_under(secs(t), 1, &cache, false) == Some(Reason::Gradual) {
+            trimmed_at = Some(secs(t));
+            break;
+        }
+    }
+    let trimmed_at = trimmed_at.expect("the clock trimmed once the target fell");
+    let clock_trim = clocked.trim_mib();
+
+    let mut paced = learnt_high_at(true);
+    assert_eq!(paced.decide_under(secs(70), 1, &cache, false), None);
+    assert_eq!(paced.next_due(), Some(trimmed_at));
+    paced.tasks_seen(trimmed_at, 1, 1);
+    paced.refaults(400 * MIB);
+    assert_eq!(
+        paced.decide_under(trimmed_at, 1, &cache, false),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(paced.trim_mib(), clock_trim);
 }
 
 #[test]
@@ -1290,9 +1708,12 @@ fn nfr1_with_one_app_shown_a_trim_brings_the_cache_down_to_160_mib() {
         reclaimer.refaults(step * 20 * MIB);
     }
     assert_eq!(reclaimer.working_set_target_kb(), 160 * MIB);
-    // Settled, nothing read back: the cache above the allowance goes back at once.
+    // Settled, reading back only a little (8 MiB in the look, the app's background reading,
+    // which neither raises the target nor lets it fall): the cache above the allowance goes back
+    // at once. A look that reads nothing back would let the target fall a step below it first.
     reclaimer.tasks_seen(secs(120), 1, 1);
-    reclaimer.refaults(200 * MIB);
+    reclaimer.refaults(208 * MIB);
+    assert_eq!(reclaimer.working_set_target_kb(), 160 * MIB);
     assert_eq!(
         reclaimer.decide_under(secs(120), 1, &memory(2600, 448), false),
         Some(Reason::Gradual)
@@ -1882,4 +2303,26 @@ fn nfr1_a_trim_that_would_mostly_be_read_back_waits() {
     );
     assert_eq!(reclaimer.trim_skipped(), None);
     assert_eq!(reclaimer.trim_mib(), 400 - 64);
+}
+
+#[test]
+fn nfr3_the_disk_stall_trigger_wakes_the_reclaim_at_most_once_in_the_longest_window() {
+    use dsa_guest_channeld::reclaim::IO_TRIGGER;
+    // "some <threshold us> <window us>": the first wait on a disk in a quiet guest wakes the
+    // reclaim at once, and a guest that keeps reading wakes it once a window. The kernel takes
+    // windows up to 10 s (WINDOW_MAX_US in kernel/sched/psi.c), and from a process without
+    // CAP_SYS_RESOURCE only multiples of 2 s; 10 s is both, so a busy guest wakes it half as
+    // often as the 5 s pace of the looks, and the counts kept in looks follow the time between
+    // them (nfr3_quiet_looks_the_daemon_did_not_make_lower_the_working_set_target_as_on_the_clock).
+    let parts: Vec<&str> = IO_TRIGGER.split(' ').collect();
+    assert_eq!(parts.len(), 3, "{IO_TRIGGER}");
+    assert_eq!(parts[0], "some");
+    assert_eq!(parts[1], "1", "the least stall the kernel takes");
+    let window: u64 = parts[2].parse().unwrap();
+    assert_eq!(window, 10_000_000, "the longest window the kernel takes");
+    assert_eq!(
+        window % 2_000_000,
+        0,
+        "a window an unprivileged trigger may use"
+    );
 }

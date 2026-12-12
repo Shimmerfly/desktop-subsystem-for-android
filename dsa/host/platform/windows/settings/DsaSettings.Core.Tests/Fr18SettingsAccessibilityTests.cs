@@ -44,7 +44,7 @@ public class Fr18SettingsAccessibilityTests
         var app = SettingsFolder();
         return Directory.EnumerateFiles(app, "*.xaml", SearchOption.AllDirectories)
             .Where(f => !f.Split(Path.DirectorySeparatorChar).Any(p => p is "bin" or "obj"))
-            .Select(f => (Path.GetRelativePath(app, f), XDocument.Load(f, LoadOptions.SetLineInfo)))
+            .Select(f => (Compat.GetRelativePath(app, f), XDocument.Load(f, LoadOptions.SetLineInfo)))
             .ToList();
     }
 
@@ -193,7 +193,7 @@ public class Fr18SettingsAccessibilityTests
         string? Level(string key) => app.Descendants(Wpf + "Style")
             .Single(s => (string?)s.Attribute(X + "Key") == key)
             .Elements(Wpf + "Setter")
-            .FirstOrDefault(s => (string?)s.Attribute("Property") == "AutomationProperties.HeadingLevel")
+            .FirstOrDefault(s => (string?)s.Attribute("Property") == "l:Heading.Level")
             ?.Attribute("Value")?.Value;
         Assert.Equal("Level1", Level("PageTitle"));
         Assert.Equal("Level2", Level("SectionHeader"));
@@ -206,7 +206,8 @@ public class Fr18SettingsAccessibilityTests
             Assert.True(xaml.Descendants(Wpf + "TextBlock").Any(t => (string?)t.Attribute("Style") == "{StaticResource PageTitle}"),
                 file + " has no TextBlock in the PageTitle style");
             Assert.DoesNotContain(xaml.Descendants(),
-                e => e.Attribute(XName.Get("AutomationProperties.HeadingLevel")) is { Value: "None" });
+                e => e.Attribute(XName.Get("AutomationProperties.HeadingLevel")) is { Value: "None" }
+                     || e.Attribute(XName.Get("{clr-namespace:Dsa.Settings}Heading.Level")) is { Value: "None" });
         }
     }
 
@@ -228,7 +229,9 @@ public class Fr18SettingsAccessibilityTests
         Assert.True(restyled.Count == 0, "these notice bars replace the style that announces them: " + string.Join("; ", restyled));
 
         var announce = Code("Announce.cs");
-        Assert.Contains("RaiseNotificationEvent", announce);
+        Assert.Contains("UiaNotification.Send(", announce);
+        // Sent through the method the framework has: 4.8.1 has it, 4.8 shows the words only.
+        Assert.Contains("\"RaiseNotificationEvent\"", Code("UiaNotification.cs"));
         foreach (var property in new[] { "InfoBar.IsOpenProperty", "InfoBar.TitleProperty", "InfoBar.MessageProperty" })
         {
             Assert.Contains(property, announce);

@@ -35,6 +35,9 @@ pub struct RendererClient {
     /// Each DeviceState the renderer sent: a change is a GPU reset.
     device_changes: DeviceChanges,
     starts: Mutex<u64>,
+    /// Rung after each start is counted, for whoever asked ([`RendererClient::ring_on_start`]);
+    /// nobody does in a real run.
+    started: dsa_host_core::queue::Bells,
     log: Box<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -75,6 +78,7 @@ impl RendererClient {
             memory: Pending::new(),
             device_changes: DeviceChanges::new(),
             starts: Mutex::new(0),
+            started: Default::default(),
             log,
         })
     }
@@ -89,6 +93,12 @@ impl RendererClient {
     /// How many renderers have started.
     pub fn starts(&self) -> u64 {
         *self.starts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Rings `bell` after each renderer start is counted in [`RendererClient::starts`], with
+    /// its process known, so what waits for a start sleeps until then.
+    pub fn ring_on_start(&self, bell: &dsa_host_core::queue::Bell) {
+        self.started.add(bell.clone());
     }
 
     /// The process ID of the renderer running now.
@@ -153,6 +163,8 @@ impl RendererHandler for RendererClient {
         ));
         *starts += 1;
         *self.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(link.clone());
+        drop(starts);
+        self.started.ring();
     }
 
     fn message(&self, body: Body, _link: &RendererLink) {

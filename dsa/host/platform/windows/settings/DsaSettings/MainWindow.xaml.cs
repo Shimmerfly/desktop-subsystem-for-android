@@ -165,16 +165,6 @@ public partial class MainWindow : FluentWindow
         scroller.CanContentScroll = false;
         scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-        scroller.PanningMode = PanningMode.VerticalOnly;
-        pane.PreviewMouseWheel += (_, e) =>
-        {
-            if (scroller.ScrollableHeight <= 0)
-            {
-                return;
-            }
-            scroller.ScrollToVerticalOffset(scroller.VerticalOffset - e.Delta / 3.0);
-            e.Handled = true;
-        };
         // The focus can land on an item or on a part inside it; the whole item comes into view,
         // once the layout has placed it.
         Navigation.AddHandler(Keyboard.GotKeyboardFocusEvent, new KeyboardFocusChangedEventHandler((_, e) =>

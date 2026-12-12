@@ -64,7 +64,7 @@ use dsa_exe_resources::{
     VersionStrings, CAPTION_ICON_ID, ICON_GROUP_ID, LANG_EN_US, MAX_ICON_IMAGE_SIDE, RT_GROUP_ICON,
     RT_ICON, RT_RCDATA, RT_VERSION, SPLASH_ICON_ID, VERSION_ID,
 };
-use dsa_host_core::compositor::window_hosts::is_valid_package;
+use dsa_host_core::compositor::window_hosts::{is_valid_package, keeps_caption_icon};
 use dsa_host_core::tasks::AppInfo;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -84,6 +84,85 @@ const MAX_ICON_IMAGES: u16 = 64;
 
 /// The note in each app's folder that records what its program was made from.
 pub const NOTE_NAME: &str = "made.json";
+
+/// The file in each app's folder that whoever makes its program locks while it does.
+pub const LOCK_NAME: &str = "made.lock";
+
+/// The app's folder, held by one maker of its program at a time: from reading the note to
+/// writing it again, so two makers never write the same files at once and the note always
+/// describes the program beside it. The window manager makes an app's program when its window
+/// opens and when the list of installed apps changes (an app just installed and opened at
+/// once has both), on two threads; an outdated program the user starts is made again by the
+/// installed window host in a process of its own; the service makes one for a prompt. A lock
+/// on a file in the folder holds across all of them, and Windows lets it go when the process
+/// that took it ends, however it ends.
+struct FolderLock(fs::File);
+
+impl FolderLock {
+    /// Waits until no other maker holds the app's folder `folder`, which must exist, and holds
+    /// it until dropped. The wait ends when the holder lets go; nothing is polled.
+    fn take(folder: &Path) -> Result<FolderLock, String> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK};
+        use windows_sys::Win32::System::IO::OVERLAPPED;
+        let path = folder.join(LOCK_NAME);
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("could not open {}: {e}", path.display()))?;
+        // SAFETY: plain data, zero is its documented initial state; the range starts at 0.
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        // SAFETY: a file handle opened above for synchronous I/O, so the call returns once the
+        // lock is held; one byte from the start, which may lie past the end of the file.
+        let locked = unsafe {
+            LockFileEx(
+                file.as_raw_handle() as _,
+                LOCKFILE_EXCLUSIVE_LOCK,
+                0,
+                1,
+                0,
+                &mut overlapped,
+            )
+        } != 0;
+        if !locked {
+            return Err(format!(
+                "could not lock {}: {}",
+                path.display(),
+                io::Error::last_os_error()
+            ));
+        }
+        Ok(FolderLock(file))
+    }
+}
+
+impl Drop for FolderLock {
+    fn drop(&mut self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
+        use windows_sys::Win32::System::IO::OVERLAPPED;
+        // SAFETY: as in `take`.
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle that holds the byte locked in `take`; closing the file after this
+        // would let it go too.
+        unsafe { UnlockFileEx(self.0.as_raw_handle() as _, 0, 1, 0, &mut overlapped) };
+    }
+}
+
+/// Where the program at `program` is written before it takes the program's place:
+/// `<name>.<process>.exe.new` beside it. The name is this process's own, so a copy another
+/// process left behind, or that something still holds open (a virus scanner reading it),
+/// never stands in the way of this one.
+fn fresh_copy(program: &Path) -> PathBuf {
+    let mut name = program
+        .file_stem()
+        .map(std::ffi::OsStr::to_os_string)
+        .unwrap_or_default();
+    name.push(format!(".{}.exe.new", std::process::id()));
+    program.with_file_name(name)
+}
 
 /// The longest file name an app's program gets, in characters, before `.exe`. Paths in the
 /// user's profile stay well under the classic 260-character limit with it.
@@ -180,7 +259,8 @@ fn older_programs(keep: &Path) -> Vec<PathBuf> {
 /// Removes what is left of the app's older programs: the ones under another name in its
 /// folder, unfinished copies, and the program and note of the earlier layout, where every
 /// app's program was `<package>.exe` directly in `apps_dir`. A program that still runs
-/// cannot be removed; it is tried again the next time.
+/// cannot be removed; it is tried again the next time. Called with the app's folder held
+/// ([`FolderLock`]), so no copy another maker is still writing is among the unfinished ones.
 fn remove_old(apps_dir: &Path, package: &str, keep: &Path) {
     let _ = fs::remove_file(apps_dir.join(format!("{package}.exe")));
     let _ = fs::remove_file(apps_dir.join(format!("{package}.exe.new")));
@@ -327,33 +407,43 @@ fn plan(current: Option<&Made>, mut wanted: Made) -> Plan {
             wanted.label = current.label.clone();
         }
     }
-    if current.template != wanted.template || current.label != wanted.label {
-        return Plan::Make(wanted);
+    // The same icon without the title bar's: the title bar's icon known for it stays.
+    if keeps_caption_icon(
+        wanted.icon.as_bytes(),
+        wanted.caption_icon.as_bytes(),
+        current.icon.as_bytes(),
+        current.caption_icon.as_bytes(),
+    ) {
+        wanted.caption_icon = current.caption_icon.clone();
     }
-    let kept = |updated: String| {
-        Plan::Keep(Made {
-            updated,
-            ..current.clone()
-        })
-    };
-    if current.icon == wanted.icon && current.caption_icon == wanted.caption_icon {
-        return kept(wanted.updated);
-    }
+    // Whether the program's icons stay, whatever else it is made again for (another window
+    // host, another name): a program made again keeps them, carried over from the program.
+    let same_icons = current.icon == wanted.icon && current.caption_icon == wanted.caption_icon;
     // An icon the guest could not draw this time never takes the place of one it drew.
-    if wanted.icon.is_empty() && !current.icon.is_empty() {
-        return kept(wanted.updated);
-    }
+    let undrawn = wanted.icon.is_empty() && !current.icon.is_empty();
     // The list draws the same icon smaller and without the title bar's icon. A program made
     // from the window's description of the app at the version listed, or before any version
     // was, already shows it.
-    if !from_window
+    let listed_smaller = !from_window
         && current.source == FROM_WINDOW
         && !current.icon.is_empty()
-        && (current.updated.is_empty() || current.updated == wanted.updated)
-    {
-        return kept(wanted.updated);
+        && (current.updated.is_empty() || current.updated == wanted.updated);
+    let icons_stay = same_icons || undrawn || listed_smaller;
+    let same_program = current.template == wanted.template && current.label == wanted.label;
+    if !icons_stay {
+        return Plan::Make(wanted);
     }
-    Plan::Make(wanted)
+    let kept = Made {
+        template: wanted.template,
+        label: wanted.label,
+        updated: wanted.updated,
+        ..current.clone()
+    };
+    if same_program {
+        Plan::Keep(kept)
+    } else {
+        Plan::Make(kept)
+    }
 }
 
 /// What the installed window host at `template` is, as a note records it: its size and its
@@ -407,6 +497,7 @@ pub fn ensure_following(
     follow: Follow<'_>,
 ) -> Result<(PathBuf, Option<String>), String> {
     make(template, apps_dir, package, app, FROM_WINDOW, follow)
+        .map(|ensured| (ensured.program, ensured.left))
 }
 
 /// [`ensure`] for an app as the guest's list of installed apps describes it, for its Start
@@ -436,6 +527,40 @@ pub fn ensure_installed_following(
         FROM_INSTALLED,
         follow,
     )
+    .map(|ensured| (ensured.program, ensured.left))
+}
+
+/// What [`make`] left in place.
+struct Ensured {
+    /// The app's program.
+    program: PathBuf,
+    /// Why something is left to do, in a sentence.
+    left: Option<String>,
+    /// Whether the program shows the icons it was asked for (or richer ones of the same icon):
+    /// false when it runs, or its file is held, and could not be made again with them.
+    shows_app_icon: bool,
+}
+
+/// The icon that goes into a program whose note records `recorded`: the description's
+/// `wanted` (whose digest is `wanted_digest`) when it is that one, else the one recorded,
+/// carried over from the app's earlier program `earlier` (its resource `id`), which holds the
+/// guest's drawing. `None` when the note records none, or the earlier program does not hold it.
+fn icon_for<'a>(
+    wanted: Option<&'a [u8]>,
+    wanted_digest: &str,
+    recorded: &str,
+    earlier: Option<&Path>,
+    id: u16,
+) -> Option<std::borrow::Cow<'a, [u8]>> {
+    if recorded.is_empty() {
+        return None;
+    }
+    if recorded == wanted_digest {
+        return wanted.map(std::borrow::Cow::Borrowed);
+    }
+    earlier
+        .and_then(|program| carried_icon(program, id, recorded).ok().flatten())
+        .map(std::borrow::Cow::Owned)
 }
 
 fn make(
@@ -445,11 +570,17 @@ fn make(
     app: Option<&AppInfo>,
     source: &str,
     follow: Follow<'_>,
-) -> Result<(PathBuf, Option<String>), String> {
+) -> Result<Ensured, String> {
     if !is_valid_package(package) {
         return Err(format!("{package:?} is not an Android package name"));
     }
     let folder = apps_dir.join(package);
+    fs::create_dir_all(&folder)
+        .map_err(|e| format!("could not create {}: {e}", folder.display()))?;
+    // Whatever else makes this app's program now (the list of installed apps while its window
+    // opens, or the installed window host after an update) finishes first, and what it made
+    // is read from its note.
+    let _held = FolderLock::take(&folder)?;
     let note = folder.join(NOTE_NAME);
     let current = read_note(&folder);
     // The window's description never renames a program the list named, so the program it
@@ -488,21 +619,49 @@ fn make(
         },
     };
     let existed = target.exists();
-    let made = match plan(current.as_ref().filter(|_| existed), made) {
+    // The program the note describes, under the name it records, which a rename changes. Its
+    // icons are carried over when it is made again with them.
+    let earlier = current
+        .as_ref()
+        .map(|current| folder.join(format!("{}.exe", program_name(package, &current.label))))
+        .filter(|program| program.is_file());
+    let (wanted_icon, wanted_caption_icon) = (made.icon.clone(), made.caption_icon.clone());
+    let mut made = match plan(current.as_ref().filter(|_| earlier.is_some()), made) {
         Plan::Keep(kept) => {
             if current.as_ref() != Some(&kept) {
                 let _ = fs::write(&note, serde_json::to_string(&kept).unwrap_or_default());
             }
             let left = settle(apps_dir, package, &target, &kept.label, follow);
-            return Ok((target, left));
+            return Ok(Ensured {
+                program: target,
+                left,
+                shows_app_icon: true,
+            });
         }
         Plan::Make(made) => made,
     };
-    fs::create_dir_all(&folder)
-        .map_err(|e| format!("could not create {}: {e}", folder.display()))?;
-    let mut fresh = target.clone().into_os_string();
-    fresh.push(".new");
-    let fresh = PathBuf::from(fresh);
+    let earlier = earlier.as_deref();
+    let mut carried = icon_for(icon, &wanted_icon, &made.icon, earlier, SPLASH_ICON_ID);
+    let mut carried_caption = icon_for(
+        caption_icon,
+        &wanted_caption_icon,
+        &made.caption_icon,
+        earlier,
+        CAPTION_ICON_ID,
+    );
+    if carried.is_none() && !made.icon.is_empty() {
+        // The earlier program holds no drawing its note records: the description's icons go
+        // in, as when there was no earlier program.
+        made.icon = wanted_icon;
+        made.caption_icon = wanted_caption_icon;
+        carried = icon.map(std::borrow::Cow::Borrowed);
+        carried_caption = caption_icon.map(std::borrow::Cow::Borrowed);
+    } else if carried_caption.is_none() && !made.caption_icon.is_empty() {
+        made.caption_icon = wanted_caption_icon;
+        carried_caption = caption_icon.map(std::borrow::Cow::Borrowed);
+    }
+    let (icon, caption_icon) = (carried.as_deref(), carried_caption.as_deref());
+    let fresh = fresh_copy(&target);
     fs::copy(template, &fresh).map_err(|e| {
         format!(
             "could not copy {} to {}: {e}",
@@ -524,17 +683,22 @@ fn make(
             // The program of the new name is in place: the shortcuts follow it, then the
             // program of the old name goes.
             let left = settle(apps_dir, package, &target, &made.label, follow);
-            Ok((target, left))
+            Ok(Ensured {
+                program: target,
+                left,
+                shows_app_icon: true,
+            })
         }
         Err(e) if target.exists() => {
             let _ = fs::remove_file(&fresh);
-            Ok((
-                target,
-                Some(format!(
+            Ok(Ensured {
+                program: target,
+                left: Some(format!(
                     "{package}'s window program is in use, so it keeps its old name and icon \
                      until its windows close ({e})"
                 )),
-            ))
+                shows_app_icon: false,
+            })
         }
         Err(e) => {
             let _ = fs::remove_file(&fresh);
@@ -808,6 +972,13 @@ pub fn refresh(template: &Path, program: &Path) -> Result<Refresh, String> {
         .filter(|name| is_valid_package(name))
         .ok_or_else(|| format!("{} is not in an Android app's folder", program.display()))?
         .to_string();
+    // The window manager may be making the same program for a window that opens now. A
+    // folder that is not there has no note, which is said below.
+    let _held = if folder.is_dir() {
+        Some(FolderLock::take(folder)?)
+    } else {
+        None
+    };
     let current = read_note(folder).ok_or_else(|| {
         format!("{package}'s window program has no note of what it was made from")
     })?;
@@ -840,9 +1011,7 @@ pub fn refresh(template: &Path, program: &Path) -> Result<Refresh, String> {
     let icon = carried_icon(program, SPLASH_ICON_ID, &current.icon).map_err(|()| lost("icon"))?;
     let caption_icon = carried_icon(program, CAPTION_ICON_ID, &current.caption_icon)
         .map_err(|()| lost("title bar icon"))?;
-    let mut fresh = program.as_os_str().to_owned();
-    fresh.push(".new");
-    let fresh = PathBuf::from(fresh);
+    let fresh = fresh_copy(program);
     fs::copy(template, &fresh).map_err(|e| {
         format!(
             "could not copy {} to {}: {e}",
@@ -984,8 +1153,8 @@ pub const REFRESHED_ARGUMENT: &str = "--refreshed";
 /// The longest a launch of an outdated program waits for it to be made again.
 pub const HAND_OVER_WAIT: Duration = Duration::from_secs(2);
 
-/// How often a program held by the copy that handed over is tried again.
-const HAND_OVER_RETRY: Duration = Duration::from_millis(50);
+/// The most handles one Windows wait takes (`MAXIMUM_WAIT_OBJECTS`).
+const MAX_WAIT_OBJECTS: usize = 64;
 
 /// The installed window host, beside the installed window manager, for the app's program at
 /// `program`; `None` when DSA is not installed.
@@ -1008,9 +1177,15 @@ pub fn is_outdated(template: &Path, program: &Path) -> bool {
 }
 
 /// Waits for `wait_for_parent` (the copy that handed over ending), then makes the program at
-/// `program` again from `template` ([`refresh`]), trying again while the program is still held
-/// until `deadline`. A program still held then (another window of the app runs it) is left as
-/// it is: [`Refresh::Running`].
+/// `program` again from `template` ([`refresh`]).
+///
+/// The copy that handed over has let go of its program once it has ended: Windows signals a
+/// process only after it has unmapped its image and closed its handles. A program still held
+/// after that is held by another copy that runs it (another window of the app), whose end is
+/// what lets it go, so that end is waited for, until `deadline`, and the program is tried
+/// again. A program held by anything else (a process that only has it open) gives no notice
+/// when it is let go, so it is left as it is at once, as is one still held at `deadline`:
+/// [`Refresh::Running`]. It is made again when its windows close or at the next start.
 pub fn refresh_waiting(
     template: &Path,
     program: &Path,
@@ -1021,15 +1196,108 @@ pub fn refresh_waiting(
     loop {
         match refresh(template, program) {
             Ok(Refresh::Running(why)) => {
-                let now = Instant::now();
-                if now >= deadline {
+                if !wait_for_a_running_copy_to_end(&running_copies(program), deadline) {
                     return Ok(Refresh::Running(why));
                 }
-                std::thread::sleep(HAND_OVER_RETRY.min(deadline - now));
             }
             other => return other,
         }
     }
+}
+
+/// The processes other than this one that run the program at `program` now, each opened only
+/// to be waited on. A process that has ended already, though something still holds its
+/// handle, is not one: waiting on it would end at once, and it holds no file.
+fn running_copies(program: &Path) -> Vec<crate::pipe::OwnedHandle> {
+    use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+    let (Some(name), Ok(program)) = (program.file_name(), fs::canonicalize(program)) else {
+        return Vec::new();
+    };
+    let name = name.to_string_lossy();
+    // SAFETY: a snapshot of the processes, closed by OwnedHandle.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Vec::new();
+    }
+    let snapshot = crate::pipe::OwnedHandle(snapshot);
+    // SAFETY: PROCESSENTRY32W is plain data; dwSize says which version it is.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut copies = Vec::new();
+    // SAFETY: a valid snapshot and an entry whose size is set.
+    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0;
+    while more {
+        let exe_len = entry
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let exe = String::from_utf16_lossy(&entry.szExeFile[..exe_len]);
+        if entry.th32ProcessID != std::process::id() && exe.eq_ignore_ascii_case(&name) {
+            // SAFETY: opened to read its image's name and to wait on it, closed by OwnedHandle.
+            let process = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    0,
+                    entry.th32ProcessID,
+                )
+            };
+            if !process.is_null() {
+                let process = crate::pipe::OwnedHandle(process);
+                let mut image = vec![0u16; 32 * 1024];
+                let mut len = image.len() as u32;
+                // SAFETY: a buffer of `len` characters and a handle with query access.
+                let named = unsafe {
+                    QueryFullProcessImageNameW(
+                        process.0,
+                        PROCESS_NAME_WIN32,
+                        image.as_mut_ptr(),
+                        &mut len,
+                    )
+                } != 0;
+                // SAFETY: a handle with synchronize access; a zero wait only reads its state.
+                let runs = unsafe { WaitForSingleObject(process.0, 0) } == WAIT_TIMEOUT;
+                let image = PathBuf::from(String::from_utf16_lossy(&image[..len as usize]));
+                if named && runs && fs::canonicalize(&image).is_ok_and(|image| image == program) {
+                    copies.push(process);
+                }
+            }
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
+    }
+    copies
+}
+
+/// Waits until one of `copies` ends, or `deadline`. True when one ended, so what it held is
+/// free now; false when there is none, or `deadline` came first. Only the first
+/// [`MAX_WAIT_OBJECTS`] are waited on: more copies of one program than that never run.
+fn wait_for_a_running_copy_to_end(copies: &[crate::pipe::OwnedHandle], deadline: Instant) -> bool {
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
+    let handles: Vec<HANDLE> = copies
+        .iter()
+        .take(MAX_WAIT_OBJECTS)
+        .map(|copy| copy.0)
+        .collect();
+    if handles.is_empty() {
+        return false;
+    }
+    let woke = crate::stop_event::wait_until_deadline(Some(deadline), |millis| {
+        // SAFETY: valid process handles that outlive the wait.
+        unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, millis) }
+    });
+    // WAIT_OBJECT_0 (0) plus the index of the one that ended; a timeout or a failure is past
+    // the list.
+    (woke as usize) < handles.len()
 }
 
 /// Lets the program this process runs next take the foreground, as the user's click gave this
@@ -1080,12 +1348,12 @@ fn wait_for_exit(pid: u32, deadline: Instant) {
     if process.is_null() {
         return;
     }
-    let left = deadline.saturating_duration_since(Instant::now());
+    crate::stop_event::wait_until_deadline(Some(deadline), |millis| {
+        // SAFETY: the handle opened above, closed below.
+        unsafe { WaitForSingleObject(process, millis) }
+    });
     // SAFETY: the handle opened above.
-    unsafe {
-        WaitForSingleObject(process, left.as_millis().min(u32::MAX as u128) as u32);
-        CloseHandle(process);
-    }
+    unsafe { CloseHandle(process) };
 }
 
 /// In the installed window host at `template`, when `args` are [`REFRESH_ARGUMENT`]'s: waits
@@ -1202,12 +1470,33 @@ impl ProgramLauncher {
 
 impl crate::compositor::hosts::HostLauncher for ProgramLauncher {
     fn start(&mut self, package: &str, app: Option<&AppInfo>) -> Result<(), String> {
+        self.start_showing(package, app).map(drop)
+    }
+
+    fn start_showing(
+        &mut self,
+        package: &str,
+        app: Option<&AppInfo>,
+    ) -> Result<crate::compositor::hosts::ProgramIcon, String> {
+        use crate::compositor::hosts::ProgramIcon;
         self.waiting.remove(package);
-        let (program, note) = ensure(&self.template, &self.apps_dir, package, app)?;
-        if let Some(note) = note {
-            crate::compositor::log::note(self.logger.as_deref(), &note);
+        let ensured = make(
+            &self.template,
+            &self.apps_dir,
+            package,
+            app,
+            FROM_WINDOW,
+            &crate::start_menu::follow_for_user,
+        )?;
+        if let Some(note) = &ensured.left {
+            crate::compositor::log::note(self.logger.as_deref(), note);
         }
-        spawn(&program, package)
+        spawn(&ensured.program, package)?;
+        Ok(if ensured.shows_app_icon {
+            ProgramIcon::AsGiven
+        } else {
+            ProgramIcon::Older
+        })
     }
 
     fn ended(&mut self, package: &str, app: Option<&AppInfo>) {
@@ -1231,9 +1520,7 @@ impl crate::compositor::hosts::HostLauncher for ProgramLauncher {
 /// Runs `program` as the window host of `package` the window manager started.
 fn spawn(program: &Path, package: &str) -> Result<(), String> {
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{
-        CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
-    };
+    use windows_sys::Win32::System::Threading::{CreateProcessW, PROCESS_INFORMATION};
     let application = wide(&program.to_string_lossy());
     // The package is named too, though the program's folder names it, so the window host
     // never has to tell it from the file's place.
@@ -1243,9 +1530,10 @@ fn spawn(program: &Path, package: &str) -> Result<(), String> {
         crate::app_window::STARTED_BY_WINDOW_MANAGER,
         crate::app_window::PACKAGE_ARGUMENT
     ));
-    // SAFETY: plain structures, zero is their documented initial state.
-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    // Started by the window manager, not by the user, so the pointer does not turn busy while
+    // it starts: the task's window shows once it is ready.
+    let startup = crate::background_process::startup_info();
+    // SAFETY: a plain structure, zero is its documented initial state.
     let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: NUL-terminated strings; the command line buffer is writable, as the call needs.
     let created = unsafe {
@@ -1375,12 +1663,80 @@ mod tests {
             label: "Play Store".into(),
             ..made(FROM_INSTALLED, "small", "", "1-1")
         };
-        assert_eq!(plan(Some(&current), renamed.clone()), Plan::Make(renamed));
+        // Made again under the new name, with the icons the window drew for this version.
+        assert_eq!(
+            plan(Some(&current), renamed),
+            Plan::Make(Made {
+                label: "Play Store".into(),
+                ..current.clone()
+            })
+        );
         let upgraded = Made {
             template: "newer".into(),
             ..made(FROM_WINDOW, "large", "caption", "")
         };
         assert!(matches!(plan(Some(&current), upgraded), Plan::Make(_)));
+    }
+
+    #[test]
+    fn fr22_a_window_host_update_followed_by_the_installed_list_keeps_the_caption_icon() {
+        // The window made the program with the title bar's icon; DSA was updated, and the list
+        // of installed apps, which carries no title bar's icon, comes before anything else.
+        let window = made(FROM_WINDOW, "large", "caption", "1-1");
+        let listed = Made {
+            template: "newer".into(),
+            ..made(FROM_INSTALLED, "small", "", "1-1")
+        };
+        assert_eq!(
+            plan(Some(&window), listed),
+            Plan::Make(Made {
+                template: "newer".into(),
+                ..window.clone()
+            })
+        );
+    }
+
+    #[test]
+    fn fr22_the_same_icon_without_its_caption_icon_keeps_the_one_known() {
+        // A description of the same icon without the title bar's icon, for any reason.
+        let current = made(FROM_WINDOW, "large", "caption", "1-1");
+        assert_eq!(
+            plan(Some(&current), made(FROM_WINDOW, "large", "", "")),
+            Plan::Keep(current.clone())
+        );
+        let upgraded = Made {
+            template: "newer".into(),
+            ..made(FROM_WINDOW, "large", "", "")
+        };
+        assert_eq!(
+            plan(Some(&current), upgraded),
+            Plan::Make(Made {
+                template: "newer".into(),
+                ..current.clone()
+            })
+        );
+        let listed = made(FROM_INSTALLED, "icon", "caption", "1-1");
+        assert_eq!(
+            plan(Some(&listed), made(FROM_INSTALLED, "icon", "", "1-1")),
+            Plan::Keep(listed.clone())
+        );
+    }
+
+    #[test]
+    fn fr22_a_changed_app_icon_replaces_both_icons() {
+        let window = made(FROM_WINDOW, "large", "caption", "1-1");
+        // From the list, at a new version, with a new window host: the list's icon alone.
+        let listed = Made {
+            template: "newer".into(),
+            ..made(FROM_INSTALLED, "new", "", "2-2")
+        };
+        assert_eq!(plan(Some(&window), listed.clone()), Plan::Make(listed));
+        // From the window: its new icon and its new title bar's icon, or none.
+        let drawn = made(FROM_WINDOW, "other", "", "");
+        assert_eq!(
+            plan(Some(&window), drawn),
+            Plan::Make(made(FROM_WINDOW, "other", "", "1-1"))
+        );
     }
 
     #[test]
@@ -1453,6 +1809,65 @@ mod tests {
             "app window programs at start: 0 made again from the installed window host, 0 \
              current, 0 kept because they run, 0 failed"
         );
+    }
+
+    /// Not a check of its own: the copy of this test program that the test below runs, as
+    /// another window of an app runs the app's program. It runs until its input closes.
+    #[test]
+    #[ignore = "run by nfr3_a_held_program_waits_for_the_end_of_the_copy_that_runs_it"]
+    fn nfr3_a_copy_that_runs_until_its_input_closes() {
+        let _ = io::Read::read_to_end(&mut io::stdin(), &mut Vec::new());
+    }
+
+    #[test]
+    fn nfr3_a_held_program_waits_for_the_end_of_the_copy_that_runs_it() {
+        use windows_sys::Win32::System::Threading::GetProcessId;
+        let program = std::env::current_exe().unwrap();
+        let mut copy = std::process::Command::new(&program)
+            .args([
+                "app_exe::tests::nfr3_a_copy_that_runs_until_its_input_closes",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let ids = |copies: &[crate::pipe::OwnedHandle]| -> Vec<u32> {
+            // SAFETY: valid process handles.
+            copies
+                .iter()
+                .map(|c| unsafe { GetProcessId(c.0) })
+                .collect()
+        };
+
+        // The copy is found; this process, which runs the same program, is not one.
+        let copies = running_copies(&program);
+        assert!(ids(&copies).contains(&copy.id()), "{:?}", ids(&copies));
+        assert!(!ids(&copies).contains(&std::process::id()));
+
+        // While it runs, the wait lasts until its deadline and no longer.
+        let started = Instant::now();
+        let bound = Duration::from_millis(200);
+        assert!(!wait_for_a_running_copy_to_end(&copies, started + bound));
+        assert!(started.elapsed() >= bound);
+
+        // Its end is what wakes the wait, long before the deadline.
+        drop(copy.stdin.take());
+        let started = Instant::now();
+        let far = Duration::from_secs(60);
+        assert!(wait_for_a_running_copy_to_end(&copies, started + far));
+        assert!(started.elapsed() < far);
+        copy.wait().unwrap();
+
+        // Once it has ended it is not a running copy, though its handle is still open here.
+        assert!(!ids(&running_copies(&program)).contains(&copy.id()));
+        // With none, nothing is waited for.
+        let started = Instant::now();
+        assert!(!wait_for_a_running_copy_to_end(&[], started + far));
+        assert!(started.elapsed() < far);
     }
 
     #[test]

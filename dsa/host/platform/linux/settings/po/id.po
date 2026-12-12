@@ -462,6 +462,12 @@ msgstr "Mulai di bawah bilah judul"
 msgid "For apps whose top bar is squeezed or hidden under the title bar.\nThe app starts below the title bar instead of drawing behind it.\nApplies the next time the app's window opens."
 msgstr "Untuk aplikasi yang bilah atasnya terimpit atau tertutup oleh bilah judul.\nAplikasi dimulai di bawah bilah judul, bukan menggambar di belakangnya.\nBerlaku saat jendela aplikasi dibuka berikutnya."
 
+msgid "Draw in the title bar"
+msgstr "Gambar di bilah judul"
+
+msgid "For apps with tabs or a toolbar at the top, such as a browser.\nThe app's top bar moves up into the title bar, and dragging its empty space moves the window.\nApplies the next time the app's window opens."
+msgstr "Untuk aplikasi dengan tab atau bilah alat di bagian atas, seperti browser.\nBilah atas aplikasi naik ke bilah judul, dan menyeret ruang kosongnya memindahkan jendela.\nBerlaku saat jendela aplikasi dibuka berikutnya."
+
 msgid "Window size when it opens"
 msgstr "Ukuran jendela saat dibuka"
 
@@ -1881,6 +1887,12 @@ msgstr "Toko alternatif"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA mengunduh toko dari situs resminya, memeriksa siapa yang menandatanganinya, lalu memasangnya seperti aplikasi lain.\nDSA tidak menyertakan toko-toko ini, dan setiap nama adalah merek dagang pemiliknya.\nToko yang terpasang muncul di daftar aplikasi seperti aplikasi lain, dan Anda mencopotnya dari sana."
 
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "Tidak tersedia selama Google Play terpasang: microG memakai nama paket yang sama. Hapus Google Play terlebih dahulu."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Copot microG terlebih dahulu."
+
 msgid "Installed, version {0}"
 msgstr "Terpasang, versi {0}"
 
@@ -2001,8 +2013,8 @@ msgstr "Pemetaan keyboard ke sentuhan"
 msgid "Key maps"
 msgstr "Pemetaan tombol"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Ctrl+Shift+E, atau pilih\nPemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau mematikan dan Ctrl+Shift+H menampilkan petunjuk tombol."
+msgid "Play games that only take touch with the keyboard and mouse.\nOpen a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints.\nCtrl+Shift+M turns the mouse view on or off."
+msgstr "Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse.\nBuka game lalu tekan Ctrl+Shift+E, atau pilih Pemetaan tombol di menu jendelanya.\nSaat bermain, Ctrl+Shift+K menyalakan atau mematikan dan Ctrl+Shift+H menampilkan petunjuk tombol.\nCtrl+Shift+M mengaktifkan atau menonaktifkan pandangan mouse."
 
 msgid "Import"
 msgstr "Impor"
@@ -2019,6 +2031,15 @@ msgstr "Belum ada game yang memiliki pemetaan tombol."
 msgid "{0} controls: {1}"
 msgstr "{0} kontrol: {1}"
 
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "Pandangan mouse ({0}, sensitivitas {1})"
+
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0} (hanya saat pandangan mouse aktif)"
+
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "{0} kontrol tanpa tombol keyboard atau mouse dilewati karena tidak akan melakukan apa pun."
+
 msgid "Export the key map"
 msgstr "Ekspor pemetaan tombol"
 
@@ -2027,3 +2048,69 @@ msgstr "Impor pemetaan tombol"
 
 msgid "DSA key maps (*.json)"
 msgstr "Pemetaan tombol DSA (*.json)"
+
+msgid "Who approves root requests"
+msgstr "Siapa yang menyetujui permintaan root"
+
+msgid "Your own setting.\nAn administrator approves each request, and your own password follows when another account approved.\nWith Only you, your own password alone checks that it is you.\nSwitching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "Pengaturan akun Anda sendiri.\nAdministrator menyetujui setiap permintaan, lalu kata sandi Anda sendiri jika akun lain yang menyetujui.\nDengan Hanya Anda, hanya kata sandi Anda yang memeriksa bahwa ini Anda.\nBeralih ke Hanya Anda memerlukan persetujuan administrator sekali; beralih kembali tidak memerlukannya."
+
+msgid "An administrator (default)"
+msgstr "Administrator (default)"
+
+msgid "Only you"
+msgstr "Hanya Anda"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit tidak mencatat administrator yang menyetujui"
+
+msgid "This PC's polkit does not record which administrator approved a root request.\nTo record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "polkit di PC ini tidak mencatat administrator mana yang menyetujui permintaan root.\nUntuk mencatatnya, turunkan tingkat log polkit ke INFO, yang berlaku hingga polkit dimulai ulang: {0}"
+
+msgid "Managed by your organization"
+msgstr "Dikelola oleh organisasi Anda"
+
+msgid "Open (default)"
+msgstr "Terbuka (default)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "Setiap penginstalan diizinkan, seperti di Android mana pun."
+
+msgid "Block external APKs"
+msgstr "Blokir APK eksternal"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "Penginstalan dari aplikasi toko diizinkan, begitu pula APK yang ditandatangani sertifikat di daftar izin."
+
+msgid "Allowlist only"
+msgstr "Hanya daftar izin"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "Hanya APK yang ditandatangani sertifikat di daftar izin yang terinstal, bahkan dari aplikasi toko."
+
+msgid "Any app this certificate signs"
+msgstr "Aplikasi apa pun yang ditandatangani sertifikat ini"
+
+msgid "Management"
+msgstr "Pengelolaan"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Aplikasi mana yang boleh diinstal Android. Ini berlaku untuk setiap pengguna komputer ini.\nMelonggarkannya meminta izin administrator; mengetatkannya tidak."
+
+msgid "The install policy was not changed"
+msgstr "Kebijakan penginstalan tidak diubah"
+
+msgid "Install allowlist"
+msgstr "Daftar izin penginstalan"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "Aplikasi yang ditandatangani sertifikat di daftar dapat diinstal dalam mode apa pun.\nMasukkan SHA-256 sertifikat, lalu nama paket setelah spasi untuk mengizinkan aplikasi itu saja."
+
+msgid "Add a certificate"
+msgstr "Tambahkan sertifikat"
+
+msgid "The allowlist was not changed"
+msgstr "Daftar izin tidak diubah"
+
+msgid "The allowlist is empty."
+msgstr "Daftar izin kosong."

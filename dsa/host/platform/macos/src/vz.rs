@@ -521,6 +521,13 @@ impl VirtualMachine {
         self.on_queue(|vm| unsafe { vm.state() })
     }
 
+    /// Whether the Virtualization framework stopped the VM with an error (its delegate's
+    /// `didStopWithError`, which leaves the VM in its error state), rather than the guest
+    /// turning it off or the service stopping it: the host's failure, not the guest's.
+    pub fn stopped_with_error(&self) -> bool {
+        self.state() == VZVirtualMachineState::Error
+    }
+
     /// Whether the VM has stopped, by itself or with an error, and why when the framework
     /// said.
     pub fn ended(&self) -> Option<String> {

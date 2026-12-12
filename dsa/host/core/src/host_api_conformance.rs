@@ -38,8 +38,10 @@ use crate::host_api::{
     UserAndroids,
 };
 use crate::ime::{ImeCursor, ImeEvent};
-use crate::input::{buttons, PointerAction, PointerEvent, PointerTool};
-use crate::keys::{keycode, meta, KeyAction, KeyEvent};
+use crate::input::{
+    buttons, CaptureInput, CapturedPointer, PointerAction, PointerEvent, PointerTool,
+};
+use crate::keys::{keycode, meta, KeyAction, KeyEvent, KeysOutcome, PressedKeys, WindowKeys};
 use crate::notifications::{
     Notification, NotificationAction, NotificationButton, NotificationEvent,
 };
@@ -76,6 +78,10 @@ pub struct FakeAndroid {
     state: Mutex<SessionState>,
     /// Rung at each change of `state`.
     state_bells: crate::queue::Bells,
+    /// Rung after it takes something a test waits for ([`FakeAndroid::ring_when_told`]).
+    /// Shared with the ends of its accessibility watches, which ring it from the service's
+    /// thread.
+    told_bells: Arc<crate::queue::Bells>,
     /// How many times its state was read: a watch of the status reads it each time it wakes.
     pub state_looks: Mutex<usize>,
     tasks: Mutex<(TaskTable, Vec<Sender<TaskEvent>>)>,
@@ -92,6 +98,10 @@ pub struct FakeAndroid {
     pub keys: Mutex<Vec<KeyEvent>>,
     /// The text input it was given, in order.
     pub text: Mutex<Vec<ImeEvent>>,
+    /// The pointer capture input it was given (a captured mouse, a release), in order.
+    pub captured: Mutex<Vec<CaptureInput>>,
+    /// The keys `dsa key` handed to its windows, pressed or released, with when, in order.
+    pub window_keys: Mutex<Vec<(WindowKeys, Instant)>>,
     /// Each word on whether any task window is shown, in order. Taken in every state, as a
     /// session takes it.
     pub shown: Mutex<Vec<bool>>,
@@ -101,6 +111,8 @@ pub struct FakeAndroid {
     pub freeze_when_idle: Mutex<Vec<bool>>,
     /// Each word on whether web links open in it, in order.
     pub links_in_android: Mutex<Vec<bool>>,
+    /// Each word that a window manager began (`true`) or stopped watching the tasks, in order.
+    pub window_manager_watching: Waited<Vec<bool>>,
     /// Each word on developer mode (on, and the adb port), in order.
     pub developer_mode: Mutex<Vec<(bool, u16)>>,
     /// Set to refuse developer mode, as when the port is taken.
@@ -118,6 +130,9 @@ pub struct FakeAndroid {
     link_watchers: Mutex<Vec<Sender<String>>>,
     /// The files it was given, in order.
     pub files: Mutex<Vec<FileTransfer>>,
+    /// Packages it reports as installed beside [`KNOWN_PACKAGE`], with their versions and
+    /// signers: Play services as microG or Google sign them.
+    pub other_packages: Mutex<Vec<(String, InstalledPackage)>>,
     /// Each word on whether the clipboard is shared, in order.
     pub clipboard_shared: Mutex<Vec<bool>>,
     /// The text copied on the host it was given, in order.
@@ -283,10 +298,56 @@ impl FakeAndroid {
         self.state_bells.ring();
     }
 
+    /// Rings `bell` each time it has taken something a test waits for, once that is recorded:
+    /// a request about its tasks (including the words on which windows are shown), a pointer,
+    /// key, text or pointer capture event, the keys handed to its windows, a new watch of its
+    /// tasks, of its print jobs or of its clipboard, a print layout asked for, a print document
+    /// let go, a print job's outcome, an app's volume set from the host, the text or image
+    /// copied on the host, each look for untold update news, a widget's pointer input, size or
+    /// setup asked for, and the start and end of a watch of a task's accessibility tree, its
+    /// client's word on whether a screen reader listens, and an accessibility action. A test
+    /// waits on the bell instead of looking again on a timer.
+    pub fn ring_when_told(&self, bell: &crate::queue::Bell) {
+        self.told_bells.add(bell.clone());
+    }
+
+    /// Waits until `check` finds what it looks for, looking again each time it has taken
+    /// something ([`FakeAndroid::ring_when_told`]), for at most `limit`. None when `limit`
+    /// passed first.
+    pub fn wait_until<T>(
+        &self,
+        limit: Duration,
+        mut check: impl FnMut(&FakeAndroid) -> Option<T>,
+    ) -> Option<T> {
+        let bell = crate::queue::Bell::new();
+        self.ring_when_told(&bell);
+        // Closed bells are let go at the next ring.
+        let _done = Closed(&bell);
+        let deadline = Instant::now() + limit;
+        // A ring counted after the check ran makes the wait return at once, so nothing told
+        // between the check and the wait is missed.
+        let mut seen = 0;
+        loop {
+            if let Some(found) = check(self) {
+                return Some(found);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            bell.wait_until(&mut seen, Some(deadline));
+        }
+    }
+
+    /// Rings the bells of [`FakeAndroid::ring_when_told`].
+    fn told(&self) {
+        self.told_bells.ring();
+    }
+
     pub fn new() -> FakeAndroid {
         FakeAndroid {
             state: Mutex::new(SessionState::Stopped),
             state_bells: crate::queue::Bells::default(),
+            told_bells: Arc::default(),
             state_looks: Mutex::new(0),
             tasks: Mutex::new((TaskTable::new(), Vec::new())),
             update_alert_looks: Mutex::new(0),
@@ -295,10 +356,13 @@ impl FakeAndroid {
             pointers_refused: Mutex::new(0),
             keys: Mutex::new(Vec::new()),
             text: Mutex::new(Vec::new()),
+            captured: Mutex::new(Vec::new()),
+            window_keys: Mutex::new(Vec::new()),
             shown: Mutex::new(Vec::new()),
             tasks_shown: Mutex::new(Vec::new()),
             freeze_when_idle: Mutex::new(Vec::new()),
             links_in_android: Mutex::new(Vec::new()),
+            window_manager_watching: Waited::default(),
             developer_mode: Mutex::new(Vec::new()),
             refuse_developer_mode: Mutex::new(None),
             adb_auto_connect: Mutex::new(Vec::new()),
@@ -308,6 +372,7 @@ impl FakeAndroid {
             ended_drags: Mutex::new(Vec::new()),
             link_watchers: Mutex::new(Vec::new()),
             files: Mutex::new(Vec::new()),
+            other_packages: Mutex::new(Vec::new()),
             clipboard_shared: Mutex::new(Vec::new()),
             host_clipboard: Mutex::new(Vec::new()),
             clipboard_watchers: Mutex::new(Vec::new()),
@@ -448,6 +513,18 @@ impl FakeAndroid {
         self.publish_clip(crate::clipboard::Clip::Image(png.into()));
     }
 
+    /// How many watches of what is copied in this Android were taken
+    /// ([`FakeAndroid::ring_when_told`] rings for each).
+    pub fn clip_watches(&self) -> usize {
+        self.clip_watchers.lock().unwrap().len()
+    }
+
+    /// How many watches of the links opened in this Android were taken
+    /// ([`FakeAndroid::ring_when_told`] rings for each).
+    pub fn link_watches(&self) -> usize {
+        self.link_watchers.lock().unwrap().len()
+    }
+
     fn publish_clip(&self, clip: crate::clipboard::Clip) {
         self.clip_watchers
             .lock()
@@ -463,6 +540,14 @@ impl FakeAndroid {
             .1
             .retain(|watcher| watcher.send(event.clone()).is_ok());
         tasks.1.len()
+    }
+
+    /// Waits until every watch of its tasks taken so far has ended (whoever read it let it
+    /// go), for at most `limit`. True when they all have.
+    pub fn wait_for_task_watches_to_end(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        let watchers: Vec<Sender<TaskEvent>> = self.tasks.lock().unwrap().1.clone();
+        watchers.iter().all(|watcher| watcher.wait_closed(deadline))
     }
 
     /// Ends every watch of its tasks, as a service that goes away does.
@@ -484,6 +569,75 @@ impl FakeAndroid {
 impl Default for FakeAndroid {
     fn default() -> Self {
         FakeAndroid::new()
+    }
+}
+
+/// A value a fake changes on one thread and a test waits for on another: each change through
+/// [`Waited::set`] or [`Waited::change`] wakes the waits, so a test never looks again on a
+/// timer.
+#[derive(Debug, Default)]
+pub struct Waited<T> {
+    value: Mutex<T>,
+    changed: std::sync::Condvar,
+}
+
+impl<T> Waited<T> {
+    pub fn new(value: T) -> Waited<T> {
+        Waited {
+            value: Mutex::new(value),
+            changed: std::sync::Condvar::new(),
+        }
+    }
+
+    /// The value now, to read. A change made through this guard wakes no one.
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+        self.value.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Replaces the value and wakes the waits.
+    pub fn set(&self, value: T) {
+        self.change(|now| *now = value);
+    }
+
+    /// Changes the value with `change` and wakes the waits.
+    pub fn change<R>(&self, change: impl FnOnce(&mut T) -> R) -> R {
+        let changed = change(&mut self.lock());
+        self.changed.notify_all();
+        changed
+    }
+
+    /// Waits until `check` finds what it looks for, looking again after each change, for at
+    /// most `limit`. None when `limit` passed first.
+    pub fn wait_for<R>(
+        &self,
+        limit: Duration,
+        mut check: impl FnMut(&T) -> Option<R>,
+    ) -> Option<R> {
+        let deadline = Instant::now() + limit;
+        let mut value = self.lock();
+        loop {
+            if let Some(found) = check(&value) {
+                return Some(found);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            value = self
+                .changed
+                .wait_timeout(value, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+/// Closes a bell a wait made for itself once the wait is over, so whoever rings it lets it go.
+struct Closed<'a>(&'a crate::queue::Bell);
+
+impl Drop for Closed<'_> {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
 
@@ -511,10 +665,17 @@ impl UserAndroid for FakeAndroid {
         let (tx, events) = crate::queue::channel();
         let mut tasks = self.tasks.lock().unwrap();
         tasks.1.push(tx);
-        Some(TaskWatch {
+        let watch = TaskWatch {
             current: tasks.0.snapshot(),
             events,
-        })
+        };
+        drop(tasks);
+        self.told();
+        Some(watch)
+    }
+    fn window_manager_watching(&self, watching: bool) {
+        self.window_manager_watching
+            .change(|told| told.push(watching));
     }
     fn freeze_when_idle(&self, on: bool) {
         self.freeze_when_idle.lock().unwrap().push(on);
@@ -554,6 +715,7 @@ impl UserAndroid for FakeAndroid {
     fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
         let (tx, rx) = crate::queue::channel();
         self.link_watchers.lock().unwrap().push(tx);
+        self.told();
         Some(rx)
     }
     fn share_folders(&self, on: bool, folders: Vec<String>) {
@@ -628,13 +790,20 @@ impl UserAndroid for FakeAndroid {
             .lock()
             .unwrap()
             .push((task_id, true));
+        self.told();
         let watches = Arc::clone(&self.accessibility_watches);
         let listening = Arc::clone(&self.accessibility_listening);
+        let ended = Arc::clone(&self.told_bells);
+        let heard = Arc::clone(&self.told_bells);
         Some(
             AccessibilityWatch::new(rx, move || {
                 watches.lock().unwrap().push((task_id, false));
+                ended.ring();
             })
-            .with_listening(move |on| listening.lock().unwrap().push((task_id, on))),
+            .with_listening(move |on| {
+                listening.lock().unwrap().push((task_id, on));
+                heard.ring();
+            }),
         )
     }
     fn accessibility_action(
@@ -652,6 +821,7 @@ impl UserAndroid for FakeAndroid {
             .lock()
             .unwrap()
             .push((task_id, action.clone()));
+        self.told();
         Ok(())
     }
     fn share_clipboard(&self, on: bool) {
@@ -659,22 +829,27 @@ impl UserAndroid for FakeAndroid {
     }
     fn host_clipboard(&self, text: String) {
         self.host_clipboard.lock().unwrap().push(text);
+        self.told();
     }
     fn watch_clipboard(&self) -> Option<crate::queue::Receiver<String>> {
         let (tx, rx) = crate::queue::channel();
         self.clipboard_watchers.lock().unwrap().push(tx);
+        self.told();
         Some(rx)
     }
     fn host_clipboard_image(&self, png: Vec<u8>) {
         self.host_clipboard_images.lock().unwrap().push(png);
+        self.told();
     }
     fn watch_clips(&self) -> Option<crate::queue::Receiver<crate::clipboard::Clip>> {
         let (tx, rx) = crate::queue::channel();
         self.clip_watchers.lock().unwrap().push(tx);
+        self.told();
         Some(rx)
     }
     fn untold_update_alerts(&self, _user: &str) -> Vec<crate::update::alerts::UpdateAlert> {
         *self.update_alert_looks.lock().unwrap() += 1;
+        self.told();
         Vec::new()
     }
     fn watch_notifications(&self) -> Option<crate::queue::Receiver<NotificationEvent>> {
@@ -685,6 +860,7 @@ impl UserAndroid for FakeAndroid {
     fn watch_print_jobs(&self) -> Option<crate::queue::Receiver<PrintEvent>> {
         let (tx, rx) = crate::queue::channel();
         self.print_watchers.lock().unwrap().push(tx);
+        self.told();
         Some(rx)
     }
     fn lay_out_print_job(
@@ -697,6 +873,7 @@ impl UserAndroid for FakeAndroid {
             .lock()
             .unwrap()
             .push((job_id, layout_id, layout.clone()));
+        self.told();
         Ok(())
     }
     fn release_print_document(&self, job_id: u32, layout_id: u32) {
@@ -704,6 +881,7 @@ impl UserAndroid for FakeAndroid {
             .lock()
             .unwrap()
             .push((job_id, layout_id));
+        self.told();
     }
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         // As a session does, it takes an outcome in any state: one for a job it no longer has
@@ -712,6 +890,7 @@ impl UserAndroid for FakeAndroid {
             .lock()
             .unwrap()
             .push((job_id, outcome.clone()));
+        self.told();
         Ok(())
     }
     fn notification_action(&self, action: NotificationAction) -> Result<(), TaskRequestError> {
@@ -745,6 +924,7 @@ impl UserAndroid for FakeAndroid {
     fn set_app_volume(&self, change: &VolumeChange) -> Result<(), TaskRequestError> {
         self.running_or().map_err(TaskRequestError::NotRunning)?;
         self.app_volumes.lock().unwrap().push(change.clone());
+        self.told();
         Ok(())
     }
     fn watch_widgets(&self) -> Option<crate::session::WidgetWatch> {
@@ -872,6 +1052,7 @@ impl UserAndroid for FakeAndroid {
     fn reconfigure_widget(&self, widget_id: i32) -> Result<(), WidgetError> {
         self.running_or().map_err(WidgetError::NotRunning)?;
         self.widget_reconfigures.lock().unwrap().push(widget_id);
+        self.told();
         match self.widget_reconfigure_answer.lock().unwrap().clone() {
             None => Ok(()),
             Some(why) => Err(WidgetError::Refused(why)),
@@ -880,6 +1061,7 @@ impl UserAndroid for FakeAndroid {
     fn resize_widget(&self, widget_id: i32, size: WidgetSize) -> Result<(), TaskRequestError> {
         self.running_or().map_err(TaskRequestError::NotRunning)?;
         self.widget_sizes.lock().unwrap().push((widget_id, size));
+        self.told();
         Ok(())
     }
     fn widget_pointer(
@@ -888,6 +1070,7 @@ impl UserAndroid for FakeAndroid {
     ) -> Result<(), TaskRequestError> {
         self.running_or().map_err(TaskRequestError::NotRunning)?;
         self.widget_pointers.lock().unwrap().push(pointer);
+        self.told();
         Ok(())
     }
     fn read_addon_image(
@@ -924,10 +1107,12 @@ impl UserAndroid for FakeAndroid {
     }
     fn remove_arm_translation(&self) -> Result<GuestArmTranslation, InstallError> {
         *self.arm_image.lock().unwrap() = None;
+        self.told();
         Ok(self.arm_translation().unwrap_or_default())
     }
     fn remove_gapps(&self) -> Result<GuestGapps, InstallError> {
         *self.gapps_image.lock().unwrap() = None;
+        self.told();
         Ok(self.gapps().unwrap_or_default())
     }
     fn gapps(&self) -> Option<GuestGapps> {
@@ -1073,6 +1258,15 @@ impl UserAndroid for FakeAndroid {
     }
     fn package_state(&self, package: &str) -> Result<Option<InstalledPackage>, TaskRequestError> {
         self.running_or().map_err(TaskRequestError::NotRunning)?;
+        if let Some((_, other)) = self
+            .other_packages
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(name, _)| name == package)
+        {
+            return Ok(Some(other.clone()));
+        }
         use sha2::Digest;
         Ok((package == KNOWN_PACKAGE).then(|| InstalledPackage {
             version_code: INSTALLED_VERSION,
@@ -1148,10 +1342,12 @@ impl UserAndroid for FakeAndroid {
     fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
         if let TaskRequest::WindowsShown { shown } = request {
             self.shown.lock().unwrap().push(shown);
+            self.told();
             return Ok(());
         }
         if let TaskRequest::TasksShown { task_ids } = &request {
             self.tasks_shown.lock().unwrap().push(task_ids.clone());
+            self.told();
             return Ok(());
         }
         if self.state() != SessionState::Active {
@@ -1161,17 +1357,20 @@ impl UserAndroid for FakeAndroid {
             )));
         }
         self.requests.lock().unwrap().push(request);
+        self.told();
         Ok(())
     }
     fn pointer(&self, event: &PointerEvent) -> Result<(), TaskRequestError> {
         if self.state() != SessionState::Active {
             *self.pointers_refused.lock().unwrap() += 1;
+            self.told();
             return Err(TaskRequestError::NotRunning(format!(
                 "Android is {}, not running",
                 self.state()
             )));
         }
         self.pointers.lock().unwrap().push(*event);
+        self.told();
         Ok(())
     }
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError> {
@@ -1182,6 +1381,7 @@ impl UserAndroid for FakeAndroid {
             )));
         }
         self.keys.lock().unwrap().push(*event);
+        self.told();
         Ok(())
     }
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
@@ -1192,7 +1392,36 @@ impl UserAndroid for FakeAndroid {
             )));
         }
         self.text.lock().unwrap().push(event.clone());
+        self.told();
         Ok(())
+    }
+    fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError> {
+        if self.state() != SessionState::Active {
+            return Err(TaskRequestError::NotRunning(format!(
+                "Android is {}, not running",
+                self.state()
+            )));
+        }
+        self.captured.lock().unwrap().push(*event);
+        self.told();
+        Ok(())
+    }
+    fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
+        // As a session does: through the watches of the tasks, in any state.
+        self.window_keys
+            .lock()
+            .unwrap()
+            .push((keys.clone(), Instant::now()));
+        self.told();
+        let event = TaskEvent::WindowKeys(keys.clone());
+        let mut tasks = self.tasks.lock().unwrap();
+        if !tasks.0.apply(&event) {
+            return Ok(false);
+        }
+        tasks
+            .1
+            .retain(|watcher| watcher.send(event.clone()).is_ok());
+        Ok(true)
     }
 }
 
@@ -1201,12 +1430,46 @@ impl UserAndroid for FakeAndroid {
 pub struct FakeAndroids {
     pub androids: Mutex<HashMap<String, Arc<FakeAndroid>>>,
     pub refused: Vec<String>,
+    /// Rung after a user's Android is made ([`FakeAndroids::ring_when_made`]). Public, so
+    /// another crate can still write `FakeAndroids { refused, ..FakeAndroids::default() }`,
+    /// which a private field refuses.
+    pub made: crate::queue::Bells,
 }
 
 impl FakeAndroids {
     /// The Android of `user`, if that user has asked for it.
     pub fn of(&self, user: &str) -> Option<Arc<FakeAndroid>> {
         self.androids.lock().unwrap().get(user).cloned()
+    }
+
+    /// Rings `bell` each time a user's Android is made, once it is in
+    /// [`FakeAndroids::androids`]: the service makes it when that user's first client asks for
+    /// it.
+    pub fn ring_when_made(&self, bell: &crate::queue::Bell) {
+        self.made.add(bell.clone());
+    }
+
+    /// Waits until `check` finds what it looks for among the Androids made so far, looking
+    /// again each time one is made, for at most `limit`. None when `limit` passed first.
+    pub fn wait_until<T>(
+        &self,
+        limit: Duration,
+        mut check: impl FnMut(&HashMap<String, Arc<FakeAndroid>>) -> Option<T>,
+    ) -> Option<T> {
+        let bell = crate::queue::Bell::new();
+        self.ring_when_made(&bell);
+        let _done = Closed(&bell);
+        let deadline = Instant::now() + limit;
+        let mut seen = 0;
+        loop {
+            if let Some(found) = check(&self.androids.lock().unwrap()) {
+                return Some(found);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            bell.wait_until(&mut seen, Some(deadline));
+        }
     }
 }
 
@@ -1215,13 +1478,13 @@ impl UserAndroids for FakeAndroids {
         if self.refused.iter().any(|refused| refused == user) {
             return Err(format!("{user} may not run Android on this machine"));
         }
-        let android: Arc<FakeAndroid> = Arc::clone(
-            self.androids
-                .lock()
-                .unwrap()
-                .entry(user.to_string())
-                .or_default(),
-        );
+        let mut androids = self.androids.lock().unwrap();
+        let made = !androids.contains_key(user);
+        let android: Arc<FakeAndroid> = Arc::clone(androids.entry(user.to_string()).or_default());
+        drop(androids);
+        if made {
+            self.made.ring();
+        }
         Ok(android)
     }
     fn running(&self) -> Vec<(String, SessionState)> {
@@ -1292,7 +1555,11 @@ impl RunningService {
         let stop = Stop::new();
         let service = Arc::new(service);
         let flag = stop.clone();
-        let thread = thread::spawn(move || service.serve(listener, flag));
+        let thread = thread::spawn(move || {
+            if let Err(error) = service.serve(listener, flag) {
+                panic!("the service stopped taking connections: {error}");
+            }
+        });
         RunningService {
             stop,
             thread: Some(thread),
@@ -1433,6 +1700,46 @@ macro_rules! host_api_conformance {
             $crate::host_api_conformance::watcher_receives_editor(&mut || $make);
         }
         #[test]
+        fn fr5_a_watcher_hears_which_task_holds_pointer_capture() {
+            $crate::host_api_conformance::watcher_receives_pointer_capture(&mut || $make);
+        }
+        #[test]
+        fn fr44_dsa_key_needs_an_open_window() {
+            $crate::host_api_conformance::press_keys_needs_an_open_window(&mut || $make);
+        }
+        #[test]
+        fn fr44_dsa_key_reaches_the_window_of_the_apps_focused_task_and_releases_after_the_hold() {
+            $crate::host_api_conformance::press_keys_reach_the_apps_window(&mut || $make);
+        }
+        #[test]
+        fn nfr3_a_window_manager_that_comes_or_goes_is_told_to_the_android_once() {
+            $crate::host_api_conformance::window_manager_comings_and_goings_reach_the_android_once_each(
+                &mut || $make,
+            );
+        }
+        #[test]
+        fn fr44_dsa_key_stops_waiting_when_its_caller_goes() {
+            $crate::host_api_conformance::press_keys_stop_waiting_when_the_caller_goes(
+                &mut || $make,
+            );
+        }
+        #[test]
+        fn fr44_dsa_key_is_refused_while_the_key_map_editor_is_open() {
+            $crate::host_api_conformance::press_keys_refused_while_the_editor_is_open(
+                &mut || $make,
+            );
+        }
+        #[test]
+        fn fr44_dsa_key_is_refused_when_the_window_manager_goes_before_it_answers() {
+            $crate::host_api_conformance::press_keys_refused_when_the_window_manager_goes(
+                &mut || $make,
+            );
+        }
+        #[test]
+        fn fr5_a_captured_mouse_and_its_release_reach_the_callers_android() {
+            $crate::host_api_conformance::captured_mouse_reaches_the_caller(&mut || $make);
+        }
+        #[test]
         fn fr6_the_input_methods_selection_and_reconversion_reach_the_callers_android() {
             $crate::host_api_conformance::selection_reaches_the_caller(&mut || $make);
         }
@@ -1497,6 +1804,12 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr11_a_file_that_is_no_apk_or_too_large_is_refused_before_it_is_sent() {
             $crate::host_api_conformance::wrong_file_is_refused_before_it_is_sent(&mut || $make);
+        }
+        #[test]
+        fn fr11_an_apk_over_2_gib_is_not_refused_for_its_size() {
+            $crate::host_api_conformance::an_apk_over_2_gib_is_not_refused_for_its_size(&mut || {
+                $make
+            });
         }
         #[test]
         fn fr11_an_install_to_an_android_that_is_not_running_says_so() {
@@ -1597,6 +1910,13 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr32_a_build_that_is_refused_leaves_the_settings_as_they_were() {
             $crate::host_api_conformance::refused_gapps_leave_nothing(
+                &mut || $make,
+                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            );
+        }
+        #[test]
+        fn fr43_microg_and_google_play_exclude_each_other() {
+            $crate::host_api_conformance::gapps_are_refused_beside_microg(
                 &mut || $make,
                 ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
             );
@@ -1791,6 +2111,10 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr12_widget_stacks_are_made_switched_taken_apart_and_kept_by_the_service() {
             $crate::host_api_conformance::widget_stacks_round_trip(&mut || $make);
+        }
+        #[test]
+        fn fr12_a_widget_stack_is_never_read_half_made_while_it_is_kept() {
+            $crate::host_api_conformance::widget_stack_is_read_whole(&mut || $make);
         }
         #[test]
         fn fr12_pointer_input_in_a_widget_window_reaches_the_callers_android() {
@@ -2271,7 +2595,7 @@ pub fn watcher_that_sends_is_disconnected(make: MakeLocal<'_>) {
     let watch = dsa_protocol::host_api::types::Request {
         id: 1,
         body: Some(dsa_protocol::host_api::types::request::Body::WatchTasks(
-            dsa_protocol::host_api::types::WatchTasks {},
+            dsa_protocol::host_api::types::WatchTasks::default(),
         )),
     };
     dsa_protocol::host_api::send(
@@ -2307,16 +2631,15 @@ fn pointer(task_id: i32, action: PointerAction, x: f32) -> PointerEvent {
     event
 }
 
-/// Waits until `android` has been given `count` pointer events, and returns them.
+/// Waits until `android` has been given `count` pointer events, on its word as it takes each,
+/// and returns them.
 fn pointers_given(android: &FakeAndroid, count: usize) -> Vec<PointerEvent> {
-    let deadline = std::time::Instant::now() + WAIT;
-    loop {
-        let given = android.pointers.lock().unwrap().clone();
-        if given.len() >= count || std::time::Instant::now() >= deadline {
-            return given;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
+    android
+        .wait_until(WAIT, |android| {
+            let given = android.pointers.lock().unwrap().clone();
+            (given.len() >= count).then_some(given)
+        })
+        .unwrap_or_else(|| android.pointers.lock().unwrap().clone())
 }
 
 pub fn pointer_input_reaches_the_caller(make: MakeLocal<'_>) {
@@ -2355,18 +2678,21 @@ pub fn pointer_input_to_stopped_android_is_dropped(make: MakeLocal<'_>) {
         .send(&pointer(4, PointerAction::Down, 1.0))
         .expect("the event is sent");
     // The service reads the stream on a thread of its own, and nothing answers an input
-    // event, so the test waits until Android has refused the first event before it starts.
-    let deadline = std::time::Instant::now() + WAIT;
-    while androids
-        .of(&user)
-        .is_none_or(|android| *android.pointers_refused.lock().unwrap() == 0)
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the event sent while Android was stopped never reached it"
-        );
-        thread::sleep(Duration::from_millis(5));
-    }
+    // event, so the test waits until Android has refused the first event before it starts:
+    // first for the user's Android to be made, then on its word as it refuses the event.
+    let deadline = Instant::now() + WAIT;
+    let refused = androids
+        .wait_until(WAIT, |made| made.get(&user).cloned())
+        .and_then(|android| {
+            android.wait_until(
+                deadline.saturating_duration_since(Instant::now()),
+                |android| (*android.pointers_refused.lock().unwrap() > 0).then_some(()),
+            )
+        });
+    assert!(
+        refused.is_some(),
+        "the event sent while Android was stopped never reached it"
+    );
     // Once Android runs, the same stream carries input to it.
     connect(&mut *connector).start().unwrap();
     let up = pointer(4, PointerAction::Up, 2.0);
@@ -2425,16 +2751,15 @@ fn key(task_id: i32, action: KeyAction, key_code: u32, meta_state: u32) -> KeyEv
     }
 }
 
-/// Waits until `android` has been given `count` key events, and returns them.
+/// Waits until `android` has been given `count` key events, on its word as it takes each, and
+/// returns them.
 fn keys_given(android: &FakeAndroid, count: usize) -> Vec<KeyEvent> {
-    let deadline = std::time::Instant::now() + WAIT;
-    loop {
-        let given = android.keys.lock().unwrap().clone();
-        if given.len() >= count || std::time::Instant::now() >= deadline {
-            return given;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
+    android
+        .wait_until(WAIT, |android| {
+            let given = android.keys.lock().unwrap().clone();
+            (given.len() >= count).then_some(given)
+        })
+        .unwrap_or_else(|| android.keys.lock().unwrap().clone())
 }
 
 pub fn key_input_reaches_the_caller(make: MakeLocal<'_>) {
@@ -2488,16 +2813,15 @@ pub fn bad_key_event_is_dropped(make: MakeLocal<'_>) {
     assert_eq!(keys_given(&android, 1), vec![good]);
 }
 
-/// Waits until `android` has been given `count` pieces of text input, and returns them.
+/// Waits until `android` has been given `count` pieces of text input, on its word as it takes
+/// each, and returns them.
 fn text_given(android: &FakeAndroid, count: usize) -> Vec<ImeEvent> {
-    let deadline = std::time::Instant::now() + WAIT;
-    loop {
-        let given = android.text.lock().unwrap().clone();
-        if given.len() >= count || std::time::Instant::now() >= deadline {
-            return given;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
+    android
+        .wait_until(WAIT, |android| {
+            let given = android.text.lock().unwrap().clone();
+            (given.len() >= count).then_some(given)
+        })
+        .unwrap_or_else(|| android.text.lock().unwrap().clone())
 }
 
 pub fn text_input_reaches_the_caller(make: MakeLocal<'_>) {
@@ -2601,6 +2925,346 @@ pub fn watcher_receives_editor(make: MakeLocal<'_>) {
         TaskEvent::Updated(sample_task(4, "Notes"))
     );
     assert_eq!(next_event(&mut stream), editor);
+}
+
+pub fn watcher_receives_pointer_capture(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    // The service makes the caller's Android when a request first asks for it: a first watch
+    // does, and ends before the capture.
+    drop(connect(&mut *connector).watch_tasks().expect("watching"));
+    let android = androids
+        .of(&user)
+        .expect("the watch asked for the caller's Android");
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    android.publish(TaskEvent::PointerCapture {
+        task_id: 4,
+        captured: true,
+    });
+    // A watcher that comes after the capture hears of it right after the tasks.
+    let mut late = connect(&mut *connector).watch_tasks().expect("watching");
+    assert_eq!(
+        next_event(&mut late),
+        TaskEvent::PointerCapture {
+            task_id: 4,
+            captured: true,
+        }
+    );
+    // And of its end as it happens.
+    android.publish(TaskEvent::PointerCapture {
+        task_id: 4,
+        captured: false,
+    });
+    assert_eq!(
+        next_event(&mut late),
+        TaskEvent::PointerCapture {
+            task_id: 4,
+            captured: false,
+        }
+    );
+}
+
+/// A window manager of the caller's for the presses of `dsa key`: it watches the tasks as the
+/// window manager and answers each press with `answer`, on a thread of its own, until the
+/// service goes away. With `None` it goes away at the first press instead, without answering.
+pub fn fake_window_manager(connector: &mut dyn Connector, answer: Option<KeysOutcome>) {
+    let mut watch = connect(connector)
+        .watch_tasks_as_window_manager()
+        .expect("watching as the window manager");
+    let mut answers = connect(connector);
+    thread::spawn(move || loop {
+        match watch.next(WAIT) {
+            Ok(Some(TaskEvent::WindowKeys(keys))) if keys.down => match answer {
+                Some(outcome) => {
+                    if answers.answer_window_keys(keys.press_id, outcome).is_err() {
+                        return;
+                    }
+                }
+                None => return,
+            },
+            Ok(_) => {}
+            Err(_) => return,
+        }
+    });
+}
+
+/// A window manager of the caller's that is given the presses of `dsa key` and never answers
+/// them, as one whose window host froze: it watches until the stream it returns is dropped.
+pub fn silent_window_manager(connector: &mut dyn Connector) -> crate::host_api::TaskStream {
+    connect(connector)
+        .watch_tasks_as_window_manager()
+        .expect("watching as the window manager")
+}
+
+pub fn window_manager_comings_and_goings_reach_the_android_once_each(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    // A client that only watches the tasks is no window manager: the Android hears nothing.
+    let plain = connect(&mut *connector)
+        .watch_tasks()
+        .expect("watching the tasks");
+    drop(plain);
+    let manager = silent_window_manager(&mut *connector);
+    let told = android
+        .window_manager_watching
+        .wait_for(WAIT, |told| (!told.is_empty()).then(|| told.clone()));
+    assert_eq!(
+        told,
+        Some(vec![true]),
+        "a window manager that began watching"
+    );
+    drop(manager);
+    let told = android
+        .window_manager_watching
+        .wait_for(WAIT, |told| (told.len() >= 2).then(|| told.clone()));
+    assert_eq!(
+        told,
+        Some(vec![true, false]),
+        "a window manager that went away was not told once"
+    );
+}
+
+pub fn press_keys_stop_waiting_when_the_caller_goes(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    let _manager = silent_window_manager(&mut *connector);
+    // A caller that gives up: its answer does not come in time, and it goes away.
+    let impatient =
+        HostApiClient::connect(&mut *connector, "test client", Duration::from_millis(500))
+            .expect("connecting to the service");
+    let w = keycode::letter('w').unwrap();
+    assert!(matches!(
+        impatient.press_keys("com.example.app", &[w], 0),
+        Err(ClientError::Transport(_))
+    ));
+    // The service stops waiting for it as its connection closes, though the window never
+    // answered: what it pressed for the caller is released, and nothing is held for it.
+    android.wait_until(WAIT, |android| {
+        (android.window_keys.lock().unwrap().len() >= 2).then_some(())
+    });
+    let given = android.window_keys.lock().unwrap().clone();
+    assert_eq!(given.len(), 2, "pressed, then released: {given:?}");
+    let (down, up) = (&given[0].0, &given[1].0);
+    assert!(down.down && !up.down);
+    assert_eq!((up.task_id, up.press_id), (4, down.press_id));
+    // The press waits for nothing now: a later press goes the same way, and the service still
+    // serves it, so the thread of the first was freed rather than left waiting.
+    let again = HostApiClient::connect(&mut *connector, "test client", Duration::from_millis(500))
+        .expect("connecting to the service");
+    assert!(again.press_keys("com.example.app", &[w], 0).is_err());
+    android.wait_until(WAIT, |android| {
+        (android.window_keys.lock().unwrap().len() >= 4).then_some(())
+    });
+    assert_eq!(android.window_keys.lock().unwrap().len(), 4);
+}
+
+/// The refusal a press got: its code and its reason.
+fn press_refusal(outcome: Result<PressedKeys, ClientError>) -> (ErrorCode, String) {
+    match outcome {
+        Err(ClientError::Service { code, detail }) => (code, detail),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+pub fn press_keys_needs_an_open_window(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    let w = keycode::letter('w').unwrap();
+    // Android is not running: the app has no window, and the reason says why.
+    let (code, detail) =
+        press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w], 0));
+    assert_eq!(code, ErrorCode::NotRunning);
+    assert!(detail.contains("com.example.app"), "{detail}");
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(4, "Notes")));
+    // Running, with a task of another app only.
+    let (code, detail) =
+        press_refusal(connect(&mut *connector).press_keys("com.example.game", &[w], 500));
+    assert_eq!(code, ErrorCode::NoWindow);
+    assert!(
+        detail.contains("com.example.game") && detail.contains("no open window"),
+        "{detail}"
+    );
+    assert!(android.window_keys.lock().unwrap().is_empty());
+    // The app has a task, but no window manager of the user's shows windows.
+    let (code, detail) =
+        press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w], 0));
+    assert_eq!(code, ErrorCode::NoWindow);
+    assert!(detail.contains("no window manager"), "{detail}");
+    assert!(
+        android.window_keys.lock().unwrap().is_empty(),
+        "nothing is pressed without a window manager"
+    );
+    // A watcher that is not the window manager does not count.
+    let _list = connect(&mut *connector).watch_tasks().expect("watching");
+    let (code, _) = press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w], 0));
+    assert_eq!(code, ErrorCode::NoWindow);
+    // The window manager shows no window for the task.
+    fake_window_manager(&mut *connector, Some(KeysOutcome::NoWindow));
+    let (code, detail) =
+        press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w], 0));
+    assert_eq!(code, ErrorCode::NoWindow);
+    assert!(
+        detail.contains("com.example.app has no open window") && detail.contains("task 4"),
+        "{detail}"
+    );
+    // Given the press, but nothing was released: nothing was held.
+    let given = android.window_keys.lock().unwrap().clone();
+    assert_eq!(given.len(), 1);
+    assert!(given[0].0.down);
+    // Keys Android has no code for are refused before anything is pressed.
+    let (code, _) = press_refusal(connect(&mut *connector).press_keys("com.example.app", &[0], 0));
+    assert_eq!(code, ErrorCode::InvalidSetting);
+    let (code, _) =
+        press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w, w], 0));
+    assert_eq!(code, ErrorCode::InvalidSetting);
+    assert_eq!(android.window_keys.lock().unwrap().len(), 1);
+}
+
+pub fn press_keys_refused_while_the_editor_is_open(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    fake_window_manager(&mut *connector, Some(KeysOutcome::EditorOpen));
+    let w = keycode::letter('w').unwrap();
+    let (code, detail) =
+        press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w], 300));
+    assert_eq!(code, ErrorCode::KeysRefused);
+    assert!(detail.contains("key map editor is open"), "{detail}");
+    // Refused at once: no release follows, since nothing was pressed.
+    let given = android.window_keys.lock().unwrap().clone();
+    assert_eq!(given.len(), 1);
+    assert!(given[0].0.down);
+}
+
+pub fn press_keys_refused_when_the_window_manager_goes(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    fake_window_manager(&mut *connector, None);
+    let w = keycode::letter('w').unwrap();
+    let (code, detail) =
+        press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w], 0));
+    assert_eq!(code, ErrorCode::NoWindow);
+    assert!(detail.contains("went away"), "{detail}");
+}
+
+pub fn press_keys_reach_the_apps_window(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    let mut focused = sample_task(6, "Game");
+    focused.focused = true;
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    android.publish(TaskEvent::Updated(focused));
+    android.publish(TaskEvent::Updated(sample_task(9, "Game")));
+    let taken = PressedKeys {
+        mapped: 1,
+        key_events: 1,
+    };
+    fake_window_manager(&mut *connector, Some(KeysOutcome::Pressed(taken)));
+    // A watcher that is not the window manager is never given the keys.
+    let mut list = connect(&mut *connector).watch_tasks().expect("watching");
+    let w = keycode::letter('w').unwrap();
+    let keys = [keycode::SHIFT_LEFT, w];
+    let started = Instant::now();
+    let pressed = connect(&mut *connector)
+        .press_keys("com.example.app", &keys, 300)
+        .expect("pressed");
+    // The window's answer comes back, once the keys are released after the hold.
+    assert_eq!(pressed, taken);
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    let given = android.window_keys.lock().unwrap().clone();
+    assert_eq!(given.len(), 2);
+    let (down, up) = (&given[0].0, &given[1].0);
+    assert_eq!(
+        (down.task_id, down.key_codes.as_slice(), down.down),
+        (6, &keys[..], true),
+        "the focused task's window"
+    );
+    assert_eq!(
+        (up.task_id, up.down, up.press_id),
+        (6, false, down.press_id)
+    );
+    assert!(given[1].1.duration_since(given[0].1) >= Duration::from_millis(300));
+    loop {
+        match list.next(Duration::from_millis(200)) {
+            Ok(Some(TaskEvent::WindowKeys(_))) => panic!("not the window manager's watch"),
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+    // Nothing else was asked of Android: no focus, no launch.
+    assert!(android.requests.lock().unwrap().is_empty());
+    assert!(android.keys.lock().unwrap().is_empty());
+}
+
+/// Waits until `android` has been given `count` pieces of pointer capture input, and returns
+/// them.
+fn captured_given(android: &FakeAndroid, count: usize) -> Vec<CaptureInput> {
+    android
+        .wait_until(WAIT, |android| {
+            let given = android.captured.lock().unwrap().clone();
+            (given.len() >= count).then_some(given)
+        })
+        .unwrap_or_else(|| android.captured.lock().unwrap().clone())
+}
+
+pub fn captured_mouse_reaches_the_caller(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let mut input = connect(&mut *connector)
+        .stream_input()
+        .expect("streaming input");
+    let moved = CaptureInput::Pointer(CapturedPointer {
+        task_id: 4,
+        dx: 12.5,
+        dy: -3.0,
+        buttons: buttons::PRIMARY,
+        scroll_x: 0.0,
+        scroll_y: 0.5,
+    });
+    let released = CaptureInput::Release { task_id: 4 };
+    input
+        .send_input(&crate::input::InputEvent::Capture(moved))
+        .expect("the event is sent");
+    input
+        .send_input(&crate::input::InputEvent::Capture(released))
+        .expect("the event is sent");
+    let android = androids.of(&user).unwrap();
+    assert_eq!(captured_given(&android, 2), vec![moved, released]);
+    // A window that goes away after it sent a captured mouse, and let go, leaves nothing.
+    drop(input);
+    let mut again = connect(&mut *connector)
+        .stream_input()
+        .expect("streaming input");
+    again
+        .send_input(&crate::input::InputEvent::Capture(moved))
+        .expect("the event is sent");
+    assert_eq!(captured_given(&android, 3).len(), 3);
+    // One that goes away while it holds the pointer for a capture has Android end it.
+    drop(again);
+    assert_eq!(captured_given(&android, 4).last(), Some(&released));
 }
 
 pub fn app_shortcuts_reach_the_caller(make: MakeLocal<'_>) {
@@ -2744,14 +3408,12 @@ pub fn input_stream_that_sends_a_request_is_disconnected(make: MakeLocal<'_>) {
 
 /// Waits until `android` has been given `count` texts copied on the host.
 fn host_texts(android: &FakeAndroid, count: usize) -> Vec<String> {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        let texts = android.host_clipboard.lock().unwrap().clone();
-        if texts.len() >= count || Instant::now() >= deadline {
-            return texts;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
+    android
+        .wait_until(WAIT, |android| {
+            let texts = android.host_clipboard.lock().unwrap().clone();
+            (texts.len() >= count).then_some(texts)
+        })
+        .unwrap_or_else(|| android.host_clipboard.lock().unwrap().clone())
 }
 
 /// An APK of a few local API pieces, so it crosses in more than one.
@@ -3045,6 +3707,22 @@ pub fn wrong_file_is_refused_before_it_is_sent(make: MakeLocal<'_>) {
         .lock()
         .unwrap()
         .is_empty());
+}
+
+/// An APK over 2 GiB, which `adb install` takes, passes the service's size check: it is not
+/// refused for its size, so a stopped Android is what the install is answered with. Nothing is
+/// read, so no 2 GiB of data is made.
+pub fn an_apk_over_2_gib_is_not_refused_for_its_size(make: MakeLocal<'_>) {
+    let (listener, mut connector, _) = make();
+    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let size = 2546 * 1024 * 1024;
+    let mut never = Unread;
+    match connect(&mut *connector).install_apk("game.apk", size, &mut never) {
+        Err(ClientError::Service { code, detail }) => {
+            assert_eq!(code, ErrorCode::NotRunning, "{detail}");
+        }
+        other => panic!("expected the size to pass and Android to be stopped, got {other:?}"),
+    }
 }
 
 /// A reader that must never be read.
@@ -3473,15 +4151,14 @@ fn small_tree(epoch: u32) -> TreeUpdate {
 
 /// Waits until `watches` holds `expected`, which the service records from its own thread.
 fn wait_for_watches(android: &FakeAndroid, expected: &[(i32, bool)]) {
-    let deadline = Instant::now() + WAIT;
-    while *android.accessibility_watches.lock().unwrap() != expected {
-        assert!(
-            Instant::now() < deadline,
-            "the watches were {:?}",
-            android.accessibility_watches.lock().unwrap()
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    let held = android.wait_until(WAIT, |android| {
+        (*android.accessibility_watches.lock().unwrap() == expected).then_some(())
+    });
+    assert!(
+        held.is_some(),
+        "the watches were {:?}",
+        android.accessibility_watches.lock().unwrap()
+    );
 }
 
 pub fn accessibility_reaches_the_client(make: MakeLocal<'_>) {
@@ -3566,11 +4243,10 @@ pub fn accessibility_listening_reaches_the_caller(make: MakeLocal<'_>) {
     wait_for_watches(&android, &[(7, true)]);
     stream.set_listening(true).unwrap();
     stream.set_listening(false).unwrap();
-    let deadline = Instant::now() + WAIT;
-    while android.accessibility_listening.lock().unwrap().len() < 2 {
-        assert!(Instant::now() < deadline, "the listening never arrived");
-        thread::sleep(Duration::from_millis(10));
-    }
+    let arrived = android.wait_until(WAIT, |android| {
+        (android.accessibility_listening.lock().unwrap().len() >= 2).then_some(())
+    });
+    assert!(arrived.is_some(), "the listening never arrived");
     assert_eq!(
         *android.accessibility_listening.lock().unwrap(),
         vec![(7, true), (7, false)]
@@ -3600,11 +4276,10 @@ pub fn accessibility_actions_reach_the_caller(make: MakeLocal<'_>) {
         ..ActionRequest::default()
     };
     stream.perform(&action).unwrap();
-    let deadline = Instant::now() + WAIT;
-    while android.accessibility_actions.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the action never arrived");
-        thread::sleep(Duration::from_millis(10));
-    }
+    let arrived = android.wait_until(WAIT, |android| {
+        (!android.accessibility_actions.lock().unwrap().is_empty()).then_some(())
+    });
+    assert!(arrived.is_some(), "the action never arrived");
     assert_eq!(
         *android.accessibility_actions.lock().unwrap(),
         vec![(7, action)]
@@ -4173,12 +4848,14 @@ pub fn default_arm_translation_reaches_the_caller(make: MakeLocal<'_>) {
 
 /// Serves LiteGapps' file host from memory: the feed of x86_64 builds for API level 36, and
 /// `zip` as its one build. While the fourth field is set it answers nothing, as a computer with
-/// no connection.
+/// no connection. The fifth rings after each URL asked for is recorded, and once a download
+/// reaches the held one.
 struct FakeLiteGapps(
     HashMap<String, Vec<u8>>,
     Arc<Mutex<Vec<String>>>,
     Arc<HeldDownload>,
     Arc<AtomicBool>,
+    Arc<crate::queue::Bells>,
 );
 
 /// Holds downloads of the Android 17 build back while it is closed, as a slow connection does.
@@ -4204,9 +4881,11 @@ impl HeldDownload {
         self.state.lock().unwrap().1
     }
 
-    fn pass(&self) {
+    /// Lets a download through once it is open, after saying on `reached` that one came.
+    fn pass(&self, reached: &crate::queue::Bells) {
         let mut state = self.state.lock().unwrap();
         state.1 = true;
+        reached.ring();
         while state.0 {
             state = self.changed.wait(state).unwrap();
         }
@@ -4248,7 +4927,19 @@ impl FakeLiteGapps {
                 data.to_vec(),
             );
         }
-        FakeLiteGapps(served, Arc::default(), Arc::default(), Arc::default())
+        FakeLiteGapps(
+            served,
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+        )
+    }
+
+    /// Rings `bell` after each URL asked for is recorded in [`FakeLiteGapps::asked`], and once
+    /// a download reaches the held one; this stays usable once the fake is handed over.
+    fn ring_when_asked(&self, bell: &crate::queue::Bell) {
+        self.4.add(bell.clone());
     }
 
     /// What holds downloads of the Android 17 build back while it is closed.
@@ -4269,7 +4960,8 @@ impl FakeLiteGapps {
 
 /// Where the fake file host serves LiteGapps' Android 17 build, which Google Play services for
 /// Android 16 come from.
-const FAKE_SERVICES_DOWNLOAD: &str = "https://litegapps.test/projects/litegapps/files/litegapps/     x86_64/37/core/2026-10-01/LiteGapps-core-x86_64-17.0-20261001-official.zip/download";
+const FAKE_SERVICES_DOWNLOAD: &str = "https://litegapps.test/projects/litegapps/files/litegapps/\
+     x86_64/37/core/2026-10-01/LiteGapps-core-x86_64-17.0-20261001-official.zip/download";
 
 /// How many times the Android 17 build was downloaded, of the URLs in `asked`.
 fn services_downloads(asked: &Mutex<Vec<String>>) -> usize {
@@ -4311,11 +5003,12 @@ fn files_under(dir: &std::path::Path) -> Vec<String> {
 impl crate::update::store::Fetch for FakeLiteGapps {
     fn fetch(&self, url: &str, out: &mut dyn std::io::Write) -> Result<u64, String> {
         self.1.lock().unwrap().push(url.to_string());
+        self.4.ring();
         if self.3.load(Ordering::SeqCst) {
             return Err(format!("{url} cannot be reached: no connection"));
         }
         if url == FAKE_SERVICES_DOWNLOAD {
-            self.2.pass();
+            self.2.pass(&self.4);
         }
         let body = self.0.get(url).ok_or_else(|| format!("404 for {url}"))?;
         out.write_all(body).map_err(|e| e.to_string())?;
@@ -4457,16 +5150,30 @@ pub fn gapps_reach_the_caller(make: MakeLocal<'_>, scratch: &std::path::Path) {
     assert_eq!(store.gapps(&user).unwrap(), None);
 }
 
-/// Waits up to ten seconds for `done`.
-fn eventually(mut done: impl FnMut() -> bool) -> bool {
+/// Waits up to ten seconds for `done`, looking again each time `changed` rings: the service's
+/// word on making a Google apps image again ([`HostApiService::ring_on_gapps_rebuild`]), the
+/// fake file host's on what it was asked, or the fake Android's on what it was told.
+fn eventually(changed: &crate::queue::Bell, mut done: impl FnMut() -> bool) -> bool {
     let until = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < until {
-        if done() {
-            return true;
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
+    while !done() {
+        if Instant::now() >= until {
+            return false;
         }
-        thread::sleep(Duration::from_millis(50));
+        changed.wait_until(&mut seen, Some(until));
     }
-    done()
+    true
+}
+
+/// Lets the held download go when the test ends, however it ends, so the thread making the
+/// image is not left waiting.
+struct OpenAtEnd(Arc<HeldDownload>);
+
+impl Drop for OpenAtEnd {
+    fn drop(&mut self) {
+        self.0.open();
+    }
 }
 
 /// What 0.2.0 recorded for the sample build: no image format, since its image had none.
@@ -4495,6 +5202,8 @@ pub fn old_gapps_images_are_never_laid_over(make: MakeLocal<'_>, scratch: &std::
     let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
     let offline = lite.offline();
     let asked = lite.asked();
+    let changed = crate::queue::Bell::new();
+    lite.ring_when_asked(&changed);
     let work = scratch.join(format!("dsa-conformance-gapps-old-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     let disks = gapps_disks("old", scratch);
@@ -4503,6 +5212,7 @@ pub fn old_gapps_images_are_never_laid_over(make: MakeLocal<'_>, scratch: &std::
         .with_gapps(gapps::Source::new(Arc::new(lite), &work).with_project(FAKE_PROJECT))
         .with_gapps_retry(Duration::from_millis(200))
         .with_addon_disks(disks.clone());
+    service.ring_on_gapps_rebuild(&changed);
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
 
@@ -4519,7 +5229,7 @@ pub fn old_gapps_images_are_never_laid_over(make: MakeLocal<'_>, scratch: &std::
     offline.store(true, Ordering::SeqCst);
     client.start().unwrap();
     assert!(
-        eventually(|| client.gapps().unwrap().reinstall_needed),
+        eventually(&changed, || client.gapps().unwrap().reinstall_needed),
         "the status did not say the image could not be made again"
     );
     let disk = disks(&user).unwrap();
@@ -4533,11 +5243,11 @@ pub fn old_gapps_images_are_never_laid_over(make: MakeLocal<'_>, scratch: &std::
     let tried = asked.lock().unwrap().len();
     offline.store(false, Ordering::SeqCst);
     assert!(
-        eventually(|| disk.holds(Addon::Gapps)),
+        eventually(&changed, || disk.holds(Addon::Gapps)),
         "the image was not made again"
     );
     assert!(asked.lock().unwrap().len() > tried, "it was tried again");
-    assert!(eventually(|| store
+    assert!(eventually(&changed, || store
         .gapps(&user)
         .unwrap()
         .is_some_and(|p| p.image_format == gapps::IMAGE_FORMAT)));
@@ -4558,7 +5268,7 @@ pub fn old_gapps_images_are_never_laid_over(make: MakeLocal<'_>, scratch: &std::
         assert!(files.contains_key(&allowlist), "{allowlist}");
     }
     assert!(
-        eventually(|| !client.gapps().unwrap().reinstall_needed),
+        eventually(&changed, || !client.gapps().unwrap().reinstall_needed),
         "the status still says the image could not be made"
     );
     let status = client.gapps().unwrap();
@@ -4568,7 +5278,7 @@ pub fn old_gapps_images_are_never_laid_over(make: MakeLocal<'_>, scratch: &std::
     );
     // Nothing of either build is kept once the image is made.
     assert!(
-        eventually(|| files_under(&work).is_empty()),
+        eventually(&changed, || files_under(&work).is_empty()),
         "{:?}",
         files_under(&work)
     );
@@ -4631,9 +5341,11 @@ pub fn gapps_are_removed_while_android_cannot_start(
     );
 
     // The next boot that reaches the desktop takes the older DSA's copy off Android's disk.
+    let changed = crate::queue::Bell::new();
+    android.ring_when_told(&changed);
     client.start().unwrap();
     assert!(
-        eventually(|| android.gapps_image.lock().unwrap().is_none()),
+        eventually(&changed, || android.gapps_image.lock().unwrap().is_none()),
         "the image stayed on the disk"
     );
 }
@@ -4663,6 +5375,58 @@ pub fn refused_gapps_leave_nothing(make: MakeLocal<'_>, scratch: &std::path::Pat
         }
         other => panic!("expected the build to be refused, got {other:?}"),
     }
+    assert_eq!(store.gapps(&user).unwrap(), None);
+    assert!(disks(&user).unwrap().contents().is_empty());
+}
+
+/// Google Play is refused while microG is installed, with the reason, before anything is
+/// downloaded: microG takes the package names of Play services and the Play Store.
+pub fn gapps_are_refused_beside_microg(make: MakeLocal<'_>, scratch: &std::path::Path) {
+    let (listener, mut connector, user) = make();
+    let store = Arc::new(MemorySettings::default());
+    let androids = Arc::new(FakeAndroids::default());
+    let zip = gapps::package::fixture::sample();
+    let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
+    let asked = lite.asked();
+    let disks = gapps_disks("microg", scratch);
+    let service = gapps_service(
+        androids.clone(),
+        store.clone(),
+        lite,
+        "microg",
+        scratch,
+        disks.clone(),
+    );
+    let _service = RunningService::start_service(listener, service);
+    connect(&mut *connector).start().unwrap();
+    let microg = InstalledPackage {
+        version_code: 252432036,
+        version_name: "0.3.18.252432".into(),
+        signer_sha256: vec![(0..32)
+            .map(|i| {
+                u8::from_str_radix(
+                    &crate::alt_stores::MICROG_CERTIFICATE_SHA256[i * 2..i * 2 + 2],
+                    16,
+                )
+                .unwrap()
+            })
+            .collect()],
+    };
+    androids
+        .of(&user)
+        .unwrap()
+        .other_packages
+        .lock()
+        .unwrap()
+        .push((crate::alt_stores::PLAY_SERVICES_PACKAGE.into(), microg));
+    match connect(&mut *connector).install_gapps(&mut |_| {}) {
+        Err(ClientError::Service { code, detail }) => {
+            assert_eq!(code, ErrorCode::InstallRefused);
+            assert!(detail.contains("microG is installed"), "{detail}");
+        }
+        other => panic!("expected Google Play to be refused beside microG, got {other:?}"),
+    }
+    assert!(asked.lock().unwrap().is_empty(), "nothing was downloaded");
     assert_eq!(store.gapps(&user).unwrap(), None);
     assert!(disks(&user).unwrap().contents().is_empty());
 }
@@ -4720,6 +5484,8 @@ pub fn android16_install_from_before_is_mended(make: MakeLocal<'_>, scratch: &st
     let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
     let asked = lite.asked();
     let offline = lite.offline();
+    let changed = crate::queue::Bell::new();
+    lite.ring_when_asked(&changed);
     let work = scratch.join(format!("dsa-conformance-gapps-mend-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     // What an earlier DSA kept once the image was made (the Android 16 build, and in a
@@ -4740,6 +5506,7 @@ pub fn android16_install_from_before_is_mended(make: MakeLocal<'_>, scratch: &st
         .with_gapps(gapps::Source::new(Arc::new(lite), &work).with_project(FAKE_PROJECT))
         .with_gapps_retry(Duration::from_millis(200))
         .with_addon_disks(disks.clone());
+    service.ring_on_gapps_rebuild(&changed);
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
 
@@ -4758,7 +5525,7 @@ pub fn android16_install_from_before_is_mended(make: MakeLocal<'_>, scratch: &st
     offline.store(true, Ordering::SeqCst);
     client.start().unwrap();
     assert!(
-        eventually(|| asked.lock().unwrap().len() >= 2),
+        eventually(&changed, || asked.lock().unwrap().len() >= 2),
         "the boot did not try to make the image again"
     );
     assert_eq!(disk.image(Addon::Gapps), Some(old.clone()));
@@ -4775,7 +5542,7 @@ pub fn android16_install_from_before_is_mended(make: MakeLocal<'_>, scratch: &st
     // services from the Android 17 build, without the user removing anything.
     offline.store(false, Ordering::SeqCst);
     assert!(
-        eventually(|| store
+        eventually(&changed, || store
             .gapps(&user)
             .unwrap()
             .is_some_and(|package| package.services.is_some())),
@@ -4803,7 +5570,7 @@ pub fn android16_install_from_before_is_mended(make: MakeLocal<'_>, scratch: &st
     // is made: nothing stays.
     assert_eq!(services_downloads(&asked), 1);
     assert!(
-        eventually(|| files_under(&work).is_empty()),
+        eventually(&changed, || files_under(&work).is_empty()),
         "{:?}",
         files_under(&work)
     );
@@ -4826,14 +5593,12 @@ pub fn android16_mending_holds_up_no_other_change(make: MakeLocal<'_>, scratch: 
     store.set_gapps(&user, Some(&before)).unwrap();
     let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
     let asked = lite.asked();
+    let changed = crate::queue::Bell::new();
+    lite.ring_when_asked(&changed);
     let held = lite.services_download();
     held.close();
     // However the test ends, the download is let go in the end.
-    let release = Arc::clone(&held);
-    let _release = thread::spawn(move || {
-        thread::sleep(Duration::from_secs(30));
-        release.open();
-    });
+    let _release = OpenAtEnd(Arc::clone(&held));
     let work = scratch.join(format!("dsa-conformance-gapps-held-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     let disks = gapps_disks("held", scratch);
@@ -4845,11 +5610,12 @@ pub fn android16_mending_holds_up_no_other_change(make: MakeLocal<'_>, scratch: 
         .with_settings(store.clone(), facts())
         .with_gapps(gapps::Source::new(Arc::new(lite), &work).with_project(FAKE_PROJECT))
         .with_addon_disks(disks.clone());
+    service.ring_on_gapps_rebuild(&changed);
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     client.start().unwrap();
     assert!(
-        eventually(|| held.reached()),
+        eventually(&changed, || held.reached()),
         "the boot did not start making the image again"
     );
 
@@ -4868,7 +5634,7 @@ pub fn android16_mending_holds_up_no_other_change(make: MakeLocal<'_>, scratch: 
     // either build stays.
     held.open();
     assert!(
-        eventually(|| files_under(&work).is_empty()),
+        eventually(&changed, || files_under(&work).is_empty()),
         "{:?}",
         files_under(&work)
     );
@@ -4920,9 +5686,11 @@ pub fn addon_images_left_on_android_move_to_the_addon_disk(
     assert!(gapps::bootconfig_for(&*store, &user, &[])
         .ends_with("androidboot.dsa.gapps_image = \"data\"\n"));
 
+    let changed = crate::queue::Bell::new();
+    android.ring_when_told(&changed);
     connect(&mut *connector).start().unwrap();
     assert!(
-        eventually(|| android.gapps_image.lock().unwrap().is_none()
+        eventually(&changed, || android.gapps_image.lock().unwrap().is_none()
             && android.arm_image.lock().unwrap().is_none()),
         "the images stayed on Android's disk"
     );
@@ -5828,10 +6596,9 @@ pub fn print_document_in_shared_memory_crosses_without_pieces(make: MakeLocal<'_
     assert_eq!(*android.print_releases.lock().unwrap(), vec![(5, 2)]);
     // The watch ends: the service releases what it gave, a second time changing nothing.
     drop(watch);
-    let deadline = std::time::Instant::now() + WAIT;
-    while android.print_releases.lock().unwrap().len() < 2 && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    android.wait_until(WAIT, |android| {
+        (android.print_releases.lock().unwrap().len() >= 2).then_some(())
+    });
     assert_eq!(
         *android.print_releases.lock().unwrap(),
         vec![(5, 2), (5, 2)]
@@ -6629,6 +7396,157 @@ pub fn widget_stacks_round_trip(make: MakeLocal<'_>) {
         .0
         .iter()
         .all(|w| w.placement.stack.is_none() && is_drawn(&w.placement)));
+}
+
+/// What another request does at the moment a placement in a widget stack is kept.
+type ReadWhileStacking = Box<dyn FnOnce() + Send>;
+
+/// Placements kept in memory that, the first time a write keeps a widget in a stack, let
+/// another request run before the writing request goes on. That is the moment a client's
+/// watch of the widgets, or any request that reads them, can come between the placements one
+/// stack change keeps.
+struct HoldsAtStacking {
+    kept: crate::widgets::MemoryWidgetPlacements,
+    meanwhile: Mutex<Option<ReadWhileStacking>>,
+}
+
+impl HoldsAtStacking {
+    fn after_write(&self, stacked: bool) {
+        if !stacked {
+            return;
+        }
+        let meanwhile = self.meanwhile.lock().unwrap().take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
+    }
+}
+
+impl crate::widgets::WidgetPlacements for HoldsAtStacking {
+    fn all(&self, user: &str) -> Result<std::collections::BTreeMap<i32, Placement>, String> {
+        self.kept.all(user)
+    }
+    fn set(&self, user: &str, widget_id: i32, placement: Placement) -> Result<(), String> {
+        self.kept.set(user, widget_id, placement)?;
+        self.after_write(placement.stack.is_some());
+        Ok(())
+    }
+    fn remove(&self, user: &str, widget_id: i32) -> Result<(), String> {
+        self.kept.remove(user, widget_id)
+    }
+    fn set_new(
+        &self,
+        user: &str,
+        widget_id: i32,
+        placement: Placement,
+    ) -> Result<Placement, String> {
+        self.kept.set_new(user, widget_id, placement)
+    }
+    fn update(
+        &self,
+        user: &str,
+        change: &mut dyn FnMut(
+            &std::collections::BTreeMap<i32, Placement>,
+        ) -> crate::widgets::PlacementChanges,
+    ) -> Result<std::collections::BTreeMap<i32, Placement>, String> {
+        let mut stacked = false;
+        let kept = self.kept.update(user, &mut |all| {
+            let changes = change(all);
+            stacked = changes
+                .values()
+                .any(|placement| placement.is_some_and(|p| p.stack.is_some()));
+            changes
+        })?;
+        self.after_write(stacked);
+        Ok(kept)
+    }
+}
+
+/// A widget added to a stack: a request that reads the widgets while the service keeps the
+/// stack sees it whole, never one widget alone in it, so reading does not take the stack apart;
+/// and the watch hears the widget the stack hid placed in the stack. It holds the service at
+/// the point where the watch's own read raced the stack being kept, so it fails every run
+/// rather than some.
+pub fn widget_stack_is_read_whole(make: MakeLocal<'_>) {
+    use crate::widget_stacks::is_drawn;
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let store = Arc::new(HoldsAtStacking {
+        kept: crate::widgets::MemoryWidgetPlacements::default(),
+        meanwhile: Mutex::new(None),
+    });
+    let _service = RunningService::start_service(
+        listener,
+        HostApiService::new(androids.clone(), "test service").with_widget_placements(store.clone()),
+    );
+    let mut client = connect(&mut *connector);
+    client.start().unwrap();
+    androids
+        .of(&user)
+        .unwrap()
+        .widget_offer
+        .lock()
+        .unwrap()
+        .push(sample_widget_provider());
+    let clock = client
+        .add_widget("com.example.clock/.ClockWidget", WAIT)
+        .unwrap();
+    let mut watch = connect(&mut *connector).watch_widgets().unwrap();
+    let seen = Arc::new(Mutex::new(None));
+    let seen_by_reader = seen.clone();
+    *store.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        let read = connect(&mut *connector).widgets().unwrap().0;
+        *seen_by_reader.lock().unwrap() = Some(read);
+    }));
+    let second = client
+        .add_widget_to_stack("com.example.clock/.ClockWidget", clock.widget_id, WAIT)
+        .unwrap();
+    let slot = second
+        .placement
+        .stack
+        .expect("the new widget joins a stack");
+    let stacks = |widgets: &[Widget]| -> Vec<(i32, Option<u32>)> {
+        widgets
+            .iter()
+            .map(|w| (w.widget_id, w.placement.stack.map(|s| s.id)))
+            .collect()
+    };
+    let whole = vec![
+        (clock.widget_id, Some(slot.id)),
+        (second.widget_id, Some(slot.id)),
+    ];
+    let read_meanwhile = seen
+        .lock()
+        .unwrap()
+        .take()
+        .expect("another request read the widgets while the stack was kept");
+    assert_eq!(
+        stacks(&read_meanwhile),
+        whole,
+        "a read while the stack is kept sees both widgets in it"
+    );
+    assert_eq!(
+        stacks(&client.widgets().unwrap().0),
+        whole,
+        "the read did not take the stack apart"
+    );
+    // The watch hears every change in order: the first time it hears of the clock is when the
+    // stack hid it.
+    let heard = loop {
+        match watch.next(WAIT).unwrap() {
+            Some(WidgetEvent::Placed(widget)) if widget.widget_id == clock.widget_id => {
+                break widget
+            }
+            Some(_) => {}
+            None => panic!("the watch heard nothing of the clock"),
+        }
+    };
+    assert_eq!(
+        heard.placement.stack.map(|s| s.id),
+        Some(slot.id),
+        "the watch hears the clock join the stack"
+    );
+    assert!(!is_drawn(&heard.placement));
 }
 
 pub fn widget_pointer_reaches_the_caller(make: MakeLocal<'_>) {

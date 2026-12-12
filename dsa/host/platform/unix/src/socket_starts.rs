@@ -1,13 +1,14 @@
 //! What tells a client of the local API that the service has begun listening on its socket:
 //! the socket appearing in its folder, which the kernel reports (inotify on Linux, a kqueue
 //! vnode filter on the folder on macOS). A service binds its socket anew each time it starts,
-//! after removing one an earlier run left, so the name is created again with every start.
+//! under a name of its own, and renames it into place once it listens, over one an earlier run
+//! left ([`crate::socket::UnixLocalListener::bind`]): the name appears again with every start,
+//! and a client it wakes is never refused because the socket does not listen yet.
 //!
 //! While the socket's folder does not exist yet, the nearest folder above it that does is
 //! watched instead, for the next folder on the way being made; the next try then arms on the
 //! folder below it.
 
-use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -18,6 +19,7 @@ use dsa_host_core::follower::ServiceStarts;
 use dsa_transport::stream::Readiness;
 use dsa_transport::Stop;
 
+use crate::paths::c_path;
 use crate::wake::ListenWake;
 
 /// Waits for the socket at `path` to be created: a [`ServiceStarts`] for the local API's
@@ -68,11 +70,6 @@ fn nearest_existing(path: &Path) -> Option<(PathBuf, Vec<u8>)> {
         child = parent;
     }
     None
-}
-
-fn c_path(path: &Path) -> io::Result<CString> {
-    CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path with a NUL"))
 }
 
 #[cfg(target_os = "linux")]

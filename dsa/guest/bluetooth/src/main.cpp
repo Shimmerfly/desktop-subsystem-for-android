@@ -20,6 +20,7 @@
 #include "log.h"
 
 using namespace dsa::bluetooth;
+using dsa::guest::ChannelClient;
 
 int main() {
     signal(SIGPIPE, SIG_IGN);

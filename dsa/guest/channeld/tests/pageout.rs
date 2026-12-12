@@ -163,6 +163,23 @@ fn nfr2_the_foreground_app_and_a_process_with_a_window_are_never_paged_out() {
 }
 
 #[test]
+fn nfr1_the_pageouts_due_together_are_one_batch() {
+    let mut pageout = Pageout::new(PageoutPolicy::default());
+    let other = ProcessSample {
+        pid: 800,
+        name: "org.example.notes".into(),
+        ..gms(1, 20)
+    };
+    let all = [gms(1, 30), other];
+    pageout.look(secs(0), &all, &no_windows());
+    // Both fall due at once and go out one a look: the batch is over with the last of them.
+    assert_eq!(pageout.look(secs(6), &all, &no_windows()).len(), 1);
+    assert!(!pageout.batch_over(secs(6)));
+    assert_eq!(pageout.look(secs(8), &all, &no_windows()).len(), 1);
+    assert!(pageout.batch_over(secs(8)));
+}
+
+#[test]
 fn nfr2_google_play_services_is_known_by_its_process_names() {
     for name in [
         "com.google.android.gms",
@@ -272,9 +289,12 @@ fn nfr1_resident_services_are_paged_out_after_they_wake_like_google_play_service
         exiting: false,
     };
     assert_eq!(skip_reason(&due[0], &quiet), None);
+    // The next look reads the media provider as the pageout left it, 3 MiB, with no CPU used
+    // since; its pre-pageout 12 MiB would read as all 9 MiB come back.
+    let after = [ext(1, 10), media(1, 3), network(1, 11)];
     assert_eq!(
         pageout
-            .look(secs(8), &all, &no_windows())
+            .look(secs(8), &after, &no_windows())
             .iter()
             .map(|t| t.pid)
             .collect::<Vec<_>>(),
@@ -288,6 +308,7 @@ fn nfr1_resident_services_are_paged_out_after_they_wake_like_google_play_service
     // minutes; one that reads it all back waits longer (see the test of Play services below).
     let woke = [ext(1, 10), media(2, 10), network(1, 11)];
     pageout.look(secs(20), &woke, &no_windows());
+    assert_eq!(pageout.interval(1160), Some(policy.resident_min_interval));
     let between = pageout.look(secs(60), &woke, &no_windows());
     assert!(between.iter().all(|t| t.pid != 1160), "{between:?}");
     let later = pageout.look(secs(6) + policy.resident_min_interval, &woke, &no_windows());
@@ -737,7 +758,7 @@ impl Wakes for FakeKernel {
                 Step::Elapse(at) => {
                     assert!(timeout.is_some(), "the wait had no limit, so no time is up");
                     *self.now.borrow_mut() = at;
-                    return Some(Wake::Any);
+                    return Some(Wake::Due);
                 }
                 Step::Stall(at, group, stall_us) => {
                     *self.now.borrow_mut() = at;
@@ -802,7 +823,7 @@ fn run(kernel: &mut FakeKernel) -> (Vec<Read>, Vec<(Duration, u64)>) {
                     .collect();
                 pageout.ran(now, &ran, &no_windows());
             }
-            Wake::Any => {
+            Wake::Any | Wake::Due => {
                 reads.push(Read::All(now));
                 for target in pageout.look(now, &[gms_at(now)], &no_windows()) {
                     paged.push((now, target.grown_kb));
@@ -928,4 +949,24 @@ fn nfr3_a_group_gone_before_its_trigger_is_armed_is_no_failure_and_a_refusal_is_
     });
     let why = refused.appeared(GMS_GROUP, 700).unwrap_err();
     assert!(why.contains("cpu.pressure"), "{why}");
+}
+
+#[test]
+fn nfr1_what_a_pageout_took_is_said_whatever_the_process_took_meanwhile() {
+    let before = Status {
+        rss_anon_kb: 60 * 1024,
+        swap_kb: 10 * 1024,
+        ..Status::default()
+    };
+    let after = |rss_anon_kb, swap_kb| Status {
+        rss_anon_kb,
+        swap_kb,
+        ..before
+    };
+    // 45 MiB went to swap, and the process took 50 for itself.
+    assert_eq!(before.paged_out_kb(&after(65 * 1024, 55 * 1024)), 45 * 1024);
+    assert_eq!(before.paged_out_kb(&after(15 * 1024, 55 * 1024)), 45 * 1024);
+    // It read some of it back.
+    assert_eq!(before.paged_out_kb(&after(15 * 1024, 40 * 1024)), 45 * 1024);
+    assert_eq!(before.paged_out_kb(&before), 0);
 }

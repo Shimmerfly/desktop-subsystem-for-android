@@ -960,6 +960,12 @@ fn fr26_bluetooth_stack_stop_lets_go_of_its_connections() {
 
 #[test]
 fn nfr5_bluetooth_bad_requests_fail_alone() {
+    fn gatt_result(id: u32) -> impl Fn(&Body) -> Option<control::BluetoothGattResult> {
+        move |body| match body {
+            Body::BluetoothGattResult(r) if r.request_id == id => Some(r.clone()),
+            _ => None,
+        }
+    }
     let fake = Fake::default();
     let (mut bridge, mut seen) = running(&fake);
     // A link the host never opened, a handle outside the table, a value too long.
@@ -970,6 +976,10 @@ fn nfr5_bluetooth_bad_requests_fail_alone() {
             handle: 3,
         })),
     );
+    // Its answer is taken before the connection is made: waiting for the connection passes
+    // over, and lets go of, every other message the bridge says.
+    let result = until(&mut bridge, &mut seen, gatt_result(1));
+    assert_ne!(result.outcome, control::BluetoothOutcome::Ok as i32);
     let connected = connect(
         &mut bridge,
         &mut seen,
@@ -1001,11 +1011,8 @@ fn nfr5_bluetooth_bad_requests_fail_alone() {
             wait: false,
         })),
     );
-    for id in 1..=3 {
-        let result = until(&mut bridge, &mut seen, |body| match body {
-            Body::BluetoothGattResult(r) if r.request_id == id => Some(r.clone()),
-            _ => None,
-        });
+    for id in 2..=3 {
+        let result = until(&mut bridge, &mut seen, gatt_result(id));
         assert_ne!(result.outcome, control::BluetoothOutcome::Ok as i32);
     }
     let no_transport = until(&mut bridge, &mut seen, |body| match body {
@@ -1585,10 +1592,12 @@ fn fr26_bluetooth_advertising_data_reads_as_scanners_read_it() {
     let wide = Uuid::parse("6e400001-b5a3-f393-e0a9-e50e24dcca9e").unwrap();
     let mut data = vec![2, 0x01, 0x06, 5, 0x03, 0x0f, 0x18, 0x0d, 0x18, 17, 0x07];
     data.extend(wide.0.iter().rev());
-    data.extend([3, 0xff, 0x4c]);
+    // Manufacturer data that is whole: the type and a company identifier of two bytes.
+    data.extend([3, 0xff, 0x4c, 0x00]);
     let sections = ad_sections(&data);
     assert_eq!(sections.len(), 4);
     assert_eq!(sections[0], (0x01, vec![0x06]));
+    assert_eq!(sections[3], (0xff, vec![0x4c, 0x00]));
     assert_eq!(
         advertised_services(&sections),
         vec![Uuid::from_short(0x180f), Uuid::from_short(0x180d), wide]

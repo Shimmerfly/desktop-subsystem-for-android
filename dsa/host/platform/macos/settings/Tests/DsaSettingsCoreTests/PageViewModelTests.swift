@@ -323,6 +323,54 @@ final class PageViewModelTests: XCTestCase {
         XCTAssertEqual(apps.rows.first?.belowTitleBar, true)
     }
 
+    func test_fr30_the_title_bar_contract_switch_is_read_and_changed() async {
+        let cli = FakeCli()
+        cli.answer("apps list --json", #"{"apps":[\#(app)]}"#)
+        // The notes app stands for an app on DSA's built-in list (Firefox, in DSA itself).
+        cli.answer("app-window --json",
+                   #"{"apps":[],"title_bar_contract_by_default":["org.example.notes",""]}"#)
+        cli.answer("app-window org.example.notes --fixed-size on --start-size auto --dpi-scaling auto --fullscreen default --immersive default --json",
+                   #"{"apps":[{"package":"org.example.notes","fixed_size":true,"start_size":null,"title_bar_contract":true}]}"#)
+        cli.answer("app-window org.example.notes --title-bar-contract off --json",
+                   #"{"apps":[{"package":"org.example.notes","fixed_size":true,"start_size":null,"title_bar_contract":false}]}"#)
+        let apps = AppsViewModel(service: AppsService(cli: cli), text: KeyText())
+        await apps.refresh()
+        await apps.loadWindowSettings()
+        XCTAssertNil(apps.error)
+        // An app on DSA's list, with no choice of the user's, shows as on.
+        XCTAssertEqual(apps.titleBarContractByDefault, ["org.example.notes"])
+        XCTAssertEqual(apps.rows.first?.titleBarContract, true)
+
+        // Changing another window setting never sends the switch, so the app keeps following the list.
+        await apps.setResizable("org.example.notes", false)
+        XCTAssertNil(apps.error)
+        XCTAssertFalse(cli.calls.contains { $0.contains("--title-bar-contract") })
+        XCTAssertEqual(apps.rows.first?.titleBarContract, true)
+
+        // The user's choice wins over the list, and the app's other settings stay.
+        await apps.setTitleBarContract("org.example.notes", false)
+        XCTAssertNil(apps.error)
+        XCTAssertTrue(cli.called("app-window org.example.notes --title-bar-contract off --json"))
+        XCTAssertEqual(apps.message, "Apps_WindowChanged")
+        XCTAssertEqual(apps.rows.first?.titleBarContract, false)
+        XCTAssertEqual(apps.rows.first?.resizable, false)
+        // Choosing what the app has already sends nothing.
+        let calls = cli.calls.count
+        await apps.setTitleBarContract("org.example.notes", false)
+        XCTAssertEqual(cli.calls.count, calls)
+    }
+
+    func test_fr30_a_dsa_that_names_no_title_bar_contract_list_lets_no_app_draw_in_the_title_bar() async {
+        let cli = FakeCli()
+        cli.answer("apps list --json", #"{"apps":[\#(app)]}"#)
+        cli.answer("app-window --json", #"{"apps":[]}"#)
+        let apps = AppsViewModel(service: AppsService(cli: cli), text: KeyText())
+        await apps.refresh()
+        await apps.loadWindowSettings()
+        XCTAssertNil(apps.error)
+        XCTAssertEqual(apps.rows.first?.titleBarContract, false)
+    }
+
     func test_fr4_dpi_scaling_words_are_the_ones_dsa_takes() {
         XCTAssertEqual(DpiScaling.allCases.map(\.rawValue), ["auto", "app", "system", "system-forced"])
         XCTAssertEqual(DpiScaling.read(nil), .auto)

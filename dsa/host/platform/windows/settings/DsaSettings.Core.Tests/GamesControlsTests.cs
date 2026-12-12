@@ -183,6 +183,58 @@ public class GamesControlsTests
     }
 
     [Fact]
+    public async Task Fr44_an_import_that_left_out_controls_without_a_key_says_how_many()
+    {
+        var cli = Cli()
+            .Answer("keymap import D:/maps/old.json --json",
+                "{\"maps\":[" + Map("com.example.chess", true) + "],\"left_out\":2}")
+            .Answer("keymap import D:/maps/chess.json --json",
+                "{\"maps\":[" + Map("com.example.chess", true) + "],\"left_out\":0}");
+        var vm = new GamesViewModel(new DsaService(cli), new KeyText());
+        await vm.RefreshControlsAsync();
+        Assert.False(vm.HasKeyMapNotice);
+        await vm.ImportKeyMapAsync("D:/maps/old.json");
+        Assert.False(vm.HasError);
+        Assert.True(vm.HasKeyMapNotice);
+        Assert.Equal("left out 2", vm.KeyMapNotice);
+        Assert.True(vm.KeyMaps[0].On);
+        // The next import that leaves out nothing takes the notice away.
+        await vm.ImportKeyMapAsync("D:/maps/chess.json");
+        Assert.False(vm.HasKeyMapNotice);
+    }
+
+    [Fact]
+    public async Task Fr44_a_mouse_view_is_listed_with_its_shortcut_and_sensitivity()
+    {
+        var map = "{\"package\":\"com.example.shooter\",\"label\":\"Shooter\",\"icon_png\":\"\",\"on\":true," +
+            "\"controls\":[{\"kind\":\"tap\",\"label\":\"Space\"}," +
+            "{\"kind\":\"mouse-view\",\"label\":\"Ctrl+Shift+M\",\"sensitivity\":1.5}]}";
+        var cli = new FakeCli()
+            .Answer("gamepads list --json", Pads(true))
+            .Answer("keymap list --json", Maps(map));
+        var vm = new GamesViewModel(new DsaService(cli), new KeyText());
+        await vm.RefreshControlsAsync();
+        var row = Assert.Single(vm.KeyMaps);
+        Assert.Equal("2 controls: Space, mouse view Ctrl+Shift+M x1.5", row.Detail);
+    }
+
+    [Fact]
+    public async Task Fr44_a_left_button_control_says_it_works_with_the_mouse_view()
+    {
+        var map = "{\"package\":\"com.example.shooter\",\"label\":\"Shooter\",\"icon_png\":\"\",\"on\":true," +
+            "\"controls\":[{\"kind\":\"repeat\",\"label\":\"LMB\",\"mouse_button\":1}," +
+            "{\"kind\":\"tap\",\"label\":\"RMB\",\"mouse_button\":2}," +
+            "{\"kind\":\"mouse-view\",\"label\":\"Ctrl+Shift+M\",\"sensitivity\":1}]}";
+        var cli = new FakeCli()
+            .Answer("gamepads list --json", Pads(true))
+            .Answer("keymap list --json", Maps(map));
+        var vm = new GamesViewModel(new DsaService(cli), new KeyText());
+        await vm.RefreshControlsAsync();
+        var row = Assert.Single(vm.KeyMaps);
+        Assert.Equal("3 controls: LMB with the mouse view, RMB, mouse view Ctrl+Shift+M x1", row.Detail);
+    }
+
+    [Fact]
     public async Task Fr44_a_refused_import_shows_why()
     {
         var cli = Cli().Fail("keymap import C:\\bad.json --json", "dsa: this is not a DSA key map file");

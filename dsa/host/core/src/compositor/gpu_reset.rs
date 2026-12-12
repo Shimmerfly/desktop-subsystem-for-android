@@ -239,6 +239,8 @@ impl GpuResetWindows {
         match self.task_of(window) {
             Some(task_id) => Report::Task(with_task_id(report, task_id)),
             None => match report {
+                // The answer to a key press names the press, not the task: it is never lost.
+                FromHost::KeysAnswered { .. } => Report::Task(report),
                 FromHost::Closed { .. } => {
                     self.forget_window(window);
                     Report::CloseKept(WindowChange::Close { task_id: window })
@@ -337,6 +339,15 @@ impl GpuResetWindows {
                 width,
                 height,
             },
+            WindowChange::Turn {
+                task_id,
+                width,
+                height,
+            } => WindowChange::Turn {
+                task_id: window(task_id),
+                width,
+                height,
+            },
             WindowChange::Close { task_id } => WindowChange::Close {
                 task_id: window(task_id),
             },
@@ -363,6 +374,21 @@ impl GpuResetWindows {
                 task_id: window(task_id),
                 editor,
             },
+            WindowChange::PointerCapture { task_id, captured } => WindowChange::PointerCapture {
+                task_id: window(task_id),
+                captured,
+            },
+            WindowChange::Keys {
+                task_id,
+                key_codes,
+                down,
+                press_id,
+            } => WindowChange::Keys {
+                task_id: window(task_id),
+                key_codes,
+                down,
+                press_id,
+            },
             WindowChange::CaptionTone { task_id, tone } => WindowChange::CaptionTone {
                 task_id: window(task_id),
                 tone,
@@ -383,11 +409,13 @@ impl GpuResetWindows {
                 app_drawn,
                 interactive,
                 below,
+                forced,
             } => WindowChange::CaptionMode {
                 task_id: window(task_id),
                 app_drawn,
                 interactive,
                 below,
+                forced,
             },
             WindowChange::CaptionBack { task_id, back } => WindowChange::CaptionBack {
                 task_id: window(task_id),
@@ -428,9 +456,21 @@ fn with_task_id(report: FromHost, task_id: i32) -> FromHost {
         FromHost::Dragging { dragging, .. } => FromHost::Dragging { task_id, dragging },
         FromHost::Shown { shown, .. } => FromHost::Shown { task_id, shown },
         FromHost::Held { held, .. } => FromHost::Held { task_id, held },
+        FromHost::Room { width, height, .. } => FromHost::Room {
+            task_id,
+            width,
+            height,
+        },
         FromHost::Caption { band, .. } => FromHost::Caption { task_id, band },
         FromHost::MenuChosen { action, .. } => FromHost::MenuChosen { task_id, action },
         FromHost::MediaButton { button, .. } => FromHost::MediaButton { task_id, button },
+        FromHost::KeysAnswered {
+            press_id, outcome, ..
+        } => FromHost::KeysAnswered {
+            task_id,
+            press_id,
+            outcome,
+        },
     }
 }
 

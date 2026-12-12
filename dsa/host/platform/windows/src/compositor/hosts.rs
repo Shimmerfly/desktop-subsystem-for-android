@@ -142,6 +142,9 @@ pub enum ManagerEvent {
     /// A window on the desktop moved, changed or went, so which task windows are covered may
     /// have changed.
     CoversChanged,
+    /// A monitor came or went, or a monitor's scale changed, so the title bar band a task
+    /// draws under at each density may have changed.
+    MonitorsChanged,
     /// The process of `package`'s window program has ended, after its connection did.
     ProgramExited { package: String },
 }
@@ -164,6 +167,11 @@ impl ManagerWake {
     /// A wake that sends [`ManagerEvent::CoversChanged`].
     pub fn covers(events: &Sender<ManagerEvent>) -> ManagerWake {
         ManagerWake::new(events, || ManagerEvent::CoversChanged)
+    }
+
+    /// A wake that sends [`ManagerEvent::MonitorsChanged`].
+    pub fn monitors(events: &Sender<ManagerEvent>) -> ManagerWake {
+        ManagerWake::new(events, || ManagerEvent::MonitorsChanged)
     }
 
     fn new(events: &Sender<ManagerEvent>, event: fn() -> ManagerEvent) -> ManagerWake {
@@ -190,6 +198,21 @@ impl ManagerWake {
     pub fn callback(&self) -> Arc<dyn Fn() + Send + Sync> {
         let wake = self.clone();
         Arc::new(move || wake.ring())
+    }
+}
+
+/// The wake of the running manager for a change of the monitors. Windows announces one to the
+/// system settings' hidden windows (`WM_DISPLAYCHANGE`, and `WM_DPICHANGED` to the hidden window
+/// on the monitor whose scale changed), which ring it ([`monitors_changed`]).
+static MONITORS_WAKE: Mutex<Option<ManagerWake>> = Mutex::new(None);
+
+/// Tells the window manager that the monitors may have changed: one came or went, or one's
+/// scale changed. Called on the thread of the hidden window that heard Windows say so.
+pub fn monitors_changed() {
+    if let Ok(wake) = MONITORS_WAKE.lock() {
+        if let Some(wake) = wake.as_ref() {
+            wake.ring();
+        }
     }
 }
 
@@ -247,11 +270,31 @@ fn controllers_reach_changed() {
     }
 }
 
+/// Which icon a window program that was started shows before it is told anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramIcon {
+    /// The app's icon it was started with: its program holds it.
+    AsGiven,
+    /// The one its program was made with before: the program runs already, or its file is
+    /// held, so it could not be made again with the app's icon.
+    Older,
+}
+
 /// Starts each app's window program.
 pub trait HostLauncher: Send {
     /// Starts the window host of `package`, named and drawn as `app` when it is known. The
     /// window host then connects by itself.
     fn start(&mut self, package: &str, app: Option<&AppInfo>) -> Result<(), String>;
+
+    /// [`start`](Self::start), and which icon the program it ran shows. A launcher whose
+    /// programs always hold the app's icon has nothing to add.
+    fn start_showing(
+        &mut self,
+        package: &str,
+        app: Option<&AppInfo>,
+    ) -> Result<ProgramIcon, String> {
+        self.start(package, app).map(|()| ProgramIcon::AsGiven)
+    }
 
     /// The window host of `package` ended, and `app` is the app's name and icon as the guest
     /// last gave them. A program that could not take them while it ran takes them now.
@@ -914,11 +957,13 @@ impl ProgramProcess {
     /// [`Duration::MAX`]); `None` while it runs.
     fn exit_code(&self, wait: Duration) -> Option<u32> {
         let mut code = STILL_ACTIVE;
-        // SAFETY: plain calls on the handle this holds; `code` is a local.
-        let read = unsafe {
-            WaitForSingleObject(self.0, wait.as_millis().min(u32::MAX as u128) as u32);
-            GetExitCodeProcess(self.0, &mut code)
-        };
+        let deadline = crate::stop_event::deadline_after(Some(wait));
+        crate::stop_event::wait_until_deadline(deadline, |millis| {
+            // SAFETY: the handle this holds.
+            unsafe { WaitForSingleObject(self.0, millis) }
+        });
+        // SAFETY: the handle this holds; `code` is a local.
+        let read = unsafe { GetExitCodeProcess(self.0, &mut code) };
         (read != 0 && code != STILL_ACTIVE).then_some(code)
     }
 }
@@ -1060,6 +1105,10 @@ fn serve_host(
 /// that had windows.
 pub type Recovery = Box<dyn Fn(&Stall, Vec<String>) + Send>;
 
+/// Called on the manager's thread when a task window reported its client size: the task, the
+/// size, and the requests that size asks of the guest, before they go to the request thread.
+pub type WindowSized = Arc<dyn Fn(i32, (u32, u32), &[TaskRequest]) + Send + Sync>;
+
 /// What the manager thread is given.
 pub struct ManagerSetup {
     pub events: Receiver<ManagerEvent>,
@@ -1073,6 +1122,13 @@ pub struct ManagerSetup {
     pub logger: Option<Arc<CompositorLogger>>,
     /// Where the manager lists the tasks that have a window, in task ID order.
     pub listing: Arc<Mutex<Vec<i32>>>,
+    /// Rung after each listing, once the frames' routes are set too, for tests that wait on it.
+    pub listed: Arc<dsa_host_core::queue::Bells>,
+    /// Rung after the manager noted a GPU reset, for tests that act once it has.
+    pub gpu_resets_seen: Arc<dsa_host_core::queue::Bells>,
+    /// Told of each client size a task window reported, with the requests it asks of the
+    /// guest, for tests. None in real runs.
+    pub sized: Option<WindowSized>,
     /// Set when the window manager stops; it wakes the manager.
     pub stop: Stop,
     /// Wakes the manager when something its looks read changed: a GPU device, the renderer's
@@ -1080,6 +1136,9 @@ pub struct ManagerSetup {
     pub look: ManagerWake,
     /// Wakes the manager when a window on the desktop moved, changed or went.
     pub covers: ManagerWake,
+    /// Wakes the manager when a monitor came or went or changed its scale
+    /// ([`monitors_changed`]).
+    pub monitors: ManagerWake,
     /// Rung when the manager starts a window program, so a listener that could not take a
     /// connection tries again then ([`accept_hosts`]).
     pub accept_again: Bell,
@@ -1182,6 +1241,12 @@ pub fn manage(setup: ManagerSetup) {
     };
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
     manager.windows.watch_frames(manager.setup.drawn.clone());
+    // The title bar band at each monitor's density, now and whenever Windows says the monitors
+    // changed: a change before the wake was in place was heard by no one.
+    if let Ok(mut wake) = MONITORS_WAKE.lock() {
+        *wake = Some(manager.setup.monitors.clone());
+    }
+    manager.caption_geometry();
     // What changes outside the manager's events wakes it: its own GPU device lost or made, the
     // renderer's, and the stop.
     if let Some(gpu) = &manager.setup.gpu {
@@ -1296,6 +1361,23 @@ impl Manager {
 
     /// Tells the task rules the DPI of the monitor each new task's window opens on, before
     /// they decide its window: the same monitor its window host puts it on.
+    /// Reads the monitors and notes the title bar band a task window shows on each, which the
+    /// guest is told by density so a task's first window has its icon and caption buttons
+    /// where they will be. Read when the manager starts and when Windows says the monitors
+    /// changed, never on a timer.
+    fn caption_geometry(&mut self) {
+        let bands: Vec<_> = crate::window_monitors::desktop_monitors()
+            .into_iter()
+            .map(|monitor| {
+                (
+                    monitor.dpi,
+                    crate::app_window::window::caption_band_at(monitor.dpi),
+                )
+            })
+            .collect();
+        self.windows.set_caption_geometry(bands);
+    }
+
     fn note_opening_monitors(&mut self, events: &[TaskEvent]) {
         let mut monitors = None;
         let apps = crate::paths::UserRoot::current().map(|root| root.apps());
@@ -1358,6 +1440,11 @@ impl Manager {
             ManagerEvent::Task(event) => {
                 if let TaskEvent::App(app) = &*event {
                     let actions = self.hosts.app(app, now);
+                    self.carry_out(actions);
+                }
+                // An app opened again opens its windows that never showed.
+                if let TaskEvent::Launched { package_name } = &*event {
+                    let actions = self.hosts.launched(package_name);
                     self.carry_out(actions);
                 }
                 self.note_opening_monitors(std::slice::from_ref(&*event));
@@ -1423,6 +1510,12 @@ impl Manager {
             ManagerEvent::CoversChanged => {
                 self.setup.covers.taken();
                 self.covers_changed = true;
+            }
+            ManagerEvent::MonitorsChanged => {
+                self.setup.monitors.taken();
+                self.caption_geometry();
+                let requests = self.windows.reconfigures(now);
+                self.request(requests);
             }
             ManagerEvent::ProgramExited { package } => {
                 // Only once no window program of the app runs: a new one holds the file now.
@@ -1537,6 +1630,9 @@ impl Manager {
                     "",
                 );
                 let requests = self.windows.window_resized(task_id, (width, height), now);
+                if let Some(sized) = &self.setup.sized {
+                    sized(task_id, (width, height), &requests);
+                }
                 self.request(requests);
             }
             FromHost::Dpi { task_id, dpi } => {
@@ -1577,6 +1673,13 @@ impl Manager {
                 ));
                 self.windows.window_held(task_id, held);
             }
+            // How large the window may turn on its monitor, for the size Android is told in
+            // advance for an activity of the other orientation.
+            FromHost::Room {
+                task_id,
+                width,
+                height,
+            } => self.windows.window_room(task_id, (width, height)),
             FromHost::MenuChosen { task_id, action } => {
                 let window = self.resets.window_of(task_id);
                 match self.hosts.menu_chosen(window, action) {
@@ -1589,6 +1692,10 @@ impl Manager {
                     None => {}
                 }
             }
+            // How a window took the keys of `dsa key`: the service answers the press.
+            FromHost::KeysAnswered {
+                press_id, outcome, ..
+            } => self.request(vec![TaskRequest::AnswerKeys { press_id, outcome }]),
             FromHost::MediaButton { task_id, button } => {
                 let window = self.resets.window_of(task_id);
                 let Some(pressed) = self.hosts.media_pressed(window, button) else {
@@ -1747,6 +1854,7 @@ impl Manager {
         if reset {
             self.resets.gpu_reset(now);
             self.stall.gpu_reset(now, self.setup.router.frames_shown());
+            self.setup.gpu_resets_seen.ring();
         }
     }
 
@@ -1915,15 +2023,23 @@ impl Manager {
         for action in actions {
             match action {
                 HostAction::Start { package, app } => {
-                    if let Err(why) = self.setup.launcher.start(&package, app.as_deref()) {
-                        self.log(&format!(
-                            "could not start {package}'s window program: {why}"
-                        ));
-                        self.hosts.start_failed(&package);
-                    } else {
-                        // It is about to dial: a listener that could not take a connection
-                        // tries again.
-                        self.setup.accept_again.ring();
+                    match self.setup.launcher.start_showing(&package, app.as_deref()) {
+                        Err(why) => {
+                            self.log(&format!(
+                                "could not start {package}'s window program: {why}"
+                            ));
+                            self.hosts.start_failed(&package);
+                        }
+                        Ok(shows) => {
+                            // Its windows are sent the app's icon when it connects, since its
+                            // program could not take it.
+                            if shows == ProgramIcon::Older {
+                                self.hosts.started_with_older_icon(&package);
+                            }
+                            // It is about to dial: a listener that could not take a
+                            // connection tries again.
+                            self.setup.accept_again.ring();
+                        }
                     }
                 }
                 HostAction::Send { host, message } => {
@@ -1963,9 +2079,12 @@ impl Manager {
                         | ToHost::AppIcon { .. }
                         | ToHost::AppMedia { .. }
                         | ToHost::Resize { .. }
+                        | ToHost::Turn { .. }
                         | ToHost::TaskSize { .. }
                         | ToHost::ImeCursor { .. }
                         | ToHost::ImeEditor { .. }
+                        | ToHost::PointerCapture { .. }
+                        | ToHost::Keys { .. }
                         | ToHost::CaptionTone { .. }
                         | ToHost::CaptionMode { .. }
                         | ToHost::CaptionBack { .. }
@@ -2005,6 +2124,18 @@ impl Manager {
                         keep
                     });
                 }
+                HostAction::Reopen { window } => {
+                    // A window kept through a GPU reset waits for its app's next task instead.
+                    let Some(task_id) = self.resets.task_of(window) else {
+                        continue;
+                    };
+                    self.log(&format!(
+                        "task {task_id}'s window never showed, as its window program could not \
+                         start; its app was opened again, so the window opens now"
+                    ));
+                    let changes = self.windows.reopen(task_id);
+                    self.change(changes, Instant::now());
+                }
             }
         }
     }
@@ -2012,6 +2143,10 @@ impl Manager {
     /// Tells the frame router which display goes to which window, lists the windows, and
     /// tells the guest when whether any window is shown changed, so it can sleep or wake.
     fn publish(&mut self) {
+        // A press of `dsa key` that no window can take is answered so.
+        let mut answers = self.windows.take_key_answers();
+        answers.extend(self.hosts.take_key_answers());
+        self.request(answers);
         let windows = self.windows.windows();
         if let Some(request) = self.shown.update_tasks(&windows) {
             self.request(vec![request]);
@@ -2064,6 +2199,7 @@ impl Manager {
             .collect();
         self.setup.router.set_routes(routes);
         *self.setup.listing.lock().unwrap_or_else(|e| e.into_inner()) = windows;
+        self.setup.listed.ring();
     }
 }
 

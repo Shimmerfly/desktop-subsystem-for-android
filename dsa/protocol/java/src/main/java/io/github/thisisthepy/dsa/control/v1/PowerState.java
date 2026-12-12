@@ -5,8 +5,9 @@ package io.github.thisisthepy.dsa.control.v1;
 
 /**
  * <pre>
- * Host to guest: the host computer's power, which the agent makes the guest's battery state
- * match. Sent once after the connection opens, when the host knows it, and on each change.
+ * Host to guest: the host computer's power. The guest's health HAL reports it as the battery,
+ * and the agent follows its battery saver. Sent once after the connection opens, when the host
+ * knows it, and on each change.
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.PowerState}
@@ -294,8 +295,9 @@ public  final class PowerState extends
 
   /**
    * <pre>
-   * Host to guest: the host computer's power, which the agent makes the guest's battery state
-   * match. Sent once after the connection opens, when the host knows it, and on each change.
+   * Host to guest: the host computer's power. The guest's health HAL reports it as the battery,
+   * and the agent follows its battery saver. Sent once after the connection opens, when the host
+   * knows it, and on each change.
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.PowerState}

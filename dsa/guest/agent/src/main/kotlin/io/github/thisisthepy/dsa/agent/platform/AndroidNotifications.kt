@@ -249,6 +249,7 @@ class AndroidNotifications(private val context: Context, private val log: Log) :
             clearable = sbn.isClearable,
             whenMillis = notification.`when`,
             actions = notification.actions.orEmpty().map { noticeAction(it) },
+            channelId = notification.channelId.orEmpty(),
         )
     }
 

@@ -504,6 +504,13 @@ mod source {
         }
     }
 
+    impl Default for MacSettingsSource {
+        /// The source of the thread that makes it, as [`MacSettingsSource::new`].
+        fn default() -> MacSettingsSource {
+            MacSettingsSource::new()
+        }
+    }
+
     impl Drop for MacSettingsSource {
         fn drop(&mut self) {
             let observer = Arc::as_ptr(&self.changed) as *const c_void;

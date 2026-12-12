@@ -98,6 +98,7 @@ jobs:
       power: ${{ steps.find.outputs.power }}
       gnss: ${{ steps.find.outputs.gnss }}
       bluetooth: ${{ steps.find.outputs.bluetooth }}
+      channel_link: ${{ steps.find.outputs.channel_link }}
       sensors: ${{ steps.find.outputs.sensors }}
       camera: ${{ steps.find.outputs.camera }}
     permissions:
@@ -137,12 +138,12 @@ jobs:
               echo "$2=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          part 'dsa/(Cargo\.(toml|lock)|deny\.toml|protocol/|host/|guest/(transport|channeld)/)' rust
-          part 'dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/unix|platform/linux|cli)/)' unix
-          part 'dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/(unix|macos)|cli)/|kernel/)' macos
-          part 'dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/unix|platform/linux)/)' linux
+          part 'dsa/(Cargo\.(toml|lock)|deny\.toml|protocol/|host/|guest/(transport|channeld|ext4)/)' rust
+          part 'dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/unix|platform/linux|cli)/)' unix
+          part 'dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/(unix|macos)|cli)/|kernel/)' macos
+          part 'dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/unix|platform/linux)/)' linux
           part 'dsa/(guest/agent|protocol)/|\.github/scripts/gradle/' agent
-          part 'dsa/(Cargo\.(toml|lock)|host/(core|cli)/)|\.github/scripts/apk/' apk
+          part 'dsa/(Cargo\.(toml|lock)|guest/ext4/|host/(core|cli)/)|\.github/scripts/apk/' apk
           part 'dsa/protocol/' protocol
           # The generated protocol code is checked on every push to develop whatever the
           # comparison found: it takes a minute, and stale code breaks every host build.
@@ -155,6 +156,7 @@ jobs:
           part 'dsa/(guest/power|protocol)/' power
           part 'dsa/(guest/gnss|protocol)/' gnss
           part 'dsa/(guest/bluetooth|protocol)/' bluetooth
+          part 'dsa/guest/(channel_link|bluetooth|gnss|power|hwcomposer)/' channel_link
           part 'dsa/(guest/(sensors|device_ports)|protocol)/' sensors
           part 'dsa/(guest/(camera|device_ports)|protocol)/' camera
 
@@ -268,9 +270,14 @@ jobs:
       # the Windows tests ran the macOS stand-in of dsa-app-window, which has no name or
       # icon and opens no window. So this runner's own host is tested with the rest of the
       # workspace, and each other host in a target folder of its own.
+      #
+      # Every test binary runs even after one fails (--no-fail-fast), and every host's run
+      # goes ahead after a failure, so one run reports all the failing tests. Stopping at the
+      # first failure hid later failures for a run each.
       - name: Run the tests
         shell: bash
         run: |
+          failed=0
           case "$RUNNER_OS" in
             Windows) native=dsa-host-windows ;;
             Linux) native=dsa-host-linux ;;
@@ -282,10 +289,11 @@ jobs:
           done
           excluded=()
           for host in "${others[@]}"; do excluded+=(--exclude "$host"); done
-          cargo test --workspace "${excluded[@]}"
+          cargo test --no-fail-fast --workspace "${excluded[@]}" || failed=1
           for host in "${others[@]}"; do
-            cargo test -p "$host" --target-dir "target/other-hosts/$host"
+            cargo test --no-fail-fast -p "$host" --target-dir "target/other-hosts/$host" || failed=1
           done
+          exit "$failed"
 
       # Pictures of the top of a light and a dark app window as the task window draws its
       # title bar, kept with the run.
@@ -657,7 +665,7 @@ jobs:
         working-directory: .
         run: |
           sudo install -d /usr/lib/dsa/bin
-          sudo install -m 0755 .scratch/vm-programs/crosvm .scratch/vm-programs/passt .scratch/vm-programs/libgfxstream_backend.so /usr/lib/dsa/bin/
+          sudo install -m 0755 .scratch/vm-programs/crosvm .scratch/vm-programs/passt /usr/lib/dsa/bin/
           sudo install -m 0644 dsa/host/platform/linux/packaging/apparmor/dsa-vm /etc/apparmor.d/dsa-vm
           sudo apparmor_parser -r -W /etc/apparmor.d/dsa-vm
           /usr/lib/dsa/bin/crosvm version
@@ -798,15 +806,15 @@ jobs:
         run: dsa/protocol/cpp/test.sh
 
   settings-app:
-    name: Test and build the settings app and APK Installer (${{ matrix.os }}, ${{ matrix.rid }})
+    name: Test and build the settings app and APK Installer (${{ matrix.os }}, ${{ matrix.platform }})
     needs: changes
     if: needs.changes.outputs.settings == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, rid: win-x64 }
-          - { os: windows-11-arm, rid: win-arm64 }
+          - { os: windows-latest, platform: x64 }
+          - { os: windows-11-arm, platform: ARM64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -821,17 +829,23 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      # The view models and the reading of dsa's JSON, against a fake dsa.
+      # The view models and the reading of dsa's JSON, against a fake dsa, on the .NET
+      # Framework in Windows that the apps run on. The SDK only builds; the reference
+      # assemblies come from a package.
       - name: Run the view model tests
         run: dotnet test DsaSettings.Core.Tests/DsaSettings.Core.Tests.csproj -c Release
 
-      # The WPF app itself, as the installer publishes it.
-      - name: Build the app
-        run: dotnet publish DsaSettings/DsaSettings.csproj -c Release -r ${{ matrix.rid }} -o ../../../../target/settings-app
-
-      # The APK Installer, into the same folder, as the installer publishes it.
-      - name: Build the APK Installer
-        run: dotnet publish DsaApkInstaller/DsaApkInstaller.csproj -c Release -r ${{ matrix.rid }} -o ../../../../target/settings-app
+      # The WPF apps themselves, as the installer builds them: each one executable with its
+      # libraries merged in, for the runner's processor.
+      - name: Build the app and the APK Installer
+        run: |
+          foreach ($app in 'DsaSettings', 'DsaApkInstaller') {
+            dotnet build "$app/$app.csproj" -c Release -p:Platform=${{ matrix.platform }}
+            if ($LASTEXITCODE -ne 0) { throw "building $app failed" }
+            $built = "../../../../target/settings/$app/bin/${{ matrix.platform }}/Release/net48"
+            $left = Get-ChildItem $built -File | Where-Object { $_.Name -notin @("$app.exe", "$app.exe.config") }
+            if ($left) { throw "$app left files beside its executable: $($left.Name -join ', ')" }
+          }
 
   # The guest HALs' rules on the build machine, each against the generated protobuf-lite
   # codec built with the 3.21 runtime Ubuntu 24.04 ships, and the host's APK reader against
@@ -877,6 +891,10 @@ jobs:
       - name: Test the guest Bluetooth HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.bluetooth == 'true' }}
         run: dsa/guest/bluetooth/test.sh
+
+      - name: Test how the guest HALs reach the control channel daemon
+        if: ${{ !cancelled() && needs.changes.outputs.channel_link == 'true' }}
+        run: dsa/guest/channel_link/test.sh
 
       - name: Test the guest sensors HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.sensors == 'true' }}

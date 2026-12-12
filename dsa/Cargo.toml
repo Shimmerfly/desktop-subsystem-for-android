@@ -7,6 +7,7 @@ members = [
     "protocol/schema",
     "protocol/codegen",
     "protocol/rust",
+    "graphics/host/sys",
     "host/core",
     "host/platform/windows",
     "host/platform/windows/resources",
@@ -15,6 +16,7 @@ members = [
     "host/platform/linux/settings",
     "host/platform/macos",
     "host/cli",
+    "guest/ext4",
     "guest/transport",
     "guest/channeld",
 ]
@@ -29,5 +31,7 @@ publish = false
 dsa-transport = { path = "protocol/transport" }
 dsa-protocol-schema = { path = "protocol/schema" }
 dsa-protocol = { path = "protocol/rust" }
+dsa-ext4 = { path = "guest/ext4" }
 dsa-host-core = { path = "host/core" }
+dsa-gfx-sys = { path = "graphics/host/sys" }
 prost = "0.14"

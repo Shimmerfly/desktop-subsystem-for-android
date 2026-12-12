@@ -15,6 +15,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `make-image.py` | Changes, re-signs and lays out the image |
 | `check-image.py` | Checks a made image |
 | `fstab.dsa` | The guest's mount table on Hyper-V; `make-image.py` makes `fstab.dsa_dax` from it for the host's direct-mapped mode (the logical partitions with `dax=always` and without dm-verity), and `--uncompressed-erofs` builds the read-only partitions uncompressed so that mode maps every file |
+| `dsa-power-off.rc` | Has the kernel shut Android down, /data unmounted, when the host asks it to power the VM off |
 | `dsa-console.rc` | Quiets the serial console once boot completes, so it carries only the kernel's early boot and a panic |
 | `unavailable-features.xml` | Hardware features the VM lacks, withdrawn from the system |
 | `dsa-channeld.rc` | The service that runs the control channel daemon, and the trigger that drops the guest's caches when it asks |
@@ -26,8 +27,8 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-trace.rc` | Turns on main thread timing in every app when the input trace is on |
 | `dsa-arm-translation.rc`, `arm-translation-on.prop`, `arm-translation-off.prop` | Use an ARM translation package (the one the user installed, or the image's default one), only on a boot the host marks (`../arm-translation/README.md`) |
 | `dsa-gapps.rc`, `gapps-on.prop`, `gapps-off.prop` | Lay the Google apps the user installed (`dsa gapps install`) over the app and configuration folders of `/product` and `/system_ext`, only on a boot the host marks |
-| `dsa-app-memory.rc`, `app-trim.sh`, `app-compile.sh` | Run, as the shell, the agent's memory trim and compaction of an app the user cannot see, and its speed compile of an app the user opens, while the guest is idle (`sepolicy/app-memory.cil`) |
-| `sepolicy/` | Policy added to the image: vsock for graphics, the control daemon's domain and binder service, the memory controls (`memory.cil`), the audio module's socket to the host (`audio.cil`), and what the agent needs to force Doze and set the battery (`agent.cil`) |
+| `dsa-app-memory.rc`, `app-trim.sh`, `app-compile.sh` | Run, as the shell, the agent's memory trim and compaction of an app the user cannot see, and take an app an earlier version compiled with `speed` back to `speed-profile`, once (`sepolicy/app-memory.cil`) |
+| `sepolicy/` | Policy added to the image: vsock for graphics, the control daemon's domain and binder service, the memory controls (`memory.cil`), the audio module's socket to the host (`audio.cil`), and what the agent needs to force Doze (`agent.cil`) |
 
 ```
 dsa/guest/image/fetch.sh 17

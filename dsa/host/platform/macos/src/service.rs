@@ -28,7 +28,7 @@ use dsa_host_core::guest_display::{
 };
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{HostApiService, PerUser, ServiceFacts, UserAndroid};
-use dsa_host_core::host_config::{service_settings_store, updates_config, HostConfigFile};
+use dsa_host_core::host_config::{service_settings_store, HostConfigFile};
 use dsa_host_core::host_facts::HostFacts;
 use dsa_host_core::image_files::ImageFiles;
 use dsa_host_core::memory::GrowthCeiling;
@@ -186,7 +186,10 @@ impl Planner {
         let boot = self.boot.plan()?;
         let files = boot.files;
         // The image's own folder, which holds its initrd.img (the host's check made sure).
-        let initrd = files.initrd.clone().ok_or("the image has no initrd.img")?;
+        let initrd = files
+            .initrd
+            .clone()
+            .ok_or_else(dsa_host_core::start_failure::no_initrd)?;
         let dir = initrd.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut disks = Vec::new();
         if let Some(system) = &files.system_disk {
@@ -560,6 +563,12 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             prompt,
             dsa_host_core::root_approval::service_log(),
         )
+        // The owner check is a signature of the agent's challenge by the account's Secure
+        // Enclave key, checked against the public key kept in the settings.
+        .with_owner_keys(
+            Arc::new(crate::root_approval::MacOwnerKeys),
+            Arc::clone(&shared.settings),
+        )
         .with_screen_reader(Arc::new(crate::root_approval::voice_over_running)),
     ));
     let session = Arc::new(session);
@@ -594,6 +603,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
                 trial_running: Arc::clone(&updates.trial_running),
                 rollback: Default::default(),
                 image_restart: Default::default(),
+                check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
             follow_waiting_image(&android, WAITING_IMAGE_CHECK);
@@ -723,13 +733,21 @@ pub fn serve(
         None,
         build,
     );
+    // The organization's configuration profile wins over what the user chooses, and is
+    // followed without a restart.
+    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(Arc::new(
+        crate::org_policy::ManagedPreferences,
+    ));
+    let settings: Arc<dyn SettingsStore> = Arc::new(
+        dsa_host_core::org_policy::ManagedSettings::new(settings, Arc::clone(&org_policy)),
+    );
     // A store that cannot be opened turns image updates off; Android still starts from the
     // image it has, and the reason is shown with the Android version.
     let preset_dir = installer_preset_dir();
     let (updates, updates_disabled) = match open_updates_or_disable(
         dsa_host_core::update::service::UpdatesConfig {
             preset_dir: preset_dir.as_deref(),
-            ..updates_config(&config)
+            ..config.updates_config_for(&user)
         },
         build,
     ) {
@@ -766,6 +784,10 @@ pub fn serve(
     if let Err(why) = crate::power::watch(Arc::clone(&power), Arc::clone(&stop)) {
         eprintln!("{build}: {why}");
     }
+    // The memory log writes a line for each report of the guest's memory, and none while
+    // nothing is reported.
+    let memory_reports = dsa_host_core::queue::Bell::new();
+    power.ring_on_memory_moments(dsa_host_core::memory::LOG_MOMENTS, memory_reports.clone());
     let shared = Arc::new(Shared {
         config: config.clone(),
         user: user.clone(),
@@ -788,6 +810,8 @@ pub fn serve(
         apply_settings(&android, factory.settings.get(name).ok(), &factory.build);
         // Root elevation: the computer's switch, and the level of each of the user's apps.
         dsa_host_core::root_elevation::apply(android.as_ref(), factory.settings.as_ref(), name);
+        // The install policy the guest's verifier is answered by.
+        dsa_host_core::install_policy::apply(android.as_ref(), factory.settings.as_ref());
         Ok(android)
     }));
     let facts = ServiceFacts {
@@ -830,6 +854,7 @@ pub fn serve(
     let mut service = HostApiService::new(androids.clone(), build)
         .with_data_reset(Arc::new(reset))
         .with_settings(Arc::clone(&settings), facts)
+        .with_organization_policy(Arc::clone(&org_policy))
         .with_host_memory(Arc::clone(&host_memory))
         .with_widget_placements(Arc::new(dsa_host_core::widgets::FileWidgetPlacements::new(
             config.settings_dir(&user),
@@ -878,13 +903,15 @@ pub fn serve(
                     })
             })
         });
-    // The memory of the user's Android is logged every few minutes, as on the other hosts.
+    // The memory of the user's Android is logged at each report of the guest's memory, as on
+    // the other hosts, and not while nothing is reported.
     {
         let androids = androids.clone();
-        let (worker_build, stop) = (build.to_string(), Arc::clone(&stop));
+        let (worker_build, stop) = (build.to_string(), stop_signal.clone());
+        let reports = memory_reports;
         if let Err(error) = thread::Builder::new()
             .name("dsa-memory-log".into())
-            .spawn(move || log_memory(&*androids, &*host_memory, &worker_build, &stop))
+            .spawn(move || log_memory(&*androids, &*host_memory, &worker_build, &stop, &reports))
         {
             eprintln!("{build}: starting the memory log failed: {error}");
         }
@@ -893,7 +920,7 @@ pub fn serve(
     // once.
     {
         let androids = androids.clone();
-        let (worker_build, stop) = (build.to_string(), Arc::clone(&stop));
+        let (worker_build, stop) = (build.to_string(), stop_signal.clone());
         if let Err(error) = thread::Builder::new()
             .name("dsa-idle-vm-trim".into())
             .spawn(move || {
@@ -935,10 +962,13 @@ pub fn serve(
         service = service.with_android_versions(Arc::new(disabled));
     }
     let service = Arc::new(service);
-    service.serve(Box::new(listener), stop_signal);
+    let served = service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping Android");
     let grace = Duration::from_secs(config.stop_timeout_secs + 15);
     let not_stopped = dsa_host_core::host_api::UserAndroids::stop_all(&*androids, grace);
+    dsa_host_core::disk::left_clean::wait_until_logged(dsa_host_core::disk::left_clean::END_WAIT);
+    served
+        .map_err(|error| format!("the local API could not take connections any more: {error}"))?;
     if not_stopped.is_empty() {
         Ok(())
     } else {

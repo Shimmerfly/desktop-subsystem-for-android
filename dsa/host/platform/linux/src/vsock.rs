@@ -13,10 +13,11 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::mem::{size_of, zeroed};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use dsa_host_core::accept_wait::{Held, Hold, Release};
 use dsa_host_core::adb_bridge::BridgeStream;
 use dsa_transport::stream::{FramedConnection, RawStreamConnection, StreamSocket};
 use dsa_transport::{Closer, Connection, Listener, TransportError};
@@ -54,7 +55,13 @@ fn creation_error(error: io::Error) -> TransportError {
 }
 
 /// A connected vsock stream.
-pub struct VsockStream(OwnedFd);
+pub struct VsockStream {
+    fd: OwnedFd,
+    /// For a stream a [`VsockHub`] took: counted as held by the hub until this stream and
+    /// every clone of it are gone, so a hub that ran out of descriptors hears when one is
+    /// given back.
+    held: Option<Arc<Hold>>,
+}
 
 impl VsockStream {
     fn socket() -> Result<OwnedFd, TransportError> {
@@ -66,7 +73,7 @@ impl VsockStream {
     }
 
     fn fd(&self) -> RawFd {
-        self.0.as_raw_fd()
+        self.fd.as_raw_fd()
     }
 
     /// Connects to `port` of the guest at `cid`, waiting at most `timeout`.
@@ -117,7 +124,7 @@ impl VsockStream {
             }
         }
         set_nonblocking(fd.as_raw_fd(), false)?;
-        Ok(VsockStream(fd))
+        Ok(VsockStream { fd, held: None })
     }
 }
 
@@ -195,7 +202,10 @@ impl StreamSocket for VsockStream {
     }
 
     fn try_clone(&self) -> io::Result<VsockStream> {
-        Ok(VsockStream(self.0.try_clone()?))
+        Ok(VsockStream {
+            fd: self.fd.try_clone()?,
+            held: self.held.clone(),
+        })
     }
 }
 
@@ -304,6 +314,56 @@ pub struct VsockHub {
     port: u32,
     routes: Mutex<HashMap<u32, (u64, Arc<Route>)>>,
     generations: AtomicU64,
+    /// The connections this hub took that are still open somewhere.
+    held: Arc<Held>,
+    /// The socket takes nothing more ([`VsockHub::end`]); set under the routes' lock.
+    ended: AtomicBool,
+}
+
+/// The hubs [`VsockHub::shared`] made, by port.
+fn shared_hubs() -> &'static Mutex<HashMap<u32, Arc<VsockHub>>> {
+    static HUBS: OnceLock<Mutex<HashMap<u32, Arc<VsockHub>>>> = OnceLock::new();
+    HUBS.get_or_init(Default::default)
+}
+
+/// What a failed `accept4` on a hub's socket means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcceptFailure {
+    /// It concerns the one connection being taken, which is gone (it was aborted, or a
+    /// network error Linux passes on from it): the next is taken at once. The next accept
+    /// sleeps until one comes, so nothing spins.
+    Connection,
+    /// The process or the system ran out of what a new connection needs (descriptors,
+    /// buffers, memory). The connection still waits in the socket, so trying again at once
+    /// would fail again at once: the hub sleeps until a connection it routed ends.
+    Resources,
+    /// The socket itself cannot take connections any more.
+    Socket,
+}
+
+/// Which [`AcceptFailure`] the error number `errno` of `accept4` is.
+pub fn accept_failure(errno: Option<i32>) -> AcceptFailure {
+    match errno {
+        // accept(2): Linux passes the network errors already pending on the new connection
+        // to the accept, to be taken like EAGAIN.
+        Some(
+            libc::EINTR
+            | libc::EAGAIN
+            | libc::ECONNABORTED
+            | libc::EPROTO
+            | libc::EPERM
+            | libc::ENETDOWN
+            | libc::ENOPROTOOPT
+            | libc::EHOSTDOWN
+            | libc::ENONET
+            | libc::EHOSTUNREACH
+            | libc::ENETUNREACH,
+        ) => AcceptFailure::Connection,
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM) => {
+            AcceptFailure::Resources
+        }
+        _ => AcceptFailure::Socket,
+    }
 }
 
 impl VsockHub {
@@ -322,11 +382,7 @@ impl VsockHub {
         })?;
         // SAFETY: listening on a bound socket.
         check(unsafe { libc::listen(fd.as_raw_fd(), libc::SOMAXCONN) })?;
-        let hub = Arc::new(VsockHub {
-            port,
-            routes: Mutex::new(HashMap::new()),
-            generations: AtomicU64::new(0),
-        });
+        let hub = Arc::new(VsockHub::new(port));
         let routing = Arc::clone(&hub);
         std::thread::Builder::new()
             .name(format!("dsa-vsock-{port}"))
@@ -335,13 +391,20 @@ impl VsockHub {
         Ok(hub)
     }
 
-    /// The hub of `port` for every guest, made on first use.
+    fn new(port: u32) -> VsockHub {
+        VsockHub {
+            port,
+            routes: Mutex::new(HashMap::new()),
+            generations: AtomicU64::new(0),
+            held: Held::new(),
+            ended: AtomicBool::new(false),
+        }
+    }
+
+    /// The hub of `port` for every guest, made on first use, and made again after the one
+    /// before it ended.
     pub fn shared(port: u32) -> Result<Arc<VsockHub>, TransportError> {
-        static HUBS: OnceLock<Mutex<HashMap<u32, Arc<VsockHub>>>> = OnceLock::new();
-        let mut hubs = HUBS
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut hubs = shared_hubs().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(hub) = hubs.get(&port) {
             return Ok(Arc::clone(hub));
         }
@@ -355,7 +418,7 @@ impl VsockHub {
     }
 
     fn route(&self, fd: OwnedFd) {
-        loop {
+        self.route_from(|| {
             // SAFETY: sockaddr_vm is plain data; accept4 fills it in.
             let mut peer: libc::sockaddr_vm = unsafe { zeroed() };
             let mut len = size_of::<libc::sockaddr_vm>() as libc::socklen_t;
@@ -369,19 +432,49 @@ impl VsockHub {
                 )
             };
             if accepted < 0 {
-                let error = io::Error::last_os_error();
-                match error.raw_os_error() {
-                    Some(libc::EINTR) | Some(libc::ECONNABORTED) | Some(libc::EAGAIN) => continue,
-                    _ => {
-                        eprintln!("vsock port {}: accepting failed: {error}", self.port);
-                        std::thread::sleep(Duration::from_millis(500));
-                        continue;
-                    }
-                }
+                return Err(io::Error::last_os_error());
             }
             // SAFETY: accept4 returned a descriptor nothing else owns.
-            let stream = VsockStream(unsafe { OwnedFd::from_raw_fd(accepted) });
-            let cid = peer.svm_cid;
+            Ok((unsafe { OwnedFd::from_raw_fd(accepted) }, peer.svm_cid))
+        });
+    }
+
+    /// Routes each connection `accept` takes (blocking until one comes), with the CID it came
+    /// from, until the socket can take none any more. A failure that concerns one connection
+    /// takes the next at once; one for want of descriptors sleeps until a connection this hub
+    /// routed ends, and ends the hub when it routed none that is still open; a broken socket
+    /// ends the hub. Nothing waits on a timer.
+    fn route_from(&self, mut accept: impl FnMut() -> io::Result<(OwnedFd, u32)>) {
+        loop {
+            let mark = self.held.mark();
+            let (fd, cid) = match accept() {
+                Ok(accepted) => accepted,
+                Err(error) => match accept_failure(error.raw_os_error()) {
+                    AcceptFailure::Connection => continue,
+                    AcceptFailure::Resources => {
+                        eprintln!(
+                            "vsock port {}: accepting failed: {error}; the connection waits until \
+                             one this port carries ends",
+                            self.port
+                        );
+                        match self.held.wait_for_release(mark) {
+                            Release::Released => continue,
+                            Release::Ended | Release::NothingHeld => {
+                                self.end(&error);
+                                return;
+                            }
+                        }
+                    }
+                    AcceptFailure::Socket => {
+                        self.end(&error);
+                        return;
+                    }
+                },
+            };
+            let stream = VsockStream {
+                fd,
+                held: Some(Arc::new(self.held.hold())),
+            };
             let route = self
                 .routes
                 .lock()
@@ -399,17 +492,48 @@ impl VsockHub {
         }
     }
 
+    /// Ends the hub for good, after its socket failed with `error`: every listener hears it
+    /// as the end of its connections at once, a listener asked for later ends at once too, and
+    /// the next [`VsockHub::shared`] of the port binds it anew.
+    fn end(&self, error: &io::Error) {
+        eprintln!(
+            "vsock port {}: no connection can be taken any more ({error}), so the sessions' \
+             listeners on it end",
+            self.port
+        );
+        let routes: Vec<Arc<Route>> = {
+            let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
+            self.ended.store(true, Ordering::SeqCst);
+            routes.drain().map(|(_, (_, route))| route).collect()
+        };
+        for route in routes {
+            route.end(false);
+        }
+        let mut hubs = shared_hubs().lock().unwrap_or_else(|e| e.into_inner());
+        if hubs
+            .get(&self.port)
+            .is_some_and(|hub| std::ptr::eq(Arc::as_ptr(hub), self))
+        {
+            hubs.remove(&self.port);
+        }
+    }
+
     /// Takes the connections that come from the guest at `cid`, framed (the control channel
     /// and the log port) or as plain bytes (`raw`, the file server). A listener registered
-    /// for the same CID before is replaced.
+    /// for the same CID before is replaced. On a hub that has ended, the listener has ended
+    /// too.
     pub fn listener(self: &Arc<Self>, cid: u32, raw: bool) -> CidListener {
         let route = Route::new();
         let generation = self.generations.fetch_add(1, Ordering::Relaxed);
-        let replaced = self
-            .routes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(cid, (generation, Arc::clone(&route)));
+        let replaced = {
+            let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
+            if self.ended.load(Ordering::SeqCst) {
+                route.end(false);
+                None
+            } else {
+                routes.insert(cid, (generation, Arc::clone(&route)))
+            }
+        };
         // The listener this one replaces hears it at once.
         if let Some((_, old)) = replaced {
             old.end(true);
@@ -472,5 +596,115 @@ impl Drop for CidListener {
         {
             routes.remove(&self.cid);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The hub's accept loop after `accept4` fails, with the accepts answered by the test: the
+    //! hub once slept 500 ms after any failure it did not know and tried again, for ever.
+
+    use std::os::unix::net::UnixStream;
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// How long a test waits for what comes at once before it calls the hub stuck.
+    const WAIT: Duration = Duration::from_secs(10);
+
+    fn failed(errno: i32) -> io::Result<(OwnedFd, u32)> {
+        Err(io::Error::from_raw_os_error(errno))
+    }
+
+    fn closed(listener: &mut CidListener) -> bool {
+        matches!(
+            listener.accept(Some(Duration::ZERO)),
+            Err(TransportError::Closed)
+        )
+    }
+
+    #[test]
+    fn nfr5_failures_are_told_apart_by_what_they_concern() {
+        for errno in [
+            libc::ECONNABORTED,
+            libc::EPROTO,
+            libc::EINTR,
+            libc::ENETUNREACH,
+        ] {
+            assert_eq!(
+                accept_failure(Some(errno)),
+                AcceptFailure::Connection,
+                "{errno}"
+            );
+        }
+        for errno in [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM] {
+            assert_eq!(
+                accept_failure(Some(errno)),
+                AcceptFailure::Resources,
+                "{errno}"
+            );
+        }
+        for errno in [
+            Some(libc::EBADF),
+            Some(libc::EINVAL),
+            Some(libc::ENOTSOCK),
+            None,
+        ] {
+            assert_eq!(accept_failure(errno), AcceptFailure::Socket, "{errno:?}");
+        }
+    }
+
+    #[test]
+    fn nfr5_a_hub_out_of_descriptors_with_no_connection_open_ends_its_listeners_instead_of_trying_again(
+    ) {
+        let hub = Arc::new(VsockHub::new(1));
+        let mut listener = hub.listener(7, false);
+        let mut asked = 0;
+        hub.route_from(|| {
+            asked += 1;
+            failed(libc::EMFILE)
+        });
+        // No connection it routed is open to give a descriptor back: the hub ends rather than
+        // asking the socket again.
+        assert_eq!(asked, 1);
+        assert!(closed(&mut listener));
+        // A listener asked for later has ended too.
+        assert!(closed(&mut hub.listener(8, false)));
+    }
+
+    #[test]
+    fn nfr5_a_hub_takes_the_next_connection_at_once_and_waits_for_one_it_routed_to_end_when_out_of_descriptors(
+    ) {
+        let hub = Arc::new(VsockHub::new(2));
+        let mut listener = hub.listener(7, true);
+        let (answer, answers) = mpsc::channel::<io::Result<(OwnedFd, u32)>>();
+        let (asking, asked) = mpsc::channel();
+        let routing = Arc::clone(&hub);
+        let thread = std::thread::spawn(move || {
+            routing.route_from(move || {
+                let _ = asking.send(());
+                answers.recv().unwrap_or_else(|_| failed(libc::EBADF))
+            })
+        });
+        // A failure of the connection being taken: the next is taken at once.
+        asked.recv_timeout(WAIT).unwrap();
+        answer.send(failed(libc::ECONNABORTED)).unwrap();
+        asked.recv_timeout(WAIT).unwrap();
+        answer.send(failed(libc::EPROTO)).unwrap();
+        asked.recv_timeout(WAIT).unwrap();
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        answer.send(Ok((OwnedFd::from(ours), 7))).unwrap();
+        let connection = listener.accept(Some(WAIT)).unwrap();
+        assert_eq!(hub.held.count(), 1);
+        // Out of descriptors while that connection is open: the hub asks again once it ends.
+        asked.recv_timeout(WAIT).unwrap();
+        answer.send(failed(libc::EMFILE)).unwrap();
+        drop(connection);
+        asked.recv_timeout(WAIT).unwrap();
+        assert_eq!(hub.held.count(), 0);
+        // A broken socket ends the hub and its listeners.
+        answer.send(failed(libc::EBADF)).unwrap();
+        thread.join().unwrap();
+        assert!(closed(&mut listener));
     }
 }

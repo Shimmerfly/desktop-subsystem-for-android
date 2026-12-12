@@ -9,7 +9,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#ifdef _WIN32
+/* The static library dsa-gfx links exports nothing: a program that exported these would carry
+ * an export table no one reads. The shared library the renderer's tests load exports them. */
+#if defined(DSA_GFX_STATIC)
+#define DSA_GFX_EXPORT
+#elif defined(_WIN32)
 #define DSA_GFX_EXPORT __declspec(dllexport)
 #else
 #define DSA_GFX_EXPORT __attribute__((visibility("default")))
@@ -19,11 +23,16 @@
 extern "C" {
 #endif
 
-/* Reads up to `count` bytes of a guest stream into `buf`. Returns how many were read, 0 when
- * nothing has arrived yet (the caller asks again at once, so a callback returning 0 should
- * have waited a little first), or -1 once the stream has ended or failed. The end of a socket
- * (a read of 0 bytes) is -1, never 0: a 0 there makes the caller ask again forever. */
+/* Reads up to `count` bytes of a guest stream into `buf`. Waits with no time limit until bytes
+ * come, so an idle stream wakes nothing. Returns how many were read, or -1 once the stream has
+ * ended, failed or been closed by a write of nothing (below). A callback that returns 0 makes
+ * the caller ask again at once. The end of a socket (a read of 0 bytes) is -1, never 0: a 0
+ * there makes the caller ask again forever. */
 typedef int (*dsa_stream_read_fn)(void* user_data, void* buf, size_t count);
+/* Writes `count` bytes of `buf` to the guest. Returns how many were written, or -1 once the
+ * stream has failed. A write of nothing with a null `buf` closes the stream instead: a read
+ * waiting on it, on another thread, returns -1 at once, and so does every later one. The
+ * renderer does that when it ends a stream itself (its channel stopped). */
 typedef int (*dsa_stream_write_fn)(void* user_data, const void* buf, size_t count);
 
 typedef void (*dsa_post_callback_fn)(void* context,
@@ -86,6 +95,13 @@ DSA_GFX_EXPORT int dsa_gfx_simulate_device_loss(void);
 DSA_GFX_EXPORT uint64_t dsa_gfx_device_generation(void);
 DSA_GFX_EXPORT uint64_t dsa_gfx_device_losses(void);
 
+/* Calls cb(context) each time dsa_gfx_device_losses or dsa_gfx_device_generation changes, on
+ * the renderer thread that changed it, so the embedder reads them then rather than looking
+ * again and again. The call must return at once (wake a thread, nothing more). NULL stops it.
+ * It may be set before dsa_gfx_init. */
+typedef void (*dsa_gfx_device_state_fn)(void* context);
+DSA_GFX_EXPORT void dsa_gfx_set_device_state_callback(dsa_gfx_device_state_fn cb, void* context);
+
 /* gfxstream renderer features to set beside the backend's own, as a comma-separated list of
  * `Name:enabled` or `Name:disabled` (gfxstream's STREAM_RENDERER_PARAM_RENDERER_FEATURES).
  * The embedder sets them before dsa_gfx_init for the Vulkan implementation it chose: on Dozen
@@ -100,9 +116,11 @@ DSA_GFX_EXPORT int dsa_gfx_init(uint32_t width, uint32_t height);
 /* Shuts down the host gfxstream renderer. */
 DSA_GFX_EXPORT void dsa_gfx_teardown(void);
 
-/* Serves an accepted command stream (port 5566) by creating a render channel
- * and pumping bytes between the stream callbacks and the channel.
- * Returns 0 when the stream terminates cleanly.
+/* Serves an accepted command stream (port 5566) on a render channel whose render thread
+ * reads the guest through `read_cb` and answers through `write_cb` itself, so a call the guest
+ * waits on wakes that one thread. The calling thread sleeps until the stream ends, then closes
+ * it (a write of nothing) and returns once the render thread has finished: no callback is
+ * called after this returns. Returns 0 when the stream terminates cleanly.
  */
 DSA_GFX_EXPORT int dsa_gfx_serve_stream(dsa_stream_read_fn read_cb,
                                        dsa_stream_write_fn write_cb,
@@ -111,6 +129,9 @@ DSA_GFX_EXPORT int dsa_gfx_serve_stream(dsa_stream_read_fn read_cb,
 /* Serves a process pipe connection (port 5567) by performing the puid
  * handshake (expecting confirm code 100, replying with a unique 64-bit puid)
  * and waiting for client disconnect before destroying process objects.
+ * A connection that starts with 101 instead is the guest kernel's: each
+ * "DSR1" word on it says it let go of graphics memory the renderer revoked,
+ * and wakes the trim (dsa_graphics_memory.h).
  */
 DSA_GFX_EXPORT int dsa_gfx_process_pipe(dsa_stream_read_fn read_cb,
                                        dsa_stream_write_fn write_cb,
@@ -372,21 +393,39 @@ DSA_GFX_EXPORT size_t dsa_gfx_describe_device_costs(char* out, size_t capacity);
  * not say). Returns 0. */
 DSA_GFX_EXPORT int dsa_gfx_give_back_spare(uint64_t* before, uint64_t* after);
 
-/* Graphics memory shared with the guest (dsa_graphics_memory.h): the embedder's mapping of the
- * two sections the service attaches to the VM, the data region (`data`, `data_length` bytes)
- * and its grants table (`grants`, `grants_length` bytes). The renderer then puts a guest's
- * host-visible memory there, where the driver imports it, and the guest maps those pages
- * instead of keeping a copy that the stream carries; gralloc buffers' CPU uploads and read
- * backs go through staging grants there too. The mapping must stay valid until this is called
- * again with NULLs. Returns 0, or -1 when the table is not one the service wrote (nothing is
- * then shared, and every allocation is copied as before). */
-DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory(uint8_t* data,
-                                                      uint64_t data_length,
-                                                      uint8_t* grants,
-                                                      uint64_t grants_length);
+/* Graphics memory shared with the guest (dsa_graphics_memory.h): the embedder's reservations
+ * of the grants table (`grants`, `grants_length` bytes) and the release slots (`slots`), whose
+ * first `table_units` units are backed and mapped, its reservation of the data window
+ * (`window`, `window_length` bytes), the cap the user's settings set on what the window holds
+ * (`cap` bytes, 0 for none: the window is then laid out so that the cap, not a lack of free
+ * range, refuses a grant), the pieces of the window the platform backs now
+ * (`piece_count` offsets and lengths, from a renderer before this one), and how to back and
+ * drop a piece and a unit of the table. `grow(context, offset, length)` backs `length` bytes at
+ * `offset` with new memory mapped at `window + offset` and answers 0, or 1 when the cap set in
+ * the settings is reached, 2 when the host would not commit the memory, 3 when it failed
+ * otherwise; `shrink(context, offset, tell)` drops the piece at `offset`, its pages and commit
+ * going back to the host, and with `tell` 0 only unmaps it here. `grow_table(context, unit)`
+ * backs the unit `unit` of the table, mapped at `grants + unit * 512 KiB` and
+ * `slots + unit * 64 KiB`, and answers as `grow` does; `shrink_table(context, unit, tell)`
+ * drops it as `shrink` does. All four are called with no lock of the renderer's held. The
+ * renderer then puts a guest's host-visible memory in the window, where the driver imports it,
+ * and the guest maps those pages instead of keeping a copy that the stream carries; gralloc
+ * buffers' CPU uploads and read backs go through staging grants there too. The reservations
+ * must stay valid until this is called again. Returns 0, or -1 when the table is not one the
+ * service wrote (nothing is then shared, and every allocation is copied as before). */
+typedef int (*dsa_gfx_grow_piece_fn)(void* context, uint64_t offset, uint64_t length);
+typedef void (*dsa_gfx_shrink_piece_fn)(void* context, uint64_t offset, int tell);
+typedef int (*dsa_gfx_grow_table_fn)(void* context, uint64_t unit);
+typedef void (*dsa_gfx_shrink_table_fn)(void* context, uint64_t unit, int tell);
+DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory4(
+    uint8_t* grants, uint64_t grants_length, uint8_t* slots, uint64_t slots_length,
+    uint64_t table_units, uint8_t* window, uint64_t window_length, uint64_t cap,
+    const uint64_t* piece_offsets, const uint64_t* piece_lengths, uint32_t piece_count,
+    dsa_gfx_grow_piece_fn grow, dsa_gfx_shrink_piece_fn shrink,
+    dsa_gfx_grow_table_fn grow_table, dsa_gfx_shrink_table_fn shrink_table, void* context);
 
 /* How much of that memory is granted: to live allocations, and revoked but still held by the
- * guest. */
+ * guest. `region_bytes` is the window's size; only what is granted or held is backed. */
 typedef struct dsa_gfx_shared_memory_stats {
     uint64_t region_bytes;
     uint64_t granted_bytes;

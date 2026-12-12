@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # Puts the macOS host's programs together as DSA.app, signs it with the virtualization
-# entitlement, and wraps it in an installer package (.pkg) and a disk image (.dmg).
+# entitlement, and wraps it in an installer package (.pkg) and a disk image (.dmg) that holds
+# that same package, so either file installs the same thing.
 #
-# Usage: build-app.sh <version> <programs folder> <output folder> [renderer dylib]
+# Usage: build-app.sh <version> <programs folder> <output folder> [with renderer]
+#
+# A fourth argument (anything but empty) says dsa-gfx in the programs folder has gfxstream's
+# renderer linked into it (built with the gfxstream feature). No renderer library goes into
+# the bundle; the Vulkan loader and MoltenVK the renderer runs on go into Frameworks.
 #
 # The programs folder holds the release builds (dsa-app-window, dsa, and the service, window
 # manager, graphics renderer and device lender programs when they are built). The settings app (dsa-settings)
@@ -17,6 +22,20 @@
 # Contents/Resources/installer-preset.json added, which fixes the computer to that major; only
 # the bundle's outer signature is made again. The release names them
 # DSA-v<version>-a<major>-macos-arm64.pkg and .dmg.
+#
+# DSA_IMAGES names a folder of Android image folders (each with its image.json, as
+# dsa/guest/image/make-image.py makes them and a release publishes them). With it, each
+# package also installs into the computer's DSA folder (/Library/Application Support/DSA) the
+# image of its Android major, under images/<image version>, and the service's configuration,
+# dsa-hostd.json, which names that image as the first one: the agent reads both when it
+# starts, and ends at once without them. The default package takes the image of
+# DSA_ANDROID_MAJOR, each preset package the image of its own major. DSA_IMAGE_LIST_URL and
+# DSA_TRUSTED_KEY (the signed image list for ARM64 hosts and the public key that signs it)
+# and DSA_CHANNEL (stable or prerelease) go into the configuration (installer/dsa-hostd.json.in),
+# so the service takes image updates as it does on every host: each user's agent boots the
+# installed image where it is and downloads newer ones into the user's own DSA folder, which
+# it may write without a password. The image goes in a component package of its own, made
+# once per major and shared by every package of that major.
 #
 # The address data (the administrative boundaries the device lender turns Android's positions
 # into addresses with) goes into Contents/Resources/geodata: from DSA_GEODATA_DIR, a folder
@@ -117,10 +136,11 @@ if [[ -n "$devices_helper" ]]; then
 fi
 if [[ -n "$renderer" ]]; then
     frameworks="$app/Contents/Frameworks"
-    cp "$renderer" "$frameworks/libgfxstream_backend.dylib"
-    # The renderer links the Vulkan loader from where it was built (Homebrew). The loader
-    # comes along into Frameworks and the renderer is pointed at that copy, so DSA.app runs
-    # on a Mac without Homebrew.
+    renderer_program="$app/Contents/MacOS/dsa-gfx"
+    [[ -f "$renderer_program" ]] || { echo "dsa-gfx is not in $programs" >&2; exit 1; }
+    # gfxstream is linked into dsa-gfx. A library it links from where it was built (Homebrew)
+    # comes along into Frameworks and dsa-gfx is pointed at that copy, so DSA.app runs on a
+    # Mac without Homebrew.
     while read -r dependency; do
         case "$dependency" in
             /usr/lib/* | /System/* | @*) continue ;;
@@ -129,9 +149,9 @@ if [[ -n "$renderer" ]]; then
         cp "$dependency" "$frameworks/$name"
         chmod u+w "$frameworks/$name"
         install_name_tool -id "@rpath/$name" "$frameworks/$name"
-        install_name_tool -change "$dependency" "@loader_path/$name" \
-            "$frameworks/libgfxstream_backend.dylib"
-    done < <(otool -L "$renderer" | tail -n +2 | awk '{print $1}')
+        install_name_tool -change "$dependency" "@executable_path/../Frameworks/$name" \
+            "$renderer_program"
+    done < <(otool -L "$renderer_program" | tail -n +2 | awk '{print $1}')
     # The renderer opens the Vulkan loader by name when it runs, so nothing above listed it.
     loader="${DSA_VULKAN_LOADER:-}"
     if [[ -z "$loader" ]] && command -v brew >/dev/null; then
@@ -279,14 +299,97 @@ installer_identity=()
 if [[ -n "${DSA_INSTALLER_IDENTITY:-}" ]]; then
     installer_identity=(--sign "$DSA_INSTALLER_IDENTITY")
 fi
+
+# The Android images the packages install, when DSA_IMAGES names them.
+images_root="${DSA_IMAGES:-}"
+if [[ -n "$images_root" ]]; then
+    [[ -d "$images_root" ]] || { echo "DSA_IMAGES names $images_root, which is no folder" >&2; exit 1; }
+    images_root="$(cd "$images_root" && pwd)"
+    if [[ ! "${DSA_ANDROID_MAJOR:-}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "DSA_IMAGES needs DSA_ANDROID_MAJOR, the Android major the default package installs" >&2
+        exit 1
+    fi
+    # The installed agent updates its image from the list, as on every host.
+    if [[ ! "${DSA_IMAGE_LIST_URL:-}" =~ ^https://[^[:space:]\"]+$ ]]; then
+        echo "DSA_IMAGES needs DSA_IMAGE_LIST_URL, the https address of the signed image list for ARM64 hosts" >&2
+        exit 1
+    fi
+    if [[ ! "${DSA_TRUSTED_KEY:-}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        echo "DSA_IMAGES needs DSA_TRUSTED_KEY, the list's public key in hexadecimal" >&2
+        exit 1
+    fi
+    case "${DSA_CHANNEL:-}" in
+        stable | prerelease) ;;
+        *) echo "DSA_IMAGES needs DSA_CHANNEL, stable or prerelease, not \"${DSA_CHANNEL:-}\"" >&2; exit 1 ;;
+    esac
+    command -v jq >/dev/null || { echo "jq reads the images' image.json and is not installed" >&2; exit 1; }
+    rm -rf "$out/components"
+fi
+# image_for <major>: the image folder under DSA_IMAGES whose image.json names that major.
+image_for() {
+    local dir
+    for dir in "$images_root"/*/; do
+        dir="${dir%/}"
+        [[ -f "$dir/image.json" ]] || continue
+        if [[ "$(jq -r .android_major "$dir/image.json")" == "$1" ]]; then
+            printf '%s\n' "$dir"
+            return
+        fi
+    done
+    echo "DSA_IMAGES has no image of Android $1" >&2
+    return 1
+}
+# image_component <major>: the component package that puts Android <major>'s image and the
+# service's configuration in the computer's DSA folder. Made once per major; its path is
+# printed.
+image_component() {
+    local major="$1"
+    local component="$out/components/DSA-image-a$major.pkg"
+    if [[ -f "$component" ]]; then
+        printf '%s\n' "$component"
+        return
+    fi
+    local dir image_version build root
+    dir="$(image_for "$major")" || return 1
+    image_version="$(jq -r .version "$dir/image.json")"
+    build="$(jq -r .build "$dir/image.json")"
+    root="$out/image-root-a$major"
+    rm -rf "$root"
+    mkdir -p "$root/images/$image_version" "$out/components"
+    # Hard links where the image is on the same disk, as it is gigabytes.
+    local file
+    for file in "$dir"/*; do
+        ln -f "$file" "$root/images/$image_version/" 2>/dev/null \
+            || cp "$file" "$root/images/$image_version/"
+        chmod 0644 "$root/images/$image_version/$(basename "$file")"
+    done
+    # The configuration the macOS host's tests read too (installer/dsa-hostd.json.in). The
+    # image stays in this folder, which only an administrator may change; each user's agent
+    # boots it from here and keeps the images it downloads in the user's own DSA folder.
+    sed -e "s|@IMAGE_VERSION@|$image_version|g" -e "s|@ANDROID_MAJOR@|$major|g" \
+        -e "s|@BUILD@|$build|g" -e "s|@IMAGE_LIST_URL@|$DSA_IMAGE_LIST_URL|g" \
+        -e "s|@TRUSTED_KEY@|$DSA_TRUSTED_KEY|g" -e "s|@CHANNEL@|$DSA_CHANNEL|g" \
+        "$here/installer/dsa-hostd.json.in" > "$root/dsa-hostd.json"
+    if grep -q '@' "$root/dsa-hostd.json"; then
+        echo "dsa-hostd.json.in has a placeholder build-app.sh does not fill" >&2
+        exit 1
+    fi
+    jq -e '.first_image and .update.list_url' "$root/dsa-hostd.json" >/dev/null
+    pkgbuild --root "$root" --install-location "/Library/Application Support/DSA" \
+        --identifier org.thisisthepy.dsa.image --version "$version" "$component" >&2
+    rm -rf "$root"
+    printf '%s\n' "$component"
+}
 # make_package <app> <package>: the component package (the app and its postinstall) goes
 # inside a product archive that carries the installer's design: the artwork, the welcome and
 # conclusion pages in every language the Windows installer speaks, and the licence. Only the
 # product archive is signed. The component always replaces /Applications/DSA.app, also over a
 # higher version (a development build over a release, or an older Android preset), and never
-# goes into a copy of DSA.app found elsewhere on the disk.
+# goes into a copy of DSA.app found elsewhere on the disk. With an image component (its path as
+# the third argument), the product archive installs it first, so the configuration and the
+# image are in place before the app's postinstall starts the agent.
 make_package() {
-    local bundle="$1" target="$2"
+    local bundle="$1" target="$2" image_pkg="${3:-}"
     local work="$out/pkg"
     rm -rf "$work"
     mkdir -p "$work/root"
@@ -302,27 +405,54 @@ make_package() {
     cp -R "$here/installer/resources" "$work/resources"
     cp "$root/LICENSE" "$work/resources/LICENSE.txt"
     sed "s/@VERSION@/$version/" "$here/installer/Distribution.xml" > "$work/Distribution.xml"
+    if [[ -n "$image_pkg" ]]; then
+        ln -f "$image_pkg" "$work/DSA-image.pkg" 2>/dev/null || cp "$image_pkg" "$work/DSA-image.pkg"
+        sed -i '' \
+            -e 's|<!-- @IMAGE_CHOICE@ -->|<pkg-ref id="org.thisisthepy.dsa.image" />|' \
+            -e "s|<!-- @IMAGE_PKG_REF@ -->|<pkg-ref id=\"org.thisisthepy.dsa.image\" version=\"$version\" onConclusion=\"none\">DSA-image.pkg</pkg-ref>|" \
+            "$work/Distribution.xml"
+        grep -Fq 'DSA-image.pkg</pkg-ref>' "$work/Distribution.xml" \
+            || { echo "Distribution.xml has no place for the image component" >&2; exit 1; }
+    fi
     productbuild --distribution "$work/Distribution.xml" --resources "$work/resources" \
         --package-path "$work" \
         ${installer_identity[@]+"${installer_identity[@]}"} "$target"
     rm -rf "$work"
 }
 
-# make_image <app> <image> <volume name>: the disk image with the window's design: one TIFF
-# holding the 1x and 2x background, and a .DS_Store that make-dmg-store.swift writes on the
-# mounted read-write image (no Finder involved), because the background's alias names the
-# volume's creation date and the file's catalog ID. A placeholder of the store's size keeps
-# room for it on the tightly sized image.
+# The disk image window's background, drawn once (installer/make-dmg-art.swift): the line that
+# says to open the package, in the installer artwork's colours, at 1x and 2x in one TIFF.
+dmg_background=""
+dmg_background() {
+    if [[ -z "$dmg_background" ]]; then
+        local art="$out/dmg-art"
+        rm -rf "$art"
+        swift "$here/installer/make-dmg-art.swift" \
+            "$root/dsa/host/platform/windows/installer/setup-ui/assets/logo.png" "$art"
+        tiffutil -cathidpicheck "$art/dmg-background.png" "$art/dmg-background@2x.png" \
+            -out "$art/background.tiff"
+        dmg_background="$art/background.tiff"
+    fi
+}
+
+# make_image <package> <image> <volume name>: the disk image of an installer package, which
+# holds that same package as Install DSA.pkg and nothing else to open, so the disk image and
+# the package of one name install the same thing: DSA.app, and with an image the configuration
+# and the first Android image in the computer's DSA folder, which dragging an app could never
+# place. The window's design is one TIFF holding the 1x and 2x background, and a .DS_Store that
+# make-dmg-store.swift writes on the mounted read-write image (no Finder involved), because
+# the background's alias names the volume's creation date and the file's catalog ID. A
+# placeholder of the store's size keeps room for it on the tightly sized image.
 make_image() {
-    local bundle="$1" target="$2" volume="$3"
+    local package="$1" target="$2" volume="$3"
     local staging="$out/dmg"
     local writable="${target%.dmg}-rw.dmg"
+    dmg_background
     rm -rf "$staging" "$target" "$writable"
     mkdir -p "$staging/.background"
-    cp -R "$bundle" "$staging/"
-    ln -s /Applications "$staging/Applications"
-    tiffutil -cathidpicheck "$here/installer/dmg/dmg-background.png" \
-        "$here/installer/dmg/dmg-background@2x.png" -out "$staging/.background/background.tiff"
+    # A hard link: the package with an image is gigabytes, and hdiutil copies it in anyway.
+    ln -f "$package" "$staging/Install DSA.pkg" 2>/dev/null || cp "$package" "$staging/Install DSA.pkg"
+    cp "$dmg_background" "$staging/.background/background.tiff"
     head -c 8196 /dev/zero > "$staging/.DS_Store"
     hdiutil create -volname "$volume" -srcfolder "$staging" -fs HFS+ -format UDRW "$writable"
     rm -rf "$staging"
@@ -335,10 +465,14 @@ make_image() {
     rm -f "$writable"
 }
 
+default_image_pkg=""
+if [[ -n "$images_root" ]]; then
+    default_image_pkg="$(image_component "$DSA_ANDROID_MAJOR")"
+fi
 package="$out/DSA-$version.pkg"
-make_package "$app" "$package"
+make_package "$app" "$package" "$default_image_pkg"
 image="$out/DSA-$version.dmg"
-make_image "$app" "$image" "DSA $version"
+make_image "$package" "$image" "DSA $version"
 
 echo "Built $app"
 echo "Built $package"
@@ -357,11 +491,17 @@ for major in ${DSA_PRESET_MAJORS:-}; do
     printf '{\n  "android_major": %s\n}\n' "$major" > "$preset_app/Contents/Resources/installer-preset.json"
     sign "$preset_app"
     codesign --verify --strict --verbose=2 "$preset_app"
+    preset_image_pkg=""
+    if [[ -n "$images_root" ]]; then
+        preset_image_pkg="$(image_component "$major")"
+    fi
     preset_package="$out/DSA-$version-a$major.pkg"
-    make_package "$preset_app" "$preset_package"
+    make_package "$preset_app" "$preset_package" "$preset_image_pkg"
     preset_image="$out/DSA-$version-a$major.dmg"
-    make_image "$preset_app" "$preset_image" "DSA $version (Android $major)"
+    make_image "$preset_package" "$preset_image" "DSA $version (Android $major)"
     rm -rf "$preset_root"
     echo "Built $preset_package"
     echo "Built $preset_image"
 done
+# The image components are inside the packages now.
+rm -rf "$out/components" "$out/dmg-art"

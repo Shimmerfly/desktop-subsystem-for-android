@@ -126,6 +126,15 @@ impl UserFiles {
     }
 }
 
+/// The files of `user`'s Android under `config`, whose data disk a boot check may name.
+fn configured_files(config: &HostConfig, user: &str) -> Result<UserFiles, String> {
+    let mut files = UserFiles::of(&host_paths(), user)?;
+    if let Some(disk) = &config.test_data_disk {
+        files.data_disk = disk.clone();
+    }
+    Ok(files)
+}
+
 fn settings_store(config: &HostConfig) -> Arc<dyn SettingsStore> {
     dsa_host_core::host_config::settings_store(config.settings_dir(), None, None)
 }
@@ -267,7 +276,7 @@ pub fn create_user_android(
 ) -> Result<Arc<dyn UserAndroid>, String> {
     let uid = uid_of(user)?;
     let account = Account::of_uid(uid)?;
-    let files = UserFiles::of(&host_paths(), user)?;
+    let files = configured_files(config, user)?;
     let crosvm = match &config.crosvm {
         Some(crosvm) => crosvm.clone(),
         None => crate::network::find_program("crosvm")
@@ -366,6 +375,7 @@ pub fn create_user_android(
         let addons = files.addon_disk.clone();
         let apps_memory = Arc::clone(&apps_memory_mb);
         let home = account.home.clone();
+        let data_space = config.test_data_space;
         Box::new(move |image: &ImageFiles| {
             use dsa_host_core::addon_disk::{AddonDisk, Format};
             let dir = image.initrd.as_deref().and_then(Path::parent);
@@ -382,7 +392,9 @@ pub fn create_user_android(
                 *apps_memory.lock().unwrap_or_else(|e| e.into_inner()),
             ) + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
                 &home, None,
-            ))
+            )) + &data_space
+                .map(|space| space.bootconfig())
+                .unwrap_or_default()
         })
     })
     .with_verified_boot({
@@ -509,6 +521,8 @@ pub fn create_user_android(
     };
     if let Some(prompt) = prompt {
         let log_user = user.to_string();
+        // No owner keys here: the owner check is polkit's `auth_self`, which polkitd answers
+        // this service directly, so its answer is verified already.
         let mut approval = RootApproval::new(
             user,
             Arc::clone(&store),
@@ -572,6 +586,7 @@ pub fn create_user_android(
                 trial_running: Arc::clone(&updates.trial_running),
                 rollback: Default::default(),
                 image_restart: Default::default(),
+                check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
             follow_waiting_image(&android, WAITING_IMAGE_CHECK);
@@ -640,6 +655,15 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     }
     let grace = Duration::from_secs(config.stop_timeout_secs + 15);
     let store = service_settings_store(&config, build);
+    // The organization's policy files win over what users choose, and are followed without
+    // a restart.
+    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(Arc::new(
+        crate::org_policy::PolicyFiles,
+    ));
+    let store: Arc<dyn SettingsStore> = Arc::new(dsa_host_core::org_policy::ManagedSettings::new(
+        store,
+        Arc::clone(&org_policy),
+    ));
     // A store that cannot be opened turns image updates off; Android still starts from the
     // image it has, and the reason is shown with the Android version.
     let preset_dir = installer_preset_dir();
@@ -700,6 +724,10 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         });
     // Every user's Android follows the computer's power and sleep.
     let power = Arc::new(PowerHub::new());
+    // The memory log writes a line for each report of a guest's memory, and none while
+    // nothing is reported.
+    let memory_reports = dsa_host_core::queue::Bell::new();
+    power.ring_on_memory_moments(dsa_host_core::memory::LOG_MOMENTS, memory_reports.clone());
     {
         let (power, stop) = (Arc::clone(&power), Arc::clone(&stop));
         if let Err(error) = thread::Builder::new()
@@ -770,6 +798,8 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
                     factory_store.as_ref(),
                     user,
                 );
+                // The install policy the guest's verifier is answered by.
+                dsa_host_core::install_policy::apply(android.as_ref(), factory_store.as_ref());
             }
             Err(why) => eprintln!("{user}: no Android: {why}"),
         }
@@ -777,9 +807,10 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     }));
     let host_memory: Arc<dyn HostMemory> = Arc::new(crate::memory::ProcHostMemory);
     let reset_config = config.clone();
+    let disk_config = config.clone();
     let data_reset = TemplateDataDisk::new(
-        Box::new(|user: &str| -> Result<PathBuf, String> {
-            Ok(UserFiles::of(&host_paths(), user)?.data_disk)
+        Box::new(move |user: &str| -> Result<PathBuf, String> {
+            Ok(configured_files(&disk_config, user)?.data_disk)
         }),
         Box::new(move |disk: &Path| -> Result<(), String> {
             use std::os::unix::fs::MetadataExt;
@@ -810,6 +841,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         .with_data_reset(Arc::new(data_reset))
         .with_program_updates(Arc::new(crate::package_updates::PackageManagerUpdates))
         .with_settings(Arc::clone(&store), facts)
+        .with_organization_policy(Arc::clone(&org_policy))
         .with_host_memory(Arc::clone(&host_memory))
         .with_network({
             let networks = Arc::clone(&networks);
@@ -853,6 +885,9 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     if let Some(source) = android_version {
         service = service.with_android_version(source);
     }
+    // Whether this computer's polkit records the administrator who approved a root request:
+    // read from polkit when the service starts and again when polkit is upgraded.
+    service = service.with_approver_record(crate::polkit_record::follow());
     // Google Play, for a user who asks: downloaded from LiteGapps, or the mirror the
     // configuration names, and made ready in the service's own folder.
     let mut gapps = dsa_host_core::gapps::Source::new(
@@ -884,18 +919,20 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     }
     {
         let androids = androids.clone();
-        let (worker_build, stop) = (build.to_string(), Arc::clone(&stop));
+        let (worker_build, stop) = (build.to_string(), stop_signal.clone());
+        let reports = memory_reports;
         if let Err(error) = thread::Builder::new()
             .name("dsa-memory-log".into())
-            .spawn(move || log_memory(&*androids, &*host_memory, &worker_build, &stop))
+            .spawn(move || log_memory(&*androids, &*host_memory, &worker_build, &stop, &reports))
         {
             eprintln!("{build}: starting the memory log failed: {error}");
         }
     }
-    // While a user's Android has no app window open, its VM's memory is paged out every minute.
+    // While a user's Android has no app window open, its VM's memory is paged out each time
+    // the guest settles.
     {
         let androids = androids.clone();
-        let (worker_build, stop) = (build.to_string(), Arc::clone(&stop));
+        let (worker_build, stop) = (build.to_string(), stop_signal.clone());
         if let Err(error) = thread::Builder::new()
             .name("dsa-idle-vm-trim".into())
             .spawn(move || {
@@ -907,9 +944,12 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         }
     }
     let service = Arc::new(service);
-    service.serve(Box::new(listener), stop_signal);
+    let served = service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping every user's Android");
     let not_stopped = androids.stop_all(grace);
+    dsa_host_core::disk::left_clean::wait_until_logged(dsa_host_core::disk::left_clean::END_WAIT);
+    served
+        .map_err(|error| format!("the local API could not take connections any more: {error}"))?;
     if not_stopped.is_empty() {
         Ok(())
     } else {
@@ -922,6 +962,16 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
                 .join(", ")
         ))
     }
+}
+
+/// Where this installation's preset file would be. A preset package (such as a16) installs installer-preset.json in share/dsa beside the
+/// program's bin folder.
+fn installer_preset_dir() -> Option<std::path::PathBuf> {
+    std::env::current_exe().ok().and_then(|exe| {
+        exe.parent()?
+            .parent()
+            .map(|prefix| prefix.join("share").join("dsa"))
+    })
 }
 
 #[cfg(test)]
@@ -1016,14 +1066,4 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-/// Where this installation's preset file would be. A preset package (such as a16) installs installer-preset.json in share/dsa beside the
-/// program's bin folder.
-fn installer_preset_dir() -> Option<std::path::PathBuf> {
-    std::env::current_exe().ok().and_then(|exe| {
-        exe.parent()?
-            .parent()
-            .map(|prefix| prefix.join("share").join("dsa"))
-    })
 }

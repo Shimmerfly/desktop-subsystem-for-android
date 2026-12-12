@@ -17,7 +17,7 @@
 //! [`super::passkey_ceremonies`].
 
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use dsa_host_core::passkeys::follower::Cancel;
 use dsa_host_core::passkeys::{Ceremony, CeremonyResult};

@@ -30,6 +30,8 @@ pub const SUBSCRIBE: u32 = FIRST_CALL_TRANSACTION + 1;
 pub const TOUCH: u32 = FIRST_CALL_TRANSACTION + 2;
 /// `IChannelListener.onFrame(in byte[] frame)`, one way.
 pub const ON_FRAME: u32 = FIRST_CALL_TRANSACTION;
+/// `IChannelListener.onProperty(String name, String value)`, one way.
+pub const ON_PROPERTY: u32 = FIRST_CALL_TRANSACTION + 1;
 /// The version query every versioned AIDL interface answers.
 pub const GET_INTERFACE_VERSION: u32 = FIRST_CALL_TRANSACTION + 16_777_214;
 /// The hash query every versioned AIDL interface answers.

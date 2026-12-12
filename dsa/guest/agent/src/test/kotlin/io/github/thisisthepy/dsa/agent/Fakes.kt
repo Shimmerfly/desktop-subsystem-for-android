@@ -38,12 +38,15 @@ fun decode(frame: ByteArray): Envelope = Envelope.parseFrom(frame)
 
 /** A single thread in a test: work runs when the test says, delayed work when time passes. */
 class FakeScheduler : Scheduler {
-    private data class Item(val at: Long, val order: Long, val work: () -> Unit)
+    private data class Item(val at: Long, val order: Long, val work: () -> Unit, val token: Any? = null)
 
     private val queue = mutableListOf<Item>()
     private var order = 0L
     var now = 0L
         private set
+
+    /** The work posted and not run yet, delayed work included. */
+    val waiting: Int get() = queue.size
 
     override fun post(work: () -> Unit) {
         queue += Item(now, order++, work)
@@ -51,6 +54,14 @@ class FakeScheduler : Scheduler {
 
     override fun postDelayed(delayMillis: Long, work: () -> Unit) {
         queue += Item(now + delayMillis, order++, work)
+    }
+
+    override fun postDelayed(delayMillis: Long, token: Any, work: () -> Unit) {
+        queue += Item(now + delayMillis, order++, work, token)
+    }
+
+    override fun cancel(token: Any) {
+        queue.removeAll { it.token === token }
     }
 
     /** Ahead of everything waiting, in the order such work was posted. */
@@ -98,17 +109,26 @@ class FakeEndpoint : ChannelEndpoint {
     /** The key map's touches given to the daemon's touchscreen: pointer, action, x and y. */
     val touches = mutableListOf<List<Number>>()
     var subscriber: ((ByteArray) -> Unit)? = null
+    var propertySubscriber: ((String, String) -> Unit)? = null
     private var gone: (() -> Unit)? = null
     var dead = false
+
+    override val alive: Boolean get() = !dead
 
     override fun send(frame: ByteArray) {
         if (dead) throw IllegalStateException("dead object")
         sent += frame
     }
 
-    override fun subscribe(onFrame: (ByteArray) -> Unit) {
+    override fun subscribe(onFrame: (ByteArray) -> Unit, onProperty: (String, String) -> Unit) {
         if (dead) throw IllegalStateException("dead object")
         subscriber = onFrame
+        propertySubscriber = onProperty
+    }
+
+    /** The daemon telling the agent a property it watches for it holds [value] now. */
+    fun property(name: String, value: String) {
+        propertySubscriber!!.invoke(name, value)
     }
 
     override fun touch(pointerId: Int, action: Int, x: Float, y: Float) {
@@ -136,14 +156,35 @@ class FakeEndpoint : ChannelEndpoint {
     val connectionsAnnounced: Int get() = sent.map(::decode).count { it.hasAgentConnected() }
 }
 
-/** The service manager: the daemon's service is there once [up] is set. */
+/**
+ * The service manager: setting [up] registers the daemon's service, as init starting the daemon
+ * does, and the client asked to hear of it is told. It is told at once of one already up.
+ */
 class FakeLocator : ChannelLocator {
-    var up: FakeEndpoint? = null
-    var lookups = 0
+    private var onRegistered: ((ChannelEndpoint) -> Unit)? = null
 
-    override fun find(): ChannelEndpoint? {
-        lookups++
-        return up
+    /** How often the client asked to hear of the daemon. */
+    var watches = 0
+
+    /** What the service manager throws instead, as for a process SELinux keeps from the service. */
+    var refusal: Exception? = null
+
+    var up: FakeEndpoint? = null
+        set(daemon) {
+            field = daemon
+            if (daemon != null) onRegistered?.invoke(daemon)
+        }
+
+    override fun watch(onRegistered: (ChannelEndpoint) -> Unit) {
+        watches++
+        refusal?.let { throw it }
+        this.onRegistered = onRegistered
+        up?.let(onRegistered)
+    }
+
+    /** The service manager reports [daemon] again, as it does once when asked and once as it registers. */
+    fun reportAgain(daemon: FakeEndpoint) {
+        onRegistered?.invoke(daemon)
     }
 }
 
@@ -212,6 +253,17 @@ class FakePinRequest(
 }
 
 class FakeActions : TaskActions {
+    /** Whether the framework can give a task its turned size, and each size it was given. */
+    var turnSizes: Boolean = false
+    val turned = mutableListOf<Triple<Int, Int, Int>>()
+
+    override fun turnSizeSupported(): Boolean = turnSizes
+
+    override fun setTurnSize(taskId: Int, width: Int, height: Int): Boolean {
+        turned += Triple(taskId, width, height)
+        return true
+    }
+
     /** Each change of windowing mode asked for: the task, and its freeform bounds (null for fullscreen). */
     val windowing = mutableListOf<Pair<Int, TaskBounds?>>()
 
@@ -326,15 +378,20 @@ class FakeActions : TaskActions {
     /** Whether each of [captionInsets] was for an app that starts below the title bar. */
     val captionOpaque = mutableListOf<Boolean>()
 
+    /** Whether each of [captionInsets] was a status bar inset too. */
+    val captionStatusBar = mutableListOf<Boolean>()
+
     override fun setCaptionInset(
         taskId: Int,
         frame: TaskBounds?,
         boundingRects: List<TaskBounds>,
         opaque: Boolean,
+        statusBar: Boolean,
     ): Boolean {
         captionInsets += taskId to frame
         captionBoundingRects += boundingRects
         captionOpaque += opaque
+        captionStatusBar += statusBar
         return insetsTaken
     }
 
@@ -359,6 +416,23 @@ class FakeActions : TaskActions {
     override fun markForcedDensity(taskId: Int, forced: Boolean): Boolean {
         forcedMarks += taskId to forced
         return marksTaken
+    }
+
+    /** Whether the framework tells a task's windows their title bar band. */
+    var captionBand = true
+    var captionBandAsked = 0
+
+    /** Each band given, as the task and its height. */
+    val captionBands = mutableListOf<Pair<Int, Int>>()
+
+    override fun captionBandSupported(): Boolean {
+        captionBandAsked++
+        return captionBand
+    }
+
+    override fun setCaptionBand(taskId: Int, height: Int): Boolean {
+        captionBands += taskId to height
+        return captionBand
     }
 
     /** Whether the framework can keep an app's focus, and how often that was asked. */
@@ -464,6 +538,16 @@ class FakeInjector : InputInjector {
     var clock = 1000L
     var refuse = false
 
+    /** The guest's mouse's input device ID, as the framework lists it; null for none. */
+    var guestMouse: Int? = null
+
+    override fun mouseDevice(): Int? = guestMouse
+
+    /** The guest's keyboard's input device ID, as the framework lists it; null for none. */
+    var guestKeyboard: Int? = null
+
+    override fun keyboardDevice(): Int? = guestKeyboard
+
     private val hovering = HashMap<Int, MutableSet<Int>>()
     private val touching = HashMap<Int, MutableSet<Int>>()
 
@@ -487,6 +571,9 @@ class FakeInjector : InputInjector {
      * agent named 0x44534102 refused for "pointers: {0, 2, 1} for device DeviceId(-1)".
      */
     private fun verify(motion: InjectedMotion): String? {
+        // As the framework's input verifier, which skips a source that is not a pointer's, such
+        // as a captured mouse's (SOURCE_MOUSE_RELATIVE).
+        if (motion.source and android.view.InputDevice.SOURCE_CLASS_POINTER == 0) return null
         val device = INJECTED_DEVICE
         val ids = motion.pointers.map { it.id }.toSet()
         val down = touching[device].orEmpty()

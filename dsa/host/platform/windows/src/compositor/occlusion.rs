@@ -10,27 +10,38 @@
 //! desktop window manager draws it, without the invisible resize borders `GetWindowRect`
 //! includes, and only the part of a task window that is on a monitor counts as seen.
 //!
+//! Every rectangle is read in physical pixels: the desktop window manager gives frames in
+//! them whatever the caller, while the monitors and window rectangles a thread unaware of the
+//! monitors' scales reads are divided by those scales. Mixed, a window on a monitor to the
+//! right of a main monitor at 160% lay outside the desktop and counted as covered while it was
+//! in plain sight.
+//!
 //! [`window_marks`]: super::window_marks
 
 use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use dsa_host_core::compositor::shown_windows::{wholly_covered, ScreenRect};
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use dsa_host_core::compositor::shown_windows::{hidden_on_monitors, ScreenRect};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, TRUE};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
+use windows_sys::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows_sys::Win32::UI::HiDpi::{
+    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetAncestor, GetMessageW, GetSystemMetrics, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, IsIconic, IsWindowVisible, PeekMessageW, PostThreadMessageW, CHILDID_SELF,
+    DispatchMessageW, GetAncestor, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    IsIconic, IsWindowVisible, PeekMessageW, PostThreadMessageW, CHILDID_SELF,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_REORDER,
     EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GA_ROOT, GWL_EXSTYLE, GW_HWNDPREV, MSG,
-    OBJID_WINDOW, PM_NOREMOVE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, WINEVENT_OUTOFCONTEXT, WM_QUIT, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    OBJID_WINDOW, PM_NOREMOVE, WINEVENT_OUTOFCONTEXT, WM_QUIT, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 
 use super::window_marks;
@@ -76,26 +87,67 @@ unsafe fn covers(hwnd: HWND) -> bool {
     style & (WS_EX_LAYERED | WS_EX_TRANSPARENT) == 0
 }
 
-/// The part of the screen any monitor shows.
-unsafe fn desktop() -> ScreenRect {
-    let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    (
-        left,
-        top,
-        left + GetSystemMetrics(SM_CXVIRTUALSCREEN),
-        top + GetSystemMetrics(SM_CYVIRTUALSCREEN),
-    )
+/// Collects each monitor's whole rectangle.
+unsafe extern "system" fn add_monitor(
+    monitor: HMONITOR,
+    _: HDC,
+    _: *mut RECT,
+    list: LPARAM,
+) -> windows_sys::core::BOOL {
+    let list = &mut *(list as *mut Vec<ScreenRect>);
+    let mut info: MONITORINFO = std::mem::zeroed();
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(monitor, &mut info) != 0 {
+        let rect = info.rcMonitor;
+        list.push((rect.left, rect.top, rect.right, rect.bottom));
+    }
+    TRUE
+}
+
+/// The rectangles of the desktop's monitors.
+unsafe fn monitors() -> Vec<ScreenRect> {
+    let mut monitors: Vec<ScreenRect> = Vec::new();
+    EnumDisplayMonitors(
+        std::ptr::null_mut(),
+        std::ptr::null(),
+        Some(add_monitor),
+        &mut monitors as *mut Vec<ScreenRect> as LPARAM,
+    );
+    monitors
+}
+
+/// The calling thread reads the desktop in physical pixels while this lives, and goes back to
+/// the awareness it had when it is dropped.
+struct PhysicalPixels(DPI_AWARENESS_CONTEXT);
+
+impl PhysicalPixels {
+    fn new() -> PhysicalPixels {
+        // SAFETY: a plain call; it returns the thread's previous awareness, or null when it
+        // could not change it.
+        PhysicalPixels(unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        })
+    }
+}
+
+impl Drop for PhysicalPixels {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: the awareness this thread had before.
+            unsafe { SetThreadDpiAwarenessContext(self.0) };
+        }
+    }
 }
 
 /// The task windows (by the task each shows, as the window marks it) that are open and not
 /// minimized but that the user cannot see now: cloaked, or wholly covered by the windows above.
 pub fn hidden_task_windows() -> BTreeSet<i32> {
     let mut hidden = BTreeSet::new();
+    let _physical = PhysicalPixels::new();
     // SAFETY: reads of other windows' state, which fail harmlessly for a window that has gone
     // meanwhile; nothing is written.
     unsafe {
-        let screen = desktop();
+        let monitors = monitors();
         for (hwnd, task_id) in window_marks::task_windows() {
             let hwnd = hwnd as HWND;
             if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
@@ -106,15 +158,9 @@ pub fn hidden_task_windows() -> BTreeSet<i32> {
                 hidden.insert(task_id);
                 continue;
             }
-            let Some((left, top, right, bottom)) = frame(hwnd) else {
+            let Some(target) = frame(hwnd) else {
                 continue;
             };
-            let target = (
-                left.max(screen.0),
-                top.max(screen.1),
-                right.min(screen.2),
-                bottom.min(screen.3),
-            );
             let mut above = Vec::new();
             let mut next = GetWindow(hwnd, GW_HWNDPREV);
             while !next.is_null() && above.len() < MAX_ABOVE {
@@ -125,7 +171,7 @@ pub fn hidden_task_windows() -> BTreeSet<i32> {
                 }
                 next = GetWindow(next, GW_HWNDPREV);
             }
-            if wholly_covered(target, &above) {
+            if hidden_on_monitors(target, &monitors, &above) {
                 hidden.insert(task_id);
             }
         }
@@ -259,6 +305,39 @@ impl Drop for CoverEvents {
         unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::HiDpi::{
+        GetAwarenessFromDpiAwarenessContext, GetThreadDpiAwarenessContext,
+        DPI_AWARENESS_CONTEXT_UNAWARE, DPI_AWARENESS_PER_MONITOR_AWARE, DPI_AWARENESS_UNAWARE,
+    };
+
+    fn awareness() -> i32 {
+        // SAFETY: plain calls on this thread's own awareness.
+        unsafe { GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) }
+    }
+
+    #[test]
+    fn nfr1_the_covered_windows_are_read_in_physical_pixels_on_a_thread_unaware_of_scales() {
+        // The window manager's thread, like the process, knows nothing of the monitors' scales.
+        // SAFETY: a plain call on this test's own thread.
+        let before = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE) };
+        assert_eq!(awareness(), DPI_AWARENESS_UNAWARE);
+        {
+            let _physical = PhysicalPixels::new();
+            assert_eq!(awareness(), DPI_AWARENESS_PER_MONITOR_AWARE);
+            // SAFETY: a read of the desktop's monitors.
+            assert!(!unsafe { monitors() }.is_empty(), "a desktop has a monitor");
+        }
+        assert_eq!(awareness(), DPI_AWARENESS_UNAWARE, "the thread goes back");
+        if !before.is_null() {
+            // SAFETY: the awareness the test thread had.
+            unsafe { SetThreadDpiAwarenessContext(before) };
         }
     }
 }

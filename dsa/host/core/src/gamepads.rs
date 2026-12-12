@@ -893,7 +893,9 @@ pub fn pad_signals() -> (PadSignals, PadWaits) {
 /// rumble ends or a held report to the Games page is due. No controller reaches Android until
 /// the platform signals that they do ([`PadSignals::active`]); `rumble` runs a controller's
 /// motors. What the service sends is
-/// read on a thread of its own while the connection lasts. A lost connection is made again as
+/// read on a thread of its own while the connection lasts; when the carrying ends (a stop, or
+/// a connection that failed) the connection is closed, which ends that thread's wait and tells
+/// the service that nothing reads the controllers any more. A lost connection is made again as
 /// [`crate::follower::Reconnect`] says: at once after one that ended, and after a try that
 /// could not reach the service only once `starts` says it listens. What the platform signals
 /// meanwhile is kept, so the latest controllers go out once the service is there.
@@ -932,6 +934,7 @@ pub fn follow_events(
                     "the service connection cannot be written from a second handle".into(),
                 )
             })?;
+            let closer = stream.closer()?;
             let wake = waits.sender.clone();
             let id = connection;
             std::thread::Builder::new()
@@ -950,10 +953,10 @@ pub fn follow_events(
                     }
                 })
                 .map_err(|why| ClientError::Malformed(format!("no thread to read on: {why}")))?;
-            Ok(sender)
+            Ok((sender, closer))
         });
-        let mut sender = match started {
-            Ok(sender) => sender,
+        let (mut sender, _closing) = match started {
+            Ok((sender, closer)) => (sender, CloseWhenDone(closer)),
             Err(why) => {
                 if !warned {
                     log(&format!(
@@ -1023,6 +1026,17 @@ pub fn follow_events(
         }
         link.end(rumble);
         reach.ended();
+    }
+}
+
+/// Closes the service connection of one carrying when it goes out of scope, however the
+/// carrying ended: the thread that waits for what the service sends holds the connection, and
+/// would otherwise keep it open, and itself waiting, after the carrier is gone.
+struct CloseWhenDone(Closer);
+
+impl Drop for CloseWhenDone {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
 
@@ -1102,9 +1116,9 @@ pub fn pad_ear() -> (PadEar, PadEarWaits) {
 /// A controller that comes or goes is read when the platform says so ([`PadEar::arrived`]).
 /// Where the platform hears each change of a controller's input (`input_heard`), it is read
 /// on that word ([`PadEar::input`]), or with every battery read again on the word that a
-/// battery may have changed or the user looks ([`PadEar::battery`]), and on nothing else:
-/// with no controller connected, or one
-/// connected and left alone, nothing is read. Where it cannot, a connected controller is
+/// battery may have changed or the user looks ([`PadEar::battery`]) while one is connected,
+/// and on nothing else: with no controller connected, or one connected and left alone,
+/// nothing is read. Where it cannot, a connected controller is
 /// read every [`POLL`] while one is connected (by what was read, or by the platform's own
 /// word, [`GamepadSource::connected`]), and nothing is read while none is. Words that come
 /// while a read runs make one read after it.
@@ -1137,11 +1151,13 @@ pub fn hear(
                 Err(_) => return,
             }
         };
-        let (mut arrived, mut battery) = (false, false);
+        // A wait that ran out is a poll's turn: a controller is connected.
+        let polled = first.is_none();
+        let (mut arrived, mut input, mut battery) = (false, false, false);
         for heard in first.into_iter().chain(waits.receiver.try_iter()) {
             match heard {
                 Heard::Arrived => arrived = true,
-                Heard::Input => {}
+                Heard::Input => input = true,
                 Heard::Battery => battery = true,
                 Heard::Stopped => return,
             }
@@ -1154,6 +1170,16 @@ pub fn hear(
         }
         if battery {
             source.battery();
+        }
+        // A word about batteries alone reads nothing while no controller is connected (none
+        // read yet, or none in the last read, and the platform does not say one is): there is
+        // no battery to read. The carrier passes such a word on each time it connects to the
+        // service, before the platform may even have begun to listen.
+        if !(polled || arrived || input)
+            && !(told.as_ref().is_some_and(|told| !told.is_empty())
+                || source.connected() == Some(true))
+        {
+            continue;
         }
         let read = source_read(source);
         polling = !input_heard && (!read.is_empty() || source.connected() == Some(true));

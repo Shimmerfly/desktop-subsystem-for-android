@@ -24,7 +24,34 @@ quitting stops the VM first.
   `system_image` and `data_disk` are the Android images, which are not built yet.
 
 The settings are described in `src/host_config.rs`; unknown keys are an error. When
-`user_sid` is absent, the user running `dsa-hostd` may use the VM's Hyper-V sockets.
+`user_sid` is absent, the user running `dsa-hostd` is the VM's user.
+
+### Who may use each Hyper-V socket port
+
+Nothing is registered in the machine's registry for the VM's Hyper-V sockets. The VM's HCS
+document carries a service table with an entry for every vsock port DSA uses
+(`dsa_host_core::vsock_ports`), and each entry says who may listen on the port and who may
+dial it:
+
+| Port | Carries | Listens | Dials |
+|---|---|---|---|
+| `control_port` (5000) | the control channel | the service | the guest |
+| `log_port` (5001) | Android's log | the service | the guest |
+| 5590 | the shared folders' file server | the service | the guest |
+| 5604 | KeyMint's root key | the service | the guest |
+| 5605 | DNS queries | the service | the guest |
+| 5566, 5567 | the graphics streams | the renderer (`dsa-gfx`), or the window manager | the guest |
+| 5568, 5569, 5572, 5580 | audio, video, camera, sensors | the window manager (`dsa-wm`) | the guest |
+| 5555 | adb, in developer mode | the guest | the service |
+| 5591 | Android's shared storage | the guest | the service |
+
+- The service's ports admit SYSTEM only (`D:P(A;;FA;;;SY)`), so no process in a user's
+  session can listen on one before the service does.
+- The window manager's and the renderer's ports admit SYSTEM and the VM's user.
+- A port the table does not name admits SYSTEM only, for listening and for dialing.
+- Run by hand from an elevated prompt, `dsa-hostd` serves the service's ports from the
+  administrator's own account, so the VM it makes admits that account where it admits
+  SYSTEM. The installed service runs as SYSTEM and adds no one.
 
 ### Serving users
 
@@ -87,7 +114,7 @@ that builds their paths. The settings app and the installer follow the same layo
 
 | Each user (`%LOCALAPPDATA%\DSA`) | |
 |---|---|
-| `android.vhdx`, `android.image-version`, `android.fitted-size` | the user's Android disk, the image it holds and the size its partition table was grown to. Before each start the disk grows to the size of the volume it is on, so Android sees the volume's size, and its free space follows the volume's. On Windows 11 the file is sparse and gives back what Android deletes at once; after Android stops it is compacted when it still holds more than Android uses |
+| `android.vhdx`, `android.image-version`, `android.fitted-size`, `android.returned-size` | the user's Android disk, the image it holds, the size its partition table was grown to and what giving its space back after a stop came to. Before each start the disk grows to the size of the volume it is on, so Android sees the volume's size, and its free space follows the volume's: the service watches the volume's files while Android runs (`ReadDirectoryChangesW`) and tells Android when the free space has moved, with no timer. On Windows 11 the file is sparse and gives back what Android deletes at once, in whole 16 MiB blocks; after Android stops, the rest of what the file holds and Android does not use is given back too, down to 64 KiB, when Android's file system proves what that is: cleanly unmounted, with bitmaps that agree with every file. Before the first time the file is compacted once, and never after: that would fill what was given back. Windows keeps a file in only so many pieces, so this stops at 100,000. It is done when there is more to give back than the last time left. `dsa-hostd disk-check <android.vhdx>` says what the file takes and would take after that, with digests of everything else, without changing the file; with `--release` it gives it back and compares the digests, which says that nothing else changed and not that what it gives back is free. `--compact` compacts first, on a copy of a disk, never an installed one, to measure what each comes to. `--export <file>` writes `/data` of a copy to a sparse raw image, for `e2fsck` and other programs to check what is free on their own. Android has to be stopped, and cannot start from that disk until the command ends |
 | `pstore.vhd` | a fixed 4 MiB disk where the guest kernel keeps its last log across a crash; uninstalling removes it |
 | `addons.vhd` | the add-ons the user installed (the Google apps, an ARM translation package), a fixed disk the VM attaches read only so the guest reads each image once; a change waits in `addons.vhd.next` for the next start of Android; uninstalling removes it |
 | `apps\<package>\` | each app's window program |
@@ -100,8 +127,8 @@ that builds their paths. The settings app and the installer follow the same layo
 | `tmp\` | temporary files of the user's processes, when one cannot be avoided |
 
 Outside them DSA writes only the Start menu shortcuts, its key `HKLM\SOFTWARE\thisisthepy\DSA`,
-the `Run` value that starts `dsa-wm`, the `.apk` association and context menu entries, the
-Hyper-V socket service registrations, in each user's classes the notification protocol
+the `Run` value that starts `dsa-wm`, the `.apk` association and context menu entries, in
+each user's classes the notification protocol
 and each app's AppUserModelID, and each app's entry in the user's list of installed apps.
 
 - No program uses the system's or the user's temporary folder. The service clears what
@@ -270,7 +297,8 @@ after two minutes. `"keep_window_manager": false` turns this off.
   and in the display language in each of DSA's interface languages).
   `dsa-wm` starts it from beside itself and tells it which VM to take streams from. The
   renderer accepts the guest's graphics streams on Hyper-V sockets, ports 5566 and 5567, and
-  hands them to `gfxstream_backend.dll`, which is installed beside it. It copies each task's
+  hands them to gfxstream, which is linked into it: no library is installed beside it, so
+  every file to sign is a program DSA builds. It copies each task's
   frames on the GPU into a Direct3D 11 texture the window manager makes and shares with the
   app's window program, which shows it through DirectComposition. The window manager
   duplicates each texture's NT handle into the renderer once; no frame passes through the
@@ -693,7 +721,7 @@ An APK file installs in Android three ways, which all end in the same local API 
   ("APK 설치 관리자" in Korean) with its own icon, and it sets its own AppUserModelID
   (`Thisisthepy.DSA.ApkInstaller`), so its windows are their own group in the taskbar. It is a
   WPF app with WPF UI, like the settings app, and shares the settings app's core
-  (`DsaSettings.Core`), strings and folder, so both use one copy of the .NET runtime. Its window
+  (`DsaSettings.Core`), strings and folder, and runs on the same .NET Framework in Windows. Its window
   is laid out as App Installer lays out an app package, with Mica and the Windows type ramp:
   the app's name large at the top left with its package, publisher (the signing certificate,
   since an APK names no publisher) and version under it, its icon at the top right, then the
@@ -827,7 +855,9 @@ Android (0 s ago): 2048 of 4096 MiB in use, 3000 MiB available
   ...
 ```
 
-The service also logs one line for each running Android every five minutes:
+The service also logs one line for each running Android each time the guest reports its
+memory: once boot has settled, when a closed app has ended, when the guest goes into Doze or
+the host runs short of memory, and when asked. Nothing is logged while nothing changes:
 
 ```text
 dsa-hostd 0.1.0: S-1-5-21-...: memory: host 820 MiB (vm 600, window manager 120, 2 app windows 100); guest 2048/4096 MiB used, cache 910, apps 700, swap 100 (zram 30), pss 650 MiB, 42 s ago
@@ -849,13 +879,18 @@ What keeps the number small:
 - `dsa-wm` empties its working set 30 seconds after the last task window closes, and logs
   how much it held. Memory it touches again comes back by itself.
 - While no app window is open (shown or minimized), the service empties the working set of the
-  VM's `vmmem` process every minute, starting a minute after the last window closed, so the
-  guest has freed what it can by itself first. Android keeps running; what it touches again
-  comes back by itself, and what it does not goes to the page file. A window that opens stops
-  it at once. The log has one `idle VM trim:` line for each trim, with the VM's private working
-  set before and after it, what came back by the next trim and how much Windows wrote to its
-  page file meanwhile (the system's `Pages Output` count, for all processes), and a summary
-  every five minutes with the average.
+  VM's `vmmem` process each time the guest settles, and at no other time: when Android goes
+  into Doze or ends a Doze maintenance window, when the guest reports that it gave memory back
+  (a reclaim or trim, an app ending, a woken background app paged out again, a zram writeback;
+  a report that says nothing came free does not count), when a wake that an alarm or a push began in Doze ends there (Android's power
+  manager lets go of its last wake lock, and the agent says so), and when the guest is frozen. It does not empty it the moment the last window
+  closes, so the guest frees what it can by itself first. Android keeps running; what it
+  touches again comes back by itself, and what it does not goes to the page file. A window that
+  opens stops it at once. The log has one `idle VM trim:` line for each trim, with what it
+  followed (for memory given back, by what and how much), the VM's private working set before and after it, what came back by the next trim
+  or the window and how much Windows wrote to its page file meanwhile (the system's
+  `Pages Output` count, for all processes), and a summary when a window opens or the VM stops,
+  with how many trims each event caused and how many memory reports gave nothing back.
 
 ### Direct-mapped read-only disks
 
@@ -918,16 +953,25 @@ only.
 | `settings/DsaSettings/` | The app: its window, pages and texts (`Strings.resx`, `Strings.ko.resx`) |
 | `settings/DsaSettings.Core/` | Reading `dsa`'s JSON, and the view models the pages show |
 | `settings/DsaSettings.Core.Tests/` | The view model tests, against a fake `dsa` |
+| `settings/WpfUi/` | WPF UI 3.0.5 built from its pinned source, fetched by `fetch-wpf-ui.ps1` |
+| `settings/Polyfills/` | `System.Index` and `System.Range` for .NET Framework, shared by every assembly of the apps |
+| `settings/MergeIntoExe.targets` | Merges each app's libraries into its executable when it is built |
 
-From `dsa/host/platform/windows/settings`, with the .NET 8 SDK:
+The apps are built for the .NET Framework 4.8 that Windows includes. From
+`dsa/host/platform/windows/settings`, with the .NET SDK (8 or later; the .NET Framework
+reference assemblies come from a package):
 
 ```
 dotnet test DsaSettings.Core.Tests/DsaSettings.Core.Tests.csproj
-dotnet publish DsaSettings/DsaSettings.csproj -c Release -r win-x64
+dotnet build DsaSettings/DsaSettings.csproj -c Release -p:Platform=x64
 ```
 
-The installer publishes it self-contained, with the .NET runtime in its folder, into `C:\Program Files\DSA\settings\`, and adds the Start menu shortcut
-"DSA Settings".
+Use `-p:Platform=ARM64` for an ARM64 PC. The build fetches WPF UI's pinned source into
+`.scratch/settings-netfx/` the first time (`settings/WpfUi/fetch-wpf-ui.ps1`) and merges the
+app's libraries into its executable (`settings/MergeIntoExe.targets`), so the output folder
+holds `DsaSettings.exe`, `DsaSettings.exe.config` and the language folders. The installer
+copies those into `C:\Program Files\DSA\settings\`, makes the native image with NGen, and
+adds the Start menu shortcut "DSA Settings".
 
 ## Measuring on a PC
 

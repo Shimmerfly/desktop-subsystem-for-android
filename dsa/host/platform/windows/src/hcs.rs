@@ -28,6 +28,15 @@ use crate::guid::Guid;
 /// `HCS_E_ACCESS_DENIED`: the caller is not an administrator or a Hyper-V administrator.
 const HCS_E_ACCESS_DENIED: HRESULT = 0x8037_011B_u32 as HRESULT;
 
+/// `HCS_E_SYSTEM_NOT_FOUND`: HCS has no compute system by that name.
+const HCS_E_SYSTEM_NOT_FOUND: HRESULT = 0xC037_010E_u32 as HRESULT;
+
+/// `HCS_E_OPERATION_TIMEOUT`: a wait for an operation's result ran out of time first.
+const HCS_E_OPERATION_TIMEOUT: HRESULT = 0x8037_0118_u32 as HRESULT;
+
+/// `GENERIC_ALL`: what the service asks for when it opens a VM it made before.
+const GENERIC_ALL: u32 = 0x1000_0000;
+
 /// What went wrong in an HCS call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HcsError {
@@ -86,6 +95,7 @@ type CreateComputeSystem = unsafe extern "system" fn(
     *const c_void,
     *mut HCS_SYSTEM,
 ) -> HRESULT;
+type OpenComputeSystem = unsafe extern "system" fn(PCWSTR, u32, *mut HCS_SYSTEM) -> HRESULT;
 type SystemOperation = unsafe extern "system" fn(HCS_SYSTEM, HCS_OPERATION, PCWSTR) -> HRESULT;
 type ModifyComputeSystem =
     unsafe extern "system" fn(HCS_SYSTEM, HCS_OPERATION, PCWSTR, *mut c_void) -> HRESULT;
@@ -104,6 +114,7 @@ struct Api {
     close_operation: CloseOperation,
     wait_for_operation_result: WaitForOperationResult,
     create_compute_system: CreateComputeSystem,
+    open_compute_system: OpenComputeSystem,
     start_compute_system: SystemOperation,
     shut_down_compute_system: SystemOperation,
     terminate_compute_system: SystemOperation,
@@ -164,6 +175,7 @@ fn load() -> Result<Api, HcsError> {
         close_operation: function!("HcsCloseOperation", CloseOperation),
         wait_for_operation_result: function!("HcsWaitForOperationResult", WaitForOperationResult),
         create_compute_system: function!("HcsCreateComputeSystem", CreateComputeSystem),
+        open_compute_system: function!("HcsOpenComputeSystem", OpenComputeSystem),
         start_compute_system: function!("HcsStartComputeSystem", SystemOperation),
         shut_down_compute_system: function!("HcsShutDownComputeSystem", SystemOperation),
         terminate_compute_system: function!("HcsTerminateComputeSystem", SystemOperation),
@@ -195,11 +207,8 @@ fn take_string(text: PWSTR) -> String {
     result
 }
 
-fn millis(timeout: Duration) -> u32 {
-    timeout.as_millis().min(u32::MAX as u128 - 1) as u32
-}
-
-/// Runs one HCS call that completes through an operation, and waits for its result.
+/// Runs one HCS call that completes through an operation, and waits at most `timeout` for its
+/// result.
 fn run_operation(
     api: &Api,
     what: &'static str,
@@ -224,9 +233,19 @@ fn run_operation(
         })
     } else {
         let mut document: PWSTR = std::ptr::null_mut();
-        // SAFETY: a live operation and an out pointer for the result document.
-        let hresult =
-            unsafe { (api.wait_for_operation_result)(operation, millis(timeout), &mut document) };
+        // The operation runs on while a wait for it times out, so a wait that Windows ends on
+        // its clock tick before the deadline is followed by one for the rest.
+        let deadline = crate::stop_event::deadline_after(Some(timeout));
+        let hresult = crate::stop_event::wait_until_deadline_for(
+            deadline,
+            |millis| {
+                // What an earlier wait that timed out left is freed before the next.
+                take_string(std::mem::replace(&mut document, std::ptr::null_mut()));
+                // SAFETY: a live operation and an out pointer for the result document.
+                unsafe { (api.wait_for_operation_result)(operation, millis, &mut document) }
+            },
+            |hresult| *hresult == HCS_E_OPERATION_TIMEOUT,
+        );
         let detail = take_string(document);
         if hresult < 0 {
             Err(HcsError::Call {
@@ -248,31 +267,58 @@ fn run_operation(
 struct ExitSignal {
     exited: Mutex<bool>,
     changed: Condvar,
+    /// What HCS said with the exit: its `SystemExitStatus` document (see `crate::vm_exit`),
+    /// empty when it said nothing. Set before `exited`.
+    document: Mutex<Option<String>>,
     /// Told once when the VM exits ([`ComputeSystem::on_exit`]). Taken when the system is
     /// dropped, so what it holds does not stay with the leaked signal.
     tell: Mutex<Option<ExitTell>>,
 }
 
-/// What [`ComputeSystem::on_exit`] runs.
-pub type ExitTell = Box<dyn Fn() + Send + Sync>;
+/// What [`ComputeSystem::on_exit`] runs, with what HCS said with the exit (its
+/// `SystemExitStatus` document, empty when it said nothing).
+pub type ExitTell = Box<dyn Fn(&str) + Send + Sync>;
 
 impl ExitSignal {
     fn tell(&self) {
         let tell = self.tell.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(tell) = tell {
-            tell();
+            let document = self
+                .document
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_default();
+            tell(&document);
         }
+    }
+}
+
+/// The NUL-terminated wide string at `text`, or an empty one when there is none.
+///
+/// # Safety
+/// `text` is null or a NUL-terminated wide string that lives for the call.
+unsafe fn wide_text(text: PCWSTR) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    // SAFETY: as the caller promises.
+    unsafe {
+        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+        String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
     }
 }
 
 unsafe extern "system" fn on_event(event: *const HCS_EVENT, context: *const c_void) {
     // SAFETY: HCS passes the event and the context pointer given at registration, a leaked
-    // ExitSignal that is never freed.
+    // ExitSignal that is never freed; the event's data lives for the call.
     unsafe {
         if event.is_null() || context.is_null() || (*event).Type != HcsEventSystemExited {
             return;
         }
         let signal = &*(context as *const ExitSignal);
+        *signal.document.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(wide_text((*event).EventData));
         *signal.exited.lock().unwrap_or_else(|e| e.into_inner()) = true;
         signal.changed.notify_all();
         signal.tell();
@@ -335,6 +381,42 @@ impl ComputeSystem {
         Ok(system)
     }
 
+    /// The compute system named `id` that HCS has now, when it has one: a VM this service made
+    /// before and did not end. `None` when HCS has no system by that name.
+    pub fn open(id: &str) -> Result<Option<ComputeSystem>, HcsError> {
+        let api = api()?;
+        let id_w = wide(id);
+        let mut handle: HCS_SYSTEM = std::ptr::null_mut();
+        // SAFETY: a NUL-terminated string and an out pointer that outlive the call.
+        let hresult = unsafe { (api.open_compute_system)(id_w.as_ptr(), GENERIC_ALL, &mut handle) };
+        if hresult == HCS_E_SYSTEM_NOT_FOUND {
+            return Ok(None);
+        }
+        if hresult < 0 || handle.is_null() {
+            return Err(HcsError::Call {
+                what: "HcsOpenComputeSystem",
+                hresult,
+                detail: String::new(),
+            });
+        }
+        // Only ended and closed: no callback is registered, so its signal never changes.
+        Ok(Some(ComputeSystem {
+            api,
+            handle,
+            exit: Box::leak(Box::default()),
+        }))
+    }
+
+    /// What HCS said when the VM exited (its `SystemExitStatus` document, empty when it said
+    /// nothing), once it has.
+    pub fn exit_document(&self) -> Option<String> {
+        self.exit
+            .document
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     fn system_operation(
         &self,
         what: &'static str,
@@ -348,6 +430,12 @@ impl ComputeSystem {
             // SAFETY: a live handle, a live operation and an optional NUL-terminated string.
             unsafe { function(self.handle, operation, options_ptr) }
         })
+    }
+
+    /// The compute system's handle, for the device virtualization API, which takes it to host
+    /// the VM's emulated devices (`crate::graphics_device`). It stays valid while `self` lives.
+    pub fn raw_handle(&self) -> HCS_SYSTEM {
+        self.handle
     }
 
     /// Boots the VM.
@@ -485,6 +573,37 @@ impl Drop for ComputeSystem {
                 .unwrap_or_else(|e| e.into_inner())
                 .take(),
         );
+    }
+}
+
+/// HCS itself, for [`crate::compute_id::create_clearing_leftovers`], each call bounded by
+/// `timeout`.
+pub struct Hcs {
+    pub timeout: Duration,
+}
+
+impl crate::compute_id::ComputeSystems for Hcs {
+    type System = ComputeSystem;
+    type Error = HcsError;
+
+    fn hresult(error: &HcsError) -> Option<i32> {
+        match error {
+            HcsError::Call { hresult, .. } => Some(*hresult),
+            _ => None,
+        }
+    }
+
+    fn open(&mut self, id: &str) -> Result<Option<ComputeSystem>, HcsError> {
+        ComputeSystem::open(id)
+    }
+
+    fn terminate(&mut self, system: ComputeSystem) -> Result<(), HcsError> {
+        // Dropped afterwards either way, which closes its handle.
+        system.terminate(self.timeout)
+    }
+
+    fn create(&mut self, id: &str, document: &str) -> Result<ComputeSystem, HcsError> {
+        ComputeSystem::create(id, document, self.timeout)
     }
 }
 

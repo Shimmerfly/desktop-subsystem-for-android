@@ -107,6 +107,9 @@ struct GamesPage: View {
                 Button(T("GamesKeyMapImportButton.Content")) { importKeyMap() }
                     .disabled(vm.isBusy)
             }
+            if let notice = vm.keyMapNotice {
+                Note(text: notice)
+            }
             if vm.hasNoKeyMaps {
                 Note(text: T("GamesKeyMapNone.Text"))
             }

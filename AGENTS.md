@@ -23,11 +23,11 @@ guest are platform neutral so Linux and macOS hosts can follow.
   - `dsa/kernel/`: the guest kernel configuration (binder built in) and its build.
   - `dsa/apps/`: the default apps the image ships, as patches over pinned upstream sources
     (LineageOS apps and AOSP DocumentsUI) and the scripts that fetch and build them.
-- `docs/INTENT.md`: why the project exists, decisions (D1 to D13), rejected alternatives.
+- `docs/INTENT.md`: why the project exists, decisions (D1 onward), rejected alternatives.
 - `docs/RESEARCH.md`: the investigations behind decisions: what was checked, how, and what
   was found.
 - `docs/SPEC.md`: requirements (`FR-*`, `NFR-*`, `PR-*`) with acceptance criteria.
-- `PROJECT.md`: scope, milestones (M0 to M9), open questions.
+- `PROJECT.md`: the roadmap: what comes next, deferred work, and questions not decided yet.
 
 The layout above is the agreed shape. Most of those folders do not exist yet; a folder is
 created by the first change that puts real code in it.
@@ -57,6 +57,13 @@ created by the first change that puts real code in it.
    evidence, so it is never made on an agent's own judgement.
 6. Resolved open questions are removed from `PROJECT.md` and recorded as decisions in
    INTENT and SPEC, once the question has actually been answered by the person who asked it.
+7. **`PROJECT.md` is kept current by these events, without being asked each time.** Every
+   release updates it in the release's own change: what the release finished leaves the
+   roadmap (CHANGELOG keeps it). Work that is deferred, or a question left for the owner, is
+   added in the change that defers or raises it, and other documents point to that entry
+   instead of keeping lists of their own. Any other edit to `PROJECT.md` still waits to be
+   asked for (2). Before this rule it went unchanged from 2026-11-08 past two releases,
+   because nothing ever called for an edit.
 
 ## Branches
 
@@ -295,6 +302,30 @@ quoted figures from before 1.0 as current, and made issues when asked for pull r
    Say what you will do and wait when the next step is the owner's choice. On 2026-11-23 a
    session started reverting a merged change while the owner's question was still
    unanswered.
+
+## When something breaks
+
+Finding why a feature fails is half the answer. The other half is when it broke: which change
+added the code that breaks it. Without that, the same kind of change breaks the next feature,
+and nobody can tell a regression from something that never worked. On 2026-12-07 the owner had
+to ask "what was changed to cause this?" after an idle memory report and a hung app were
+explained without the commits that caused them.
+
+1. **Every investigation of a broken feature names the commit that broke it.** The commit, its
+   pull request, and the lines in it that cause the failure. A cause without that commit is not
+   a finished answer.
+2. **Find it from the history and the evidence, not by guessing.** Read the history of the code
+   involved (`git log -L`, `git log -S`, `git blame`), compare with the last release or
+   Development build where the feature worked (1.0.0 or later), and use the CI runs and builds
+   that already exist. A background agent never builds old versions to bisect on this machine
+   ("Background agents" 1).
+3. **Say which of three it is.** A regression (it worked, and this commit broke it), a fault
+   that was there from the start (the commit that added it, and why it did not show earlier,
+   such as another fix that let the app reach it), or a fault upstream (the upstream commit or
+   the pinned revision, and when DSA took it in). When the evidence cannot decide, say what is
+   missing instead of picking one.
+4. **Every brief for a bug asks for this, and every report gives it.** The fix's commit body
+   and pull request name the breaking commit.
 
 ## Writing
 

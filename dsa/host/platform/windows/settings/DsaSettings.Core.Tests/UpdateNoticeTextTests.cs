@@ -64,18 +64,38 @@ public class UpdateNoticeTextTests
     [InlineData("Android 16 is chosen; the service downloads it now and it is used the next time Android starts",
         "UpdateNotice_AndroidChosen(16)")]
     [InlineData("Android 17.0.0-2 did not start (the agent did not connect (after 300 s)), so Android 17.0.0-1 is in use again. "
-        + "Android 17.0.0-2 is not tried again until a newer build of it or a new version of DSA is available, or until "
-        + "Android 17 is chosen again in the settings app (dsa android use 17)",
+        + "Android 17.0.0-2 is not tried again until a new version of DSA starts or Android 17 is chosen again in the "
+        + "settings app (dsa android use 17); it is kept on this computer until then, and a newer build of it is tried in "
+        + "its place once one arrives",
         "UpdateNotice_AndroidRolledBack(17.0.0-2|the agent did not connect (after 300 s)|17.0.0-1)")]
+    [InlineData("Android 17.0.0-2 did not start (it crashed), so Android 17.0.0-1 is in use again. Android 17.0.0-2 is not "
+        + "tried again until it or a newer build of it is installed again: its files are removed, and the service downloads "
+        + "it again only while the image list offers it, after a new version of DSA starts or Android 17 is chosen again "
+        + "in the settings app (dsa android use 17)",
+        "UpdateNotice_AndroidRolledBackRemoved(17.0.0-2|it crashed|17.0.0-1)")]
     [InlineData("Android 17.0.0-2 did not start (it crashed), so Android 17.0.0-1 is in use again, but it has not finished "
         + "starting yet (still booting). Start Android again (dsa start) to boot Android 17.0.0-1. Android 17.0.0-2 is not "
-        + "tried again until a newer build of it or a new version of DSA is available, or until Android 17 is chosen again "
-        + "in the settings app (dsa android use 17)",
+        + "tried again until a new version of DSA starts or Android 17 is chosen again in the settings app (dsa android use "
+        + "17); it is kept on this computer until then, and a newer build of it is tried in its place once one arrives",
         "UpdateNotice_AndroidRolledBackNotReady(17.0.0-2|it crashed|17.0.0-1|still booting)")]
     [InlineData("Android 17.0.0-2 did not start (it crashed); no other image is installed. The service downloads another "
         + "image if there is one. To try this one again, choose Android 17 in the settings app (dsa android use 17); the "
         + "next version of DSA also tries it again",
         "UpdateNotice_AndroidGaveUp(17.0.0-2|it crashed)")]
+    [InlineData("Android 17.0.0-2 did not start (it crashed); no other image is installed. The service downloads another "
+        + "image if there is one. Android 17.0.0-2 is not tried again until it or a newer build of it is installed again: "
+        + "its files are removed, and the service downloads it again only while the image list offers it, after a new "
+        + "version of DSA starts or Android 17 is chosen again in the settings app (dsa android use 17)",
+        "UpdateNotice_AndroidGaveUpRemoved(17.0.0-2|it crashed)")]
+    [InlineData("Android 17.0.0-2 is on trial: it is kept once Android has finished starting from it, and undone if it does "
+        + "not start",
+        "UpdateNotice_AndroidTrial(17.0.0-2)")]
+    [InlineData("Android 17.0.0-2 is on trial and did not start (it crashed); the next start of Android tries it again, and a "
+        + "newer image replaces it once one arrives",
+        "UpdateNotice_AndroidTrialFailed(17.0.0-2|it crashed)")]
+    [InlineData("Android 17.0.0-2 did not start on this computer before and is tried again: it is still on this computer, so "
+        + "it boots the next time Android starts (going back if it fails again)",
+        "UpdateNotice_AndroidRetriedKept(17.0.0-2)")]
     [InlineData("No Android image is installed, because the images available for this computer failed to start on it. "
         + "Android 17.0.0-2 did not start: the guest did not start: it crashed. Android 16.0.0-1 did not start. "
         + "The service does not download them again by itself. To try again, choose a version under Updates in the "

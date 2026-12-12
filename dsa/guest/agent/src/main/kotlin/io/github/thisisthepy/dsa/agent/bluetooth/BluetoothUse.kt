@@ -134,7 +134,9 @@ interface BluetoothPort {
  * when the host's radio is on. When none does, the adapter goes off after [GRACE_MS], so an
  * app reopened at once finds it on; the Bluetooth app and the HAL then stop and give their
  * memory back. A radio the host turned off, lacks or denies DSA turns Android's adapter off
- * too, so apps see it off.
+ * too, so apps see it off. Nothing else turns the adapter off until dsa-channeld has said
+ * what the stack holds, which it does as the agent connects: an agent that starts again while
+ * the stack holds an app's background scan leaves the adapter on under it.
  *
  * The devices the host has paired become Android's bonded devices: the agent bonds with each,
  * one at a time, the next when Android says the last bond changed, and confirms Android's side
@@ -172,6 +174,14 @@ class BluetoothUse(
 
     /** Whether Android's stack holds something an app asked for, as the HAL last said. */
     private var busy = false
+
+    /**
+     * Whether dsa-channeld has said what Android's stack holds since the agent last connected
+     * to it. Until then nothing turns the adapter off for want of a use: an agent that started
+     * again while the stack holds an app's background scan would turn it off under that scan.
+     * dsa-channeld says it to every agent as it connects, nothing held included.
+     */
+    private var stackKnown = false
 
     /**
      * Whether each app uses Bluetooth, as Android last answered. The tasks are followed on
@@ -236,12 +246,26 @@ class BluetoothUse(
         deviceServicePids.putAll(deviceServices)
         serving = servingApps()
         port.followCompanions { packages -> schedule(0) { companionsChanged(packages) } }
-        // Android may have kept the adapter on from before: off until an app uses it.
-        if (port.enabled() && !wanted) {
-            log.info("bluetooth: no app uses Bluetooth yet; turning the adapter off")
-            port.disable()
-        }
+        // Android may have kept the adapter on from before: off until an app uses it, once
+        // dsa-channeld has said the stack holds nothing for one either.
+        offWhileUnused("bluetooth: no app uses Bluetooth yet; turning the adapter off")
         changed()
+    }
+
+    /**
+     * Turns an adapter that is on off when no app uses Bluetooth and the grace after the last
+     * use is not running, logging [why] first. Before dsa-channeld has said what Android's
+     * stack holds, it is left on: the stack may hold an app's background scan, and the first
+     * word from dsa-channeld decides it ([stackHolds]).
+     */
+    private fun offWhileUnused(why: String) {
+        if (!port.enabled() || wanted || lastUserGone != null) return
+        if (!stackKnown) {
+            log.info("bluetooth: no app of the agent's uses Bluetooth, but the adapter stays on until dsa-channeld says what Android's stack holds")
+            return
+        }
+        log.info(why)
+        port.disable()
     }
 
     /**
@@ -252,16 +276,11 @@ class BluetoothUse(
      */
     private fun adapterChanged() {
         if (!started || !port.enabled()) return
-        when {
-            wanted -> {
-                follow()
-                bondNext()
-            }
-            lastUserGone != null -> Unit
-            else -> {
-                log.info("bluetooth: Android turned the adapter on while no app uses Bluetooth; turning it off")
-                port.disable()
-            }
+        if (wanted) {
+            follow()
+            bondNext()
+        } else {
+            offWhileUnused("bluetooth: Android turned the adapter on while no app uses Bluetooth; turning it off")
         }
     }
 
@@ -349,9 +368,8 @@ class BluetoothUse(
     private fun stop() {
         lastUserGone = null
         if (wanted) return
-        log.info("bluetooth: no app uses Bluetooth; the adapter goes off")
         tell(false)
-        if (port.enabled()) port.disable()
+        offWhileUnused("bluetooth: no app uses Bluetooth; the adapter goes off")
         tried.clear()
         refused.clear()
     }
@@ -365,9 +383,22 @@ class BluetoothUse(
         send(envelope.toByteArray())
     }
 
-    /** The host's connection came (back): it hears again whether an app uses Bluetooth. */
+    /**
+     * The connection to dsa-channeld came (back): the host hears again whether an app uses
+     * Bluetooth, and what Android's stack holds is not known again until dsa-channeld says it,
+     * which it does at once.
+     */
     fun connected() {
+        stackKnown = false
         if (told) tell(true)
+    }
+
+    /**
+     * The connection to dsa-channeld is gone: what Android's stack holds is not heard while it
+     * is, so nothing turns the adapter off for want of a use until it is back and has said.
+     */
+    fun disconnected() {
+        stackKnown = false
     }
 
     /**
@@ -385,13 +416,18 @@ class BluetoothUse(
     }
 
     private fun stackHolds(now: Boolean) {
-        if (now == busy) return
-        busy = now
-        log.info(
-            if (now) "bluetooth: Android's stack holds a scan, a connection or an advertisement for an app"
-            else "bluetooth: Android's stack holds nothing for an app any more",
-        )
-        changed()
+        val first = !stackKnown
+        stackKnown = true
+        if (now != busy) {
+            busy = now
+            log.info(
+                if (now) "bluetooth: Android's stack holds a scan, a connection or an advertisement for an app"
+                else "bluetooth: Android's stack holds nothing for an app any more",
+            )
+            changed()
+        }
+        // The decision left until now: an adapter on while nothing uses Bluetooth goes off.
+        if (first && started) offWhileUnused("bluetooth: neither an app nor Android's stack uses Bluetooth; turning the adapter off")
     }
 
     private fun adapter(state: HostBluetoothAdapter) {

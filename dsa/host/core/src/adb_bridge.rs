@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
+use dsa_transport::stream::shut_down_both_ways;
+
 /// The vsock port the guest's adbd listens on.
 pub const GUEST_ADB_PORT: u32 = 5555;
 
@@ -36,7 +38,9 @@ impl BridgeStream for TcpStream {
     }
 
     fn shutdown_stream(&self) {
-        let _ = self.shutdown(Shutdown::Both);
+        // A direction at a time: after the client ended its side, one call for both would
+        // leave the write direction open on some systems.
+        shut_down_both_ways(|how| self.shutdown(how));
     }
 }
 
@@ -94,7 +98,7 @@ impl Drop for AdbBridge {
             .unwrap_or_else(|e| e.into_inner())
             .drain()
         {
-            let _ = connection.shutdown(Shutdown::Both);
+            shut_down_both_ways(|how| connection.shutdown(how));
         }
     }
 }

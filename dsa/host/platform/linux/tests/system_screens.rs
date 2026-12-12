@@ -40,7 +40,6 @@ use boot_check::{lock, run_bounded, Process as Service, Watchdog};
 
 use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::HostApiClient;
-use dsa_host_unix::socket::UnixLocalConnector;
 
 const SETTINGS: &str = "com.android.settings";
 const SETTINGS_HOME: &str = "com.android.settings/.homepage.SettingsHomepageActivity";
@@ -87,19 +86,7 @@ fn fail(why: String, service: &Service, log: &Mutex<Vec<String>>) -> ! {
 }
 
 fn client(socket: &Path, wait: Duration) -> HostApiClient {
-    let mut connector = UnixLocalConnector {
-        path: socket.to_path_buf(),
-    };
-    let deadline = Instant::now() + wait;
-    loop {
-        match HostApiClient::connect(&mut connector, "screens-test", Duration::from_secs(30)) {
-            Ok(client) => return client,
-            Err(why) if Instant::now() >= deadline => {
-                panic!("the service did not answer on {}: {why}", socket.display())
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(250)),
-        }
-    }
+    boot_check::client(socket, "screens-test", wait)
 }
 
 /// A rectangle in display pixels, as uiautomator writes one: `[left,top][right,bottom]`.
@@ -505,12 +492,26 @@ impl Sizing {
 /// the page is laid out for that height: the home page keeps its views when its window is
 /// resized. Returns the task's height in dp as Android has it once the page opened in it.
 fn open_settings_at(
+    socket: &Path,
     api: &mut HostApiClient,
     adb: &Adb,
     height_dp: u32,
     wait: Duration,
 ) -> Result<u32, String> {
     let deadline = Instant::now() + wait;
+    // Each change to the tasks wakes the loop below to look at them again.
+    let mut changes = client(socket, Duration::from_secs(10))
+        .watch_tasks()
+        .map_err(|why| format!("listing tasks: {why}"))?;
+    let mut next_change = || -> Result<(), String> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if !left.is_zero() {
+            changes
+                .next(left)
+                .map_err(|why| format!("listing tasks: {why}"))?;
+        }
+        Ok(())
+    };
     // The tasks Settings had before it is stopped. The host can still list one of them for
     // a moment after the force-stop removes it, so only a task that was not there before is
     // the one this launch opens.
@@ -546,7 +547,7 @@ fn open_settings_at(
                     None => "Settings' task never appeared".into(),
                 });
             }
-            std::thread::sleep(Duration::from_millis(500));
+            next_change()?;
             continue;
         };
         task_id = Some(task.task_id);
@@ -564,9 +565,9 @@ fn open_settings_at(
             Step::Resize { width, height } => {
                 api.resize_task(task.task_id, width, height, false)
                     .map_err(|why| format!("resizing Settings' task: {why}"))?;
-                std::thread::sleep(Duration::from_millis(500));
+                next_change()?;
             }
-            Step::Wait => std::thread::sleep(Duration::from_millis(500)),
+            Step::Wait => next_change()?,
             Step::Open => {
                 adb.shell(&format!(
                     "am start -W --activity-clear-task -n {SETTINGS_HOME}"
@@ -1010,7 +1011,7 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
 
     // A tall window: the home page opens with its large title, which folds as the list scrolls.
     let wait = Duration::from_secs(60);
-    let height = match open_settings_at(&mut api, &adb, TALL_DP, wait) {
+    let height = match open_settings_at(&socket, &mut api, &adb, TALL_DP, wait) {
         Ok(height) => height,
         Err(why) => fail(why, &service, &log),
     };
@@ -1126,7 +1127,7 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
     }
 
     // A short window: the home page opens folded.
-    let height = match open_settings_at(&mut api, &adb, SHORT_DP, wait) {
+    let height = match open_settings_at(&socket, &mut api, &adb, SHORT_DP, wait) {
         Ok(height) => height,
         Err(why) => fail(why, &service, &log),
     };

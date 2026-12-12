@@ -124,6 +124,25 @@ class DeviceRemakePatchTests(unittest.TestCase):
         tests = (HERE / "tests/test.sh").read_text(encoding="utf-8")
         self.assertIn('"$here/device_remake_test.cpp"', tests)
 
+    def test_nfr3_the_backend_says_when_the_device_changes_and_nothing_looks_in_between(self):
+        # A quiet renderer's device-state thread sleeps until the renderer calls: the counts'
+        # changes call the listener, the backend hands the embedder's call to it, and the host
+        # thread waits for that call with no time limit.
+        remake = (HERE / "include/dsa_device_remake.h").read_text(encoding="utf-8")
+        self.assertEqual(remake.count("DeviceStateListener::changed();"), 2)
+        backend = (HERE / "host/dsa_gfx_backend.cpp").read_text(encoding="utf-8")
+        self.assertIn("dsa::DeviceStateListener::set(cb, context);", backend)
+        header = (HERE / "host/dsa_gfx_backend.h").read_text(encoding="utf-8")
+        self.assertIn("void dsa_gfx_set_device_state_callback(", header)
+        table = (HERE / "host/sys/src/lib.rs").read_text(encoding="utf-8")
+        self.assertIn("set_device_state_callback: dsa_gfx_set_device_state_callback,", table)
+        core = (HERE.parent / "host/core/src/renderer.rs").read_text(encoding="utf-8")
+        follow = core[core.index("pub fn follow_device_state("):]
+        follow = follow[: follow.index("\n}\n")]
+        self.assertIn("looking.wait_device_change();", follow)
+        self.assertNotIn("thread::sleep", follow)
+        self.assertNotIn("DEVICE_STATE_POLL", core)
+
 
 class BoundedCopiesPatchTests(unittest.TestCase):
     """Patch 0022: a ColorBuffer read back or written whole goes in jobs of at most

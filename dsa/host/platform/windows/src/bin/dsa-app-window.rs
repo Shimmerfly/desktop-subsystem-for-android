@@ -24,8 +24,8 @@ fn main() -> std::process::ExitCode {
     use std::sync::Arc;
 
     use dsa_host_windows::app_window::launch::{
-        ensure_android, ensure_window_manager, pipe_exists, prepare_app, run_program, tell_user,
-        window_manager_path, StartingWindow, START_WINDOW_MANAGER,
+        ensure_android, ensure_window_manager, pipe_exists, prepare_app, run_in_background,
+        run_program, tell_user, window_manager_path, StartingWindow, START_WINDOW_MANAGER,
     };
     use dsa_host_windows::app_window::{
         argument, package_of, run, use_app_user_model_id, HostSetup, PACKAGE_ARGUMENT,
@@ -119,7 +119,7 @@ fn main() -> std::process::ExitCode {
                         &mut dsa_host_windows::pipe::PipeStarts::new(&window_manager_pipe),
                         || pipe_exists(&window_manager_pipe),
                         || match window_manager_path(Some(program.as_path())) {
-                            Some(window_manager) => run_program(&window_manager, ""),
+                            Some(window_manager) => run_in_background(&window_manager, ""),
                             None => Err("the DSA Window Manager is not installed".into()),
                         },
                         START_WINDOW_MANAGER,
@@ -130,7 +130,7 @@ fn main() -> std::process::ExitCode {
                         &mut NamedPipeConnector {
                             name: api_pipe.into(),
                         },
-                        || starting = Some(StartingWindow::show(TITLE, logger.clone())),
+                        || starting = Some(StartingWindow::show(logger.clone())),
                     )
                 },
             )?;
@@ -196,7 +196,7 @@ fn main() -> std::process::ExitCode {
                         &mut dsa_host_windows::pipe::PipeStarts::new(&window_manager_pipe),
                         || pipe_exists(&window_manager_pipe),
                         || match window_manager_path(Some(program.as_path())) {
-                            Some(window_manager) => run_program(&window_manager, ""),
+                            Some(window_manager) => run_in_background(&window_manager, ""),
                             None => Err("the DSA Window Manager is not installed".into()),
                         },
                         START_WINDOW_MANAGER,
@@ -207,7 +207,7 @@ fn main() -> std::process::ExitCode {
                         &mut NamedPipeConnector {
                             name: api_pipe.into(),
                         },
-                        || starting = Some(StartingWindow::show(TITLE, logger.clone())),
+                        || starting = Some(StartingWindow::show(logger.clone())),
                     )
                 },
             )?;
@@ -260,7 +260,7 @@ fn main() -> std::process::ExitCode {
             &mut NamedPipeConnector {
                 name: api_pipe.into(),
             },
-            || starting = Some(StartingWindow::show(TITLE, logger.clone())),
+            || starting = Some(StartingWindow::show(logger.clone())),
         )
         .and_then(|()| {
             // The files door first, the address the navigation pane keeps; then the session's
@@ -403,7 +403,7 @@ fn main() -> std::process::ExitCode {
                     &mut dsa_host_windows::pipe::PipeStarts::new(&window_manager_pipe),
                     || pipe_exists(&window_manager_pipe),
                     || match window_manager_path(Some(program.as_path())) {
-                        Some(window_manager) => run_program(&window_manager, ""),
+                        Some(window_manager) => run_in_background(&window_manager, ""),
                         None => Err("the DSA Window Manager is not installed".into()),
                     },
                     START_WINDOW_MANAGER,
@@ -414,7 +414,7 @@ fn main() -> std::process::ExitCode {
                     &mut NamedPipeConnector {
                         name: api_pipe.into(),
                     },
-                    || starting = Some(StartingWindow::show(&title, logger.clone())),
+                    || starting = Some(StartingWindow::show(logger.clone())),
                 )
             },
         );
@@ -429,9 +429,11 @@ fn main() -> std::process::ExitCode {
         }
     }
 
-    // The waiting window stays until the app's first window opens, so the taskbar never loses
-    // the app in between: the windows' thread closes it as that window opens. An app that never
-    // opens a window does not leave it on the screen for longer than core's wait.
+    // The waiting window stays until the app's first window opens, so something the user
+    // opened is never missing from the screen and the taskbar in between: the windows' thread
+    // closes it as that window opens, and the app's own button appears beside the waiting
+    // window's. An app that never opens a window does not leave it on the screen for longer
+    // than core's wait.
     let first_window = starting.map(|window| {
         let control = window.detach();
         control.close_after(dsa_host_core::compositor::boot_splash::APP_WINDOW_WAIT);
@@ -451,6 +453,7 @@ fn main() -> std::process::ExitCode {
         process_id: std::process::id(),
         logger: logger.clone(),
         listing: Arc::default(),
+        listed: None,
         first_window,
         accessibility: Some(Arc::new(move || {
             Box::new(NamedPipeConnector {

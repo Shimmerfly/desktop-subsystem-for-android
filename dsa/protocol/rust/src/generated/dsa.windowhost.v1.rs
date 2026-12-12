@@ -86,6 +86,8 @@ pub struct SetTitle {
     pub title: ::prost::alloc::string::String,
 }
 /// Window manager to window host: Android resized the task; the window's client area follows.
+/// With `turn`, the window turns instead to the orientation its task's top activity declares, or
+/// back from it: it takes the size with its centre kept, within its monitor's work area.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetSize {
     #[prost(int32, tag = "1")]
@@ -94,6 +96,8 @@ pub struct SetSize {
     pub width: u32,
     #[prost(uint32, tag = "3")]
     pub height: u32,
+    #[prost(bool, tag = "4")]
+    pub turn: bool,
 }
 /// Window manager to window host: the task ended; close its window.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -261,6 +265,52 @@ pub struct ImeEditor {
     #[prost(uint32, tag = "8")]
     pub composition_end: u32,
 }
+/// Window manager to window host: whether a view of the task's app holds pointer capture
+/// (View.requestPointerCapture), as a game that turns its view with the mouse asks for. While it
+/// does and the window is the active one, the window hides the pointer over itself, keeps it
+/// inside its client area, and sends the mouse's own motion, buttons and wheel to Android as
+/// captured pointer input instead of its pointer events. When the window loses the focus, is
+/// minimized or closes while the app holds capture, the window asks Android to end it, so the user
+/// always gets the pointer back. Sent on each change; a window opens without it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetPointerCapture {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(bool, tag = "2")]
+    pub captured: bool,
+}
+/// Window manager to window host: keys `dsa key` presses in the task's window (`down`), or
+/// releases. The window runs them through its app's key map as the keyboard's keys, so they
+/// become touches where the map takes them and key events for the app otherwise, with the
+/// modifiers among them held; the map's shortcuts are never taken from them. The window is not
+/// activated or focused. Released in the reverse order of `key_codes` (the guest's key codes).
+/// The window host answers each press (`down`) with WindowKeysAnswered naming `press_id`.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PressWindowKeys {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, repeated, tag = "2")]
+    pub key_codes: ::prost::alloc::vec::Vec<u32>,
+    #[prost(bool, tag = "3")]
+    pub down: bool,
+    #[prost(uint64, tag = "4")]
+    pub press_id: u64,
+}
+/// Window host to window manager: how the task's window took the keys of PressWindowKeys
+/// `press_id`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WindowKeysAnswered {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint64, tag = "2")]
+    pub press_id: u64,
+    #[prost(enumeration = "KeysOutcome", tag = "3")]
+    pub outcome: i32,
+    #[prost(uint32, tag = "4")]
+    pub mapped: u32,
+    #[prost(uint32, tag = "5")]
+    pub key_events: u32,
+}
 /// Window host to window manager: the task's window was minimized (`shown` false), or shown
 /// again after it was. A window that opens is shown until it says otherwise.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -283,6 +333,21 @@ pub struct WindowHeld {
     #[prost(bool, tag = "2")]
     pub held: bool,
 }
+/// Window host to window manager: the largest client area the task's window can have within its
+/// monitor's work area, with its frame around it, in client pixels. Sent when the window opens
+/// and whenever that changes: a move to another monitor, a change of scale or of the work area.
+/// A window that turns to the orientation its task's top activity declares takes no more than
+/// this, so the size Android is told in advance for such a turn is the size the window takes. A
+/// window host that cannot know its monitor's work area does not send it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WindowRoom {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
+}
 /// Window host to window manager: the task's window draws its title bar over the top
 /// `height` client pixels, where the app's content continues underneath. Sent when the window
 /// opens and whenever the height changes (a move to a monitor of another scale, a change of
@@ -291,7 +356,14 @@ pub struct WindowHeld {
 ///
 /// `start_width` and `end_width` are how far the app's icon (with the space around it) and
 /// the caption buttons reach into the band from its left and right ends, in client pixels. An
-/// app that draws its own title bar is told them, so it keeps its controls out of them.
+/// app that draws its own title bar is told them, so it keeps its controls out of them. A
+/// window that draws no icon cell (SetCaptionMode's `forced`) says `start_width` 0.
+///
+/// `app_drawn_height` is the band's height while the app draws its own title bar, in client
+/// pixels: the larger of `height` and Chrome's tab strip at the window's monitor density. The
+/// window sends it with every report, whether or not the app draws its own title bar now, so
+/// Android can give a task that does the right band before the window hears of it. 0 means the
+/// same as `height`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowCaption {
     #[prost(int32, tag = "1")]
@@ -302,6 +374,8 @@ pub struct WindowCaption {
     pub start_width: u32,
     #[prost(uint32, tag = "4")]
     pub end_width: u32,
+    #[prost(uint32, tag = "5")]
+    pub app_drawn_height: u32,
 }
 /// A rectangle in client pixels: left and top inclusive, right and bottom exclusive.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -325,6 +399,11 @@ pub struct ClientRect {
 /// `below` says the task's app starts below the title bar (the user's setting for the app):
 /// the app draws nothing of its own in the band, and the window paints the band opaque, in
 /// the color the app's frame has there. `app_drawn` is never set with it.
+///
+/// `forced` says, with `app_drawn`, that the app has the title bar contract forced on it and so
+/// cannot know the icon cell: the window draws no icon cell (no icon, no back arrow), that place
+/// is the app's controls or the drag area like the rest of the band, and the window's
+/// WindowCaption says `start_width` 0.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SetCaptionMode {
     #[prost(int32, tag = "1")]
@@ -335,6 +414,8 @@ pub struct SetCaptionMode {
     pub interactive: ::prost::alloc::vec::Vec<ClientRect>,
     #[prost(bool, tag = "4")]
     pub below: bool,
+    #[prost(bool, tag = "5")]
+    pub forced: bool,
 }
 /// Window manager to window host: whether the task has somewhere to go back to (it is past
 /// its first screen). While it has, the title bar shows a back arrow in the place of the app's
@@ -659,7 +740,7 @@ pub struct SurfaceAnswer {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -739,6 +820,14 @@ pub mod envelope {
         SurfaceAnswer(super::SurfaceAnswer),
         #[prost(message, tag = "69")]
         WindowHeld(super::WindowHeld),
+        #[prost(message, tag = "70")]
+        WindowRoom(super::WindowRoom),
+        #[prost(message, tag = "71")]
+        SetPointerCapture(super::SetPointerCapture),
+        #[prost(message, tag = "72")]
+        PressWindowKeys(super::PressWindowKeys),
+        #[prost(message, tag = "73")]
+        WindowKeysAnswered(super::WindowKeysAnswered),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -895,6 +984,42 @@ impl ImeInputKind {
             "IME_INPUT_KIND_DATE" => Some(Self::Date),
             "IME_INPUT_KIND_TIME" => Some(Self::Time),
             "IME_INPUT_KIND_SEARCH" => Some(Self::Search),
+            _ => None,
+        }
+    }
+}
+/// How a window took the keys of a press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum KeysOutcome {
+    Unspecified = 0,
+    /// Pressed: `mapped` of them through the app's key map, `key_events` as key events.
+    Pressed = 1,
+    /// Refused: the key map editor is open over the window.
+    EditorOpen = 2,
+    /// Refused: the window host shows no window for the task.
+    NoWindow = 3,
+}
+impl KeysOutcome {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "KEYS_OUTCOME_UNSPECIFIED",
+            Self::Pressed => "KEYS_OUTCOME_PRESSED",
+            Self::EditorOpen => "KEYS_OUTCOME_EDITOR_OPEN",
+            Self::NoWindow => "KEYS_OUTCOME_NO_WINDOW",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "KEYS_OUTCOME_UNSPECIFIED" => Some(Self::Unspecified),
+            "KEYS_OUTCOME_PRESSED" => Some(Self::Pressed),
+            "KEYS_OUTCOME_EDITOR_OPEN" => Some(Self::EditorOpen),
+            "KEYS_OUTCOME_NO_WINDOW" => Some(Self::NoWindow),
             _ => None,
         }
     }

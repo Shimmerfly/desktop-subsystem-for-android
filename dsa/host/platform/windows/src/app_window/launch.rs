@@ -157,17 +157,37 @@ fn run_value() -> Option<String> {
     Some(String::from_utf16_lossy(&buffer[..end]))
 }
 
-/// Runs `program` with `arguments` and lets it go.
+/// Runs `program` with `arguments` and lets it go: a window the user asked for, so Windows
+/// shows the busy pointer until it is ready.
 pub fn run_program(program: &Path, arguments: &str) -> Result<(), String> {
+    // SAFETY: a plain structure, zero is its documented initial state.
+    let mut startup: windows_sys::Win32::System::Threading::STARTUPINFOW =
+        unsafe { std::mem::zeroed() };
+    startup.cb = std::mem::size_of_val(&startup) as u32;
+    run_with(program, arguments, &startup)
+}
+
+/// Runs `program` with `arguments` in the background and lets it go: a program the user did
+/// not start, such as the window manager, which shows no window and so would leave the busy
+/// pointer spinning while it starts.
+pub fn run_in_background(program: &Path, arguments: &str) -> Result<(), String> {
+    run_with(
+        program,
+        arguments,
+        &crate::background_process::startup_info(),
+    )
+}
+
+fn run_with(
+    program: &Path,
+    arguments: &str,
+    startup: &windows_sys::Win32::System::Threading::STARTUPINFOW,
+) -> Result<(), String> {
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{
-        CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
-    };
+    use windows_sys::Win32::System::Threading::{CreateProcessW, PROCESS_INFORMATION};
     let application = wide(&program.to_string_lossy());
     let mut command_line = wide(&format!("\"{}\" {arguments}", program.display()));
-    // SAFETY: plain structures, zero is their documented initial state.
-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    // SAFETY: a plain structure, zero is its documented initial state.
     let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: NUL-terminated strings; the command line buffer is writable, as the call needs.
     let created = unsafe {
@@ -180,7 +200,7 @@ pub fn run_program(program: &Path, arguments: &str) -> Result<(), String> {
             0,
             std::ptr::null(),
             std::ptr::null(),
-            &startup,
+            startup,
             &mut process,
         )
     };
@@ -236,29 +256,23 @@ pub fn starting_text() -> &'static str {
     super::messages::starting(crate::ui_language::user_language())
 }
 
-/// A window under the app's name and icon, shown while the app is being opened, so the
-/// taskbar shows the app at once. It shows the boot animation while Android starts
-/// ([`super::starting_splash`]) and fades out when it is closed.
+/// The window shown while Android starts for something the user opened, so the taskbar shows
+/// at once that it is coming: the boot animation under the robot head and "Starting Android",
+/// on a taskbar button of its own ([`super::starting_splash`]). It fades out when it is closed.
 pub struct StartingWindow {
     control: Arc<SplashControl>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl StartingWindow {
-    /// Shows the window, titled `title`, on a thread of its own. What it showed, and how long
+    /// Shows the window on a thread of its own. What it showed, and how long
     /// its frames took, goes to `logger`.
-    pub fn show(
-        title: &str,
-        logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
-    ) -> StartingWindow {
+    pub fn show(logger: Option<Arc<crate::compositor::log::CompositorLogger>>) -> StartingWindow {
         let control = Arc::new(SplashControl::default());
         let shared = Arc::clone(&control);
-        let title = title.to_string();
         let thread = thread::Builder::new()
             .name("dsa-app-window-starting".into())
-            .spawn(move || {
-                super::starting_splash::run(&title, SplashPurpose::Launch, shared, logger)
-            })
+            .spawn(move || super::starting_splash::run(SplashPurpose::Launch, shared, logger))
             .ok();
         StartingWindow { control, thread }
     }

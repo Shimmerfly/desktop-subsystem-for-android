@@ -7,3 +7,7 @@
 (allow hal_gnss_server dsa_channel_service (service_manager (find)))
 (allow hal_gnss_server dsa_channeld (binder (call transfer)))
 (allow dsa_channeld hal_gnss_server (binder (call transfer)))
+; It subscribes each time servicemanager tells it the daemon's service is registered, which is
+; servicemanager calling it back. The platform's policy already allows that on Android 16 and 17
+; (binder_use(hal_gnss_server)); this rule keeps the HAL from depending on it.
+(allow servicemanager hal_gnss_server (binder (call transfer)))

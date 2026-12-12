@@ -133,17 +133,22 @@ public class Fr1SetupVirtualizationTests
         Assert.Equal("ReallySuppress",
             (string?)all.Single(e => e.Name == Wix + "Property" && (string?)e.Attribute("Id") == "REBOOT").Attribute("Value"));
 
-        var action = all.Single(e => e.Name == Wix + "CustomAction" && (string?)e.Attribute("Id") == "EnableVirtualization");
-        Assert.Equal("deferred", (string?)action.Attribute("Execute"));
-        Assert.Equal("no", (string?)action.Attribute("Impersonate"));
-        // It never fails the installation.
-        Assert.Equal("ignore", (string?)action.Attribute("Return"));
-        Assert.Equal("DsaExe", (string?)action.Attribute("FileRef"));
-        Assert.Contains("virtualization fix --from-setup", (string?)action.Attribute("ExeCommand"));
-
+        // A commit action, so a cancelled or failed installation turns nothing on; the deferred
+        // twin runs only where Windows Installer runs no commit action (rollback disabled).
         const string told = "DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION <> \"0\"";
-        var run = all.Single(e => e.Name == Wix + "Custom" && (string?)e.Attribute("Action") == "EnableVirtualization");
-        Assert.StartsWith(told, (string?)run.Attribute("Condition"));
+        foreach (var (id, execute) in new[] { ("EnableVirtualization", "commit"), ("EnableVirtualizationNow", "deferred") })
+        {
+            var action = all.Single(e => e.Name == Wix + "CustomAction" && (string?)e.Attribute("Id") == id);
+            Assert.Equal(execute, (string?)action.Attribute("Execute"));
+            Assert.Equal("no", (string?)action.Attribute("Impersonate"));
+            // It never fails the installation.
+            Assert.Equal("ignore", (string?)action.Attribute("Return"));
+            Assert.Equal("DsaExe", (string?)action.Attribute("FileRef"));
+            Assert.Contains("virtualization fix --from-setup", (string?)action.Attribute("ExeCommand"));
+
+            var run = all.Single(e => e.Name == Wix + "Custom" && (string?)e.Attribute("Action") == id);
+            Assert.StartsWith(told, (string?)run.Attribute("Condition"));
+        }
         var reboot = package.Descendants(Wix + "ScheduleReboot").Single();
         Assert.StartsWith(told, (string?)reboot.Attribute("Condition"));
 

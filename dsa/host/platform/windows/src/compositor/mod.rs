@@ -81,6 +81,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::accept_wait::accept_until_stopped;
 use dsa_host_core::android_presence::SharedPresence;
 use dsa_host_core::app_audio::{self, AppStream, AppVolumes};
 use dsa_host_core::audio::{serve_port as serve_audio_port, AudioDevice, AUDIO_PORT};
@@ -95,7 +96,7 @@ use dsa_host_core::host_api::{HostApiClient, StatusNews};
 use dsa_host_core::memory::{IdleTrim, IDLE_TRIM_DELAY};
 use dsa_host_core::session::SessionState;
 use dsa_transport::local::PeerIgnoringListener;
-use dsa_transport::{Connector, Listener, Stop, TransportError};
+use dsa_transport::{Connector, Listener, Stop};
 
 use self::adapter::{DisplayPresenter, DisplaySink};
 use self::frames::FrameRouter;
@@ -154,9 +155,9 @@ pub struct Compositor {
     /// Binds the video port, where the guest's codec HAL has its streams decoded. None in
     /// tests, which have no GPU decoders.
     bind_video: Option<BindFn>,
-    /// Set when the last video decoder closed and its device was let go, so the idle trim
-    /// gives back the memory that freed.
-    video_let_go: Arc<AtomicBool>,
+    /// Set when the last video decoder closed and its device was let go, or a widget's window
+    /// was removed, so the idle trim gives back the memory that freed.
+    trim_let_go: Arc<AtomicBool>,
     /// Rings the idle trim where what it follows changes: a task, the windows shown or the
     /// windows that exist, a video decoder let go of.
     trim_wake: Arc<dsa_host_core::queue::Bells>,
@@ -177,6 +178,12 @@ pub struct Compositor {
     /// Starts each app's window host.
     launcher: Option<Box<dyn HostLauncher>>,
     windows: Arc<Mutex<Vec<i32>>>,
+    /// Rung after `windows` and the frames' routes are set ([`Compositor::ring_when_listed`]).
+    windows_listed: Arc<dsa_host_core::queue::Bells>,
+    /// Rung after the window manager noted a GPU reset ([`Compositor::ring_when_gpu_reset_seen`]).
+    gpu_resets_seen: Arc<dsa_host_core::queue::Bells>,
+    /// Told of each size a task window reported ([`Compositor::with_window_sized`]).
+    window_sized: Option<hosts::WindowSized>,
     /// Where the apps' Start menu shortcuts go, when they are kept.
     start_menu: Option<StartMenuSetup>,
     /// What opens the web links the user's Android opens, when they are followed.
@@ -350,7 +357,7 @@ impl Compositor {
             renderer,
             tracker: Arc::new(StreamTracker::new()),
             vm_id_slot: VmIdSlot::default(),
-            video_let_go: Arc::new(AtomicBool::new(false)),
+            trim_let_go: Arc::new(AtomicBool::new(false)),
             trim_wake: Arc::new(dsa_host_core::queue::Bells::default()),
             local_api_connector,
             bind_command: Some(bind_command),
@@ -365,6 +372,9 @@ impl Compositor {
             host_listener: Some(session_host_listener()),
             launcher: None,
             windows: Arc::new(Mutex::new(Vec::new())),
+            windows_listed: Arc::new(dsa_host_core::queue::Bells::default()),
+            gpu_resets_seen: Arc::new(dsa_host_core::queue::Bells::default()),
+            window_sized: None,
             start_menu: crate::start_menu::StartMenuSetup::default_for_user(),
             link_opener: Some(Box::new(links::ShellOpener)),
             share_clipboard: true,
@@ -397,7 +407,7 @@ impl Compositor {
             renderer,
             tracker: Arc::new(StreamTracker::new()),
             vm_id_slot: VmIdSlot::default(),
-            video_let_go: Arc::new(AtomicBool::new(false)),
+            trim_let_go: Arc::new(AtomicBool::new(false)),
             trim_wake: Arc::new(dsa_host_core::queue::Bells::default()),
             local_api_connector,
             bind_command: Some(bind_command),
@@ -412,6 +422,9 @@ impl Compositor {
             host_listener: None,
             launcher: None,
             windows: Arc::new(Mutex::new(Vec::new())),
+            windows_listed: Arc::new(dsa_host_core::queue::Bells::default()),
+            gpu_resets_seen: Arc::new(dsa_host_core::queue::Bells::default()),
+            window_sized: None,
             start_menu: None,
             link_opener: None,
             share_clipboard: false,
@@ -515,6 +528,27 @@ impl Compositor {
         Arc::clone(&self.windows)
     }
 
+    /// Rings `bell` each time the window manager has listed the tasks that have a window
+    /// ([`Compositor::task_windows`]) and sent each display's frames to its window, for tests
+    /// that wait for a display to reach a window or to reach none.
+    pub fn ring_when_listed(&self, bell: &dsa_host_core::queue::Bell) {
+        self.windows_listed.add(bell.clone());
+    }
+
+    /// Rings `bell` each time the window manager has noted a GPU reset (its own Direct3D
+    /// device or the renderer's Vulkan device made again), for tests that act once it has.
+    pub fn ring_when_gpu_reset_seen(&self, bell: &dsa_host_core::queue::Bell) {
+        self.gpu_resets_seen.add(bell.clone());
+    }
+
+    /// Calls `sized` on the window manager's thread each time it has taken a task window's
+    /// report of its client size, with the requests that size asks of the guest, before they
+    /// go to it: for tests that need the requests a window makes as it opens to have arrived.
+    pub fn with_window_sized(mut self, sized: hosts::WindowSized) -> Compositor {
+        self.window_sized = Some(sized);
+        self
+    }
+
     /// Feeds `presence` with the session state the service reports, and lets go of the task
     /// windows' Direct3D devices while it says Android is stopped. The window manager's
     /// renderer supervisor follows the same `presence`.
@@ -541,6 +575,8 @@ impl Compositor {
 
     /// Runs the compositor until `stop` is set.
     pub fn run(mut self, stop: Stop) {
+        // Before any of the threads below uses COM: they come and go.
+        crate::com_apartment::keep_for_process();
         if let Some(logger) = &self.logger {
             logger.log("dsa-wm starting");
         }
@@ -667,18 +703,7 @@ impl Compositor {
                         StatusNews::Status(now) => {
                             said.set(false);
                             observe(Some(now.state));
-                            // The guest renders (surfaceflinger, the boot animation) while it
-                            // boots, before the agent connects, so the listeners stay bound
-                            // whenever the VM is running.
-                            let running = matches!(
-                                now.state,
-                                SessionState::Starting
-                                    | SessionState::Stalled
-                                    | SessionState::Active
-                                    | SessionState::Dozing
-                                    | SessionState::Frozen
-                            );
-                            let new_id = if running {
+                            let new_id = if guest_may_draw(now.state) {
                                 now.vm_id.as_deref().and_then(|id| id.parse::<Guid>().ok())
                             } else {
                                 None
@@ -731,16 +756,25 @@ impl Compositor {
                 let Some(mut cmd_listener) = cmd_listener else {
                     return;
                 };
-                let _closing = cmd_stop.close_on_stop(cmd_listener.closer());
-                while !cmd_stop.is_stopped() {
-                    match cmd_listener.accept(None) {
-                        Ok(conn) => {
-                            let renderer = Arc::clone(&cmd_renderer);
-                            let tracker = Arc::clone(&cmd_tracker);
-                            let logger = cmd_logger.clone();
+                // After a failure the port sleeps until the VM changes, one of its streams
+                // ends, or the stop, whichever comes first; never on a timer.
+                let ended = accept_until_stopped(
+                    &mut cmd_listener,
+                    &cmd_stop,
+                    |e| {
+                        if let Some(log) = &cmd_logger {
+                            log.log(&format!("command stream accept error: {e}"));
+                        }
+                    },
+                    |conn, hold| {
+                        let renderer = Arc::clone(&cmd_renderer);
+                        let tracker = Arc::clone(&cmd_tracker);
+                        let logger = cmd_logger.clone();
 
-                            let _ = thread::Builder::new().name("dsa-stream-cmd".into()).spawn(
-                                move || {
+                        let _ =
+                            thread::Builder::new()
+                                .name("dsa-stream-cmd".into())
+                                .spawn(move || {
                                     tracker.stream_started(GraphicsStreamKind::Command);
                                     if let Err(e) =
                                         renderer.serve_stream(GraphicsStreamKind::Command, conn)
@@ -750,21 +784,14 @@ impl Compositor {
                                         }
                                     }
                                     tracker.stream_ended(GraphicsStreamKind::Command);
-                                },
-                            );
-                        }
-                        Err(_) if cmd_stop.is_stopped() => break,
-                        Err(e) => {
-                            if let Some(log) = &cmd_logger {
-                                log.log(&format!("command stream accept error: {e}"));
-                            }
-                            if e == TransportError::Closed
-                                || cmd_stop.wait_timeout(Duration::from_millis(50))
-                            {
-                                break;
-                            }
-                        }
-                    }
+                                    drop(hold);
+                                });
+                    },
+                );
+                if let (Err(e), Some(log)) = (ended, &cmd_logger) {
+                    log.log(&format!(
+                        "the command stream takes no more connections: {e}"
+                    ));
                 }
             })
             .expect("spawning compositor command thread");
@@ -781,40 +808,38 @@ impl Compositor {
                 let Some(mut proc_listener) = proc_listener else {
                     return;
                 };
-                let _closing = proc_stop.close_on_stop(proc_listener.closer());
-                while !proc_stop.is_stopped() {
-                    match proc_listener.accept(None) {
-                        Ok(conn) => {
-                            let renderer = Arc::clone(&proc_renderer);
-                            let tracker = Arc::clone(&proc_tracker);
-                            let logger = proc_logger.clone();
+                // As for the command stream.
+                let ended = accept_until_stopped(
+                    &mut proc_listener,
+                    &proc_stop,
+                    |e| {
+                        if let Some(log) = &proc_logger {
+                            log.log(&format!("process pipe accept error: {e}"));
+                        }
+                    },
+                    |conn, hold| {
+                        let renderer = Arc::clone(&proc_renderer);
+                        let tracker = Arc::clone(&proc_tracker);
+                        let logger = proc_logger.clone();
 
-                            let _ = thread::Builder::new().name("dsa-stream-pipe".into()).spawn(
-                                move || {
-                                    tracker.stream_started(GraphicsStreamKind::ProcessPipe);
-                                    if let Err(e) =
-                                        renderer.serve_stream(GraphicsStreamKind::ProcessPipe, conn)
-                                    {
-                                        if let Some(log) = logger {
-                                            log.log(&format!("error serving process pipe: {e}"));
-                                        }
+                        let _ = thread::Builder::new().name("dsa-stream-pipe".into()).spawn(
+                            move || {
+                                tracker.stream_started(GraphicsStreamKind::ProcessPipe);
+                                if let Err(e) =
+                                    renderer.serve_stream(GraphicsStreamKind::ProcessPipe, conn)
+                                {
+                                    if let Some(log) = logger {
+                                        log.log(&format!("error serving process pipe: {e}"));
                                     }
-                                    tracker.stream_ended(GraphicsStreamKind::ProcessPipe);
-                                },
-                            );
-                        }
-                        Err(_) if proc_stop.is_stopped() => break,
-                        Err(e) => {
-                            if let Some(log) = &proc_logger {
-                                log.log(&format!("process pipe accept error: {e}"));
-                            }
-                            if e == TransportError::Closed
-                                || proc_stop.wait_timeout(Duration::from_millis(50))
-                            {
-                                break;
-                            }
-                        }
-                    }
+                                }
+                                tracker.stream_ended(GraphicsStreamKind::ProcessPipe);
+                                drop(hold);
+                            },
+                        );
+                    },
+                );
+                if let (Err(e), Some(log)) = (ended, &proc_logger) {
+                    log.log(&format!("the process pipe takes no more connections: {e}"));
                 }
             })
             .expect("spawning compositor process pipe thread");
@@ -894,7 +919,7 @@ impl Compositor {
         let listener = VmBoundListener::new(self.vm_id_slot.clone(), bind);
         let stop = stop.clone();
         let logger = self.logger.clone();
-        let let_go = Arc::clone(&self.video_let_go);
+        let let_go = Arc::clone(&self.trim_let_go);
         let trim_wake = Arc::clone(&self.trim_wake);
         thread::Builder::new()
             .name("dsa-wm-video".into())
@@ -1219,10 +1244,19 @@ impl Compositor {
         let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
+        let let_go = Arc::clone(&self.trim_let_go);
+        let trim_wake = Arc::clone(&self.trim_wake);
+        // The trim gives back what a removed widget's window and images freed a few seconds
+        // later.
+        let removed: widgets::Removed = Box::new(move || {
+            let_go.store(true, Ordering::SeqCst);
+            trim_wake.ring();
+        });
         thread::Builder::new()
             .name("dsa-wm-widgets".into())
             .spawn(move || {
-                let opened = widgets::WindowsWidgetWindows::open(logger.clone(), Some(trees));
+                let opened =
+                    widgets::WindowsWidgetWindows::open(logger.clone(), Some(trees), Some(removed));
                 let mut windows = match opened {
                     Ok(windows) => windows,
                     Err(why) => {
@@ -1645,9 +1679,13 @@ impl Compositor {
             launcher,
             logger: self.logger.clone(),
             listing: Arc::clone(&self.windows),
+            listed: Arc::clone(&self.windows_listed),
+            gpu_resets_seen: Arc::clone(&self.gpu_resets_seen),
+            sized: self.window_sized.clone(),
             stop: manager_stop.clone(),
             look,
             covers: hosts::ManagerWake::covers(&events_tx),
+            monitors: hosts::ManagerWake::monitors(&events_tx),
             accept_again: accept_again.clone(),
             idle: Arc::clone(&idle),
             device,
@@ -1737,7 +1775,7 @@ impl Compositor {
                 })
             },
             wake_on_next_frame: Box::new(move |bell| quiet_router.wake_on_next_frame(bell)),
-            let_go: Arc::clone(&self.video_let_go),
+            let_go: Arc::clone(&self.trim_let_go),
         };
         let trim_stop = manager_stop.clone();
         let trim_logger = self.logger.clone();
@@ -1865,5 +1903,25 @@ impl TaskWindowThreads {
         for thread in self.threads {
             let _ = thread.join();
         }
+    }
+}
+
+/// Whether the guest may draw in `state`, so the renderer's listeners stay bound: it renders
+/// (surfaceflinger, the boot animation) while it boots, before the agent connects, and while it
+/// shuts down. The service names the VM until it has ended.
+fn guest_may_draw(state: SessionState) -> bool {
+    state != SessionState::Stopped
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+
+    #[test]
+    fn fr2_the_renderer_serves_android_until_it_has_shut_down() {
+        assert!(guest_may_draw(SessionState::Starting));
+        assert!(guest_may_draw(SessionState::Active));
+        assert!(guest_may_draw(SessionState::Stopping));
+        assert!(!guest_may_draw(SessionState::Stopped));
     }
 }

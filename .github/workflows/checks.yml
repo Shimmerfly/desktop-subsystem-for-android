@@ -141,6 +141,24 @@ jobs:
       contents: read
       actions: read
     uses: ./.github/workflows/test-installer.yml
+    with:
+      part: install
+    secrets: inherit
+
+  # The real installer links the renderer built from this commit's sources, and the graphics
+  # test above is what builds it when they changed: it starts once that has finished, and finds
+  # it in this run (find-renderer-run.sh). It starts too when the graphics test was left out or
+  # failed elsewhere, and then takes the newest run that built the same sources.
+  real-installer:
+    name: Build the real installer
+    needs: graphics
+    if: ${{ !cancelled() && inputs.installer }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/test-installer.yml
+    with:
+      part: real
     secrets: inherit
 
   linux-package:
@@ -163,7 +181,7 @@ jobs:
   result:
     name: Report the checks result
     if: always()
-    needs: [test, graphics, image, kernel, installer, linux-package, macos-package]
+    needs: [test, graphics, image, kernel, installer, real-installer, linux-package, macos-package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

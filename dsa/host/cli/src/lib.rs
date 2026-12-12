@@ -24,12 +24,13 @@
 //! dsa background [list | open <package> | stop <package>]
 //! dsa app-window [<package> [--fixed-size on|off] [--start-size <width>x<height>|auto]
 //!     [--dpi-scaling app|system|system-forced|auto] [--below-title-bar on|off]
-//!     [--keep-focus on|off] | <package> reset]
+//!     [--title-bar-contract on|off] [--keep-focus on|off] | <package> reset]
 //! dsa games [list | keep-focus on|off <package>... | select-all | add <package>... |
 //!     remove <package>... | addable | watch]
 //! dsa gamepads [list | watch | android <key> on|off | rumble <key>]
 //! dsa keymap [list | show <package> | on|off <package> | delete <package> |
 //!     export <package> <file> | import <file>]
+//! dsa key <package> <key>... [--hold <ms>]
 //! dsa logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...]
 //! dsa logs collect -o <file.zip>
 //! dsa arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default]
@@ -97,6 +98,12 @@
 //! unified title bar, the app's content begins under the band and the band takes the app's own
 //! bar color. It is for an app whose top bar is squeezed or hidden under the title bar, is off
 //! by default, and counts from the next time a window of the app opens.
+//! `--title-bar-contract on|off` lets the app draw in the title bar: its tasks are treated as if
+//! the app had asked for a transparent caption bar background, so its top bar, such as a
+//! browser's tab strip, moves up under the title bar and the empty space there drags the window.
+//! It is on by default for the apps of the built-in list (Firefox and Chrome) and off for the
+//! others, `--below-title-bar on` wins over it, and it counts from the next time a window of the
+//! app opens.
 //! `--keep-focus on|off` keeps the app's focus while another app's window has it: while its
 //! window is visible, Android does not tell the app that it lost the focus, so a game that
 //! pauses when it loses the focus keeps running while the user works in another app's window.
@@ -108,12 +115,13 @@
 //! `reset` puts the app back to the defaults. With `--json` it prints `apps`, each with `package`, `fixed_size`, `start_size`
 //! (null for none, else `[width, height]`), `dpi_scaling`, `default_dpi_scaling` (what `auto`
 //! is for that app: `system` for an app on the built-in list, else `auto`, its own way),
-//! `fullscreen`, `immersive`, `below_title_bar`, `keep_focus` and `top_edge_reveal` (`default`,
-//! `on` or `off`),
+//! `fullscreen`, `immersive`, `below_title_bar`, `title_bar_contract`, `keep_focus` and
+//! `top_edge_reveal` (`default`, `on` or `off`),
 //! `system_forced_available`, whether `system-forced` does what it says,
 //! `system_scaled_by_default`, the packages whose `auto` is `system`,
 //! `below_title_bar_by_default`, the packages that start below the title bar unless the user
-//! says otherwise (none for now), and `defaults`,
+//! says otherwise (none for now), `title_bar_contract_by_default`, the packages that draw in the
+//! title bar unless the user says otherwise (Firefox and Chrome), and `defaults`,
 //! the `fullscreen` and `immersive` choices and the `top_edge_reveal` switch every app without
 //! its own follows.
 //!
@@ -132,8 +140,9 @@
 //! they print `apps`, each with `package`, `label`, `game`, `added`, `removable`,
 //! `keep_focus` and `icon_png` (base64).
 //!
-//! `dsa gamepads` and `dsa keymap` are the Games page's controllers and keyboard to touch maps
-//! ([`game_controls`]).
+//! `dsa gamepads` and `dsa keymap` are the Games page's controllers and keyboard to touch maps,
+//! and `dsa key` presses keys in an app's window as the keyboard would there, without moving
+//! the desktop's focus ([`game_controls`]).
 //!
 //! It acts on the Android of the user who runs it: the service learns that user from the
 //! operating system, so there is no option to name another one.
@@ -159,7 +168,7 @@
 //! `dsa install` installs an APK from this computer in Android, starting Android first when it
 //! is not running, and says how it went: the app's package once it is installed, or the reason
 //! Android gave for refusing it, with exit code 1. The installed app then appears in the Start
-//! menu like any other. APKs up to 2 GiB can be installed, one at a time; a second install waits
+//! menu like any other. APKs up to 8 GiB can be installed, one at a time; a second install waits
 //! for the first. It also installs an app that comes as a split-APK bundle (`.xapk`, `.apks`,
 //! `.apkm`, told apart by what is in them): the base APK and the splits this computer's Android
 //! needs (its ABI, x86_64 first; the density nearest the screen's; its languages and English;
@@ -387,6 +396,15 @@
 //! `root-elevation` (off by default, the computer's, so an administrator changes it) lets apps
 //! elevate to root through the computer's administrator approval, from the next start of
 //! Android; `dsa apps root <package>` then sets each app's level.
+//! `root-approval` (`admin` by default, each account's own) says how the account's root
+//! requests are approved: `admin` asks the computer's administrator approval, and also checks
+//! that the account's owner is present when another account gave it; `owner` asks only that
+//! check. Switching to `owner` takes one administrator approval, which a caller that is not an
+//! administrator is asked for in its own session; switching back to `admin` needs none. An
+//! administrator names another account with `--account <id>` (its SID on Windows, `uid:<n>` on
+//! Linux and macOS), to switch it back to `admin`. `dsa settings set root-elevation on
+//! --root-approval owner --account <id>`, run as an administrator, turns the feature on and
+//! sets the account's mode with the one approval.
 //! `dsa settings set <name> <value>` changes one;
 //! the switches take `on` or `off`. `dsa memory` shows how much memory the user's Android
 //! takes, on the host and inside Android. `dsa network` shows how the user's Android reaches
@@ -433,11 +451,13 @@
 //! Google's repository (a URL or a folder) instead.
 //!
 //! `dsa stores status` (or `dsa stores`) says whether each alternative store DSA can install
-//! (ONE store, Aurora Store, F-Droid) is installed, and which version. `dsa stores install
-//! onestore|aurora|fdroid` downloads the store's newest APK from the project's official address,
-//! checks that it is the store's package signed by the certificate DSA records for it, and
-//! installs it as `dsa install` does. DSA ships none of them. A store is removed like any other
-//! app, with `dsa apps uninstall`.
+//! (ONE store, Aurora Store, F-Droid, and microG, the open source stand-in for Google Play
+//! services) is installed, which version, and what stands in its way. `dsa stores install
+//! onestore|aurora|fdroid|microg` downloads the store's newest APKs from the project's official
+//! address, checks that each is the store's package signed by the certificate DSA records for
+//! it, and installs them as `dsa install` does. DSA ships none of them. microG and Google Play
+//! take the same package names, so microG is refused while Google Play is installed (and Google
+//! Play while microG is). A store is removed like any other app, with `dsa apps uninstall`.
 //!
 //! `dsa gapps status` (or `dsa gapps`) says whether Google Play is installed: which LiteGapps
 //! build, for which Android, where it came from, whether the running Android has it, and the
@@ -524,9 +544,9 @@ use dsa_host_core::apk::{InstallKind, InstallOutcome, InstalledPackage};
 use dsa_host_core::apk_bundle::{Bundle, Device, InstallFile, Refusal, Selection};
 use dsa_host_core::apk_info::{signing, ApkInfo, Icon, Layer, Vector};
 use dsa_host_core::app_windows::{
-    starts_below_title_bar, top_edge_reveal_from_name, top_edge_reveal_name, AppWindowSettings,
-    DpiScaling, FullScreenDefaults, FullScreenPlace, BELOW_TITLE_BAR_BY_DEFAULT,
-    SYSTEM_SCALED_BY_DEFAULT,
+    draws_in_title_bar, starts_below_title_bar, top_edge_reveal_from_name, top_edge_reveal_name,
+    AppWindowSettings, DpiScaling, FullScreenDefaults, FullScreenPlace, BELOW_TITLE_BAR_BY_DEFAULT,
+    SYSTEM_SCALED_BY_DEFAULT, TITLE_BAR_CONTRACT_BY_DEFAULT,
 };
 use dsa_host_core::arm_translation::{self, google};
 use dsa_host_core::background::{BackgroundApp, BackgroundCommand, MediaSession, Playback};
@@ -566,16 +586,17 @@ pub const USAGE: &str =
      background [list | open <package> | stop <package>] | \
      app-window [<package> [--fixed-size on|off] [--start-size <w>x<h>|auto] \
      [--dpi-scaling app|system|system-forced|auto] [--below-title-bar on|off] \
-     [--keep-focus on|off] | <package> reset] | \
+     [--title-bar-contract on|off] [--keep-focus on|off] | <package> reset] | \
      games [list | keep-focus on|off <package>... | select-all | add <package>... | \
      remove <package>... | addable | watch] | \
      gamepads [list | watch | android <key> on|off | rumble <key>] | \
      keymap [list | show <package> | on|off <package> | delete <package> | \
      export <package> <file> | import <file>] | \
+     key <package> <key>... [--hold <ms>] | \
      logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...] | logs collect -o <file.zip> | \
      arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default] | \
      files [open] | gapps [status | install [--progress] | remove] | \
-     stores [status | install onestore|aurora|fdroid [--progress]] | \
+     stores [status | install onestore|aurora|fdroid|microg [--progress]] | \
      drm widevine [status | install [--yes] | remove] | reset-data --yes | \
      backup [status | on | off [--delete-backups] | now | restore | key show | \
      key import <recovery key>] | \
@@ -672,6 +693,8 @@ pub enum Command {
     Gamepads,
     /// List, turn on or off, export or import the apps' key maps ([`Invocation::keymap`]).
     KeyMap,
+    /// Press keys in an app's window as the keyboard would there ([`Invocation::key`]).
+    Key,
     /// Say where the host's file manager shows Android's shared storage.
     Files,
     /// Open Android's shared storage in the host's file manager.
@@ -718,9 +741,10 @@ pub enum AppWindowAction {
     /// Change one app's: whether its windows keep their size, the size they open at
     /// (`Some(None)` for the size Android gives the task), and how it follows its window to a
     /// monitor of another scale, where it shows a clear full screen request and its bars
-    /// hidden alone, whether it starts below the title bar, whether it keeps its focus
-    /// while another app's window has it, and whether the pointer at the top edge brings out
-    /// its full screen title bar (`Some(None)` to follow the choice for every app).
+    /// hidden alone, whether it starts below the title bar, whether it draws in the title bar,
+    /// whether it keeps its focus while another app's window has it, and whether the pointer
+    /// at the top edge brings out its full screen title bar (`Some(None)` to follow the choice
+    /// for every app).
     Set {
         package: String,
         fixed_size: Option<bool>,
@@ -729,6 +753,7 @@ pub enum AppWindowAction {
         fullscreen: Option<FullScreenPlace>,
         immersive: Option<FullScreenPlace>,
         below_title_bar: Option<bool>,
+        title_bar_contract: Option<bool>,
         keep_focus: Option<bool>,
         top_edge_reveal: Option<Option<bool>>,
     },
@@ -909,6 +934,34 @@ pub enum Change {
     ImageAutoRestart(bool),
     HostCertificates(bool),
     RootElevation(bool),
+    /// How the account's root requests are approved: "admin" or "owner".
+    RootApproval(String),
+    /// The computer's install mode.
+    InstallPolicy(dsa_host_core::install_policy::Mode),
+    /// The whole install allowlist.
+    InstallAllowlist(Vec<dsa_host_core::install_policy::AllowEntry>),
+    /// One entry more on the install allowlist.
+    InstallAllowlistAdd(dsa_host_core::install_policy::AllowEntry),
+    /// One entry off the install allowlist.
+    InstallAllowlistRemove(dsa_host_core::install_policy::AllowEntry),
+}
+
+impl Change {
+    /// The name of the setting the change is to, as the organization's policy names what it
+    /// manages; `None` for a setting no policy decides.
+    fn managed_name(&self) -> Option<&'static str> {
+        use dsa_host_core::org_policy::settings_names as names;
+        Some(match self {
+            Change::RootElevation(_) => names::ROOT_ELEVATION,
+            Change::RootApproval(_) => names::ROOT_APPROVAL,
+            Change::DeveloperMode(_) => names::DEVELOPER_MODE,
+            Change::InstallPolicy(_) => names::INSTALL_POLICY,
+            Change::InstallAllowlist(_)
+            | Change::InstallAllowlistAdd(_)
+            | Change::InstallAllowlistRemove(_) => names::INSTALL_ALLOWLIST,
+            _ => return None,
+        })
+    }
 }
 
 impl Change {
@@ -934,6 +987,21 @@ impl Change {
             "input-trace" => switch().map(Change::InputTrace),
             "resize-trace" => switch().map(Change::ResizeTrace),
             "root-elevation" => switch().map(Change::RootElevation),
+            "install-policy" => {
+                dsa_host_core::install_policy::Mode::parse(value).map(Change::InstallPolicy)
+            }
+            "install-allowlist" => parse_install_allowlist(value).map(Change::InstallAllowlist),
+            "install-allowlist-add" => {
+                dsa_host_core::install_policy::AllowEntry::parse(value)
+                    .map(Change::InstallAllowlistAdd)
+            }
+            "install-allowlist-remove" => {
+                dsa_host_core::install_policy::AllowEntry::parse(value)
+                    .map(Change::InstallAllowlistRemove)
+            }
+            "root-approval" => dsa_host_core::root_approval::ApprovalMode::from_code(value)
+                .map(|mode| Change::RootApproval(mode.code().to_string()))
+                .ok_or_else(|| format!("root-approval is admin or owner, not {value:?}")),
             "memory-limit" => parse_memory_limit(value).map(Change::MemoryLimit),
             "developer-mode" => switch().map(Change::DeveloperMode),
             "adb-auto-connect" => switch().map(Change::AdbAutoConnect),
@@ -957,7 +1025,9 @@ impl Change {
             _ => Err(format!(
                 "there is no setting {name:?}; the settings are render-gpu, freeze, \
                  clipboard, links-in-android, program-updates, prerelease-updates, \
-                 image-updates, input-trace, resize-trace, root-elevation, memory-limit, developer-mode, adb-port, adb-auto-connect, \
+                 image-updates, input-trace, resize-trace, root-elevation, root-approval, \
+                 install-policy, install-allowlist, install-allowlist-add, \
+                 install-allowlist-remove, memory-limit, developer-mode, adb-port, adb-auto-connect, \
                  arm-translation, stop-without-asking, file-sharing, shared-folders, \
                  advanced-networking, touch-gestures-off, app-fullscreen, app-immersive, \
                  app-top-edge-reveal, image-auto-restart, host-certificates, vulkan-driver and \
@@ -965,6 +1035,24 @@ impl Change {
             )),
         }
     }
+}
+
+/// The allowlist `dsa settings set install-allowlist` takes: `none`, or entries separated by
+/// `;`, each a signing certificate's SHA-256 and optionally a space and a package, such as
+/// `ab12...ef com.example.notes; cd34...01`.
+fn parse_install_allowlist(
+    value: &str,
+) -> Result<Vec<dsa_host_core::install_policy::AllowEntry>, String> {
+    if value.trim().eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    let items: Vec<&str> = value.split(';').collect();
+    dsa_host_core::install_policy::parse_allowlist(&items).map_err(|why| {
+        format!(
+            "install-allowlist is none or entries separated by ';', each a certificate's SHA-256 \
+             and optionally a package: {why}"
+        )
+    })
 }
 
 /// The folders `dsa settings set shared-folders` takes: `all`, `none`, or names separated by
@@ -1130,6 +1218,8 @@ pub struct Invocation {
     pub gamepads: Option<game_controls::GamepadsAction>,
     /// What to do with the key maps, for `dsa keymap`.
     pub keymap: Option<game_controls::KeyMapAction>,
+    /// The keys `dsa key` presses, and in which app.
+    pub key: Option<game_controls::KeyPress>,
     /// Print the answer as JSON.
     pub json: bool,
     /// Print each step of `dsa install` as it happens.
@@ -1174,6 +1264,11 @@ pub struct Invocation {
     /// `dsa virtualization fix --from-setup`: setup runs it, as the system, after the user
     /// agreed (or an unattended installation set `DSA_ENABLE_VIRTUALIZATION`).
     pub from_setup: bool,
+    /// `dsa settings set ... --account <id>`: the account whose root approval mode is set.
+    pub account: Option<String>,
+    /// `dsa settings set root-elevation on --root-approval <mode>`: the root approval mode to
+    /// set with turning the feature on.
+    pub root_approval: Option<String>,
 }
 
 /// Whether `name` can be an Android package name: dot-separated parts of letters, digits
@@ -1208,6 +1303,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut app_window: Option<AppWindowAction> = None;
     let mut games: Option<GamesAction> = None;
     let mut game_words: Vec<String> = Vec::new();
+    let mut hold: Option<String> = None;
     let mut json = false;
     let mut yes = false;
     let mut android = None;
@@ -1226,6 +1322,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut virtualization = Vec::new();
     let mut lang = None;
     let mut from_setup = false;
+    let mut account = None;
+    let mut root_approval = None;
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1234,10 +1332,19 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             "games" if command.is_none() => command = Some(Command::Games),
             "gamepads" if command.is_none() => command = Some(Command::Gamepads),
             "keymap" if command.is_none() => command = Some(Command::KeyMap),
-            word if matches!(command, Some(Command::Gamepads) | Some(Command::KeyMap))
-                && !word.starts_with("--") =>
+            "key" if command.is_none() => command = Some(Command::Key),
+            word if matches!(
+                command,
+                Some(Command::Gamepads) | Some(Command::KeyMap) | Some(Command::Key)
+            ) && !word.starts_with("--") =>
             {
                 game_words.push(word.to_string());
+            }
+            "--hold" if command == Some(Command::Key) => {
+                let value = args
+                    .next()
+                    .ok_or("--hold needs the milliseconds to hold the keys, such as --hold 500")?;
+                hold = Some(value.clone());
             }
             "list" if command == Some(Command::Games) && games.is_none() => {
                 games = Some(GamesAction::List);
@@ -1302,8 +1409,14 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 }
                 _ => return Err("dsa app-window reset follows the app's package".into()),
             },
-            flag @ ("--fixed-size" | "--start-size" | "--dpi-scaling" | "--fullscreen"
-            | "--immersive" | "--below-title-bar" | "--keep-focus"
+            flag @ ("--fixed-size"
+            | "--start-size"
+            | "--dpi-scaling"
+            | "--fullscreen"
+            | "--immersive"
+            | "--below-title-bar"
+            | "--title-bar-contract"
+            | "--keep-focus"
             | "--top-edge-reveal")
                 if command == Some(Command::AppWindow) =>
             {
@@ -1316,12 +1429,13 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     mut fullscreen,
                     mut immersive,
                     mut below_title_bar,
+                    mut title_bar_contract,
                     mut keep_focus,
                     mut top_edge_reveal,
                 ) = match app_window.take() {
-                    Some(AppWindowAction::Show(package)) => {
-                        (package, None, None, None, None, None, None, None, None)
-                    }
+                    Some(AppWindowAction::Show(package)) => (
+                        package, None, None, None, None, None, None, None, None, None,
+                    ),
                     Some(AppWindowAction::Set {
                         package,
                         fixed_size,
@@ -1330,6 +1444,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                         fullscreen,
                         immersive,
                         below_title_bar,
+                        title_bar_contract,
                         keep_focus,
                         top_edge_reveal,
                     }) => (
@@ -1340,6 +1455,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                         fullscreen,
                         immersive,
                         below_title_bar,
+                        title_bar_contract,
                         keep_focus,
                         top_edge_reveal,
                     ),
@@ -1353,6 +1469,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 match flag {
                     "--fixed-size" => fixed_size = Some(on_or_off(value)?),
                     "--below-title-bar" => below_title_bar = Some(on_or_off(value)?),
+                    "--title-bar-contract" => title_bar_contract = Some(on_or_off(value)?),
                     "--keep-focus" => keep_focus = Some(on_or_off(value)?),
                     "--top-edge-reveal" => {
                         top_edge_reveal = Some(parse_top_edge_reveal(value)?);
@@ -1370,6 +1487,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     fullscreen,
                     immersive,
                     below_title_bar,
+                    title_bar_contract,
                     keep_focus,
                     top_edge_reveal,
                 });
@@ -1583,8 +1701,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     Some("install") => {
                         let name = args.next().ok_or_else(|| {
                             format!(
-                                "dsa stores install needs the store: onestore, aurora or \
-                                 fdroid\n{USAGE}"
+                                "dsa stores install needs the store: onestore, aurora, fdroid \
+                                 or microg\n{USAGE}"
                             )
                         })?;
                         let id = alt_stores::StoreId::parse(name)?;
@@ -1926,6 +2044,19 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 lang = Some(tag.clone());
             }
             "--from-setup" if command == Some(Command::VirtualizationFix) => from_setup = true,
+            "--account" if command == Some(Command::Settings) => {
+                let id = args
+                    .next()
+                    .filter(|id| !id.starts_with("--"))
+                    .ok_or("--account needs the account's ID: its SID on Windows, uid:<n> on Linux and macOS")?;
+                account = Some(id.to_string());
+            }
+            "--root-approval" if command == Some(Command::Settings) => {
+                let mode = args.next().map(String::as_str).unwrap_or_default();
+                let mode = dsa_host_core::root_approval::ApprovalMode::from_code(mode)
+                    .ok_or_else(|| format!("--root-approval is admin or owner, not {mode:?}"))?;
+                root_approval = Some(mode.code().to_string());
+            }
             word if matches!(
                 command,
                 Some(Command::VirtualizationPlan | Command::VirtualizationFix)
@@ -1978,6 +2109,10 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     };
     let keymap = match command {
         Command::KeyMap => Some(game_controls::parse_keymap(&game_words)?),
+        _ => None,
+    };
+    let key = match command {
+        Command::Key => Some(game_controls::parse_key(&game_words, hold.as_deref())?),
         _ => None,
     };
     let background =
@@ -2070,6 +2205,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         games,
         gamepads,
         keymap,
+        key,
         json,
         progress,
         log_filter,
@@ -2087,6 +2223,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         virtualization,
         lang,
         from_setup,
+        account,
+        root_approval,
     })
 }
 
@@ -2846,6 +2984,7 @@ fn app_window_json(app: &AppWindowSettings) -> Value {
         "fullscreen": app.fullscreen.name(),
         "immersive": app.immersive.name(),
         "below_title_bar": starts_below_title_bar(&app.package_name, Some(app)),
+        "title_bar_contract": draws_in_title_bar(&app.package_name, Some(app)),
         "keep_focus": app.keep_focus,
         "in_games_list": app.in_games_list,
         "top_edge_reveal": top_edge_reveal_name(app.top_edge_reveal),
@@ -2917,6 +3056,15 @@ fn describe_app_window(app: &AppWindowSettings) -> String {
     if starts_below_title_bar(&app.package_name, Some(app)) {
         line.push_str(", starts below the title bar");
     }
+    // Where the app's top bar goes is said when it draws in the title bar, and for an app on
+    // the built-in list either way.
+    let draws = draws_in_title_bar(&app.package_name, Some(app));
+    let by_default = TITLE_BAR_CONTRACT_BY_DEFAULT.contains(&app.package_name.as_str());
+    if draws {
+        line.push_str(", draws its top bar in the title bar");
+    } else if by_default {
+        line.push_str(", keeps its top bar below the title bar");
+    }
     if app.keep_focus {
         line.push_str(", keeps its focus while another app's window has it");
     }
@@ -2961,6 +3109,7 @@ fn app_window(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
             fullscreen,
             immersive,
             below_title_bar,
+            title_bar_contract,
             keep_focus,
             top_edge_reveal,
         } => {
@@ -2975,6 +3124,7 @@ fn app_window(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
                 fullscreen: fullscreen.unwrap_or(current.fullscreen),
                 immersive: immersive.unwrap_or(current.immersive),
                 below_title_bar: below_title_bar.or(current.below_title_bar),
+                title_bar_contract: title_bar_contract.or(current.title_bar_contract),
                 keep_focus: keep_focus.unwrap_or(current.keep_focus),
                 top_edge_reveal: top_edge_reveal.unwrap_or(current.top_edge_reveal),
                 ..current
@@ -2997,6 +3147,8 @@ fn app_window(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
             "system_scaled_by_default": SYSTEM_SCALED_BY_DEFAULT,
             // The apps that start below the title bar without the user's saying so.
             "below_title_bar_by_default": BELOW_TITLE_BAR_BY_DEFAULT,
+            // The apps that draw in the title bar without the user's saying so.
+            "title_bar_contract_by_default": TITLE_BAR_CONTRACT_BY_DEFAULT,
             "defaults": {
                 "fullscreen": every_app.fullscreen.name(),
                 "immersive": every_app.immersive.name(),
@@ -3337,6 +3489,20 @@ pub fn status_json(status: &Status) -> Value {
 
 /// The settings as one JSON object.
 pub fn settings_json(report: &SettingsReport) -> Value {
+    let mut settings = settings_json_fields(report);
+    // Set apart from the rest, as one object of every field is past what the json! macro
+    // expands.
+    settings["root_approval"] = Value::from(report.root_approval.as_str());
+    settings["root_approver_unrecorded"] = Value::from(report.root_approver_unrecorded);
+    settings["install_policy"] = Value::from(report.install.policy.mode.code());
+    settings["install_allowlist"] = Value::from(report.install.policy.allowlist_text());
+    settings["managed"] = Value::from(report.install.managed.clone());
+    settings["alternative_stores_allowed"] = Value::from(report.install.alternative_stores_allowed);
+    settings["google_play_allowed"] = Value::from(report.install.google_play_allowed);
+    settings
+}
+
+fn settings_json_fields(report: &SettingsReport) -> Value {
     json!({
         "render_gpu": report.settings.render_gpu,
         "vulkan_driver": report.settings.vulkan_driver,
@@ -3815,7 +3981,10 @@ pub fn android_versions_text(report: &VersionReport) -> String {
             report.target_major
         ));
     } else if report.on_trial {
-        lines.push("The image is new and is kept once Android has started from it".into());
+        lines.push(format!(
+            "On trial: Android {}, kept once Android has finished starting from it",
+            report.version
+        ));
     }
     if let Some(notice) = &report.notice {
         lines.push(format!("Update: {notice}"));
@@ -4193,6 +4362,38 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             describe_root_level(&report.adb_shell_root)
         ),
         format!(
+            "Root approval: {}",
+            match report.root_approval.as_str() {
+                "owner" => "owner (each request asks only that you confirm it is you)",
+                "admin" => {
+                    "admin (each request asks the computer's administrator approval, and that you \
+                     confirm it is you when another account gave it)"
+                }
+                _ => "not reported",
+            }
+        ),
+        format!(
+            "Install policy: {} ({})",
+            report.install.policy.mode,
+            match report.install.policy.mode {
+                dsa_host_core::install_policy::Mode::Open => "every install goes through",
+                dsa_host_core::install_policy::Mode::NoSideload => {
+                    "installs from a store app, and APKs signed by a certificate on the allowlist"
+                }
+                dsa_host_core::install_policy::Mode::Allowlist => {
+                    "only APKs signed by a certificate on the allowlist"
+                }
+            }
+        ),
+        if report.install.policy.allowlist.is_empty() {
+            "Install allowlist: empty".to_string()
+        } else {
+            format!(
+                "Install allowlist: {}",
+                report.install.policy.allowlist_text().join("; ")
+            )
+        },
+        format!(
             "Memory limit: {}",
             match settings.memory_limit_mb {
                 0 => "automatic".to_string(),
@@ -4249,6 +4450,23 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             on_off(settings.app_full_screen.top_edge_reveal)
         ),
     ];
+    // Under the root approval line: this computer's polkit keeps no record of the approving
+    // administrator, and how to turn the record on.
+    if report.root_approver_unrecorded {
+        let notice = format!(
+            "  {}",
+            dsa_host_core::ui_text::root_approval::approver_unrecorded_notice(
+                dsa_host_core::ui_language::UiLanguage::English
+            )
+        );
+        match lines
+            .iter()
+            .position(|line| line.starts_with("Root approval:"))
+        {
+            Some(at) => lines.insert(at + 1, notice),
+            None => lines.push(notice),
+        }
+    }
     // Only Windows 11 has such gestures. Hidden where the window manager found none, as the
     // settings app hides it.
     let has_gestures = match report.touch_gestures {
@@ -4270,6 +4488,30 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             certificate.issuer,
             describe_certificate_source(&certificate.source, &certificate.location)
         ));
+    }
+    if !report.install.alternative_stores_allowed {
+        lines.push(
+            "Alternative stores and microG: not allowed (managed by your organization)".into(),
+        );
+    }
+    if !report.install.google_play_allowed {
+        lines.push("Google Play: not allowed (managed by your organization)".into());
+    }
+    // What the organization's policy decides is marked where it is shown, so a person sees
+    // why it does not change.
+    let managed_lines = [
+        ("install-policy", "Install policy:"),
+        ("install-allowlist", "Install allowlist:"),
+        ("root-elevation", "Root elevation:"),
+        ("root-approval", "Root approval:"),
+        ("developer-mode", "Developer mode:"),
+    ];
+    for (name, start) in managed_lines {
+        if report.install.is_managed(name) {
+            if let Some(line) = lines.iter_mut().find(|line| line.starts_with(start)) {
+                line.push_str(" [managed by your organization]");
+            }
+        }
     }
     lines.push(format!("Service version: {}", facts.version));
     if let Some(version) = &facts.android_version {
@@ -4558,8 +4800,63 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
     {
         return device::run(change, invocation.json, client);
     }
+    let turning_on = matches!(invocation.change, Some(Change::RootElevation(true)));
+    let setting_mode = matches!(invocation.change, Some(Change::RootApproval(_)));
+    if invocation.root_approval.is_some() && !turning_on {
+        return Err("--root-approval goes with dsa settings set root-elevation on".to_string());
+    }
+    if invocation.account.is_some() && !setting_mode && invocation.root_approval.is_none() {
+        return Err(
+            "--account goes with dsa settings set root-approval, or with --root-approval"
+                .to_string(),
+        );
+    }
     let mut report = client.settings().map_err(|e| e.to_string())?;
-    if let Some(change) = &invocation.change {
+    // A setting the organization's policy decides is refused here, with why, before asking the
+    // service, which refuses it too.
+    if let Some(name) = invocation.change.as_ref().and_then(Change::managed_name) {
+        if report.install.is_managed(name) {
+            return Err(format!(
+                "{name} is managed by your organization on this computer, so it cannot be \
+                 changed here; ask whoever manages this computer"
+            ));
+        }
+    }
+    let install_change = match &invocation.change {
+        Some(Change::InstallPolicy(mode)) => Some(dsa_host_core::install_policy::InstallPolicy {
+            mode: *mode,
+            ..report.install.policy.clone()
+        }),
+        Some(Change::InstallAllowlist(list)) => {
+            Some(dsa_host_core::install_policy::InstallPolicy {
+                allowlist: list.clone(),
+                ..report.install.policy.clone()
+            })
+        }
+        Some(Change::InstallAllowlistAdd(entry)) => {
+            let mut policy = report.install.policy.clone();
+            if !policy.allowlist.contains(entry) {
+                policy.allowlist.push(entry.clone());
+                policy.allowlist.sort();
+            }
+            Some(policy)
+        }
+        Some(Change::InstallAllowlistRemove(entry)) => {
+            let mut policy = report.install.policy.clone();
+            if !policy.allowlist.contains(entry) {
+                return Err(format!("{entry} is not on the install allowlist"));
+            }
+            policy.allowlist.retain(|kept| kept != entry);
+            Some(policy)
+        }
+        _ => None,
+    };
+    if let Some(policy) = install_change {
+        client
+            .set_install_policy(&policy)
+            .map_err(|e| e.to_string())?;
+        report = client.settings().map_err(|e| e.to_string())?;
+    } else if let Some(change) = &invocation.change {
         let mut wanted = report.settings.clone();
         match change {
             Change::RenderGpu(value) => {
@@ -4593,8 +4890,29 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             Change::ImageAutoRestart(on) => wanted.image_auto_restart = *on,
             Change::HostCertificates(on) => wanted.host_certificates = *on,
             Change::RootElevation(on) => wanted.root_elevation = *on,
+            Change::RootApproval(_) => {}
+            Change::InstallPolicy(_)
+            | Change::InstallAllowlist(_)
+            | Change::InstallAllowlistAdd(_)
+            | Change::InstallAllowlistRemove(_) => unreachable!("answered above"),
         }
-        report = client.set_settings(&wanted).map_err(|e| e.to_string())?;
+        let account = invocation.account.as_deref().unwrap_or_default();
+        if let Change::RootApproval(mode) = change {
+            client
+                .set_root_approval(mode, account)
+                .map_err(|e| e.to_string())?;
+            report = client.settings().map_err(|e| e.to_string())?;
+        } else {
+            report = client.set_settings(&wanted).map_err(|e| e.to_string())?;
+            // Set in the same run, so the one administrator approval that turning the
+            // feature on takes also gives the mode.
+            if let Some(mode) = &invocation.root_approval {
+                client
+                    .set_root_approval(mode, account)
+                    .map_err(|e| e.to_string())?;
+                report = client.settings().map_err(|e| e.to_string())?;
+            }
+        }
     }
     Ok(if invocation.json {
         settings_json(&report).to_string()
@@ -5004,6 +5322,19 @@ fn install(
     // sent, judged by every APK of a bundle, whichever splits it would send.
     file.check_translation(client.arm_translation().ok().as_ref())
         .map_err(|refusal| describe_file_refusal(path, &refusal))?;
+    // An app the computer's install policy refuses is not sent: the guest would refuse it too.
+    let mut file = file;
+    if let Ok(report) = client.settings() {
+        if let dsa_host_core::install_policy::Verdict::Refused(why) =
+            dsa_host_core::install_policy::check_install_file(
+                &mut file,
+                &report.install.policy,
+                report.install.locks(),
+            )
+        {
+            return Err(format!("{} was not installed: {why}", path.display()));
+        }
+    }
     let (name, outcome) = match file {
         InstallFile::Apk(mut apk) => {
             drop(client);
@@ -5296,6 +5627,13 @@ fn install_gapps(
     mut client: HostApiClient,
     connector: &mut dyn Connector,
 ) -> Result<String, String> {
+    // The organization's policy is checked before Android is started for it; the service
+    // checks microG once Android runs, in the order every host keeps.
+    let (_, google_play_allowed) = policy_allows(&mut client);
+    if !google_play_allowed {
+        let block = alt_stores::Block::OrganizationGooglePlay;
+        return Err(format!("Google Play was not installed: {}", block.reason()));
+    }
     start_for_gapps(invocation, &mut client, connector)?;
     drop(client);
     let mut shown: Option<(gapps::Stage, u64)> = None;
@@ -5347,7 +5685,7 @@ fn install_gapps(
         }
         None => "Installed Google Play".to_string(),
     };
-    Ok(show_gapps(invocation, &status, Some(&done)))
+    Ok(show_gapps(invocation, &status, None, Some(&done)))
 }
 
 /// `dsa gapps remove`: never starts Android, since an Android that Google's apps keep from
@@ -5361,12 +5699,16 @@ fn remove_gapps(invocation: &Invocation, mut client: HostApiClient) -> Result<St
     } else {
         "Removed Google Play; Android starts without it from its next start"
     };
-    Ok(show_gapps(invocation, &status, Some(done)))
+    Ok(show_gapps(invocation, &status, None, Some(done)))
 }
 
-/// Where Google Play stands as one JSON object.
-pub fn gapps_json(status: &GappsStatus) -> Value {
+/// Where Google Play stands as one JSON object, with what stands in the way of installing it
+/// (`blocked_by`: `organization`, `microg`, or null; [`gapps_blocked`]) and why
+/// (`blocked_reason`).
+pub fn gapps_json(status: &GappsStatus, blocked: Option<alt_stores::Block>) -> Value {
     json!({
+        "blocked_by": blocked.map(alt_stores::Block::code),
+        "blocked_reason": blocked.map(alt_stores::Block::reason),
         "package": status.package.as_ref().map(|package| json!({
             "variant": package.variant,
             "version": package.version,
@@ -5501,21 +5843,123 @@ pub fn describe_gapps(status: &GappsStatus, done: Option<&str>) -> String {
     lines.join("\n")
 }
 
-fn show_gapps(invocation: &Invocation, status: &GappsStatus, done: Option<&str>) -> String {
+fn show_gapps(
+    invocation: &Invocation,
+    status: &GappsStatus,
+    blocked: Option<alt_stores::Block>,
+    done: Option<&str>,
+) -> String {
     if invocation.json {
-        gapps_json(status).to_string()
+        gapps_json(status, blocked).to_string()
     } else {
-        describe_gapps(status, done)
+        match blocked {
+            Some(blocked) => format!(
+                "{}\nGoogle Play cannot be installed now: {}",
+                describe_gapps(status, done),
+                blocked.reason()
+            ),
+            None => describe_gapps(status, done),
+        }
     }
+}
+
+/// What the running Android has of the two packages Google Play and microG both take, with the
+/// certificates each is really signed with; nothing while Android is not running, when the
+/// packages cannot be asked about.
+fn play_packages(client: &mut HostApiClient) -> alt_stores::PlayPackages {
+    alt_stores::PlayPackages {
+        services: client
+            .package_state(alt_stores::PLAY_SERVICES_PACKAGE)
+            .ok()
+            .flatten(),
+        store: client
+            .package_state(alt_stores::PLAY_STORE_PACKAGE)
+            .ok()
+            .flatten(),
+    }
+}
+
+/// What the running Android has of the two packages Google Play and microG both take, or why
+/// it could not say: an install must not take a failed question for an absent package.
+fn asked_play_packages(client: &mut HostApiClient) -> Result<alt_stores::PlayPackages, String> {
+    let mut ask = |package: &str| {
+        client
+            .package_state(package)
+            .map_err(|e| format!("Android could not say whether {package} is installed: {e}"))
+    };
+    Ok(alt_stores::PlayPackages {
+        services: ask(alt_stores::PLAY_SERVICES_PACKAGE)?,
+        store: ask(alt_stores::PLAY_STORE_PACKAGE)?,
+    })
+}
+
+/// What stands in the way of installing Google Play, in the order every host checks it: the
+/// organization's policy (`google_play_allowed`), then microG when the running Android has it
+/// (`android_running`; the packages cannot be asked about otherwise).
+fn gapps_blocked(
+    client: &mut HostApiClient,
+    google_play_allowed: bool,
+    android_running: bool,
+) -> Option<alt_stores::Block> {
+    let play = if google_play_allowed && android_running {
+        play_packages(client)
+    } else {
+        alt_stores::PlayPackages::default()
+    };
+    alt_stores::google_play_install_blocked(google_play_allowed, &play)
+}
+
+/// Whether the organization's policy allows the alternative stores and microG, and Google
+/// Play, as the service reports it. A service that cannot report its settings is taken to
+/// allow them: it refuses what its policy forbids itself, and Android's verifier refuses the
+/// install whatever the command line was told.
+fn policy_allows(client: &mut HostApiClient) -> (bool, bool) {
+    client.settings().map_or((true, true), |report| {
+        (
+            report.install.alternative_stores_allowed,
+            report.install.google_play_allowed,
+        )
+    })
+}
+
+/// Where each alternative store stands: its state and what stands in the way of installing it.
+pub type StoreRow = (
+    alt_stores::Store,
+    alt_stores::State,
+    Option<alt_stores::Block>,
+);
+
+/// Each store's row, from the apps installed in the user's Android, whether the organization's
+/// policy allows the alternative stores and microG (`stores_allowed`), whether the user
+/// installed Google Play, and what Android has of the packages Google Play and microG both take.
+pub fn store_rows(
+    installed: &[dsa_host_core::tasks::AppInfo],
+    stores_allowed: bool,
+    google_play_installed: bool,
+    play: &alt_stores::PlayPackages,
+) -> Vec<StoreRow> {
+    alt_stores::states(installed, play)
+        .into_iter()
+        .map(|(store, state)| {
+            let blocked = alt_stores::store_install_blocked(
+                store.id,
+                stores_allowed,
+                google_play_installed,
+                play,
+            );
+            (store, state, blocked)
+        })
+        .collect()
 }
 
 /// Where each alternative store stands, as one JSON object: `stores`, in the order the settings
 /// apps show them, each with its `id`, `name`, `package`, `homepage`, whether it is
-/// `installed`, and its `version`.
-pub fn stores_json(states: &[(alt_stores::Store, alt_stores::State)]) -> Value {
-    let stores: Vec<Value> = states
+/// `installed`, its `version`, and what stands in the way of installing it (`blocked_by`:
+/// `organization`, `google_play`, or null) and why (`blocked_reason`).
+pub fn stores_json(rows: &[StoreRow]) -> Value {
+    let stores: Vec<Value> = rows
         .iter()
-        .map(|(store, state)| {
+        .map(|(store, state, blocked)| {
             let version = match state {
                 alt_stores::State::Installed { version } => version.as_str(),
                 alt_stores::State::NotInstalled => "",
@@ -5527,6 +5971,8 @@ pub fn stores_json(states: &[(alt_stores::Store, alt_stores::State)]) -> Value {
                 "homepage": store.homepage,
                 "installed": matches!(state, alt_stores::State::Installed { .. }),
                 "version": version,
+                "blocked_by": blocked.map(alt_stores::Block::code),
+                "blocked_reason": blocked.map(alt_stores::Block::reason),
             })
         })
         .collect();
@@ -5534,9 +5980,9 @@ pub fn stores_json(states: &[(alt_stores::Store, alt_stores::State)]) -> Value {
 }
 
 /// Where each alternative store stands, one line each.
-pub fn describe_stores(states: &[(alt_stores::Store, alt_stores::State)]) -> String {
+pub fn describe_stores(rows: &[StoreRow]) -> String {
     let mut lines = vec!["Alternative stores (dsa stores install <store>):".to_string()];
-    for (store, state) in states {
+    for (store, state, blocked) in rows {
         let what = match state {
             alt_stores::State::Installed { version } if !version.is_empty() => {
                 format!("installed, {version}")
@@ -5545,72 +5991,100 @@ pub fn describe_stores(states: &[(alt_stores::Store, alt_stores::State)]) -> Str
             alt_stores::State::NotInstalled => "not installed".to_string(),
         };
         lines.push(format!("  {} ({}): {what}", store.name, store.id.code()));
+        if let Some(blocked) = blocked {
+            lines.push(format!("    cannot be installed now: {}", blocked.reason()));
+        }
     }
     lines.push("A store is removed like any other app: dsa apps uninstall <package>".into());
     lines.join("\n")
 }
 
-fn show_stores(
-    invocation: &Invocation,
-    states: &[(alt_stores::Store, alt_stores::State)],
-    done: Option<&str>,
-) -> String {
+fn show_stores(invocation: &Invocation, rows: &[StoreRow], done: Option<&str>) -> String {
     if invocation.json {
-        stores_json(states).to_string()
+        stores_json(rows).to_string()
     } else {
         match done {
-            Some(done) => format!("{done}\n{}", describe_stores(states)),
-            None => describe_stores(states),
+            Some(done) => format!("{done}\n{}", describe_stores(rows)),
+            None => describe_stores(rows),
         }
     }
 }
 
-/// `dsa stores install <store>`: downloads the store's newest APK from its official address
-/// into a folder of its own, checks its package and signing certificate, and installs it as
-/// `dsa install` does. The folder, with the download, is removed whatever happens.
+/// Every store's row as the service and the running Android tell it.
+fn current_store_rows(client: &mut HostApiClient) -> Result<Vec<StoreRow>, String> {
+    let installed = client
+        .installed_apps()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let google_play = client.gapps().map_err(|e| e.to_string())?.package.is_some();
+    let play = play_packages(client);
+    let (stores_allowed, _) = policy_allows(client);
+    Ok(store_rows(&installed, stores_allowed, google_play, &play))
+}
+
+/// `dsa stores install <store>`: downloads the store's newest APKs from its official address
+/// into a folder of its own, checks each one's package and signing certificate, and installs
+/// them in order as `dsa install` does. The folder, with the downloads, is removed whatever
+/// happens. microG is refused before anything is downloaded while Google Play is installed,
+/// which needs Android running to tell.
 fn install_store(
     invocation: &Invocation,
-    client: HostApiClient,
+    mut client: HostApiClient,
     connector: &mut dyn Connector,
 ) -> Result<String, String> {
     let id = alt_stores::StoreId::parse(invocation.package.as_deref().unwrap_or_default())?;
     let store = id.store();
+    // The organization's policy first, before Android is started for it, then for microG
+    // Google Play, which needs Android running to tell; the order every host keeps.
+    let (stores_allowed, _) = policy_allows(&mut client);
+    if !stores_allowed {
+        let block = alt_stores::Block::OrganizationStores;
+        return Err(format!(
+            "{} was not installed: {}",
+            store.name,
+            block.reason()
+        ));
+    }
+    if id == alt_stores::StoreId::MicroG {
+        start_for_gapps(invocation, &mut client, connector)?;
+        let google_play = client.gapps().map_err(|e| e.to_string())?.package.is_some();
+        let play = asked_play_packages(&mut client)?;
+        if let Some(blocked) = alt_stores::store_install_blocked(id, true, google_play, &play) {
+            return Err(blocked.reason());
+        }
+    }
+    drop(client);
     if invocation.progress {
         println!("stage downloading");
     }
     let dir = user_tmp()?.join(format!("dsa-store-{}-{}", id.code(), std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let fetch = web_fetch();
-    let result = alt_stores::download(&store, &*fetch, &dir).and_then(|path| {
-        let mut install_as = invocation.clone();
-        install_as.command = Command::Install;
-        install_as.file = Some(path);
-        install_as.package = None;
-        install_as.json = false;
-        install(&install_as, client, connector)
+    let result = alt_stores::download(&store, &*fetch, &dir).and_then(|paths| {
+        paths.into_iter().try_for_each(|path| {
+            let mut install_as = invocation.clone();
+            install_as.command = Command::Install;
+            install_as.file = Some(path);
+            install_as.package = None;
+            install_as.json = false;
+            let client = connect(connector, None, false, Duration::from_secs(10))?;
+            install(&install_as, client, connector).map(drop)
+        })
     });
     let _ = std::fs::remove_dir_all(&dir);
     result?;
-    let mut installed = connect(connector, None, false, Duration::from_secs(10))
-        .ok()
-        .and_then(|mut client| client.installed_apps().ok().flatten())
-        .unwrap_or_default();
-    if !installed
-        .iter()
-        .any(|app| app.package_name == store.package)
-    {
-        // The service's list may not have heard of the new app yet; it is installed.
-        installed.push(dsa_host_core::tasks::AppInfo {
-            package_name: store.package.to_string(),
-            ..Default::default()
-        });
+    let mut client = connect(connector, None, false, Duration::from_secs(10))?;
+    let mut rows = current_store_rows(&mut client).unwrap_or_default();
+    if let Some((_, state, _)) = rows.iter_mut().find(|(row, _, _)| row.id == id) {
+        if *state == alt_stores::State::NotInstalled {
+            // The service's list may not have heard of the new app yet; it is installed.
+            *state = alt_stores::State::Installed {
+                version: String::new(),
+            };
+        }
     }
     let done = format!("Installed {}", store.name);
-    Ok(show_stores(
-        invocation,
-        &alt_stores::states(&installed),
-        Some(&done),
-    ))
+    Ok(show_stores(invocation, &rows, Some(&done)))
 }
 
 /// Where ARM translation stands as one JSON object.
@@ -6113,7 +6587,24 @@ fn apk_info(invocation: &Invocation, connector: &mut dyn Connector) -> Result<St
     let mut kind = None;
     let mut device = None;
     let mut arm64 = None;
+    // Whether the computer's install policy refuses the app, by the rule the guest's verifier
+    // applies, so the install window shows the reason instead of starting.
+    let mut refused_by_policy: Option<String> = None;
     if let Ok(mut client) = connect(connector, None, false, Duration::from_secs(5)) {
+        if let Ok(report) = client.settings() {
+            let signers: Vec<Vec<u8>> = info.signer.iter().map(|s| s.sha256()).collect();
+            if let dsa_host_core::install_policy::Verdict::Refused(why) =
+                dsa_host_core::install_policy::check_host_install(
+                    &report.install.policy,
+                    report.install.locks(),
+                    &info.package,
+                    info.label.as_deref().unwrap_or_default(),
+                    &signers,
+                )
+            {
+                refused_by_policy = Some(why);
+            }
+        }
         if bundle.is_some() {
             device = Some(bundle_device(Some(&mut client)));
         }
@@ -6149,10 +6640,14 @@ fn apk_info(invocation: &Invocation, connector: &mut dyn Connector) -> Result<St
         add_install_files(&mut json, &info, chosen);
         if let Value::Object(fields) = &mut json {
             fields.insert("runs_arm64".into(), json!(arm64));
+            fields.insert("refused_by_policy".into(), json!(refused_by_policy));
         }
         json.to_string()
     } else {
         let mut text = describe_apk(&info, installed.as_ref(), kind);
+        if let Some(why) = &refused_by_policy {
+            let _ = write!(text, "\nNot installable on this computer: {why}");
+        }
         if let Some((bundle, selection)) = chosen {
             let _ = write!(text, "\n{}", describe_bundle(bundle, selection));
         }
@@ -6288,12 +6783,7 @@ fn open_file(
 
 /// The task of `package` that `dsa tap` presses in: its focused task, else its newest.
 pub fn tap_task<'a>(list: &'a TaskList, package: &str) -> Option<&'a Task> {
-    let mut tasks = list
-        .tasks
-        .iter()
-        .filter(|task| task.package_name == package);
-    let newest = tasks.clone().max_by_key(|task| task.task_id);
-    tasks.find(|task| task.focused).or(newest)
+    dsa_host_core::tasks::app_task(&list.tasks, package)
 }
 
 /// How long `dsa tap` holds the button down: about as long as a quick click.
@@ -6630,19 +7120,16 @@ pub fn run_with_starter(
         Command::ArmTranslationUseDefault => return use_default_translator(invocation, client),
         Command::GappsStatus => {
             let status = client.gapps().map_err(|e| e.to_string())?;
-            return Ok(show_gapps(invocation, &status, None));
+            // The organization's policy, and Android, when it runs, says whether microG stands
+            // in Google Play's way.
+            let (_, google_play_allowed) = policy_allows(&mut client);
+            let blocked = gapps_blocked(&mut client, google_play_allowed, status.guest.is_some());
+            return Ok(show_gapps(invocation, &status, blocked, None));
         }
         Command::GappsInstall => return install_gapps(invocation, client, connector),
         Command::StoresStatus => {
-            let installed = client
-                .installed_apps()
-                .map_err(|e| e.to_string())?
-                .unwrap_or_default();
-            return Ok(show_stores(
-                invocation,
-                &alt_stores::states(&installed),
-                None,
-            ));
+            let rows = current_store_rows(&mut client)?;
+            return Ok(show_stores(invocation, &rows, None));
         }
         Command::StoresInstall => return install_store(invocation, client, connector),
         Command::GappsRemove => return remove_gapps(invocation, client),
@@ -6674,6 +7161,13 @@ pub fn run_with_starter(
                 .clone()
                 .unwrap_or(game_controls::KeyMapAction::List);
             return game_controls::keymap(invocation, client, action);
+        }
+        Command::Key => {
+            let press = invocation
+                .key
+                .clone()
+                .ok_or_else(|| game_controls::KEY_USAGE.to_string())?;
+            return game_controls::press_key(invocation, client, press);
         }
         Command::Open | Command::Share => {
             return open_file(invocation, client, connector);

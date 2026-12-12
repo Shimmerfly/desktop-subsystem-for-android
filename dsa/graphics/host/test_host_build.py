@@ -1,5 +1,7 @@
 """Tests for the standalone host gfxstream renderer build scripts and CMake glue."""
 
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -15,18 +17,101 @@ class HostGraphicsBuildTests(unittest.TestCase):
         script = BUILD_SCRIPT.read_text(encoding="utf-8")
         self.assertIn("Ninja", script)
         self.assertIn("clang-cl", script)
-        self.assertIn("gfxstream_backend", script)
         self.assertIn("dist_host_gfxstream", script)
+        # What ships is the static library dsa-gfx.exe links, with its link list; the shared
+        # library is built only for the renderer's tests, into a folder of its own.
+        self.assertIn('"lib/dsa_gfx_backend.lib"', script)
+        self.assertIn('"lib/dsa_gfx_backend.link"', script)
+        self.assertIn("dist_host_gfxstream_test_library", script)
+        self.assertIn('"test/gfxstream_backend.dll"', script)
+        self.assertNotIn("bin/gfxstream_backend.dll", script)
 
-    def test_pr3_host_build_keeps_the_renderers_symbols_apart_from_the_dll(self):
-        # A crash in the renderer or in the GPU driver it calls is only readable with them.
+    def test_pr3_host_build_keeps_the_renderers_symbols_in_the_static_library(self):
+        # A crash in the renderer or in the GPU driver it calls is only readable with them. The
+        # static library is linked into dsa-gfx.exe in another job, where a compile-time PDB
+        # would not be found, so each object carries its own, in full on Windows, and
+        # dsa-gfx.exe's PDB is written from them. macOS and Linux keep line tables only.
         script = BUILD_SCRIPT.read_text(encoding="utf-8")
-        # A compile-time PDB without a compiler cache, debug information in each object
-        # under one; the linker writes the PDB from either.
-        self.assertIn('{ "Embedded" } else { "ProgramDatabase" }', script)
+        self.assertIn('$DebugInformationFormat = "Embedded"', script)
+        self.assertNotIn('"ProgramDatabase"', script)
         self.assertIn("CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=$DebugInformationFormat", script)
-        self.assertIn("/DEBUG", script)
-        self.assertIn("symbols/gfxstream_backend.pdb", script)
+        cmake = CMAKE_FILE.read_text(encoding="utf-8")
+        self.assertIn("set(DSA_GFX_DEBUG_INFO -gline-tables-only)", cmake)
+        self.assertIn('AND NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")', cmake)
+        self.assertIn("set(DSA_GFX_DEBUG_INFO -g1)", cmake)
+        self.assertLess(cmake.index("add_compile_options(${DSA_GFX_DEBUG_INFO})"),
+                        cmake.index('add_subdirectory("${AEMU_DIR}" aemu_build)'))
+        build_rs = (HERE.parents[1] / "host" / "platform" / "windows" / "build.rs").read_text(
+            encoding="utf-8")
+        self.assertIn('for arg in ["/DEBUG", "/OPT:REF", "/OPT:ICF"]', build_rs)
+
+    def test_pr3_the_renderer_is_one_static_library_that_dsa_gfx_links(self):
+        cmake = CMAKE_FILE.read_text(encoding="utf-8")
+        # The same files the shared library is linked from: gfxstream's entry points, DSA's,
+        # and every static library they link.
+        self.assertIn("add_library(dsa_gfx_renderer STATIC", cmake)
+        self.assertIn('"${GFXSTREAM_DIR}/host/render_api.cpp"', cmake)
+        self.assertIn('"${GFXSTREAM_DIR}/host/virtio-gpu-gfxstream-renderer.cpp"', cmake)
+        self.assertIn("gfxstream_backend_static)", cmake)
+        # Compiled with the definitions of gfxstream's own folder, and exporting nothing.
+        self.assertIn('get_directory_property(GFXSTREAM_HOST_DEFINITIONS DIRECTORY "${GFXSTREAM_DIR}/host" COMPILE_DEFINITIONS)', cmake)
+        self.assertIn("DSA_GFX_STATIC)", cmake)
+        header = (HERE / "dsa_gfx_backend.h").read_text(encoding="utf-8")
+        self.assertIn("#if defined(DSA_GFX_STATIC)\n#define DSA_GFX_EXPORT\n", header)
+        # Merged into one archive, with the system libraries it needs listed beside it; a
+        # shared library in the closure stops the build.
+        self.assertIn("dsa_gfx_collect(dsa_gfx_renderer)", cmake)
+        self.assertIn('"${DIST_DIR}/lib/dsa_gfx_backend.link"', cmake)
+        self.assertIn('"/OUT:${DSA_GFX_ARCHIVE}"', cmake)
+        self.assertIn("-static -no_warning_for_no_symbols", cmake)
+        self.assertIn('"${CMAKE_AR}\\" -M <', cmake)
+        self.assertIn("which would have to ship beside dsa-gfx", cmake)
+        # What the build makes by default is the archive; the shared library is a separate
+        # target for the tests.
+        dist = cmake[cmake.index("add_custom_target(dist_host_gfxstream ALL"):]
+        dist = dist[:dist.index("\n)\n")]
+        self.assertNotIn("TARGET_FILE:gfxstream_backend", dist)
+        self.assertIn("add_custom_target(dist_host_gfxstream_test_library", cmake)
+        for script in (HERE / "build.sh", HERE / "build-macos.sh"):
+            text = script.read_text(encoding="utf-8")
+            self.assertIn('library="$out/dist/lib/libdsa_gfx_backend.a"', text)
+            self.assertIn("--test-library", text)
+
+    def test_pr3_dsa_gfx_alone_links_the_renderer(self):
+        sys_dir = HERE / "sys"
+        build = (sys_dir / "build.rs").read_text(encoding="utf-8")
+        self.assertIn("DSA_GFX_BACKEND_DIR", build)
+        self.assertIn('"dsa_gfx_backend.lib"', build)
+        self.assertIn('"libdsa_gfx_backend.a"', build)
+        rule = (sys_dir / "link_renderer.rs").read_text(encoding="utf-8")
+        self.assertIn("cargo:rustc-link-arg-bin=dsa-gfx={arg}", rule)
+        self.assertIn("cargo:rustc-link-arg-tests={arg}", rule)
+        self.assertNotIn("cargo:rustc-link-lib", rule)
+        self.assertNotIn("cargo:rustc-link-lib", build)
+        lib = (sys_dir / "src" / "lib.rs").read_text(encoding="utf-8")
+        # The table naming the renderer's symbols is made by a macro, so it is compiled into
+        # dsa-gfx and the tests that expand it, never into this crate: an object of this crate
+        # holding it would make every other program that uses the crate (the service, the
+        # window manager) need those symbols in its link.
+        self.assertIn('#[cfg(feature = "link")]\n#[macro_export]\nmacro_rules! linked {', lib)
+        self.assertNotIn('extern "C" {', lib[:lib.index("macro_rules! linked {")])
+        self.assertNotIn("pub fn linked()", lib)
+        for host in ("windows", "linux", "macos"):
+            platform = HERE.parents[1] / "host" / "platform" / host
+            with self.subTest(host):
+                self.assertIn('include!("../../../graphics/host/sys/link_renderer.rs");',
+                              (platform / "build.rs").read_text(encoding="utf-8"))
+                self.assertIn('gfxstream = ["dsa-gfx-sys/link"]',
+                              (platform / "Cargo.toml").read_text(encoding="utf-8"))
+                main = (platform / "src" / "bin" / "dsa-gfx.rs").read_text(encoding="utf-8")
+                self.assertIn("Some(dsa_gfx_sys::linked!())", main)
+                # The run-time loading is gone: no library is opened or looked up.
+                for source in (platform / "src").rglob("*.rs"):
+                    text = source.read_text(encoding="utf-8")
+                    for loader in ("LoadLibraryW(wide_path", "GFXSTREAM_BACKEND_PATH",
+                                   'b"dsa_gfx_init\\0"', 'symbol(library, "dsa_gfx_init")',
+                                   "libgfxstream_backend", "gfxstream_backend.dll"):
+                        self.assertNotIn(loader, text, source)
 
     def test_pr3_host_cmake_glue_enforces_vulkan_and_standalone_aemu(self):
         cmake = CMAKE_FILE.read_text(encoding="utf-8")
@@ -383,6 +468,79 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertIn('VC\\Tools\\Llvm\\$VsLlvmArch\\bin', script)
         self.assertLess(script.index("$VsClangBin;$env:PATH"),
                         script.index("$HasClangCl = "))
+
+
+class LinkListTests(unittest.TestCase):
+    """The renderer's link list (dsa_gfx_backend.link): one linker argument a line, every
+    library and framework the archive's objects need, for the macOS the app declares."""
+
+    def link_list(self, platform: str, items: list) -> list:
+        cmake = shutil.which("cmake")
+        if not cmake:
+            self.skipTest("cmake is not installed")
+        run = subprocess.run(
+            [cmake, f"-DDSA_GFX_LINK_PLATFORM={platform}",
+             "-DDSA_GFX_LINK_ITEMS=" + ";".join(items), "-P", str(HERE / "link_list.cmake")],
+            capture_output=True, text=True, check=True)
+        out = run.stdout + run.stderr
+        body = out[out.index("LINK LIST BEGIN") + len("LINK LIST BEGIN"):out.index("LINK LIST END")]
+        return [line for line in body.splitlines() if line]
+
+    def test_pr3_an_item_naming_several_libraries_becomes_one_argument_each(self):
+        # gfxstream's EGL translator links "-ldl -lpthread" as one item on Linux; one line of
+        # it asked the linker for a library called "dl -lpthread".
+        lines = self.link_list("linux", ["-ldl -lpthread", "-ldl", "rt", "-Wl,-Bsymbolic"])
+        self.assertEqual(lines, ["-ldl", "-lpthread", "-lrt", "-Wl,-Bsymbolic", "-lstdc++", "-lm",
+                                 "-lgcc", "-lc"])
+
+    def test_pr3_the_linux_list_ends_with_the_c_library(self):
+        # rustc names the C library before the archive and links with -nodefaultlibs. On ARM64
+        # the archive's objects read __stack_chk_guard from the dynamic loader, which only the C
+        # library's linker script brings in, and only after something asked for it.
+        self.assertEqual(self.link_list("linux", ["dl"])[-4:],
+                         ["-lstdc++", "-lm", "-lgcc", "-lc"])
+
+    def test_pr3_each_framework_is_named_once_as_two_arguments(self):
+        lines = self.link_list("macos", [
+            "-framework Foundation", "-framework AppKit -framework IOKit",
+            "-framework AppKit -framework QuartzCore -framework IOSurface",
+            "-framework CoreFoundation", "-framework OpenGL"])
+        frameworks = [lines[i + 1] for i, line in enumerate(lines) if line == "-framework"]
+        self.assertEqual(frameworks, ["Foundation", "AppKit", "IOKit", "QuartzCore", "IOSurface",
+                                      "CoreFoundation", "OpenGL"])
+        self.assertEqual(lines[-2:], ["-lc++", "-lobjc"])
+        for line in lines:
+            self.assertFalse(line.startswith("-") and " " in line, line)
+
+    def test_pr3_windows_libraries_keep_their_names(self):
+        self.assertEqual(self.link_list("windows", ["d3d9", "Shlwapi.lib", "ws2_32"]),
+                         ["d3d9.lib", "Shlwapi.lib", "ws2_32.lib"])
+
+    def test_pr3_the_list_carries_every_framework_the_macos_objects_call(self):
+        # gfxstream's MacNative.m and macTouchOpenGL.m call OpenGL and CGL, but its CMake names
+        # only AppKit and IOSurface (its shared library left them to -undefined dynamic_lookup).
+        cmake = CMAKE_FILE.read_text(encoding="utf-8")
+        self.assertIn('"-framework CoreFoundation" "-framework OpenGL"', cmake)
+        self.assertIn('include("${CMAKE_CURRENT_SOURCE_DIR}/link_list.cmake")', cmake)
+        self.assertIn("dsa_gfx_link_arguments(DSA_GFX_SYSTEM_LIBRARIES)", cmake)
+
+    def test_pr3_the_archive_and_dsa_gfx_are_built_for_the_macos_the_app_declares(self):
+        cmake = CMAKE_FILE.read_text(encoding="utf-8")
+        # Read before project(), which takes it, and written into the list.
+        self.assertLess(cmake.index("LSMinimumSystemVersion"), cmake.index("project(host_gfxstream"))
+        self.assertIn("# macos-deployment-target ${CMAKE_OSX_DEPLOYMENT_TARGET}", cmake)
+        sys_dir = HERE / "sys"
+        build = (sys_dir / "build.rs").read_text(encoding="utf-8")
+        self.assertIn('"# macos-deployment-target "', build)
+        self.assertIn("cargo:macos_deployment_target={target}", build)
+        rule = (sys_dir / "link_renderer.rs").read_text(encoding="utf-8")
+        self.assertIn("DEP_DSA_GFX_BACKEND_MACOS_DEPLOYMENT_TARGET", rule)
+        self.assertIn("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET={target}", rule)
+
+    def test_pr3_the_build_script_refuses_a_line_with_several_flags(self):
+        build = (HERE / "sys" / "build.rs").read_text(encoding="utf-8")
+        self.assertIn("line.starts_with('-') && line.contains(char::is_whitespace)", build)
+
 
 if __name__ == "__main__":
     unittest.main()

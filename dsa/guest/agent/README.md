@@ -51,9 +51,29 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   for a task the host was not told about. `SetTaskCaption` gives a task a top status bar and
   caption bar inset as high as the title bar its host window draws over it, through a window
   container transaction's inset sources, given again whenever the task's top edge moves.
+  `CaptionGeometry` says the band the host's windows draw at each density its monitors have
+  (sent when the agent connects and when the monitors change); a task given the desktop
+  caption insets that its window has not spoken for yet expects the icon cell and caption
+  buttons of its density from it.
   `CaptionCompat` names the apps the user set to start below the title bar: a task of one of
   them gets no status bar inset and a caption bar inset the framework consumes for the app,
-  settled when the task starts, and is reported with `below_title_bar`. Its `keep_focus` names
+  settled when the task starts, and is reported with `below_title_bar`. Its
+  `title_bar_contract` names the apps that draw in the title bar (Firefox by default): a task
+  of one of them, settled when it starts, gets no top inset, so its top bar starts under the
+  band, and is reported as drawing its own title bar. The agent tells the framework the band's
+  height over the task (the window manager's `dsa-caption-band` command), when the task starts
+  and when the height changes; each activity window of the task then finds what can be pressed
+  in the band from its own views and their virtual views, in the app's process, after a frame
+  that changed a view in the band, and reports it as its system gesture exclusion there, which
+  gives the task its controls as for an app that asked itself. No accessibility service is
+  turned on for it. An image whose framework lacks the command forces no app. Its
+  `desktop_caption` names the apps that draw in the title bar by Android's desktop caption
+  contract themselves (Chrome by default): a task of one of them, settled when it starts, gets
+  the insets Android's own desktop windows give, a caption bar inset whose bounding rectangles
+  are the host's icon cell and caption buttons and no status bar inset, so the app finds room
+  in the title bar, asks for the transparent caption itself and marks its own controls; no
+  nodes are read for it.
+  Its `keep_focus` names
   the apps the user set to keep game focus: the agent gives them to the framework (the window
   manager's `dsa-keep-focus` command), which then does not tell such an app that it lost the
   focus to another app's window while its task stays visible. Keys and text still go only to
@@ -85,8 +105,12 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   deep idle (the `deviceidle force-idle deep` shell command). `ScreenState` on lets the
   device out (`deviceidle unforce`) and wakes it (`PowerManager.wakeUp`). The agent reports
   each change of the deep idle state (`DeviceIdle`), from which the host knows the guest
-  is dozing. A new connection turns a screen left off back on, since the host takes the
-  screen to be on.
+  is dozing. When an alarm or a push wakes the guest in deep idle, the guest's power manager
+  (framework patch 0029) tells the agent the moment the last wake lock of that wake is gone,
+  with a broadcast only a holder of `DEVICE_POWER` receives, and the agent tells the host
+  (`DozeWakeEnded`), once per wake. With no app window open, the host then takes back the
+  memory the wake read again. A new connection turns a screen left off back on, since the
+  host takes the screen to be on.
 - **Clipboard.** Text copied on the host arrives as `ClipboardText` and becomes the primary
   clip; text copied in the guest goes to the host the same way. The agent reads the
   clipboard as the guest's default input method, which Android 10 and later allow whichever
@@ -253,15 +277,16 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   the agent sets the guest's time to it with `AlarmManager.setTime` (the privileged
   `SET_TIME` permission), since the guest's clock stood still or drifted while the host slept.
   Before the host sleeps, the control daemon writes the guest's data to disk and answers.
-- **Battery.** The host sends its power (`PowerState`): AC or battery, the charge, whether
-  it charges, battery saver. The agent sets the battery service to it (the `battery set`
-  shell command) and battery saver with it (`PowerManager.setPowerSaveModeEnabled`). A host
-  without a battery is a full battery on AC power (`dumpsys battery`: `AC powered: true`,
-  `present: true`, `status: 5`, `level: 100`), so jobs that wait for charging, such as
-  background dexopt, run. Both shell commands go over binder to
-  the service with the agent's `DEVICE_POWER` permission, which they check; they need no
-  shell or debuggable build. The image's `sepolicy/agent.cil` lets system_server use the
-  descriptors the call hands it.
+- **Battery saver.** The host sends its power (`PowerState`): AC or battery, the charge,
+  whether it charges, battery saver. The agent follows only battery saver
+  (`PowerManager.setPowerSaveModeEnabled`). The battery itself is the guest's health HAL's
+  (`dsa/guest/power`), which hears the same frame and which Android's battery service follows;
+  a host without a battery is a full battery on AC power there. The agent never runs the
+  battery service's `battery set` command, because the service stops following the HAL once
+  anything does. The health HAL cannot turn battery saver on or off, so that part stays here.
+  The `deviceidle` shell command above goes over binder to the service with the agent's
+  `DEVICE_POWER` permission, which it checks; it needs no shell or debuggable build. The
+  image's `sepolicy/agent.cil` lets system_server use the descriptors the call hands it.
 - **Speech and spelling.** The agent is the guest's text-to-speech engine
   (`HostTextToSpeechService`), speech recognition service (`HostRecognitionService`) and spell
   checker (`HostSpellCheckerService`), and makes them the defaults at boot
@@ -292,9 +317,11 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   app that had a window longest ago and plays nothing gives its output up. An app without one
   plays on the shared output, DSA's line in the mixer, which has a volume of its own.
 - **The channel.** It reaches the host through the control daemon's binder service,
-  `io.github.thisisthepy.dsa.channel.IChannel/default` (`dsa/guest/aidl/`). It looks for
-  the service every second until the daemon is up, subscribes, and sends every app task
-  again on each new connection. When the daemon dies it waits for it to come back.
+  `io.github.thisisthepy.dsa.channel.IChannel/default` (`dsa/guest/aidl/`). It asks the
+  service manager to tell it each time that service is registered, which it does at once if
+  the daemon is up and again each time init starts the daemon. It subscribes then, and sends
+  every app task again on each new connection. It hears the daemon's death through
+  `linkToDeath` and waits for the next registration; nothing looks for the daemon on a timer.
 
 A frame that does not decode is logged and dropped. An exception in the agent's work is
 logged and the agent carries on. Its log tag is `DsaAgent`.
@@ -495,7 +522,17 @@ dropped.
   the button, so the right button is `BUTTON_SECONDARY`: a context click, not a long
   press. A second button while one is down is only a button press. Hovering begins with
   `ACTION_HOVER_ENTER` and ends before a press.
-- The wheel is `ACTION_SCROLL` with `AXIS_VSCROLL` and `AXIS_HSCROLL`, in notches.
+- The wheel is `ACTION_SCROLL` with `AXIS_VSCROLL` and `AXIS_HSCROLL`, at the mouse's exact
+  place, in notches and in the parts of a notch a high resolution wheel or a precise touchpad
+  gives (half a notch is 0.5), each sent as it comes, never gathered into whole notches. Its
+  device is the guest's mouse: `dsa-channeld` makes it on uinput at boot ("DSA mouse", with
+  both wheels and their high resolution axes), and the agent finds it through
+  `InputManager`'s device events. The framework's input manager keeps that device for such a
+  scroll (framework patch 0024), where it counts every other injected event as the virtual
+  keyboard's, so `MotionEvent.getDevice()` is a mouse with the wheel axes and their ranges.
+  Nothing is written to the device; the injection carries every event. The framework's
+  `ScrollView`, `HorizontalScrollView`, `ListView` and `GridView` stretch their edge under the
+  wheel and spring back, as under a finger (framework patch 0023).
 - Fingers are `SOURCE_TOUCHSCREEN` and a pen is `SOURCE_STYLUS` (its eraser end
   `TOOL_TYPE_ERASER`). Every finger down goes in each event of a touch: the second finger
   is `ACTION_POINTER_DOWN`, and lifting all but the last is `ACTION_POINTER_UP`.
@@ -510,7 +547,38 @@ dropped.
 
 Injection rather than a uinput device: a uinput device needs `/dev/uinput` opened by a
 process the SELinux policy allows, which an app is not, and a mouse there reports movement,
-not places. Injection takes each event's place, source, tool and buttons as they are.
+not places. Injection takes each event's place, source, tool and buttons as they are. The
+guest's mouse on uinput only names the device of the wheel and of a captured mouse; its events
+are still injected.
+
+## Pointer capture
+
+An app's view can ask for pointer capture (`View.requestPointerCapture`), as a first person
+game does to turn its view with the mouse (`input/PointerCapture.kt`).
+
+- The guest's input manager tells the agent each time a window gains or loses capture
+  (framework patch 0027), with a broadcast only the agent receives. Android grants capture
+  only to the focused window, so the agent tells the host that the focused task holds it
+  (`PointerCapture`), or, while its word of the focus trails the framework's, the one task of
+  the app that asked. It tells the host again when the app lets go, or when the guest's focus
+  moves, which ends a capture in Android.
+- While the task holds capture and its window is the active one, the host hides its pointer
+  over the window, keeps it there, and sends the mouse's own motion, buttons and wheel
+  (`CapturedPointer`). The agent injects them as Android's input reader reports a captured
+  mouse: `SOURCE_MOUSE_RELATIVE`, the motion in `AXIS_RELATIVE_X` and `AXIS_RELATIVE_Y` and in
+  the pointer's place, `ACTION_MOVE`, `ACTION_DOWN`, `ACTION_UP`, `ACTION_BUTTON_PRESS`,
+  `ACTION_BUTTON_RELEASE` and `ACTION_SCROLL` in the reader's order. The framework hands them to
+  the view's `onCapturedPointerEvent`. A captured event for a task without capture is dropped.
+- Each captured event names the guest's mouse ("DSA mouse") as its device, as a real mouse's
+  captured events do, and the framework's input manager keeps that device for it (framework
+  patch 0028). So `MotionEvent.getDevice()` is that mouse, which the input reader lists with
+  `SOURCE_MOUSE_RELATIVE` and the ranges of `AXIS_RELATIVE_X` and `AXIS_RELATIVE_Y` while a
+  window holds capture, and with `SOURCE_MOUSE` otherwise; the agent knows it as the same
+  device either way.
+- When the window loses the focus, is minimized or closes, the host lets the capture go. The
+  agent ends it as Android does when a window loses the focus
+  (`InputManager.requestPointerCapture` with `UNCAPTURED`), so the app is told
+  (`onPointerCaptureChange(false)`), and the user always gets the pointer back.
 
 ## Key input
 
@@ -521,7 +589,11 @@ locks) and the time on the host's clock (`input/KeyInput.kt`).
 - Android sends a key to the focused window, so before the first press in a task that does
   not hold the input focus, the agent focuses it (`IActivityTaskManager.setFocusedTask`).
   Moving between host windows with the keyboard alone moves the guest's focus too.
-- The key is injected on the default display as `SOURCE_KEYBOARD` from the framework's
+- The key is injected on the default display as `SOURCE_KEYBOARD` from the guest's keyboard:
+  `dsa-channeld` makes it on uinput at boot ("DSA keyboard", a physical alphabetic keyboard
+  with the generic US layout), and framework patch 0026 keeps it as the key's device, so
+  `KeyEvent.getDevice()` is a keyboard that is not virtual (some games take keys only from
+  one). Nothing is written to that device. Without it the keys come from the framework's
   virtual keyboard. The host sends only keys that type no text (arrows, Enter, Backspace,
   shortcuts with Ctrl or Alt): a key that types a character comes as text instead.
 - A held key keeps the time it went down; its repeats and its release are placed after it
@@ -791,7 +863,7 @@ A platform app may use framework interfaces the SDK does not publish. The agent 
 | `WindowContainerTransaction`, `TaskInfo.token`, `IActivityTaskManager.getWindowOrganizerController` | A task's bounds and density in one change (reflection) |
 | `IWindowManager.get/setWindowingMode` | The display's windowing mode (reflection) |
 | `ActivityOptions.setLaunchWindowingMode` | A freeform window for a launched app (reflection) |
-| `ServiceManager.checkService` | The control daemon's service (reflection) |
+| `ServiceManager.registerForNotifications`, `IServiceCallback` | Hearing each time the control daemon's service is registered (reflection; the callback is a plain `Binder`) |
 | `ActivityManager.forceStopPackage` | Stopping an app the user stops on the host (reflection) |
 | `Binder.markVintfStability` | Marking the listener the daemon calls as a stable interface (reflection) |
 | `BackupTransport`, `RestoreSet`, `RestoreDescription`, `BackupDataInput(FileDescriptor)`, `BackupDataOutput(FileDescriptor)` | The backup transport (reflection for the two constructors) |
@@ -846,7 +918,7 @@ The release APK, `build/outputs/apk/release/dsa-agent-release-unsigned.apk`, is 
 | Path | What it is |
 |---|---|
 | `src/main/kotlin/.../agent/` | The agent: task reports, requests, pointer, key and text input, the channel client, the freeform setup, task placement |
-| `src/main/kotlin/.../agent/power/` | The screen, Doze and the battery, as the host asks |
+| `src/main/kotlin/.../agent/power/` | The screen, Doze and battery saver, as the host asks |
 | `src/main/kotlin/.../agent/clipboard/` | The clipboard shared with the host |
 | `src/main/kotlin/.../agent/notifications/` | The notifications shown on the host |
 | `src/main/kotlin/.../agent/background/` | The apps that run in the background, their media sessions, and stopping them |

@@ -97,8 +97,8 @@ public static partial class StopReasonText
         ("android was stopped so that it does not keep failing", Lost),
     };
 
-    [GeneratedRegex(@"\b0x([0-9a-fA-F]{8})\b")]
-    private static partial Regex Code();
+    private static readonly Regex CodePattern = new(@"\b0x([0-9a-fA-F]{8})\b");
+    private static Regex Code() => CodePattern;
 
     /// <summary>The sentence's key for <paramref name="reason"/>. The error code counts only on
     /// the first line: the lines below it are the guest's console, whose hex numbers are
@@ -113,7 +113,7 @@ public static partial class StopReasonText
         {
             return Updating;
         }
-        var firstLine = reason.Split('\n', 2)[0];
+        var firstLine = reason.Split(new[] { '\n' }, 2)[0];
         foreach (Match match in Code().Matches(firstLine))
         {
             var key = KeyForCode(uint.Parse(match.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture));

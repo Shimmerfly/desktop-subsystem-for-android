@@ -803,9 +803,16 @@ mod tests {
         assert!(filled(&follow));
         assert_eq!(follow.frame_arrived((2400, 1380)), Arrival::Show);
         assert!(filled(&follow));
-        // Restored and maximised again: the same.
+        // Restored, the window follows its frames again: it goes back to the limit's size with
+        // the app's frame of it, and fills nothing.
         follow.set_held(false);
         assert!(!filled(&follow));
+        assert_eq!(follow.size_for((2400, 1380)), Some((2560, 1380)));
+        assert_eq!(follow.frame_arrived((2400, 1380)), Arrival::Keep);
+        assert_eq!(follow.size_for((2400, 1380)), Some((2400, 1380)));
+        assert!(follow.view_taken((2400, 1380)));
+        assert!(!filled(&follow));
+        // Maximised again: the same, the strips filled at once.
         follow.set_held(true);
         follow.view_taken((2560, 1380));
         assert!(filled(&follow));

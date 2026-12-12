@@ -150,16 +150,21 @@ pub fn image_rules(arch: GuestArch) -> ImageRulesOwned {
 }
 
 /// Refuses an image of `files`, read from `dir`, that is not of the published form: the
-/// framework boots an image with an `initrd.img` and a disk to make the user's from.
+/// framework boots an image with an `initrd.img` and a disk to make the user's from. Either
+/// missing is the image's failure, not the host's.
 pub fn check_published(dir: &Path, files: &ImageFiles) -> Result<(), String> {
+    use dsa_host_core::start_failure::image_problem;
     if files.initrd.is_none() {
-        return Err(format!("the image in {} has no initrd.img", dir.display()));
+        return Err(image_problem(&format!(
+            "the image in {} has no initrd.img",
+            dir.display()
+        )));
     }
     if files.disk_template.is_none() {
-        return Err(format!(
+        return Err(image_problem(&format!(
             "the image in {} has no disk to make the user's from",
             dir.display()
-        ));
+        )));
     }
     Ok(())
 }

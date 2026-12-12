@@ -15,19 +15,27 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
+use dsa_transport::Stop;
 
 use crate::host_api::UserAndroids;
 use crate::image_files::GuestArch;
 use crate::session::SessionState;
 use crate::tasks::TaskEvent;
 
-/// How often the service logs each running Android's memory: as often as the guest reports.
+/// The least time between two lines that sum up a stretch of the guest's memory (the
+/// direct-mapped disk's pages, the idle VM's trims), as the guest's reports used to come. The
+/// service's line for each Android's memory comes with each report instead ([`log_memory`]).
 pub const LOG_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+/// The moments the service logs each running Android's memory at ([`log_memory`]): each report
+/// of the guest's memory, which the guest sends when its memory has changed (an app closed and
+/// was reclaimed, Doze began) and when asked.
+pub const LOG_MOMENTS: &[crate::power::MemoryMoment] =
+    &[crate::power::MemoryMoment::GuestMemoryReport];
 
 /// One guest process's share of the guest's memory, in KiB, as the guest counts it:
 /// `swap_pss_kb` is the part of `pss_kb` swapped out to zram, at its size before compression.
@@ -1218,7 +1226,7 @@ pub fn snapshot_from_wire(memory: types::Memory) -> MemorySnapshot {
 
 /// One line for each running Android of `androids`, for the service's log: the user, then
 /// the summary of its memory on the host and in the guest. The guest is not asked for a new
-/// report; it sends one every few minutes by itself.
+/// report; it sends one by itself when its memory changed.
 pub fn summary_lines(androids: &dyn UserAndroids, host: &dyn HostMemory) -> Vec<String> {
     androids
         .running()
@@ -1236,23 +1244,23 @@ pub fn summary_lines(androids: &dyn UserAndroids, host: &dyn HostMemory) -> Vec<
         .collect()
 }
 
-/// Logs the memory of every running user's Android every [`LOG_INTERVAL`] until `stop` is set:
-/// on the host, the VM and window processes, and in the guest, what it last reported
-/// ([`summary_lines`]). Each line is written to the service's log (standard error) after
-/// `build`. It runs on a thread of its own; it looks at `stop` every second.
+/// Logs the memory of every running user's Android each time `moments` rings, until `stop` is
+/// set: on the host, the VM and window processes, and in the guest, what it last reported
+/// ([`summary_lines`]). The service rings it at [`LOG_MOMENTS`]
+/// ([`crate::power::PowerHub::ring_on_memory_moments`]). Each line is written to the service's
+/// log (standard error) after `build`. It runs on a thread of its own and sleeps between lines
+/// until the bell rings or the stop comes, which ends it at once; with nothing reported it
+/// never wakes.
 pub fn log_memory(
     androids: &dyn UserAndroids,
     host: &dyn HostMemory,
     build: &str,
-    stop: &AtomicBool,
+    stop: &Stop,
+    moments: &crate::queue::Bell,
 ) {
-    let mut next = Instant::now() + LOG_INTERVAL;
-    while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_secs(1));
-        if Instant::now() < next {
-            continue;
-        }
-        next = Instant::now() + LOG_INTERVAL;
+    let _closing = stop.close_on_stop(moments.closer());
+    let mut seen = 0;
+    while moments.wait(&mut seen) {
         for line in summary_lines(androids, host) {
             eprintln!("{build}: {line}");
         }
@@ -1520,6 +1528,79 @@ impl GuestPressure {
 
     fn used_mb(&self) -> u64 {
         self.mem_total_kb.saturating_sub(self.mem_available_kb) / 1024
+    }
+}
+
+/// What the guest says it gave back, in KiB, by what gave it: the things its control daemon does
+/// or sees that free its memory. Memory the host took out of its own RAM, and what the guest
+/// read back of it, is the guest's throughout and never counts here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GivenBack {
+    /// Its own reclaims and trims.
+    pub reclaim_kb: u64,
+    /// An app's processes that ended.
+    pub app_exit_kb: u64,
+    /// Apps woken in the background, paged back out to zram.
+    pub pageout_kb: u64,
+    /// zram's cold pages, written to its backing disk.
+    pub writeback_kb: u64,
+}
+
+impl GivenBack {
+    /// What one memory report says was given back: nothing for a report sent for another reason
+    /// (a stall, its end, the daemon starting), whatever its numbers, and for one this host does not know.
+    pub fn from_control(p: &control::GuestMemoryPressure) -> GivenBack {
+        use control::MemoryReportReason as Reason;
+        let mut given = GivenBack::default();
+        match Reason::try_from(p.reason) {
+            Ok(Reason::Reclaim) => given.reclaim_kb = p.given_back_kb,
+            Ok(Reason::AppExit) => given.app_exit_kb = p.given_back_kb,
+            Ok(Reason::Pageout) => given.pageout_kb = p.given_back_kb,
+            Ok(Reason::Writeback) => given.writeback_kb = p.given_back_kb,
+            _ => {}
+        }
+        given
+    }
+
+    /// Whether nothing was given back.
+    pub fn is_empty(&self) -> bool {
+        *self == GivenBack::default()
+    }
+
+    /// Adds what another report says was given back.
+    pub fn add(&mut self, other: GivenBack) {
+        for (kb, more) in [
+            (&mut self.reclaim_kb, other.reclaim_kb),
+            (&mut self.app_exit_kb, other.app_exit_kb),
+            (&mut self.pageout_kb, other.pageout_kb),
+            (&mut self.writeback_kb, other.writeback_kb),
+        ] {
+            *kb = kb.saturating_add(more);
+        }
+    }
+}
+
+/// By what, and how much: `reclaim 634 MiB, pageout 7 MiB`.
+impl std::fmt::Display for GivenBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut separator = "";
+        for (what, kb) in [
+            ("reclaim", self.reclaim_kb),
+            ("ended apps", self.app_exit_kb),
+            ("pageout", self.pageout_kb),
+            ("zram writeback", self.writeback_kb),
+        ] {
+            if kb == 0 {
+                continue;
+            }
+            if kb < 1024 {
+                write!(f, "{separator}{what} {kb} KiB")?;
+            } else {
+                write!(f, "{separator}{what} {} MiB", mib(kb))?;
+            }
+            separator = ", ";
+        }
+        Ok(())
     }
 }
 
@@ -2188,21 +2269,24 @@ pub fn gpu_process_memory_line(processes: &[GpuMemoryOf]) -> String {
 /// list on their own.
 pub const IDLE_TRIM_DELAY: Duration = Duration::ZERO;
 
-/// How long after a give-back the window manager gives memory back again while still no task
-/// window is shown. While Android dozes the window manager keeps working (task and memory
-/// events, the guest's notifications), and what that touches stays in its working set until
-/// Windows runs short; one give-back per idle stretch left it there for hours. Five minutes
-/// keeps the cost (a working set emptied and a few log lines) small.
-pub const IDLE_TRIM_REPEAT: Duration = Duration::from_secs(5 * 60);
-
 /// Decides when a host process that serves task windows (the window manager) should give
-/// back the memory it is not using: each time no task window has been open for a while, and
-/// again every [`IDLE_TRIM_REPEAT`] while none is.
+/// back the memory it is not using: once each time no task window is shown any more, and
+/// again only when something makes more memory free to give or wanted back: the process let go
+/// of something ([`let_go`](Self::let_go): a task window closed, a window's swapchain or frame
+/// texture went or shrank, a video decoder closed, a widget gone), or the host runs short of
+/// memory ([`memory_low`](Self::memory_low)). With windows shown the same holds: besides the
+/// one-time give-backs of a window's start ([`settled_due`](Self::settled_due)) and of a still
+/// screen ([`quiet_due`](Self::quiet_due)), memory goes back only on those events.
 ///
 /// While windows are open its memory is in use (the renderer, each task's frames); once the
 /// last one closes, most of it is not, but the system takes it back only under pressure, so
 /// the process shows it as its own until then. Giving it back when idle is what makes the
-/// host's memory for an idle Android small.
+/// host's memory for an idle Android small. It is not given back again on a timer, with
+/// windows shown or not: memory becomes free to give back only when something lets it go, and
+/// each of those says so. A timer would wake the process while nothing changed and give back
+/// pages the next event faults back in (on the owner's PC each five-minute round gave back
+/// 13 MiB of working set and no commit), and a host short of memory says so
+/// ([`memory_low`](Self::memory_low)).
 #[derive(Debug, Clone)]
 pub struct IdleTrim {
     delay: Duration,
@@ -2211,16 +2295,13 @@ pub struct IdleTrim {
     all_hidden: bool,
     idle_since: Option<Instant>,
     trimmed: bool,
-    /// When the current idle stretch last gave memory back.
-    last_trim: Option<Instant>,
-    repeat: Duration,
+    /// The host said it runs short of memory, and no give-back has answered it yet.
+    low: bool,
     /// The current quiet stretch (windows shown, no new frame) has had its trim.
     quiet_trimmed: bool,
-    /// When the process last let go of something large (its video decoders), not yet
-    /// followed by a give-back.
+    /// When the process last let go of something (a task window, a swapchain, a video
+    /// decoder), not yet followed by a give-back.
     let_go_at: Option<Instant>,
-    /// When the windows shown last had their periodic give-back, while some are shown.
-    shown_trim_at: Option<Instant>,
     /// When a window last opened or the windows were last shown again, and whether that start
     /// has had its give-back ([`settled_due`](Self::settled_due)).
     shown_since: Option<Instant>,
@@ -2259,11 +2340,9 @@ impl IdleTrim {
             all_hidden: false,
             idle_since: Some(now),
             trimmed: false,
-            last_trim: None,
-            repeat: IDLE_TRIM_REPEAT,
+            low: false,
             quiet_trimmed: false,
             let_go_at: None,
-            shown_trim_at: None,
             shown_since: None,
             settled_trimmed: false,
         }
@@ -2293,48 +2372,47 @@ impl IdleTrim {
         due
     }
 
-    /// Takes in that the process let go of something large, such as its video decoders once
-    /// the last video closed. Their memory goes back to the heaps and the GPU driver, which
-    /// keep it committed for the next allocation, so it stays the process's until a
-    /// give-back ([`spare_due`](Self::spare_due)) returns it.
+    /// Takes in that the process let go of something: a task window's swapchains or frame
+    /// texture (the window closed or was minimized, or they were made again smaller), a video
+    /// decoder, or a widget's window and its images once the widget was removed. Their memory
+    /// goes back to the heaps and the GPU driver, which keep it committed for the next
+    /// allocation, so it stays the process's until a give-back ([`spare_due`](Self::spare_due))
+    /// returns it, [`LET_GO_TRIM_DELAY`] after the last of a burst of them.
     pub fn let_go(&mut self, now: Instant) {
         self.let_go_at = Some(now);
     }
 
+    /// Takes in that the host runs short of memory (on Windows, its low-memory resource
+    /// notification): what the process touched since its last give-back goes back at the next
+    /// look, with windows shown or not.
+    pub fn memory_low(&mut self) {
+        self.low = true;
+    }
+
     /// Whether to give back the heaps' free memory and the GPU driver's spare memory now
     /// while windows may be shown (the working set stays, so shown windows lose nothing):
-    /// [`LET_GO_TRIM_DELAY`] after the process let go of something large, and every
-    /// [`IDLE_TRIM_REPEAT`] while windows are shown, whether or not their frames keep
-    /// coming. Windows that animate never get the quiet trim ([`quiet_due`](Self::quiet_due)),
-    /// so without the round the memory any freed allocation left behind would stay for as
-    /// long as an animating window is open. With no window shown the idle give-back
-    /// ([`due`](Self::due)) covers both.
+    /// [`LET_GO_TRIM_DELAY`] after the process let go of something, and when the host runs
+    /// short of memory. Never because time passed: windows that keep drawing free nothing a
+    /// give-back could return until something lets go, which says so. With no window shown the
+    /// idle give-back ([`due`](Self::due)) covers the low memory, and the let-go when it has
+    /// not run yet.
     pub fn spare_due(&mut self, now: Instant) -> bool {
         let shown = !self.open.is_empty() && !self.all_hidden;
         let let_go = self
             .let_go_at
             .is_some_and(|at| now.saturating_duration_since(at) >= LET_GO_TRIM_DELAY);
         if !shown {
-            // The idle give-back takes everything; the round starts again with a shown window.
-            self.shown_trim_at = None;
             if !let_go {
                 return false;
             }
             self.let_go_at = None;
-            // Once the idle give-back has run it runs again only every repeat, so the memory
-            // let go since goes back now rather than then; before it has run, it takes it.
+            // Once the idle give-back has run it does not run again by itself, so the memory
+            // let go since goes back now; before it has run, it takes it.
             return self.trimmed;
         }
-        let round = match self.shown_trim_at {
-            Some(at) => now.saturating_duration_since(at) >= self.repeat,
-            None => {
-                self.shown_trim_at = Some(now);
-                false
-            }
-        };
-        if let_go || round {
+        if let_go || self.low {
             self.let_go_at = None;
-            self.shown_trim_at = Some(now);
+            self.low = false;
             return true;
         }
         false
@@ -2343,6 +2421,7 @@ impl IdleTrim {
     /// Takes in a change to the guest's tasks. `None` says the tasks are unknown (the service
     /// cannot be reached), which counts as none.
     pub fn task_event(&mut self, event: Option<&TaskEvent>, now: Instant) {
+        let mut closed = false;
         match event {
             Some(TaskEvent::Updated(task)) => {
                 if self.open.insert(task.task_id) {
@@ -2350,12 +2429,18 @@ impl IdleTrim {
                 }
             }
             Some(TaskEvent::Removed { task_id }) => {
-                self.open.remove(task_id);
+                closed = self.open.remove(task_id);
             }
             Some(_) => {}
-            None => self.open.clear(),
+            None => {
+                closed = !self.open.is_empty();
+                self.open.clear();
+            }
         }
         self.settle(now);
+        if closed {
+            self.window_closed(now);
+        }
     }
 
     /// Replaces what it knows with the tasks there are now.
@@ -2369,7 +2454,22 @@ impl IdleTrim {
         if self.open.iter().any(|task| !before.contains(task)) {
             self.window_came(now);
         }
+        let closed = before.iter().any(|task| !self.open.contains(task));
         self.settle(now);
+        if closed {
+            self.window_closed(now);
+        }
+    }
+
+    /// A task window closed: what it held (its frames, its swapchains) is let go of. When that
+    /// started an idle stretch whose give-back has not run, that give-back takes it; otherwise
+    /// (other windows still shown, or every window already hidden and given back) it is a
+    /// let-go of its own.
+    fn window_closed(&mut self, now: Instant) {
+        let idle_give_back_pending = self.idle_since.is_some() && !self.trimmed;
+        if !idle_give_back_pending {
+            self.let_go(now);
+        }
     }
 
     /// Takes in whether any window is shown. With every window minimized there is no frame to
@@ -2386,7 +2486,6 @@ impl IdleTrim {
         if !self.open.is_empty() && !self.all_hidden {
             self.idle_since = None;
             self.trimmed = false;
-            self.last_trim = None;
         } else if self.idle_since.is_none() {
             self.idle_since = Some(now);
         }
@@ -2407,19 +2506,18 @@ impl IdleTrim {
         due
     }
 
-    /// Whether to give memory back now: once the idle stretch is `delay` old, and again every
-    /// [`IDLE_TRIM_REPEAT`] after that until a window is shown.
+    /// Whether to give memory back now while no window is shown: once the idle stretch is
+    /// `delay` old, and again only when the host says it runs short of memory
+    /// ([`memory_low`](Self::memory_low)). Nothing else makes it due again until a window has
+    /// been shown and gone.
     pub fn due(&mut self, now: Instant) -> bool {
         let idle = self
             .idle_since
             .is_some_and(|since| now.saturating_duration_since(since) >= self.delay);
-        let again = self
-            .last_trim
-            .is_some_and(|at| now.saturating_duration_since(at) >= self.repeat);
-        let due = idle && (!self.trimmed || again);
+        let due = idle && (!self.trimmed || self.low);
         if due {
             self.trimmed = true;
-            self.last_trim = Some(now);
+            self.low = false;
         }
         due
     }
@@ -2432,8 +2530,10 @@ impl IdleTrim {
     /// [`crate::still_frames`]), so the still screen is left out and frames that keep coming
     /// wake nothing. The trim sleeps
     /// until then, or until something it follows changes. `None` when none of them can come
-    /// without a change (a task, the windows shown, a let-go, or a frame after a quiet trim,
-    /// [`waits_for_a_frame`](Self::waits_for_a_frame)).
+    /// without a change (a task, the windows shown, a let-go, the host short of memory, or a
+    /// frame after a quiet trim, [`waits_for_a_frame`](Self::waits_for_a_frame)): with no
+    /// window shown and the idle give-back done, that is always the case, and with windows
+    /// shown once their start has settled and the platform rings for a still screen.
     pub fn next_due(&self, now: Instant, quiet_for: Option<Duration>) -> Option<Instant> {
         let shown = !self.open.is_empty() && !self.all_hidden;
         let mut next: Option<Instant> = None;
@@ -2447,16 +2547,16 @@ impl IdleTrim {
                     take(since + SETTLED_TRIM_DELAY);
                 }
             }
-            // The round starts with the first look while windows are shown.
-            take(self.shown_trim_at.map_or(now, |at| at + self.repeat));
+            if self.low {
+                take(now);
+            }
             if let Some(quiet_for) = quiet_for.filter(|_| !self.quiet_trimmed) {
                 take(now + QUIET_TRIM_DELAY.saturating_sub(quiet_for));
             }
         } else if let Some(since) = self.idle_since {
-            take(match (self.trimmed, self.last_trim) {
-                (true, Some(at)) => at + self.repeat,
-                _ => since + self.delay,
-            });
+            if !self.trimmed || self.low {
+                take(since + self.delay);
+            }
         }
         next
     }
@@ -2466,5 +2566,131 @@ impl IdleTrim {
     /// known for it.
     pub fn waits_for_a_frame(&self) -> bool {
         !self.open.is_empty() && !self.all_hidden && self.quiet_trimmed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The service's memory log once woke every second to look at its stop flag, so the
+    //! service's stop waited up to a second for it, and the thread woke 300 times between two
+    //! lines.
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::thread;
+
+    use super::*;
+    use crate::host_api::UserAndroid;
+
+    /// No Android runs; each look at which run is counted.
+    #[derive(Default)]
+    struct NoneRun {
+        looks: AtomicUsize,
+    }
+
+    impl UserAndroids for NoneRun {
+        fn android(&self, _: &str) -> Result<Arc<dyn UserAndroid>, String> {
+            Err("no Android here".into())
+        }
+        fn running(&self) -> Vec<(String, SessionState)> {
+            self.looks.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        }
+        fn stop_all(&self, _: Duration) -> Vec<(String, SessionState)> {
+            Vec::new()
+        }
+    }
+
+    struct NoProcesses;
+
+    impl HostMemory for NoProcesses {
+        fn processes(&self, _: &str, _: Option<&str>) -> Vec<HostProcessMemory> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn nfr3_the_memory_log_writes_a_line_at_each_report_and_never_without_one() {
+        let androids = Arc::new(NoneRun::default());
+        let stop = Stop::new();
+        let moments = crate::queue::Bell::new();
+        let (done, ended) = mpsc::channel();
+        let (logged, stopping, rung) = (Arc::clone(&androids), stop.clone(), moments.clone());
+        thread::spawn(move || {
+            log_memory(&*logged, &NoProcesses, "test", &stopping, &rung);
+            let _ = done.send(());
+        });
+
+        // Nothing reported: the thread sleeps and looks at nothing.
+        assert!(ended.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(androids.looks.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            moments.wakeups(),
+            0,
+            "the memory log woke with nothing rung"
+        );
+        // Each report: one look.
+        for report in 1..=3 {
+            moments.ring();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while androids.looks.load(Ordering::SeqCst) < report && Instant::now() < deadline {
+                thread::yield_now();
+            }
+            assert_eq!(androids.looks.load(Ordering::SeqCst), report);
+        }
+        assert!(ended.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(androids.looks.load(Ordering::SeqCst), 3);
+        let stopped = Instant::now();
+        stop.stop();
+        ended
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the memory log ends on the stop");
+        assert!(
+            stopped.elapsed() < Duration::from_millis(500),
+            "the memory log took {:?} to see the stop",
+            stopped.elapsed()
+        );
+        assert_eq!(
+            androids.looks.load(Ordering::SeqCst),
+            3,
+            "the memory log looked without a report"
+        );
+        assert_eq!(
+            moments.wakeups(),
+            0,
+            "the memory log woke with nothing rung"
+        );
+    }
+
+    #[test]
+    fn nfr3_the_hub_rings_the_memory_log_at_each_guest_report_and_no_other_moment() {
+        use crate::power::{MemoryMoment, PowerHub};
+        let hub = PowerHub::new();
+        let bell = crate::queue::Bell::new();
+        hub.ring_on_memory_moments(LOG_MOMENTS, bell.clone());
+        let mut seen = 0;
+        for moment in [
+            MemoryMoment::WindowOpened,
+            MemoryMoment::WindowClosed,
+            MemoryMoment::GuestGrew,
+            MemoryMoment::GuestShrank,
+            MemoryMoment::DozeEntered,
+            MemoryMoment::DozeLeft,
+            MemoryMoment::VmStarted,
+            MemoryMoment::VmStopped,
+            MemoryMoment::HostWoke,
+        ] {
+            hub.memory_moment(moment);
+        }
+        assert!(
+            bell.wait_until(&mut seen, Some(Instant::now())) && seen == 0,
+            "a moment other than a report rang the memory log"
+        );
+        hub.memory_moment(MemoryMoment::GuestMemoryReport);
+        assert!(bell.wait_until(&mut seen, Some(Instant::now())));
+        assert_eq!(seen, 1);
+        // A closed bell is let go.
+        bell.close();
+        hub.memory_moment(MemoryMoment::GuestMemoryReport);
     }
 }

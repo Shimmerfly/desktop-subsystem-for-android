@@ -47,7 +47,9 @@ fn nfr3_an_idle_stream_does_not_wake_and_what_comes_goes_out_at_once() {
         .expect("the watch made alice's Android");
     // The stream looks for untold update news once as it starts, and again only when
     // something rings it.
-    thread::sleep(Duration::from_millis(100));
+    android.wait_until(WAIT, |android| {
+        (*android.update_alert_looks.lock().unwrap() > 0).then_some(())
+    });
     let looks = *android.update_alert_looks.lock().unwrap();
     thread::sleep(QUIET);
     let idle_looks = *android.update_alert_looks.lock().unwrap() - looks;
@@ -78,25 +80,25 @@ fn nfr3_an_idle_stream_does_not_wake_and_what_comes_goes_out_at_once() {
 fn pr5_a_client_that_goes_away_ends_its_stream_at_once() {
     let (_service, androids, connector) = service();
     let client = HostApiClient::connect(&mut As(connector, "bob"), "test", WAIT).unwrap();
-    let stream = client.watch_tasks().unwrap();
+    let mut stream = client.watch_tasks().unwrap();
     let android = androids.of("bob").expect("the watch made bob's Android");
     android.publish(TaskEvent::Updated(Task {
         task_id: 4,
         ..Task::default()
     }));
-    thread::sleep(Duration::from_millis(100));
+    // The stream has carried the task to its client: it waits for the next one now.
+    let _ = stream.next(WAIT);
     assert_eq!(android.task_watchers(), 1);
 
     let gone = Instant::now();
     drop(stream);
-    while android.task_watchers() != 0 {
-        assert!(
-            gone.elapsed() < WAIT,
-            "the stream outlived its client by {:?}",
-            gone.elapsed()
-        );
-        thread::sleep(Duration::from_millis(2));
-    }
+    // The stream's end lets go of its watch, which wakes this wait.
+    assert!(
+        android.wait_for_task_watches_to_end(WAIT),
+        "the stream outlived its client by {:?}",
+        gone.elapsed()
+    );
+    assert_eq!(android.task_watchers(), 0);
     assert!(
         gone.elapsed() < Duration::from_millis(100),
         "the stream ended {:?} after its client went away",

@@ -1104,16 +1104,24 @@ class AccessibilityExportTest {
 
     @Test
     fun fr18_the_agents_focus_trace_lines_go_in_the_diagnostics_archive() {
-        title.info = title.info.copy(focused = true)
-        startedWith(FakeScheduler(), FakeScheduler())
-        val titleId = trees().single().nodesList.single { it.text == "Network & internet" }.id
-        val logged = log.lines.first { it.contains("accessibility focus trace: task 3: focus $titleId") }
+        val focusReader = FakeScheduler()
+        startedWith(FakeScheduler(), focusReader)
+        val rowId = trees().single().nodesList.single { it.className == "android.widget.LinearLayout" }.id
+        // The focus moves to the row, as Android's focus event says: the agent sends the move
+        // and traces it. The first read of the tree is no move, and is not traced.
+        assertTrue(log.lines.none { it.contains("accessibility focus trace:") })
+        row.info = row.info.copy(focused = true)
+        service.onEvent!!.invoke(AccessibilityChange(focusKind, resolve = { AccessibilityChange(focusKind, 3, row) }))
+        focusReader.runDue()
+        scheduler.runDue()
+        assertEquals(rowId, trees().last().focusedId)
+        val logged = log.lines.first { it.contains("accessibility focus trace: task 3: focus $rowId") }
         assertTrue(logged, logged.contains("the agent sent it at "))
         // Android's log can lose the line; the diagnostics archive keeps it beside the host's.
         deliver(Envelope.newBuilder().setCollectDiagnostics(CollectDiagnostics.newBuilder().setRequestId(9)).build())
         val trace = daemon.sentMessages()
             .filter { it.hasDiagnosticsFile() && it.diagnosticsFile.name == "android/focus-trace.txt" }
             .joinToString("") { it.diagnosticsFile.data.toStringUtf8() }
-        assertTrue(trace, trace.lines().any { logged.endsWith(it) && it.startsWith("accessibility focus trace: task 3: focus $titleId") })
+        assertTrue(trace, trace.lines().any { logged.endsWith(it) && it.startsWith("accessibility focus trace: task 3: focus $rowId") })
     }
 }

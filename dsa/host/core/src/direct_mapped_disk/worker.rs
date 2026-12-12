@@ -177,6 +177,76 @@ impl DirectMappedImages {
         }
     }
 
+    /// Makes the copy of the image `version` in `dir` again, now, for a boot whose check found
+    /// the copy does not pass while the image's own disk does
+    /// ([`crate::verified_boot::Verifier::verify_remaking`]). It runs on the caller's thread,
+    /// as part of that start, after whatever the background thread is doing with the store.
+    /// A copy that cannot be made is not tried again until the service restarts, so that start
+    /// and later ones boot the image's own disk.
+    pub fn remake(&self, version: &str, dir: &Path) -> Result<(), String> {
+        let log = &self.log;
+        let support = ImageSupport::from_image_dir(dir).ok_or_else(|| {
+            format!("the image {version} has no direct-mapped system disk this host makes")
+        })?;
+        let source = image_system_disk(dir)
+            .ok_or_else(|| format!("the image {version} has no system disk to copy"))?;
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.checked.remove(version);
+        }
+        log(&format!(
+            "direct-mapped: the system disk copy of {version} did not pass verified boot while \
+             the image's own disk did; making it again from {} before Android starts",
+            source.display()
+        ));
+        self.set_checking(Some(version));
+        let started = Instant::now();
+        let stop = || self.stopping();
+        let result = self.store.remake(
+            version,
+            &source,
+            &support.system_disk,
+            &support.verified_partitions,
+            &mut self.progress_log(version),
+            &stop,
+        );
+        self.set_checking(None);
+        match result {
+            Ok(ready) => {
+                log(&format!(
+                    "direct-mapped: made {} again in {:.0} s; it matches the image's hash",
+                    ready.path.display(),
+                    started.elapsed().as_secs_f64()
+                ));
+                self.mark_checked(version);
+                Ok(())
+            }
+            Err(Failure::Stopped) => Err(format!(
+                "the service stopped while the system disk copy of {version} was made again"
+            )),
+            Err(why) => {
+                self.mark_failed(version);
+                Err(format!(
+                    "the system disk copy of {version} cannot be made again: {why}; this start \
+                     and later ones use the image's own disk"
+                ))
+            }
+        }
+    }
+
+    /// Gives up the copy of the image `version` for this run of the service: a start found it
+    /// does not pass and could not make it sound again
+    /// ([`crate::verified_boot::CheckedBoot::OwnDisk`]), and boots the image's own disk. Later
+    /// starts do the same at once, without making the copy again, until the service restarts.
+    /// `why` goes to the log.
+    pub fn give_up(&self, version: &str, why: &str) {
+        (self.log)(&format!(
+            "direct-mapped: {why}; the copy of {version} is not used again until the service \
+             restarts"
+        ));
+        self.mark_failed(version);
+    }
+
     fn run(&self, current: &CurrentImage) {
         loop {
             {

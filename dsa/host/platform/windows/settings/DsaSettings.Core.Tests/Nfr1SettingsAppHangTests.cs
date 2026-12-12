@@ -121,7 +121,7 @@ public class Nfr1SettingsAppHangTests
     {
         var flight = new SingleFlight();
         var runs = 0;
-        var held = new TaskCompletionSource();
+        var held = new TaskCompletionSource<bool>();
         Task Poll()
         {
             runs++;
@@ -131,13 +131,13 @@ public class Nfr1SettingsAppHangTests
         Assert.True(flight.Running);
         Assert.Same(first, flight.RunAsync(Poll));
         Assert.Equal(1, runs);
-        held.SetResult();
+        held.SetResult(true);
         await first;
         Assert.False(flight.Running);
-        held = new TaskCompletionSource();
+        held = new TaskCompletionSource<bool>();
         _ = flight.RunAsync(Poll);
         Assert.Equal(2, runs);
-        held.SetResult();
+        held.SetResult(true);
     }
 
     [Fact]
@@ -206,7 +206,9 @@ public class Nfr1SettingsAppHangTests
             Assert.DoesNotContain("PollingTimers", code);
             Assert.DoesNotMatch(@"Interval = TimeSpan\.From(Milli)?Seconds", code);
         }
-        foreach (var page in new[] { "GeneralPage.xaml.cs", "MemoryPage.xaml.cs", "NetworkPage.xaml.cs", "UpdatesPage.xaml.cs" })
+        // The memory page follows its own report as it changes instead (LivePage, which
+        // LiveFollowTests checks).
+        foreach (var page in new[] { "GeneralPage.xaml.cs", "NetworkPage.xaml.cs", "UpdatesPage.xaml.cs" })
         {
             Assert.Contains("StatusFollow.Attach(this", File.ReadAllText(SettingsSources.File("DsaSettings", "Pages", page)));
         }

@@ -150,6 +150,208 @@ pub mod meta {
     }
 }
 
+/// The most keys `dsa key` presses together.
+pub const MAX_PRESSED_KEYS: usize = 16;
+
+/// The key names [`key_by_name`] knows, as a person reads them, for the answer to a name it
+/// does not.
+pub const KEY_NAMES: &str = "A to Z, 0 to 9, F1 to F12, Space, Enter, Tab, Esc, Backspace, \
+     Delete, Insert, Home, End, PageUp, PageDown, Up, Down, Left, Right, Ctrl, RCtrl, Shift, \
+     RShift, Alt, RAlt, Meta (Win, Cmd), RMeta, CapsLock, the punctuation keys (` - = [ ] \\ \
+     ; ' , . /), and Num0 to Num9, Num/, Num*, Num-, Num+, Num. and NumEnter on the keypad";
+
+/// The guest's key code of a key's name, read without regard to case: `W`, `Space`, `Up`,
+/// `Ctrl`, `F5`, `Num+`. A modifier on its own is its left key; `RCtrl` names the right one.
+pub fn key_by_name(name: &str) -> Option<u32> {
+    use keycode::*;
+    let lower = name.trim().to_ascii_lowercase();
+    let mut chars = lower.chars();
+    if let (Some(only), None) = (chars.next(), chars.next()) {
+        if only.is_ascii_lowercase() {
+            return letter(only);
+        }
+        if let Some(value) = only.to_digit(10) {
+            return digit(value);
+        }
+    }
+    if let Some(number) = lower.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) {
+        return function(number);
+    }
+    if let Some(rest) = lower.strip_prefix("num") {
+        if let Ok(value) = rest.parse::<u32>() {
+            return numpad_digit(value);
+        }
+    }
+    Some(match lower.as_str() {
+        "space" => SPACE,
+        "enter" | "return" => ENTER,
+        "tab" => TAB,
+        "esc" | "escape" => ESCAPE,
+        "backspace" | "bksp" => DEL,
+        "delete" | "del" => FORWARD_DEL,
+        "insert" | "ins" => INSERT,
+        "home" => MOVE_HOME,
+        "end" => MOVE_END,
+        "pageup" | "pgup" => PAGE_UP,
+        "pagedown" | "pgdn" => PAGE_DOWN,
+        "up" => DPAD_UP,
+        "down" => DPAD_DOWN,
+        "left" => DPAD_LEFT,
+        "right" => DPAD_RIGHT,
+        "ctrl" | "control" | "lctrl" => CTRL_LEFT,
+        "rctrl" => CTRL_RIGHT,
+        "shift" | "lshift" => SHIFT_LEFT,
+        "rshift" => SHIFT_RIGHT,
+        "alt" | "lalt" | "option" => ALT_LEFT,
+        "ralt" | "altgr" => ALT_RIGHT,
+        "meta" | "lmeta" | "win" | "super" | "cmd" | "command" => META_LEFT,
+        "rmeta" => META_RIGHT,
+        "capslock" | "caps" => CAPS_LOCK,
+        "`" | "grave" => GRAVE,
+        "-" | "minus" => MINUS,
+        "=" | "equals" => EQUALS,
+        "[" | "leftbracket" => LEFT_BRACKET,
+        "]" | "rightbracket" => RIGHT_BRACKET,
+        "\\" | "backslash" => BACKSLASH,
+        ";" | "semicolon" => SEMICOLON,
+        "'" | "apostrophe" => APOSTROPHE,
+        "," | "comma" => COMMA,
+        "." | "period" => PERIOD,
+        "/" | "slash" => SLASH,
+        "num/" => NUMPAD_DIVIDE,
+        "num*" => NUMPAD_MULTIPLY,
+        "num-" => NUMPAD_SUBTRACT,
+        "num+" => NUMPAD_ADD,
+        "num." => NUMPAD_DOT,
+        "numenter" => NUMPAD_ENTER,
+        _ => return None,
+    })
+}
+
+/// The keys `dsa key` presses together, from its words: each word is a key's name, or names
+/// joined by `+` (`Ctrl+C`), all pressed in the order written. A key named twice is pressed
+/// once. An unknown name is refused with the names there are.
+pub fn parse_key_names(words: &[&str]) -> Result<Vec<u32>, String> {
+    let mut codes = Vec::new();
+    for word in words {
+        // `Num+` keeps its plus: an empty part after `Num` is the keypad's plus key.
+        let mut parts: Vec<String> = Vec::new();
+        for part in word.split('+') {
+            match parts.last_mut() {
+                Some(last) if part.is_empty() && last.eq_ignore_ascii_case("num") => last.push('+'),
+                _ => parts.push(part.to_string()),
+            }
+        }
+        for part in parts {
+            let Some(code) = key_by_name(&part) else {
+                let shown = if part.is_empty() {
+                    *word
+                } else {
+                    part.as_str()
+                };
+                return Err(format!(
+                    "{shown:?} is not a key's name. Keys are {KEY_NAMES}; join keys pressed \
+                     together with +, such as Ctrl+C"
+                ));
+            };
+            if !codes.contains(&code) {
+                codes.push(code);
+            }
+        }
+    }
+    if codes.is_empty() {
+        return Err("name at least one key, such as W, Space or Ctrl+C".into());
+    }
+    if codes.len() > MAX_PRESSED_KEYS {
+        return Err(format!(
+            "{} keys are named; at most {MAX_PRESSED_KEYS} are pressed together",
+            codes.len()
+        ));
+    }
+    Ok(codes)
+}
+
+/// Keys `dsa key` presses together in a task's window (`down`), or releases, on their way from
+/// the service to the window, which runs them through its app's key map
+/// ([`crate::key_map_windows::KeyMapWindows::press_keys`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WindowKeys {
+    pub task_id: i32,
+    /// The guest's key codes, in the order they go down; they come up in the reverse order.
+    pub key_codes: Vec<u32>,
+    pub down: bool,
+    /// The press, which the window answers ([`KeysOutcome`]) when the keys go down.
+    pub press_id: u64,
+}
+
+/// How many keys of a press went through the app's key map, and how many to the app as key
+/// events.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct PressedKeys {
+    pub mapped: u32,
+    pub key_events: u32,
+}
+
+/// How a window took the keys of a press of `dsa key`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeysOutcome {
+    /// The window took them, through its key map or as key events.
+    Pressed(PressedKeys),
+    /// The key map editor is open over the window, and every key is the editor's: none was
+    /// pressed.
+    EditorOpen,
+    /// No window shows the task: none was pressed.
+    NoWindow,
+}
+
+impl KeysOutcome {
+    /// The outcome on the local API: its kind, then the counts of a press.
+    pub fn to_wire(self) -> (wire::WindowKeysOutcome, PressedKeys) {
+        match self {
+            KeysOutcome::Pressed(keys) => (wire::WindowKeysOutcome::Pressed, keys),
+            KeysOutcome::EditorOpen => {
+                (wire::WindowKeysOutcome::EditorOpen, PressedKeys::default())
+            }
+            KeysOutcome::NoWindow => (wire::WindowKeysOutcome::NoWindow, PressedKeys::default()),
+        }
+    }
+
+    /// The outcome the local API carried, or `None` for a kind this side does not know.
+    pub fn from_wire(outcome: i32, keys: PressedKeys) -> Option<KeysOutcome> {
+        Some(match wire::WindowKeysOutcome::try_from(outcome).ok()? {
+            wire::WindowKeysOutcome::Pressed => KeysOutcome::Pressed(keys),
+            wire::WindowKeysOutcome::EditorOpen => KeysOutcome::EditorOpen,
+            wire::WindowKeysOutcome::NoWindow => KeysOutcome::NoWindow,
+            wire::WindowKeysOutcome::Unspecified => return None,
+        })
+    }
+}
+
+/// The key events of `key_codes` pressed together in their order (`down`), or released in the
+/// reverse order, for task `task_id` at `time_ms` of the host's clock: each carries the
+/// modifiers among them held at that moment, as a keyboard's would.
+pub fn chord_events(task_id: i32, key_codes: &[u32], down: bool, time_ms: u32) -> Vec<KeyEvent> {
+    let mut mapper = KeyMapper::new(task_id);
+    let input = |key_code, down| KeyInput {
+        key_code,
+        down,
+        locks: 0,
+        time_ms,
+    };
+    let pressed: Vec<KeyEvent> = key_codes
+        .iter()
+        .filter_map(|code| mapper.handle(input(*code, true)))
+        .collect();
+    if down {
+        return pressed;
+    }
+    key_codes
+        .iter()
+        .rev()
+        .filter_map(|code| mapper.handle(input(*code, false)))
+        .collect()
+}
+
 /// What a key did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeyAction {
@@ -528,6 +730,98 @@ mod tests {
         assert_eq!(control.key_code, keycode::FORWARD_DEL);
         assert_eq!(control.meta_state, meta::CTRL_ON | meta::CTRL_RIGHT_ON);
         assert!(control.canceled);
+    }
+
+    #[test]
+    fn fr44_dsa_key_reads_key_names_in_any_case() {
+        for (name, code) in [
+            ("W", keycode::letter('w').unwrap()),
+            ("w", keycode::letter('w').unwrap()),
+            ("7", keycode::digit(7).unwrap()),
+            ("Space", keycode::SPACE),
+            ("SPACE", keycode::SPACE),
+            ("Up", keycode::DPAD_UP),
+            ("left", keycode::DPAD_LEFT),
+            ("Esc", keycode::ESCAPE),
+            ("Backspace", keycode::DEL),
+            ("Delete", keycode::FORWARD_DEL),
+            ("f5", keycode::function(5).unwrap()),
+            ("Ctrl", keycode::CTRL_LEFT),
+            ("RCtrl", keycode::CTRL_RIGHT),
+            ("Win", keycode::META_LEFT),
+            ("/", keycode::SLASH),
+            ("Num4", keycode::numpad_digit(4).unwrap()),
+            ("Num+", keycode::NUMPAD_ADD),
+        ] {
+            assert_eq!(key_by_name(name), Some(code), "{name}");
+        }
+        for unknown in ["", "F13", "Num10", "Shiftt", "ab"] {
+            assert_eq!(key_by_name(unknown), None, "{unknown:?}");
+        }
+    }
+
+    #[test]
+    fn fr44_dsa_key_joins_keys_pressed_together_with_plus() {
+        let c = keycode::letter('c').unwrap();
+        let w = keycode::letter('w').unwrap();
+        assert_eq!(
+            parse_key_names(&["Ctrl+C"]),
+            Ok(vec![keycode::CTRL_LEFT, c])
+        );
+        // Several words are pressed together too; a key named twice is pressed once.
+        assert_eq!(
+            parse_key_names(&["shift+w", "Space", "W"]),
+            Ok(vec![keycode::SHIFT_LEFT, w, keycode::SPACE])
+        );
+        assert_eq!(
+            parse_key_names(&["Ctrl+Num+"]),
+            Ok(vec![keycode::CTRL_LEFT, keycode::NUMPAD_ADD])
+        );
+    }
+
+    #[test]
+    fn fr44_dsa_key_refuses_an_unknown_name_listing_the_names_there_are() {
+        let why = parse_key_names(&["Ctrl+Jump"]).unwrap_err();
+        assert!(why.contains("\"Jump\""), "{why}");
+        assert!(why.contains("Space") && why.contains("F1 to F12"), "{why}");
+        assert!(parse_key_names(&["Ctrl+"]).is_err());
+        assert!(parse_key_names(&[]).is_err());
+        let many: Vec<String> = ('a'..='q').map(String::from).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(parse_key_names(&many).is_err(), "more than can be held");
+    }
+
+    #[test]
+    fn fr44_keys_pressed_together_carry_their_modifiers_and_come_up_in_reverse() {
+        let c = keycode::letter('c').unwrap();
+        let down = chord_events(4, &[keycode::CTRL_LEFT, c], true, 10);
+        let summary: Vec<(u32, KeyAction, u32)> = down
+            .iter()
+            .map(|event| (event.key_code, event.action, event.meta_state))
+            .collect();
+        let ctrl = meta::CTRL_ON | meta::CTRL_LEFT_ON;
+        assert_eq!(
+            summary,
+            vec![
+                (keycode::CTRL_LEFT, KeyAction::Down, ctrl),
+                (c, KeyAction::Down, ctrl)
+            ]
+        );
+        let up = chord_events(4, &[keycode::CTRL_LEFT, c], false, 20);
+        let summary: Vec<(u32, KeyAction, u32)> = up
+            .iter()
+            .map(|event| (event.key_code, event.action, event.meta_state))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (c, KeyAction::Up, ctrl),
+                (keycode::CTRL_LEFT, KeyAction::Up, 0)
+            ]
+        );
+        assert!(up
+            .iter()
+            .all(|event| event.task_id == 4 && event.event_time_ms == 20 && !event.canceled));
     }
 
     #[test]

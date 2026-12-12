@@ -74,6 +74,7 @@ use crate::accessibility::{
 };
 use crate::adb_discovery::AutoConnectState;
 use crate::addon_disk::{Addon, AddonDisk};
+use crate::alt_stores::{self, PlayPackages};
 use crate::apk::{self, InstallOutcome, InstallPart, InstalledPackage};
 use crate::app_audio::{self as app_audio, AppAudioStream, AppAudioWatch, VolumeChange};
 use crate::app_windows::{
@@ -99,8 +100,8 @@ use crate::geocode::{self, GeocodeOutcome, GeocodeQuery};
 use crate::graphics_state::GraphicsState;
 use crate::guest_log::{DiagnosticsEvent, LogDumpEvent, LogEntry, LogFilter, LogWatch};
 use crate::ime::{ImeCursor, ImeEditor, ImeEvent};
-use crate::input::{InputEvent, PointerEvent, StreamPointers};
-use crate::keys::KeyEvent;
+use crate::input::{CaptureInput, InputEvent, PointerEvent, StreamPointers};
+use crate::keys::{KeyEvent, WindowKeys};
 use crate::location::{Fix, LocationEvent, Wanted};
 use crate::memory::{
     snapshot_from_wire, snapshot_to_wire, GuestMemoryReport, HostMemory, MemorySnapshot,
@@ -114,7 +115,7 @@ use crate::print::{
     PrintRequest,
 };
 use crate::resize_trace::{self, detail_requested, ResizeTrace, DETAIL_ENV};
-use crate::session::{BackgroundRequest, Session, SessionError, SessionState};
+use crate::session::{BackgroundRequest, GuestIdleWatch, Session, SessionError, SessionState};
 use crate::settings::{Settings, SettingsStore};
 use crate::share::{ShareOutcome, ShareRequest};
 use crate::system_settings::SystemSettings;
@@ -238,6 +239,17 @@ pub trait UserAndroid: Send + Sync {
     fn watch_tasks(&self) -> Option<TaskWatch> {
         None
     }
+    /// A window manager of this Android's user began (`true`) or stopped (`false`) watching
+    /// the tasks. An Android that keeps the window manager running looks at it again then.
+    fn window_manager_watching(&self, watching: bool) {
+        let _ = watching;
+    }
+    /// Whether this Android's device is in deep idle (Doze) now, and from now on each change of
+    /// that and each report of its memory: what the idle VM trim waits on. `None` when this
+    /// Android does not tell.
+    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
+        None
+    }
     /// Asks this Android to close a task or to launch an app.
     fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
         let _ = request;
@@ -253,6 +265,19 @@ pub trait UserAndroid: Send + Sync {
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError>;
     /// Passes text composed or committed in a task's window to this Android.
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError>;
+    /// Passes the mouse of a task that holds pointer capture, or the end of the capture, to
+    /// this Android.
+    fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError>;
+    /// Hands keys `dsa key` presses (or releases) to the window of their task, which runs them
+    /// through its app's key map as the keyboard's keys: through the watches of the tasks, as
+    /// the window manager watches them. False when this Android has no such task, so the keys
+    /// went nowhere. An Android that cannot says so.
+    fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
+        let _ = keys;
+        Err(TaskRequestError::Failed(
+            "this Android cannot press keys in its windows".into(),
+        ))
+    }
     /// The last report of how this Android uses its memory, if it has sent one since it
     /// started.
     fn guest_memory(&self) -> Option<GuestMemoryReport> {
@@ -311,6 +336,24 @@ pub trait UserAndroid: Send + Sync {
     /// it that could not reach the port tries again.
     fn device_port_listening(&self, port: u32) {
         let _ = port;
+    }
+    /// The graphics memory window of this Android's running VM, through which its renderer
+    /// backs and drops the pieces it grants: `None` by default, and while the VM runs without
+    /// one.
+    fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
+        None
+    }
+    /// Why this Android's running VM has no graphics memory window although one was
+    /// configured: what refused it this boot. `None` by default, while the window is there,
+    /// while the VM is not running, and when the settings turn it off.
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        None
+    }
+    /// The data window this Android's running VM's graphics memory was configured with, when it
+    /// goes through fixed regions instead of a window: `None` by default, while the VM has a
+    /// window, while it has neither, and while it is not running.
+    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
+        None
     }
     /// The http and https links this Android opens from now on, while they go to the host.
     /// `None` when this Android does not send its links.
@@ -376,6 +419,28 @@ pub trait UserAndroid: Send + Sync {
     fn approve_keep_root(&self, package: &str) -> Result<(), String> {
         let _ = package;
         Err("this computer cannot ask its administrator for root approval".into())
+    }
+    /// Asks the computer's administrator once, in this user's session and through the prompt
+    /// su calls use, to let this user's root requests ask only the account's owner. `Ok` names
+    /// who approved; `Err` says why not.
+    fn approve_owner_mode(&self) -> Result<String, String> {
+        Err("this computer cannot ask its administrator for root approval".into())
+    }
+    /// Asks the computer's administrator once, in this user's session and through the prompt
+    /// su calls use, to loosen the computer's app install policy as `what` says. `Ok` names
+    /// who approved; `Err` says why not.
+    fn approve_install_policy(&self, what: &str) -> Result<String, String> {
+        let _ = what;
+        Err("this computer cannot ask its administrator for approval".into())
+    }
+    /// Has this Android decide each install by `policy` and `locks`: the guest's verifier asks
+    /// the host about every install, and the host answers by them from now on.
+    fn set_install_policy(
+        &self,
+        policy: crate::install_policy::InstallPolicy,
+        locks: crate::install_policy::Locks,
+    ) {
+        let _ = (policy, locks);
     }
     /// The address (a WebDAV URL on the loopback address) the host's file manager opens this
     /// Android's shared storage at. It starts this Android when it is stopped.
@@ -981,8 +1046,12 @@ impl UserAndroid for Session {
     fn last_reason(&self) -> Option<String> {
         Session::last_reason(self).map(|reason| reason.to_string())
     }
+    /// What keeps the guest from being ready; while nothing does, what the last start left out
+    /// (a device that ended the VM's host process), so the status says Android runs without it.
     fn problem(&self) -> Option<String> {
-        Session::problem(self).map(|problem| problem.to_string())
+        Session::problem(self)
+            .map(|problem| problem.to_string())
+            .or_else(|| Session::left_out(self))
     }
     /// On a stopped session, returns once it has moved on, so that what the caller reads
     /// next is the start's progress or its failure, never the state from before it.
@@ -1010,6 +1079,12 @@ impl UserAndroid for Session {
     }
     fn watch_tasks(&self) -> Option<TaskWatch> {
         Some(Session::watch_tasks(self))
+    }
+    fn window_manager_watching(&self, watching: bool) {
+        Session::window_manager_watching(self, watching)
+    }
+    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
+        Some(Session::watch_guest_idle(self))
     }
     fn watch_log(&self, filter: LogFilter) -> Option<LogWatch> {
         Some(Session::watch_log(self, filter))
@@ -1042,6 +1117,12 @@ impl UserAndroid for Session {
     }
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         Session::ime(self, event).map_err(request_error)
+    }
+    fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError> {
+        Session::captured(self, event).map_err(request_error)
+    }
+    fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
+        Ok(Session::window_keys(self, keys))
     }
     fn freeze(&self) -> Result<(), TaskRequestError> {
         Session::freeze(self).map_err(request_error)
@@ -1128,6 +1209,15 @@ impl UserAndroid for Session {
     fn device_port_listening(&self, port: u32) {
         Session::device_port_listening(self, port)
     }
+    fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
+        Session::graphics_memory(self)
+    }
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        Session::graphics_memory_unavailable(self)
+    }
+    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
+        Session::fixed_graphics_memory(self)
+    }
     fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
         Session::developer_mode(self, on, port)
     }
@@ -1160,6 +1250,19 @@ impl UserAndroid for Session {
     }
     fn approve_keep_root(&self, package: &str) -> Result<(), String> {
         Session::approve_keep_root(self, package)
+    }
+    fn approve_owner_mode(&self) -> Result<String, String> {
+        Session::approve_owner_mode(self)
+    }
+    fn approve_install_policy(&self, what: &str) -> Result<String, String> {
+        Session::approve_install_policy(self, what)
+    }
+    fn set_install_policy(
+        &self,
+        policy: crate::install_policy::InstallPolicy,
+        locks: crate::install_policy::Locks,
+    ) {
+        Session::set_install_policy(self, policy, locks)
     }
     fn android_files(&self) -> Result<String, String> {
         Session::android_files(self)
@@ -1610,17 +1713,64 @@ pub fn stop_every(
     androids: Vec<(String, Arc<dyn UserAndroid>)>,
     timeout: Duration,
 ) -> Vec<(String, SessionState)> {
-    for (_, android) in &androids {
-        android.stop();
-    }
-    let deadline = Instant::now() + timeout;
+    // A computer that sleeps meanwhile takes none of the time.
+    let deadline = crate::awake::now() + timeout;
+    let watched: Vec<&dyn UserAndroid> = androids.iter().map(|(_, a)| a.as_ref()).collect();
+    let mut running = Vec::new();
+    let mut asked = false;
     loop {
-        let running = running_of(androids.iter().map(|(user, android)| (user, android)));
-        if running.is_empty() || Instant::now() >= deadline {
+        let left = deadline.saturating_sub(crate::awake::now());
+        let stopped = wait_for_status(
+            &watched,
+            Instant::now() + left,
+            || {
+                if !std::mem::replace(&mut asked, true) {
+                    for (_, android) in &androids {
+                        android.stop();
+                    }
+                }
+            },
+            || {
+                running = running_of(androids.iter().map(|(user, android)| (user, android)));
+                running.is_empty()
+            },
+        );
+        if stopped || crate::awake::now() >= deadline {
             return running;
         }
-        thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Does `act`, then sleeps until `done` holds or `deadline` passes, and says whether `done`
+/// held. `done` is asked first and again each time one of `androids` says its status may have
+/// changed ([`UserAndroid::ring_on_status_change`]), so nothing looks on a timer. The bell is
+/// given to each Android before `act`, so a change `act` causes is never missed.
+pub fn wait_for_status(
+    androids: &[&dyn UserAndroid],
+    deadline: Instant,
+    act: impl FnOnce(),
+    mut done: impl FnMut() -> bool,
+) -> bool {
+    let changed = Bell::new();
+    for android in androids {
+        android.ring_on_status_change(&changed);
+    }
+    act();
+    let mut seen = 0;
+    let held = loop {
+        if done() {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        if !changed.wait_until(&mut seen, Some(deadline)) {
+            break done();
+        }
+    };
+    // A closed bell is let go by whatever rings it at its next change.
+    changed.closer().close();
+    held
 }
 
 impl<F> PerUser<F> {
@@ -1749,6 +1899,7 @@ fn task_to_wire(task: Task) -> types::Task {
             density_dpi: overlay.density_dpi,
         }),
         below_title_bar: task.below_title_bar,
+        title_bar_contract_forced: task.title_bar_contract_forced,
     }
 }
 
@@ -1811,6 +1962,7 @@ fn task_from_wire(task: types::Task) -> Task {
             density_dpi: overlay.density_dpi,
         }),
         below_title_bar: task.below_title_bar,
+        title_bar_contract_forced: task.title_bar_contract_forced,
     }
 }
 
@@ -1989,6 +2141,18 @@ fn event_to_wire(event: TaskEvent) -> types::TaskEvent {
         }),
         TaskEvent::ImeEditor { task_id, editor } => Event::ImeEditor(editor.to_wire(task_id)),
         TaskEvent::PinShortcut(request) => Event::PinShortcut(pin_request_to_wire(request)),
+        TaskEvent::PointerCapture { task_id, captured } => {
+            Event::PointerCapture(types::PointerCapture { task_id, captured })
+        }
+        TaskEvent::WindowKeys(keys) => Event::WindowKeys(types::WindowKeys {
+            task_id: keys.task_id,
+            key_codes: keys.key_codes,
+            down: keys.down,
+            press_id: keys.press_id,
+        }),
+        TaskEvent::Launched { package_name } => {
+            Event::AppLaunched(types::AppLaunched { package_name })
+        }
     };
     types::TaskEvent { body: Some(body) }
 }
@@ -2024,6 +2188,19 @@ fn event_from_wire(event: types::TaskEvent) -> Option<TaskEvent> {
             TaskEvent::ImeEditor { task_id, editor }
         }
         Event::PinShortcut(request) => TaskEvent::PinShortcut(pin_request_from_wire(request)?),
+        Event::PointerCapture(capture) => TaskEvent::PointerCapture {
+            task_id: capture.task_id,
+            captured: capture.captured,
+        },
+        Event::WindowKeys(keys) => TaskEvent::WindowKeys(WindowKeys {
+            task_id: keys.task_id,
+            key_codes: keys.key_codes,
+            down: keys.down,
+            press_id: keys.press_id,
+        }),
+        Event::AppLaunched(launched) => TaskEvent::Launched {
+            package_name: launched.package_name,
+        },
     })
 }
 
@@ -2046,7 +2223,10 @@ fn tasks_to_wire(events: Vec<TaskEvent>) -> types::Tasks {
             TaskEvent::Removed { .. }
             | TaskEvent::ImeCursor { .. }
             | TaskEvent::ImeEditor { .. }
-            | TaskEvent::PinShortcut(_) => {}
+            | TaskEvent::PinShortcut(_)
+            | TaskEvent::PointerCapture { .. }
+            | TaskEvent::WindowKeys(_)
+            | TaskEvent::Launched { .. } => {}
         }
     }
     tasks
@@ -2068,6 +2248,15 @@ fn installed_from_wire(installed: types::InstalledApps) -> Option<Vec<AppInfo>> 
     installed
         .known
         .then(|| installed.apps.into_iter().map(app_from_wire).collect())
+}
+
+/// What `android` has of the packages Google Play and microG both take, with the certificates
+/// each is really signed with.
+fn play_packages(android: &dyn UserAndroid) -> Result<PlayPackages, TaskRequestError> {
+    Ok(PlayPackages {
+        services: android.package_state(alt_stores::PLAY_SERVICES_PACKAGE)?,
+        store: android.package_state(alt_stores::PLAY_STORE_PACKAGE)?,
+    })
 }
 
 /// The installed apps among `events`, if the Android has said which it has.
@@ -2521,6 +2710,11 @@ pub struct ServiceFacts {
 /// service runs, so the service asks each time a client reads the settings.
 pub type AndroidVersionSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
+/// Says whether the computer's authorization service, at its default settings, keeps no record
+/// of which administrator approved a root request (polkit after 126 on Linux). The platform
+/// keeps the answer up to date from the system's own events; this only reads it.
+pub type ApproverRecordSource = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// The settings as the service reported them, with what it says about itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsReport {
@@ -2541,9 +2735,59 @@ pub struct SettingsReport {
     /// mode is on, "unavailable" while root elevation is off, and empty while developer mode is
     /// off (adb is closed) or from a service that does not report it.
     pub adb_shell_root: String,
+    /// How the caller's root requests are approved: "admin" or "owner". Empty from a service
+    /// that does not report it.
+    pub root_approval: String,
+    /// Whether the computer's authorization service, at its default settings, keeps no record
+    /// of which administrator approved a root request, so a client says so and how to turn the
+    /// record on (`ui_text::root_approval::approver_unrecorded_notice`). Only a Linux service
+    /// sets it.
+    pub root_approver_unrecorded: bool,
     /// The root certificates added to the computer that the caller's Android is given while
     /// `settings.host_certificates` is on. Empty from a service that does not report them.
     pub imported_certificates: Vec<crate::host_certificates::ImportedCertificate>,
+    /// The install policy, and what the organization's policy manages.
+    pub install: InstallPolicyReport,
+}
+
+/// The install policy as the service reports it with the settings, and what the
+/// organization's policy manages on the computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallPolicyReport {
+    pub policy: crate::install_policy::InstallPolicy,
+    /// The settings the organization's policy decides, by the names `dsa settings set` takes.
+    pub managed: Vec<String>,
+    /// Whether the alternative stores and microG may be installed.
+    pub alternative_stores_allowed: bool,
+    /// Whether Google Play may be installed and used.
+    pub google_play_allowed: bool,
+}
+
+impl Default for InstallPolicyReport {
+    /// What a service older than the install policy means: open, nothing managed, nothing
+    /// locked.
+    fn default() -> InstallPolicyReport {
+        InstallPolicyReport {
+            policy: Default::default(),
+            managed: Vec::new(),
+            alternative_stores_allowed: true,
+            google_play_allowed: true,
+        }
+    }
+}
+
+impl InstallPolicyReport {
+    /// Whether the organization's policy decides the setting `name`.
+    pub fn is_managed(&self, name: &str) -> bool {
+        self.managed.iter().any(|managed| managed == name)
+    }
+
+    /// The locks the install rule applies, as the service reported them.
+    pub fn locks(&self) -> crate::install_policy::Locks {
+        crate::install_policy::Locks {
+            alternative_stores: self.alternative_stores_allowed,
+        }
+    }
 }
 
 /// How a user's Android reaches the network.
@@ -2877,6 +3121,7 @@ fn rebuild_gapps_apart(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(user.to_string(), GappsRebuildFailed::Retrying);
+                running.gapps_rebuild_told.ring();
                 drop(running);
                 if !wait_to_retry_gapps(service, user, package, retry) {
                     return GappsRebuildEnd::Left;
@@ -3105,7 +3350,12 @@ pub struct HostApiService {
     androids: Arc<dyn UserAndroids>,
     program: Option<Arc<dyn UpdateProgram>>,
     settings: Option<(Arc<dyn SettingsStore>, ServiceFacts)>,
+    /// The organization's policy the settings follow, for the settings it decides.
+    org_policy: Option<Arc<crate::org_policy::OrganizationPolicy>>,
     android_version: Option<AndroidVersionSource>,
+    /// Says whether the computer's authorization service keeps no record of the approving
+    /// administrator at its default settings; reported with the settings.
+    root_approver_unrecorded: Option<ApproverRecordSource>,
     /// Reports each user's network with the settings.
     network: Option<NetworkSource>,
     hello: types::Hello,
@@ -3157,6 +3407,10 @@ pub struct HostApiService {
     /// ([`start_gapps_rebuild`](Self::start_gapps_rebuild)), so a later boot does not start a
     /// second one.
     gapps_rebuilding: Mutex<std::collections::HashSet<String>>,
+    /// Rung once a try at making a user's Google apps image again is recorded (a download
+    /// that failed) and once the thread making it ends, for whoever asked
+    /// ([`ring_on_gapps_rebuild`](Self::ring_on_gapps_rebuild)); nobody does in a real run.
+    gapps_rebuild_told: crate::queue::Bells,
     /// The default ARM translation package of the image each user's Android starts from.
     default_arm_translation: Option<DefaultArmTranslationSource>,
     /// What each user's window manager last said about the host's touch gestures, by user.
@@ -3167,6 +3421,9 @@ pub struct HostApiService {
     gamepad_hub: crate::gamepads::GamepadHub,
     /// The connections that watch each user's key maps.
     key_map_watchers: games::Watchers,
+    /// The presses of `dsa key` that wait for the window manager's answer, and whether a
+    /// window manager of each user watches the tasks.
+    key_presses: games::KeyPresses,
     /// The connections that watch each user's controllers for the Games page.
     gamepad_watchers: games::Watchers,
     /// Each save of settings, which the watches of the status pass on.
@@ -3214,7 +3471,9 @@ impl HostApiService {
             androids,
             program: None,
             settings: None,
+            org_policy: None,
             android_version: None,
+            root_approver_unrecorded: None,
             network: None,
             hello: local_hello(Role::Service, build),
             handshake_timeout: Duration::from_secs(5),
@@ -3238,11 +3497,13 @@ impl HostApiService {
             gapps_rebuild_failed: Mutex::new(HashMap::new()),
             gapps_retry: GAPPS_RETRY,
             gapps_rebuilding: Mutex::new(std::collections::HashSet::new()),
+            gapps_rebuild_told: Default::default(),
             default_arm_translation: None,
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
             gamepad_hub: crate::gamepads::GamepadHub::default(),
             key_map_watchers: games::Watchers::default(),
+            key_presses: games::KeyPresses::default(),
             gamepad_watchers: games::Watchers::default(),
             settings_saves: Arc::new(SettingsSaves::default()),
         }
@@ -3269,6 +3530,13 @@ impl HostApiService {
     pub fn with_gapps_retry(mut self, wait: Duration) -> HostApiService {
         self.gapps_retry = wait;
         self
+    }
+
+    /// Rings `bell` once a try at making a user's Google apps image again could not download
+    /// the builds and says so, and once the thread making it ends, with the image, the record
+    /// and the downloads as it left them. What waits for that sleeps until then.
+    pub fn ring_on_gapps_rebuild(&self, bell: &crate::queue::Bell) {
+        self.gapps_rebuild_told.add(bell.clone());
     }
 
     /// Keeps each user's add-ons (the Google apps, an ARM translation package) on the add-on
@@ -3382,6 +3650,74 @@ impl HostApiService {
         self
     }
 
+    /// Follows the organization's `policy`: the settings report the settings it decides as
+    /// managed, the service refuses to change them, and each change of the policy reaches every
+    /// running Android at once (the install policy, root elevation and developer mode), without
+    /// a restart. The settings store given to [`Self::with_settings`] must be a
+    /// [`crate::org_policy::ManagedSettings`] over the same policy, so what it decides wins
+    /// everywhere the settings are read.
+    pub fn with_organization_policy(
+        mut self,
+        policy: Arc<crate::org_policy::OrganizationPolicy>,
+    ) -> HostApiService {
+        if let Some((store, _)) = &self.settings {
+            let store = Arc::clone(store);
+            let androids = Arc::clone(&self.androids);
+            let saves = Arc::clone(&self.settings_saves);
+            policy.on_change(Box::new(move |_, _| {
+                for (user, android) in androids.existing() {
+                    apply_managed(android.as_ref(), store.as_ref(), &user);
+                }
+                // What the settings report changed, so every watch of the status says so and
+                // the settings apps show the new locks without asking on a timer.
+                saves.saved();
+            }));
+        }
+        self.org_policy = Some(policy);
+        self
+    }
+
+    /// The organization's policy as it stands; none when the service follows none.
+    fn org_policy_now(&self) -> crate::org_policy::OrgPolicy {
+        self.org_policy
+            .as_ref()
+            .map(|policy| policy.current())
+            .unwrap_or_default()
+    }
+
+    /// The install policy, the settings the organization manages and the locks, into `wire`.
+    fn install_policy_now(&self, store: &dyn SettingsStore, wire: &mut types::Settings) {
+        let policy = store.install_policy().unwrap_or_else(|why| {
+            eprintln!("local API: {why}");
+            Default::default()
+        });
+        wire.install_policy = policy.mode.code().to_string();
+        wire.install_allowlist = policy.allowlist_text();
+        wire.managed = self
+            .org_policy_now()
+            .managed()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let locks = store.locks();
+        wire.alternative_stores_allowed = locks.alternative_stores_allowed();
+        wire.google_play_allowed = locks.google_play_allowed();
+    }
+
+    /// Reports with the settings whether the computer's authorization service keeps no
+    /// record of the approving administrator, as `source` says.
+    pub fn with_approver_record(mut self, source: ApproverRecordSource) -> HostApiService {
+        self.root_approver_unrecorded = Some(source);
+        self
+    }
+
+    /// Whether the approving administrator goes unrecorded, as the platform last found it.
+    fn approver_unrecorded_now(&self) -> bool {
+        self.root_approver_unrecorded
+            .as_ref()
+            .is_some_and(|source| source())
+    }
+
     /// Reports each user's network, as `source` gives it, with the settings.
     pub fn with_network(mut self, source: NetworkSource) -> HostApiService {
         self.network = Some(source);
@@ -3398,9 +3734,21 @@ impl HostApiService {
     }
 
     /// Accepts connections until `stop` is set, serving each on its own thread. The accept
-    /// waits with no time limit and the stop ends it at once. A failed accept is logged and
-    /// the loop goes on; only `stop`, or a listener that reports itself closed, ends it.
-    pub fn serve(self: Arc<Self>, mut listener: Box<dyn LocalListener>, stop: Stop) {
+    /// waits with no time limit and the stop ends it at once; so does a listener that reports
+    /// itself closed, and either ends with `Ok`.
+    ///
+    /// Any other failed accept is the listener's own (a client that left or could not be
+    /// identified never reaches here): it could not take the next connection at all, most
+    /// likely because the process ran out of handles or descriptors. The connection that came
+    /// waits in the listener, so trying again at once fails again. The loop instead sleeps
+    /// until one of the connections it serves ends and gives back what it held, then tries
+    /// again ([`crate::accept_wait`]). With none open, nothing it serves can give anything
+    /// back: it returns the error, and the service ends with that failure.
+    pub fn serve(
+        self: Arc<Self>,
+        mut listener: Box<dyn LocalListener>,
+        stop: Stop,
+    ) -> Result<(), TransportError> {
         // Nothing uses the Google Play folders yet: what a stopped run left there goes, and so do
         // the packages a DSA from before kept.
         if let Some(source) = &self.gapps {
@@ -3416,10 +3764,16 @@ impl HostApiService {
             }
         }
         let _closing = stop.close_on_stop(listener.closer());
+        let held = crate::accept_wait::Held::new();
+        let _waking = stop.close_on_stop(held.closer());
         while !stop.is_stopped() {
+            let mark = held.mark();
             match listener.accept(None) {
                 Ok((connection, peer)) => {
                     let service = Arc::clone(&self);
+                    // Counted until the connection is dropped, for a listener that fails
+                    // until one ends.
+                    let hold = held.hold();
                     // The stop ends the connection's waits too, so a stream it carries ends at
                     // once rather than with its client.
                     let closing = connection
@@ -3430,6 +3784,7 @@ impl HostApiService {
                         thread::Builder::new()
                             .name("dsa-host-api".into())
                             .spawn(move || {
+                                let _hold = hold;
                                 let _closing = closing;
                                 let _ =
                                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3441,16 +3796,30 @@ impl HostApiService {
                     }
                 }
                 Err(_) if stop.is_stopped() => break,
+                Err(TransportError::Closed) => {
+                    eprintln!(
+                        "local API: the listener has ended, so no connection is taken any more"
+                    );
+                    break;
+                }
                 Err(error) => {
+                    use crate::accept_wait::Release;
                     eprintln!("local API: accepting a connection failed: {error}");
-                    if error == TransportError::Closed
-                        || stop.wait_timeout(Duration::from_millis(200))
-                    {
-                        break;
+                    match held.wait_for_release(mark) {
+                        Release::Released => {}
+                        Release::Ended => break,
+                        Release::NothingHeld => {
+                            eprintln!(
+                                "local API: no connection is open whose end could give back what \
+                                 the listener lacks, so the service stops with the failure"
+                            );
+                            return Err(error);
+                        }
                     }
                 }
             }
         }
+        Ok(())
     }
 
     /// Serves one client until it disconnects or breaks the protocol.
@@ -3490,8 +3859,9 @@ impl HostApiService {
                     return;
                 }
             };
-            if let Some(request::Body::WatchTasks(_)) = request.body {
-                return self.watch_tasks(connection, &peer, request.id);
+            if let Some(request::Body::WatchTasks(watch)) = &request.body {
+                let window_manager = watch.window_manager;
+                return self.watch_tasks(connection, &peer, request.id, window_manager);
             }
             if let Some(request::Body::WatchLog(watch)) = &request.body {
                 let android = self.androids.android(&peer.user);
@@ -3519,6 +3889,9 @@ impl HostApiService {
                     &self.hello.build,
                     memory,
                 );
+            }
+            if let Some(request::Body::PressKeys(press)) = &request.body {
+                return self.serve_press_keys(connection, &peer, request.id, press.clone());
             }
             if let Some(request::Body::StreamInput(_)) = request.body {
                 return self.stream_input(connection, &peer, request.id);
@@ -3610,17 +3983,24 @@ impl HostApiService {
 
     /// Answers a WatchTasks request with the tasks there are now, then sends every change
     /// until the client goes away.
-    fn watch_tasks(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+    fn watch_tasks(
+        &self,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+        window_manager: bool,
+    ) {
         let watch = match self.androids.android(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
-            Ok(android) => android.watch_tasks().ok_or_else(|| {
-                error(
+            Ok(android) => match android.watch_tasks() {
+                Some(watch) => Ok((watch, android)),
+                None => Err(error(
                     ErrorCode::Unavailable,
                     "this Android does not report its tasks".into(),
-                )
-            }),
+                )),
+            },
         };
-        let watch = match watch {
+        let (watch, android) = match watch {
             Ok(watch) => watch,
             Err(body) => {
                 let _ = send(
@@ -3633,11 +4013,36 @@ impl HostApiService {
                 return;
             }
         };
+        // The list of tasks carries no pointer capture: a task that holds one is told right
+        // after it, as the event that says so, before any change.
+        let captures: Vec<TaskEvent> = watch
+            .current
+            .iter()
+            .filter(|event| matches!(event, TaskEvent::PointerCapture { .. }))
+            .cloned()
+            .collect();
+        // The window manager answers the keys of `dsa key`; while none watches, a press is
+        // refused at once. It counts from before its answer, so a press made once it has the
+        // answer finds it.
+        if window_manager {
+            self.key_presses.join(&peer.user);
+            // The Android that keeps a window manager running hears that it is up, and below
+            // that it went away, rather than asking about it on the clock.
+            android.window_manager_watching(true);
+        }
         let answer = Response {
             id,
             body: Some(response::Body::Tasks(tasks_to_wire(watch.current))),
         };
-        if send(&mut *connection, Body::Response(answer)).is_err() {
+        let mut told = send(&mut *connection, Body::Response(answer)).is_ok();
+        for capture in captures {
+            told = told && send(&mut *connection, Body::TaskEvent(event_to_wire(capture))).is_ok();
+        }
+        if !told {
+            if window_manager {
+                self.key_presses.leave(&peer.user);
+                android.window_manager_watching(false);
+            }
             return;
         }
         let bell = Bell::new();
@@ -3650,6 +4055,13 @@ impl HostApiService {
             bell,
             |out| {
                 pass_on(&events, |event| {
+                    // Only a window manager shows windows to press keys in, or to open for
+                    // an app that was opened.
+                    if matches!(event, TaskEvent::WindowKeys(_) | TaskEvent::Launched { .. })
+                        && !window_manager
+                    {
+                        return true;
+                    }
                     out.send(Body::TaskEvent(event_to_wire(event)))
                 })
             },
@@ -3662,6 +4074,11 @@ impl HostApiService {
                 false
             },
         );
+        // A press that waits for this window manager's answer gets none now.
+        if window_manager {
+            self.key_presses.leave(&peer.user);
+            android.window_manager_watching(false);
+        }
     }
 
     /// Answers a StreamInput request, then passes every pointer, key and text event the client sends to
@@ -4037,6 +4454,16 @@ impl HostApiService {
                 }) => ImeEvent::from_wire_composing_region(&region)
                     .map(InputEvent::Ime)
                     .map_err(|why| format!("dropped a composing region: {why}")),
+                Ok(Envelope {
+                    body: Some(Body::CapturedPointer(pointer)),
+                }) => CaptureInput::from_wire_pointer(&pointer)
+                    .map(InputEvent::Capture)
+                    .map_err(|why| format!("dropped a captured mouse: {why}")),
+                Ok(Envelope {
+                    body: Some(Body::PointerCapture(capture)),
+                }) => CaptureInput::from_wire_capture(&capture)
+                    .map(InputEvent::Capture)
+                    .map_err(|why| format!("dropped a pointer capture: {why}")),
                 Ok(_) => {
                     eprintln!(
                         "local API: a client of {} sent something other than input on a \
@@ -4056,8 +4483,10 @@ impl HostApiService {
                     break;
                 }
             };
-            if let Ok(InputEvent::Pointer(event)) = &event {
-                pointers.saw(event);
+            match &event {
+                Ok(InputEvent::Pointer(event)) => pointers.saw(event),
+                Ok(InputEvent::Capture(event)) => pointers.saw_capture(event),
+                _ => {}
             }
             let outcome = event.and_then(|event| match event {
                 InputEvent::Pointer(event) => android
@@ -4069,6 +4498,9 @@ impl HostApiService {
                 InputEvent::Ime(event) => android
                     .ime(&event)
                     .map_err(|why| format!("text input did not reach Android: {why}")),
+                InputEvent::Capture(event) => android
+                    .captured(&event)
+                    .map_err(|why| format!("pointer capture input did not reach Android: {why}")),
             });
             match outcome {
                 Ok(()) => failing = false,
@@ -4096,6 +4528,16 @@ impl HostApiService {
             if let Err(why) = android.pointer(&event) {
                 eprintln!(
                     "local API: {}: could not tell Android to drop a pointer: {why}",
+                    peer.user
+                );
+            }
+        }
+        // A window that held the pointer for an app's pointer capture can no longer let it go:
+        // Android ends the capture, so the app is told and gives the mouse back.
+        for release in pointers.ended_captures() {
+            if let Err(why) = android.captured(&release) {
+                eprintln!(
+                    "local API: {}: could not tell Android to end a pointer capture: {why}",
                     peer.user
                 );
             }
@@ -5041,21 +5483,15 @@ impl HostApiService {
     /// The placements the service keeps for `user`. A broken store is logged and read as
     /// empty, so widgets still show, at default places.
     fn placements_of(&self, user: &str) -> std::collections::BTreeMap<i32, Placement> {
-        let all = self.placements.all(user).unwrap_or_else(|why| {
-            eprintln!("widgets: {why}; placing the widgets of {user} afresh");
-            Default::default()
-        });
         // A stack that lost widgets while nothing watched (Android forgot them) is made whole
-        // again: one left alone is a plain widget, and a stack always shows one.
-        let fixed = widget_stacks::normalized(&all);
-        for (widget_id, placement) in &fixed {
-            if all.get(widget_id) != Some(placement) {
-                if let Err(why) = self.placements.set(user, *widget_id, *placement) {
-                    eprintln!("widgets: the place of widget {widget_id} is not kept: {why}");
-                }
-            }
-        }
-        fixed
+        // again: one left alone is a plain widget, and a stack always shows one. That is read
+        // and kept in one step, so it never undoes a change another request kept meanwhile.
+        self.placements
+            .update(user, &mut made_whole)
+            .unwrap_or_else(|why| {
+                eprintln!("widgets: {why}; placing the widgets of {user} afresh");
+                Default::default()
+            })
     }
 
     /// The widget with its placement: the one kept for it, brought up to date with what the
@@ -5071,7 +5507,9 @@ impl HostApiService {
         let placement = match kept.get(&widget_id) {
             Some(placement) => {
                 let refreshed = widgets::refreshed_placement(&provider, *placement);
-                if refreshed != *placement {
+                if refreshed == *placement {
+                    refreshed
+                } else {
                     eprintln!(
                         "widgets: widget {widget_id} ({}) goes from {}x{} dp to {}x{} dp, as \
                          it allows and needs now",
@@ -5081,12 +5519,28 @@ impl HostApiService {
                         refreshed.width_dp,
                         refreshed.height_dp
                     );
-                    if let Err(why) = self.placements.set(user, widget_id, refreshed) {
-                        eprintln!("widgets: the size of widget {widget_id} is not kept: {why}");
-                    }
+                    // Brought up to date from what is kept at that moment, so a stack change
+                    // kept since `kept` was read is not undone.
+                    let now = self.placements.update(user, &mut |all| {
+                        let mut changes = made_whole(all);
+                        if let Some(placement) = widget_stacks::normalized(all).get(&widget_id) {
+                            let refreshed = widgets::refreshed_placement(&provider, *placement);
+                            if refreshed != *placement {
+                                changes.insert(widget_id, Some(refreshed));
+                            }
+                        }
+                        changes
+                    });
+                    let refreshed = match now {
+                        Ok(now) => now.get(&widget_id).copied().unwrap_or(refreshed),
+                        Err(why) => {
+                            eprintln!("widgets: the size of widget {widget_id} is not kept: {why}");
+                            refreshed
+                        }
+                    };
                     kept.insert(widget_id, refreshed);
+                    refreshed
                 }
-                refreshed
             }
             None => {
                 let others: Vec<Placement> = kept.values().copied().collect();
@@ -5216,14 +5670,18 @@ impl HostApiService {
                     }
                     WidgetEvent::Frame(frame) => frame_to_wire(frame),
                     WidgetEvent::Removed { widget_id } => {
-                        if let Ok(android) = self.androids.android(&peer.user) {
-                            self.leave_stack_on_removal(&peer.user, android.as_ref(), widget_id);
-                        }
-                        if let Err(why) = self.placements.remove(&peer.user, widget_id) {
-                            eprintln!(
-                                "widgets: the place of removed widget {widget_id} stays kept: \
-                                 {why}"
-                            );
+                        match self.androids.android(&peer.user) {
+                            Ok(android) => {
+                                self.forget_widget(&peer.user, android.as_ref(), widget_id)
+                            }
+                            Err(_) => {
+                                if let Err(why) = self.placements.remove(&peer.user, widget_id) {
+                                    eprintln!(
+                                        "widgets: the place of removed widget {widget_id} stays \
+                                         kept: {why}"
+                                    );
+                                }
+                            }
                         }
                         Body::WidgetEvent(types::WidgetEvent {
                             body: Some(types::widget_event::Body::Removed(types::WidgetRemoved {
@@ -5232,10 +5690,22 @@ impl HostApiService {
                         })
                     }
                     WidgetEvent::Listed(ids) => {
-                        for widget_id in self.placements_of(&peer.user).into_keys() {
-                            if !ids.contains(&widget_id) {
-                                let _ = self.placements.remove(&peer.user, widget_id);
+                        // The places of the widgets Android no longer has are forgotten, and the
+                        // stacks they leave made whole, in one step.
+                        let kept = self.placements.update(&peer.user, &mut |all| {
+                            let mut left = all.clone();
+                            left.retain(|widget_id, _| ids.contains(widget_id));
+                            let mut keep = made_whole(&left);
+                            for widget_id in all.keys().filter(|id| !ids.contains(id)) {
+                                keep.insert(*widget_id, None);
                             }
+                            keep
+                        });
+                        if let Err(why) = kept {
+                            eprintln!(
+                                "widgets: the places of widgets Android no longer has stay \
+                                 kept: {why}"
+                            );
                         }
                         continue;
                     }
@@ -5397,6 +5867,178 @@ impl HostApiService {
             }
             Err(why) => app_root(types::AppRootStatus::Other, "off", &why),
         }
+    }
+
+    /// Sets how one account's root requests are approved. Switching to `owner` takes one
+    /// administrator approval: an administrator caller gives it by asking, and a caller that is
+    /// not one is asked for it in its own session. Switching to `admin` needs none. Only an
+    /// administrator may name another account. The switch is logged with the account, who
+    /// asked and who approved.
+    fn set_root_approval(&self, peer: &Peer, set: types::SetRootApproval) -> response::Body {
+        use crate::root_approval::ApprovalMode;
+        let Some((store, _facts)) = &self.settings else {
+            return Self::no_settings();
+        };
+        let Some(mode) = ApprovalMode::from_code(&set.mode) else {
+            return error(
+                ErrorCode::InvalidSetting,
+                format!(
+                    "the root approval mode is admin or owner, not {:?}",
+                    set.mode
+                ),
+            );
+        };
+        let account = match set.account.trim() {
+            "" => peer.user.clone(),
+            named => named.to_string(),
+        };
+        if account != peer.user && !peer.administrator {
+            return error(
+                ErrorCode::NotAllowed,
+                format!(
+                    "only an administrator may set the root approval of another account ({account}); \
+                     run the command as an administrator"
+                ),
+            );
+        }
+        if let Some(why) = crate::org_policy::root_approval_refusal(&self.org_policy_now(), mode) {
+            return error(ErrorCode::NotAllowed, why);
+        }
+        let current = store.root_approval(&account).unwrap_or_default();
+        let approved_by = match mode {
+            ApprovalMode::Owner if current != ApprovalMode::Owner => {
+                if peer.administrator {
+                    Some(format!("{}, an administrator, by asking", peer.user))
+                } else {
+                    let approved = self
+                        .androids
+                        .android(&peer.user)
+                        .and_then(|android| android.approve_owner_mode());
+                    match approved {
+                        Ok(approver) => Some(approver),
+                        Err(why) => {
+                            eprintln!(
+                                "root: {} {account}: switching to owner-only approval was not \
+                                 allowed: {why}",
+                                now_stamp()
+                            );
+                            return error(
+                                ErrorCode::NotAllowed,
+                                format!(
+                                    "switching to owner-only approval of root requests needs \
+                                     one approval of the computer's administrators, and it was \
+                                     not given: {why}"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Err(why) = store.set_root_approval(&account, mode) {
+            return error(ErrorCode::Unavailable, why);
+        }
+        if current != mode {
+            self.settings_saves.saved();
+            eprintln!(
+                "root: {} {account}: root approval switched from {} to {} by {}{}",
+                now_stamp(),
+                current.code(),
+                mode.code(),
+                peer.user,
+                match &approved_by {
+                    Some(approver) => format!(", approved by {approver}"),
+                    None => " (switching back needs no approval)".to_string(),
+                }
+            );
+        }
+        response::Body::Done(types::Done {})
+    }
+
+    /// Sets the computer's install policy. Tightening goes through at once; loosening (a freer
+    /// mode, or an allowlist entry it does not have) takes one approval of the computer's
+    /// administrators: an administrator caller gives it by asking, and a caller that is not
+    /// one is asked for it in its own session, through the prompt root elevation uses. A part
+    /// the organization's policy decides is refused. Every running Android follows the new
+    /// policy at once, and the change is logged with who asked and who approved.
+    fn set_install_policy(&self, peer: &Peer, set: types::SetInstallPolicy) -> response::Body {
+        use crate::install_policy::{parse_allowlist, InstallPolicy, Mode};
+        let Some((store, _facts)) = &self.settings else {
+            return Self::no_settings();
+        };
+        let wanted = match (Mode::parse(&set.mode), parse_allowlist(&set.allowlist)) {
+            (Ok(mode), Ok(allowlist)) => InstallPolicy { mode, allowlist },
+            (Err(why), _) | (_, Err(why)) => return error(ErrorCode::InvalidSetting, why),
+        };
+        if let Some(why) =
+            crate::org_policy::install_policy_refusal(&self.org_policy_now(), &wanted)
+        {
+            return error(ErrorCode::NotAllowed, why);
+        }
+        let current = match store.install_policy() {
+            Ok(current) => current,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        if current == wanted {
+            return response::Body::Done(types::Done {});
+        }
+        let loosened = current.loosened_by(&wanted);
+        let approved_by = if loosened.is_empty() {
+            None
+        } else if peer.administrator {
+            Some(format!("{}, an administrator, by asking", peer.user))
+        } else {
+            let what = loosened.join(", ");
+            let approved = self
+                .androids
+                .android(&peer.user)
+                .and_then(|android| android.approve_install_policy(&what));
+            match approved {
+                Ok(approver) => Some(approver),
+                Err(why) => {
+                    eprintln!(
+                        "install policy: {} {}: loosening ({what}) was not allowed: {why}",
+                        now_stamp(),
+                        peer.user
+                    );
+                    return error(
+                        ErrorCode::NotAllowed,
+                        format!(
+                            "loosening the app install policy needs one approval of the \
+                             computer's administrators, and it was not given: {why}"
+                        ),
+                    );
+                }
+            }
+        };
+        if let Err(why) = store.set_install_policy(&wanted) {
+            return error(ErrorCode::Unavailable, why);
+        }
+        self.settings_saves.saved();
+        let mut users = self.androids.existing();
+        if !users.iter().any(|(user, _)| *user == peer.user) {
+            if let Ok(android) = self.androids.android(&peer.user) {
+                users.push((peer.user.clone(), android));
+            }
+        }
+        for (_, android) in &users {
+            crate::install_policy::apply(android.as_ref(), store.as_ref());
+        }
+        eprintln!(
+            "install policy: {} {}: changed from {} ({} allowlist entries) to {} ({} entries){}",
+            now_stamp(),
+            peer.user,
+            current.mode,
+            current.allowlist.len(),
+            wanted.mode,
+            wanted.allowlist.len(),
+            match &approved_by {
+                Some(approver) => format!(", loosening approved by {approver}"),
+                None => " (tightening needs no approval)".to_string(),
+            }
+        );
+        response::Body::Done(types::Done {})
     }
 
     /// The adb shell item's level for `user`, as the Settings message reports it: empty while
@@ -5648,8 +6290,9 @@ impl HostApiService {
         let mut providers: std::collections::BTreeMap<i32, WidgetProvider> =
             android.widgets().into_iter().collect();
         providers.entry(widget_id).or_insert(provider);
-        let joined = widget_stacks::arrange(
-            &kept,
+        let joined = self.change_stack(
+            &peer.user,
+            android.as_ref(),
             &providers,
             widget_id,
             widget_stacks::StackChange::Join {
@@ -5666,7 +6309,6 @@ impl HostApiService {
                     placement: changes.get(&widget_id).copied().unwrap_or(placed.placement),
                     ..placed
                 };
-                self.keep_stack_changes(&peer.user, android.as_ref(), changes);
                 response::Body::Widget(widget_to_wire(placed))
             }
             Err(why) => {
@@ -5695,10 +6337,7 @@ impl HostApiService {
                 format!("there is no widget {widget_id}"),
             );
         }
-        self.leave_stack_on_removal(&peer.user, android.as_ref(), widget_id);
-        if let Err(why) = self.placements.remove(&peer.user, widget_id) {
-            eprintln!("widgets: the place of removed widget {widget_id} stays kept: {why}");
-        }
+        self.forget_widget(&peer.user, android.as_ref(), widget_id);
         if !known {
             return response::Body::Done(types::Done {});
         }
@@ -5761,53 +6400,69 @@ impl HostApiService {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
-        let Some(provider) = android
-            .widgets()
-            .into_iter()
-            .find(|(id, _)| *id == place.widget_id)
-            .map(|(_, provider)| provider)
-        else {
+        let providers: std::collections::BTreeMap<i32, WidgetProvider> =
+            android.widgets().into_iter().collect();
+        let Some(provider) = providers.get(&place.widget_id) else {
             return error(
                 ErrorCode::UnknownRequest,
                 format!("there is no widget {}", place.widget_id),
             );
         };
         let asked = place.placement.unwrap_or_default();
-        let (width_dp, height_dp) = widgets::clamp_size(&provider, asked.width_dp, asked.height_dp);
-        let all = self.placements_of(&peer.user);
-        let kept = all.get(&place.widget_id).copied();
-        let stacked = kept.and_then(|kept| kept.stack);
-        let placement = widgets::reported_placement(
-            kept,
-            Placement {
-                x: asked.x,
-                y: asked.y,
-                width_dp,
-                height_dp,
-                resized: false,
-                stack: stacked,
-            },
-        );
+        let (width_dp, height_dp) = widgets::clamp_size(provider, asked.width_dp, asked.height_dp);
+        // Decided from the placements kept at that moment and kept in the same step, so no
+        // other request reads the stack half moved or keeps a placement in between.
+        let mut decided = (None, std::collections::BTreeMap::new(), Vec::new());
+        let kept = self.placements.update(&peer.user, &mut |stored| {
+            let all = widget_stacks::normalized(stored);
+            let kept = all.get(&place.widget_id).copied();
+            let stacked = kept.and_then(|kept| kept.stack);
+            let placement = widgets::reported_placement(
+                kept,
+                Placement {
+                    x: asked.x,
+                    y: asked.y,
+                    width_dp,
+                    height_dp,
+                    resized: false,
+                    stack: stacked,
+                },
+            );
+            let (changes, members) = match stacked {
+                // The widget a stack shows takes its stack with it; a hidden one keeps the
+                // stack's place and size, whatever its window says.
+                Some(slot) => (
+                    widget_stacks::follow(&all, &providers, place.widget_id, placement),
+                    widget_stacks::members(&all, slot.id),
+                ),
+                None => (
+                    std::collections::BTreeMap::from([(place.widget_id, placement)]),
+                    Vec::new(),
+                ),
+            };
+            let keep = made_whole_with(stored, &changes);
+            decided = (stacked, changes, members);
+            keep
+        });
+        if let Err(why) = kept {
+            eprintln!(
+                "widgets: the place of widget {} is not kept: {why}",
+                place.widget_id
+            );
+        }
+        let (stacked, changes, members) = decided;
         let mut drawn_at_this_size = vec![place.widget_id];
         if let Some(slot) = stacked {
-            // The widget a stack shows takes its stack with it; a hidden one keeps the stack's
-            // place and size, whatever its window says.
-            let providers: std::collections::BTreeMap<i32, WidgetProvider> =
-                android.widgets().into_iter().collect();
-            let changes = widget_stacks::follow(&all, &providers, place.widget_id, placement);
-            let mut announce = Vec::new();
-            for (widget_id, changed) in &changes {
-                if let Err(why) = self.placements.set(&peer.user, *widget_id, *changed) {
-                    eprintln!("widgets: the place of widget {widget_id} is not kept: {why}");
-                }
-                // The window that reported hears of its own placement only when the stack
-                // kept it to another size.
-                if *widget_id != place.widget_id
-                    || (changed.width_dp, changed.height_dp) != (width_dp, height_dp)
-                {
-                    announce.push(*widget_id);
-                }
-            }
+            // The window that reported hears of its own placement only when the stack kept it
+            // to another size.
+            let announce: Vec<i32> = changes
+                .iter()
+                .filter(|(widget_id, changed)| {
+                    **widget_id != place.widget_id
+                        || (changed.width_dp, changed.height_dp) != (width_dp, height_dp)
+                })
+                .map(|(widget_id, _)| *widget_id)
+                .collect();
             if !announce.is_empty() {
                 android.announce_widgets(&announce);
             }
@@ -5816,12 +6471,7 @@ impl HostApiService {
             }
             // Every widget of the stack is drawn at its size, the hidden ones too, so the one
             // the stack shows next is ready at once.
-            drawn_at_this_size = widget_stacks::members(&all, slot.id);
-        } else if let Err(why) = self.placements.set(&peer.user, place.widget_id, placement) {
-            eprintln!(
-                "widgets: the place of widget {} is not kept: {why}",
-                place.widget_id
-            );
+            drawn_at_this_size = members;
         }
         if place.width == 0 || place.height == 0 {
             return response::Body::Done(types::Done {});
@@ -5837,22 +6487,39 @@ impl HostApiService {
         response::Body::Done(types::Done {})
     }
 
-    /// Keeps the placements `changes` of `user`'s widgets and tells every watch of them.
-    fn keep_stack_changes(
+    /// Makes `change` to the stack of `widget_id` among `user`'s widgets, whose descriptions
+    /// `providers` holds, keeps the placements it changes and tells every watch of them. It
+    /// returns those placements, or why the change cannot be made.
+    ///
+    /// The change is decided from the placements kept at that moment and all of it is kept in
+    /// the same step. Kept a widget at a time, a request that read the placements in between
+    /// (a watch of the widgets placing one anew does) saw a widget alone in a new stack, made
+    /// it a plain widget again as a stack of one, and so took the stack apart.
+    fn change_stack(
         &self,
         user: &str,
         android: &dyn UserAndroid,
-        changes: std::collections::BTreeMap<i32, Placement>,
-    ) {
-        for (widget_id, placement) in &changes {
-            if let Err(why) = self.placements.set(user, *widget_id, *placement) {
-                eprintln!("widgets: the place of widget {widget_id} is not kept: {why}");
+        providers: &std::collections::BTreeMap<i32, WidgetProvider>,
+        widget_id: i32,
+        change: widget_stacks::StackChange,
+    ) -> Result<std::collections::BTreeMap<i32, Placement>, widget_stacks::StackRefusal> {
+        let mut decided = Ok(std::collections::BTreeMap::new());
+        let kept = self.placements.update(user, &mut |all| {
+            decided = widget_stacks::arrange(all, providers, widget_id, change);
+            match &decided {
+                Ok(changes) => made_whole_with(all, changes),
+                Err(_) => made_whole(all),
             }
+        });
+        if let Err(why) = kept {
+            eprintln!("widgets: the stack change of widget {widget_id} is not kept: {why}");
         }
-        let ids: Vec<i32> = changes.into_keys().collect();
+        let changes = decided?;
+        let ids: Vec<i32> = changes.keys().copied().collect();
         if !ids.is_empty() {
             android.announce_widgets(&ids);
         }
+        Ok(changes)
     }
 
     /// Makes a change to a widget stack: its widgets' placements change, are kept, and every
@@ -5886,27 +6553,41 @@ impl HostApiService {
         };
         let providers: std::collections::BTreeMap<i32, WidgetProvider> =
             android.widgets().into_iter().collect();
-        let all = self.placements_of(&peer.user);
-        match widget_stacks::arrange(&all, &providers, arrange.widget_id, change) {
-            Ok(changes) => {
+        match self.change_stack(
+            &peer.user,
+            android.as_ref(),
+            &providers,
+            arrange.widget_id,
+            change,
+        ) {
+            Ok(_) => {
                 eprintln!(
                     "widgets: {} changes the stack of widget {}: {change:?}",
                     peer.user, arrange.widget_id
                 );
-                self.keep_stack_changes(&peer.user, android.as_ref(), changes);
                 response::Body::Done(types::Done {})
             }
             Err(why) => error(ErrorCode::WidgetRefused, why.to_string()),
         }
     }
 
-    /// Takes the removed widget `widget_id` out of its stack: the stack shows another, or is a
-    /// plain widget once one is left.
-    fn leave_stack_on_removal(&self, user: &str, android: &dyn UserAndroid, widget_id: i32) {
-        let all = self.placements_of(user);
-        if all.get(&widget_id).is_some_and(|p| p.stack.is_some()) {
-            let changes = widget_stacks::after_removal(&all, widget_id);
-            self.keep_stack_changes(user, android, changes);
+    /// Forgets the place of the removed widget `widget_id` and takes it out of its stack, in
+    /// one step: the stack shows another, or is a plain widget once one is left. Every watch
+    /// hears the widgets that moved.
+    fn forget_widget(&self, user: &str, android: &dyn UserAndroid, widget_id: i32) {
+        let mut moved = std::collections::BTreeMap::new();
+        let kept = self.placements.update(user, &mut |all| {
+            moved = widget_stacks::after_removal(all, widget_id);
+            let mut keep = made_whole_with(all, &moved);
+            keep.insert(widget_id, None);
+            keep
+        });
+        if let Err(why) = kept {
+            eprintln!("widgets: the place of removed widget {widget_id} stays kept: {why}");
+        }
+        let ids: Vec<i32> = moved.into_keys().collect();
+        if !ids.is_empty() {
+            android.announce_widgets(&ids);
         }
     }
 
@@ -6486,6 +7167,8 @@ impl HostApiService {
             }
             Some(request::Body::SetRunAsArm(set)) => self.set_run_as_arm(peer, set),
             Some(request::Body::SetAppRoot(set)) => self.set_app_root(peer, set),
+            Some(request::Body::SetRootApproval(set)) => self.set_root_approval(peer, set),
+            Some(request::Body::SetInstallPolicy(set)) => self.set_install_policy(peer, set),
             Some(request::Body::CloseTask(close)) => self.request(
                 peer,
                 TaskRequest::Close {
@@ -6566,6 +7249,24 @@ impl HostApiService {
                 TaskRequest::CaptionCompat {
                     below_title_bar: compat.below_title_bar,
                     keep_focus: compat.keep_focus,
+                    title_bar_contract: compat.title_bar_contract,
+                    desktop_caption: compat.desktop_caption,
+                },
+            ),
+            Some(request::Body::SetCaptionGeometry(geometry)) => self.request(
+                peer,
+                TaskRequest::CaptionGeometry {
+                    bands: geometry
+                        .caption
+                        .into_iter()
+                        .map(|band| crate::tasks::DensityCaption {
+                            density_dpi: band.density_dpi,
+                            height: band.height,
+                            start_width: band.start_width,
+                            end_width: band.end_width,
+                            app_drawn_height: band.app_drawn_height,
+                        })
+                        .collect(),
                 },
             ),
             Some(request::Body::SetTaskCaption(caption)) => self.request(
@@ -6575,6 +7276,7 @@ impl HostApiService {
                     height: caption.height,
                     start_width: caption.start_width,
                     end_width: caption.end_width,
+                    app_drawn_height: caption.app_drawn_height,
                 },
             ),
             Some(request::Body::SetTaskFullScreen(full)) => self.request(
@@ -6582,6 +7284,22 @@ impl HostApiService {
                 TaskRequest::SetFullScreen {
                     task_id: full.task_id,
                     in_window: full.in_window,
+                },
+            ),
+            Some(request::Body::SetTaskReturnSize(size)) => self.request(
+                peer,
+                TaskRequest::SetReturnSize {
+                    task_id: size.task_id,
+                    width: size.width,
+                    height: size.height,
+                },
+            ),
+            Some(request::Body::SetTaskTurnSize(size)) => self.request(
+                peer,
+                TaskRequest::SetTurnSize {
+                    task_id: size.task_id,
+                    width: size.width,
+                    height: size.height,
                 },
             ),
             Some(request::Body::RequestTaskFrame(frame)) => self.request(
@@ -6603,6 +7321,25 @@ impl HostApiService {
                 self.report_touch_gestures(peer, report)
             }
             Some(request::Body::ReportGraphics(report)) => self.report_graphics(peer, report),
+            Some(request::Body::GrowGraphicsMemory(grow)) => {
+                self.grow_graphics_memory(peer, grow.offset, grow.length)
+            }
+            Some(request::Body::ShrinkGraphicsMemory(shrink)) => {
+                if let Some(memory) = self.graphics_memory_of(peer) {
+                    memory.shrink(shrink.offset);
+                }
+                response::Body::Done(types::Done {})
+            }
+            Some(request::Body::ListGraphicsMemory(_)) => self.list_graphics_memory(peer),
+            Some(request::Body::GrowGraphicsTable(grow)) => {
+                self.grow_graphics_table(peer, grow.unit)
+            }
+            Some(request::Body::ShrinkGraphicsTable(shrink)) => {
+                if let Some(memory) = self.graphics_memory_of(peer) {
+                    memory.shrink_table(shrink.unit);
+                }
+                response::Body::Done(types::Done {})
+            }
             Some(request::Body::ReportDevicePort(report)) => {
                 match self.androids.android(&peer.user) {
                     Err(why) => error(ErrorCode::Unavailable, why),
@@ -6619,6 +7356,11 @@ impl HostApiService {
             Some(request::Body::SetKeyMap(set)) => {
                 self.key_maps(peer, Some(set.map.unwrap_or_default()))
             }
+            Some(request::Body::PressKeys(_)) => error(
+                ErrorCode::UnknownRequest,
+                "a key press is served on a connection of its own".into(),
+            ),
+            Some(request::Body::AnswerWindowKeys(answer)) => self.answer_window_keys(peer, answer),
             // An Android with nothing to draw on would boot to empty windows and say nothing
             // of why; the caller learns what to install instead.
             Some(request::Body::StartSession(_))
@@ -6706,8 +7448,11 @@ impl HostApiService {
                         | request::Body::SetOverlayDensity(_)
                         | request::Body::LaunchPlacement(_)
                         | request::Body::SetCaptionCompat(_)
+                        | request::Body::SetCaptionGeometry(_)
                         | request::Body::SetTaskCaption(_)
                         | request::Body::SetTaskFullScreen(_)
+                        | request::Body::SetTaskReturnSize(_)
+                        | request::Body::SetTaskTurnSize(_)
                         | request::Body::SetWindowsShown(_)
                         | request::Body::SetTasksShown(_)
                         | request::Body::FreezeSession(_)
@@ -6775,6 +7520,8 @@ impl HostApiService {
                         | request::Body::RestartForUpdate(_)
                         | request::Body::SetRunAsArm(_)
                         | request::Body::SetAppRoot(_)
+                        | request::Body::SetRootApproval(_)
+                        | request::Body::SetInstallPolicy(_)
                         | request::Body::BackupNow(_)
                         | request::Body::GetBackup(_)
                         | request::Body::RestoreBackup(_)
@@ -6787,6 +7534,11 @@ impl HostApiService {
                         | request::Body::ReportTouchGestures(_)
                         | request::Body::ReportDevicePort(_)
                         | request::Body::ReportGraphics(_)
+                        | request::Body::GrowGraphicsMemory(_)
+                        | request::Body::ShrinkGraphicsMemory(_)
+                        | request::Body::ListGraphicsMemory(_)
+                        | request::Body::GrowGraphicsTable(_)
+                        | request::Body::ShrinkGraphicsTable(_)
                         | request::Body::WatchGeocoding(_)
                         | request::Body::ReportGeocode(_)
                         | request::Body::WatchShares(_)
@@ -6800,6 +7552,8 @@ impl HostApiService {
                         | request::Body::SetKeyMap(_)
                         | request::Body::WatchKeyMaps(_)
                         | request::Body::WatchGamepadList(_)
+                        | request::Body::PressKeys(_)
+                        | request::Body::AnswerWindowKeys(_)
                         | request::Body::RequestTaskFrame(_) => unreachable!("answered above"),
                     }
                     status(android.as_ref())
@@ -7658,6 +8412,7 @@ impl HostApiService {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&who);
+                    service.gapps_rebuild_told.ring();
                 }
             });
         if let Err(error) = spawned {
@@ -7827,6 +8582,12 @@ impl HostApiService {
         let Some((store, _)) = &self.settings else {
             return refuse(connection, Self::no_settings());
         };
+        // The organization's policy is checked first, as every host orders it
+        // (`alt_stores::google_play_install_blocked`); microG is checked once Android runs.
+        if !store.locks().google_play_allowed() {
+            let why = alt_stores::Block::OrganizationGooglePlay.reason();
+            return refuse(connection, error(ErrorCode::NotAllowed, why));
+        }
         let Some(source) = &self.gapps else {
             let why = "this service cannot download Google Play; update DSA".to_string();
             return refuse(connection, error(ErrorCode::Unavailable, why));
@@ -7846,6 +8607,22 @@ impl HostApiService {
         ) {
             let why = format!("Android is {state}; start it and install Google Play again");
             return refuse(connection, error(ErrorCode::NotRunning, why));
+        }
+        // microG takes Google Play's package names, so Google Play is not installed beside it.
+        // The agent sees each package's own signature, which tells microG from Google's apps.
+        let play = match play_packages(&*android) {
+            Ok(play) => play,
+            Err(TaskRequestError::NotRunning(why)) => {
+                return refuse(connection, error(ErrorCode::NotRunning, why))
+            }
+            Err(TaskRequestError::Failed(why)) => {
+                return refuse(connection, error(ErrorCode::Unavailable, why))
+            }
+        };
+        if let Some(block) = alt_stores::google_play_install_blocked(true, &play) {
+            let why = block.reason();
+            eprintln!("gapps: refused Google Play for {}: {why}", peer.user);
+            return refuse(connection, error(ErrorCode::InstallRefused, why));
         }
         let Some(guest) = android.gapps() else {
             let why = "Android did not say which version it runs; try again once it has \
@@ -8140,11 +8917,9 @@ impl HostApiService {
             Ok(()) => {
                 // The widgets placed on the desktop were in the old data, so where their
                 // windows were is forgotten too.
-                if let Ok(placed) = self.placements.all(&peer.user) {
-                    for widget_id in placed.keys() {
-                        let _ = self.placements.remove(&peer.user, *widget_id);
-                    }
-                }
+                let _ = self.placements.update(&peer.user, &mut |all| {
+                    all.keys().map(|widget_id| (*widget_id, None)).collect()
+                });
                 eprintln!(
                     "local API: {} reset their Android data; the next start boots a new disk",
                     peer.user
@@ -8171,6 +8946,13 @@ impl HostApiService {
                 wire.network = self.network_now(&peer.user, &settings);
                 wire.adb_auto_connect_state = self.adb_auto_connect_now(&peer.user);
                 wire.adb_shell_root = self.adb_shell_root_now(&peer.user, &settings);
+                wire.root_approval = store
+                    .root_approval(&peer.user)
+                    .unwrap_or_default()
+                    .code()
+                    .to_string();
+                wire.root_approver_unrecorded = self.approver_unrecorded_now();
+                self.install_policy_now(store.as_ref(), &mut wire);
                 self.touch_gestures_now(&peer.user, &mut wire);
                 self.graphics_now(&peer.user, &mut wire);
                 wire.imported_certificates = self.host_certificates_now(&peer.user);
@@ -8195,6 +8977,115 @@ impl HostApiService {
             .get(user)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// The graphics memory window of the caller's running Android, when it has one.
+    fn graphics_memory_of(
+        &self,
+        peer: &Peer,
+    ) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
+        self.androids
+            .android(&peer.user)
+            .ok()
+            .and_then(|android| android.graphics_memory())
+    }
+
+    /// Backs a piece of the caller's graphics memory window for its renderer, which hands it
+    /// to a guest process as a grant; or says why not, and the renderer copies instead.
+    fn grow_graphics_memory(&self, peer: &Peer, offset: u64, length: u64) -> response::Body {
+        let grown = match self.graphics_memory_of(peer) {
+            Some(memory) => memory.grow(offset, length),
+            None => Err(crate::graphics_memory::PieceRefusal::NoWindow),
+        };
+        self.graphics_growth(peer, grown)
+    }
+
+    /// Backs the next unit of the caller's grants table for its renderer, which found every
+    /// entry in use; or says why not, and the renderer copies instead.
+    fn grow_graphics_table(&self, peer: &Peer, unit: u64) -> response::Body {
+        let grown = match self.graphics_memory_of(peer) {
+            Some(memory) => memory.grow_table(unit),
+            None => Err(crate::graphics_memory::PieceRefusal::NoWindow),
+        };
+        self.graphics_growth(peer, grown)
+    }
+
+    /// The answer to a request to back graphics memory.
+    fn graphics_growth(
+        &self,
+        peer: &Peer,
+        grown: Result<crate::graphics_memory::Piece, crate::graphics_memory::PieceRefusal>,
+    ) -> response::Body {
+        use crate::graphics_memory::PieceRefusal;
+        use types::GraphicsMemoryRefusal as Refusal;
+        // Without a window, the detail says what refused it this boot, when something did.
+        let unavailable = match &grown {
+            Err(PieceRefusal::NoWindow) => self.graphics_memory_unavailable_of(peer),
+            _ => None,
+        };
+        let growth = match grown {
+            Ok(piece) => types::GraphicsMemoryGrowth {
+                piece: Some(graphics_piece_to_wire(&piece)),
+                refused: Refusal::Unspecified as i32,
+                detail: String::new(),
+            },
+            Err(why) => types::GraphicsMemoryGrowth {
+                piece: None,
+                refused: match why {
+                    PieceRefusal::Outside | PieceRefusal::Overlaps => Refusal::Outside,
+                    PieceRefusal::CapReached => Refusal::CapReached,
+                    PieceRefusal::CommitRefused(_) => Refusal::CommitRefused,
+                    PieceRefusal::NoWindow => Refusal::NoWindow,
+                    PieceRefusal::Failed(_) => Refusal::Failed,
+                } as i32,
+                detail: match unavailable {
+                    Some(reason) => format!("{}: {reason}", why.text()),
+                    None => why.text(),
+                },
+            },
+        };
+        response::Body::GraphicsMemoryGrowth(growth)
+    }
+
+    /// The caller's graphics memory window and the pieces backed in it now. Without a window,
+    /// the cap the settings set still goes to the renderer when the memory goes through fixed
+    /// regions: it hands them out without asking the service, so the cap is its to keep to.
+    fn list_graphics_memory(&self, peer: &Peer) -> response::Body {
+        let Some(memory) = self.graphics_memory_of(peer) else {
+            let fixed = self
+                .androids
+                .android(&peer.user)
+                .ok()
+                .and_then(|android| android.fixed_graphics_memory());
+            return response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces {
+                cap: fixed.and_then(|window| window.cap_bytes).unwrap_or(0),
+                unavailable: self
+                    .graphics_memory_unavailable_of(peer)
+                    .unwrap_or_default(),
+                ..types::GraphicsMemoryPieces::default()
+            });
+        };
+        let window = memory.window();
+        response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces {
+            window: window.window_bytes,
+            cap: window.cap_bytes.unwrap_or(0),
+            pieces: memory.pieces().iter().map(graphics_piece_to_wire).collect(),
+            unavailable: String::new(),
+            table_units: memory
+                .table_pieces()
+                .iter()
+                .map(graphics_piece_to_wire)
+                .collect(),
+        })
+    }
+
+    /// Why the caller's running Android has no graphics memory window, when something refused
+    /// it this boot.
+    fn graphics_memory_unavailable_of(&self, peer: &Peer) -> Option<String> {
+        self.androids
+            .android(&peer.user)
+            .ok()
+            .and_then(|android| android.graphics_memory_unavailable())
     }
 
     /// Keeps what the caller's window manager says its graphics renderer runs on: for the
@@ -8376,6 +9267,10 @@ impl HostApiService {
                 }
             },
         };
+        // What the organization's policy decides is not the caller's to change, whoever asks.
+        if let Some(why) = crate::org_policy::settings_refusal(&self.org_policy_now(), &wanted) {
+            return error(ErrorCode::NotAllowed, why);
+        }
         // The update and trace settings apply to every user of the machine, so only an
         // administrator may change them; the caller's own settings are theirs to change.
         let machine = store.machine();
@@ -8505,6 +9400,13 @@ impl HostApiService {
                 wire.network = self.network_now(&peer.user, &settings);
                 wire.adb_auto_connect_state = self.adb_auto_connect_now(&peer.user);
                 wire.adb_shell_root = self.adb_shell_root_now(&peer.user, &settings);
+                wire.root_approval = store
+                    .root_approval(&peer.user)
+                    .unwrap_or_default()
+                    .code()
+                    .to_string();
+                wire.root_approver_unrecorded = self.approver_unrecorded_now();
+                self.install_policy_now(store.as_ref(), &mut wire);
                 self.touch_gestures_now(&peer.user, &mut wire);
                 self.graphics_now(&peer.user, &mut wire);
                 wire.imported_certificates = self.host_certificates_now(&peer.user);
@@ -8528,6 +9430,31 @@ fn app_full_screen_from_wire(
         top_edge_reveal,
     }
     .resolved()
+}
+
+/// Now as an ISO 8601 UTC stamp, as the root approval log writes times.
+fn now_stamp() -> String {
+    resize_trace::utc_stamp(
+        std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap_or_default(),
+    )
+}
+
+/// Has `android` (the Android of `user`) follow what the organization's policy and the
+/// settings in `store` decide now: the install policy, root elevation, and developer mode with
+/// adb. Called for every running Android when the organization's policy changes.
+fn apply_managed(android: &dyn UserAndroid, store: &dyn SettingsStore, user: &str) {
+    crate::install_policy::apply(android, store);
+    crate::root_elevation::apply(android, store, user);
+    match store.get(user) {
+        Ok(settings) => {
+            if let Err(why) = android.developer_mode(settings.developer_mode, settings.adb_port) {
+                eprintln!("organization policy: developer mode for {user}: {why}");
+            }
+        }
+        Err(why) => eprintln!("organization policy: the settings of {user}: {why}"),
+    }
 }
 
 fn on_off(value: bool) -> &'static str {
@@ -8584,6 +9511,13 @@ fn settings_to_wire(settings: &Settings, facts: &ServiceFacts) -> types::Setting
         graphics_state: String::new(),
         graphics_detail: String::new(),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
+        root_approver_unrecorded: false,
+        install_policy: String::new(),
+        install_allowlist: Vec::new(),
+        managed: Vec::new(),
+        alternative_stores_allowed: true,
+        google_play_allowed: true,
         network: None,
         program_updates_available: facts.program_updates_available,
         update_channel_available: facts.update_channel_available,
@@ -8646,6 +9580,15 @@ fn settings_from_wire(settings: types::Settings) -> SettingsReport {
         ),
         graphics: GraphicsState::from_wire(&settings.graphics_state, &settings.graphics_detail),
         adb_shell_root: settings.adb_shell_root,
+        root_approval: settings.root_approval,
+        root_approver_unrecorded: settings.root_approver_unrecorded,
+        install: install_policy_from_wire(
+            &settings.install_policy,
+            &settings.install_allowlist,
+            settings.managed.clone(),
+            settings.alternative_stores_allowed,
+            settings.google_play_allowed,
+        ),
         imported_certificates: settings
             .imported_certificates
             .into_iter()
@@ -8660,6 +9603,35 @@ fn settings_from_wire(settings: types::Settings) -> SettingsReport {
                 },
             )
             .collect(),
+    }
+}
+
+/// The install policy a Settings message carries. An empty mode is a service older than the
+/// install policy, which installs everything and locks nothing; a value that does not read is
+/// shown as it is closest to (an unknown mode as the most restricted, entries that do not read
+/// left out), since the service decides installs, not the client.
+fn install_policy_from_wire(
+    mode: &str,
+    allowlist: &[String],
+    managed: Vec<String>,
+    alternative_stores_allowed: bool,
+    google_play_allowed: bool,
+) -> InstallPolicyReport {
+    use crate::install_policy::{AllowEntry, InstallPolicy, Mode};
+    if mode.trim().is_empty() {
+        return InstallPolicyReport::default();
+    }
+    InstallPolicyReport {
+        policy: InstallPolicy {
+            mode: Mode::from_code(mode).unwrap_or(Mode::Allowlist),
+            allowlist: allowlist
+                .iter()
+                .filter_map(|entry| AllowEntry::parse(entry).ok())
+                .collect(),
+        },
+        managed,
+        alternative_stores_allowed,
+        google_play_allowed,
     }
 }
 
@@ -8931,6 +9903,74 @@ pub fn report_device_port(api: &mut dyn Connector, build: &str, port: u32) -> Re
         .map_err(|e| format!("the service was not told of device port {port}: {e}"))
 }
 
+/// A piece of the caller's graphics memory window, as the service answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsPiece {
+    pub offset: u64,
+    pub length: u64,
+    pub section_name: String,
+}
+
+impl GraphicsPiece {
+    fn from_wire(piece: &types::GraphicsMemoryPiece) -> GraphicsPiece {
+        GraphicsPiece {
+            offset: piece.offset,
+            length: piece.length,
+            section_name: piece.section_name.clone(),
+        }
+    }
+}
+
+fn graphics_piece_to_wire(piece: &crate::graphics_memory::Piece) -> types::GraphicsMemoryPiece {
+    types::GraphicsMemoryPiece {
+        offset: piece.offset,
+        length: piece.length,
+        section_name: piece.name.clone(),
+    }
+}
+
+/// The caller's graphics memory window, as the service answers ListGraphicsMemory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GraphicsMemoryList {
+    /// The window's size in bytes; 0 while Android runs without one.
+    pub window: u64,
+    /// The cap the user's settings set, in bytes; 0 for none but the host's memory. Also there
+    /// while Android runs without the window when its graphics memory goes through fixed
+    /// regions instead, whose cap the renderer keeps to itself.
+    pub cap: u64,
+    /// Every piece backed now.
+    pub pieces: Vec<GraphicsPiece>,
+    /// The units of the grants table backed now past the first, in order: each piece's offset
+    /// is its unit.
+    pub table_units: Vec<GraphicsPiece>,
+    /// Why Android runs without the window, when something refused it this boot: Android
+    /// started without it, and host-visible memory goes through shared memory of a fixed size,
+    /// or, without that too, is copied through the graphics stream.
+    pub unavailable: Option<String>,
+}
+
+/// A GraphicsMemoryGrowth as the client reads it.
+fn growth_from_wire(growth: types::GraphicsMemoryGrowth) -> Result<GraphicsPiece, GraphicsRefusal> {
+    match growth.piece {
+        Some(piece) if growth.refused == 0 => Ok(GraphicsPiece::from_wire(&piece)),
+        _ => Err(GraphicsRefusal {
+            commit_refused: growth.refused == types::GraphicsMemoryRefusal::CommitRefused as i32,
+            cap_reached: growth.refused == types::GraphicsMemoryRefusal::CapReached as i32,
+            detail: growth.detail,
+        }),
+    }
+}
+
+/// Why the service did not back a piece of graphics memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsRefusal {
+    /// The host would not commit the memory.
+    pub commit_refused: bool,
+    /// The cap the user's settings set is reached.
+    pub cap_reached: bool,
+    pub detail: String,
+}
+
 /// The client end of the local API.
 pub struct HostApiClient {
     connection: Box<dyn Connection>,
@@ -9025,6 +10065,84 @@ impl HostApiClient {
         self.done(request::Body::ReportDevicePort(types::ReportDevicePort {
             port,
         }))
+    }
+
+    /// Asks the service to back `length` bytes at `offset` of the caller's graphics memory
+    /// window. The piece, or why it was refused.
+    pub fn grow_graphics_memory(
+        &mut self,
+        offset: u64,
+        length: u64,
+    ) -> Result<Result<GraphicsPiece, GraphicsRefusal>, ClientError> {
+        let timeout = self.timeout;
+        match self.exchange(
+            request::Body::GrowGraphicsMemory(types::GrowGraphicsMemory { offset, length }),
+            timeout,
+        )? {
+            response::Body::GraphicsMemoryGrowth(growth) => Ok(growth_from_wire(growth)),
+            _ => Err(ClientError::Malformed(
+                "expected graphics memory pieces".into(),
+            )),
+        }
+    }
+
+    /// Asks the service to back the unit `unit` of the caller's grants table. The unit (its
+    /// offset is the unit), or why it was refused.
+    pub fn grow_graphics_table(
+        &mut self,
+        unit: u64,
+    ) -> Result<Result<GraphicsPiece, GraphicsRefusal>, ClientError> {
+        let timeout = self.timeout;
+        match self.exchange(
+            request::Body::GrowGraphicsTable(types::GrowGraphicsTable { unit }),
+            timeout,
+        )? {
+            response::Body::GraphicsMemoryGrowth(growth) => Ok(growth_from_wire(growth)),
+            _ => Err(ClientError::Malformed(
+                "expected a unit of the graphics grants table".into(),
+            )),
+        }
+    }
+
+    /// Tells the service no entry of the unit `unit` of the grants table is in use, and it
+    /// drops it.
+    pub fn shrink_graphics_table(&mut self, unit: u64) -> Result<(), ClientError> {
+        self.done(request::Body::ShrinkGraphicsTable(
+            types::ShrinkGraphicsTable { unit },
+        ))
+    }
+
+    /// Tells the service the guest let go of the piece at `offset`, which it then drops.
+    pub fn shrink_graphics_memory(&mut self, offset: u64) -> Result<(), ClientError> {
+        self.done(request::Body::ShrinkGraphicsMemory(
+            types::ShrinkGraphicsMemory { offset },
+        ))
+    }
+
+    /// The caller's graphics memory window: its size, its cap (0 for none), every piece backed
+    /// now, and why there is none when something refused it this boot. The cap is there also
+    /// when the memory goes through fixed regions instead of the window.
+    pub fn list_graphics_memory(&mut self) -> Result<GraphicsMemoryList, ClientError> {
+        let timeout = self.timeout;
+        match self.exchange(
+            request::Body::ListGraphicsMemory(types::ListGraphicsMemory {}),
+            timeout,
+        )? {
+            response::Body::GraphicsMemoryPieces(list) => Ok(GraphicsMemoryList {
+                window: list.window,
+                cap: list.cap,
+                pieces: list.pieces.iter().map(GraphicsPiece::from_wire).collect(),
+                unavailable: Some(list.unavailable).filter(|why| !why.is_empty()),
+                table_units: list
+                    .table_units
+                    .iter()
+                    .map(GraphicsPiece::from_wire)
+                    .collect(),
+            }),
+            _ => Err(ClientError::Malformed(
+                "expected graphics memory pieces".into(),
+            )),
+        }
     }
 
     /// Tells the service what the caller's graphics renderer runs on, which the settings then
@@ -9559,6 +10677,45 @@ impl HostApiClient {
         }
     }
 
+    /// Sets the computer's install policy: `mode` and the whole `allowlist`. Loosening it waits
+    /// for one administrator approval when the caller is not an administrator, so the answer is
+    /// awaited as long as su would wait. The error says why it was refused.
+    pub fn set_install_policy(
+        &mut self,
+        policy: &crate::install_policy::InstallPolicy,
+    ) -> Result<(), ClientError> {
+        match self.exchange(
+            request::Body::SetInstallPolicy(types::SetInstallPolicy {
+                mode: policy.mode.code().to_string(),
+                allowlist: policy.allowlist_text(),
+            }),
+            self.timeout.max(crate::root_elevation::ANSWER_TIMEOUT),
+        )? {
+            response::Body::Done(_) => Ok(()),
+            _ => Err(ClientError::Malformed(
+                "expected the install policy to be set".into(),
+            )),
+        }
+    }
+
+    /// Sets how `account`'s root requests are approved: "admin" or "owner"; the caller's own
+    /// when `account` is empty. Switching to "owner" waits for one administrator approval when
+    /// the caller is not an administrator, so the answer is awaited as long as su would wait.
+    pub fn set_root_approval(&mut self, mode: &str, account: &str) -> Result<(), ClientError> {
+        match self.exchange(
+            request::Body::SetRootApproval(types::SetRootApproval {
+                mode: mode.to_string(),
+                account: account.to_string(),
+            }),
+            self.timeout.max(crate::root_elevation::ANSWER_TIMEOUT),
+        )? {
+            response::Body::Done(_) => Ok(()),
+            _ => Err(ClientError::Malformed(
+                "expected the root approval mode to be set".into(),
+            )),
+        }
+    }
+
     /// Makes sure the caller's Android is ready: starts it when it is stopped, and waits at
     /// most `timeout` for it to have finished booting with its agent connected. `waiting` is
     /// called once whenever the state it waits through changes, so the caller can show
@@ -9696,33 +10853,63 @@ impl HostApiClient {
         }))
     }
 
-    /// Tells the caller's Android which apps start below the title bar, and which keep their
-    /// focus while another app's window has it.
+    /// Tells the caller's Android which apps start below the title bar, which keep their focus
+    /// while another app's window has it, which draw in the title bar with the contract forced,
+    /// and which draw there themselves once given the desktop caption insets.
     pub fn set_caption_compat(
         &mut self,
         below_title_bar: &[String],
         keep_focus: &[String],
+        title_bar_contract: &[String],
+        desktop_caption: &[String],
     ) -> Result<(), ClientError> {
         self.done(request::Body::SetCaptionCompat(types::SetCaptionCompat {
             below_title_bar: below_title_bar.to_vec(),
             keep_focus: keep_focus.to_vec(),
+            title_bar_contract: title_bar_contract.to_vec(),
+            desktop_caption: desktop_caption.to_vec(),
         }))
     }
 
+    /// Tells the caller's Android the title bar band the task windows draw at each density a
+    /// task can draw at on the host's monitors.
+    pub fn set_caption_geometry(
+        &mut self,
+        bands: &[crate::tasks::DensityCaption],
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::SetCaptionGeometry(
+            types::SetCaptionGeometry {
+                caption: bands
+                    .iter()
+                    .map(|band| types::DensityCaption {
+                        density_dpi: band.density_dpi,
+                        height: band.height,
+                        start_width: band.start_width,
+                        end_width: band.end_width,
+                        app_drawn_height: band.app_drawn_height,
+                    })
+                    .collect(),
+            },
+        ))
+    }
+
     /// Asks the caller's Android to give a task a top inset of `height` pixels, which its
-    /// window's title bar covers.
+    /// window's title bar covers, or of `app_drawn_height` pixels while the task's app draws
+    /// its own title bar.
     pub fn set_task_caption(
         &mut self,
         task_id: i32,
         height: u32,
         start_width: u32,
         end_width: u32,
+        app_drawn_height: u32,
     ) -> Result<(), ClientError> {
         self.done(request::Body::SetTaskCaption(types::SetTaskCaption {
             task_id,
             height,
             start_width,
             end_width,
+            app_drawn_height,
         }))
     }
 
@@ -9736,6 +10923,37 @@ impl HostApiClient {
         self.done(request::Body::SetTaskFullScreen(types::SetTaskFullScreen {
             task_id,
             in_window,
+        }))
+    }
+
+    /// Asks the caller's Android to give the task `width` by `height` when the activity on top
+    /// of it now finishes, before the activity below resumes; 0 by 0 takes the size away.
+    pub fn set_task_return_size(
+        &mut self,
+        task_id: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::SetTaskReturnSize(types::SetTaskReturnSize {
+            task_id,
+            width,
+            height,
+        }))
+    }
+
+    /// Asks the caller's Android to give the task `width` by `height` when an activity that
+    /// declares a fixed orientation the task's size does not have starts on it, before that
+    /// activity is first laid out; 0 by 0 takes the size away.
+    pub fn set_task_turn_size(
+        &mut self,
+        task_id: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::SetTaskTurnSize(types::SetTaskTurnSize {
+            task_id,
+            width,
+            height,
         }))
     }
 
@@ -9776,15 +10994,43 @@ impl HostApiClient {
                 height,
                 start_width,
                 end_width,
-            } => self.set_task_caption(*task_id, *height, *start_width, *end_width),
+                app_drawn_height,
+            } => self.set_task_caption(
+                *task_id,
+                *height,
+                *start_width,
+                *end_width,
+                *app_drawn_height,
+            ),
             TaskRequest::SetFullScreen { task_id, in_window } => {
                 self.set_task_full_screen(*task_id, *in_window)
             }
+            TaskRequest::SetReturnSize {
+                task_id,
+                width,
+                height,
+            } => self.set_task_return_size(*task_id, *width, *height),
+            TaskRequest::SetTurnSize {
+                task_id,
+                width,
+                height,
+            } => self.set_task_turn_size(*task_id, *width, *height),
             TaskRequest::RequestFrame { task_id } => self.request_task_frame(*task_id),
+            TaskRequest::AnswerKeys { press_id, outcome } => {
+                self.answer_window_keys(*press_id, *outcome)
+            }
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,
-            } => self.set_caption_compat(below_title_bar, keep_focus),
+                title_bar_contract,
+                desktop_caption,
+            } => self.set_caption_compat(
+                below_title_bar,
+                keep_focus,
+                title_bar_contract,
+                desktop_caption,
+            ),
+            TaskRequest::CaptionGeometry { bands } => self.set_caption_geometry(bands),
             TaskRequest::WindowsShown { shown } => self.set_windows_shown(*shown),
             TaskRequest::TasksShown { task_ids } => self.set_tasks_shown(task_ids),
             TaskRequest::StopApp { package_name } => self.stop_app(package_name),
@@ -9827,9 +11073,20 @@ impl HostApiClient {
 
     /// Watches the app tasks of the caller's Android. The connection carries nothing else
     /// from here on, so the client is used up.
-    pub fn watch_tasks(mut self) -> Result<TaskStream, ClientError> {
+    pub fn watch_tasks(self) -> Result<TaskStream, ClientError> {
+        self.watch_tasks_as(false)
+    }
+
+    /// Watches the tasks as the caller's window manager, which shows them as windows: the
+    /// stream carries the keys of `dsa key` too, and the window manager answers each press
+    /// ([`TaskRequest::AnswerKeys`]). The connection carries nothing else from here on.
+    pub fn watch_tasks_as_window_manager(self) -> Result<TaskStream, ClientError> {
+        self.watch_tasks_as(true)
+    }
+
+    fn watch_tasks_as(mut self, window_manager: bool) -> Result<TaskStream, ClientError> {
         match self.exchange(
-            request::Body::WatchTasks(types::WatchTasks {}),
+            request::Body::WatchTasks(types::WatchTasks { window_manager }),
             self.timeout,
         )? {
             response::Body::Tasks(tasks) => Ok(TaskStream {
@@ -11767,6 +13024,26 @@ fn stack_from_wire(placement: &types::WidgetPlacement) -> Option<widget_stacks::
     })
 }
 
+/// The changes that make the placements `all` consistent ([`widget_stacks::normalized`]).
+fn made_whole(all: &std::collections::BTreeMap<i32, Placement>) -> widgets::PlacementChanges {
+    widget_stacks::normalized(all)
+        .into_iter()
+        .filter(|(widget_id, placement)| all.get(widget_id) != Some(placement))
+        .map(|(widget_id, placement)| (widget_id, Some(placement)))
+        .collect()
+}
+
+/// [`made_whole`] with `changes` made after it: the changes a request keeps in one step with
+/// the placements it decided them from.
+fn made_whole_with(
+    all: &std::collections::BTreeMap<i32, Placement>,
+    changes: &std::collections::BTreeMap<i32, Placement>,
+) -> widgets::PlacementChanges {
+    let mut keep = made_whole(all);
+    keep.extend(changes.iter().map(|(widget_id, p)| (*widget_id, Some(*p))));
+    keep
+}
+
 fn widget_to_wire(widget: Widget) -> types::Widget {
     types::Widget {
         widget_id: widget.widget_id,
@@ -12175,6 +13452,25 @@ impl InputStream {
             InputEvent::Pointer(event) => self.send(event),
             InputEvent::Key(event) => self.send_key(event),
             InputEvent::Ime(event) => self.send_ime(event),
+            InputEvent::Capture(event) => {
+                send(&mut *self.connection, event.to_wire()).map_err(ClientError::Transport)
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod task_event_tests {
+    use super::*;
+
+    #[test]
+    fn fr7_an_app_that_was_opened_reaches_the_window_manager_as_it_was_said() {
+        let launched = TaskEvent::Launched {
+            package_name: "com.example.clock".into(),
+        };
+        assert_eq!(
+            event_from_wire(event_to_wire(launched.clone())),
+            Some(launched)
+        );
     }
 }

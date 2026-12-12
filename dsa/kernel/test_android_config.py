@@ -134,7 +134,7 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("+#define DSA_SHARED_MEMORY_SIZE _IOR('D', 0x50, __u64)", patch)
 
     def test_pr7_each_app_maps_only_the_graphics_memory_it_has_the_key_of(self):
-        # The renderer hands out the graphics region in grants; the driver lets a file map a
+        # The renderer hands out the graphics window in grants; the driver lets a file map a
         # grant only once it has shown the grant's key, and one file at a time.
         patch = (PATCHES / "dsa-shared-memory.patch").read_text()
         self.assertIn("+++ b/drivers/misc/dsa_graphics_memory.c", patch)
@@ -143,30 +143,46 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn('+\t.name = "dsa_graphics_memory",', patch)
         # The layout dsa/graphics/include/dsa_graphics_memory.h gives the renderer.
         header = (Path(__file__).parent.parent / "graphics" / "include" / "dsa_graphics_memory.h").read_text()
-        self.assertIn("kGrantsMagic[8] = {'D', 'S', 'A', 'G', 'R', 'N', 'T', '1'}", header)
-        self.assertIn('+#define DSA_GRANTS_MAGIC "DSAGRNT1"', patch)
+        self.assertIn("kGrantsMagic[8] = {'D', 'S', 'A', 'G', 'R', 'N', 'T', '3'}", header)
+        self.assertIn('+#define DSA_GRANTS_MAGIC "DSAGRNT3"', patch)
         for name, value in [("kGraphicsGranule", "64 * 1024"), ("kGrantsHeaderBytes", "64"),
-                            ("kGrantEntryBytes", "32"), ("kGrantsRegionIdAt", "8"),
+                            ("kGrantEntryBytes", "64"), ("kReleaseSlotEntryBytes", "8"),
+                            ("kUnitSlots", "8192"), ("kGrantsRegionIdAt", "8"),
                             ("kGrantsDataLengthAt", "16"), ("kGrantsGranuleAt", "24"),
-                            ("kGrantKeyAt", "0"), ("kGrantLengthAt", "8"), ("kGrantSeqAt", "16"),
-                            ("kSlotBound", "1"), ("kSlotReleased", "2")]:
+                            ("kGrantsSlotsAt", "56"),
+                            ("kGrantKeyAt", "0"), ("kGrantOffsetAt", "8"), ("kGrantLengthAt", "16"),
+                            ("kGrantSeqAt", "24"), ("kSlotBound", "1"), ("kSlotReleased", "2")]:
             self.assertIn(f"inline constexpr uint64_t {name} = {value};", header)
         for line in ["+#define DSA_GRAPHICS_GRANULE 0x10000ULL", "+#define DSA_GRANTS_HEADER_BYTES 64",
-                     "+#define DSA_GRANT_ENTRY_BYTES 32", "+#define DSA_GRANTS_REGION_ID_AT 8",
+                     "+#define DSA_GRANT_ENTRY_BYTES 64", "+#define DSA_RELEASE_SLOT_ENTRY_BYTES 8",
+                     "+#define DSA_UNIT_SLOTS 8192ULL", "+#define DSA_GRANTS_REGION_ID_AT 8",
                      "+#define DSA_GRANTS_DATA_LENGTH_AT 16", "+#define DSA_GRANTS_GRANULE_AT 24",
-                     "+#define DSA_GRANT_KEY_AT 0", "+#define DSA_GRANT_LENGTH_AT 8",
-                     "+#define DSA_GRANT_SEQ_AT 16", "+#define DSA_SLOT_BOUND 1", "+#define DSA_SLOT_RELEASED 2"]:
+                     "+#define DSA_GRANTS_SLOTS_AT 56",
+                     "+#define DSA_GRANT_KEY_AT 0", "+#define DSA_GRANT_OFFSET_AT 8",
+                     "+#define DSA_GRANT_LENGTH_AT 16", "+#define DSA_GRANT_SEQ_AT 24",
+                     "+#define DSA_SLOT_BOUND 1", "+#define DSA_SLOT_RELEASED 2"]:
             self.assertIn(line, patch)
-        body = patch[patch.index("+++ b/drivers/misc/dsa_graphics_memory.c"):]
-        # Bind says "bound", fences, and reads the key again: the renderer's revoke mirrors it.
+        # Entry n and its release slot lie at (n + 1) of their sizes, in the same unit, on both
+        # sides.
+        self.assertIn("return (slot + 1) * kGrantEntryBytes;", header)
+        self.assertIn("return (slot + 1) * kReleaseSlotEntryBytes;", header)
+        self.assertIn("+\treturn dsa_gfx_table_units[(slot + 1) / DSA_UNIT_SLOTS] +", patch)
+        self.assertIn("+\treturn (u64 *)(dsa_gfx_slot_units[(slot + 1) / DSA_UNIT_SLOTS] +", patch)
+        body = patch[patch.index("+++ b/drivers/misc/dsa_graphics_memory.c"):
+                     patch.index("+++ b/drivers/misc/dsa_print_documents.c")]
+        # Bind finds the entry by its key, checks its offset and length, says "bound", fences,
+        # and reads the key again: the renderer's revoke mirrors it.
         bind = body[body.index("+static long dsa_gfx_bind("):body.index("+static long dsa_gfx_release_grant(")]
+        self.assertIn("slot = dsa_gfx_find(grant.key);", bind)
+        self.assertIn("dsa_gfx_load(entry + DSA_GRANT_OFFSET_AT) != grant.offset", bind)
         bound = bind.index("| DSA_SLOT_BOUND);")
         self.assertLess(bound, bind.index("+\tsmp_mb();", bound))
         self.assertLess(bind.index("+\tsmp_mb();", bound),
                         bind.index("dsa_gfx_load(entry + DSA_GRANT_KEY_AT) != grant.key", bound))
-        self.assertIn("find_next_bit(dsa_gfx_bound, index + count, index)", bind)
+        # One file holds a grant at a time.
+        self.assertIn("xa_load(&dsa_gfx_bound, slot)", bind)
         # Letting go takes every mapping away before the slot says "released".
-        let_go = body[body.index("+static void dsa_gfx_let_go("):body.index("+static long dsa_gfx_bind(")]
+        let_go = body[body.index("+static void dsa_gfx_let_go("):body.index("+static u64 dsa_gfx_find(")]
         self.assertLess(let_go.index("unmap_mapping_range("), let_go.index("DSA_SLOT_RELEASED"))
         # Pages come in on a fault that checks the binding, never mapped ahead of it, and a
         # child does not inherit them.
@@ -174,12 +190,103 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertNotIn("remap_pfn_range", body)
         self.assertIn("VM_DONTCOPY", body)
         self.assertIn("+\tif (!(vma->vm_flags & VM_SHARED))", body)
-        # Never the guest's RAM; the release slots are never granted.
+        # Never the guest's RAM; the release slots of fixed regions are never granted.
         self.assertIn("IORESOURCE_SYSTEM_RAM", body)
         self.assertIn("grant.offset < dsa_gfx_ack_bytes", body)
         for ioctl in ["_IOR('D', 0x51, struct dsa_graphics_memory_info)",
                       "_IOW('D', 0x52, struct dsa_graphics_memory_grant)", "_IOW('D', 0x53, __u64)"]:
             self.assertIn(ioctl, body)
+
+    def test_pr7_the_graphics_memory_device_names_the_memory_when_it_arrives(self):
+        # On Windows the host gives the memory as a PCI device on Hyper-V's virtual PCI bus:
+        # the driver binds to its exact ids and takes its three bars, with no word from init.
+        patch = (PATCHES / "dsa-shared-memory.patch").read_text()
+        body = patch[patch.index("+++ b/drivers/misc/dsa_graphics_memory.c"):
+                     patch.index("+++ b/drivers/misc/dsa_print_documents.c")]
+        for line in ["+#define DSA_GFX_PCI_VENDOR 0x1af4", "+#define DSA_GFX_PCI_DEVICE 0x10fd",
+                     "+#define DSA_GFX_PCI_SUBVENDOR 0x1af4", "+#define DSA_GFX_PCI_SUBDEVICE 0x4447",
+                     "+#define DSA_GFX_BAR_GRANTS 0", "+#define DSA_GFX_BAR_SLOTS 2",
+                     "+#define DSA_GFX_BAR_DATA 4"]:
+            self.assertIn(line, body)
+        self.assertIn("PCI_DEVICE_SUB(DSA_GFX_PCI_VENDOR, DSA_GFX_PCI_DEVICE, DSA_GFX_PCI_SUBVENDOR,", body)
+        self.assertIn("+\terr = pci_register_driver(&dsa_gfx_pci_driver);", body)
+        probe = body[body.index("+static int dsa_gfx_probe("):body.index("+static const struct pci_device_id dsa_gfx_pci_ids[]")]
+        self.assertIn("dsa_gfx_take(grants, grants_length, slots, slots_length, data, data_length, 0);", probe)
+        # The window may be as large as the host's memory: it is never mapped whole, only each
+        # bound grant, for as long as it is bound. The table is mapped a unit at a time.
+        take = body[body.index("+static int dsa_gfx_take("):body.index("+static int dsa_gfx_take_regions(")]
+        self.assertIn("err = dsa_gfx_map_unit(0);", take)
+        self.assertNotIn("memremap(grants,", take)
+        bind = body[body.index("+static long dsa_gfx_bind("):body.index("+static long dsa_gfx_release_grant(")]
+        self.assertIn("binding->mapped = memremap(dsa_gfx_data_base + grant.offset, grant.length,", bind)
+        let_go = body[body.index("+static void dsa_gfx_let_go("):body.index("+static u64 dsa_gfx_find(")]
+        self.assertLess(let_go.index("unmap_mapping_range("), let_go.index("memunmap(binding->mapped);"))
+        # Nothing polls for the device or the memory.
+        for absent in ("msleep", "schedule_delayed_work", "mod_timer", "wait_event_timeout"):
+            self.assertNotIn(absent, body)
+        # Hyper-V's virtual PCI bus on both architectures (android.config is in both builds).
+        for name in ("CONFIG_PCI=y", "CONFIG_PCI_HYPERV=y", "CONFIG_PCI_HYPERV_INTERFACE=y"):
+            self.assertIn(name, CONFIG.read_text())
+        build = (Path(__file__).parent / "build.sh").read_text()
+        self.assertEqual(build.count('"$kernel_dir/android.config"'), 2)
+
+    def test_pr7_the_driver_reads_the_grants_table_as_far_as_it_has_grown(self):
+        # The table grows and shrinks by units with use: a bind reads entries only as far as
+        # the header counts, maps a unit when the search reaches it, and unmaps the units past
+        # the count, so the guest's mappings and bookkeeping follow use too.
+        patch = (PATCHES / "dsa-shared-memory.patch").read_text()
+        body = patch[patch.index("+++ b/drivers/misc/dsa_graphics_memory.c"):
+                     patch.index("+++ b/drivers/misc/dsa_print_documents.c")]
+        find = body[body.index("+static u64 dsa_gfx_find("):body.index("+static long dsa_gfx_bind(")]
+        self.assertIn("dsa_gfx_load(dsa_gfx_grants + DSA_GRANTS_SLOTS_AT)", find)
+        self.assertIn("dsa_gfx_units_max * DSA_UNIT_SLOTS - 1", find)
+        self.assertIn("dsa_gfx_unmap_units_past(count);", find)
+        self.assertIn("dsa_gfx_map_unit((slot + 1) / DSA_UNIT_SLOTS)", find)
+        # The bound entries are kept by entry, not in a bitmap as large as the table may grow.
+        self.assertIn("+static DEFINE_XARRAY(dsa_gfx_bound);", body)
+        self.assertNotIn("bitmap_zalloc", body)
+        # The unit size is the renderer's.
+        header = (Path(__file__).parent.parent / "graphics" / "include" / "dsa_graphics_memory.h").read_text()
+        self.assertIn("inline constexpr uint64_t kUnitSlots = 8192;", header)
+        self.assertIn("+#define DSA_UNIT_TABLE_BYTES (DSA_UNIT_SLOTS * DSA_GRANT_ENTRY_BYTES)", body)
+        self.assertIn("+#define DSA_UNIT_SLOT_BYTES (DSA_UNIT_SLOTS * DSA_RELEASE_SLOT_ENTRY_BYTES)", body)
+
+    def test_nfr3_the_driver_tells_the_renderer_when_it_lets_go_of_a_revoked_grant(self):
+        # A grant the renderer revoked while an app still held it comes back once the release
+        # slot says so, and the regions carry no event: the renderer's trim looked every second
+        # while any was held. The driver now says so on the renderer's process pipe port.
+        patch = (PATCHES / "dsa-shared-memory.patch").read_text()
+        body = patch[patch.index("+++ b/drivers/misc/dsa_graphics_memory.c"):
+                     patch.index("+++ b/drivers/misc/dsa_print_documents.c")]
+        header = (Path(__file__).parent.parent / "graphics" / "include" / "dsa_graphics_memory.h").read_text()
+        # The words the renderer reads, and the port it serves processes on.
+        self.assertIn("+#define DSA_GFX_NOTE_HELLO 101", body)
+        self.assertIn("inline constexpr int32_t kReleaseNotesHello = 101;", header)
+        self.assertIn('+#define DSA_GFX_NOTE_RELEASED 0x31525344 /* "DSR1" */', body)
+        self.assertIn("inline constexpr uint32_t kReleasedNote = 0x31525344;", header)
+        self.assertIn("+#define DSA_GFX_NOTE_PORT 5567", body)
+        self.assertIn("+\t\t.svm_cid = VMADDR_CID_HOST,", body)
+        # Letting go writes "released", fences, then reads the key, and only a revoked grant
+        # (key zero) is told, from a work item, so letting go never waits on a socket.
+        let_go = body[body.index("+static void dsa_gfx_let_go("):body.index("+static u64 dsa_gfx_find(")]
+        released = let_go.index("| DSA_SLOT_RELEASED);")
+        fence = let_go.index("+\tsmp_mb();", released)
+        key = let_go.index("if (!dsa_gfx_load(dsa_gfx_entry(binding->slot) + DSA_GRANT_KEY_AT))", fence)
+        self.assertLess(key, let_go.index("schedule_work(&dsa_gfx_note_work);", key))
+        self.assertNotIn("kernel_sendmsg", let_go)
+        # One short connection for each note: hello, the note, closed. None is kept open, which
+        # would hold a renderer thread for as long as Android runs, and nothing retries on a timer.
+        note = body[body.index("+static void dsa_gfx_note(struct work_struct *work)"):
+                    body.index("+static DECLARE_WORK(dsa_gfx_note_work, dsa_gfx_note);")]
+        self.assertLess(note.index("DSA_GFX_NOTE_HELLO"), note.index("DSA_GFX_NOTE_RELEASED"))
+        self.assertLess(note.index("DSA_GFX_NOTE_RELEASED"), note.index("sock_release(sock);"))
+        self.assertIn("sock_create_kern(&init_net, AF_VSOCK, SOCK_STREAM, 0, &sock)", note)
+        self.assertIn(".msg_flags = MSG_NOSIGNAL", body)
+        for absent in ("msleep", "schedule_delayed_work", "mod_timer", "static struct socket *"):
+            self.assertNotIn(absent, body)
+        # The vsock transports are built in on both architectures.
+        for config in (CONFIG, CONFIG.with_name("android-arm64.config")):
+            self.assertIn("CONFIG_VSOCKETS=y", config.read_text())
 
     def test_fr26_the_agent_maps_the_memory_the_host_shares_for_print_documents(self):
         # The agent reads an app's PDF straight into the slot the host named, and the host reads
@@ -452,12 +559,173 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("+\tif (sbi->rsv_conversion_wq)\n+\t\tflush_workqueue(sbi->rsv_conversion_wq);", patch)
         self.assertIn("+\tif (WARN_ON_ONCE(!wq))\n+\t\twq = system_unbound_wq;", patch)
 
+    def test_nfr9_an_online_resize_leaves_new_inode_tables_unzeroed(self):
+        # /data grows online to the host volume. Under noinit_itable (fstab.dsa) the upstream
+        # resize zeroed every new group's whole inode table at once, which the host's sparse disk
+        # file then held in full: about 3.1% of the growth (512-byte inodes, one per 16 KiB). The patch leaves the new tables
+        # uninitialized, as mke2fs's lazy init does, without the zeroed mark.
+        patch = (PATCHES / "ext4-resize-itable-uninit.patch").read_text()
+        self.assertIn("+++ b/fs/ext4/resize.c", patch)
+        self.assertIn("-			if (!test_opt(sb, INIT_INODE_TABLE))", patch)
+        self.assertIn("-				flex_gd->bg_flags[i] |= EXT4_BG_INODE_ZEROED;", patch)
+        # A file system without group checksums has no uninitialized tables; it keeps zeroing.
+        self.assertIn(" 			flex_gd->bg_flags[i] = EXT4_BG_INODE_ZEROED;", patch)
+        self.assertNotIn("+			flex_gd->bg_flags[i] |= EXT4_BG_INODE_ZEROED", patch)
+
+    def test_nfr9_ext4_notifies_once_when_free_space_falls_below_the_watch(self):
+        # The guest asks the host before its own writes use up a step of the free space the
+        # host last gave it. The event is ext4's: the first allocation that leaves fewer free
+        # clusters than /sys/fs/ext4/<device>/free_watch notifies it once and clears it.
+        patch = (PATCHES / "ext4-free-watch.patch").read_text()
+        for name in ("fs/ext4/ext4.h", "fs/ext4/balloc.c", "fs/ext4/sysfs.c"):
+            self.assertIn(f"+++ b/{name}", patch)
+        # Checked where every allocation claims its clusters, delayed or not.
+        self.assertIn(" \t\tpercpu_counter_add(&sbi->s_dirtyclusters_counter, nclusters);\n"
+                      "+\t\text4_free_watch_check(sbi);\n", patch)
+        # Free as statfs counts it, notified once, from a context that may hold a spinlock.
+        self.assertIn("+\tif (percpu_counter_read_positive(&sbi->s_freeclusters_counter) -", patch)
+        self.assertIn("+\tif (atomic64_cmpxchg(&sbi->s_free_watch, watch, 0) == watch &&", patch)
+        self.assertIn("+\t\tkernfs_notify(sbi->s_free_watch_kn);", patch)
+        self.assertIn("+EXT4_ATTR_FUNC(free_watch, 0600);", patch)
+        self.assertIn("+\tATTR_LIST(free_watch),", patch)
+        self.assertIn('+\tsbi->s_free_watch_kn = sysfs_get_dirent(sbi->s_kobj.sd, "free_watch");', patch)
+        self.assertIn("+\t\tsysfs_put(sbi->s_free_watch_kn);", patch)
+
+    def test_nfr9_ext4_shows_the_host_volume_and_stops_at_the_hosts_room(self):
+        # /data's statfs shows the host volume's size and what the host's room leaves free, and
+        # no allocation takes the file system past that room, root's and the reserved blocks'
+        # included, so a full host volume ends a write with ENOSPC rather than a disk error.
+        # Every value is a sysfs file of the mount, 0 until written, and 0 is upstream's ext4.
+        patch = (PATCHES / "ext4-host-space.patch").read_text().replace("\r\n", "\n")
+        for name in ("fs/ext4/ext4.h", "fs/ext4/balloc.c", "fs/ext4/mballoc.c", "fs/ext4/resize.c",
+                     "fs/ext4/super.c", "fs/ext4/sysfs.c"):
+            self.assertIn(f"+++ b/{name}", patch)
+        for attribute, mode in (("host_volume_bytes", "0600"), ("use_limit_bytes", "0600"),
+                                ("used_bytes", "0444"), ("fs_free_bytes", "0444"),
+                                ("uncounted_bytes", "0444")):
+            self.assertIn(f"+EXT4_ATTR_FUNC({attribute}, {mode});", patch)
+            self.assertIn(f"+\tATTR_LIST({attribute}),", patch)
+        # In use is every cluster less the free ones no write claimed, the metadata's too, but
+        # for what a growth's groups take (s_uncounted). A claim, statfs and the sysfs files
+        # read it through one function, so they cannot disagree.
+        self.assertIn("+\t\tcounted = (s64)EXT4_B2C(sbi, ext4_blocks_count(sbi->s_es)) -\n"
+                      "+\t\t\t  READ_ONCE(sbi->s_uncounted);\n"
+                      "+\t} while (read_seqretry(&sbi->s_space_lock, seq));\n"
+                      "+\treturn counted - *free + *dirty;", patch)
+        self.assertEqual(patch.count("ext4_in_use_clusters(sbi, &"), 5)
+        # A resize raises the block count and the free clusters in one write of s_space_lock:
+        # between the two, the new blocks would look used, and the host's room gone.
+        resize = patch[patch.index("+++ b/fs/ext4/resize.c"):patch.index("+++ b/fs/ext4/super.c")]
+        begin = resize.index("+\twrite_seqlock(&sbi->s_space_lock);\n"
+                             " \text4_blocks_count_set(es, ext4_blocks_count(es) + blocks_count);")
+        end = resize.index(" \tpercpu_counter_add(&sbi->s_freeinodes_counter,\n"
+                           " \t\t\t   EXT4_INODES_PER_GROUP(sb) * flex_gd->count);\n"
+                           "+\twrite_sequnlock(&sbi->s_space_lock);")
+        self.assertLess(begin, end)
+        # The end of a last group that was not whole is uncounted until its blocks are free,
+        # which takes reads of the disk and may fail.
+        self.assertIn("+\tEXT4_SB(sb)->s_uncounted += EXT4_NUM_B2C(EXT4_SB(sb), add);", resize)
+        self.assertIn(" \tpercpu_counter_add(&sbi->s_freeclusters_counter,\n \t\t\t   changed);\n"
+                      "+\tsbi->s_uncounted -= changed;\n"
+                      "+\twrite_sequnlock(&sbi->s_space_lock);", patch)
+        # The limit is checked in ext4_has_free_clusters, every allocation's one gate: what it
+        # leaves is the free space upstream's checks see after it, so apps stop where statfs
+        # shows nothing available, the reserved blocks stay for root and reserved_disk, and
+        # they cannot pass it either. Only metadata a write in flight must have
+        # (EXT4_MB_USE_RESERVED) may use the reserved pool past it.
+        gate = patch[patch.index("static int ext4_has_free_clusters"):]
+        limit_check = gate.index(
+            "+\t\tfree_clusters = min_t(s64, free_clusters,\n"
+            "+\t\t\t\t      limit + dirty_clusters - in_use);")
+        self.assertLess(limit_check, gate.index("Check whether we have space after accounting"))
+        self.assertIn("+\t\tif (flags & EXT4_MB_USE_RESERVED)\n+\t\t\tlimit += resv_clusters;", gate)
+        # statfs: free is what the limit leaves, as far as the file system has it or can grow
+        # to it; the size is the host volume's; the reserved blocks come off what is available.
+        self.assertIn("+\tif (!limit)\n+\t\treturn;", patch)
+        self.assertIn("+\troom = min(free + groups * group_blocks, limit > used ? limit - used : 0);", patch)
+        self.assertIn("+\tbuf->f_bavail = room > reserved ? room - reserved : 0;", patch)
+        self.assertIn("+\tbuf->f_blocks = max(volume ? volume : ext4_blocks_count(es), used + room);", patch)
+        self.assertIn("+\text4_statfs_host(sb, buf, resv_blocks);", patch)
+        # The growth patch fills in the groups the file system can still grow by.
+        self.assertIn("+\tu64 free, used, room, reserved, groups = 0, group_blocks = 0;", patch)
+        # The free space watch follows the room once a limit is set, and a new limit checks it.
+        self.assertIn("+\tif (atomic64_read(&sbi->s_use_limit))\n+\t\tfree = ext4_host_room_clusters(sbi);", patch)
+        self.assertIn("+\t/* A new limit moves the free space the watch looks at. */\n"
+                      "+\text4_free_watch_check(sbi);", patch)
+
+    def test_nfr9_ext4_grows_on_demand_before_an_allocation_fails(self):
+        # /data starts small and the kernel grows it online, by itself, up to its partition,
+        # while the host's room lets it hold more: ahead of the writes when fewer than
+        # grow_below_bytes are free (a work item), and where a failed allocation is retried,
+        # before ENOSPC, so whatever statfs showed free can be written however large the request.
+        patch = (PATCHES / "ext4-on-demand-grow.patch").read_text().replace("\r\n", "\n")
+        for name in ("fs/ext4/ext4.h", "fs/ext4/balloc.c", "fs/ext4/ioctl.c", "fs/ext4/resize.c",
+                     "fs/ext4/super.c", "fs/ext4/sysfs.c"):
+            self.assertIn(f"+++ b/{name}", patch)
+        for attribute in ("grow_below_bytes", "grow_step_bytes"):
+            self.assertIn(f"+EXT4_ATTR_FUNC({attribute}, 0600);", patch)
+            self.assertIn(f"+\tATTR_LIST({attribute}),", patch)
+        # The retry point grows it only without a journal handle (resize starts its own).
+        self.assertIn("+\tif (!ext4_journal_current_handle() && ext4_grow_on_demand(sb, true) > 0)\n"
+                      "+\t\treturn 1;", patch)
+        # Each successful claim checks whether a step is due; the work is queued once.
+        self.assertIn(" \t\text4_free_watch_check(sbi);\n+\t\text4_grow_check(sbi);", patch)
+        self.assertIn("+\tif (!test_and_set_bit(EXT4_GROW_QUEUED, &sbi->s_grow_flags))\n"
+                      "+\t\tqueue_work(system_unbound_wq, &sbi->s_grow_work);", patch)
+        # The work never waits on a frozen file system, and unmount cancels it.
+        self.assertIn("+\tif (!(sb->s_flags & SB_ACTIVE) || !sb_start_write_trylock(sb))", patch)
+        self.assertIn("+\tcancel_work_sync(&sbi->s_grow_work);", patch)
+        # The resize lock: the growth runs without the caller's CAP_SYS_RESOURCE, a growth
+        # waiting for another resize wakes when it ends, and the resize is flushed to the
+        # journal as EXT4_IOC_RESIZE_FS does.
+        self.assertIn("+int __ext4_resize_begin(struct super_block *sb)", patch)
+        self.assertEqual(patch.count("+\twake_up_bit("), 2)
+        self.assertIn("+\t\tif (wait_on_bit(&sbi->s_ext4_flags, EXT4_FLAGS_RESIZING,\n"
+                      "+\t\t\t\tTASK_KILLABLE))", patch)
+        self.assertIn("+\t\terr2 = jbd2_journal_flush(sbi->s_journal, 0);", patch)
+        # Whole groups, at most to the end of the partition, never shrinking.
+        self.assertIn("+\ttarget = first + (target - first) / EXT4_BLOCKS_PER_GROUP(sb) *", patch)
+        self.assertIn("+\tif (target <= blocks) {", patch)
+        # A growth keeps the reserved blocks at fstab's fixed size instead of a share of it.
+        self.assertIn("+\tif (!READ_ONCE(sbi->s_grow_keeps_reserved)) {\n"
+                      "+\t\text4_r_blocks_count_set(es, ext4_r_blocks_count(es) +", patch)
+        # What a growth takes for its own metadata, 256 MiB for each 8 GiB, is not in use as
+        # the host's room counts it: statfs showed it free. The limit itself is the host's
+        # alone to set, or a growth and a new limit would race.
+        self.assertIn("+\t\tsbi->s_uncounted += EXT4_NUM_B2C(sbi, blocks_count - free_blocks);", patch)
+        self.assertNotRegex(patch, r"atomic64_(add|sub|set)\w*\([^;]*s_use_limit")
+        # A failed growth is not tried at every allocation; a new value tries it again.
+        self.assertIn("+\t\tset_bit(EXT4_GROW_FAILED, &sbi->s_grow_flags);", patch)
+        self.assertIn("+\tclear_bit(EXT4_GROW_FAILED, &sbi->s_grow_flags);", patch)
+        # statfs counts the groups it can still grow by as free, up to the host's room.
+        self.assertIn("+\tgroups = ext4_growable_groups(sb, &group_blocks);", patch)
+        # The kernel log says each growth, which the boot checks read.
+        self.assertIn('+\text4_msg(sb, KERN_INFO, "grew on demand from %llu to %llu blocks",', patch)
+
+    def test_nfr9_the_growth_patch_applies_after_the_host_space_patch(self):
+        # The patches stack in name order (apply-patches.sh): the growth patch changes lines
+        # the host space patch adds, and the free space watch comes before both.
+        names = sorted(p.name for p in PATCHES.glob("ext4-*.patch"))
+        self.assertLess(names.index("ext4-free-watch.patch"), names.index("ext4-host-space.patch"))
+        self.assertLess(names.index("ext4-host-space.patch"), names.index("ext4-on-demand-grow.patch"))
+
+    def test_nfr9_the_debug_kernel_proves_the_growths_lock_order(self):
+        # The debug kernel (Kernel test's debug input) runs the growth under lockdep once.
+        self.assertIn("CONFIG_PROVE_LOCKING=y", fragment_lines(DEBUG_CONFIG))
+        for shipped in [CONFIG, ARM64_CONFIG, VIRTIO_CONFIG, DXG_CONFIG]:
+            self.assertNotIn("CONFIG_PROVE_LOCKING=y", fragment_lines(shipped), shipped.name)
+
     def test_nfr1_the_ext4_patch_hunks_count_their_lines(self):
         # git apply refuses a hunk whose header miscounts its lines.
         header = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
         old_left = new_left = 0
         current = None
-        for line in (PATCHES / "ext4-rsv-conversion-read-only.patch").read_text().splitlines():
+        lines = []
+        for name in ("ext4-rsv-conversion-read-only.patch", "ext4-resize-itable-uninit.patch",
+                     "ext4-free-watch.patch", "ext4-host-space.patch",
+                     "ext4-on-demand-grow.patch"):
+            lines += (PATCHES / name).read_text().splitlines()
+        for line in lines:
             match = header.match(line)
             if match:
                 self.assertEqual((old_left, new_left), (0, 0), current)

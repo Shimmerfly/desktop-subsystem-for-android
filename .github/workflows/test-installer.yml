@@ -35,6 +35,12 @@ on:
   workflow_dispatch:
   # Checks (checks.yml) runs it as one of its jobs, with every other test, in one run.
   workflow_call:
+    inputs:
+      part:
+        description: "install: every job but the real installer; real: the real installer alone; empty: everything"
+        type: string
+        required: false
+        default: ""
 
 concurrency:
   # A run in progress always finishes, and only the newest waiting run stays: GitHub keeps
@@ -44,8 +50,9 @@ concurrency:
   # names Checks, so a Checks run neither waits on nor replaces a run started on its own.
   # A pull request run has a group of its own: a run waiting for approval counts as in
   # progress, so a shared group would hold every newer run behind it. The "approval" job
-  # replaces the older waiting run instead.
-  group: test-installer-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('run-{0}', github.run_id) || github.ref }}
+  # replaces the older waiting run instead. Checks calls it once for each part, and the two
+  # parts of one run do not wait for each other here.
+  group: test-installer-${{ inputs.part }}-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('run-{0}', github.run_id) || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -66,7 +73,7 @@ jobs:
     timeout-minutes: 5
     environment: ${{ github.event_name == 'pull_request' && 'run-tests' || '' }}
     concurrency:
-      group: test-installer-approval-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+      group: test-installer-approval-${{ inputs.part }}-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - name: Report the approval
@@ -82,6 +89,7 @@ jobs:
 
   installer:
     needs: approval
+    if: inputs.part != 'real'
     name: Build, install and uninstall the installer (windows, ${{ matrix.version }}, ${{ matrix.arch }})
     # Server 2022 (build 20348) has the Windows 10 window manager, so setup shows its
     # solid background and square corners there; Server 2025 (build 26100) has the
@@ -183,6 +191,48 @@ jobs:
           -PipeSddl "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)(A;;GRGW;;;AU)"
           -ListUrl "$env:MIRROR\images.json" -TrustedKey $env:TEST_PUBLIC_KEY
           -ProgramListUrl "$env:MIRROR\program.json"
+
+      # The arm64 package's settings app and APK Installer are ARM64 .NET Framework programs,
+      # which need .NET Framework 4.8.1: the arm64 MSI stops before any change where the
+      # Release value (native 64-bit view) is missing or below 533320, unless DSA is already
+      # installed; the x64 MSI has no such condition. Read from the built package's tables.
+      - name: fr17_only_the_arm64_msi_needs_net_framework_481
+        run: |
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @((Resolve-Path 'dsa\target\installer\dsa-test-0.0.9.msi').Path, 0))
+          function Get-Rows([string]$Query, [int]$Columns) {
+            $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @($Query))
+            $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+            while ($record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)) {
+              , @(1..$Columns | ForEach-Object { $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, $_) })
+            }
+            $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
+          }
+          $launches = @(Get-Rows 'SELECT `Condition`, `Description` FROM `LaunchCondition`' 2)
+          $launches | ForEach-Object { Write-Host "launch condition: $($_[0]) | $($_[1])" }
+          $locators = @(Get-Rows 'SELECT `Signature_`, `Root`, `Key`, `Name`, `Type` FROM `RegLocator`' 5)
+          $netfx = @($locators | Where-Object { $_[2] -eq 'SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' })
+          $condition = @($launches | Where-Object { $_[0] -like '*NETFX4RELEASE*' })
+          if ($env:DSA_ARCH -eq 'arm64') {
+            if ($netfx.Count -ne 1) { throw "the arm64 package reads the .NET Framework key $($netfx.Count) times" }
+            $row = $netfx[0]
+            # Root 2 is HKLM; type 18 is a raw value (2) from the 64-bit view (16).
+            if ($row[1] -ne '2' -or $row[3] -ne 'Release' -or $row[4] -ne '18') { throw "the arm64 package reads $($row -join ', ')" }
+            $search = @(Get-Rows 'SELECT `Property`, `Signature_` FROM `AppSearch`' 2) | Where-Object { $_[1] -eq $row[0] }
+            if (-not $search -or $search[0] -ne 'NETFX4RELEASE') { throw "the Release value does not set NETFX4RELEASE" }
+            if ($condition.Count -ne 1 -or $condition[0][0] -ne 'Installed OR NETFX4RELEASE >= "#533320"') { throw "the arm64 package's condition is '$($condition | ForEach-Object { $_[0] })'" }
+            $message = $condition[0][1]
+            foreach ($words in '.NET Framework 4.8.1', 'Windows Update', 'https://dotnet.microsoft.com/download/dotnet-framework/net481') {
+              if (-not $message.Contains($words)) { throw "the arm64 package's message does not say '$words': $message" }
+            }
+            # This runner has 4.8.1, so the condition lets the installation below go on.
+            $release = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full').Release
+            Write-Host ".NET Framework Release on this runner: $release"
+            if ($release -lt 533320) { throw "the ARM64 runner has .NET Framework Release $release, below 4.8.1" }
+          } else {
+            if ($netfx.Count -ne 0) { throw "the x64 package reads the .NET Framework key" }
+            if ($condition.Count -ne 0) { throw "the x64 package has a .NET Framework 4.8.1 condition: $($condition[0][0])" }
+          }
 
       # The setting that turns Windows 11's three- and four-finger touch gestures off while a
       # task window is in front: with the gestures on and the setting turned on through the
@@ -406,6 +456,31 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "dsa gpus failed: $gpus" }
           Write-Host $gpus
 
+      # The settings app and the APK Installer run on the .NET Framework in Windows: their
+      # folder holds no .NET runtime, no WPF and no library of the apps, only the two
+      # executables, their .exe.config and their language resources, and the installer made a
+      # native image of each.
+      - name: fr17_settings_folder_has_no_dotnet_runtime_and_has_native_images
+        run: |
+          . .github/scripts/installer/native-images.ps1
+          $folder = "$env:PROGRAM_DIR\settings"
+          $files = @(Get-ChildItem $folder -Recurse -File)
+          $files | ForEach-Object { Write-Host "$($_.FullName.Substring($folder.Length + 1)) $($_.Length)" }
+          $runtime = $files | Where-Object { $_.Name -in @('coreclr.dll', 'System.Private.CoreLib.dll', 'hostfxr.dll', 'hostpolicy.dll', 'clrjit.dll') -or $_.Name -like '*.deps.json' -or $_.Name -like '*.runtimeconfig.json' }
+          if ($runtime) { throw "the settings folder carries .NET runtime files: $($runtime.Name -join ', ')" }
+          $wpf = $files | Where-Object { $_.Name -match '^(PresentationFramework|PresentationCore|WindowsBase|System\.Xaml|System\.Windows\.Forms|UIAutomation|wpfgfx|PresentationNative|D3DCompiler)' }
+          if ($wpf) { throw "the settings folder carries WPF files: $($wpf.Name -join ', ')" }
+          $libraries = $files | Where-Object { $_.Extension -in '.dll', '.exe' -and $_.Name -notin @('DsaSettings.exe', 'DsaApkInstaller.exe', 'DsaSettings.resources.dll', 'DsaApkInstaller.resources.dll') }
+          if ($libraries) { throw "the settings folder carries libraries beside the two executables: $($libraries.Name -join ', ')" }
+          $others = $files | Where-Object { $_.Name -notin @('DsaSettings.exe', 'DsaSettings.exe.config', 'DsaApkInstaller.exe', 'DsaApkInstaller.exe.config', 'DsaSettings.resources.dll', 'DsaApkInstaller.resources.dll') }
+          if ($others) { throw "the settings folder holds other files: $($others.Name -join ', ')" }
+          foreach ($app in 'DsaSettings', 'DsaApkInstaller') {
+            $config = [xml](Get-Content "$folder\$app.exe.config" -Raw)
+            $sku = $config.configuration.startup.supportedRuntime.sku
+            if ($sku -ne '.NETFramework,Version=v4.8') { throw "$app.exe.config asks for '$sku', not .NET Framework 4.8" }
+            Assert-NativeImage "$folder\$app.exe"
+          }
+
       # The app starts, shows its window and every page, in the light and the dark theme.
       - name: Take pictures of the settings app's pages
         run: |
@@ -483,8 +558,14 @@ jobs:
                 }
                 Open-SettingsPage $window 'widgets' $lang
                 Start-Sleep -Seconds 5
-                Assert-RowsShown $window 'Clock', 'Sticky note', 'Forecast'
+                # One entry per app that offers a widget, closed until it is opened; an open
+                # one shows its widgets as cards.
+                Assert-RowsShown $window 'Clock', 'Notes', 'Weather'
+                if (@(Find-WidgetCards $window 'Sticky note').Count -ne 0) { throw "the Widgets page shows a closed app's widgets" }
                 Save-WindowScreen $window "$PWD\screens\settings-$theme-widgets-$lang.png"
+                foreach ($widgetApp in 'Clock', 'Notes', 'Weather') { Open-AppEntry $window $widgetApp }
+                Assert-WidgetCards $window 'Clock face', 'Sticky note', 'Forecast'
+                Save-WindowScreen $window "$PWD\screens\settings-$theme-widgets-open-$lang.png"
                 if ($app.HasExited) { throw "DSA Settings exited while showing the Widgets page (code $($app.ExitCode))" }
                 Stop-Process -Id $app.Id -Force
                 $app.WaitForExit(10000) | Out-Null
@@ -1235,41 +1316,44 @@ jobs:
             Assert-RowsShown $window 'Notes'
             if (Find-RowTexts $window 'Weather') { throw "the search for notes still lists Weather" }
 
-            # A row's actions, on the one row the search left.
-            Press (Find-RowControl $window 'Notes' $types::Button 'Open')
+            # A row's actions, on the one row the search left. The page takes no other action
+            # while one runs, so each waits for the one before it to end.
+            Wait-AppsIdle $window
+            Press (Find-RowControl $window 'Notes' 'Open')
             Wait-Call 'launch com.example.notes*'
-            Start-Sleep -Seconds 1
-            Press (Find-RowControl $window 'Notes' $types::Button 'App info')
+            Wait-AppsIdle $window
+            Press (Find-RowControl $window 'Notes' 'App info')
             Wait-Call 'apps settings com.example.notes*'
-            Start-Sleep -Seconds 1
-            $box = Find-RowControl $window 'Notes' $types::ComboBox
+            Wait-AppsIdle $window
+            # The app's options are in its card, which is closed until somebody opens it.
+            Open-AppEntry $window 'Notes' 'Apps'
+            $box = Find-RowControl $window 'Notes' 'Window size when it opens'
             $box.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
             Start-Sleep -Seconds 1
             $items = $box.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($Auto::ControlTypeProperty, $types::ListItem)))
             if ($items.Count -lt 2) { throw "the start size list offers $($items.Count) sizes" }
             $items[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
             Wait-Call 'app-window com.example.notes*--start-size 412x915*'
-            Start-Sleep -Seconds 1
+            Wait-AppsIdle $window
+            # Turning Resizable off keeps the app's windows at one size.
             # Automation's toggle raises no Click, which is what the row listens to: the mouse.
-            $condition = New-Object System.Windows.Automation.AndCondition(
-              (New-Object System.Windows.Automation.PropertyCondition($Auto::HelpTextProperty, 'Notes')),
-              (New-Object System.Windows.Automation.PropertyCondition($Auto::IsTogglePatternAvailableProperty, $true)))
-            $switch = $window.FindFirst($Scope::Descendants, $condition)
-            if (-not $switch) { throw "the Notes row has no switch" }
+            $switch = Find-RowControl $window 'Notes' 'Resizable'
+            $on = $switch.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState
+            if ($on -ne [System.Windows.Automation.ToggleState]::On) { throw "the Notes row says its windows cannot be resized before anybody said so ($on)" }
             [Dsa.RowInput]::SetForegroundWindow([System.IntPtr]$window.Current.NativeWindowHandle) | Out-Null
-            $r = $switch.Current.BoundingRectangle
-            [Dsa.RowInput]::SetCursorPos([int]($r.Right - 20), [int]($r.Y + $r.Height / 2)) | Out-Null
+            $at = Wait-ClickPoint $window $switch 20
+            [Dsa.RowInput]::SetCursorPos([int]$at.X, [int]$at.Y) | Out-Null
             Start-Sleep -Milliseconds 300
             [Dsa.RowInput]::mouse_event(2, 0, 0, 0, [System.UIntPtr]::Zero)
             [Dsa.RowInput]::mouse_event(4, 0, 0, 0, [System.UIntPtr]::Zero)
             Wait-Call 'app-window com.example.notes*--fixed-size on*'
-            Start-Sleep -Seconds 1
+            Wait-AppsIdle $window
 
             # Uninstall asks first, then runs; an app that is part of Android cannot be removed.
             Set-Search $window ''
             Assert-RowsShown $window $AppsFixtureLabels
-            if ((Find-RowControl $window 'Settings' $types::Button 'Uninstall').Current.IsEnabled) { throw "an app that is part of Android offers to uninstall" }
-            Press (Find-RowControl $window 'Reader' $types::Button 'Uninstall')
+            if ((Find-RowControl $window 'Settings' 'Uninstall').Current.IsEnabled) { throw "an app that is part of Android offers to uninstall" }
+            Press (Find-RowControl $window 'Reader' 'Uninstall')
             $deadline = (Get-Date).AddSeconds(20)
             $confirm = $null
             $sameProcess = New-Object System.Windows.Automation.PropertyCondition($Auto::ProcessIdProperty, $app.Id)
@@ -1284,6 +1368,7 @@ jobs:
             if (-not $confirm) { throw "uninstalling asked nothing" }
             Press $confirm
             Wait-Call 'apps uninstall com.example.reader*'
+            Wait-AppsIdle $window
             Assert-RowsShown $window $AppsFixtureLabels
             Stop-Process -Id $app.Id -Force
             $app.WaitForExit(10000) | Out-Null
@@ -1338,7 +1423,7 @@ jobs:
           if (-not (Test-Path "$env:PROGRAM_DIR\dsa-wm.exe")) {
             throw "dsa-wm.exe is not installed in $env:PROGRAM_DIR"
           }
-          # The graphics renderer the window manager starts, beside it with gfxstream.
+          # The graphics renderer the window manager starts, beside it, with gfxstream linked in.
           if (-not (Test-Path "$env:PROGRAM_DIR\dsa-gfx.exe")) {
             throw "dsa-gfx.exe is not installed in $env:PROGRAM_DIR"
           }
@@ -1350,32 +1435,16 @@ jobs:
           if ($runVal -notmatch 'dsa-wm\.exe') {
             throw "DsaWindowManager Run value does not point to dsa-wm.exe: $runVal"
           }
-          $cmdKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015be-facb-11e6-bd58-64006a7986d3'
-          $pipeKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015bf-facb-11e6-bd58-64006a7986d3'
-          if (-not (Test-Path $cmdKey)) {
-            throw "Command stream GuestCommunicationServices key does not exist: $cmdKey"
-          }
-          $cmdName = (Get-ItemProperty $cmdKey).ElementName
-          Write-Host "Command stream ElementName: $cmdName"
-          if ($cmdName -ne 'Desktop Subsystem for Android Graphics Command Stream') {
-            throw "Command stream ElementName mismatch: $cmdName"
-          }
-          if (-not (Test-Path $pipeKey)) {
-            throw "Process pipe GuestCommunicationServices key does not exist: $pipeKey"
-          }
-          $pipeName = (Get-ItemProperty $pipeKey).ElementName
-          Write-Host "Process pipe ElementName: $pipeName"
-          if ($pipeName -ne 'Desktop Subsystem for Android Graphics Process Pipe') {
-            throw "Process pipe ElementName mismatch: $pipeName"
-          }          $audioKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015c0-facb-11e6-bd58-64006a7986d3'
-          if (-not (Test-Path $audioKey)) {
-            throw "Audio GuestCommunicationServices key does not exist: $audioKey"
-          }
-          $audioName = (Get-ItemProperty $audioKey).ElementName
-          Write-Host "Audio ElementName: $audioName"
-          if ($audioName -ne 'Desktop Subsystem for Android Audio') {
-            throw "Audio ElementName mismatch: $audioName"
-          }
+
+      # fr19: nothing is registered for the VM's Hyper-V sockets in the machine's registry,
+      # by the package or by the service it started; each VM's document says who may use each
+      # port.
+      - name: fr19_no_guest_communication_services_registration_after_install
+        run: |
+          $base = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices'
+          $ours = 5566, 5567, 5568, 5569, 5572, 5580, 5604, 5605 | ForEach-Object { '{0:x8}-facb-11e6-bd58-64006a7986d3' -f $_ }
+          $left = $ours | Where-Object { Test-Path "$base\$_" }
+          if ($left) { throw "DSA's service IDs are registered: $($left -join ', ')" }
 
       - name: nfr5_service_recovery_and_start_type
         run: |
@@ -1402,6 +1471,50 @@ jobs:
           }
           if (-not $restarted) { throw "DsaHost was not restarted after process termination" }
           Write-Host "DsaHost restarted successfully with new process ID $($newProc.Id)"
+
+      # nfr5: a service that reports itself stopped with an error comes back too, as on Linux
+      # (Restart=on-failure) and macOS (KeepAlive), and a stop someone asked for stays a stop.
+      # Without the configuration the service ends with its own error exit code, the same way
+      # any failure of its own ends it.
+      - name: nfr5_the_service_is_restarted_when_it_ends_with_an_error
+        run: |
+          $flag = sc.exe qfailureflag DsaHost | Out-String
+          Write-Host $flag
+          if ($flag -notmatch 'FAILURE_ACTIONS_ON_NONCRASH_FAILURES\s*:\s*TRUE') {
+            throw "DsaHost is restarted only when its process dies, not when it ends with an error"
+          }
+          Stop-Service DsaHost
+          (Get-Service DsaHost).WaitForStatus('Stopped', '00:01:00')
+          # Longer than the 5 seconds the failure actions wait before a restart.
+          Start-Sleep -Seconds 10
+          if ((Get-Service DsaHost).Status -ne 'Stopped') { throw "DsaHost came back after a stop someone asked for" }
+          $config = "$env:DATA_DIR\dsa-hostd.json"
+          $aside = "$env:DATA_DIR\dsa-hostd.json.aside"
+          Move-Item $config $aside
+          try {
+            sc.exe start DsaHost | Out-Host
+            $deadline = (Get-Date).AddSeconds(30)
+            $failed = $false
+            while ((Get-Date) -lt $deadline) {
+              $query = sc.exe query DsaHost | Out-String
+              if ($query -match 'STOPPED' -and $query -match 'SERVICE_EXIT_CODE\s*:\s*1\s') { $failed = $true; break }
+              Start-Sleep -Milliseconds 250
+            }
+            Write-Host $query
+            if (-not $failed) { throw "DsaHost without its configuration did not end with its error exit code" }
+          } finally {
+            Move-Item -Force $aside $config
+          }
+          $deadline = (Get-Date).AddSeconds(60)
+          while ((Get-Service DsaHost).Status -ne 'Running') {
+            if ((Get-Date) -gt $deadline) {
+              Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager' } -MaxEvents 10 -ErrorAction SilentlyContinue |
+                Format-List TimeCreated, Id, Message
+              throw "DsaHost stayed $((Get-Service DsaHost).Status) after it ended with an error"
+            }
+            Start-Sleep -Seconds 1
+          }
+          Write-Host "DsaHost was restarted after it ended with an error"
 
       - name: nfr5_standard_user_can_start_service_but_cannot_stop_it
         run: |
@@ -1545,6 +1658,10 @@ jobs:
           }
           function Invoke-Step([string] $what, [string] $log, [string[]] $arguments) {
             Write-Host "== $what"
+            # nfr5: as on a service an earlier package installed, which has no restart after
+            # an error exit; every one of these puts it back.
+            sc.exe failureflag DsaHost 0 | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "clearing the service's failure flag failed" }
             $p = Start-Process msiexec -Wait -PassThru -ArgumentList ($arguments + @('/qn', '/l*v', $log))
             if ($p.ExitCode -notin 0, 3010) {
               Select-String -Path $log -Pattern 'Error 27|Return value 3' | Select-Object -First 20 | ForEach-Object { $_.Line }
@@ -1568,6 +1685,11 @@ jobs:
             if ($entries.Count -ne 1) { throw "after $what $($entries.Count) entries are in the list of installed programs" }
             & "$env:PROGRAM_DIR\dsa.exe" status
             if ($LASTEXITCODE -ne 0) { throw "after $what dsa status failed" }
+            $flag = sc.exe qfailureflag DsaHost | Out-String
+            if ($flag -notmatch 'FAILURE_ACTIONS_ON_NONCRASH_FAILURES\s*:\s*TRUE') {
+              Write-Host $flag
+              throw "after $what the service is not restarted when it ends with an error"
+            }
             Write-Host "$what kept the service and the data"
           }
           function Build-Again {
@@ -1636,6 +1758,34 @@ jobs:
           $edited = Get-Content -Raw $configPath | ConvertFrom-Json
           $edited.update | Add-Member -NotePropertyName check_interval_hours -NotePropertyValue 48
           $edited | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM $configPath
+          # fr19: the Hyper-V socket registrations an earlier DSA left (the package's and the
+          # service's, under DSA's names) go with the upgrade. Another program's key under one
+          # of the same service IDs, and a service ID DSA never used, stay.
+          $gcs = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices'
+          $earlier = [ordered]@{
+            5566 = 'Desktop Subsystem for Android Graphics Command Stream'
+            5567 = 'Desktop Subsystem for Android Graphics Process Pipe'
+            5568 = 'Desktop Subsystem for Android Audio'
+            5569 = 'Desktop Subsystem for Android Video Decoding'
+            5572 = 'Desktop Subsystem for Android Camera'
+            5580 = 'Desktop Subsystem for Android Sensors'
+            5604 = 'Desktop Subsystem for Android KeyMint Root Key'
+          }
+          foreach ($entry in $earlier.GetEnumerator()) {
+            $key = "$gcs\{0:x8}-facb-11e6-bd58-64006a7986d3" -f $entry.Key
+            New-Item -Force $key | Out-Null
+            New-ItemProperty -Path $key -Name ElementName -Value $entry.Value -Force | Out-Null
+          }
+          $foreignSamePort = "$gcs\{0:x8}-facb-11e6-bd58-64006a7986d3" -f 5605
+          $foreignOtherPort = "$gcs\{0:x8}-facb-11e6-bd58-64006a7986d3" -f 5700
+          foreach ($key in $foreignSamePort, $foreignOtherPort) {
+            New-Item -Force $key | Out-Null
+            New-ItemProperty -Path $key -Name ElementName -Value 'Another Program' -Force | Out-Null
+          }
+          # nfr5: the service as an earlier package installed it, without a restart after an
+          # error exit. The upgrade must add it.
+          sc.exe failureflag DsaHost 0 | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "clearing the service's failure flag failed" }
           Copy-Item .scratch\update-staged\program.json, .scratch\update-staged\program.json.sig $env:MIRROR
           $out = & "$env:PROGRAM_DIR\dsa.exe" update --wait --timeout 600 2>&1
           $code = $LASTEXITCODE
@@ -1664,6 +1814,11 @@ jobs:
           if ($service.Status -ne 'Running') { throw "DsaHost is $($service.Status) after the update" }
           $log = Get-Content "$env:DATA_DIR\logs\dsa-hostd.log"
           if (-not ($log -match '^dsa-hostd 0\.0\.10:')) { throw "the service did not restart as 0.0.10" }
+          $flag = sc.exe qfailureflag DsaHost | Out-String
+          Write-Host $flag
+          if ($flag -notmatch 'FAILURE_ACTIONS_ON_NONCRASH_FAILURES\s*:\s*TRUE') {
+            throw "after the upgrade the service is not restarted when it ends with an error"
+          }
           # The upgrade stayed in the folders chosen at installation.
           $path = (Get-CimInstance Win32_Service -Filter "Name='DsaHost'").PathName
           Write-Host $path
@@ -1699,9 +1854,24 @@ jobs:
           foreach ($kept in 'apps\org.example\Example.exe', 'logs\dsa-wm.log', 'monitors.txt', 'start-menu.json') {
             if (-not (Test-Path "$userRoot\$kept")) { throw "the upgrade removed $kept from the user's folder" }
           }
+          $left = $earlier.Keys | ForEach-Object { "$gcs\{0:x8}-facb-11e6-bd58-64006a7986d3" -f $_ } | Where-Object { Test-Path $_ }
+          if ($left) { throw "the upgrade left DSA's Hyper-V socket registrations: $($left -join ', ')" }
+          foreach ($key in $foreignSamePort, $foreignOtherPort) {
+            if (-not (Test-Path $key)) { throw "the upgrade removed another program's registration $key" }
+            Remove-Item -Force $key
+          }
           # The switch files turned the traces on; the rest of the run does not need them.
           & "$env:PROGRAM_DIR\dsa.exe" settings set input-trace off | Out-Null
           & "$env:PROGRAM_DIR\dsa.exe" settings set resize-trace off | Out-Null
+
+      # The update put new executables in place, and the installer made their native images
+      # again: NGen knows each at the version installed now.
+      - name: fr17_native_images_are_made_again_for_the_updated_apps
+        run: |
+          . .github/scripts/installer/native-images.ps1
+          foreach ($app in 'DsaSettings', 'DsaApkInstaller') {
+            Assert-NativeImage "$env:PROGRAM_DIR\settings\$app.exe"
+          }
 
       - name: Uninstall
         run: |
@@ -1725,9 +1895,14 @@ jobs:
           $filesShortcut = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\DSA Files.lnk"
           if (Test-Path $filesShortcut) { throw "the upgrade left the DSA Files Start menu shortcut" }
           Set-Content $filesShortcut 'left by an earlier version'
+          # fr19: a Hyper-V socket registration an earlier DSA made goes with the uninstall too.
+          $gcsKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015e5-facb-11e6-bd58-64006a7986d3'
+          New-Item -Force $gcsKey | Out-Null
+          New-ItemProperty -Path $gcsKey -Name ElementName -Value 'Desktop Subsystem for Android DNS' -Force | Out-Null
           $p = Start-Process 'dsa\target\installer\setup-test-0.0.10.exe' -Wait -PassThru -ArgumentList '/uninstall', '/quiet', '/log', 'uninstall.log'
           if ($p.ExitCode -ne 0) { Get-ChildItem uninstall*.log | ForEach-Object { Get-Content $_ -Tail 80 }; throw "uninstall failed ($($p.ExitCode))" }
           if (Test-Path $filesShortcut) { throw "uninstalling left the DSA Files Start menu shortcut" }
+          if (Test-Path $gcsKey) { throw "uninstalling left DSA's Hyper-V socket registration $gcsKey" }
           if (Get-Service DsaHost -ErrorAction SilentlyContinue) { throw "the service is still there" }
           if (Test-Path "$env:PROGRAM_DIR\dsa.exe") { throw "the program is still there" }
           if (Test-Path "$env:PROGRAM_DIR\dsa-wm.exe") { throw "dsa-wm.exe is still there" }
@@ -1762,16 +1937,19 @@ jobs:
           if ($runVal) {
             throw "DsaWindowManager Run value is still present after uninstall: $runVal"
           }
-          $cmdKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015be-facb-11e6-bd58-64006a7986d3'
-          $pipeKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015bf-facb-11e6-bd58-64006a7986d3'
-          if (Test-Path $cmdKey) {
-            throw "Command stream GuestCommunicationServices key is still present after uninstall"
-          }
-          if (Test-Path $pipeKey) {
-            throw "Process pipe GuestCommunicationServices key is still present after uninstall"
-          }          $audioKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015c0-facb-11e6-bd58-64006a7986d3'
-          if (Test-Path $audioKey) {
-            throw "Audio GuestCommunicationServices key is still present after uninstall"
+          $base = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices'
+          $ours = 5566, 5567, 5568, 5569, 5572, 5580, 5604, 5605 | ForEach-Object { '{0:x8}-facb-11e6-bd58-64006a7986d3' -f $_ }
+          $left = $ours | Where-Object { Test-Path "$base\$_" }
+          if ($left) { throw "DSA's service IDs are still registered after uninstall: $($left -join ', ')" }
+
+      # Removing DSA removed the apps' native images with their files.
+      - name: fr17_native_images_are_removed_on_uninstall
+        run: |
+          . .github/scripts/installer/native-images.ps1
+          foreach ($app in 'DsaSettings', 'DsaApkInstaller') {
+            $image = Get-NativeImage $app
+            Write-Host $image.Text
+            if ($image.Known) { throw "$app still has a native image after uninstall" }
           }
 
       # A program file left from another version, or changed by hand after it was installed,
@@ -1797,7 +1975,7 @@ jobs:
           }
           Copy-Item dsa\target\installer\settings-app\DsaSettings.exe "$program\settings\DsaSettings.exe"
           Copy-Item dsa\target\installer\settings-app\DsaApkInstaller.exe "$program\settings\DsaApkInstaller.exe"
-          foreach ($name in 'gfxstream_backend.dll', 'NOTICE.txt', 'licenses\NOTICE.txt', 'licenses\gfxstream.txt', "vm\$env:KERNEL_NAME") {
+          foreach ($name in 'NOTICE.txt', 'licenses\NOTICE.txt', 'licenses\gfxstream.txt', "vm\$env:KERNEL_NAME") {
             Set-Content "$program\$name" 'a stale copy' -NoNewline
           }
           Get-ChildItem -Recurse -File $program | ForEach-Object { $_.LastWriteTime = (Get-Date).AddDays(1) }
@@ -1841,6 +2019,12 @@ jobs:
           # whose "o" keeps files of an equal version.
           $applied = Select-String -Path bundle-install.log -Pattern 'Applying execute package: DsaPackage' | Select-Object -First 1
           if (-not $applied) { throw "bundle-install.log does not say how the package was run" }
+          # The arm64 setup.exe read .NET Framework's version on this ARM64 runner (which has
+          # 4.8.1) and went on; the x64 one never reads it.
+          $netfx = Select-String -Path bundle-install.log -SimpleMatch -Pattern 'is 4.8.1 or later, as the ARM64 package needs' | Select-Object -First 1
+          if ($env:DSA_ARCH -eq 'arm64' -and -not $netfx) { throw "the arm64 setup.exe did not check .NET Framework 4.8.1" }
+          if ($env:DSA_ARCH -ne 'arm64' -and $netfx) { throw "the x64 setup.exe checked .NET Framework 4.8.1: $($netfx.Line)" }
+          if (Select-String -Path bundle-install.log -SimpleMatch -Pattern 'stopped before changing anything' -Quiet) { throw "setup.exe stopped for .NET Framework 4.8.1 on a runner that has it" }
           if ($applied.Line -notmatch 'REINSTALLMODE="[b-z]*a[b-z]*"') { throw "setup.exe ran the package without the a of REINSTALLMODE: $($applied.Line)" }
           $service = Get-Service DsaHost
           if ($service.Status -ne 'Running') { throw "DsaHost is $($service.Status)" }
@@ -1892,7 +2076,7 @@ jobs:
             Wait-SetupControl ProgressBar -Seconds 30 | Out-Null
             Save-SetupScreen "$PWD\screens\light-progress.png"
           } catch { Write-Host "no picture of the progress screen: $_" }
-          Wait-SetupControl DoneButton -Seconds 300 | Out-Null
+          Wait-SetupInstalled -Seconds 300
           Save-SetupScreen "$PWD\screens\light-done.png"
           $title = Get-SetupText ResultTitle
           if ($title -ne 'Installed') { throw "setup.exe ended on '$title'" }
@@ -1951,6 +2135,7 @@ jobs:
   # setup.exe both say no, and nothing is left behind.
   arm64-on-x64:
     needs: approval
+    if: inputs.part != 'real'
     name: fr27_the_arm64_package_installs_only_on_arm64_windows (windows, 2025)
     runs-on: windows-2025
     timeout-minutes: 40
@@ -2035,13 +2220,14 @@ jobs:
   # program-arm64.json, so an ARM64 PC is never offered an x64 image or setup file.
   real-installer:
     needs: approval
+    if: inputs.part != 'install'
     name: Build the real installer (windows, ${{ matrix.runner }}, ${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: windows-2025, arch: x64, kernel: bzImage, gfxstream: host-gfxstream-windows, lists: "" }
-          - { runner: windows-11-arm, arch: arm64, kernel: Image, gfxstream: host-gfxstream-windows-arm64, lists: "-arm64" }
+          - { runner: windows-2025, arch: x64, kernel: bzImage, gfxstream: host-gfxstream-windows, renderer_job: "Build the host graphics renderer (windows, x64)", lists: "" }
+          - { runner: windows-11-arm, arch: arm64, kernel: Image, gfxstream: host-gfxstream-windows-arm64, renderer_job: "Build the host graphics renderer (windows, ARM64)", lists: "-arm64" }
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -2095,16 +2281,29 @@ jobs:
           dotnet tool install --global wix --version 5.0.2
           wix extension add -g WixToolset.Util.wixext/5.0.2
 
-      - name: Take the graphics library from the newest graphics build
+      # The renderer's static library, which dsa-gfx.exe links: from a Graphics test run of this
+      # commit's renderer sources, never merely the newest
+      # (.github/scripts/graphics/find-renderer-run.sh says why).
+      - name: Find the graphics renderer built from this commit's renderer sources
+        shell: bash
+        env:
+          RENDERER_JOB: ${{ matrix.renderer_job }}
         run: |
-          $run = gh run list --repo $env:REPO --workflow test-graphics.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId'
-          if (-not $run) { throw "no graphics build has succeeded, so there is no gfxstream_backend.dll to package" }
-          gh run download $run --repo $env:REPO --name $env:GFXSTREAM_ARTIFACT --dir .scratch\host-gfxstream
-          if ($LASTEXITCODE -ne 0) { throw "downloading $env:GFXSTREAM_ARTIFACT from run $run failed" }
-          $dll = Get-ChildItem -Recurse -File .scratch\host-gfxstream -Filter gfxstream_backend.dll | Select-Object -First 1
-          if (-not $dll -or $dll.Length -eq 0) { throw "run $run has no usable gfxstream_backend.dll" }
-          Write-Host "gfxstream_backend.dll from graphics run $run ($($dll.Length) bytes)"
-          "GFXSTREAM_DLL=$($dll.FullName)" >> $env:GITHUB_ENV
+          found="$(.github/scripts/graphics/find-renderer-run.sh "$REPO" "$GFXSTREAM_ARTIFACT" "$RENDERER_JOB")"
+          read -r run artifact <<< "$found"
+          echo "RENDERER_RUN=$run" >> "$GITHUB_ENV"
+          echo "RENDERER_ARTIFACT=$artifact" >> "$GITHUB_ENV"
+
+      - name: Take the graphics renderer
+        run: |
+          $run = $env:RENDERER_RUN
+          New-Item -ItemType Directory -Force .scratch\host-gfxstream | Out-Null
+          Invoke-WebRequest -Uri "https://api.github.com/repos/$env:REPO/actions/artifacts/$env:RENDERER_ARTIFACT/zip" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -OutFile .scratch\host-gfxstream.zip
+          Expand-Archive -Force .scratch\host-gfxstream.zip .scratch\host-gfxstream
+          $lib = Get-ChildItem -Recurse -File .scratch\host-gfxstream -Filter dsa_gfx_backend.lib | Select-Object -First 1
+          if (-not $lib -or $lib.Length -eq 0) { throw "run $run has no usable dsa_gfx_backend.lib" }
+          Write-Host "dsa_gfx_backend.lib from graphics run $run ($($lib.Length) bytes)"
+          "GFXSTREAM_LIB_DIR=$($lib.DirectoryName)" >> $env:GITHUB_ENV
 
       - name: Take the kernel and the trust key from the published images
         env:
@@ -2166,7 +2365,7 @@ jobs:
       - name: Build the real package and setup.exe
         run: >
           dsa/host/platform/windows/installer/build.ps1 -Version $env:REAL_VERSION -Arch $env:DSA_ARCH
-          -Kernel $env:KERNEL -GfxstreamBackend $env:GFXSTREAM_DLL -AndroidMajor $env:ANDROID_MAJOR
+          -Kernel $env:KERNEL -GfxstreamBackend $env:GFXSTREAM_LIB_DIR -AndroidMajor $env:ANDROID_MAJOR
           -ListUrl "https://github.com/$env:PUBLISHED_REPO/releases/download/images/images$env:LISTS.json"
           -TrustedKey $env:PUBLIC_KEY
           -ProgramListUrl "https://github.com/$env:PUBLISHED_REPO/releases/download/images/program$env:LISTS.json"
@@ -2188,8 +2387,10 @@ jobs:
           if ($name -cne 'Desktop Subsystem for Android') { throw "the real package is named '$name'" }
           $p = Start-Process msiexec -Wait -PassThru -ArgumentList '/a', "`"$msi`"", '/qn', "TARGETDIR=`"$PWD\real-admin`""
           if ($p.ExitCode -ne 0) { throw "taking the files out of the package failed ($($p.ExitCode))" }
-          $dll = Get-ChildItem -Recurse -File real-admin -Filter gfxstream_backend.dll | Select-Object -First 1
-          if ((Get-FileHash $dll.FullName).Hash -ne (Get-FileHash $env:GFXSTREAM_DLL).Hash) { throw "the package's gfxstream_backend.dll is not the graphics build's" }
+          # dsa-gfx.exe holds the renderer and imports no gfxstream library, and no library is
+          # installed beside it.
+          python -I dsa/graphics/host/check_packaged_renderer.py real-admin
+          if ($LASTEXITCODE -ne 0) { throw "the real package carries a gfxstream library, or its dsa-gfx.exe does not hold the renderer" }
           $kernel = Get-ChildItem -Recurse -File real-admin -Filter $env:KERNEL_NAME | Select-Object -First 1
           if ((Get-FileHash $kernel.FullName).Hash -ne (Get-FileHash $env:KERNEL).Hash) { throw "the package's kernel is not the published one" }
           if (Get-ChildItem -Recurse -File real-admin -Filter *.vhdx) { throw "the real package carries a disk" }

@@ -943,8 +943,8 @@ mod tests {
         // A record from before this field reads as one without it.
         let recorded = r#"{"variant":"core","version":"20261001","android_version":"16.0",
             "sdk":36,"arch":"x86_64","file":"LiteGapps-core-x86_64-16.0-20261001-official.zip",
-            "source":"https://example.com/x.zip","md5":"ea9945a6d63849fa9e51782edfe613a4",
-            "image_format":2}"#;
+            "source":"https://example.com/LiteGapps-core-x86_64-16.0-20261001-official.zip",
+            "md5":"ea9945a6d63849fa9e51782edfe613a4","image_format":2}"#;
         let old: GappsPackage = serde_json::from_str(recorded).unwrap();
         assert_eq!(old, before_services());
         let written = serde_json::to_string(&package()).unwrap();
@@ -1285,22 +1285,29 @@ mod tests {
             let dir = scratch(&format!("install-{sdk}"));
             let served = Arc::new(Served::default());
             let zip = package::fixture::sample_for("x86_64", sdk);
-            let services_zip = package::fixture::sample_for("x86_64", 37);
+            // Android 16 also takes the Android 17 build, for Google Play services. On Android
+            // 17 that build is the guest's own, at the same address.
+            let services_url = (sdk == 36).then(|| {
+                let services_zip = package::fixture::sample_for("x86_64", 37);
+                serve(&served, "x86_64", 37, &services_zip)
+            });
             let url = serve(&served, "x86_64", sdk, &zip);
-            let services_url = serve(&served, "x86_64", 37, &services_zip);
             let source = source_in(&served, &dir);
             let user = "uid:1000";
             let target = Target::for_guest(sdk, "x86_64").unwrap();
             let prepared = source.prepare(user, &target, &mut |_| {}).unwrap();
             assert_eq!(prepared.package.sdk, sdk);
             // Each build was downloaded once and is gone as soon as the image is made, before
-            // the image is even sent: only the image waits in the work folder.
-            assert_eq!(served.asked(&url), 1);
-            assert_eq!(
-                served.asked(&services_url),
-                usize::from(sdk == 36),
-                "the Android 17 build is downloaded only for Android 16"
-            );
+            // the image is even sent: only the image waits in the work folder. On Android 17
+            // the build is not downloaded a second time for Google Play services.
+            assert_eq!(served.asked(&url), 1, "API level {sdk}");
+            if let Some(services_url) = services_url {
+                assert_eq!(
+                    served.asked(&services_url),
+                    1,
+                    "the Android 17 build is downloaded for Android 16"
+                );
+            }
             assert_eq!(files_under(&dir), image_only(user), "API level {sdk}");
             drop(prepared);
             assert_eq!(files_under(&dir), Vec::<String>::new(), "API level {sdk}");
@@ -1318,8 +1325,13 @@ mod tests {
         serve(&served, "x86_64", 37, &services_zip);
         let source = source_in(&served, &dir);
         let user = "uid:1000";
-        let installed = source.prepare(user, &X86_36, &mut |_| {}).unwrap();
-        let installed = installed.package.clone();
+        // The install's image goes with the `Prepared` that holds it, at the end of this
+        // statement: shadowing it with its package would keep it alive to the end of the test.
+        let installed = source
+            .prepare(user, &X86_36, &mut |_| {})
+            .unwrap()
+            .package
+            .clone();
         assert_eq!(files_under(&dir), Vec::<String>::new());
 
         // LiteGapps has published newer builds since: making the image again (a new format, a
@@ -1371,9 +1383,10 @@ mod tests {
         drop(again);
         assert_eq!(files_under(&dir), Vec::<String>::new());
 
-        // On Android 17 only the build for it is downloaded, and no second source recorded.
+        // On Android 17 only the build for it is downloaded, and no second source recorded. It
+        // is a newer one again, at an address not asked for before, so the count is its own.
         let android17 = package::fixture::sample_for("x86_64", 37);
-        let url17 = serve(&served, "x86_64", 37, &android17);
+        let url17 = serve_dated(&served, "x86_64", 37, &android17, "2026-12-01");
         let target17 = Target::for_guest(37, "x86_64").unwrap();
         let rebuilt = source.rebuild(user, &target17).unwrap();
         assert_eq!(served.asked(&url17), 1);

@@ -7,7 +7,7 @@
 //! and hands every change on as a [`TaskEvent`], so a compositor that connects late starts
 //! from the tasks that exist now rather than from nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::native_abi::NativeLibraries;
@@ -90,6 +90,10 @@ pub struct Task {
     /// the task started: the guest gives it no top inset to handle, and the window paints
     /// its band itself.
     pub below_title_bar: bool,
+    /// Whether the task's app has the title bar contract forced on it, as the guest settled it
+    /// when the task started: the app draws in the band although it never asked, and cannot
+    /// know where an icon cell would be, so the window draws none.
+    pub title_bar_contract_forced: bool,
 }
 
 /// An app overlay window: a window an app adds over other apps with Android's "display over
@@ -337,6 +341,18 @@ pub struct PinShortcutRequest {
     pub shortcut: AppShortcut,
 }
 
+/// The task of `package` that input meant for the app as a whole goes to (`dsa tap`,
+/// `dsa key`): the one that holds the input focus in the guest, else the newest, whose ID is
+/// the highest. `None` when the app has no task.
+pub fn app_task<'a>(tasks: impl IntoIterator<Item = &'a Task>, package: &str) -> Option<&'a Task> {
+    let tasks: Vec<&Task> = tasks
+        .into_iter()
+        .filter(|task| task.package_name == package)
+        .collect();
+    let newest = tasks.iter().copied().max_by_key(|task| task.task_id);
+    tasks.iter().copied().find(|task| task.focused).or(newest)
+}
+
 /// The name an app goes by: its label without the spaces around it, or its package when it has
 /// none.
 pub fn app_name<'a>(label: &'a str, package: &'a str) -> &'a str {
@@ -400,6 +416,21 @@ pub enum TaskEvent {
     /// An app asks for one of its shortcuts on the desktop. Like the cursor it is passed on as
     /// it comes and is not part of the tasks a late watcher starts from.
     PinShortcut(PinShortcutRequest),
+    /// A view of the task's app holds pointer capture now (`captured`), or no longer does. The
+    /// task's window holds the pointer for it while it is the active window. A task holding it
+    /// is part of the tasks a late watcher starts from, so a window manager that starts again
+    /// knows it.
+    PointerCapture { task_id: i32, captured: bool },
+    /// Keys `dsa key` presses in the task's window, or releases: the window runs them through
+    /// its app's key map as the keyboard's keys. Passed on as it comes, and not part of the
+    /// tasks a late watcher starts from.
+    WindowKeys(crate::keys::WindowKeys),
+    /// The app was asked to open (`dsa launch`, the APK Installer, a shortcut). Android brings
+    /// a task the app has forward rather than starting one, which no other event says, so the
+    /// window manager hears this to open a window of the app's that never showed. Like the
+    /// cursor it is passed on as it comes and is not part of the tasks a late watcher starts
+    /// from.
+    Launched { package_name: String },
 }
 
 impl TaskEvent {
@@ -410,8 +441,13 @@ impl TaskEvent {
             TaskEvent::Removed { task_id }
             | TaskEvent::Frames { task_id, .. }
             | TaskEvent::ImeCursor { task_id, .. }
-            | TaskEvent::ImeEditor { task_id, .. } => Some(*task_id),
-            TaskEvent::App(_) | TaskEvent::Installed(_) | TaskEvent::PinShortcut(_) => None,
+            | TaskEvent::ImeEditor { task_id, .. }
+            | TaskEvent::PointerCapture { task_id, .. } => Some(*task_id),
+            TaskEvent::WindowKeys(keys) => Some(keys.task_id),
+            TaskEvent::App(_)
+            | TaskEvent::Installed(_)
+            | TaskEvent::PinShortcut(_)
+            | TaskEvent::Launched { .. } => None,
         }
     }
 }
@@ -424,6 +460,19 @@ pub struct TaskWatch {
     pub events: crate::queue::Receiver<TaskEvent>,
 }
 
+/// The title bar band a task window shows at one density, in that density's pixels: its
+/// height, how far the icon's cell reaches in from its left end and the caption buttons from
+/// its right end, and its height while the task's app draws its own title bar
+/// ([`TaskRequest::CaptionGeometry`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DensityCaption {
+    pub density_dpi: u32,
+    pub height: u32,
+    pub start_width: u32,
+    pub end_width: u32,
+    pub app_drawn_height: u32,
+}
+
 /// What the host asks of the guest about its tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskRequest {
@@ -433,11 +482,25 @@ pub enum TaskRequest {
     /// With it, the apps that keep their focus while another app's window has it
     /// (`keep_focus`, "keep game focus"): while a task of one of them stays visible, Android
     /// does not tell its app that it lost the focus. That list replaces the one before too,
-    /// and counts at once.
+    /// and counts at once. And the apps that draw in the title bar (`title_bar_contract`):
+    /// a task of one of them is treated as if its app had asked for a transparent caption bar
+    /// background, gets no top inset, and has its windows find their controls in the band
+    /// themselves. That list counts when a task starts, as the first does. And the
+    /// apps that draw in the title bar by Android's desktop caption contract themselves
+    /// (`desktop_caption`): a task of one of them gets the caption bar inset of Android's own
+    /// desktop windows, with the host's icon cell and caption buttons as its bounding
+    /// rectangles and no status bar inset, so the app finds room in the title bar and asks for
+    /// the transparent caption itself. That list counts when a task starts too.
     CaptionCompat {
         below_title_bar: Vec<String>,
         keep_focus: Vec<String>,
+        title_bar_contract: Vec<String>,
+        desktop_caption: Vec<String>,
     },
+    /// The title bar band the task windows draw at each density a task can draw at on the
+    /// host's monitors, in that density's pixels, so the guest gives a task its band before
+    /// its window opens and says it. The list replaces the one before.
+    CaptionGeometry { bands: Vec<DensityCaption> },
     /// The user closed the task's window; the agent ends the task.
     Close { task_id: i32 },
     /// Start the app's launcher activity as a new task in its own window.
@@ -478,16 +541,37 @@ pub enum TaskRequest {
     /// task gets a top system bar inset of that height. 0 removes it. `start_width` and
     /// `end_width` are how far the window's icon and its caption buttons reach into the band
     /// from its left and right ends, which an app drawing its own title bar keeps clear.
+    /// `app_drawn_height` is the band's height while the task's app draws its own title bar,
+    /// which the guest gives such a task instead of `height`.
     SetCaption {
         task_id: i32,
         height: u32,
         start_width: u32,
         end_width: u32,
+        app_drawn_height: u32,
     },
     /// Where the task's window shows a clear full screen request of its app: with
     /// `in_window`, a task that leaves freeform for fullscreen is put back in freeform at the
     /// bounds it had, so its window keeps its size; without it, the task fills the screen.
     SetFullScreen { task_id: i32, in_window: bool },
+    /// The size the task returns to when the activity on top of it now finishes, in the
+    /// guest's pixels, so that the activity below comes back at the size it had and is not
+    /// relaunched; 0 by 0 takes it away. Only a task's latest one counts.
+    SetReturnSize {
+        task_id: i32,
+        width: u32,
+        height: u32,
+    },
+    /// The size the task takes when an activity that declares a fixed orientation its size does
+    /// not have starts on top of it, in the guest's pixels: its window's client area turned on
+    /// its side. The guest gives it to the task before the activity is first laid out, so the
+    /// activity is not relaunched when the window turns; 0 by 0 while the window may not turn.
+    /// Only a task's latest one counts.
+    SetTurnSize {
+        task_id: i32,
+        width: u32,
+        height: u32,
+    },
     /// Whether any task window is shown: open and not minimized. Once none has been shown for
     /// a while the guest's screen goes off and the guest goes into Doze; it wakes as soon as
     /// a window is shown again.
@@ -510,6 +594,13 @@ pub enum TaskRequest {
     /// the guest presents once and sends the task's current frame even when nothing in it
     /// changed, so a still app's window shows it at once.
     RequestFrame { task_id: i32 },
+    /// The window manager's answer to a press of `dsa key` (a [`TaskEvent::WindowKeys`] going
+    /// down): how the window took the keys, or that no window shows the task. It goes to the
+    /// service, which passes it to the press that waits for it; Android never sees it.
+    AnswerKeys {
+        press_id: u64,
+        outcome: crate::keys::KeysOutcome,
+    },
 }
 
 impl TaskRequest {
@@ -517,12 +608,33 @@ impl TaskRequest {
     pub fn describe(&self) -> String {
         match self {
             TaskRequest::Close { task_id } => format!("end task {task_id}"),
+            TaskRequest::CaptionGeometry { bands } => format!(
+                "the title bar is {}",
+                bands
+                    .iter()
+                    .map(|band| format!(
+                        "{} pixels high ({} where the app draws it) at {} dpi, its icon {} and \
+                         its buttons {} in",
+                        band.height,
+                        band.app_drawn_height,
+                        band.density_dpi,
+                        band.start_width,
+                        band.end_width
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,
+                title_bar_contract,
+                desktop_caption,
             } => format!(
-                "start the tasks of {} apps below the title bar, and keep the focus of {} apps",
+                "start the tasks of {} apps below the title bar, let {} apps draw in the title \
+                 bar, give {} apps the desktop caption insets, and keep the focus of {} apps",
                 below_title_bar.len(),
+                title_bar_contract.len(),
+                desktop_caption.len(),
                 keep_focus.len()
             ),
             TaskRequest::Launch { package_name } => format!("launch {package_name}"),
@@ -568,8 +680,14 @@ impl TaskRequest {
                 density_dpi,
             } => format!("draw overlay {overlay_id} at {density_dpi} dpi"),
             TaskRequest::SetCaption {
-                task_id, height, ..
-            } => format!("give task {task_id} a title bar inset of {height} pixels"),
+                task_id,
+                height,
+                app_drawn_height,
+                ..
+            } => format!(
+                "give task {task_id} a title bar inset of {height} pixels, {app_drawn_height} \
+                 where its app draws the title bar"
+            ),
             TaskRequest::SetFullScreen {
                 task_id,
                 in_window: true,
@@ -578,6 +696,31 @@ impl TaskRequest {
                 task_id,
                 in_window: false,
             } => format!("let task {task_id} fill the screen when it asks for full screen"),
+            TaskRequest::SetReturnSize {
+                task_id,
+                width: 0,
+                height: 0,
+            } => format!("give task {task_id} no size to return to"),
+            TaskRequest::SetReturnSize {
+                task_id,
+                width,
+                height,
+            } => format!(
+                "return task {task_id} to {width}x{height} when the activity on top of it finishes"
+            ),
+            TaskRequest::SetTurnSize {
+                task_id,
+                width: 0,
+                height: 0,
+            } => format!("give task {task_id} no size to turn to"),
+            TaskRequest::SetTurnSize {
+                task_id,
+                width,
+                height,
+            } => format!(
+                "turn task {task_id} to {width}x{height} when an activity of the other \
+                 orientation starts on it"
+            ),
             TaskRequest::WindowsShown { shown: true } => "wake for a shown window".into(),
             TaskRequest::WindowsShown { shown: false } => {
                 "let the screen go off with no window shown".into()
@@ -602,6 +745,9 @@ impl TaskRequest {
             } => format!("decline the shortcut of request {request_id}"),
             TaskRequest::RequestFrame { task_id } => {
                 format!("send the current frame of task {task_id}")
+            }
+            TaskRequest::AnswerKeys { press_id, outcome } => {
+                format!("answer key press {press_id}: {outcome:?}")
             }
         }
     }
@@ -651,9 +797,18 @@ pub fn coalesce(requests: Vec<TaskRequest>) -> Vec<TaskRequest> {
                     TaskRequest::SetFullScreen { task_id: a, .. },
                     TaskRequest::SetFullScreen { task_id: b, .. },
                 ) => a == b,
+                (
+                    TaskRequest::SetReturnSize { task_id: a, .. },
+                    TaskRequest::SetReturnSize { task_id: b, .. },
+                ) => a == b,
+                (
+                    TaskRequest::SetTurnSize { task_id: a, .. },
+                    TaskRequest::SetTurnSize { task_id: b, .. },
+                ) => a == b,
                 (TaskRequest::WindowsShown { .. }, TaskRequest::WindowsShown { .. }) => true,
                 (TaskRequest::TasksShown { .. }, TaskRequest::TasksShown { .. }) => true,
                 (TaskRequest::CaptionCompat { .. }, TaskRequest::CaptionCompat { .. }) => true,
+                (TaskRequest::CaptionGeometry { .. }, TaskRequest::CaptionGeometry { .. }) => true,
                 (
                     TaskRequest::RequestFrame { task_id: a },
                     TaskRequest::RequestFrame { task_id: b },
@@ -798,6 +953,8 @@ pub struct TaskTable {
     /// The editor last focused in each task, so a description that did not change is not
     /// passed on again.
     editors: BTreeMap<i32, crate::ime::ImeEditor>,
+    /// The tasks a view of whose app holds pointer capture.
+    captures: BTreeSet<i32>,
     /// The apps installed in the guest that a launcher lists, once the guest has said which.
     /// They stay while the guest is stopped, because its apps stay installed.
     installed: Option<Vec<AppInfo>>,
@@ -833,6 +990,7 @@ impl TaskTable {
                 let had_frames = self.frames.remove(task_id).is_some();
                 self.cursors.remove(task_id);
                 self.editors.remove(task_id);
+                self.captures.remove(task_id);
                 if let Some(task) = &removed {
                     let package = &task.package_name;
                     if !self.tasks.values().any(|t| &t.package_name == package) {
@@ -889,6 +1047,17 @@ impl TaskTable {
                 self.editors.insert(*task_id, editor.clone());
                 true
             }
+            TaskEvent::PointerCapture { task_id, captured } => {
+                // Only for a task there is a window of; a task holds it or not.
+                if !self.knows(*task_id) {
+                    return false;
+                }
+                if *captured {
+                    self.captures.insert(*task_id)
+                } else {
+                    self.captures.remove(task_id)
+                }
+            }
             TaskEvent::Installed(apps) => {
                 let list = installed_list(apps);
                 if self.installed.as_ref() == Some(&list) {
@@ -899,6 +1068,12 @@ impl TaskTable {
             }
             // Passed on as it comes; nothing of it is kept.
             TaskEvent::PinShortcut(request) => !request.package_name.is_empty(),
+            // Passed on as it comes, for a task the guest has; nothing of it is kept.
+            TaskEvent::WindowKeys(keys) => {
+                self.tasks.contains_key(&keys.task_id) && !keys.key_codes.is_empty()
+            }
+            // Passed on as it comes; nothing of it is kept.
+            TaskEvent::Launched { package_name } => !package_name.is_empty(),
         }
     }
 
@@ -1050,7 +1225,8 @@ impl TaskTable {
     }
 
     /// The events that bring an empty table to this one: the installed apps when they are
-    /// known, then every app, then every task, then every pairing of a task with its display.
+    /// known, then every app, then every task, then every pairing of a task with its display,
+    /// then every task that holds pointer capture.
     pub fn snapshot(&self) -> Vec<TaskEvent> {
         let installed = self.installed.clone().map(TaskEvent::Installed);
         let apps = installed
@@ -1064,7 +1240,14 @@ impl TaskTable {
                 task_id: *task_id,
                 display_id: *display_id,
             });
-        apps.chain(tasks).chain(frames).collect()
+        let captures = self
+            .captures
+            .iter()
+            .map(|task_id| TaskEvent::PointerCapture {
+                task_id: *task_id,
+                captured: true,
+            });
+        apps.chain(tasks).chain(frames).chain(captures).collect()
     }
 
     /// Forgets every task, and returns the removals that say so. The installed apps stay:
@@ -1083,6 +1266,7 @@ impl TaskTable {
         self.kept_frames.clear();
         self.apps.clear();
         self.cursors.clear();
+        self.captures.clear();
         ids.into_iter()
             .map(|task_id| TaskEvent::Removed { task_id })
             .collect()
@@ -1252,6 +1436,7 @@ mod tests {
             height,
             start_width: 0,
             end_width: 0,
+            app_drawn_height: 69,
         };
         let requests = vec![
             caption(1, 31),
@@ -1265,7 +1450,7 @@ mod tests {
         );
         assert_eq!(
             caption(3, 62).describe(),
-            "give task 3 a title bar inset of 62 pixels"
+            "give task 3 a title bar inset of 62 pixels, 69 where its app draws the title bar"
         );
     }
 
@@ -1584,6 +1769,62 @@ mod tests {
         table.apply(&TaskEvent::Removed { task_id: 7 });
         table.apply(&TaskEvent::Updated(task(7, "Notes")));
         assert!(table.apply(&cursor(6)), "a new task's cursor is news");
+    }
+
+    #[test]
+    fn fr44_dsa_key_goes_to_the_apps_focused_task_else_its_newest() {
+        let mut other = task(3, "Other");
+        other.package_name = "com.example.other".into();
+        let tasks = vec![task(5, "Old"), task(9, "New"), other];
+        assert_eq!(app_task(&tasks, "com.example").map(|t| t.task_id), Some(9));
+        let mut focused = tasks.clone();
+        focused[0].focused = true;
+        assert_eq!(
+            app_task(&focused, "com.example").map(|t| t.task_id),
+            Some(5)
+        );
+        assert!(app_task(&tasks, "com.example.none").is_none());
+    }
+
+    #[test]
+    fn fr44_window_keys_pass_on_for_a_task_and_are_never_kept() {
+        let mut table = TaskTable::new();
+        let keys = TaskEvent::WindowKeys(crate::keys::WindowKeys {
+            task_id: 7,
+            key_codes: vec![crate::keys::keycode::SPACE],
+            down: true,
+            press_id: 1,
+        });
+        assert!(!table.apply(&keys), "no such task");
+        table.apply(&TaskEvent::Updated(task(7, "Game")));
+        assert!(table.apply(&keys));
+        assert!(table.apply(&keys), "each press is passed on");
+        assert_eq!(table.snapshot(), vec![TaskEvent::Updated(task(7, "Game"))]);
+    }
+
+    #[test]
+    fn fr5_pointer_capture_is_kept_for_a_late_watcher_until_it_ends() {
+        let mut table = TaskTable::new();
+        let capture = |captured| TaskEvent::PointerCapture {
+            task_id: 7,
+            captured,
+        };
+        assert!(!table.apply(&capture(true)), "no such task");
+        table.apply(&TaskEvent::Updated(task(7, "Game")));
+        assert!(table.apply(&capture(true)));
+        assert!(!table.apply(&capture(true)), "it holds it already");
+        // A window manager that starts again knows the task holds it.
+        assert_eq!(
+            table.snapshot(),
+            vec![TaskEvent::Updated(task(7, "Game")), capture(true)]
+        );
+        assert!(table.apply(&capture(false)));
+        assert_eq!(table.snapshot(), vec![TaskEvent::Updated(task(7, "Game"))]);
+        // A task that ends holds none.
+        table.apply(&capture(true));
+        table.apply(&TaskEvent::Removed { task_id: 7 });
+        table.apply(&TaskEvent::Updated(task(7, "Game")));
+        assert_eq!(table.snapshot(), vec![TaskEvent::Updated(task(7, "Game"))]);
     }
 
     #[test]

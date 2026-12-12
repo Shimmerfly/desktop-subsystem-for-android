@@ -3693,6 +3693,60 @@ def edit_wifi_rc(text):
     return "".join(out)
 
 
+# A new /data made small (dsa-channeld --data-template, dsa-channeld.rc): an 8 GiB ext4 the
+# guest lays on a wiped /data partition when the host gives its numbers for /data, so fs_mgr
+# mounts it instead of formatting the whole partition, as large as the host volume; the guest's
+# kernel grows it as it fills. It is made as fs_mgr's format_ext4 makes /data (fs_mgr_format.cpp):
+# this build's mke2fs with its mke2fs.conf (which Android 16 and 17 share), "-t ext4 -b 4096",
+# and "-I 512" because fstab.dsa's /data entry has quota (project IDs need the wider inodes),
+# then e2fsdroid -e -a /data with the image's file contexts. On top: 8 GiB, a 128 MiB journal
+# (mke2fs's default for 8 GiB, and the size a /data grown to any size keeps), inode tables left
+# for the kernel (lazy_itable_init, which /data's noinit_itable keeps unwritten), and a fixed
+# UUID and hash seed so the image is the same for the same build; the guest gives each install a
+# UUID of its own as it lays it. img2simg makes it sparse: about a megabyte of blocks and the
+# journal's zeros as one fill.
+DATA_TEMPLATE = "VENDOR/etc/dsa/userdata-8g.img"
+DATA_TEMPLATE_FS_CONFIG = "vendor/etc/dsa/userdata-8g.img 0 0 644 capabilities=0x0"
+DATA_TEMPLATE_BYTES = 8 << 30
+DATA_TEMPLATE_JOURNAL_MIB = 128
+DATA_TEMPLATE_UUID = "d5a0da7a-d5a0-4d5a-8d5a-00000000da7a"
+DATA_TEMPLATE_HASH_SEED = "d5a0da7a-d5a0-4d5a-8d5a-0000000005ed"
+DATA_TEMPLATE_MKE2FS_CONF = "SYSTEM/etc/mke2fs.conf"
+
+
+def data_template_commands(otatools, conf, file_contexts, raw, sparse):
+    """The commands that make the /data template (DATA_TEMPLATE) in `sparse`, through the raw
+    image `raw`, with otatools' tools, the mke2fs.conf `conf` and the file contexts
+    `file_contexts`, each with the environment variables it needs."""
+    tools = Path(otatools) / "bin"
+    return [
+        ([tools / "mke2fs", "-t", "ext4", "-b", "4096", "-I", "512",
+          "-J", f"size={DATA_TEMPLATE_JOURNAL_MIB}",
+          "-E", f"lazy_itable_init=1,hash_seed={DATA_TEMPLATE_HASH_SEED}",
+          "-U", DATA_TEMPLATE_UUID, "-F", raw, str(DATA_TEMPLATE_BYTES // 4096)],
+         {"MKE2FS_CONFIG": str(conf)}),
+        ([tools / "e2fsdroid", "-e", "-a", "/data", "-S", file_contexts, raw], {}),
+        ([tools / "img2simg", raw, sparse], {}),
+    ]
+
+
+def make_data_template(otatools, conf, file_contexts):
+    """The /data template (DATA_TEMPLATE), made with otatools from this build's mke2fs.conf
+    `conf` and its compiled file contexts `file_contexts`, as sparse image bytes."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "mke2fs.conf").write_bytes(conf)
+        (tmp / "file_contexts.bin").write_bytes(file_contexts)
+        raw, sparse = tmp / "userdata.raw", tmp / "userdata.img"
+        with open(raw, "wb") as f:
+            f.truncate(DATA_TEMPLATE_BYTES)
+        for cmd, env in data_template_commands(otatools, tmp / "mke2fs.conf", tmp / "file_contexts.bin",
+                                               raw, sparse):
+            Path(cmd[0]).chmod(0o755)
+            run(*cmd, env={**os.environ, **env})
+        return sparse.read_bytes()
+
+
 PROP_FILES = {
     "SYSTEM/build.prop",
     "VENDOR/build.prop",
@@ -4147,6 +4201,9 @@ TRACE_RC = "SYSTEM/etc/init/dsa-trace.rc"
 # a panic. A system script, because only init itself may write the kernel's printk levels.
 CONSOLE_RC = "SYSTEM/etc/init/dsa-console.rc"
 SU_GUARD_RC = "SYSTEM/etc/init/dsa-su-guard.rc"
+# Has the kernel shut Android down when it is asked to power the VM off. A system script, because
+# only init itself may write what the kernel runs.
+POWER_OFF_RC = "SYSTEM/etc/init/dsa-power-off.rc"
 # Writes the user's adb public key, which the host passes at each boot, into adbd's list of keys
 # while developer mode is on. A system script, because only init itself may write /data/misc/adb.
 ADB_RC = "SYSTEM/etc/init/dsa-adb.rc"
@@ -4154,6 +4211,7 @@ SYSTEM_FS_CONFIG = "META/filesystem_config.txt"
 TRACE_FS_CONFIG = [
     "system/etc/init/dsa-trace.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-console.rc 0 0 644 capabilities=0x0",
+    "system/etc/init/dsa-power-off.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-adb.rc 0 0 644 capabilities=0x0",
 ]
 # ARM app translation. The host puts androidboot.dsa.arm_translation=on in the boot's
@@ -5411,11 +5469,10 @@ GAPPS_COMPILE_PROPERTY_CONTEXTS = {
     GAPPS_IMAGE_FORMAT_PROPERTY: f"{GAPPS_IMAGE_FORMAT_PROPERTY} u:object_r:dsa_gapps_compile_prop:s0 exact string",
 }
 # The agent's requests for the memory of the apps the user uses (dsa-app-memory.rc): a trim
-# and a compaction of an app no window of which the user can see (app-trim.sh), and a compile
-# of an app the user opens with the speed filter while the guest is idle (app-compile.sh).
-# Both scripts run as the shell, which may ask the activity manager and the package manager
-# for them; the agent sets the request properties and reads the answers, which the scripts set
-# (sepolicy/app-memory.cil).
+# and a compaction of an app no window of which the user can see (app-trim.sh), and the way
+# back, once, for an app an earlier version compiled with speed (app-compile.sh). Both scripts
+# run as the shell, which may ask the activity manager and the package manager for them; the
+# agent sets the request properties (sepolicy/app-memory.cil).
 APP_MEMORY_RC = "SYSTEM/etc/init/dsa-app-memory.rc"
 APP_TRIM_SCRIPT = "SYSTEM/etc/dsa/app-trim.sh"
 APP_COMPILE_SCRIPT = "SYSTEM/etc/dsa/app-compile.sh"
@@ -5423,7 +5480,6 @@ APP_MEMORY_PROPERTIES = [
     "vendor.dsa.app.trim",
     "vendor.dsa.app.trim.done",
     "vendor.dsa.app.compile",
-    "vendor.dsa.app.compile.done",
 ]
 APP_MEMORY_PROPERTY_CONTEXTS = {
     name: f"{name} u:object_r:dsa_app_memory_prop:s0 exact string" for name in APP_MEMORY_PROPERTIES
@@ -5511,7 +5567,9 @@ MEMORY_REPORT_PROPERTY_CONTEXT = f"{MEMORY_REPORT_PROPERTY} u:object_r:dsa_memor
 # androidboot values or the defaults, and the daemon reads them. The daemon keeps what it wrote
 # today in the persistent property, so a restart of Android does not start a new day's budget.
 WRITEBACK_PROPERTY_CONTEXTS = {
-    "vendor.dsa.memory.writeback": "vendor.dsa.memory.writeback u:object_r:dsa_memory_prop:s0 exact bool",
+    # The run itself has a type of its own, which the run's helper may set back to 0; it may set
+    # no other memory property.
+    "vendor.dsa.memory.writeback": "vendor.dsa.memory.writeback u:object_r:dsa_memory_writeback_prop:s0 exact bool",
     "vendor.dsa.memory.writeback_pages":
         "vendor.dsa.memory.writeback_pages u:object_r:dsa_memory_prop:s0 exact int",
     "vendor.dsa.memory.writeback_run_age":
@@ -5740,7 +5798,8 @@ ZRAM_BACKING_ACCESS = [
      "/dev/block/dm-N, the mapping, once ueventd made it"),
     # A writeback run: its budget and age, and the end of the run.
     ("dsa_zram_backing", "dsa_memory_prop", "file", "read open getattr map", "the run's properties"),
-    ("dsa_zram_backing", "dsa_memory_prop", "property_service", "set", "vendor.dsa.memory.writeback=0"),
+    ("dsa_zram_backing", "dsa_memory_writeback_prop", "file", "read open getattr map", "vendor.dsa.memory.writeback"),
+    ("dsa_zram_backing", "dsa_memory_writeback_prop", "property_service", "set", "vendor.dsa.memory.writeback=0"),
     ("dsa_zram_backing", "property_socket", "sock_file", "write", "setting a property"),
     ("dsa_zram_backing", "init", "unix_stream_socket", "connectto", "setting a property"),
     # Google Play services' swapped pages stay in zram: the processes, their command lines,
@@ -5762,7 +5821,8 @@ ZRAM_BACKING_ACCESS = [
     # The daemon decides when a run is due: it reads zram's state and starts the run.
     ("dsa_channeld", "sysfs_zram", "dir", "search", "/sys/devices/virtual/block/zram0"),
     ("dsa_channeld", "sysfs_zram", "file", "read open getattr", "zram0's backing_dev, mm_stat and bd_stat"),
-    ("dsa_channeld", "dsa_memory_prop", "property_service", "set", "the run's budget and age, and its start"),
+    ("dsa_channeld", "dsa_memory_prop", "property_service", "set", "the run's budget and age"),
+    ("dsa_channeld", "dsa_memory_writeback_prop", "property_service", "set", "the run's start"),
 ]
 
 # What Android's policy forbids the helper (domain.te's neverallow rules), and the one grant
@@ -5780,6 +5840,9 @@ ZRAM_BACKING_FORBIDDEN = [
      "mknod; ueventd makes the mapping's node"),
     ("dsa_zram_backing", "dm_device", "blk_file", "open read write",
      "dm_device is every mapping, /data's among them; the helper's own has dsa_zram_backing_device"),
+    ("dsa_zram_backing", "dsa_memory_prop", "property_service", "set",
+     "the helper only ends its own run (dsa_memory_writeback_prop); the reclaim, the trim and the "
+     "memory report are the daemon's and init's to ask for"),
 ]
 
 
@@ -5909,6 +5972,12 @@ UNAVAILABLE_FEATURES = "VENDOR/etc/permissions/dsa-unavailable-features.xml"
 CHANNELD_BINARY = "VENDOR/bin/dsa-channeld"
 CHANNELD_RC = "VENDOR/etc/init/dsa-channeld.rc"
 CHANNELD_CONTEXT = "/vendor/bin/dsa-channeld u:object_r:dsa_channeld_exec:s0"
+# /data's partition, which dsa-channeld reads (its group descriptors) and dsa-channeld
+# --data-itable changes before /data is mounted (dsa-channeld.rc). ueventd gives the device node the
+# label of its by-name link. A build whose vendor file_contexts already names the link keeps its
+# own line (a second one for the same path would conflict); one that has none gets this, since the
+# node would otherwise be block_device, which Android keeps to the kernel, init and recovery.
+USERDATA_DEVICE_CONTEXT = "/dev/block/by-name/userdata u:object_r:userdata_block_device:s0"
 # The binder service the daemon serves the agent and the hwcomposer through: the vendor
 # manifest declares it, which servicemanager requires of a VINTF-stable service, and
 # vendor_service_contexts gives it the label the policy grants on.
@@ -5923,6 +5992,9 @@ CHANNEL_SERVICE_CONTEXT = f"{CHANNEL_INSTANCE} u:object_r:dsa_channel_service:s0
 KEYMINT_KEY_RC = "SYSTEM/etc/init/dsa-keymint-key.rc"
 KEYMINT_KEY_SERVICE = "service dsa_keymint_key /vendor/bin/dsa-channeld --keymint-key"
 KEYMINT_KEY_DIR = "/dev/dsa_keymint"
+# First stage init leaves /proc/bootconfig 0440 root root and init.rc gives it to the system
+# group only on boot, after KeyMint needs its key, so the KeyMint script does it first.
+KEYMINT_BOOTCONFIG_CHOWN = "    chown root system /proc/bootconfig"
 KEYMINT_KEY_CONTEXT = f"{KEYMINT_KEY_DIR}(/.*)? u:object_r:dsa_keymint_key_file:s0"
 # The root certificates a user or administrator added to the host, among Android's system
 # certificates: a system script (as init, which alone may mount over a system folder) makes a
@@ -7038,6 +7110,7 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
     ]
     if channeld:
         entries.append((r"/vendor/bin/dsa-channeld", CHANNELD_CONTEXT))
+        entries.append(("/dev/block/by-name/userdata", USERDATA_DEVICE_CONTEXT))
         # The elevation helper's sockets: init gives a socket file the label its path has here.
         entries += SU_SOCKET_CONTEXTS
         # KeyMint's root key, readable only by KeyMint.
@@ -7275,6 +7348,19 @@ FILES_POLICY = HERE / "sepolicy/files.cil"
 POWER_POLICY = HERE / "sepolicy/power.cil"
 GNSS_POLICY = HERE / "sepolicy/gnss.cil"
 BLUETOOTH_POLICY = HERE / "sepolicy/bluetooth.cil"
+# The guest programs that reach dsa-channeld through the shared channel client
+# (dsa/guest/channel_link). Each subscribes when servicemanager calls it back with the daemon's
+# registration, a binder call SELinux refuses unless a rule lets servicemanager call the
+# program's domain; refused, the program never hears of the daemon. Each entry names the
+# program, the attribute its domain carries, the policy file in sepolicy/ that gives it the
+# rule, and what is lost without it.
+CHANNEL_CALLBACK_HALS = [
+    ("dsa-hwcomposer", "hal_graphics_composer_server", "channeld.cil", "no task gets a window"),
+    ("dsa-power", "hal_power_server", "power.cil", "the host never hears the guest's power hints"),
+    ("dsa-health", "hal_health_server", "power.cil", "the guest's battery never follows the host's power"),
+    ("dsa-gnss", "hal_gnss_server", "gnss.cil", "the guest's location never follows the host's"),
+    ("dsa-bluetooth", "hal_bluetooth_server", "bluetooth.cil", "apps never reach the host's Bluetooth"),
+]
 CODEC2_POLICY = HERE / "sepolicy/codec2.cil"
 SENSORS_POLICY = HERE / "sepolicy/sensors.cil"
 # The sensors HAL's wake lock for its wake-up sensors' events, added only where the platform
@@ -7287,6 +7373,7 @@ GRAPHICS_MEMORY_POLICY = HERE / "sepolicy/graphics-memory.cil"
 AUDIO_POLICY = HERE / "sepolicy/audio.cil"
 ADB_POLICY = HERE / "sepolicy/adb.cil"
 KERNEL_POLICY = HERE / "sepolicy/kernel.cil"
+POWER_OFF_POLICY = HERE / "sepolicy/power-off.cil"
 ARM_TRANSLATION_POLICY = HERE / "sepolicy/arm-translation.cil"
 GAPPS_POLICY = HERE / "sepolicy/gapps.cil"
 APP_MEMORY_POLICY = HERE / APP_MEMORY_POLICY_FILE
@@ -7445,6 +7532,8 @@ def keymint_key_problems(names, read):
     for line, why in [
         (KEYMINT_KEY_SERVICE, "nothing fetches KeyMint's root key from the host"),
         ("    user nobody", "the key file is not KeyMint's user's"),
+        ("    group nobody system", "the helper cannot read the boot's secret in /proc/bootconfig, "
+         "which is 0440 and readable by the system group alone, so it never reaches the host"),
         ("    seclabel u:r:dsa_keymint_key:s0", "the key is fetched outside its own domain"),
         ("    oneshot", "init would ask the host for the key again, which it refuses"),
     ]:
@@ -7458,6 +7547,11 @@ def keymint_key_problems(names, read):
             if line not in script:
                 problems.append(f"{KEYMINT_KEY_RC} lacks \"{line.strip()}\", so the key is not there "
                                 "before KeyMint starts")
+        chown, start = KEYMINT_BOOTCONFIG_CHOWN, "    start dsa_keymint_key"
+        if chown not in script or (start in script and script.index(chown) > script.index(start)):
+            problems.append(f"{KEYMINT_KEY_RC} does not run \"{chown.strip()}\" before it starts the helper, so "
+                            "/proc/bootconfig is still root's alone (init.rc gives it to the system group only "
+                            "on boot), the helper cannot read the boot's secret, and vold reboots into recovery")
     contexts = (read("VENDOR/etc/selinux/vendor_file_contexts").decode().splitlines()
                 if "VENDOR/etc/selinux/vendor_file_contexts" in names else [])
     if KEYMINT_KEY_CONTEXT not in contexts:
@@ -7984,6 +8078,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             plat_patched += "\n" + ADB_POLICY.read_text()
             # The kernel thread whose devtmpfs nodes nothing uses.
             plat_patched += "\n" + KERNEL_POLICY.read_text()
+            plat_patched += "\n" + POWER_OFF_POLICY.read_text()
             # init mounting a user's ARM translation package over /system.
             plat_patched += "\n" + ARM_TRANSLATION_POLICY.read_text()
             # init laying a user's Google apps over /product and /system_ext.
@@ -8034,7 +8129,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 # The camera HAL reaches the host's camera port.
                 plat_patched += "\n" + CAMERA_POLICY.read_text()
             if agent_payload is not None:
-                # What the agent needs to put the guest into Doze and set its battery.
+                # What the agent needs to put the guest into Doze.
                 plat_patched += "\n" + AGENT_POLICY.read_text()
             # DSA's rules for platform_app hold for Android 17's per-SDK app domains too.
             base = len(narrow_vsock_neverallows(plat_orig).rstrip())
@@ -8084,6 +8179,15 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                                                    dxg=dxg_payloads)
             file_contexts.append(text if text.endswith("\n") or not text else text + "\n")
         compiled_file_contexts = compile_file_contexts(otatools, "".join(file_contexts))
+        # A new /data made small: the ext4 the guest lays on a wiped /data partition, made with
+        # this build's own mke2fs, its mke2fs.conf and its file contexts, as fs_mgr would.
+        data_template = None
+        if otatools is not None and channeld_payload is not None:
+            if DATA_TEMPLATE_MKE2FS_CONF not in names:
+                raise ValueError(f"target_files has no {DATA_TEMPLATE_MKE2FS_CONF}, which fs_mgr "
+                                 "formats /data with; the /data template needs it")
+            data_template = make_data_template(otatools, zin.read(DATA_TEMPLATE_MKE2FS_CONF),
+                                               compiled_file_contexts)
 
         # Every other variant of a module whose APEX goes: apexd would activate it instead.
         removed_variants = set(replaced_apex_variants(
@@ -8274,6 +8378,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                         if dxg_payloads is not None:
                             text = add_filesystem_config(text, dxg_vendor_fs_config(dxg_payloads)
                                                          + [DXG_UEVENTD_FS_CONFIG])
+                        if otatools is not None and channeld_payload is not None:
+                            text = add_filesystem_config(text, [DATA_TEMPLATE_FS_CONFIG])
                     data = text.encode()
                 elif name == MISC_INFO and uncompressed_erofs:
                     data = uncompressed_erofs_misc_info(data.decode()).encode()
@@ -8311,10 +8417,13 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(directory + "fstab.dsa", fstab)
             zout.writestr(directory + DIRECT_MAPPED_FSTAB, mapped_fstab)
         zout.writestr(MEMORY_RC, (HERE / "dsa-memory.rc").read_bytes())
+        if data_template is not None:
+            zout.writestr(DATA_TEMPLATE, data_template)
         zout.writestr(DISPLAY_RC, (HERE / "dsa-display.rc").read_bytes())
         zout.writestr(DISPLAY_SETTINGS, display_settings_xml())
         zout.writestr(TRACE_RC, (HERE / "dsa-trace.rc").read_bytes())
         zout.writestr(CONSOLE_RC, (HERE / "dsa-console.rc").read_bytes())
+        zout.writestr(POWER_OFF_RC, (HERE / "dsa-power-off.rc").read_bytes())
         zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())
         zout.writestr(ARM_TRANSLATION_RC, (HERE / "dsa-arm-translation.rc").read_bytes())
         for target, source_file in ARM_TRANSLATION_PROPS.items():

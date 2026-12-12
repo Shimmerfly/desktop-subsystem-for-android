@@ -245,11 +245,19 @@ impl std::error::Error for ConfigError {}
 /// disk layout as on every host.
 pub use dsa_host_core::disk::pstore::KERNEL_CMDLINE as PSTORE_CMDLINE;
 
-/// What the host writes to the console's input to stop the guest in order. On the virtio
-/// console (`hvc0`) a Ctrl-O starts a SysRq: `s` syncs every file system, `u` remounts them
-/// read only, `o` powers the VM off. It is what the Hyper-V host's shutdown request does in
-/// the guest kernel (a sync, then power off), with the file systems left clean as well.
-pub const SHUTDOWN_SEQUENCE: [&[u8]; 3] = [b"\x0fs", b"\x0fu", b"\x0fo"];
+/// What the host writes to the console's input so the guest's kernel leaves its file systems
+/// clean, for a guest whose Android does not shut itself down. On the virtio console (`hvc0`) a
+/// Ctrl-O starts a SysRq: `9` has the kernel say what it does on the console (Android silences
+/// it), `s` syncs every file system and `u` remounts them read only, which the kernel reports
+/// with [`READ_ONLY_SAID`]. [`POWER_OFF`] comes after that, as the kernel does it in the
+/// background.
+pub const READ_ONLY_SEQUENCE: &[u8] = b"\x0f9\x0fs\x0fu";
+
+/// The guest kernel's words on its console once every file system is read only.
+pub const READ_ONLY_SAID: &str = "Emergency Remount complete";
+
+/// What powers the VM off, as [`READ_ONLY_SEQUENCE`].
+pub const POWER_OFF: &[u8] = b"\x0fo";
 
 /// The memory hot-plug settings for the kernel command line: the page structs of plugged
 /// memory live in that memory, so a small VM can take on a lot and keeps page structs only for
@@ -344,7 +352,7 @@ impl VmConfig {
     /// with the disks' devices in place of Hyper-V's. crosvm puts its console settings first.
     pub fn full_kernel_cmdline(&self) -> String {
         // SysRq on the console is how the host asks the guest to sync its disks and power
-        // off when it stops the VM (see `SHUTDOWN_SEQUENCE`).
+        // off when it stops the VM (see `READ_ONLY_SEQUENCE`).
         // The boot-time memory settings are the Windows host's, so the guest kernel sets aside
         // as little here as there, and the CI's memory measurement on this host reads the same
         // kernel costs a Windows user's guest has.
@@ -464,7 +472,7 @@ impl VmConfig {
             "--serial",
             "type=stdout,hardware=serial,num=1,earlycon".to_string(),
         );
-        // The console's input is the host's way to send the SysRq a stop begins with.
+        // The console's input is the host's way to send the SysRq of a stop.
         push(
             "--serial",
             "type=stdout,hardware=virtio-console,num=1,console,stdin".to_string(),
@@ -986,7 +994,8 @@ mod tests {
         assert!(config()
             .full_kernel_cmdline()
             .contains("sysrq_always_enabled=1"));
-        assert_eq!(SHUTDOWN_SEQUENCE, [b"\x0fs", b"\x0fu", b"\x0fo"]);
+        assert_eq!(READ_ONLY_SEQUENCE, b"\x0f9\x0fs\x0fu");
+        assert_eq!(POWER_OFF, b"\x0fo");
     }
 
     #[test]

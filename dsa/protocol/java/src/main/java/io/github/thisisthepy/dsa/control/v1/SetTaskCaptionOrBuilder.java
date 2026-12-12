@@ -30,4 +30,10 @@ public interface SetTaskCaptionOrBuilder extends
    * @return The endWidth.
    */
   int getEndWidth();
+
+  /**
+   * <code>uint32 app_drawn_height = 5;</code>
+   * @return The appDrawnHeight.
+   */
+  int getAppDrawnHeight();
 }

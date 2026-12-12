@@ -63,7 +63,19 @@ fn u64_at(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 
+/// The most blocks a disk may have: 64 TiB, the largest VHDX there is, in blocks of 16 MiB. A
+/// damaged file may say any number, and the memory for one entry each is asked for at once.
+const MOST_BLOCKS: u64 = 4 << 20;
+
+/// Reads `len` bytes at `at`, after checking the file holds them: `len` may be what a damaged
+/// file says, and a failed allocation ends the process.
 fn read_at(file: &mut (impl Read + Seek), at: u64, len: usize) -> io::Result<Vec<u8>> {
+    let held = file.seek(SeekFrom::End(0))?;
+    if at.checked_add(len as u64).is_none_or(|end| end > held) {
+        return Err(invalid(format!(
+            "the VHDX ends at {held}, before the {len} bytes it needs at {at}"
+        )));
+    }
     let mut buf = vec![0u8; len];
     file.seek(SeekFrom::Start(at))?;
     file.read_exact(&mut buf)?;
@@ -112,6 +124,12 @@ fn metadata_item<'a>(meta: &'a [u8], id: &str, size: u64) -> io::Result<&'a [u8]
         };
     }
     Err(invalid(format!("the VHDX lacks the metadata item {id}")))
+}
+
+/// How many entries the allocation table of a disk of `blocks` blocks has, with a sector
+/// bitmap's after each `chunk_ratio` of them.
+fn table_entries(blocks: u64, chunk_ratio: u64) -> u64 {
+    blocks + blocks.saturating_sub(1) / chunk_ratio
 }
 
 /// Reads the layout of the VHDX in `file`.
@@ -185,7 +203,16 @@ pub fn layout(file: &mut (impl Read + Seek)) -> io::Result<Layout> {
     // One sector bitmap entry follows each chunk of payload entries.
     let chunk_ratio = ((1u64 << 23) * logical_sector_size) / block_size;
     let block_count = virtual_size.div_ceil(block_size);
-    let table = read_at(file, bat_at, bat_len as usize)?;
+    if block_count > MOST_BLOCKS {
+        return Err(invalid(format!(
+            "the VHDX's disk of {virtual_size} bytes is not plausible"
+        )));
+    }
+    let table_len = table_entries(block_count, chunk_ratio) * 8;
+    if table_len > bat_len {
+        return Err(invalid("the VHDX allocation table is too short"));
+    }
+    let table = read_at(file, bat_at, table_len as usize)?;
     let mut blocks = Vec::with_capacity(block_count as usize);
     for block in 0..block_count {
         let index = (block + block / chunk_ratio) as usize;
@@ -207,6 +234,141 @@ pub fn layout(file: &mut (impl Read + Seek)) -> io::Result<Layout> {
         logical_sector_size,
         blocks,
     })
+}
+
+/// The known metadata items that change nothing for a reader of the layout.
+const PAGE_83_DATA: &str = "BECA12AB-B2E6-4523-93EF-C309E000C746";
+const PHYSICAL_SECTOR_SIZE: &str = "CDA348C7-445D-4471-9CC9-E9885251C556";
+/// The most region table entries there are.
+const REGION_MAX_ENTRIES: usize = 2047;
+
+/// The checksum VHDX headers and region tables carry: CRC-32C over `bytes`, their checksum
+/// field (bytes 4 to 8) counted as zeroes.
+fn checksum(bytes: &[u8]) -> u32 {
+    let crc = dsa_ext4::crc32c(!0, &bytes[..4]);
+    let crc = dsa_ext4::crc32c(crc, &[0; 4]);
+    !dsa_ext4::crc32c(crc, &bytes[8..])
+}
+
+/// Reads the layout of the VHDX in `file`, `file_bytes` long, for a caller that changes the
+/// file beneath it: everything the file says of itself is checked, and anything unexpected is
+/// refused. On top of what [`layout`] refuses: a header or region table whose checksum does
+/// not hold, another format version, a region or a required metadata item it does not know, a
+/// fixed disk, a block in a state a dynamic disk does not have, and a log, table, region or
+/// block that is outside the file or overlaps another. So each block the layout names holds
+/// that block's data and nothing else.
+pub fn checked_layout(file: &mut (impl Read + Seek), file_bytes: u64) -> io::Result<Layout> {
+    let mut log = None;
+    let mut newest = 0;
+    for at in HEADER_OFFSETS {
+        let header = read_at(file, at, 4096)?;
+        if &header[0..4] != b"head" || u32_at(&header, 4) != checksum(&header) {
+            return Err(invalid("a VHDX header's checksum does not hold"));
+        }
+        let (log_version, version) = (u16_at(&header, 64), u16_at(&header, 66));
+        if version != 1 || log_version != 0 {
+            return Err(invalid(format!(
+                "the VHDX is of version {version} with a log of version {log_version}"
+            )));
+        }
+        let sequence = u64_at(&header, 8);
+        if log.is_none() || sequence > newest {
+            newest = sequence;
+            log = Some((u64_at(&header, 72), u64::from(u32_at(&header, 68))));
+        }
+    }
+    // Byte ranges nothing else may overlap: the first MiB, the log, the two regions, then
+    // every block.
+    let mut areas: Vec<(u64, u64)> = vec![(0, MIB)];
+    areas.extend(log);
+    let tables = [
+        read_at(file, REGION_TABLE_OFFSETS[0], 64 * KIB as usize)?,
+        read_at(file, REGION_TABLE_OFFSETS[1], 64 * KIB as usize)?,
+    ];
+    if tables[0] != tables[1]
+        || &tables[0][0..4] != b"regi"
+        || u32_at(&tables[0], 4) != checksum(&tables[0])
+    {
+        return Err(invalid("the VHDX region tables do not hold"));
+    }
+    let count = u32_at(&tables[0], 8) as usize;
+    let mut regions = [None, None];
+    for i in 0..count.min(REGION_MAX_ENTRIES) {
+        let entry = &tables[0][16 + i * 32..16 + (i + 1) * 32];
+        let region = (u64_at(entry, 16), u64::from(u32_at(entry, 24)));
+        let known = [BAT_REGION, METADATA_REGION]
+            .iter()
+            .position(|id| entry[0..16] == guid_bytes(id));
+        match known {
+            Some(k) if regions[k].is_none() => regions[k] = Some(region),
+            _ => return Err(invalid("the VHDX has a region this does not know")),
+        }
+        areas.push(region);
+    }
+    let [Some((bat_at, _)), Some((meta_at, meta_len))] = regions else {
+        return Err(invalid("the VHDX lacks a region"));
+    };
+    let inside = |&(at, len): &(u64, u64)| {
+        at % MIB == 0 && at.checked_add(len).is_some_and(|end| end <= file_bytes)
+    };
+    if !areas.iter().all(inside) {
+        return Err(invalid("a VHDX log or region lies outside the file"));
+    }
+    let meta = read_at(file, meta_at, METADATA_TABLE_SIZE as usize)?;
+    let known = [
+        FILE_PARAMETERS,
+        VIRTUAL_DISK_SIZE,
+        PAGE_83_DATA,
+        LOGICAL_SECTOR_SIZE,
+        PHYSICAL_SECTOR_SIZE,
+    ];
+    for i in 0..(u16_at(&meta, 10) as usize).min(METADATA_MAX_ENTRIES) {
+        let entry = &meta[32 + i * 32..32 + (i + 1) * 32];
+        let required = u32_at(entry, 24) & 4 != 0;
+        if required && !known.iter().any(|id| entry[0..16] == guid_bytes(id)) {
+            return Err(invalid(
+                "the VHDX requires a metadata item this does not know",
+            ));
+        }
+    }
+    let found = layout(file)?;
+    // The allocation table again, for what `layout` leaves out: the states, and the sector
+    // bitmap entries only a differencing disk uses.
+    let chunk_ratio = ((1u64 << 23) * found.logical_sector_size) / found.block_size;
+    let entries = table_entries(found.blocks.len() as u64, chunk_ratio);
+    let table = read_at(file, bat_at, entries as usize * 8)?;
+    for index in 0..entries {
+        let entry = u64_at(&table, index as usize * 8);
+        let bitmap = index % (chunk_ratio + 1) == chunk_ratio;
+        // Not present, undefined, zero, unmapped, or fully present.
+        if (bitmap && entry & 7 != 0) || (!bitmap && !matches!(entry & 7, 0..=3 | 6)) {
+            return Err(invalid(format!(
+                "the VHDX allocation table's entry {index} ({entry:#x}) is not a dynamic disk's"
+            )));
+        }
+    }
+    let meta_whole = read_at(file, meta_at, meta_len as usize)?;
+    if u32_at(metadata_item(&meta_whole, FILE_PARAMETERS, 8)?, 4) & 1 != 0 {
+        return Err(invalid("the VHDX is a fixed disk"));
+    }
+    areas.extend(
+        found
+            .blocks
+            .iter()
+            .flatten()
+            .map(|&at| (at, found.block_size)),
+    );
+    if !areas.iter().all(inside) {
+        return Err(invalid("a VHDX block lies outside the file"));
+    }
+    areas.sort_unstable();
+    if areas
+        .windows(2)
+        .any(|pair| pair[0].0 + pair[0].1 > pair[1].0)
+    {
+        return Err(invalid("two parts of the VHDX overlap"));
+    }
+    Ok(found)
 }
 
 /// Something whose bytes can be read at any offset: a disk, or a part of one.
@@ -233,6 +395,11 @@ impl<F: Read + Seek> VirtualDisk<F> {
     pub fn new(mut file: F) -> io::Result<VirtualDisk<F>> {
         let layout = layout(&mut file)?;
         Ok(VirtualDisk { file, layout })
+    }
+
+    /// The virtual disk of the VHDX `file`, whose layout was read already.
+    pub fn with_layout(file: F, layout: Layout) -> VirtualDisk<F> {
+        VirtualDisk { file, layout }
     }
 
     pub fn layout(&self) -> &Layout {
@@ -321,26 +488,35 @@ pub fn open_disk(path: &std::path::Path) -> io::Result<Box<dyn ReadAt + Send>> {
 }
 
 /// Dynamic VHDX files laid out as the image build's `qemu-img convert -O vhdx` writes them.
-#[cfg(test)]
-pub(crate) mod test_image {
+#[cfg(any(test, feature = "test-images"))]
+pub mod test_image {
     use super::*;
 
-    /// The Page83 data and physical sector size items qemu-img also writes.
-    const PAGE_83_DATA: &str = "BECA12AB-B2E6-4523-93EF-C309E000C746";
-    const PHYSICAL_SECTOR_SIZE: &str = "CDA348C7-445D-4471-9CC9-E9885251C556";
-
-    pub(crate) const METADATA_AT: usize = 3 * MIB as usize;
-    pub(crate) const METADATA_LEN: usize = MIB as usize;
-    const BAT_AT: usize = 2 * MIB as usize;
+    pub const METADATA_AT: usize = 3 * MIB as usize;
+    pub const METADATA_LEN: usize = MIB as usize;
+    pub const BAT_AT: usize = 2 * MIB as usize;
     const PAYLOAD_AT: usize = 4 * MIB as usize;
 
     fn put(file: &mut [u8], at: usize, bytes: &[u8]) {
         file[at..at + bytes.len()].copy_from_slice(bytes);
     }
 
+    /// Gives both headers and both region tables of `file` their checksums, as
+    /// [`checked_layout`] wants them.
+    pub fn seal(file: &mut [u8]) {
+        for (at, len) in HEADER_OFFSETS
+            .map(|at| (at as usize, 4096))
+            .into_iter()
+            .chain(REGION_TABLE_OFFSETS.map(|at| (at as usize, 64 * KIB as usize)))
+        {
+            let sum = checksum(&file[at..at + len]);
+            put(file, at + 4, &sum.to_le_bytes());
+        }
+    }
+
     /// Sets metadata table entry `index`: the item, its offset from the region's start and
     /// its length.
-    pub(crate) fn set_item(file: &mut [u8], index: usize, id: &str, at: u32, len: u32) {
+    pub fn set_item(file: &mut [u8], index: usize, id: &str, at: u32, len: u32) {
         let entry = METADATA_AT + 32 + index * 32;
         put(file, entry, &guid_bytes(id));
         put(file, entry + 16, &at.to_le_bytes());
@@ -352,7 +528,7 @@ pub(crate) mod test_image {
     /// and a 1 MiB metadata region at 3 MiB, and five metadata items packed from the end of
     /// the table: file parameters (8 bytes), virtual disk size (8), Page83 data (16), logical
     /// sector size (4) and physical sector size (4). Blocks of zeroes are left out.
-    pub(crate) fn vhdx_like_qemu_img(disk: &[u8], block_size: usize) -> Vec<u8> {
+    pub fn vhdx_like_qemu_img(disk: &[u8], block_size: usize) -> Vec<u8> {
         let blocks = disk.len().div_ceil(block_size);
         let mut file = vec![0u8; PAYLOAD_AT];
         put(&mut file, 0, FILE_SIGNATURE);
@@ -364,6 +540,10 @@ pub(crate) mod test_image {
                 at + 8,
                 &(0x85b1_b0cd_u64 + i as u64).to_le_bytes(),
             );
+            // Version 1, and an empty log of 1 MiB at 1 MiB.
+            put(&mut file, at + 66, &1u16.to_le_bytes());
+            put(&mut file, at + 68, &(MIB as u32).to_le_bytes());
+            put(&mut file, at + 72, &MIB.to_le_bytes());
         }
         for at in REGION_TABLE_OFFSETS {
             let at = at as usize;
@@ -418,6 +598,7 @@ pub(crate) mod test_image {
             let entry = PAYLOAD_FULLY_PRESENT | ((at as u64 / MIB) << 20);
             put(&mut file, BAT_AT + block * 8, &entry.to_le_bytes());
         }
+        seal(&mut file);
         file
     }
 }
@@ -489,6 +670,35 @@ mod tests {
         // An offset and a length whose sum does not fit in 32 bits.
         assert!(outside(u32::MAX, 8).contains("outside its region"));
         assert!(outside(METADATA_TABLE_SIZE as u32, u32::MAX).contains("outside its region"));
+    }
+
+    #[test]
+    fn nfr9_a_size_the_file_makes_up_is_refused_before_memory_is_asked_for() {
+        // The virtual disk size is the second item, right after the 8 bytes of the first.
+        let size = METADATA_AT + METADATA_TABLE_SIZE as usize + 8;
+        let sized = |bytes: u64| {
+            let mut file = vhdx_like_qemu_img(&disk(), MIB as usize);
+            file[size..size + 8].copy_from_slice(&bytes.to_le_bytes());
+            file
+        };
+        for bytes in [u64::MAX, 1 << 62, (MOST_BLOCKS + 1) * MIB] {
+            let why = opens(sized(bytes)).unwrap_err().to_string();
+            assert!(why.contains("not plausible"), "{bytes}: {why}");
+        }
+        // One whose blocks the 1 MiB allocation table has no room for.
+        let why = opens(sized(MIB * MIB)).unwrap_err().to_string();
+        assert!(why.contains("allocation table is too short"), "{why}");
+        // Regions past the end of the file: the table at 1 GiB, and a metadata region of 64 MiB.
+        for (entry, at, len) in [(0, 1 << 30, MIB), (1, METADATA_AT as u64, 64 * MIB)] {
+            let mut file = vhdx_like_qemu_img(&disk(), MIB as usize);
+            for table in REGION_TABLE_OFFSETS {
+                let entry = table as usize + 16 + entry * 32;
+                file[entry + 16..entry + 24].copy_from_slice(&at.to_le_bytes());
+                file[entry + 24..entry + 28].copy_from_slice(&(len as u32).to_le_bytes());
+            }
+            let why = opens(file).unwrap_err().to_string();
+            assert!(why.contains("the VHDX ends at"), "{why}");
+        }
     }
 
     #[test]

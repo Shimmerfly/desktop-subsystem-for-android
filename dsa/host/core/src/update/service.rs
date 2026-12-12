@@ -46,11 +46,21 @@ use crate::widgets::{WidgetError, WidgetGallery, WidgetPreview, WidgetProvider, 
 pub struct UpdateNotices {
     text: Mutex<Option<String>>,
     alerts: UpdateAlerts,
+    /// Rung after a notice is set and after a trial boot is over
+    /// ([`UpdateNotices::ring_on_change`]).
+    changed: crate::queue::Bells,
 }
 
 impl UpdateNotices {
     pub fn set(&self, notice: impl Into<String>) {
         *self.text.lock().unwrap_or_else(|e| e.into_inner()) = Some(notice.into());
+        self.changed.ring();
+    }
+
+    /// Rings `bell` after each notice is set and after each trial boot of a new image is over
+    /// (whatever it decided), for tests that wait for the trial's word.
+    pub fn ring_on_change(&self, bell: &crate::queue::Bell) {
+        self.changed.add(bell.clone());
     }
     pub fn get(&self) -> Option<String> {
         self.text.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -104,8 +114,22 @@ impl AndroidVersions for StoreVersions {
     }
 
     fn choose(&self, channel: Channel, erase_data: bool) -> Result<VersionReport, ChooseError> {
+        let before = self.store.state().ok().map(|state| state.current.version);
         let retried = self.store.choose_retrying(channel, erase_data)?;
-        if !retried.is_empty() {
+        // An image still on this computer went back on trial at once.
+        let on_trial_again = self
+            .store
+            .state()
+            .ok()
+            .filter(|state| state.on_trial && before.as_ref() != Some(&state.current.version))
+            .map(|state| state.current.version);
+        if let Some(version) = on_trial_again {
+            self.notices.set(format!(
+                "Android {version} did not start on this computer before and is tried again: it \
+                 is still on this computer, so it boots the next time Android starts (going back \
+                 if it fails again)"
+            ));
+        } else if !retried.is_empty() {
             self.notices.set(format!(
                 "Android {} did not start on this computer before and is tried again: the \
                  service downloads it now, and it boots the next time Android starts (going \
@@ -243,7 +267,9 @@ fn apply_list(
     let manifest = manifest::verify(list, signature, keys)?;
     let moved_up = store.follow_supported(&manifest.supported_majors)?;
     let state = store.state()?;
-    if state.on_trial {
+    // An image on trial that may still start is waited for; one that failed with no image to
+    // go back to is replaced by a newer one, which is the way out of it.
+    if state.trial_holds_updates() {
         return Ok(moved_up);
     }
     if let Some(pinned) = state.pinned_major() {
@@ -389,11 +415,26 @@ pub fn retry_host_failures(store: &ImageStore, host_can_run_vms: bool) -> Option
     }
     match store.forget_host_failures() {
         Ok(forgotten) if forgotten.is_empty() => None,
-        Ok(forgotten) => Some(format!(
-            "Android {} failed here only because of this computer, which can run Android now; \
-             the service downloads and tries them again",
-            forgotten.join(", ")
-        )),
+        Ok(forgotten) => {
+            let on_trial = store
+                .state()
+                .ok()
+                .filter(|state| state.on_trial && forgotten.contains(&state.current.version))
+                .map(|state| state.current.version);
+            Some(match on_trial {
+                Some(version) => format!(
+                    "Android {} failed here only because of this computer, which can run Android \
+                     now; Android {version} is still on this computer and is on trial again: it \
+                     boots the next time Android starts",
+                    forgotten.join(", ")
+                ),
+                None => format!(
+                    "Android {} failed here only because of this computer, which can run Android \
+                     now; the service downloads and tries them again",
+                    forgotten.join(", ")
+                ),
+            })
+        }
         Err(error) => Some(format!(
             "the images that failed here because of this computer are not tried again: {error}"
         )),
@@ -680,11 +721,18 @@ fn alert_of(outcome: &Outcome) -> Option<UpdateAlert> {
             image.version.clone(),
             format!(
                 "it did not start ({reason}), and it stays in use because the Android before \
-                 it cannot be gone back to: {no_way_back}"
+                 it cannot be gone back to: {no_way_back}. {WAY_OUT}"
             ),
         )),
     }
 }
+
+/// What gets a computer out of an image on trial that does not start and cannot be gone back
+/// from: any image that replaces it.
+const WAY_OUT: &str = "A newer Android image replaces it: the service downloads one as soon as \
+     it is published, and `dsa android install-image <folder>` installs one from a folder. \
+     Installing DSA again also puts back the Android image its installer brings, which this \
+     DSA can talk to";
 
 /// The news that `image`, new on trial, booted and is kept: the first image since an
 /// installation without a bundled one is installed, any later one is an update.
@@ -696,14 +744,98 @@ fn kept_notice(image: &InstalledImage, first: bool) -> String {
     }
 }
 
-/// What happens to an image that failed its trial, in words for the user.
-fn not_retried(failed: &InstalledImage) -> String {
-    format!(
-        "Android {} is not tried again until a newer build of it or a new version of DSA is \
-         available, or until Android {} is chosen again in the settings app (dsa android use \
-         {})",
-        failed.version, failed.android_major, failed.android_major
-    )
+/// What tries an image that failed its trial again, in words for the user: exactly what the
+/// store does ([`ImageStore::retry_kept_image`]). An image kept on this computer goes back on
+/// trial once a new version of DSA starts, or once its version is chosen again; a newer build
+/// of it is tried in its place as soon as one arrives. One whose files were removed comes back
+/// only by being installed again.
+fn not_retried(store: &ImageStore, failed: &InstalledImage) -> String {
+    let (version, major) = (&failed.version, failed.android_major);
+    if store.keeps_failed_image(version) {
+        format!(
+            "Android {version} is not tried again until a new version of DSA starts or Android \
+             {major} is chosen again in the settings app (dsa android use {major}); it is kept on \
+             this computer until then, and a newer build of it is tried in its place once one \
+             arrives"
+        )
+    } else {
+        format!(
+            "Android {version} is not tried again until it or a newer build of it is installed \
+             again: its files are removed, and the service downloads it again only while the \
+             image list offers it, after a new version of DSA starts or Android {major} is chosen \
+             again in the settings app (dsa android use {major})"
+        )
+    }
+}
+
+/// The news of an image whose trial failed and that went back to `current`, or to no image
+/// when `current` has none here: why it did not start, and what tries it again.
+fn failed_trial_notice(
+    store: &ImageStore,
+    failed: &InstalledImage,
+    reason: &str,
+    current: &InstalledImage,
+) -> String {
+    let retry = not_retried(store, failed);
+    if store.has_image(&current.version) {
+        format!(
+            "Android {} did not start ({reason}), so Android {} is in use again. {retry}",
+            failed.version, current.version
+        )
+    } else if store.keeps_failed_image(&failed.version) {
+        format!(
+            "Android {} did not start ({reason}); no other image is installed. The service \
+             downloads another image if there is one. To try this one again, choose Android {} \
+             in the settings app (dsa android use {}); the next version of DSA also tries it \
+             again",
+            failed.version, failed.android_major, failed.android_major
+        )
+    } else {
+        format!(
+            "Android {} did not start ({reason}); no other image is installed. The service \
+             downloads another image if there is one. {retry}",
+            failed.version
+        )
+    }
+}
+
+/// The news about the image that holds while nothing newer was said since the service started,
+/// read from the store so that it outlasts a restart of the service: which image is on trial,
+/// or which image failed its trial here, why, and what tries it again. `None` when nothing
+/// is on trial and no failed image waits to be tried again.
+pub fn standing_notice(store: &ImageStore) -> Option<String> {
+    let state = store.state().ok()?;
+    if state.on_trial && store.has_image(&state.current.version) {
+        return Some(match state.failed_trial() {
+            Some(reason) => format!(
+                "Android {} is on trial and did not start ({reason}); the next start of Android \
+                 tries it again, and a newer image replaces it once one arrives",
+                state.current.version
+            ),
+            None => format!(
+                "Android {} is on trial: it is kept once Android has finished starting from it, \
+                 and undone if it does not start",
+                state.current.version
+            ),
+        });
+    }
+    // The failure recorded last that a kept image waits on.
+    let failed = state
+        .failed
+        .iter()
+        .rev()
+        .find(|version| store.keeps_failed_image(version))?;
+    let image = InstalledImage {
+        version: failed.clone(),
+        android_major: super::versions::major_of_version(failed)?,
+        build: 0,
+    };
+    let reason = state
+        .failed_reasons
+        .get(failed)
+        .map(|why| why.trim_end_matches('.').to_string())
+        .unwrap_or_else(|| "its trial failed".into());
+    Some(failed_trial_notice(store, &image, &reason, &state.current))
 }
 
 const ROLLING_BACK: &str = "the new Android image did not start, so the service is going back \
@@ -745,6 +877,10 @@ pub struct UpdatingAndroid {
     /// The image this user's running Android booted from, and its restart into one downloaded
     /// since ([`follow_waiting_image`]).
     pub image_restart: Arc<ImageRestart>,
+    /// The update check's request to run now ([`Updates::check_now`]): asked for once an image
+    /// on trial failed with no image to go back to, since only a newer image gets the user out
+    /// of it.
+    pub check_now: Arc<CheckNow>,
 }
 
 /// How often a user's Android looks whether a downloaded image waits for it.
@@ -897,17 +1033,25 @@ impl UpdatingAndroid {
     }
 
     /// The image the running Android waits to restart into: the current one, when it booted
-    /// from another.
+    /// from another. A guest stalled on an image that has been given up since (an image on
+    /// trial that failed and that a newer image replaced) waits for it too: it cannot finish
+    /// starting, so restarting it loses nothing.
     fn waiting_image(&self) -> Option<String> {
-        if !Self::running(self.session.state()) {
+        let session = self.session.state();
+        let stalled = session == SessionState::Stalled;
+        if !Self::running(session) && !stalled {
             return None;
         }
-        let current = self.store.state().ok()?.current.version;
+        let state = self.store.state().ok()?;
+        let current = state.current.version;
         if !self.store.has_image(&current) {
             return None;
         }
         let booted = self.image_restart.booted()?;
-        (booted != current).then_some(current)
+        if booted == current || (stalled && !state.failed.contains(&booted)) {
+            return None;
+        }
+        Some(current)
     }
 
     /// Applies the image downloaded since this Android started, if one waits: restarts into it
@@ -934,7 +1078,10 @@ impl UpdatingAndroid {
             return;
         }
         match self.session.state() {
-            SessionState::Dozing | SessionState::Frozen => self.restart_into(&version),
+            // A stalled guest shows no app window: it is stuck on an image given up since.
+            SessionState::Dozing | SessionState::Frozen | SessionState::Stalled => {
+                self.restart_into(&version)
+            }
             // Asked once for each image; the question then stands until it is answered.
             SessionState::Active if self.image_restart.ask(&version) => eprintln!(
                 "update: Android {version} waits for this user's app windows to close, or for \
@@ -1124,6 +1271,12 @@ impl UserAndroid for UpdatingAndroid {
     fn watch_tasks(&self) -> Option<TaskWatch> {
         UserAndroid::watch_tasks(&*self.session)
     }
+    fn window_manager_watching(&self, watching: bool) {
+        UserAndroid::window_manager_watching(&*self.session, watching)
+    }
+    fn watch_guest_idle(&self) -> Option<crate::session::GuestIdleWatch> {
+        UserAndroid::watch_guest_idle(&*self.session)
+    }
     fn watch_log(&self, filter: crate::guest_log::LogFilter) -> Option<crate::guest_log::LogWatch> {
         UserAndroid::watch_log(&*self.session, filter)
     }
@@ -1153,6 +1306,17 @@ impl UserAndroid for UpdatingAndroid {
     }
     fn freeze_when_idle(&self, on: bool) {
         UserAndroid::freeze_when_idle(&*self.session, on)
+    }
+    fn graphics_memory(
+        &self,
+    ) -> Option<std::sync::Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
+        UserAndroid::graphics_memory(&*self.session)
+    }
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        UserAndroid::graphics_memory_unavailable(&*self.session)
+    }
+    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
+        UserAndroid::fixed_graphics_memory(&*self.session)
     }
     fn links_in_android(&self, on: bool) {
         UserAndroid::links_in_android(&*self.session, on)
@@ -1212,6 +1376,19 @@ impl UserAndroid for UpdatingAndroid {
     fn approve_keep_root(&self, package: &str) -> Result<(), String> {
         UserAndroid::approve_keep_root(&*self.session, package)
     }
+    fn approve_owner_mode(&self) -> Result<String, String> {
+        UserAndroid::approve_owner_mode(&*self.session)
+    }
+    fn approve_install_policy(&self, what: &str) -> Result<String, String> {
+        UserAndroid::approve_install_policy(&*self.session, what)
+    }
+    fn set_install_policy(
+        &self,
+        policy: crate::install_policy::InstallPolicy,
+        locks: crate::install_policy::Locks,
+    ) {
+        UserAndroid::set_install_policy(&*self.session, policy, locks)
+    }
     fn android_files(&self) -> Result<String, String> {
         UserAndroid::android_files(&*self.session)
     }
@@ -1232,6 +1409,9 @@ impl UserAndroid for UpdatingAndroid {
     }
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         UserAndroid::ime(&*self.session, event)
+    }
+    fn captured(&self, event: &crate::input::CaptureInput) -> Result<(), TaskRequestError> {
+        UserAndroid::captured(&*self.session, event)
     }
     fn share_clipboard(&self, on: bool) {
         UserAndroid::share_clipboard(&*self.session, on)
@@ -1283,6 +1463,24 @@ impl UserAndroid for UpdatingAndroid {
     }
 
     fn start(&self) {
+        // An image kept on this computer whose failure was forgotten while another image was on
+        // trial goes on trial now, that trial being over.
+        if self.session.state() == SessionState::Stopped && !self.trying_image() {
+            match self.store.retry_kept_image() {
+                Ok(Some(image)) => {
+                    eprintln!(
+                        "update: Android {} is kept on this computer and on trial again; this \
+                         start boots it",
+                        image.version
+                    );
+                    if let Some(notice) = standing_notice(&self.store) {
+                        self.notices.set(notice);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("update: trying a kept Android image again: {error}"),
+            }
+        }
         if self.no_image_yet() {
             return;
         }
@@ -1309,7 +1507,16 @@ impl UserAndroid for UpdatingAndroid {
         let timeout = self.boot_timeout;
         let rollback = Arc::clone(&self.rollback);
         let image_restart = Arc::clone(&self.image_restart);
+        let check_now = Arc::clone(&self.check_now);
         thread::spawn(move || {
+            // Rings the notices' bells once the trial is over, after `running` says so.
+            struct Over(Arc<UpdateNotices>);
+            impl Drop for Over {
+                fn drop(&mut self) {
+                    self.0.changed.ring();
+                }
+            }
+            let _over = Over(Arc::clone(&notices));
             let mut guest = TrialBoot {
                 session: SessionBoot::new(session),
                 rollback,
@@ -1338,12 +1545,7 @@ impl UserAndroid for UpdatingAndroid {
                     failed,
                     reason,
                     image,
-                }) => format!(
-                    "Android {} did not start ({reason}), so Android {} is in use again. {}",
-                    failed.version,
-                    image.version,
-                    not_retried(&failed)
-                ),
+                }) => failed_trial_notice(&store, &failed, &reason, &image),
                 Ok(Outcome::RolledBackNotReady {
                     failed,
                     reason,
@@ -1356,15 +1558,19 @@ impl UserAndroid for UpdatingAndroid {
                     failed.version,
                     image.version,
                     image.version,
-                    not_retried(&failed)
+                    not_retried(&store, &failed)
                 ),
-                Ok(Outcome::GaveUp { failed, reason }) => format!(
-                    "Android {} did not start ({reason}); no other image is installed. The \
-                     service downloads another image if there is one. To try this one \
-                     again, choose Android {} in the settings app (dsa android use {}); \
-                     the next version of DSA also tries it again",
-                    failed.version, failed.android_major, failed.android_major
-                ),
+                Ok(Outcome::GaveUp { failed, reason }) => {
+                    let none = store.state().map(|state| state.current);
+                    match none {
+                        Ok(current) => failed_trial_notice(&store, &failed, &reason, &current),
+                        Err(error) => format!(
+                            "Android {} did not start ({reason}); no other image is \
+                             installed ({error})",
+                            failed.version
+                        ),
+                    }
+                }
                 Ok(Outcome::Undecided { image, reason }) => format!(
                     "Android {} is kept on trial and is not to blame: {reason}",
                     image.version
@@ -1373,12 +1579,19 @@ impl UserAndroid for UpdatingAndroid {
                     image,
                     reason,
                     no_way_back,
-                }) => format!(
-                    "Android {} did not start ({reason}). It stays in use, and the next start \
-                     tries it again, because the Android before it cannot be gone back to: \
-                     {no_way_back}",
-                    image.version
-                ),
+                }) => {
+                    let notice = format!(
+                        "Android {} did not start ({reason}), and is recorded as failed. It \
+                         stays in use, and the next start tries it again, because the Android \
+                         before it cannot be gone back to: {no_way_back}. {WAY_OUT}.",
+                        image.version
+                    );
+                    eprintln!("update: {notice}");
+                    // A newer image is what gets the user out: look for one now rather than
+                    // at the next scheduled check.
+                    check_now.request();
+                    notice
+                }
                 Err(error) => error.to_string(),
             });
             running.store(false, Ordering::SeqCst);
@@ -1391,6 +1604,26 @@ impl UserAndroid for UpdatingAndroid {
     }
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         UserAndroid::print_result(&*self.session, job_id, outcome)
+    }
+    fn lay_out_print_job(
+        &self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &crate::print::PrintLayout,
+    ) -> Result<(), TaskRequestError> {
+        UserAndroid::lay_out_print_job(&*self.session, job_id, layout_id, layout)
+    }
+    fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        UserAndroid::release_print_document(&*self.session, job_id, layout_id)
+    }
+    fn window_keys(&self, keys: &crate::keys::WindowKeys) -> Result<bool, TaskRequestError> {
+        UserAndroid::window_keys(&*self.session, keys)
+    }
+    fn ring_on_memory_change(&self, bell: &crate::queue::Bell) {
+        UserAndroid::ring_on_memory_change(&*self.session, bell)
+    }
+    fn device_port_listening(&self, port: u32) {
+        UserAndroid::device_port_listening(&*self.session, port)
     }
     fn backup(&self) -> Option<std::sync::Arc<crate::backup::BackupService>> {
         UserAndroid::backup(&*self.session)
@@ -1630,8 +1863,13 @@ pub struct Updates {
 pub struct UpdatesConfig<'a> {
     /// The store's folder. Without it, or without `first_image`, there is no store.
     pub images_dir: Option<&'a Path>,
-    /// The image the installer put in the store.
+    /// The image the installer put in the store, or in `installed_images_dir`.
     pub first_image: Option<&'a InstalledImage>,
+    /// A folder of image folders (`<folder>/<version>/`) the installer put outside the store,
+    /// which the store reads in place and never writes: on a host whose store is each user's
+    /// own, the installer's image stays in the computer's folder. `None` when the installer
+    /// puts its image in the store itself.
+    pub installed_images_dir: Option<&'a Path>,
     /// The image the package installed last bundled, which may be newer than the one the
     /// store has recorded. `None` for a host whose package bundles none.
     pub bundled_image: Option<&'a InstalledImage>,
@@ -1680,8 +1918,16 @@ pub fn open_updates(config: UpdatesConfig<'_>, build: &str) -> Result<Option<Upd
         return Ok(None);
     };
     let first = config.bundled_image.unwrap_or(configured);
-    let store = ImageStore::open_as(root, first, build).map_err(|e| e.to_string())?;
+    let mut store = ImageStore::open_as(root, first, build).map_err(|e| e.to_string())?;
+    if let Some(installed) = config.installed_images_dir {
+        store = store.reading_installed_images(installed);
+    }
     if let Some(bundled) = config.bundled_image {
+        // The package's image came with this DSA, so a failed trial can go back to it even
+        // before Android ever started from it: a fresh installation whose first update does
+        // not start. The configured first image is not known so: an upgrade keeps the
+        // configuration of the first installation, whose image came with an older DSA.
+        store = store.knowing_package_image(bundled);
         let before = store.state().map(|state| state.current.version).ok();
         match store.adopt_bundled(bundled) {
             Ok(true) => eprintln!(
@@ -1703,6 +1949,19 @@ pub fn open_updates(config: UpdatesConfig<'_>, build: &str) -> Result<Option<Upd
     {
         eprintln!("{build}: {line}");
     }
+    // An image that failed its trial under another build of DSA, kept on this computer, is
+    // tried again by this one, as the user was told.
+    let before = store.state().map(|state| state.current.version).ok();
+    match store.retry_kept_image() {
+        Ok(Some(image)) => eprintln!(
+            "{build}: Android {} is kept on this computer and newer than {}; it is on trial \
+             again and boots the next time Android starts",
+            image.version,
+            before.as_deref().unwrap_or("the image in use")
+        ),
+        Ok(None) => {}
+        Err(why) => eprintln!("{build}: trying a kept Android image again: {why}"),
+    }
     // An installation can find a state that names an image it cannot boot, such as a test
     // package's stand-in, and Android would then never start.
     match store.recover(first) {
@@ -1723,9 +1982,16 @@ pub fn open_updates(config: UpdatesConfig<'_>, build: &str) -> Result<Option<Upd
         }
         Err(why) => eprintln!("{build}: checking the current image: {why}"),
     }
+    // What the store says about the image outlasts the service: which image is on trial, or
+    // which failed and what tries it again, is told from the start, until news replaces it.
+    let notices = UpdateNotices::default();
+    if let Some(notice) = standing_notice(&store) {
+        eprintln!("{build}: {notice}");
+        notices.set(notice);
+    }
     Ok(Some(Updates {
         store: Arc::new(store),
-        notices: Arc::new(UpdateNotices::default()),
+        notices: Arc::new(notices),
         boot_timeout: Duration::from_secs(config.boot_timeout_secs.unwrap_or(300)),
         trial_running: Arc::new(AtomicBool::new(false)),
         check_now: Arc::new(CheckNow::default()),
@@ -1842,10 +2108,17 @@ impl UpdateChecker {
             return false;
         }
         let waiting_for_first = self.no_image();
+        // An image on trial that failed with no image to go back to leaves no Android that
+        // starts either: only a newer image gets the user out.
+        let trial_failed = updates
+            .store
+            .state()
+            .is_ok_and(|state| state.failed_trial().is_some());
         // Turned off in the settings, the list is not read, except for the first image,
         // without which no Android can start. A minute later it looks again, so turning
         // updates back on takes effect soon.
         if !waiting_for_first
+            && !trial_failed
             && !updates.store.switch_pending()
             && !self.check.store.machine().image_updates
         {

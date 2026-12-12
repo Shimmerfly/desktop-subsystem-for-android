@@ -15,6 +15,11 @@ StateDirectoryMode=0755
 LogsDirectory=dsa
 Restart=on-failure
 RestartSec=2
+# Stopping the service, as a computer that shuts down does, has every user's Android shut down
+# first. Only the service is told (mixed): a signal to every process here would end the VMs'
+# own processes under it. It waits 45 s at most for an Android that hangs, and then ends it.
+KillMode=mixed
+TimeoutStopSec=90
 # The VM needs /dev/kvm and /dev/vhost-vsock, and serves each user's folders with that user's
 # own file system identity, so the service keeps the capabilities for that and nothing more.
 DeviceAllow=/dev/kvm rw

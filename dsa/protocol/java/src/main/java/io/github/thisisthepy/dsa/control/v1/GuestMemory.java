@@ -5,9 +5,11 @@ package io.github.thisisthepy.dsa.control.v1;
 
 /**
  * <pre>
- * Guest to host, from the agent: how the guest uses its memory. Sent every few minutes, and
- * in answer to RequestGuestMemory. Sizes are in KiB, as the guest kernel counts them, and 0
- * when the guest cannot read the value.
+ * Guest to host, from the agent: how the guest uses its memory. Sent once after each
+ * connection, once boot has settled, when the agent changes how much memory the guest uses
+ * (a closed app or cached apps ended), and in answer to RequestGuestMemory; never on a
+ * timer. Sizes are in KiB, as the guest kernel counts them, and 0 when the guest cannot
+ * read the value.
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.GuestMemory}
@@ -1281,9 +1283,11 @@ public  final class GuestMemory extends
 
   /**
    * <pre>
-   * Guest to host, from the agent: how the guest uses its memory. Sent every few minutes, and
-   * in answer to RequestGuestMemory. Sizes are in KiB, as the guest kernel counts them, and 0
-   * when the guest cannot read the value.
+   * Guest to host, from the agent: how the guest uses its memory. Sent once after each
+   * connection, once boot has settled, when the agent changes how much memory the guest uses
+   * (a closed app or cached apps ended), and in answer to RequestGuestMemory; never on a
+   * timer. Sizes are in KiB, as the guest kernel counts them, and 0 when the guest cannot
+   * read the value.
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.GuestMemory}

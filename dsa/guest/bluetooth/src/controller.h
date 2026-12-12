@@ -289,6 +289,10 @@ class Controller {
     void open(int64_t nowMs);
     // The stack closed the HAL: every connection and scan ends, and the host is told.
     void close();
+    // dsa-channeld came (back): it hears what the stack holds, even while the stack has the HAL
+    // closed. A daemon that started while the HAL ran tells the agent nothing of Bluetooth until
+    // it has heard this, so the agent never turns the adapter off under an app's scan.
+    void channelConnected();
     // Whether the host's adapter is known, or the controller stopped waiting for it.
     bool ready(int64_t nowMs) const;
 

@@ -9,14 +9,15 @@
 //! comes back, the guest registers its process again and makes its gralloc buffer's
 //! ColorBuffer again under the same handle and size, and its next frame reaches the window.
 //!
-//! The frame tests need gfxstream: `GFXSTREAM_BACKEND_PATH` names `gfxstream_backend.dll`, and
-//! they are skipped without it. The restart test runs everywhere, with no backend loaded.
+//! The frame tests need gfxstream linked into this test program (the `gfxstream` feature, with
+//! `DSA_GFX_BACKEND_DIR` naming the renderer's static library), and are skipped without it.
+//! The restart test runs everywhere, with no renderer started.
 
 #![cfg(windows)]
 
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -38,13 +39,29 @@ const WAIT: Duration = Duration::from_secs(60);
 /// The display the test's guest posts its frames to.
 const DISPLAY: u32 = 7;
 
+/// What tells the renderer this program is started as whether to start gfxstream.
+const WITH_RENDERER: &str = "DSA_TEST_WITH_RENDERER";
+
 /// When this program is started as the renderer (by the tests below), it is the renderer;
 /// otherwise this does nothing.
 #[test]
 fn nfr5_renderer_child_process() {
     if std::env::var_os(ADDRESS_VARIABLE).is_some() {
-        dsa_host_windows::renderer::process::run(&[]);
+        let with_renderer = std::env::var_os(WITH_RENDERER).is_some_and(|value| value == "1");
+        dsa_host_windows::renderer::process::run(&[], linked().filter(|_| with_renderer));
     }
+}
+
+/// gfxstream, linked into this test program.
+#[cfg(feature = "gfxstream")]
+fn linked() -> Option<&'static dsa_gfx_sys::EntryPoints> {
+    Some(dsa_gfx_sys::linked!())
+}
+
+/// gfxstream is not linked into this test program.
+#[cfg(not(feature = "gfxstream"))]
+fn linked() -> Option<&'static dsa_gfx_sys::EntryPoints> {
+    None
 }
 
 /// Reads exactly `buf.len()` bytes from `stream`, giving up after `WAIT`.
@@ -96,14 +113,24 @@ fn watchdog(limit: Duration, stage: Arc<Mutex<&'static str>>, log: PathBuf) -> m
     done
 }
 
+/// Rung after the test's window is asked for a texture or shown a frame. Shared by the tests
+/// of this file, which only makes a wait look once more than it needs to.
+fn changed() -> &'static dsa_host_core::queue::Bell {
+    static CHANGED: OnceLock<dsa_host_core::queue::Bell> = OnceLock::new();
+    CHANGED.get_or_init(dsa_host_core::queue::Bell::new)
+}
+
+/// Waits until `done`, looking again each time [`changed`] rings, for at most `limit`.
 fn wait_until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + limit;
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
     while !done() {
         if Instant::now() >= deadline {
             eprintln!("timed out waiting for {what}");
             return false;
         }
-        thread::sleep(Duration::from_millis(20));
+        changed().wait_until(&mut seen, Some(deadline));
     }
     true
 }
@@ -115,8 +142,8 @@ fn ports(slot: u32) -> (u32, u32) {
     (base, base + 1)
 }
 
-/// Starts this program as the renderer, with `backend` as its gfxstream (none: no backend).
-fn launcher(process: RendererProcess, backend: Option<&Path>) -> ProgramLauncher {
+/// Starts this program as the renderer, with gfxstream started when `with_renderer` is set.
+fn launcher(process: RendererProcess, with_renderer: bool) -> ProgramLauncher {
     let mut launcher = ProgramLauncher::new(std::env::current_exe().unwrap(), process);
     launcher.args = Some(vec![
         "nfr5_renderer_child_process".into(),
@@ -125,10 +152,8 @@ fn launcher(process: RendererProcess, backend: Option<&Path>) -> ProgramLauncher
         "--test-threads=1".into(),
     ]);
     launcher.env.push((
-        "GFXSTREAM_BACKEND_PATH".into(),
-        backend
-            .map(|path| path.display().to_string())
-            .unwrap_or_default(),
+        WITH_RENDERER.into(),
+        if with_renderer { "1" } else { "0" }.into(),
     ));
     launcher
 }
@@ -171,13 +196,12 @@ fn window_manager_log() -> String {
 /// The window manager under test: the renderer client, its supervisor and the VM slot.
 struct WindowManager {
     client: Arc<RendererClient>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     supervisor: Option<thread::JoinHandle<()>>,
-    vm_thread: Option<thread::JoinHandle<()>>,
 }
 
 impl WindowManager {
-    fn start(slot: u32, backend: Option<&Path>, logger: Arc<CompositorLogger>) -> WindowManager {
+    fn start(slot: u32, with_renderer: bool, logger: Arc<CompositorLogger>) -> WindowManager {
         let process: RendererProcess = Arc::default();
         let client = RendererClient::new(
             GpuRequest::Ranking,
@@ -185,22 +209,21 @@ impl WindowManager {
             Arc::clone(&process),
             Some(logger),
         );
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = dsa_transport::Stop::new();
         let supervisor = spawn_supervisor(
-            Box::new(launcher(process, backend)),
+            Box::new(launcher(process, with_renderer)),
             Arc::clone(&client) as Arc<dyn RendererHandler>,
             "dsa-wm test".into(),
-            Arc::clone(&stop),
+            stop.clone(),
         )
         .unwrap();
         // The guest is this computer, over Hyper-V loopback.
         let vm = VmIdSlot::with(Some(Guid::LOOPBACK));
-        let vm_thread = client.follow_vm(vm, Arc::clone(&stop)).unwrap();
+        client.follow_vm(vm);
         WindowManager {
             client,
             stop,
             supervisor: Some(supervisor),
-            vm_thread: Some(vm_thread),
         }
     }
 
@@ -213,12 +236,9 @@ impl WindowManager {
 
 impl Drop for WindowManager {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.stop();
         if let Some(supervisor) = self.supervisor.take() {
             let _ = supervisor.join();
-        }
-        if let Some(vm_thread) = self.vm_thread.take() {
-            let _ = vm_thread.join();
         }
     }
 }
@@ -226,7 +246,7 @@ impl Drop for WindowManager {
 #[test]
 fn nfr5_the_window_manager_starts_a_killed_renderer_again_and_says_why() {
     let (path, logger) = log_file("restart");
-    let wm = WindowManager::start(0, None, logger);
+    let wm = WindowManager::start(0, false, logger);
     assert!(wm.client.wait_started(WAIT), "the renderer starts");
     let first = wm.renderer();
     assert_ne!(
@@ -241,8 +261,7 @@ fn nfr5_the_window_manager_starts_a_killed_renderer_again_and_says_why() {
 
     kill(first);
     assert!(
-        wait_until("the renderer to start again", WAIT, || wm.client.starts()
-            == 2),
+        wm.client.wait_for_starts(2, WAIT),
         "the renderer comes back"
     );
     let second = wm.renderer();
@@ -287,6 +306,7 @@ impl DisplaySink for Window {
             return None;
         }
         self.asked.fetch_add(1, Ordering::SeqCst);
+        changed().ring();
         let mut texture = self.texture.lock().unwrap();
         if texture.as_ref().map(SharedTexture::size) != Some((width, height)) {
             *texture = Some(self.gpu.shared_texture(width, height).ok()?);
@@ -298,6 +318,7 @@ impl DisplaySink for Window {
     fn frame(&self, display_id: u32, _content: (u32, u32)) {
         if display_id == DISPLAY {
             self.shown.fetch_add(1, Ordering::SeqCst);
+            changed().ring();
         }
     }
 }
@@ -419,27 +440,28 @@ impl Guest {
     }
 }
 
-fn backend() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var("GFXSTREAM_BACKEND_PATH").ok()?);
-    if path.is_file() {
-        Some(path)
-    } else {
-        eprintln!("skipping: no gfxstream backend at {}", path.display());
-        None
+/// Whether gfxstream is linked into this test program; says why the test is skipped when not.
+fn renderer_linked() -> bool {
+    let linked = linked().is_some();
+    if !linked {
+        eprintln!(
+            "skipping: gfxstream is not linked into this test (build it with the gfxstream \
+             feature and DSA_GFX_BACKEND_DIR)"
+        );
     }
+    linked
 }
 
 #[test]
 fn nfr5_killing_the_renderer_keeps_the_window_and_its_frame_and_frames_resume() {
-    let Some(backend) = backend() else {
-        eprintln!("skipping: GFXSTREAM_BACKEND_PATH does not name gfxstream_backend.dll");
+    if !renderer_linked() {
         return;
-    };
+    }
     let (path, logger) = log_file("frames");
     let stage = Arc::new(Mutex::new("the renderer to start"));
     let at = |what: &'static str| *stage.lock().unwrap() = what;
     let _watchdog = watchdog(Duration::from_secs(300), Arc::clone(&stage), path.clone());
-    let wm = WindowManager::start(1, Some(&backend), logger);
+    let wm = WindowManager::start(1, true, logger);
     assert!(wm.client.wait_started(WAIT), "the renderer starts");
     at("a Direct3D device on the renderer's GPU");
     // The window's texture is made on the GPU the renderer runs on.
@@ -485,8 +507,7 @@ fn nfr5_killing_the_renderer_keeps_the_window_and_its_frame_and_frames_resume() 
     let first = wm.renderer();
     kill(first);
     assert!(
-        wait_until("the renderer to start again", WAIT, || wm.client.starts()
-            == 2),
+        wm.client.wait_for_starts(2, WAIT),
         "the renderer comes back"
     );
     assert_eq!(
@@ -527,4 +548,166 @@ fn nfr5_killing_the_renderer_keeps_the_window_and_its_frame_and_frames_resume() 
     drop(wm);
     let log = std::fs::read_to_string(&path).unwrap();
     assert!(log.contains(&format!("pid {first}) ended")), "{log}");
+}
+
+/// One thread of a process: its ID, its name (empty when it has none) and the CPU cycles it
+/// has run so far.
+struct ThreadUse {
+    id: u32,
+    name: String,
+    cycles: u64,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn QueryThreadCycleTime(
+        thread: windows_sys::Win32::Foundation::HANDLE,
+        cycles: *mut u64,
+    ) -> i32;
+}
+
+/// The threads of process `pid` now, as Windows lists them.
+fn threads_of(pid: u32) -> Vec<ThreadUse> {
+    use windows_sys::Win32::Foundation::{LocalFree, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetThreadDescription, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+    };
+    let mut threads = Vec::new();
+    // SAFETY: a snapshot of every thread, walked with an entry of the size it says, and
+    // closed once; each thread handle is closed after its two reads, and the name Windows
+    // allocates is freed with LocalFree, as GetThreadDescription asks.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        assert!(
+            snapshot != INVALID_HANDLE_VALUE,
+            "a snapshot of the threads"
+        );
+        let mut entry: THREADENTRY32 = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        let mut more = Thread32First(snapshot, &mut entry) != 0;
+        while more {
+            if entry.th32OwnerProcessID == pid {
+                let handle = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, entry.th32ThreadID);
+                if !handle.is_null() {
+                    let mut cycles = 0u64;
+                    QueryThreadCycleTime(handle, &mut cycles);
+                    let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
+                    let mut name = String::new();
+                    if GetThreadDescription(handle, &mut text) >= 0 && !text.is_null() {
+                        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+                        name = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+                        LocalFree(text.cast());
+                    }
+                    CloseHandle(handle);
+                    threads.push(ThreadUse {
+                        id: entry.th32ThreadID,
+                        name,
+                        cycles,
+                    });
+                }
+            }
+            more = Thread32Next(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+    }
+    threads
+}
+
+/// The renderer's own threads: those it names (`dsa-gfx-*`), apart from the GPU driver's.
+fn renderer_threads(pid: u32) -> Vec<ThreadUse> {
+    threads_of(pid)
+        .into_iter()
+        .filter(|thread| thread.name.starts_with("dsa-gfx"))
+        .collect()
+}
+
+#[test]
+fn nfr3_the_renderer_keeps_a_fixed_set_of_threads_and_sleeps_while_the_guest_is_quiet() {
+    if !renderer_linked() {
+        return;
+    }
+    let (path, logger) = log_file("idle");
+    let stage = Arc::new(Mutex::new("the renderer to start"));
+    let at = |what: &'static str| *stage.lock().unwrap() = what;
+    let _watchdog = watchdog(Duration::from_secs(300), Arc::clone(&stage), path.clone());
+    let wm = WindowManager::start(2, true, logger);
+    assert!(wm.client.wait_started(WAIT), "the renderer starts");
+    let gpu = Gpu::new(wm.client.adapter_luid()).expect("a Direct3D device");
+    let window = Arc::new(Window {
+        gpu,
+        texture: Mutex::new(None),
+        made: AtomicUsize::new(0),
+        asked: AtomicUsize::new(0),
+        shown: AtomicUsize::new(0),
+    });
+    wm.client
+        .present_displays(Some(Arc::clone(&window) as Arc<dyn DisplaySink>))
+        .unwrap();
+    let pid = wm.renderer();
+
+    at("the first frame");
+    let mut guest = Guest::connect(ports(2));
+    guest.post_frame();
+    assert!(
+        wait_until("the frame's request", WAIT, || window
+            .asked
+            .load(Ordering::SeqCst)
+            >= 1),
+        "the renderer asks where the frame goes"
+    );
+
+    // Every thread the renderer runs for this guest exists once its first frame went: more
+    // frames start none, and none comes and goes between them.
+    at("forty more frames");
+    let before: Vec<u32> = threads_of(pid).iter().map(|thread| thread.id).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..40 {
+        guest.post_frame();
+        seen.extend(threads_of(pid).iter().map(|thread| thread.id));
+    }
+    let started: Vec<u32> = seen
+        .iter()
+        .copied()
+        .filter(|id| !before.contains(id))
+        .collect();
+    assert!(
+        started.is_empty(),
+        "the renderer started threads {started:?} while it drew frames; it had {before:?}"
+    );
+
+    // The guest goes quiet, as a dozing Android with unchanged widgets is. Once the trim has
+    // given back what the frames left (the staging buffer goes after five seconds unused), no
+    // thread of the renderer's runs: each waits for an event.
+    at("the renderer to go quiet");
+    thread::sleep(Duration::from_secs(8));
+    let first = renderer_threads(pid);
+    assert!(
+        first.iter().any(|thread| thread.name == "dsa-gfx-trim"),
+        "the renderer names its threads: {:?}",
+        first.iter().map(|thread| &thread.name).collect::<Vec<_>>()
+    );
+    thread::sleep(Duration::from_secs(3));
+    let last = renderer_threads(pid);
+    let ran: Vec<(String, u64)> = last
+        .iter()
+        .filter_map(|thread| {
+            let before = first.iter().find(|other| other.id == thread.id)?;
+            let cycles = thread.cycles.saturating_sub(before.cycles);
+            (cycles > 0).then(|| (thread.name.clone(), cycles))
+        })
+        .collect();
+    let total: u64 = ran.iter().map(|(_, cycles)| cycles).sum();
+    // A thread that looked every 10 ms ran some 300 times in these three seconds, far above
+    // this; a few stray cycles of a thread woken once are below it.
+    assert!(
+        total < 500_000,
+        "the renderer's threads ran {total} cycles in three quiet seconds: {ran:?}"
+    );
+    drop(guest);
+
+    at("the window manager to stop");
+    drop(wm);
 }

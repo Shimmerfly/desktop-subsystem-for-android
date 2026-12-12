@@ -23,7 +23,13 @@ public static class ApkSource
     {
         try
         {
-            return File.ReadAllText(path + ":Zone.Identifier");
+            using var stream = OpenZoneIdentifier(path, FileMode.Open, FileAccess.Read);
+            if (stream is null)
+            {
+                return null;
+            }
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException
             or ArgumentException or System.Security.SecurityException)
@@ -31,6 +37,34 @@ public static class ApkSource
             return null;
         }
     }
+
+    /// <summary>The Zone.Identifier stream of the file at <paramref name="path"/>, opened (or
+    /// made, with <paramref name="mode"/>) through Windows itself. The .NET Framework's own file
+    /// calls refuse a colon after the drive's, and a stream's name follows one, so they cannot
+    /// open it. Null when Windows cannot.</summary>
+    internal static FileStream? OpenZoneIdentifier(string path, FileMode mode, FileAccess access)
+    {
+        var handle = CreateFile(Path.GetFullPath(path) + ":Zone.Identifier",
+            access == FileAccess.Read ? GenericRead : GenericWrite, FileShare.Read, IntPtr.Zero, mode,
+            FileAttributeNormal, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            handle.Dispose();
+            return null;
+        }
+        return new FileStream(handle, access);
+    }
+
+    private const uint GenericRead = 0x80000000;
+    private const uint GenericWrite = 0x40000000;
+    private const uint FileAttributeNormal = 0x80;
+
+    // FileShare and FileMode (but Append) have the values of CreateFile's share mode and
+    // creation disposition.
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "CreateFileW",
+        CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string name, uint access,
+        FileShare share, IntPtr security, FileMode creation, uint flags, IntPtr template);
 
     private static string? Host(string? zoneIdentifier, string key)
     {

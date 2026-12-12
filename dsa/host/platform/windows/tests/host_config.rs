@@ -24,7 +24,7 @@ fn fr2_a_minimal_configuration_gets_working_defaults() {
     assert_eq!(config.log_port, 5001);
     let session = config.session_config();
     assert_eq!(session.connect_timeout, Duration::from_secs(120));
-    assert_eq!(session.stop_timeout, Duration::from_secs(30));
+    assert_eq!(session.stop_timeout, Duration::from_secs(45));
     let vm = config.vm_config(Some("S-1-5-21-1-2-3-1001")).unwrap();
     assert_eq!(vm.kernel, PathBuf::from(r"C:\Program Files\DSA\vm\bzImage"));
     // Without memory_mb and without a user limit, the VM starts at its 1.5 GiB default.
@@ -498,7 +498,7 @@ fn fr15_the_program_list_and_the_folder_for_setup_files_come_from_the_configurat
         "setup logs go beside the service's"
     );
     assert_eq!(settings.running, "0.1.0");
-    assert_eq!(settings.stop_timeout, Duration::from_secs(30 + 15));
+    assert_eq!(settings.stop_timeout, Duration::from_secs(45 + 15));
 }
 
 #[test]

@@ -192,7 +192,13 @@ public sealed partial class DsaService
         OptionalString(json, "vulkan_driver") is { Length: > 0 } vulkan ? vulkan : "auto",
         ReadGraphicsState(OptionalString(json, "graphics_state")),
         OptionalString(json, "graphics_detail") is { Length: > 0 } detail ? detail : null,
-        Bool(json, "app_top_edge_reveal"));
+        Bool(json, "app_top_edge_reveal"),
+        OptionalString(json, "root_approval") is { Length: > 0 } approval ? approval : "admin",
+        OptionalString(json, "install_policy") is { Length: > 0 } install ? install : "open",
+        Strings(json, "install_allowlist"),
+        Strings(json, "managed"),
+        Bool(json, "alternative_stores_allowed", missing: true),
+        Bool(json, "google_play_allowed", missing: true));
 
     /// <summary>The graphics state a name stands for. An empty or unknown name, as an older
     /// service gives, is unknown.</summary>
@@ -431,6 +437,37 @@ public sealed partial class DsaService
     /// not. The computer's setting, so only an administrator changes it; it applies from the
     /// next start of Android.</summary>
     public Task<SettingsInfo> SetRootElevationAsync(bool on) => SetAsync("root-elevation", on ? "on" : "off");
+
+    /// <summary>How this account's root requests are approved: "admin" (an administrator's
+    /// approval, and a check that it is you when another account gave it) or "owner" (only the
+    /// check that it is you). Switching to "owner" waits for one administrator approval, which
+    /// Windows asks for in this session; switching back needs none.</summary>
+    public Task<SettingsInfo> SetRootApprovalAsync(string mode) => SetAsync("root-approval", mode);
+
+    /// <summary>The dsa arguments that turn root elevation on and set <paramref name="account"/>'s
+    /// approval mode to <paramref name="mode"/> in one run, so the one administrator approval that
+    /// turning the feature on needs also gives the mode.</summary>
+    public static string[] RootElevationOnArguments(string mode, string account) =>
+        ["settings", "set", "root-elevation", "on", "--root-approval", mode, "--account", account];
+
+    /// <summary>Turns root elevation on with the chosen approval mode, for an app that runs as
+    /// an administrator already.</summary>
+    public async Task<SettingsInfo> TurnRootElevationOnAsync(string mode, string account) =>
+        ReadSettings(await RunJsonAsync(RootElevationOnArguments(mode, account)).ConfigureAwait(true));
+
+    /// <summary>Which apps this computer lets Android install: "open", "no-sideload" or
+    /// "allowlist". A stricter mode needs no approval; a freer one makes the service ask the
+    /// computer's administrators, and the command waits for their answer.</summary>
+    public Task<SettingsInfo> SetInstallPolicyAsync(string mode) => SetAsync("install-policy", mode);
+
+    /// <summary>Adds a signing certificate, optionally for one package, to the install
+    /// allowlist: "&lt;sha256&gt;" or "&lt;sha256&gt; &lt;package&gt;". Adding loosens the policy, so the
+    /// service asks the computer's administrators first.</summary>
+    public Task<SettingsInfo> AddInstallAllowlistEntryAsync(string entry) => SetAsync("install-allowlist-add", entry);
+
+    /// <summary>Takes an entry off the install allowlist, as the settings list it. Removing needs
+    /// no approval.</summary>
+    public Task<SettingsInfo> RemoveInstallAllowlistEntryAsync(string entry) => SetAsync("install-allowlist-remove", entry);
 
     public Task<SettingsInfo> SetInputTraceAsync(bool on) => SetAsync("input-trace", on ? "on" : "off");
 

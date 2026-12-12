@@ -16,9 +16,20 @@
 //! title bar is transparent over full-size content, so the frames start at the window's top
 //! edge and their centre is the window's centre, as core lays the waiting window out
 //! (`boot_splash::SplashLayout`: the view is the whole window). The traffic lights
-//! stay where AppKit puts them, and the app's name stands after them as on a task window's
-//! title bar ([`super::title_bar::title_layout`]), in the text colour of the appearance the
-//! animation's background calls for. Dragging the title bar moves the window, as AppKit does.
+//! stay where AppKit puts them; after them stand core's green robot head
+//! (`dsa_host_core::compositor::robot_head`) and the title, centred on the buttons as a task
+//! window's name is ([`super::title_bar::title_layout`]), the title in the text colour of the
+//! appearance the animation's background calls for. Dragging the title bar moves the window, as
+//! AppKit does. The robot is an image view, not the window's document icon, so no proxy icon
+//! or path menu comes with it.
+//!
+//! The window closes when the app's own window opens, so it does not show the app: its title
+//! says that Android is starting, and the robot head is the Dock's icon for the program and the
+//! window's minimized image while it shows. Each icon carries the head drawn from core's
+//! geometry at every pixel size AppKit may pick for the screen's scale, so it is sharp on every
+//! display without being drawn again. The Dock gives one tile to a program, and the waiting
+//! window lives in the app's own program, so its tile is the app's: it shows the robot while the
+//! window waits, and the app's icon again from the moment the app's window opens.
 //!
 //! The same window plays the animation on its own for the settings app's About page
 //! ([`run_preview`], `dsa-app-window --boot-animation`): titled and named as core's
@@ -36,6 +47,7 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::boot_animation::{self, BootAnimation, Frame, FrameStats};
 use dsa_host_core::compositor::boot_splash::{self, SplashPurpose};
+use dsa_host_core::compositor::robot_head;
 use dsa_host_core::compositor::splash;
 use objc2::encode::{Encoding, RefEncode};
 use objc2::msg_send;
@@ -94,6 +106,7 @@ struct Shown {
     window: Retained<AnyObject>,
     _view: Retained<AnyObject>,
     _name: Option<Retained<AnyObject>>,
+    _robot: Option<Retained<AnyObject>>,
     timer: *mut AnyObject,
     /// How often the timer fires; `None` when the first frame stands still.
     interval: Option<Duration>,
@@ -504,10 +517,13 @@ unsafe fn paint(c: CGContextRef, scale: f64, frame: &Frame) {
     }
 }
 
-/// Shows the window, titled `title`, on the main thread. It stays until [`dismiss`].
-pub fn show(title: &str) {
+/// Shows the window on the main thread, titled that Android is starting. It stays until
+/// [`dismiss`].
+pub fn show() {
+    let purpose = SplashPurpose::Launch;
+    let title = purpose.title(crate::ui_language::current());
     // SAFETY: AppKit calls on the main thread, on objects this keeps alive.
-    if let Err(why) = unsafe { open(title, SplashPurpose::Launch) } {
+    if let Err(why) = unsafe { open(title, purpose) } {
         eprintln!("dsa-app-window: the starting window could not be shown: {why}");
     }
 }
@@ -520,13 +536,13 @@ pub fn run_preview() -> Result<(), String> {
         return Err("the boot animation must run on the main thread".into());
     }
     let purpose = SplashPurpose::Preview;
-    let title = purpose.title("", crate::ui_language::current());
+    let title = purpose.title(crate::ui_language::current());
     // SAFETY: AppKit calls on the main thread, on objects this keeps alive.
     unsafe {
         let app: *mut AnyObject = msg_send![class(c"NSApplication")?, sharedApplication];
         // A regular app: in the Dock, and taking the keyboard, so Esc reaches the window.
         let _: bool = msg_send![app, setActivationPolicy: 0isize];
-        open(&title, purpose)?;
+        open(title, purpose)?;
         let _: () = msg_send![app, run];
     }
     Ok(())
@@ -589,7 +605,26 @@ unsafe fn open(title: &str, purpose: SplashPurpose) -> Result<(), String> {
             let _: () = msg_send![&*window, setAppearance: appearance];
         }
     }
-    let name = match add_name(&window, title) {
+    // The robot head after the window buttons, its eyes in the animation's background, and
+    // the title after it.
+    let (robot, name_start) = match add_robot(&window, boot_splash::background(dark)) {
+        Ok((robot, start)) => (Some(robot), Some(start)),
+        Err(why) => {
+            eprintln!("dsa-app-window: the starting window shows no robot head: {why}");
+            (None, None)
+        }
+    };
+    // The Dock's icon and the minimized window's image while the window shows.
+    match robot_image(DOCK_POINTS, &boot_splash::SHELL_ICON_SIDES, None) {
+        Ok(image) => {
+            if !app.is_null() {
+                let _: () = msg_send![app, setApplicationIconImage: &*image];
+            }
+            let _: () = msg_send![&*window, setMiniwindowImage: &*image];
+        }
+        Err(why) => eprintln!("dsa-app-window: the Dock shows no robot head: {why}"),
+    }
+    let name = match add_name(&window, title, name_start) {
         Ok(name) => Some(name),
         Err(why) => {
             eprintln!("dsa-app-window: the starting window shows no name: {why}");
@@ -617,6 +652,7 @@ unsafe fn open(title: &str, purpose: SplashPurpose) -> Result<(), String> {
             window: window.clone(),
             _view: view,
             _name: name,
+            _robot: robot,
             timer,
             interval,
             purpose,
@@ -681,12 +717,111 @@ unsafe fn watch(window: &AnyObject, purpose: SplashPurpose) -> Result<(), String
     Ok(())
 }
 
-/// The app's name as a label in the title bar the window buttons stand in, after the zoom
-/// button and centred on the buttons, as a task window's title bar shows it.
+/// The side of the Dock's icon, in points; its images go up to four times as many pixels for
+/// the Dock's magnification on a Retina display.
+const DOCK_POINTS: f64 = 128.0;
+
+/// The robot head as an image `points` square, with one representation for each pixel side of
+/// `sides`, each drawn from core's geometry, so AppKit draws the one that matches the screen's
+/// scale and nothing is ever stretched. Its eyes are `eyes`, or cut out when `None`.
+///
+/// # Safety
+/// AppKit calls on the main thread.
+unsafe fn robot_image(
+    points: f64,
+    sides: &[u32],
+    eyes: Option<[u8; 3]>,
+) -> Result<Retained<AnyObject>, String> {
+    let size = CGSize {
+        width: points,
+        height: points,
+    };
+    // SAFETY: as the caller promises; every object is checked before it is messaged.
+    unsafe {
+        let image: Allocated<AnyObject> = msg_send![class(c"NSImage")?, alloc];
+        let image: Option<Retained<AnyObject>> = msg_send![image, initWithSize: size];
+        let image = image.ok_or("AppKit could not make the robot head's image")?;
+        let reps = class(c"NSBitmapImageRep")?;
+        let mut any = false;
+        for &side in sides {
+            let data = crate::objc::ns_data(&robot_head::png(side, eyes))?;
+            let rep: *mut AnyObject = msg_send![reps, imageRepWithData: &*data];
+            if rep.is_null() {
+                continue;
+            }
+            let _: () = msg_send![rep, setSize: size];
+            let _: () = msg_send![&*image, addRepresentation: rep];
+            any = true;
+        }
+        if !any {
+            return Err("AppKit read none of the robot head's images".into());
+        }
+        Ok(image)
+    }
+}
+
+/// The robot head in the title bar the window buttons stand in, after the zoom button where a
+/// task window's name starts, at the size of a task window's app icon at 100 % in points and
+/// centred on the buttons, its eyes `eyes`. Returns its view and where the title starts after
+/// it, the space a task window's title bar keeps between its icon and its name.
 ///
 /// # Safety
 /// AppKit calls on the main thread, on a live window.
-unsafe fn add_name(window: &AnyObject, title: &str) -> Result<Retained<AnyObject>, String> {
+unsafe fn add_robot(
+    window: &AnyObject,
+    eyes: [u8; 3],
+) -> Result<(Retained<AnyObject>, f64), String> {
+    use dsa_host_core::compositor::caption::{ICON_AT_100, TITLE_PADDING_AT_100};
+    // SAFETY: as the caller promises; every object is checked before it is messaged.
+    unsafe {
+        let _: () = msg_send![window, layoutIfNeeded];
+        let close: *mut AnyObject = msg_send![window, standardWindowButton: 0usize];
+        let zoom: *mut AnyObject = msg_send![window, standardWindowButton: 2usize];
+        if close.is_null() || zoom.is_null() {
+            return Err("the window has no window buttons".into());
+        }
+        let bar: *mut AnyObject = msg_send![close, superview];
+        if bar.is_null() {
+            return Err("the window has no title bar to put it in".into());
+        }
+        let side = f64::from(ICON_AT_100);
+        // Sharp at 1x, 2x and 3x, the scales a Mac's displays have.
+        let sides = [ICON_AT_100, ICON_AT_100 * 2, ICON_AT_100 * 3];
+        let image = robot_image(side, &sides, Some(eyes))?;
+        let view: *mut AnyObject = msg_send![class(c"NSImageView")?, imageViewWithImage: &*image];
+        if view.is_null() {
+            return Err("AppKit could not make the robot head's view".into());
+        }
+        let close_frame: CGRect = msg_send![close, frame];
+        let zoom_frame: CGRect = msg_send![zoom, frame];
+        let left = zoom_frame.origin.x + zoom_frame.size.width + super::title_bar::NAME_GAP;
+        let centre = close_frame.origin.y + close_frame.size.height / 2.0;
+        let _: () = msg_send![
+            view,
+            setFrame: CGRect {
+                origin: CGPoint { x: left, y: centre - side / 2.0 },
+                size: CGSize { width: side, height: side },
+            }
+        ];
+        // `NSImageScaleProportionallyUpOrDown`: the image fills the view it was drawn for.
+        let _: () = msg_send![view, setImageScaling: 3usize];
+        let _: () = msg_send![bar, addSubview: view];
+        let view = Retained::retain(view).ok_or("the robot head's view went away")?;
+        Ok((view, left + side + f64::from(TITLE_PADDING_AT_100)))
+    }
+}
+
+/// The title as a label in the title bar the window buttons stand in, centred on the buttons,
+/// as a task window's title bar shows its name: where a task window's name starts, after the
+/// zoom button, or at `start` when the robot head stands there.
+///
+/// # Safety
+/// AppKit calls on the main thread, on a live window.
+unsafe fn add_name(
+    window: &AnyObject,
+    title: &str,
+    start: Option<f64>,
+) -> Result<Retained<AnyObject>, String> {
     let label: *mut AnyObject = msg_send![
         class(c"NSTextField")?,
         labelWithString: &*ns_string(title)
@@ -723,7 +858,10 @@ unsafe fn add_name(window: &AnyObject, title: &str) -> Result<Retained<AnyObject
     let layout = super::title_bar::title_layout(
         bounds.size.width,
         close_frame.origin.y + close_frame.size.height / 2.0,
-        zoom_frame.origin.x + zoom_frame.size.width,
+        // The layout starts the name a gap after this edge.
+        start.map_or(zoom_frame.origin.x + zoom_frame.size.width, |start| {
+            start - super::title_bar::NAME_GAP
+        }),
         (natural.size.width, natural.size.height),
         false,
     );
@@ -755,6 +893,13 @@ pub fn dismiss() {
     unsafe {
         if !shown.timer.is_null() {
             let _: () = msg_send![shown.timer, invalidate];
+        }
+        // The app's window is there: the Dock shows the app's own icon again, the bundle's.
+        if let Ok(apps) = class(c"NSApplication") {
+            let app: *mut AnyObject = msg_send![apps, sharedApplication];
+            if !app.is_null() {
+                let _: () = msg_send![app, setApplicationIconImage: std::ptr::null::<AnyObject>()];
+            }
         }
         // The window's visibility no longer matters to anything.
         if let Ok(centers) = class(c"NSNotificationCenter") {

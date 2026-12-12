@@ -68,7 +68,7 @@ use dsa_host_core::compositor::window_monitor::{
 use dsa_host_core::compositor::window_sizing::{
     edge_drag_proposal, frame_rect, is_edge_drag, kept_frame_action, maximized_outer,
     maximized_position, min_client_size, rescaled_rect, size_is_held, to_task_position,
-    to_task_size, to_window_position, FrameRectRequest, KeptFrame, LoopKind, MoveLoop,
+    to_task_size, to_window_position, turned_rect, FrameRectRequest, KeptFrame, LoopKind, MoveLoop,
     SizeProposal,
 };
 use dsa_host_core::compositor::window_tasks::WindowTasks;
@@ -349,6 +349,16 @@ const TASK_EX_STYLE: WINDOW_EX_STYLE = WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWIND
 /// The resource ID of the program's icon, which the windows show.
 const ICON_ID: usize = 1;
 
+/// The title bar band a task window shows on a monitor of `dpi` (96 is 100%), in its pixels,
+/// with its height over an app that draws its own title bar: the band a window there reports
+/// when it opens ([`super::caption::CaptionWindow::report_height`]), which the window manager
+/// tells the guest for each monitor before any window opens on it.
+pub fn caption_band_at(dpi: u32) -> dsa_host_core::compositor::caption::CaptionBand {
+    let dpi = dpi.max(96);
+    let height = super::caption::title_bar_height(TASK_STYLE, TASK_EX_STYLE, dpi);
+    dsa_host_core::compositor::caption::window_band(height, dpi, false)
+}
+
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16()
         .filter(|unit| *unit != 0)
@@ -417,6 +427,10 @@ impl Drop for UiHandle {
 /// while Android started.
 pub type FirstWindow = Box<dyn FnOnce() + Send>;
 
+/// Told on the UI thread each time it has listed the windows that are open
+/// ([`UiSetup::listing`]), for tests that wait for a window to open, close or change.
+pub type Listed = Box<dyn Fn() + Send>;
+
 /// What the UI thread is given to start.
 pub struct UiSetup {
     /// Where reports about the windows go.
@@ -431,6 +445,9 @@ pub struct UiSetup {
     pub logger: Option<Arc<CompositorLogger>>,
     /// Where the UI thread lists the windows that are open, in task ID order.
     pub listing: Arc<Mutex<Vec<OpenWindow>>>,
+    /// Called on the UI thread after each listing, once the window manager's word that came
+    /// before it is carried out. It must not block.
+    pub listed: Option<Listed>,
     /// Called once, on the UI thread, when the app's first window has opened. It must not
     /// block: the window's messages wait for it.
     pub first_window: Option<FirstWindow>,
@@ -503,6 +520,9 @@ struct WindowData {
     scale: Cell<(u32, u32)>,
     /// Whether the window reports its size: not until it has been given the task's.
     reporting: Cell<bool>,
+    /// The largest client area the window can have within its monitor's work area, as the
+    /// window manager was last told ([`report_room`]); 0 by 0 until it has been.
+    reported_room: Cell<(u32, u32)>,
     /// Whether the window is minimized, so a restore is reported once.
     minimized: Cell<bool>,
     /// Which edges the user drags (left, top), so a window that takes the size of a frame
@@ -710,6 +730,7 @@ fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isiz
             setup.accessibility.clone(),
             setup.input.clone(),
             key_map_frame,
+            key_map_view_lock,
             message_window as isize,
             setup.logger.clone(),
         );
@@ -842,6 +863,16 @@ unsafe fn window_data<'a>(hwnd: HWND) -> Option<&'a WindowData> {
     data.as_ref()
 }
 
+/// Whether a task window's pointer is locked for its key map's mouse view now, which the left
+/// button's control needs.
+///
+/// # Safety
+///
+/// `hwnd` is a window of this thread.
+pub unsafe fn view_has_mouse(hwnd: HWND) -> bool {
+    window_data(hwnd).is_some_and(|data| data.pointer.view_has_mouse())
+}
+
 /// Where a task window's task frame is, for its key map.
 ///
 /// # Safety
@@ -854,6 +885,17 @@ unsafe fn key_map_frame(hwnd: HWND) -> Option<super::key_mapping::TaskFrame> {
         task_size,
         in_client,
     })
+}
+
+/// Locks the pointer of a task window for its key map's mouse view, or lets it go.
+///
+/// # Safety
+///
+/// `hwnd` is a task window of this thread.
+unsafe fn key_map_view_lock(hwnd: HWND, on: bool) {
+    if let Some(data) = window_data(hwnd) {
+        data.pointer.mouse_view(hwnd, on);
+    }
 }
 
 /// The registered message dsa tap sends before a press it injects through the local API.
@@ -942,6 +984,12 @@ unsafe extern "system" fn task_window_proc(
                 return 0;
             }
         }
+        // While the pointer is locked for an app's pointer capture or the key map's mouse
+        // view, the mouse is theirs alone: nothing of the window's own (its title bar, its
+        // edges, a revealed band) takes it, and the pointer stays hidden.
+        if let Some(result) = data.pointer.locked_message(hwnd, message, wparam, lparam) {
+            return result;
+        }
         // A window that fills its monitor shows its title bar on Alt alone too, and hides it
         // on Esc or a press in the app. It sees every key first, F11 too, so Alt+F11 is never
         // taken for Alt alone.
@@ -1018,6 +1066,13 @@ unsafe extern "system" fn task_window_proc(
             // lets Android sleep once no window is shown.
             if let Some(data) = window_data(hwnd) {
                 let minimized = wparam as u32 == SIZE_MINIMIZED;
+                // A minimized window lets a pointer capture go, and holds the pointer for one
+                // again once it is shown.
+                data.pointer.minimized(hwnd, minimized);
+                // The key map's mouse view turns off with it, and its touches lift.
+                if minimized {
+                    super::key_mapping::ended(hwnd as isize, MapEnd::Minimized);
+                }
                 // A minimized window lets its swapchain go, and a restored one shows its
                 // newest frame again before the frame of its size goes up below.
                 if let Some(presenter) = data.presenter.borrow().clone() {
@@ -1322,6 +1377,10 @@ unsafe extern "system" fn task_window_proc(
             let result = DefWindowProcW(hwnd, message, wparam, lparam);
             // The key map's hints and editor follow the window.
             super::key_mapping::window_moved(hwnd as isize);
+            // A pointer held for a pointer capture stays inside the client area where it is now.
+            if let Some(data) = window_data(hwnd) {
+                data.pointer.placed(hwnd);
+            }
             if let Some(data) = window_data(hwnd).filter(|_| trace_detailed()) {
                 let pos = &*(lparam as *const WINDOWPOS);
                 let rect = window_rect(hwnd);
@@ -1341,6 +1400,9 @@ unsafe extern "system" fn task_window_proc(
             // place it had.
             if let Some(data) = window_data(hwnd) {
                 if IsIconic(hwnd) == 0 {
+                    // A move to another monitor, or a new scale, changes how large the window
+                    // can turn there.
+                    report_room(hwnd, data);
                     let mut client: RECT = std::mem::zeroed();
                     GetClientRect(hwnd, &mut client);
                     let (_, size) = rect_parts(&client);
@@ -1475,15 +1537,23 @@ unsafe extern "system" fn task_window_proc(
                     .repaint(hwnd, data.presenter.borrow().as_deref());
                 sync_caption_buttons(hwnd, data);
             }
-            // A screen reader may have been turned on or off.
+            // A screen reader may have been turned on or off, and the work area may have
+            // changed (the taskbar moved or resized).
             if message == WM_SETTINGCHANGE {
                 if let Some(data) = window_data(hwnd) {
                     tree_may_be_due(hwnd, data);
+                    report_room(hwnd, data);
                 }
             }
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
         WM_ACTIVATE => {
+            // Any other window that takes the foreground, the window menu's too, takes the
+            // pointer back from a pointer capture.
+            if let Some(data) = window_data(hwnd) {
+                data.pointer
+                    .activated(hwnd, (wparam & 0xffff) as u32 != WA_INACTIVE);
+            }
             // The window menu takes the foreground while it is open; the window stays the
             // user's, and the app keeps its focus, as under Windows' own menu.
             let menu_took_it = (wparam & 0xffff) as u32 == WA_INACTIVE
@@ -1517,6 +1587,7 @@ unsafe extern "system" fn task_window_proc(
         WM_CLOSE => {
             // The window manager asks Android to end the task and closes the window.
             if let Some(data) = window_data(hwnd) {
+                data.pointer.close_requested(hwnd);
                 (data.report)(FromHost::Closed {
                     task_id: data.task_id,
                 });
@@ -1555,6 +1626,8 @@ unsafe extern "system" fn task_window_proc(
         WM_NCDESTROY => {
             drop_target::revoke(hwnd as isize);
             if let Some(data) = window_data(hwnd) {
+                // The window is really gone: it never holds the pointer again.
+                data.pointer.closed(hwnd);
                 data.ime.detach();
                 if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
                     tree.close(hwnd as isize);
@@ -2368,6 +2441,10 @@ fn size_change_reason(why: &str) -> String {
         "frame_arrived" => "the app drew a frame of another size, and the window took its size",
         "guest_size" => "Android gave the task another size",
         "guest_size_fullscreen" => "Android gave the task another size in full screen",
+        "turn" => {
+            "the activity on top of the task declares another orientation, or the one that did \
+             finished, and the window turned about its centre"
+        }
         "mode_titled" => "the window got its title bar back",
         "mode_untopmost" => "the window left picture in picture",
         "mode_pip" => "the window went to picture in picture",
@@ -2596,6 +2673,68 @@ unsafe fn usable_client_area(hwnd: HWND, dpi: u32) -> (u32, u32) {
     )
 }
 
+/// Tells the window manager the largest client area `hwnd` can have within its monitor's work
+/// area with its title bar's frame around it, when that changed since it last said: a window
+/// that turns ([`apply_turn`]) takes no more, so the size Android is told in advance for a turn
+/// is the size the window takes. Nothing is said before the window reports its size.
+unsafe fn report_room(hwnd: HWND, data: &WindowData) {
+    if !data.reporting.get() {
+        return;
+    }
+    let Some(work) = window_work_area(hwnd) else {
+        return;
+    };
+    let frame = outer_size((0, 0), GetDpiForWindow(hwnd).max(96), false);
+    let room = (
+        (work.right - work.left - frame.0).max(1) as u32,
+        (work.bottom - work.top - frame.1).max(1) as u32,
+    );
+    if data.reported_room.replace(room) != room {
+        (data.report)(FromHost::Room {
+            task_id: data.task_id,
+            width: room.0,
+            height: room.1,
+        });
+    }
+}
+
+/// Turns `hwnd` to a client area of `size` pixels, the orientation its task's top activity
+/// declares or back from it: the window keeps its centre and fits its monitor's work area
+/// ([`turned_rect`]). It reports the size it takes as any size it gives itself, which asks
+/// Android for it. A maximized, snapped or full screen window keeps the size the desktop gave
+/// it; the window manager does not turn one, and one that became so meanwhile stays as it is.
+unsafe fn apply_turn(hwnd: HWND, size: (u32, u32)) {
+    if IsZoomed(hwnd) != 0 || window_data(hwnd).is_some_and(|data| data.held.get() || !titled(data))
+    {
+        return;
+    }
+    let Some(work) = window_work_area(hwnd) else {
+        apply_size(hwnd, size);
+        return;
+    };
+    let dpi = GetDpiForWindow(hwnd).max(96);
+    let frame = outer_size((0, 0), dpi, false);
+    let ((x, y), (width, height)) = window_rect(hwnd);
+    let (rect, _) = turned_rect(
+        (x, y, width as i32, height as i32),
+        size,
+        frame,
+        (
+            work.left,
+            work.top,
+            work.right - work.left,
+            work.bottom - work.top,
+        ),
+    );
+    place_self(
+        hwnd,
+        std::ptr::null_mut(),
+        rect,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+        "turn",
+    );
+}
+
 /// Sizes `hwnd` so its client area is `size` pixels, or the largest of that shape that fits
 /// its monitor. Returns the client area it got.
 unsafe fn apply_size(hwnd: HWND, size: (u32, u32)) -> (u32, u32) {
@@ -2691,6 +2830,22 @@ impl Ui {
                             apply_size(*hwnd, (width, height));
                         }
                     }
+                    ToHost::Turn {
+                        task_id,
+                        width,
+                        height,
+                    } => {
+                        if let Some(hwnd) = self.open.get(&task_id) {
+                            if let Some(data) = window_data(*hwnd) {
+                                let task = to_task_size((width, height), data.scale.get());
+                                data.pointer.task_resized(task);
+                                if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
+                                    tree.task_resized(task);
+                                }
+                            }
+                            apply_turn(*hwnd, (width, height));
+                        }
+                    }
                     ToHost::Close { task_id } => self.close(task_id),
                     ToHost::TaskSize {
                         task_id,
@@ -2780,6 +2935,7 @@ impl Ui {
                         app_drawn,
                         interactive,
                         below,
+                        forced,
                     } => {
                         if let Some(hwnd) = self.open.get(&task_id) {
                             if let Some(data) = window_data(*hwnd) {
@@ -2789,8 +2945,13 @@ impl Ui {
                                     app_drawn,
                                     interactive,
                                     below,
+                                    forced,
                                     presenter.as_deref(),
+                                    &*data.report,
                                 );
+                                // The band's height follows the app: the buttons' visual and
+                                // their accessibility take the new layout.
+                                sync_caption_buttons(*hwnd, data);
                             }
                         }
                     }
@@ -2801,6 +2962,54 @@ impl Ui {
                                 data.caption.set_back(*hwnd, back, presenter.as_deref());
                                 sync_caption_buttons(*hwnd, data);
                             }
+                        }
+                    }
+                    ToHost::PointerCapture { task_id, captured } => {
+                        if let Some(hwnd) = self.open.get(&task_id) {
+                            if let Some(data) = window_data(*hwnd) {
+                                data.pointer.pointer_capture(*hwnd, captured);
+                            }
+                        }
+                    }
+                    // `dsa key`: the window's key map takes the keys as the keyboard's, and the
+                    // window is neither activated nor focused for them.
+                    ToHost::Keys {
+                        task_id,
+                        key_codes,
+                        down,
+                        press_id,
+                    } => {
+                        use dsa_host_core::keys::{KeysOutcome, PressedKeys};
+                        let outcome = match self.open.get(&task_id) {
+                            None => KeysOutcome::NoWindow,
+                            Some(hwnd) => {
+                                match super::key_mapping::press_keys(
+                                    *hwnd as isize,
+                                    &key_codes,
+                                    down,
+                                ) {
+                                    Some(outcome) => outcome,
+                                    // No key map runs: the keys go to the app as key events.
+                                    None => match window_data(*hwnd) {
+                                        Some(data) => {
+                                            data.keys.press_chord(data.task_id, &key_codes, down);
+                                            KeysOutcome::Pressed(PressedKeys {
+                                                mapped: 0,
+                                                key_events: key_codes.len() as u32,
+                                            })
+                                        }
+                                        None => KeysOutcome::NoWindow,
+                                    },
+                                }
+                            }
+                        };
+                        // The press is answered at once with how the window took it.
+                        if down {
+                            (self.setup.report)(FromHost::KeysAnswered {
+                                task_id,
+                                press_id,
+                                outcome,
+                            });
                         }
                     }
                     // The window host's `WindowTasks` takes it, before it reaches this thread;
@@ -2901,6 +3110,9 @@ impl Ui {
             .collect();
         listing.sort_by_key(|window| window.task_id);
         *self.setup.listing.lock().unwrap_or_else(|e| e.into_inner()) = listing;
+        if let Some(listed) = &self.setup.listed {
+            listed();
+        }
     }
 
     fn close(&mut self, task_id: i32) {
@@ -2957,6 +3169,7 @@ impl Ui {
             min_client: Cell::new(None),
             scale: Cell::new((1, 1)),
             reporting: Cell::new(false),
+            reported_room: Cell::new((0, 0)),
             minimized: Cell::new(false),
             caption: CaptionWindow::new(
                 task_id,
@@ -3105,6 +3318,8 @@ impl Ui {
         });
         // Then the title bar's height, which becomes the task's top inset.
         if let Some(data) = window_data(hwnd) {
+            // And how large the window can turn on its monitor.
+            report_room(hwnd, data);
             data.caption.extend_frame(hwnd);
             data.caption.report_height(hwnd, &*self.setup.report);
             data.caption

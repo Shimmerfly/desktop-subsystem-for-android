@@ -122,7 +122,7 @@ public sealed class LogViewModel : ObservableObject
     /// were selected in.</summary>
     public string CopyText(IEnumerable<LogLine> selected)
     {
-        var chosen = new HashSet<LogLine>(selected, ReferenceEqualityComparer.Instance);
+        var chosen = new HashSet<LogLine>(selected, ReferenceComparer<LogLine>.Instance);
         return string.Join(Environment.NewLine, Lines.Where(chosen.Contains).Select(l => l.Text));
     }
 

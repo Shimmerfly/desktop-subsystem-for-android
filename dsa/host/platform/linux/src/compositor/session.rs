@@ -26,6 +26,7 @@ use dsa_host_core::compositor::task_windows::{TaskWindows, WindowChange};
 use dsa_host_core::compositor::window_hosts::{FromHost, MenuWork};
 use dsa_host_core::drag::{DragOffer, DragOut};
 use dsa_host_core::files::{FileAction, FileTransfer};
+use dsa_host_core::follower::ServiceStarts;
 use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::input::InputEvent;
 use dsa_host_core::input_relay::InputRelay;
@@ -283,7 +284,13 @@ impl ToMain {
 fn watch_tasks(to_main: ToMain) {
     std::thread::spawn(move || {
         follow_tasks(
-            || connect().and_then(|client| client.watch_tasks().map_err(|error| error.to_string())),
+            || {
+                connect().and_then(|client| {
+                    client
+                        .watch_tasks_as_window_manager()
+                        .map_err(|error| error.to_string())
+                })
+            },
             |feed| {
                 to_main.send(match feed {
                     TaskFeed::Sync(tasks) => Message::Tasks(tasks),
@@ -910,7 +917,7 @@ fn start_renderer(
         Box::new(UnixLauncher::installed(fds)),
         Arc::clone(&client) as Arc<dyn RendererHandler>,
         format!("dsa-compositor {BUILD}"),
-        stop.shared_flag(),
+        stop.clone(),
         presence,
     ) {
         log(&format!(
@@ -1189,6 +1196,9 @@ impl Main {
         for note in self.windows.take_notes() {
             log(&note);
         }
+        // A press of `dsa key` that no window can take is answered so.
+        let answers = self.windows.take_key_answers();
+        self.requests(answers);
         self.guest_changes(changes);
     }
 
@@ -1249,6 +1259,19 @@ impl Main {
                 if self.guest_clipboard.as_ref() != Some(&clip) {
                     self.clipboard.copied(clip);
                 }
+            }
+            Event::Outputs(scales) => {
+                // The title bar band a window shows on each output, by its density.
+                let bands: Vec<_> = scales
+                    .into_iter()
+                    .map(|scale| {
+                        let dpi = dsa_host_core::compositor::window_sizing::BASE_DPI * scale;
+                        (dpi, super::toplevel::caption_band_at(dpi))
+                    })
+                    .collect();
+                self.windows.set_caption_geometry(bands);
+                let requests = self.windows.reconfigures(now);
+                self.requests(requests);
             }
             Event::DragOut { mut out, serial } => {
                 let Some(task_id) = self.resets.task_of(out.task_id) else {
@@ -1329,6 +1352,11 @@ impl Main {
             // A maximised or full screen window keeps the size the compositor gave it, and
             // asks for it once more when its task did not take it in time.
             FromHost::Held { task_id, held } => self.windows.window_held(task_id, held),
+            FromHost::Room {
+                task_id,
+                width,
+                height,
+            } => self.windows.window_room(task_id, (width, height)),
             FromHost::Caption { task_id, band } => {
                 let requests = self.windows.window_caption(task_id, band);
                 self.requests(requests);
@@ -1339,6 +1367,10 @@ impl Main {
             }
             // Only a Windows taskbar preview has media buttons; these windows send none.
             FromHost::MediaButton { .. } => {}
+            // How a window took the keys of `dsa key`: the service answers the press.
+            FromHost::KeysAnswered {
+                press_id, outcome, ..
+            } => self.request(TaskRequest::AnswerKeys { press_id, outcome }),
         }
     }
 
@@ -1631,7 +1663,7 @@ pub fn launch_shortcut(package: &str, id: &str) -> Result<(), String> {
     let mut starting = None;
     client
         .ensure_running(Duration::from_secs(120), watch_status, |_| {
-            show_starting(&mut starting, package)
+            show_starting(&mut starting)
         })
         .map_err(|error| error.to_string())?;
     let watch = starting.as_ref().and_then(|_| watch_for_window(package));
@@ -1689,9 +1721,9 @@ fn fade_into_app(
 }
 
 /// Shows the window with the boot animation the first time a launch has to wait for Android.
-fn show_starting(starting: &mut Option<super::starting_splash::StartingWindow>, package: &str) {
+fn show_starting(starting: &mut Option<super::starting_splash::StartingWindow>) {
     if starting.is_none() {
-        *starting = Some(super::starting_splash::StartingWindow::show(package));
+        *starting = Some(super::starting_splash::StartingWindow::show());
     }
 }
 
@@ -1703,7 +1735,7 @@ pub fn one_shot(action: &str, package: &str) -> Result<(), String> {
             let mut starting = None;
             client
                 .ensure_running(Duration::from_secs(120), watch_status, |_| {
-                    show_starting(&mut starting, package)
+                    show_starting(&mut starting)
                 })
                 .map_err(|error| error.to_string())?;
             let watch = starting.as_ref().and_then(|_| watch_for_window(package));
@@ -1747,7 +1779,8 @@ mod tests {
 
     #[test]
     fn nfr3_the_session_bus_is_waited_for_at_its_socket() {
-        use std::path::Path;
+        use super::session_bus_socket;
+        use std::path::{Path, PathBuf};
         assert_eq!(
             session_bus_socket(Some("unix:path=/run/user/1000/bus"), None),
             Some(PathBuf::from("/run/user/1000/bus"))

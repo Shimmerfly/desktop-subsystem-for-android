@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Builds and runs the Bluetooth HAL's tests on the build machine: its control messages against
-# the protocol vectors, what the virtual controller answers Android's stack as it starts, and
-# an app's scan, GATT, RFCOMM and pairing through it to a fake host.
+# the protocol vectors, what the virtual controller answers Android's stack as it starts, an
+# app's scan, GATT, RFCOMM and pairing through it to a fake host. When it subscribes to the
+# control channel daemon is tested with the other HALs that share it, by
+# dsa/guest/channel_link/test.sh.
 #
 #   dsa/guest/bluetooth/test.sh
 #

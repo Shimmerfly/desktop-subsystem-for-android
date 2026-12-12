@@ -567,16 +567,25 @@ SETTINGS_APP_NOTICE = """DSA Settings
 
 The settings app (settings\\DsaSettings.exe) and the APK Installer
 (settings\\DsaApkInstaller.exe) are developed as part of Desktop Subsystem for Android and are
-licensed under the Apache License, Version 2.0. They are self-contained WPF apps that share
-one folder: it carries the runtime both are built on.
+licensed under the Apache License, Version 2.0. They are WPF apps for the .NET Framework that
+Windows includes, which DSA does not ship. Each is one executable: the libraries below are
+merged into it when it is built.
 
-It incorporates the following third-party components:
-- .NET runtime and WPF (8.0):
-  Licensed under the MIT License. Source code: https://github.com/dotnet/runtime and
-  https://github.com/dotnet/wpf
+Each executable incorporates the following third-party components:
 - WPF UI (3.0.5), Windows 11 style controls for WPF:
   Copyright (c) 2021-2024 Leszek Pomianowski and WPF UI Contributors.
   Licensed under the MIT License. Source code: https://github.com/lepoco/wpfui
+  Built from its 3.0.5 source with one change: its theme manager finds its theme dictionaries
+  after the library is merged into the executable.
+- System.Text.Json (8.0.5), Microsoft.Bcl.AsyncInterfaces (8.0.0),
+  System.Text.Encodings.Web (8.0.0), System.Memory (4.5.5), System.Buffers (4.5.1),
+  System.Numerics.Vectors (4.5.0), System.Runtime.CompilerServices.Unsafe (6.0.0),
+  System.Threading.Tasks.Extensions (4.5.4) and System.ValueTuple (4.5.0):
+  Copyright (c) .NET Foundation and Contributors.
+  Licensed under the MIT License. Source code: https://github.com/dotnet/runtime
+- PolySharp (1.15.0), compiler support types generated into the executables:
+  Copyright (c) 2022 Sergio Pedri.
+  Licensed under the MIT License. Source code: https://github.com/Sergio0694/PolySharp
 
 The MIT License text is in mit.txt.
 """
@@ -594,6 +603,18 @@ You may obtain a copy of the License at
 
 Portions of gfxstream and related guest and host dependencies (aemu, mesa3d, libhardware, system/core, glm, renderdoc, stb, angle)
 are licensed under the MIT License or BSD-3-Clause License.
+
+The host renderer is linked statically into the graphics renderer program (dsa-gfx.exe,
+dsa-gfx); no gfxstream library is installed beside it. Linked into it, each under its own
+licence, which allows a static link beside Apache-2.0:
+- gfxstream and its host decoders: Apache-2.0
+- aemu (hardware/google/aemu), the base and host-common libraries: Apache-2.0
+- GLM (OpenGL Mathematics), headers only: MIT
+- stb_image and stb_image_write: MIT or the Unlicense, at the user's choice
+- RenderDoc's in-application API header: MIT
+- Fuchsia's magma headers: BSD-3-Clause
+- ANGLE's EGL and GLES headers: BSD-3-Clause
+- the Khronos Vulkan headers: Apache-2.0 or MIT
 """
 
 AOSP_NOTICE = """Android Open Source Project (AOSP) Guest Images
@@ -684,11 +705,13 @@ def is_allowed_expression(expr: str, allow_list: set) -> bool:
 PART_TITLES = {
     "setup": "Setup program (setup.exe, DsaSetup.exe)",
     "settings": "Settings app and APK Installer (settings\\DsaSettings.exe, DsaApkInstaller.exe)",
-    "graphics": "Host graphics path (gfxstream_backend.dll)",
+    "graphics": "Graphics path (gfxstream, linked into dsa-gfx; the guest's graphics libraries)",
     "guest": "Guest image (vm\\bzImage and the Android image)",
     "linux": "Linux host's VM (/usr/lib/dsa/bin/crosvm and passt)",
     "data": "Address data (geodata\\address-boundaries.bin, /usr/lib/dsa/geodata, "
             "DSA.app/Contents/Resources/geodata)",
+    "art": "Artwork the window shown while Android starts carries (drawn by dsa-app-window and "
+           "dsa-compositor)",
 }
 DISTRIBUTIONS = {"linked", "build-only", "aggregate", "separate-program", "data"}
 
@@ -983,6 +1006,8 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
         "Desktop Subsystem for Android is an independent open source project. It is not",
         "affiliated with, endorsed by or sponsored by Microsoft or Google.",
         "Android is a trademark of Google LLC.",
+        "The Android robot is reproduced or modified from work created and shared by Google",
+        "and used according to terms described in the Creative Commons 3.0 Attribution License.",
         "",
         "--------------------------------------------------------------------------------",
         "THIRD-PARTY COMPONENTS AND LICENSES",
@@ -1004,6 +1029,7 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
         "",
         "3. Graphics Remoting Path (gfxstream)",
         "   - Source: Android Open Source Project gfxstream",
+        "   - Linked statically into dsa-gfx.exe; no library is installed beside it",
         "   - License: Apache License 2.0 with BSD-3-Clause and MIT subcomponents",
         "   - Full details: see licenses/gfxstream.txt",
         "",
@@ -1013,7 +1039,7 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
         "   - Detailed attribution notices: carried alongside each image release asset",
         "",
         "5. Settings App and APK Installer (settings\\DsaSettings.exe, DsaApkInstaller.exe)",
-        "   - .NET runtime and WPF, WPF UI (lepoco/wpfui)",
+        "   - WPF UI (lepoco/wpfui), System.Text.Json and its .NET libraries, PolySharp",
         "   - License: MIT License",
         "   - Full details: see licenses/settings-app.txt",
         "",

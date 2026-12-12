@@ -39,6 +39,16 @@ macro_rules! transport_conformance {
         fn pr1_a_closer_ends_a_recv_that_waits_without_a_limit() {
             $crate::conformance::a_closer_ends_a_recv_that_waits_without_a_limit(&mut || $make);
         }
+        #[test]
+        fn fr2_a_closer_ends_a_send_the_peer_takes_nothing_of() {
+            $crate::conformance::a_closer_ends_a_send_the_peer_takes_nothing_of(&mut || $make);
+        }
+        #[test]
+        fn fr3_closing_after_the_closer_woke_the_recv_ends_the_connection_for_the_peer() {
+            $crate::conformance::closing_after_the_closer_woke_the_recv_ends_the_connection_for_the_peer(
+                &mut || $make,
+            );
+        }
     };
     (framing_only: $make:expr) => {
         #[test]
@@ -84,6 +94,12 @@ macro_rules! transport_conformance {
         #[test]
         fn pr1_an_accept_without_a_limit_takes_a_connection() {
             $crate::conformance::an_accept_without_a_limit_takes_a_connection(&mut || $make);
+        }
+        #[test]
+        fn nfr5_a_client_that_left_before_it_was_accepted_leaves_the_listener_listening() {
+            $crate::conformance::a_client_that_left_before_it_was_accepted_leaves_the_listener_listening(
+                &mut || $make,
+            );
         }
     };
 }
@@ -256,6 +272,44 @@ pub fn an_accept_without_a_limit_takes_a_connection(make: MakeTransport<'_>) {
     drop(dialler.join().expect("dialling thread"));
 }
 
+/// A client that connects and goes before the listener accepts it (a command that gave up
+/// waiting) never ends the listener: `accept` does not report `Closed` for it, and the next
+/// client is accepted. The client that left is dropped by the listener, or handed over as a
+/// connection that has already ended, when the transport cannot tell before a read.
+pub fn a_client_that_left_before_it_was_accepted_leaves_the_listener_listening(
+    make: MakeTransport<'_>,
+) {
+    let (mut listener, mut connector) = make();
+    drop(connector.connect(WAIT).expect("connect"));
+    // On another thread, since a transport may let the next client in only once the
+    // listener has let the last one go.
+    let dialler = thread::spawn(move || {
+        let mut client = connector
+            .connect(WAIT)
+            .expect("the listener is still there for the next client");
+        client.send(b"next").expect("send");
+        (client, connector)
+    });
+    let mut arrived = None;
+    for _ in 0..2 {
+        let mut server = match listener.accept(Some(WAIT)) {
+            Ok(server) => server,
+            Err(error) => panic!("the listener ended after a client that left: {error}"),
+        };
+        match server.recv(Some(WAIT)) {
+            Ok(frame) => {
+                arrived = Some(frame);
+                break;
+            }
+            // The client that left, handed over before the listener could tell.
+            Err(TransportError::Closed) => {}
+            Err(error) => panic!("expected the next client's frame, got {error}"),
+        }
+    }
+    assert_eq!(arrived.as_deref(), Some(&b"next"[..]));
+    drop(dialler.join().expect("dialling thread"));
+}
+
 /// A `recv` with no time limit sleeps until the connection's closer ends it, and returns
 /// `Closed` at once; later calls report `Closed` too.
 pub fn a_closer_ends_a_recv_that_waits_without_a_limit(make: MakeTransport<'_>) {
@@ -281,4 +335,76 @@ pub fn a_closer_ends_a_recv_that_waits_without_a_limit(make: MakeTransport<'_>) 
         Err(_) => panic!("the closer did not wake the recv"),
     }
     waiter.join().expect("receiving thread");
+}
+
+/// A sender whose peer takes nothing any more, as one that hangs, waits once the transport is
+/// full. The connection's closer ends that wait, which is what lets the host stop a guest that
+/// hangs. A transport that never waits (the in-memory one) has nothing to end.
+pub fn a_closer_ends_a_send_the_peer_takes_nothing_of(make: MakeTransport<'_>) {
+    let (_listener, server, _client) = connect(make);
+    let closer = server.closer().expect("closer");
+    let mut sender = server
+        .try_clone_sender()
+        .expect("a second handle that sends");
+    let (sent, sends) = mpsc::channel();
+    let (done, finished) = mpsc::channel();
+    let writer = thread::spawn(move || {
+        // More than any socket holds, in frames that leave room for a write of part of one.
+        let frame = vec![7u8; 1 << 20];
+        for _ in 0..64 {
+            if let Err(error) = sender.send(&frame) {
+                let _ = done.send(Err(error));
+                return;
+            }
+            let _ = sent.send(());
+        }
+        let _ = done.send(Ok(()));
+    });
+    // Until a send has been under way for as long as a wait takes to settle.
+    while sends.recv_timeout(SETTLE).is_ok() {}
+    closer.close();
+    match finished.recv_timeout(WAIT) {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => assert!(
+            matches!(error, TransportError::Closed | TransportError::Io { .. }),
+            "the send ended with {error}"
+        ),
+        Err(_) => panic!("the closer did not end the send"),
+    }
+    writer.join().expect("sending thread");
+}
+
+/// How the window manager ends an app's window program once its last window closed: it drops
+/// the sender it shares with the reading thread and uses the connection's closer; the reading
+/// thread, woken with `Closed`, closes the connection and then keeps it while it waits for the
+/// program to exit. The peer's `recv` must report `Closed` then, with the connection not yet
+/// dropped: the program ends only when it sees the end, so an end that came only with the drop
+/// would never come.
+pub fn closing_after_the_closer_woke_the_recv_ends_the_connection_for_the_peer(
+    make: MakeTransport<'_>,
+) {
+    let (_listener, mut server, mut client) = connect(make);
+    let sender = server.try_clone_sender();
+    let closer = server.closer().expect("closer");
+    let (done, finished) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let woken = server.recv(None);
+        server.close();
+        let _ = done.send(woken);
+        // Kept, not dropped, until the test has looked at the peer.
+        server
+    });
+    thread::sleep(SETTLE);
+    drop(sender);
+    closer.close();
+    match finished.recv_timeout(WAIT) {
+        Ok(woken) => assert_eq!(woken, Err(TransportError::Closed)),
+        Err(_) => panic!("the closer did not wake the recv"),
+    }
+    assert_eq!(
+        client.recv(Some(WAIT)),
+        Err(TransportError::Closed),
+        "the peer did not see the end of a connection closed after its closer was used"
+    );
+    drop(reader.join().expect("reading thread"));
 }

@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net48</TargetFramework>
+    <!-- A 64-bit test host, as the apps run. -->
+    <PlatformTarget>x64</PlatformTarget>
     <IsPackable>false</IsPackable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Dsa.Settings.Core.Tests</RootNamespace>
@@ -10,15 +12,23 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" PrivateAssets="all" />
+    <!-- PEReader, for the tests that read compiled assemblies. -->
+    <PackageReference Include="System.Reflection.Metadata" Version="8.0.1" />
   </ItemGroup>
 
-  <!-- The settings app's library, not referenced because it is for Windows only: a test reads
-       which resource keys it defines. -->
+  <ItemGroup>
+    <!-- ZipArchive, for the tests that make APK bundles. -->
+    <Reference Include="System.IO.Compression" />
+  </ItemGroup>
+
+  <!-- The settings app's library, not referenced because it is a WPF library: a test reads which
+       resource keys it defines. The package's .NET Framework build is the same 3.0.5 source the
+       apps build from (WpfUi\Wpf.Ui.csproj), which changes one constant and no resource. -->
   <ItemGroup>
     <PackageDownload Include="WPF-UI" Version="[3.0.5]" />
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
       <_Parameter1>WpfUiAssembly</_Parameter1>
-      <_Parameter2>$(NuGetPackageRoot)wpf-ui/3.0.5/lib/net8.0-windows7.0/Wpf.Ui.dll</_Parameter2>
+      <_Parameter2>$(NuGetPackageRoot)wpf-ui/3.0.5/lib/net472/Wpf.Ui.dll</_Parameter2>
     </AssemblyAttribute>
   </ItemGroup>
 
@@ -45,5 +55,13 @@
        C# with no WMI, compiled in as setup compiles it. -->
   <ItemGroup>
     <Compile Include="..\..\installer\setup-ui\VirtualizationOffer.cs" Link="Linked\SetupVirtualizationOffer.cs" />
+    <!-- The cancel of a run of setup, shared by its window and the engine: plain C#. -->
+    <Compile Include="..\..\installer\setup-ui\SetupRun.cs" Link="Linked\SetupRun.cs" />
+  </ItemGroup>
+
+  <!-- Whether the ARM64 setup stops for want of .NET Framework 4.8.1: plain C# with no registry
+       access, compiled in as setup compiles it. -->
+  <ItemGroup>
+    <Compile Include="..\..\installer\setup-ui\NetFrameworkCheck.cs" Link="Linked\SetupNetFrameworkCheck.cs" />
   </ItemGroup>
 </Project>

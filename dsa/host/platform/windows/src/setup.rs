@@ -116,7 +116,6 @@ mod windows_impl {
         CreateProcessW, GetExitCodeProcess, GetProcessId, GetProcessTimes, OpenMutexW, OpenProcess,
         WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
         INFINITE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-        STARTUPINFOW,
     };
 
     use super::{
@@ -315,10 +314,9 @@ mod windows_impl {
         for flags in [base | CREATE_BREAKAWAY_FROM_JOB, base] {
             // CreateProcessW may write to the command line, so each try gets a fresh copy.
             let mut line = wide(command_line);
-            let startup = STARTUPINFOW {
-                cb: std::mem::size_of::<STARTUPINFOW>() as u32,
-                ..Default::default()
-            };
+            // Started in the background, so the pointer does not turn busy over the user's
+            // work while it starts.
+            let startup = crate::background_process::startup_info();
             let mut info = PROCESS_INFORMATION::default();
             // SAFETY: NUL-terminated strings and structures that outlive the call; no
             // handles are inherited.

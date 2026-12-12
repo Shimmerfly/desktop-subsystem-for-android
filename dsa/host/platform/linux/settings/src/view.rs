@@ -659,13 +659,44 @@ pub fn key_map_label(map: &KeyMapEntry) -> String {
     }
 }
 
-/// The line under a key map: how many controls it has and the keys of each.
+/// The line under a key map: how many controls it has and the keys of each. A mouse view,
+/// which takes no key, is named as what it is, with the shortcut that turns it on and its
+/// sensitivity. A control the left button works says it does so only while the mouse view is
+/// on.
 pub fn key_map_detail(map: &KeyMapEntry) -> String {
-    let labels: Vec<&str> = map.controls.iter().map(|c| c.label.as_str()).collect();
+    let labels: Vec<String> = map
+        .controls
+        .iter()
+        .map(|c| {
+            if c.kind == dsa_host_core::key_map::ControlKind::MouseView.name() {
+                let sensitivity =
+                    dsa_host_core::key_map::sensitivity_label(c.sensitivity as f32 / 100.0);
+                trf(
+                    "Mouse view ({0}, sensitivity {1})",
+                    &[&c.label, &sensitivity],
+                )
+            } else if c.mouse_button == dsa_host_core::key_map::LEFT_BUTTON {
+                trf("{0} (only while the mouse view is on)", &[&c.label])
+            } else {
+                c.label.clone()
+            }
+        })
+        .collect();
     trf(
         "{0} controls: {1}",
         &[&map.controls.len().to_string(), &labels.join(", ")],
     )
+}
+
+/// What the page says after an import that left out `left_out` controls with no key or mouse
+/// button; nothing when it left out none.
+pub fn key_map_left_out(left_out: u64) -> Option<String> {
+    (left_out > 0).then(|| {
+        trf(
+            "Left out {0} controls with no key or mouse button, which would do nothing.",
+            &[&left_out.to_string()],
+        )
+    })
 }
 
 /// The name a key map file gets when it is exported: the app's package.
@@ -887,6 +918,13 @@ pub fn starts_below_title_bar(window: Option<&AppWindow>, by_default: bool) -> b
     window.map_or(by_default, |window| window.below_title_bar)
 }
 
+/// Whether an app's "Draw in the title bar" switch shows on: the app's own setting, or, for an
+/// app the user chose nothing for, whether it is on DSA's built-in list of apps that draw in the
+/// title bar (`by_default`, Firefox and Chrome).
+pub fn draws_in_title_bar(window: Option<&AppWindow>, by_default: bool) -> bool {
+    window.map_or(by_default, |window| window.title_bar_contract)
+}
+
 /// What an app's "Run as ARM" switch shows: whether it is on, whether it can be changed, and
 /// what its row says under its title.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -959,6 +997,22 @@ pub fn run_as_arm_next(label: &str, on: bool, outcome: &Outcome) -> RunAsArmNext
 /// The root levels an app can have, as `dsa apps root` names them, in the order the Apps
 /// page lists them.
 pub const ROOT_LEVELS: [&str; 3] = ["off", "ask", "remember"];
+
+/// The two ways an account's root requests are approved, "admin" first, the default.
+pub const ROOT_APPROVALS: [&str; 2] = ["admin", "owner"];
+
+/// The approval modes as the Advanced page lists them, in the order of [`ROOT_APPROVALS`].
+pub fn root_approval_choices() -> Vec<String> {
+    vec![tr("An administrator (default)"), tr("Only you")]
+}
+
+/// Where `mode` is among [`ROOT_APPROVALS`]; an unknown mode shows as the default.
+pub fn root_approval_index(mode: &str) -> u32 {
+    ROOT_APPROVALS
+        .iter()
+        .position(|known| *known == mode)
+        .unwrap_or(0) as u32
+}
 
 /// The root levels as the Apps page lists them.
 pub fn root_choices() -> Vec<String> {
@@ -1042,6 +1096,82 @@ pub fn root_log_text(log_dir: Option<&str>) -> String {
         ),
         None => tr("Each request is kept in the service log with the app, the time, whether it was approved and the command."),
     }
+}
+
+/// The root item's notice when this computer's polkit keeps no record of the administrator who
+/// approved a root request: its title, and what is missing with the command that turns the
+/// record on. `None` when the service did not say so.
+pub fn root_record_notice(unrecorded: bool) -> Option<(String, String)> {
+    unrecorded.then(|| {
+        (
+            tr("polkit does not record the approving administrator"),
+            trf(
+                "This PC's polkit does not record which administrator approved a root request.\nTo record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}",
+                &[dsa_host_core::ui_text::root_approval::POLKIT_INFO_COMMAND],
+            ),
+        )
+    })
+}
+
+/// What a setting the organization's policy decides says beside its lock.
+pub fn managed_text() -> String {
+    tr("Managed by your organization")
+}
+
+/// A row's subtitle with the organization's lock: "Managed by your organization" first, then
+/// what the row says anyway, so the reason it cannot be changed is read before the rest.
+pub fn managed_subtitle(subtitle: &str, managed: bool) -> String {
+    match (managed, subtitle.is_empty()) {
+        (false, _) => subtitle.to_string(),
+        (true, true) => managed_text(),
+        (true, false) => format!("{}\n{subtitle}", managed_text()),
+    }
+}
+
+/// The install policy's modes, in the order the Management item lists them: each mode's name
+/// as `dsa settings set install-policy` takes it, its title and what it lets through.
+pub fn install_modes() -> Vec<(&'static str, String, String)> {
+    dsa_host_core::install_policy::MODES
+        .iter()
+        .map(|mode| {
+            use dsa_host_core::install_policy::Mode;
+            let (title, explanation) = match mode {
+                Mode::Open => (
+                    "Open (default)",
+                    "Every install goes through, as on any Android.",
+                ),
+                Mode::NoSideload => (
+                    "Block external APKs",
+                    "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist.",
+                ),
+                Mode::Allowlist => (
+                    "Allowlist only",
+                    "Only APKs signed by a certificate on the allowlist install, even from a store app.",
+                ),
+            };
+            (mode.code(), tr(title), tr(explanation))
+        })
+        .collect()
+}
+
+/// Where `mode` is among [`install_modes`]; an unknown mode shows as the default, Open.
+pub fn install_mode_index(mode: &str) -> usize {
+    dsa_host_core::install_policy::MODES
+        .iter()
+        .position(|known| known.code() == mode)
+        .unwrap_or(0)
+}
+
+/// An allowlist entry's row: the package it allows as the title, or that it allows any app the
+/// certificate signs, and the certificate under it.
+pub fn allowlist_entry(entry: &str) -> (String, String) {
+    let mut words = entry.split_whitespace();
+    let sha256 = words.next().unwrap_or_default();
+    let title = match words.next() {
+        Some(package) => package.to_string(),
+        None => tr("Any app this certificate signs"),
+    };
+    (title, trf("SHA-256 {0}", &[sha256]))
 }
 
 /// Why Android refused to uninstall an app, in words.
@@ -1243,10 +1373,22 @@ pub fn alt_store_status(store: &AltStore, installing: bool, failure: Option<&Fai
             &[&problem_text(failure).replace('\n', " ")],
         );
     }
+    if store.blocked_by_google_play() {
+        return tr("Not available while Google Play is installed: microG takes the same package names. Remove Google Play first.");
+    }
     match (store.installed, store.version.is_empty()) {
         (true, false) => trf("Installed, version {0}", &[&store.version]),
         (true, true) => tr("Installed"),
         (false, _) => tr("Not installed"),
+    }
+}
+
+/// Why Google Play cannot be installed now, or nothing when it can.
+pub fn gapps_blocked_text(gapps: &Gapps) -> String {
+    if gapps.blocked() {
+        tr("Not available while microG is installed: Google Play takes the same package names. Uninstall microG first.")
+    } else {
+        String::new()
     }
 }
 

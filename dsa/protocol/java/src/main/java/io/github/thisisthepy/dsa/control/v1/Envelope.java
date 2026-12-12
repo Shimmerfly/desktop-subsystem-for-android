@@ -43,6 +43,8 @@ public  final class Envelope extends
     IME_EDITOR(408),
     IME_SET_SELECTION(409),
     IME_SET_COMPOSING_REGION(410),
+    POINTER_CAPTURE(417),
+    CAPTURED_POINTER(418),
     REQUEST_GUEST_MEMORY(20),
     GUEST_MEMORY(21),
     INSTALLED_APP(22),
@@ -72,9 +74,13 @@ public  final class Envelope extends
     ROOT_ELEVATION_CONFIG(411),
     SU_REQUEST(412),
     SU_DECISION(413),
+    INSTALL_CHECK(450),
+    INSTALL_VERDICT(451),
+    INSTALL_POLICY_STATE(452),
     ADDON_IMAGE_READ(414),
     ADDON_IMAGE_PART(415),
     DEVICE_IDLE(42),
+    DOZE_WAKE_ENDED(47),
     HOST_MEMORY(43),
     HOST_SLEEP(44),
     GUEST_SLEEP_READY(45),
@@ -171,6 +177,8 @@ public  final class Envelope extends
     CAMERA_ERROR(267),
     SET_TASK_CAPTION(155),
     SET_TASK_FULL_SCREEN(156),
+    SET_TASK_RETURN_SIZE(834),
+    SET_TASK_TURN_SIZE(835),
     SYSTEM_SETTINGS(340),
     DEVICE_NAME(383),
     GAMEPAD_CONNECTED(341),
@@ -231,6 +239,7 @@ public  final class Envelope extends
     DNS_ANSWER(691),
     LAUNCH_PLACEMENT(710),
     CAPTION_COMPAT(715),
+    CAPTION_GEOMETRY(716),
     GET_WIDGET_PREVIEWS(740),
     WIDGET_PREVIEWS(741),
     BLUETOOTH_USE(800),
@@ -265,8 +274,9 @@ public  final class Envelope extends
     BLUETOOTH_LINK_PARAMETERS(829),
     GUEST_DISK_SPACE_QUERY(830),
     GUEST_DISK_SPACE(831),
-    GUEST_DISK_RESERVE(832),
+    GUEST_DISK_ROOM(832),
     DEVICE_PORT_LISTENING(833),
+    POWER_OFF(836),
     BODY_NOT_SET(0);
     private final int value;
     private BodyCase(int value) {
@@ -305,6 +315,8 @@ public  final class Envelope extends
         case 408: return IME_EDITOR;
         case 409: return IME_SET_SELECTION;
         case 410: return IME_SET_COMPOSING_REGION;
+        case 417: return POINTER_CAPTURE;
+        case 418: return CAPTURED_POINTER;
         case 20: return REQUEST_GUEST_MEMORY;
         case 21: return GUEST_MEMORY;
         case 22: return INSTALLED_APP;
@@ -334,9 +346,13 @@ public  final class Envelope extends
         case 411: return ROOT_ELEVATION_CONFIG;
         case 412: return SU_REQUEST;
         case 413: return SU_DECISION;
+        case 450: return INSTALL_CHECK;
+        case 451: return INSTALL_VERDICT;
+        case 452: return INSTALL_POLICY_STATE;
         case 414: return ADDON_IMAGE_READ;
         case 415: return ADDON_IMAGE_PART;
         case 42: return DEVICE_IDLE;
+        case 47: return DOZE_WAKE_ENDED;
         case 43: return HOST_MEMORY;
         case 44: return HOST_SLEEP;
         case 45: return GUEST_SLEEP_READY;
@@ -433,6 +449,8 @@ public  final class Envelope extends
         case 267: return CAMERA_ERROR;
         case 155: return SET_TASK_CAPTION;
         case 156: return SET_TASK_FULL_SCREEN;
+        case 834: return SET_TASK_RETURN_SIZE;
+        case 835: return SET_TASK_TURN_SIZE;
         case 340: return SYSTEM_SETTINGS;
         case 383: return DEVICE_NAME;
         case 341: return GAMEPAD_CONNECTED;
@@ -493,6 +511,7 @@ public  final class Envelope extends
         case 691: return DNS_ANSWER;
         case 710: return LAUNCH_PLACEMENT;
         case 715: return CAPTION_COMPAT;
+        case 716: return CAPTION_GEOMETRY;
         case 740: return GET_WIDGET_PREVIEWS;
         case 741: return WIDGET_PREVIEWS;
         case 800: return BLUETOOTH_USE;
@@ -527,8 +546,9 @@ public  final class Envelope extends
         case 829: return BLUETOOTH_LINK_PARAMETERS;
         case 830: return GUEST_DISK_SPACE_QUERY;
         case 831: return GUEST_DISK_SPACE;
-        case 832: return GUEST_DISK_RESERVE;
+        case 832: return GUEST_DISK_ROOM;
         case 833: return DEVICE_PORT_LISTENING;
+        case 836: return POWER_OFF;
         case 0: return BODY_NOT_SET;
         default: return null;
       }
@@ -1695,6 +1715,106 @@ public  final class Envelope extends
    */
   private void clearImeSetComposingRegion() {
     if (bodyCase_ == 410) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int POINTER_CAPTURE_FIELD_NUMBER = 417;
+  /**
+   * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+   */
+  @java.lang.Override
+  public boolean hasPointerCapture() {
+    return bodyCase_ == 417;
+  }
+  /**
+   * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.PointerCapture getPointerCapture() {
+    if (bodyCase_ == 417) {
+       return (io.github.thisisthepy.dsa.control.v1.PointerCapture) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.PointerCapture.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+   */
+  private void setPointerCapture(io.github.thisisthepy.dsa.control.v1.PointerCapture value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 417;
+  }
+  /**
+   * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+   */
+  private void mergePointerCapture(io.github.thisisthepy.dsa.control.v1.PointerCapture value) {
+    value.getClass();
+  if (bodyCase_ == 417 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.PointerCapture.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.PointerCapture.newBuilder((io.github.thisisthepy.dsa.control.v1.PointerCapture) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 417;
+  }
+  /**
+   * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+   */
+  private void clearPointerCapture() {
+    if (bodyCase_ == 417) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int CAPTURED_POINTER_FIELD_NUMBER = 418;
+  /**
+   * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+   */
+  @java.lang.Override
+  public boolean hasCapturedPointer() {
+    return bodyCase_ == 418;
+  }
+  /**
+   * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.CapturedPointer getCapturedPointer() {
+    if (bodyCase_ == 418) {
+       return (io.github.thisisthepy.dsa.control.v1.CapturedPointer) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.CapturedPointer.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+   */
+  private void setCapturedPointer(io.github.thisisthepy.dsa.control.v1.CapturedPointer value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 418;
+  }
+  /**
+   * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+   */
+  private void mergeCapturedPointer(io.github.thisisthepy.dsa.control.v1.CapturedPointer value) {
+    value.getClass();
+  if (bodyCase_ == 418 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.CapturedPointer.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.CapturedPointer.newBuilder((io.github.thisisthepy.dsa.control.v1.CapturedPointer) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 418;
+  }
+  /**
+   * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+   */
+  private void clearCapturedPointer() {
+    if (bodyCase_ == 418) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -3150,6 +3270,156 @@ public  final class Envelope extends
     }
   }
 
+  public static final int INSTALL_CHECK_FIELD_NUMBER = 450;
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  @java.lang.Override
+  public boolean hasInstallCheck() {
+    return bodyCase_ == 450;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.InstallCheck getInstallCheck() {
+    if (bodyCase_ == 450) {
+       return (io.github.thisisthepy.dsa.control.v1.InstallCheck) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.InstallCheck.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  private void setInstallCheck(io.github.thisisthepy.dsa.control.v1.InstallCheck value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 450;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  private void mergeInstallCheck(io.github.thisisthepy.dsa.control.v1.InstallCheck value) {
+    value.getClass();
+  if (bodyCase_ == 450 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.InstallCheck.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.InstallCheck.newBuilder((io.github.thisisthepy.dsa.control.v1.InstallCheck) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 450;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   */
+  private void clearInstallCheck() {
+    if (bodyCase_ == 450) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int INSTALL_VERDICT_FIELD_NUMBER = 451;
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  @java.lang.Override
+  public boolean hasInstallVerdict() {
+    return bodyCase_ == 451;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.InstallVerdict getInstallVerdict() {
+    if (bodyCase_ == 451) {
+       return (io.github.thisisthepy.dsa.control.v1.InstallVerdict) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.InstallVerdict.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  private void setInstallVerdict(io.github.thisisthepy.dsa.control.v1.InstallVerdict value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 451;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  private void mergeInstallVerdict(io.github.thisisthepy.dsa.control.v1.InstallVerdict value) {
+    value.getClass();
+  if (bodyCase_ == 451 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.InstallVerdict.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.InstallVerdict.newBuilder((io.github.thisisthepy.dsa.control.v1.InstallVerdict) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 451;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   */
+  private void clearInstallVerdict() {
+    if (bodyCase_ == 451) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int INSTALL_POLICY_STATE_FIELD_NUMBER = 452;
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  @java.lang.Override
+  public boolean hasInstallPolicyState() {
+    return bodyCase_ == 452;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.InstallPolicyState getInstallPolicyState() {
+    if (bodyCase_ == 452) {
+       return (io.github.thisisthepy.dsa.control.v1.InstallPolicyState) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.InstallPolicyState.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  private void setInstallPolicyState(io.github.thisisthepy.dsa.control.v1.InstallPolicyState value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 452;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  private void mergeInstallPolicyState(io.github.thisisthepy.dsa.control.v1.InstallPolicyState value) {
+    value.getClass();
+  if (bodyCase_ == 452 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.InstallPolicyState.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.InstallPolicyState.newBuilder((io.github.thisisthepy.dsa.control.v1.InstallPolicyState) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 452;
+  }
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   */
+  private void clearInstallPolicyState() {
+    if (bodyCase_ == 452) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
   public static final int ADDON_IMAGE_READ_FIELD_NUMBER = 414;
   /**
    * <code>.dsa.control.v1.AddonImageRead addon_image_read = 414;</code>
@@ -3295,6 +3565,56 @@ public  final class Envelope extends
    */
   private void clearDeviceIdle() {
     if (bodyCase_ == 42) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int DOZE_WAKE_ENDED_FIELD_NUMBER = 47;
+  /**
+   * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+   */
+  @java.lang.Override
+  public boolean hasDozeWakeEnded() {
+    return bodyCase_ == 47;
+  }
+  /**
+   * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.DozeWakeEnded getDozeWakeEnded() {
+    if (bodyCase_ == 47) {
+       return (io.github.thisisthepy.dsa.control.v1.DozeWakeEnded) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.DozeWakeEnded.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+   */
+  private void setDozeWakeEnded(io.github.thisisthepy.dsa.control.v1.DozeWakeEnded value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 47;
+  }
+  /**
+   * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+   */
+  private void mergeDozeWakeEnded(io.github.thisisthepy.dsa.control.v1.DozeWakeEnded value) {
+    value.getClass();
+  if (bodyCase_ == 47 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.DozeWakeEnded.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.DozeWakeEnded.newBuilder((io.github.thisisthepy.dsa.control.v1.DozeWakeEnded) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 47;
+  }
+  /**
+   * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+   */
+  private void clearDozeWakeEnded() {
+    if (bodyCase_ == 47) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -8100,6 +8420,106 @@ public  final class Envelope extends
     }
   }
 
+  public static final int SET_TASK_RETURN_SIZE_FIELD_NUMBER = 834;
+  /**
+   * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+   */
+  @java.lang.Override
+  public boolean hasSetTaskReturnSize() {
+    return bodyCase_ == 834;
+  }
+  /**
+   * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize getSetTaskReturnSize() {
+    if (bodyCase_ == 834) {
+       return (io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+   */
+  private void setSetTaskReturnSize(io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 834;
+  }
+  /**
+   * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+   */
+  private void mergeSetTaskReturnSize(io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize value) {
+    value.getClass();
+  if (bodyCase_ == 834 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize.newBuilder((io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 834;
+  }
+  /**
+   * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+   */
+  private void clearSetTaskReturnSize() {
+    if (bodyCase_ == 834) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int SET_TASK_TURN_SIZE_FIELD_NUMBER = 835;
+  /**
+   * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+   */
+  @java.lang.Override
+  public boolean hasSetTaskTurnSize() {
+    return bodyCase_ == 835;
+  }
+  /**
+   * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize getSetTaskTurnSize() {
+    if (bodyCase_ == 835) {
+       return (io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+   */
+  private void setSetTaskTurnSize(io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 835;
+  }
+  /**
+   * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+   */
+  private void mergeSetTaskTurnSize(io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize value) {
+    value.getClass();
+  if (bodyCase_ == 835 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize.newBuilder((io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 835;
+  }
+  /**
+   * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+   */
+  private void clearSetTaskTurnSize() {
+    if (bodyCase_ == 835) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
   public static final int SYSTEM_SETTINGS_FIELD_NUMBER = 340;
   /**
    * <code>.dsa.control.v1.SystemSettings system_settings = 340;</code>
@@ -11100,6 +11520,56 @@ public  final class Envelope extends
     }
   }
 
+  public static final int CAPTION_GEOMETRY_FIELD_NUMBER = 716;
+  /**
+   * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+   */
+  @java.lang.Override
+  public boolean hasCaptionGeometry() {
+    return bodyCase_ == 716;
+  }
+  /**
+   * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.CaptionGeometry getCaptionGeometry() {
+    if (bodyCase_ == 716) {
+       return (io.github.thisisthepy.dsa.control.v1.CaptionGeometry) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.CaptionGeometry.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+   */
+  private void setCaptionGeometry(io.github.thisisthepy.dsa.control.v1.CaptionGeometry value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 716;
+  }
+  /**
+   * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+   */
+  private void mergeCaptionGeometry(io.github.thisisthepy.dsa.control.v1.CaptionGeometry value) {
+    value.getClass();
+  if (bodyCase_ == 716 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.CaptionGeometry.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.CaptionGeometry.newBuilder((io.github.thisisthepy.dsa.control.v1.CaptionGeometry) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 716;
+  }
+  /**
+   * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+   */
+  private void clearCaptionGeometry() {
+    if (bodyCase_ == 716) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
   public static final int GET_WIDGET_PREVIEWS_FIELD_NUMBER = 740;
   /**
    * <code>.dsa.control.v1.GetWidgetPreviews get_widget_previews = 740;</code>
@@ -12800,40 +13270,40 @@ public  final class Envelope extends
     }
   }
 
-  public static final int GUEST_DISK_RESERVE_FIELD_NUMBER = 832;
+  public static final int GUEST_DISK_ROOM_FIELD_NUMBER = 832;
   /**
-   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
    */
   @java.lang.Override
-  public boolean hasGuestDiskReserve() {
+  public boolean hasGuestDiskRoom() {
     return bodyCase_ == 832;
   }
   /**
-   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
    */
   @java.lang.Override
-  public io.github.thisisthepy.dsa.control.v1.GuestDiskReserve getGuestDiskReserve() {
+  public io.github.thisisthepy.dsa.control.v1.GuestDiskRoom getGuestDiskRoom() {
     if (bodyCase_ == 832) {
-       return (io.github.thisisthepy.dsa.control.v1.GuestDiskReserve) body_;
+       return (io.github.thisisthepy.dsa.control.v1.GuestDiskRoom) body_;
     }
-    return io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.getDefaultInstance();
+    return io.github.thisisthepy.dsa.control.v1.GuestDiskRoom.getDefaultInstance();
   }
   /**
-   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
    */
-  private void setGuestDiskReserve(io.github.thisisthepy.dsa.control.v1.GuestDiskReserve value) {
+  private void setGuestDiskRoom(io.github.thisisthepy.dsa.control.v1.GuestDiskRoom value) {
     value.getClass();
   body_ = value;
     bodyCase_ = 832;
   }
   /**
-   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
    */
-  private void mergeGuestDiskReserve(io.github.thisisthepy.dsa.control.v1.GuestDiskReserve value) {
+  private void mergeGuestDiskRoom(io.github.thisisthepy.dsa.control.v1.GuestDiskRoom value) {
     value.getClass();
   if (bodyCase_ == 832 &&
-        body_ != io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.getDefaultInstance()) {
-      body_ = io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.newBuilder((io.github.thisisthepy.dsa.control.v1.GuestDiskReserve) body_)
+        body_ != io.github.thisisthepy.dsa.control.v1.GuestDiskRoom.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.GuestDiskRoom.newBuilder((io.github.thisisthepy.dsa.control.v1.GuestDiskRoom) body_)
           .mergeFrom(value).buildPartial();
     } else {
       body_ = value;
@@ -12841,9 +13311,9 @@ public  final class Envelope extends
     bodyCase_ = 832;
   }
   /**
-   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
    */
-  private void clearGuestDiskReserve() {
+  private void clearGuestDiskRoom() {
     if (bodyCase_ == 832) {
       bodyCase_ = 0;
       body_ = null;
@@ -12895,6 +13365,56 @@ public  final class Envelope extends
    */
   private void clearDevicePortListening() {
     if (bodyCase_ == 833) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int POWER_OFF_FIELD_NUMBER = 836;
+  /**
+   * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+   */
+  @java.lang.Override
+  public boolean hasPowerOff() {
+    return bodyCase_ == 836;
+  }
+  /**
+   * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.PowerOff getPowerOff() {
+    if (bodyCase_ == 836) {
+       return (io.github.thisisthepy.dsa.control.v1.PowerOff) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.PowerOff.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+   */
+  private void setPowerOff(io.github.thisisthepy.dsa.control.v1.PowerOff value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 836;
+  }
+  /**
+   * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+   */
+  private void mergePowerOff(io.github.thisisthepy.dsa.control.v1.PowerOff value) {
+    value.getClass();
+  if (bodyCase_ == 836 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.PowerOff.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.PowerOff.newBuilder((io.github.thisisthepy.dsa.control.v1.PowerOff) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 836;
+  }
+  /**
+   * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+   */
+  private void clearPowerOff() {
+    if (bodyCase_ == 836) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -14112,6 +14632,102 @@ public  final class Envelope extends
     public Builder clearImeSetComposingRegion() {
       copyOnWrite();
       instance.clearImeSetComposingRegion();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+     */
+    @java.lang.Override
+    public boolean hasPointerCapture() {
+      return instance.hasPointerCapture();
+    }
+    /**
+     * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.PointerCapture getPointerCapture() {
+      return instance.getPointerCapture();
+    }
+    /**
+     * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+     */
+    public Builder setPointerCapture(io.github.thisisthepy.dsa.control.v1.PointerCapture value) {
+      copyOnWrite();
+      instance.setPointerCapture(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+     */
+    public Builder setPointerCapture(
+        io.github.thisisthepy.dsa.control.v1.PointerCapture.Builder builderForValue) {
+      copyOnWrite();
+      instance.setPointerCapture(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+     */
+    public Builder mergePointerCapture(io.github.thisisthepy.dsa.control.v1.PointerCapture value) {
+      copyOnWrite();
+      instance.mergePointerCapture(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+     */
+    public Builder clearPointerCapture() {
+      copyOnWrite();
+      instance.clearPointerCapture();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+     */
+    @java.lang.Override
+    public boolean hasCapturedPointer() {
+      return instance.hasCapturedPointer();
+    }
+    /**
+     * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.CapturedPointer getCapturedPointer() {
+      return instance.getCapturedPointer();
+    }
+    /**
+     * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+     */
+    public Builder setCapturedPointer(io.github.thisisthepy.dsa.control.v1.CapturedPointer value) {
+      copyOnWrite();
+      instance.setCapturedPointer(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+     */
+    public Builder setCapturedPointer(
+        io.github.thisisthepy.dsa.control.v1.CapturedPointer.Builder builderForValue) {
+      copyOnWrite();
+      instance.setCapturedPointer(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+     */
+    public Builder mergeCapturedPointer(io.github.thisisthepy.dsa.control.v1.CapturedPointer value) {
+      copyOnWrite();
+      instance.mergeCapturedPointer(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+     */
+    public Builder clearCapturedPointer() {
+      copyOnWrite();
+      instance.clearCapturedPointer();
       return this;
     }
 
@@ -15508,6 +16124,150 @@ public  final class Envelope extends
     }
 
     /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    @java.lang.Override
+    public boolean hasInstallCheck() {
+      return instance.hasInstallCheck();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.InstallCheck getInstallCheck() {
+      return instance.getInstallCheck();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    public Builder setInstallCheck(io.github.thisisthepy.dsa.control.v1.InstallCheck value) {
+      copyOnWrite();
+      instance.setInstallCheck(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    public Builder setInstallCheck(
+        io.github.thisisthepy.dsa.control.v1.InstallCheck.Builder builderForValue) {
+      copyOnWrite();
+      instance.setInstallCheck(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    public Builder mergeInstallCheck(io.github.thisisthepy.dsa.control.v1.InstallCheck value) {
+      copyOnWrite();
+      instance.mergeInstallCheck(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+     */
+    public Builder clearInstallCheck() {
+      copyOnWrite();
+      instance.clearInstallCheck();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    @java.lang.Override
+    public boolean hasInstallVerdict() {
+      return instance.hasInstallVerdict();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.InstallVerdict getInstallVerdict() {
+      return instance.getInstallVerdict();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    public Builder setInstallVerdict(io.github.thisisthepy.dsa.control.v1.InstallVerdict value) {
+      copyOnWrite();
+      instance.setInstallVerdict(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    public Builder setInstallVerdict(
+        io.github.thisisthepy.dsa.control.v1.InstallVerdict.Builder builderForValue) {
+      copyOnWrite();
+      instance.setInstallVerdict(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    public Builder mergeInstallVerdict(io.github.thisisthepy.dsa.control.v1.InstallVerdict value) {
+      copyOnWrite();
+      instance.mergeInstallVerdict(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+     */
+    public Builder clearInstallVerdict() {
+      copyOnWrite();
+      instance.clearInstallVerdict();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    @java.lang.Override
+    public boolean hasInstallPolicyState() {
+      return instance.hasInstallPolicyState();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.InstallPolicyState getInstallPolicyState() {
+      return instance.getInstallPolicyState();
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    public Builder setInstallPolicyState(io.github.thisisthepy.dsa.control.v1.InstallPolicyState value) {
+      copyOnWrite();
+      instance.setInstallPolicyState(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    public Builder setInstallPolicyState(
+        io.github.thisisthepy.dsa.control.v1.InstallPolicyState.Builder builderForValue) {
+      copyOnWrite();
+      instance.setInstallPolicyState(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    public Builder mergeInstallPolicyState(io.github.thisisthepy.dsa.control.v1.InstallPolicyState value) {
+      copyOnWrite();
+      instance.mergeInstallPolicyState(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+     */
+    public Builder clearInstallPolicyState() {
+      copyOnWrite();
+      instance.clearInstallPolicyState();
+      return this;
+    }
+
+    /**
      * <code>.dsa.control.v1.AddonImageRead addon_image_read = 414;</code>
      */
     @java.lang.Override
@@ -15648,6 +16408,54 @@ public  final class Envelope extends
     public Builder clearDeviceIdle() {
       copyOnWrite();
       instance.clearDeviceIdle();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+     */
+    @java.lang.Override
+    public boolean hasDozeWakeEnded() {
+      return instance.hasDozeWakeEnded();
+    }
+    /**
+     * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.DozeWakeEnded getDozeWakeEnded() {
+      return instance.getDozeWakeEnded();
+    }
+    /**
+     * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+     */
+    public Builder setDozeWakeEnded(io.github.thisisthepy.dsa.control.v1.DozeWakeEnded value) {
+      copyOnWrite();
+      instance.setDozeWakeEnded(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+     */
+    public Builder setDozeWakeEnded(
+        io.github.thisisthepy.dsa.control.v1.DozeWakeEnded.Builder builderForValue) {
+      copyOnWrite();
+      instance.setDozeWakeEnded(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+     */
+    public Builder mergeDozeWakeEnded(io.github.thisisthepy.dsa.control.v1.DozeWakeEnded value) {
+      copyOnWrite();
+      instance.mergeDozeWakeEnded(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+     */
+    public Builder clearDozeWakeEnded() {
+      copyOnWrite();
+      instance.clearDozeWakeEnded();
       return this;
     }
 
@@ -20260,6 +21068,102 @@ public  final class Envelope extends
     }
 
     /**
+     * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+     */
+    @java.lang.Override
+    public boolean hasSetTaskReturnSize() {
+      return instance.hasSetTaskReturnSize();
+    }
+    /**
+     * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize getSetTaskReturnSize() {
+      return instance.getSetTaskReturnSize();
+    }
+    /**
+     * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+     */
+    public Builder setSetTaskReturnSize(io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize value) {
+      copyOnWrite();
+      instance.setSetTaskReturnSize(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+     */
+    public Builder setSetTaskReturnSize(
+        io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize.Builder builderForValue) {
+      copyOnWrite();
+      instance.setSetTaskReturnSize(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+     */
+    public Builder mergeSetTaskReturnSize(io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize value) {
+      copyOnWrite();
+      instance.mergeSetTaskReturnSize(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+     */
+    public Builder clearSetTaskReturnSize() {
+      copyOnWrite();
+      instance.clearSetTaskReturnSize();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+     */
+    @java.lang.Override
+    public boolean hasSetTaskTurnSize() {
+      return instance.hasSetTaskTurnSize();
+    }
+    /**
+     * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize getSetTaskTurnSize() {
+      return instance.getSetTaskTurnSize();
+    }
+    /**
+     * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+     */
+    public Builder setSetTaskTurnSize(io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize value) {
+      copyOnWrite();
+      instance.setSetTaskTurnSize(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+     */
+    public Builder setSetTaskTurnSize(
+        io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize.Builder builderForValue) {
+      copyOnWrite();
+      instance.setSetTaskTurnSize(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+     */
+    public Builder mergeSetTaskTurnSize(io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize value) {
+      copyOnWrite();
+      instance.mergeSetTaskTurnSize(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+     */
+    public Builder clearSetTaskTurnSize() {
+      copyOnWrite();
+      instance.clearSetTaskTurnSize();
+      return this;
+    }
+
+    /**
      * <code>.dsa.control.v1.SystemSettings system_settings = 340;</code>
      */
     @java.lang.Override
@@ -23140,6 +24044,54 @@ public  final class Envelope extends
     }
 
     /**
+     * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+     */
+    @java.lang.Override
+    public boolean hasCaptionGeometry() {
+      return instance.hasCaptionGeometry();
+    }
+    /**
+     * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.CaptionGeometry getCaptionGeometry() {
+      return instance.getCaptionGeometry();
+    }
+    /**
+     * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+     */
+    public Builder setCaptionGeometry(io.github.thisisthepy.dsa.control.v1.CaptionGeometry value) {
+      copyOnWrite();
+      instance.setCaptionGeometry(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+     */
+    public Builder setCaptionGeometry(
+        io.github.thisisthepy.dsa.control.v1.CaptionGeometry.Builder builderForValue) {
+      copyOnWrite();
+      instance.setCaptionGeometry(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+     */
+    public Builder mergeCaptionGeometry(io.github.thisisthepy.dsa.control.v1.CaptionGeometry value) {
+      copyOnWrite();
+      instance.mergeCaptionGeometry(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+     */
+    public Builder clearCaptionGeometry() {
+      copyOnWrite();
+      instance.clearCaptionGeometry();
+      return this;
+    }
+
+    /**
      * <code>.dsa.control.v1.GetWidgetPreviews get_widget_previews = 740;</code>
      */
     @java.lang.Override
@@ -24772,50 +25724,50 @@ public  final class Envelope extends
     }
 
     /**
-     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
      */
     @java.lang.Override
-    public boolean hasGuestDiskReserve() {
-      return instance.hasGuestDiskReserve();
+    public boolean hasGuestDiskRoom() {
+      return instance.hasGuestDiskRoom();
     }
     /**
-     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
      */
     @java.lang.Override
-    public io.github.thisisthepy.dsa.control.v1.GuestDiskReserve getGuestDiskReserve() {
-      return instance.getGuestDiskReserve();
+    public io.github.thisisthepy.dsa.control.v1.GuestDiskRoom getGuestDiskRoom() {
+      return instance.getGuestDiskRoom();
     }
     /**
-     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
      */
-    public Builder setGuestDiskReserve(io.github.thisisthepy.dsa.control.v1.GuestDiskReserve value) {
+    public Builder setGuestDiskRoom(io.github.thisisthepy.dsa.control.v1.GuestDiskRoom value) {
       copyOnWrite();
-      instance.setGuestDiskReserve(value);
+      instance.setGuestDiskRoom(value);
       return this;
     }
     /**
-     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
      */
-    public Builder setGuestDiskReserve(
-        io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.Builder builderForValue) {
+    public Builder setGuestDiskRoom(
+        io.github.thisisthepy.dsa.control.v1.GuestDiskRoom.Builder builderForValue) {
       copyOnWrite();
-      instance.setGuestDiskReserve(builderForValue.build());
+      instance.setGuestDiskRoom(builderForValue.build());
       return this;
     }
     /**
-     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
      */
-    public Builder mergeGuestDiskReserve(io.github.thisisthepy.dsa.control.v1.GuestDiskReserve value) {
+    public Builder mergeGuestDiskRoom(io.github.thisisthepy.dsa.control.v1.GuestDiskRoom value) {
       copyOnWrite();
-      instance.mergeGuestDiskReserve(value);
+      instance.mergeGuestDiskRoom(value);
       return this;
     }
     /**
-     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
      */
-    public Builder clearGuestDiskReserve() {
+    public Builder clearGuestDiskRoom() {
       copyOnWrite();
-      instance.clearGuestDiskReserve();
+      instance.clearGuestDiskRoom();
       return this;
     }
 
@@ -24864,6 +25816,54 @@ public  final class Envelope extends
     public Builder clearDevicePortListening() {
       copyOnWrite();
       instance.clearDevicePortListening();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+     */
+    @java.lang.Override
+    public boolean hasPowerOff() {
+      return instance.hasPowerOff();
+    }
+    /**
+     * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.PowerOff getPowerOff() {
+      return instance.getPowerOff();
+    }
+    /**
+     * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+     */
+    public Builder setPowerOff(io.github.thisisthepy.dsa.control.v1.PowerOff value) {
+      copyOnWrite();
+      instance.setPowerOff(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+     */
+    public Builder setPowerOff(
+        io.github.thisisthepy.dsa.control.v1.PowerOff.Builder builderForValue) {
+      copyOnWrite();
+      instance.setPowerOff(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+     */
+    public Builder mergePowerOff(io.github.thisisthepy.dsa.control.v1.PowerOff value) {
+      copyOnWrite();
+      instance.mergePowerOff(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+     */
+    public Builder clearPowerOff() {
+      copyOnWrite();
+      instance.clearPowerOff();
       return this;
     }
 
@@ -24923,6 +25923,7 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.HostSleep.class,
             io.github.thisisthepy.dsa.control.v1.GuestSleepReady.class,
             io.github.thisisthepy.dsa.control.v1.TasksShown.class,
+            io.github.thisisthepy.dsa.control.v1.DozeWakeEnded.class,
             io.github.thisisthepy.dsa.control.v1.OpenLink.class,
             io.github.thisisthepy.dsa.control.v1.LinkHandling.class,
             io.github.thisisthepy.dsa.control.v1.OpenFile.class,
@@ -25050,6 +26051,11 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.AddonImageRead.class,
             io.github.thisisthepy.dsa.control.v1.AddonImagePart.class,
             io.github.thisisthepy.dsa.control.v1.DisplaySize.class,
+            io.github.thisisthepy.dsa.control.v1.PointerCapture.class,
+            io.github.thisisthepy.dsa.control.v1.CapturedPointer.class,
+            io.github.thisisthepy.dsa.control.v1.InstallCheck.class,
+            io.github.thisisthepy.dsa.control.v1.InstallVerdict.class,
+            io.github.thisisthepy.dsa.control.v1.InstallPolicyState.class,
             io.github.thisisthepy.dsa.control.v1.GeocodeRequest.class,
             io.github.thisisthepy.dsa.control.v1.GeocodeResult.class,
             io.github.thisisthepy.dsa.control.v1.ShareToHost.class,
@@ -25094,6 +26100,7 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.DnsAnswer.class,
             io.github.thisisthepy.dsa.control.v1.LaunchPlacement.class,
             io.github.thisisthepy.dsa.control.v1.CaptionCompat.class,
+            io.github.thisisthepy.dsa.control.v1.CaptionGeometry.class,
             io.github.thisisthepy.dsa.control.v1.NotificationButtonClicked.class,
             io.github.thisisthepy.dsa.control.v1.RequestTaskFrame.class,
             io.github.thisisthepy.dsa.control.v1.GetWidgetPreviews.class,
@@ -25130,46 +26137,50 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters.class,
             io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery.class,
             io.github.thisisthepy.dsa.control.v1.GuestDiskSpace.class,
-            io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.class,
+            io.github.thisisthepy.dsa.control.v1.GuestDiskRoom.class,
             io.github.thisisthepy.dsa.control.v1.DevicePortListening.class,
+            io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize.class,
+            io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize.class,
+            io.github.thisisthepy.dsa.control.v1.PowerOff.class,
           };
           java.lang.String info =
-              "\u0000\u00f7\u0001\u0000\u0001\u0341\u00f7\u0000\u0000\u0000\u0001<\u0000\u0002<" +
+              "\u0000\u0101\u0001\u0000\u0001\u0344\u0101\u0000\u0000\u0000\u0001<\u0000\u0002<" +
               "\u0000\u0003<\u0000\u0004<\u0000\u0005<\u0000\u0006<\u0000\u0007<\u0000\b<\u0000" +
               "\t<\u0000\n<\u0000\u000b<\u0000\f<\u0000\r<\u0000\u000e<\u0000\u000f<\u0000\u0010" +
               "<\u0000\u0011<\u0000\u0012<\u0000\u0013<\u0000\u0014<\u0000\u0015<\u0000\u0016<\u0000" +
               "\u0017<\u0000\u0018<\u0000\u0019<\u0000\u001a<\u0000\u001b<\u0000\u001c<\u0000\u001d" +
               "<\u0000\u001e<\u0000\u001f<\u0000(<\u0000)<\u0000*<\u0000+<\u0000,<\u0000-<\u0000" +
-              ".<\u00002<\u00003<\u00004<\u00005<\u00006<\u0000<<\u0000=<\u0000><\u0000?<\u0000" +
-              "@<\u0000A<\u0000B<\u0000C<\u0000D<\u0000E<\u0000F<\u0000G<\u0000H<\u0000I<\u0000" +
-              "J<\u0000K<\u0000L<\u0000M<\u0000N<\u0000O<\u0000P<\u0000Q<\u0000R<\u0000S<\u0000" +
-              "T<\u0000U<\u0000Z<\u0000[<\u0000\\<\u0000]<\u0000^<\u0000_<\u0000`<\u0000a<\u0000" +
-              "b<\u0000c<\u0000d<\u0000e<\u0000f<\u0000g<\u0000h<\u0000i<\u0000j<\u0000k<\u0000" +
-              "n<\u0000x<\u0000y<\u0000z<\u0000{<\u0000|<\u0000}<\u0000~<\u0000<\u0000\u0080<\u0000" +
-              "\u0081<\u0000\u0082<\u0000\u0083<\u0000\u0084<\u0000\u0085<\u0000\u0086<\u0000\u0087" +
-              "<\u0000\u0088<\u0000\u008c<\u0000\u008d<\u0000\u0098<\u0000\u0099<\u0000\u009a<\u0000" +
-              "\u009b<\u0000\u009c<\u0000\u00c8<\u0000\u00c9<\u0000\u00ca<\u0000\u00dc<\u0000\u00dd" +
-              "<\u0000\u00de<\u0000\u00df<\u0000\u00e0<\u0000\u00e1<\u0000\u00e2<\u0000\u00f0<\u0000" +
-              "\u00f1<\u0000\u00f2<\u0000\u0104<\u0000\u0105<\u0000\u0106<\u0000\u0107<\u0000\u0108" +
-              "<\u0000\u0109<\u0000\u010a<\u0000\u010b<\u0000\u0122<\u0000\u0123<\u0000\u0154<\u0000" +
-              "\u0155<\u0000\u0156<\u0000\u0157<\u0000\u0158<\u0000\u015e<\u0000\u015f<\u0000\u0160" +
-              "<\u0000\u0161<\u0000\u0162<\u0000\u0179<\u0000\u017c<\u0000\u017d<\u0000\u017e<\u0000" +
-              "\u017f<\u0000\u0192<\u0000\u0193<\u0000\u0194<\u0000\u0195<\u0000\u0196<\u0000\u0197" +
-              "<\u0000\u0198<\u0000\u0199<\u0000\u019a<\u0000\u019b<\u0000\u019c<\u0000\u019d<\u0000" +
-              "\u019e<\u0000\u019f<\u0000\u01a0<\u0000\u01d6<\u0000\u01d7<\u0000\u01d8<\u0000\u01d9" +
-              "<\u0000\u026c<\u0000\u026d<\u0000\u026e<\u0000\u026f<\u0000\u0270<\u0000\u0271<\u0000" +
-              "\u0272<\u0000\u0273<\u0000\u0274<\u0000\u0275<\u0000\u0276<\u0000\u0277<\u0000\u0280" +
-              "<\u0000\u0281<\u0000\u0282<\u0000\u0283<\u0000\u0284<\u0000\u0285<\u0000\u0286<\u0000" +
-              "\u0287<\u0000\u0288<\u0000\u0289<\u0000\u028a<\u0000\u028b<\u0000\u028c<\u0000\u028d" +
-              "<\u0000\u028e<\u0000\u028f<\u0000\u0290<\u0000\u0291<\u0000\u0292<\u0000\u02a8<\u0000" +
-              "\u02a9<\u0000\u02aa<\u0000\u02ab<\u0000\u02ac<\u0000\u02b2<\u0000\u02b3<\u0000\u02c6" +
-              "<\u0000\u02cb<\u0000\u02da<\u0000\u02db<\u0000\u02e4<\u0000\u02e5<\u0000\u0320<\u0000" +
-              "\u0321<\u0000\u0322<\u0000\u0323<\u0000\u0324<\u0000\u0325<\u0000\u0326<\u0000\u0327" +
-              "<\u0000\u0328<\u0000\u0329<\u0000\u032a<\u0000\u032b<\u0000\u032c<\u0000\u032d<\u0000" +
-              "\u032e<\u0000\u032f<\u0000\u0330<\u0000\u0331<\u0000\u0332<\u0000\u0333<\u0000\u0334" +
-              "<\u0000\u0335<\u0000\u0336<\u0000\u0337<\u0000\u0338<\u0000\u0339<\u0000\u033a<\u0000" +
-              "\u033b<\u0000\u033c<\u0000\u033d<\u0000\u033e<\u0000\u033f<\u0000\u0340<\u0000\u0341" +
-              "<\u0000";
+              ".<\u0000/<\u00002<\u00003<\u00004<\u00005<\u00006<\u0000<<\u0000=<\u0000><\u0000" +
+              "?<\u0000@<\u0000A<\u0000B<\u0000C<\u0000D<\u0000E<\u0000F<\u0000G<\u0000H<\u0000" +
+              "I<\u0000J<\u0000K<\u0000L<\u0000M<\u0000N<\u0000O<\u0000P<\u0000Q<\u0000R<\u0000" +
+              "S<\u0000T<\u0000U<\u0000Z<\u0000[<\u0000\\<\u0000]<\u0000^<\u0000_<\u0000`<\u0000" +
+              "a<\u0000b<\u0000c<\u0000d<\u0000e<\u0000f<\u0000g<\u0000h<\u0000i<\u0000j<\u0000" +
+              "k<\u0000n<\u0000x<\u0000y<\u0000z<\u0000{<\u0000|<\u0000}<\u0000~<\u0000<\u0000" +
+              "\u0080<\u0000\u0081<\u0000\u0082<\u0000\u0083<\u0000\u0084<\u0000\u0085<\u0000\u0086" +
+              "<\u0000\u0087<\u0000\u0088<\u0000\u008c<\u0000\u008d<\u0000\u0098<\u0000\u0099<\u0000" +
+              "\u009a<\u0000\u009b<\u0000\u009c<\u0000\u00c8<\u0000\u00c9<\u0000\u00ca<\u0000\u00dc" +
+              "<\u0000\u00dd<\u0000\u00de<\u0000\u00df<\u0000\u00e0<\u0000\u00e1<\u0000\u00e2<\u0000" +
+              "\u00f0<\u0000\u00f1<\u0000\u00f2<\u0000\u0104<\u0000\u0105<\u0000\u0106<\u0000\u0107" +
+              "<\u0000\u0108<\u0000\u0109<\u0000\u010a<\u0000\u010b<\u0000\u0122<\u0000\u0123<\u0000" +
+              "\u0154<\u0000\u0155<\u0000\u0156<\u0000\u0157<\u0000\u0158<\u0000\u015e<\u0000\u015f" +
+              "<\u0000\u0160<\u0000\u0161<\u0000\u0162<\u0000\u0179<\u0000\u017c<\u0000\u017d<\u0000" +
+              "\u017e<\u0000\u017f<\u0000\u0192<\u0000\u0193<\u0000\u0194<\u0000\u0195<\u0000\u0196" +
+              "<\u0000\u0197<\u0000\u0198<\u0000\u0199<\u0000\u019a<\u0000\u019b<\u0000\u019c<\u0000" +
+              "\u019d<\u0000\u019e<\u0000\u019f<\u0000\u01a0<\u0000\u01a1<\u0000\u01a2<\u0000\u01c2" +
+              "<\u0000\u01c3<\u0000\u01c4<\u0000\u01d6<\u0000\u01d7<\u0000\u01d8<\u0000\u01d9<\u0000" +
+              "\u026c<\u0000\u026d<\u0000\u026e<\u0000\u026f<\u0000\u0270<\u0000\u0271<\u0000\u0272" +
+              "<\u0000\u0273<\u0000\u0274<\u0000\u0275<\u0000\u0276<\u0000\u0277<\u0000\u0280<\u0000" +
+              "\u0281<\u0000\u0282<\u0000\u0283<\u0000\u0284<\u0000\u0285<\u0000\u0286<\u0000\u0287" +
+              "<\u0000\u0288<\u0000\u0289<\u0000\u028a<\u0000\u028b<\u0000\u028c<\u0000\u028d<\u0000" +
+              "\u028e<\u0000\u028f<\u0000\u0290<\u0000\u0291<\u0000\u0292<\u0000\u02a8<\u0000\u02a9" +
+              "<\u0000\u02aa<\u0000\u02ab<\u0000\u02ac<\u0000\u02b2<\u0000\u02b3<\u0000\u02c6<\u0000" +
+              "\u02cb<\u0000\u02cc<\u0000\u02da<\u0000\u02db<\u0000\u02e4<\u0000\u02e5<\u0000\u0320" +
+              "<\u0000\u0321<\u0000\u0322<\u0000\u0323<\u0000\u0324<\u0000\u0325<\u0000\u0326<\u0000" +
+              "\u0327<\u0000\u0328<\u0000\u0329<\u0000\u032a<\u0000\u032b<\u0000\u032c<\u0000\u032d" +
+              "<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000\u0331<\u0000\u0332<\u0000\u0333<\u0000" +
+              "\u0334<\u0000\u0335<\u0000\u0336<\u0000\u0337<\u0000\u0338<\u0000\u0339<\u0000\u033a" +
+              "<\u0000\u033b<\u0000\u033c<\u0000\u033d<\u0000\u033e<\u0000\u033f<\u0000\u0340<\u0000" +
+              "\u0341<\u0000\u0342<\u0000\u0343<\u0000\u0344<\u0000";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

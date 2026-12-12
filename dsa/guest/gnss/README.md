@@ -2,7 +2,9 @@
 
 `dsa-gnss` is the guest's GNSS HAL (`android.hardware.gnss`, version 4). It replaces
 Cuttlefish's example GNSS HAL, which reads a made-up position, with the host computer's own
-location. It reaches the host through `dsa-channeld`'s binder service, as the power HAL does.
+location. It reaches the host through `dsa-channeld`'s binder service, as the power and
+Bluetooth HALs do, with the client they share (`dsa/guest/channel_link/`): it subscribes each
+time the service manager reports the daemon registered, and never looks for it on a timer.
 
 ## How a location gets to an app
 
@@ -37,10 +39,11 @@ geofencing or batching, so those extensions are not offered; the framework does 
   runtime (`fetch.sh`) and builds the program with the NDK.
 - `test.sh` builds and runs the rules on the build machine: the messages against the protocol
   vectors, the values a host position becomes, and when the host is asked for locations.
+- `dsa/guest/channel_link/test.sh` tests how it reaches `dsa-channeld`, against fake daemons.
 
 `make-image.py --gnss-hal <out>` installs it, with its init script, VINTF fragment and label
 (`hal_gnss_default`), and removes Cuttlefish's GNSS HAL. `sepolicy/gnss.cil` lets it reach the
-daemon.
+daemon, and lets the service manager tell it the daemon is registered.
 
 ## Checking on a running guest
 

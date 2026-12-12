@@ -462,6 +462,12 @@ msgstr "제목 표시줄 아래에서 시작"
 msgid "For apps whose top bar is squeezed or hidden under the title bar.\nThe app starts below the title bar instead of drawing behind it.\nApplies the next time the app's window opens."
 msgstr "위쪽 바가 제목 표시줄에 눌리거나 가려지는 앱을 위한 설정입니다.\n앱이 제목 표시줄 뒤가 아니라 그 아래에서 시작합니다.\n앱 창을 다음에 열 때부터 적용됩니다."
 
+msgid "Draw in the title bar"
+msgstr "제목 표시줄에 그리기"
+
+msgid "For apps with tabs or a toolbar at the top, such as a browser.\nThe app's top bar moves up into the title bar, and dragging its empty space moves the window.\nApplies the next time the app's window opens."
+msgstr "브라우저처럼 위쪽에 탭이나 도구 모음이 있는 앱을 위한 설정입니다.\n앱의 위쪽 바가 제목 표시줄로 올라가고, 그 빈 곳을 끌면 창이 옮겨집니다.\n앱 창을 다음에 열 때부터 적용됩니다."
+
 msgid "Window size when it opens"
 msgstr "열릴 때의 창 크기"
 
@@ -1885,6 +1891,12 @@ msgstr "대체 스토어"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA가 스토어를 공식 사이트에서 받아 서명한 곳을 확인한 뒤 다른 앱처럼 설치합니다.\nDSA에는 이 스토어들이 들어 있지 않으며, 각 이름은 그 소유자의 상표입니다.\n설치한 스토어는 다른 앱처럼 앱 목록에 보이며, 지울 때도 앱 목록에서 지웁니다."
 
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "Google Play가 설치되어 있어 설치할 수 없습니다. microG는 같은 패키지 이름을 씁니다. 먼저 Google Play를 제거하세요."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "microG가 설치되어 있어 설치할 수 없습니다. Google Play는 같은 패키지 이름을 씁니다. 먼저 microG를 제거하세요."
+
 msgid "Installed, version {0}"
 msgstr "설치됨, 버전 {0}"
 
@@ -2005,8 +2017,8 @@ msgstr "키보드 키 터치 매핑"
 msgid "Key maps"
 msgstr "키 매핑"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "터치만 받는 게임을 키보드와 마우스로 합니다. 게임을 열고 Ctrl+Shift+E를 누르거나 창 메뉴에서 키 매핑을 고르십시오.\n게임 중에 Ctrl+Shift+K로 매핑을 켜고 끄며, Ctrl+Shift+H로 키 표시를 보이거나 감춥니다."
+msgid "Play games that only take touch with the keyboard and mouse.\nOpen a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints.\nCtrl+Shift+M turns the mouse view on or off."
+msgstr "터치만 받는 게임을 키보드와 마우스로 합니다.\n게임을 열고 Ctrl+Shift+E를 누르거나 창 메뉴에서 키 매핑을 고르십시오.\n게임 중에 Ctrl+Shift+K로 매핑을 켜고 끄며, Ctrl+Shift+H로 키 표시를 보이거나 감춥니다.\n마우스 시점은 Ctrl+Shift+M로 켜고 끕니다."
 
 msgid "Import"
 msgstr "가져오기"
@@ -2023,6 +2035,15 @@ msgstr "아직 키 매핑이 있는 게임이 없습니다."
 msgid "{0} controls: {1}"
 msgstr "컨트롤 {0}개: {1}"
 
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "마우스 시점({0}, 감도 {1})"
+
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0}(마우스 시점이 켜져 있을 때만)"
+
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "키나 마우스 단추가 없어 아무 일도 하지 않는 컨트롤 {0}개는 가져오지 않았습니다."
+
 msgid "Export the key map"
 msgstr "키 매핑 내보내기"
 
@@ -2031,3 +2052,69 @@ msgstr "키 매핑 가져오기"
 
 msgid "DSA key maps (*.json)"
 msgstr "DSA 키 매핑 (*.json)"
+
+msgid "Who approves root requests"
+msgstr "루트 권한 요청을 승인하는 사람"
+
+msgid "Your own setting.\nAn administrator approves each request, and your own password follows when another account approved.\nWith Only you, your own password alone checks that it is you.\nSwitching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "이 계정만의 설정입니다.\n요청마다 관리자가 승인하고, 다른 계정이 승인했으면 이어서 내 암호로 확인합니다.\n본인만이면 내 암호로 본인인지만 확인합니다.\n본인만으로 바꾸려면 관리자 승인이 한 번 필요하고, 되돌릴 때는 필요하지 않습니다."
+
+msgid "An administrator (default)"
+msgstr "관리자(기본)"
+
+msgid "Only you"
+msgstr "본인만"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit이 승인한 관리자를 기록하지 않음"
+
+msgid "This PC's polkit does not record which administrator approved a root request.\nTo record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "이 PC의 polkit은 루트 요청을 승인한 관리자를 기록하지 않습니다.\n기록하려면 polkit의 로그 수준을 INFO로 낮추세요. polkit이 다시 시작할 때까지 유지됩니다: {0}"
+
+msgid "Managed by your organization"
+msgstr "조직에서 관리함"
+
+msgid "Open (default)"
+msgstr "제한 없음(기본)"
+
+msgid "Every install goes through, as on any Android."
+msgstr "다른 Android처럼 모든 설치를 허용합니다."
+
+msgid "Block external APKs"
+msgstr "외부 APK 차단"
+
+msgid "Installs from a store app go through, and so do APKs signed by a certificate on the allowlist."
+msgstr "스토어 앱에서 하는 설치와 허용 목록의 인증서로 서명한 APK만 설치됩니다."
+
+msgid "Allowlist only"
+msgstr "허용 목록만"
+
+msgid "Only APKs signed by a certificate on the allowlist install, even from a store app."
+msgstr "허용 목록의 인증서로 서명한 APK만 설치됩니다. 스토어 앱에서 설치할 때도 같습니다."
+
+msgid "Any app this certificate signs"
+msgstr "이 인증서로 서명한 모든 앱"
+
+msgid "Management"
+msgstr "관리"
+
+msgid "Which apps Android may install. This applies to every user of this computer.\nLoosening it asks for an administrator's permission; tightening it does not."
+msgstr "Android에 설치할 수 있는 앱을 정합니다. 이 컴퓨터의 모든 사용자에게 적용됩니다.\n제한을 풀 때는 관리자 권한을 묻고, 제한을 강화할 때는 묻지 않습니다."
+
+msgid "The install policy was not changed"
+msgstr "설치 정책을 바꾸지 못했습니다"
+
+msgid "Install allowlist"
+msgstr "설치 허용 목록"
+
+msgid "Apps signed by a certificate on the list may install in every mode.\nEnter the certificate's SHA-256, then a package name after a space to allow only that app."
+msgstr "목록의 인증서로 서명한 앱은 어느 모드에서나 설치할 수 있습니다.\n인증서의 SHA-256을 입력하십시오. 그 앱만 허용하려면 한 칸 띄우고 패키지 이름을 덧붙이십시오."
+
+msgid "Add a certificate"
+msgstr "인증서 추가"
+
+msgid "The allowlist was not changed"
+msgstr "허용 목록을 바꾸지 못했습니다"
+
+msgid "The allowlist is empty."
+msgstr "허용 목록이 비어 있습니다."

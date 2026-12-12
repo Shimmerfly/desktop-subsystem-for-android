@@ -1,6 +1,8 @@
 package io.github.thisisthepy.dsa.agent.platform
 
 import android.app.ActivityManager
+import android.app.IProcessObserver
+import android.app.IUidObserver
 import android.content.Context
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
@@ -13,6 +15,7 @@ import io.github.thisisthepy.dsa.agent.memory.ProcessRecord
 import io.github.thisisthepy.dsa.agent.memory.ProcessRecords
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -38,6 +41,7 @@ class AndroidBackgroundProcesses(context: Context) : BackgroundProcesses {
     private val activities = context.getSystemService(ActivityManager::class.java)
     private val audio: AudioManager? = context.getSystemService(AudioManager::class.java)
     private val packageManager = context.packageManager
+    private val ownPackage = context.packageName
 
     override fun running(): List<AppProcess> =
         activities.runningAppProcesses.orEmpty().map { info ->
@@ -97,6 +101,95 @@ class AndroidBackgroundProcesses(context: Context) : BackgroundProcesses {
     }
 
     /**
+     * Follows the activity manager's process callbacks (`registerProcessObserver`: a process
+     * started or died, its foreground activities or services changed; SET_ACTIVITY_WATCHER,
+     * which the platform-signed agent holds), two of its uid importance listeners
+     * (`addOnUidImportanceListener`, a system API the SDK hides, under PACKAGE_USAGE_STATS):
+     * one for an app's uid crossing the perceptible level, one for crossing the service level,
+     * and a uid observer for the out-of-memory score of each process (`registerUidObserver`
+     * with UID_OBSERVER_PROC_OOM_ADJ, under the same permission).
+     *
+     * The uid's state is its most important process's, so another process of the same uid
+     * falling to the service level or into the cached states changes nothing the importance
+     * listeners hear. Its score changes, though: the activity manager notes a change of any
+     * process's applied score on its uid's record (`applyOomAdjLSP` sets `procAdjChanged` in
+     * Android 16 and 17) and reports it as `onUidProcAdjChanged` with that uid, and it scores
+     * a process that only serves at the service level or below and a cached one at 900 or more.
+     */
+    override fun follow(changed: (uid: Int) -> Unit): Boolean {
+        val observer = object : IProcessObserver.Stub() {
+            override fun onProcessStarted(
+                pid: Int,
+                processUid: Int,
+                packageUid: Int,
+                packageName: String?,
+                processName: String?,
+            ) = changed(processUid)
+
+            override fun onForegroundActivitiesChanged(pid: Int, uid: Int, foregroundActivities: Boolean) =
+                changed(uid)
+
+            override fun onForegroundServicesChanged(pid: Int, uid: Int, serviceTypes: Int) = changed(uid)
+
+            override fun onProcessDied(pid: Int, uid: Int) = changed(uid)
+        }
+        val manager = ActivityManager::class.java.getMethod("getService").invoke(null)
+            ?: throw IllegalStateException("the activity manager is not there")
+        manager.javaClass
+            .getMethod("registerProcessObserver", IProcessObserver::class.java)
+            .invoke(manager, observer)
+        val scores = object : IUidObserver.Stub() {
+            override fun onUidGone(uid: Int, disabled: Boolean) = Unit
+
+            override fun onUidActive(uid: Int) = Unit
+
+            override fun onUidIdle(uid: Int, disabled: Boolean) = Unit
+
+            override fun onUidStateChanged(uid: Int, procState: Int, procStateSeq: Long, capability: Int) = Unit
+
+            override fun onUidProcAdjChanged(uid: Int, adj: Int) = changed(uid)
+
+            override fun onUidCachedChanged(uid: Int, cached: Boolean) = Unit
+        }
+        manager.javaClass
+            .getMethod(
+                "registerUidObserver",
+                IUidObserver::class.java,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                String::class.java,
+            )
+            .invoke(manager, scores, UID_OBSERVER_PROC_OOM_ADJ, PROCESS_STATE_UNKNOWN, ownPackage)
+        val listenerClass = Class.forName("android.app.ActivityManager\$OnUidImportanceListener")
+        val add = ActivityManager::class.java.getMethod(
+            "addOnUidImportanceListener",
+            listenerClass,
+            Int::class.javaPrimitiveType,
+        )
+        for (cutpoint in listOf(
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_PERCEPTIBLE,
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE,
+        )) {
+            // Each cutpoint needs a listener of its own: the activity manager keys them by the
+            // listener.
+            val listener = Proxy.newProxyInstance(listenerClass.classLoader, arrayOf(listenerClass)) { proxy, method, args ->
+                when (method.name) {
+                    "onUidImportance" -> {
+                        changed(args?.getOrNull(0) as? Int ?: -1)
+                        null
+                    }
+                    "equals" -> proxy === args?.getOrNull(0)
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "toString" -> "dsa-agent uid importance at $cutpoint"
+                    else -> null
+                }
+            }
+            add.invoke(activities, listener, cutpoint)
+        }
+        return true
+    }
+
+    /**
      * What the [service]'s dump prints for [args], as `dumpsys` shows it; null when the service
      * is not up or the dump does not finish within [DUMP_WAIT_MILLIS]. The dump is asked for
      * one way and read on a thread of its own, so a dump larger than the pipe holds never waits
@@ -131,6 +224,11 @@ class AndroidBackgroundProcesses(context: Context) : BackgroundProcesses {
 
     private companion object {
         const val DUMP_WAIT_MILLIS = 3000L
+
+        // ActivityManager.UID_OBSERVER_PROC_OOM_ADJ and PROCESS_STATE_UNKNOWN (no cutpoint),
+        // hidden from the SDK; the same in Android 16 and 17.
+        const val UID_OBSERVER_PROC_OOM_ADJ = 1 shl 6
+        const val PROCESS_STATE_UNKNOWN = -1
 
         // RunningAppProcessInfo.FLAG_PERSISTENT and FLAG_HAS_ACTIVITIES, hidden from the SDK.
         const val FLAG_PERSISTENT = 1 shl 1

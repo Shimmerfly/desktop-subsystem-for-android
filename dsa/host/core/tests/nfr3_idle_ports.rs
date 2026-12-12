@@ -95,6 +95,8 @@ fn nfr3_an_idle_local_api_waits_without_waking() {
         "dsa-host test",
     ));
     idle_then_stopped(wakeups, &stop, move || {
-        service.serve(Box::new(listener), served)
+        service
+            .serve(Box::new(listener), served)
+            .expect("the stop ends the local API without an error");
     });
 }

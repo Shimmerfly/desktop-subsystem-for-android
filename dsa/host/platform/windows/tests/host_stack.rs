@@ -3,7 +3,6 @@
 //! a new VM ID on every start, and the listener binds the in-memory transport to it.
 
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::Duration;
 
 use dsa_host_core::handshake::ControlHandshake;
@@ -45,17 +44,20 @@ impl GuestLauncher for FakeVm {
 struct Bindings {
     connectors: Arc<Mutex<Vec<(Guid, MemoryConnector)>>>,
     secret: Arc<Mutex<Option<BootSecret>>>,
+    /// Rung after each binding is recorded.
+    bound: dsa_host_core::queue::Bell,
 }
 
 fn host() -> (Session, VmIdSlot, Bindings) {
     let slot = VmIdSlot::default();
     let bindings = Bindings::default();
-    let record = Arc::clone(&bindings.connectors);
+    let (record, bound) = (Arc::clone(&bindings.connectors), bindings.bound.clone());
     let listener = VmBoundListener::new(
         slot.clone(),
         Box::new(move |vm_id| {
             let (listener, connector) = memory::pair();
             record.lock().unwrap().push((vm_id, connector));
+            bound.ring();
             Ok(Box::new(listener) as Box<dyn Listener>)
         }),
     );
@@ -81,7 +83,10 @@ fn host() -> (Session, VmIdSlot, Bindings) {
 /// Connects as the guest's channel daemon, to the VM's current binding.
 fn guest(bindings: &Bindings, vm: u32) -> Box<dyn Connection> {
     let expected = Guid::new(vm, 0, 0, [0; 8]);
-    for _ in 0..1000 {
+    let deadline = std::time::Instant::now() + WAIT;
+    // Looked at again as each binding is made.
+    let mut seen = 0;
+    while std::time::Instant::now() < deadline {
         if let Some((_, connector)) = bindings
             .connectors
             .lock()
@@ -110,7 +115,7 @@ fn guest(bindings: &Bindings, vm: u32) -> Box<dyn Connection> {
                 .unwrap();
             return connection;
         }
-        thread::sleep(Duration::from_millis(5));
+        bindings.bound.wait_until(&mut seen, Some(deadline));
     }
     panic!("the host never listened on VM {vm}");
 }

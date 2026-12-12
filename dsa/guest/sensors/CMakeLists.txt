@@ -4,9 +4,10 @@
 # dsa-sensors for x86_64 or arm64 Android, built with the NDK by build.sh, which fetches the pinned
 # sources into SCRATCH_DIR and generates the binder code into AIDL_GEN_DIR first.
 #
-# It links nothing but the platform's C libraries (libc, libbinder_ndk, liblog): C++ is the
-# NDK's, linked in statically, as for the power HAL. The framework's event queue is written
-# directly (src/event_queue.cpp), since libfmq is not in the NDK.
+# It links nothing but the platform's C libraries (libc, libm, libbinder_ndk, liblog): C++ is
+# the NDK's, linked in statically, as for the power HAL. libm gives the legacy orientation's
+# arc tangent and arc sine. The framework's event queue is written directly
+# (src/event_queue.cpp), since libfmq is not in the NDK.
 
 cmake_minimum_required(VERSION 3.22)
 project(dsa_sensors LANGUAGES C CXX)

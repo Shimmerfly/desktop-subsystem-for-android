@@ -245,6 +245,27 @@ TEST(fr26_bluetooth_the_host_hears_when_the_stack_starts_and_stops) {
     EXPECT_TRUE(use != nullptr && !use->bluetooth_use().hal());
 }
 
+// dsa-channeld restarted while the HAL ran: the new daemon tells the agent nothing of Bluetooth
+// until the HAL says what the stack holds, so the HAL says it on every subscription, nothing
+// included. A HAL the stack has closed that said nothing would leave the daemon waiting.
+TEST(fr26_bluetooth_a_daemon_that_comes_back_hears_what_the_stack_holds_even_when_closed) {
+    Controller closed;
+    closed.channelConnected();
+    Sent sent = take(closed);
+    const v1::Envelope* use = hostOf(sent, v1::Envelope::kBluetoothUse);
+    EXPECT_TRUE(use != nullptr && !use->bluetooth_use().hal() && !use->bluetooth_use().busy());
+
+    // The stack runs and holds an app's scan: the daemon hears both again.
+    Controller scanning = started();
+    scanning.command(command(op::LE_SET_SCAN_ENABLE, {1, 0}), 0);
+    take(scanning);
+    EXPECT_TRUE(scanning.busy());
+    scanning.channelConnected();
+    sent = take(scanning);
+    use = hostOf(sent, v1::Envelope::kBluetoothUse);
+    EXPECT_TRUE(use != nullptr && use->bluetooth_use().hal() && use->bluetooth_use().busy());
+}
+
 TEST(fr26_bluetooth_controller_answers_what_the_stack_asks_as_it_starts) {
     Controller controller = started();
     for (uint16_t opcode : {op::RESET, op::SET_EVENT_MASK, op::WRITE_LE_HOST_SUPPORT, op::READ_LOCAL_NAME,
@@ -496,15 +517,16 @@ TEST(fr26_bluetooth_pairing_asks_the_host_first) {
     putAddress(params, kHeadphones);
     putBytes(params, Bytes{0x18, 0xCC, 0x01, 0x00, 0x00, 0x00, 0x01});
     controller.command(command(op::CREATE_CONNECTION, params), 0);
-    const v1::Envelope* connect = hostOf(take(controller), v1::Envelope::kBluetoothConnect);
-    Sent sent;
-    if (connect) {
-        v1::Envelope answer;
-        answer.mutable_bluetooth_connected()->set_request_id(connect->bluetooth_connect().request_id());
-        answer.mutable_bluetooth_connected()->set_outcome(v1::BLUETOOTH_OUTCOME_OK);
-        answer.mutable_bluetooth_connected()->set_link(9);
-        controller.hostMessage(answer, 0);
-    }
+    // The request is read from what was sent while that is still held.
+    Sent sent = take(controller);
+    const v1::Envelope* connect = hostOf(sent, v1::Envelope::kBluetoothConnect);
+    EXPECT_TRUE(connect != nullptr);
+    if (!connect) return;
+    v1::Envelope answer;
+    answer.mutable_bluetooth_connected()->set_request_id(connect->bluetooth_connect().request_id());
+    answer.mutable_bluetooth_connected()->set_outcome(v1::BLUETOOTH_OUTCOME_OK);
+    answer.mutable_bluetooth_connected()->set_link(9);
+    controller.hostMessage(answer, 0);
     sent = take(controller);
     const auto complete = eventOf(sent, 0x03);
     EXPECT_TRUE(complete.has_value());

@@ -70,21 +70,24 @@ pub fn serve(
 }
 
 /// This user's view of the section the service made for print documents, opened by its name.
-#[cfg(windows)]
+/// Off Windows (where this crate is only checked) there is none, so every document comes in
+/// pieces.
 fn print_regions() -> PrintRegions {
-    PrintRegions::new(Arc::new(|| {
-        let sid = crate::account::current_user_sid()
-            .map_err(|e| format!("this user's SID is unknown ({e})"))?;
-        let view =
-            crate::picture_region::SectionView::open(&crate::print_section::section_name(&sid))
-                .map_err(|e| format!("the service made no memory for print documents ({e})"))?;
-        Ok(view as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
-    }))
-}
-
-#[cfg(not(windows))]
-fn print_regions() -> PrintRegions {
-    PrintRegions::none()
+    #[cfg(windows)]
+    {
+        PrintRegions::new(Arc::new(|| {
+            let sid = crate::account::current_user_sid()
+                .map_err(|e| format!("this user's SID is unknown ({e})"))?;
+            let view =
+                crate::picture_region::SectionView::open(&crate::print_section::section_name(&sid))
+                    .map_err(|e| format!("the service made no memory for print documents ({e})"))?;
+            Ok(view as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
+        }))
+    }
+    #[cfg(not(windows))]
+    {
+        PrintRegions::none()
+    }
 }
 
 /// The layout the app is asked for when the dialog's page is `width` by `height`

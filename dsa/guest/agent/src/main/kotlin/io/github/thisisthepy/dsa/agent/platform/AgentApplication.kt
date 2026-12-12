@@ -65,6 +65,7 @@ class AgentApplication : Application() {
             locator = BinderChannelLocator(log),
             windowing = AndroidWindowing(this),
             injector = AndroidInputInjector(this),
+            pointerCaptureWindows = AndroidPointerCapture(this, log),
             scheduler = HandlerScheduler(thread.looper),
             log = log,
             apps = AndroidAppInfoSource(this, log),
@@ -85,6 +86,7 @@ class AgentApplication : Application() {
             shortcuts = AndroidShortcuts(this, log),
             memory = AndroidMemorySource(this),
             inputScheduler = HandlerScheduler(input.looper),
+            inputFrames = AndroidFrames(AndroidLog),
             inputTrace = InputTrace(log, enabled = traced),
             frameTrace = frameTrace,
             touchSounds = AndroidTouchSounds(this),
@@ -107,6 +109,7 @@ class AgentApplication : Application() {
                 log,
             ),
             packageUninstaller = uninstaller,
+            installPolicy = AndroidInstallPolicyPort(this, log),
             packageReinstaller = AndroidPackageReinstaller(this, installer, uninstaller, AndroidApks()),
             crashRecords = AndroidCrashRecords(this, log),
             arm64Supported = { "arm64-v8a" in android.os.Build.SUPPORTED_64_BIT_ABIS },
@@ -134,7 +137,8 @@ class AgentApplication : Application() {
             languageSetup = AndroidLanguageServicesSetup(this),
             appAudio = AndroidAppAudio(this, log),
             appVolumes = AndroidAppVolumeStore(this),
-            appMemory = AndroidAppMemory(this),
+            appMemory = AndroidAppMemory(),
+            speedUndoPort = AndroidSpeedUndo(this, android.os.Handler(thread.looper)),
             shareNotice = { reason ->
                 val main = android.os.Handler(mainLooper)
                 main.post {

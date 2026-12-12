@@ -25,10 +25,20 @@ use dsa_transport::memory;
 use dsa_transport::{Connection, Connector, Listener};
 
 const WAIT: Duration = Duration::from_secs(5);
+
+/// Rung after the fake decoders record an event. Shared by the tests of this file, which only
+/// makes a wait look once more than it needs to.
+fn changed() -> &'static dsa_host_core::queue::Bell {
+    static CHANGED: std::sync::OnceLock<dsa_host_core::queue::Bell> = std::sync::OnceLock::new();
+    CHANGED.get_or_init(dsa_host_core::queue::Bell::new)
+}
 const IDLE: Duration = Duration::from_millis(100);
 
 /// What a delta frame decodes to on a decoder that holds no reference picture.
 const GARBAGE: u8 = 0xee;
+
+/// The Cb and Cr of a picture with no colour.
+const NEUTRAL_CHROMA: u8 = 128;
 
 const SPS: [u8; 3] = [0x67, 0x42, 0xc0];
 const PPS: [u8; 2] = [0x68, 0xce];
@@ -94,12 +104,17 @@ impl VideoDecoder for ParameterSetDecoder {
                     } else {
                         GARBAGE
                     };
+                    // The value is the luma; the chroma is neutral, as in any picture a
+                    // decoder writes. A luma of 0 over a chroma of 0 is what a surface holds
+                    // before anything is decoded into it, and the host drops it.
+                    let mut nv12 = vec![shown; 4];
+                    nv12.extend_from_slice(&[NEUTRAL_CHROMA; 2]);
                     out.push(Picture {
                         id: packet.id,
                         width: 2,
                         height: 2,
                         stride: 2,
-                        nv12: vec![shown; 6],
+                        nv12,
                         slot: None,
                     });
                 }
@@ -119,6 +134,7 @@ impl VideoDecoder for ParameterSetDecoder {
 
     fn release(&mut self) -> Option<String> {
         self.events.lock().unwrap().push("released".into());
+        changed().ring();
         None
     }
 }
@@ -138,6 +154,7 @@ impl VideoDecoders for ParameterSetDecoders {
 
     fn open(&self, _: Codec, _: u32, _: u32) -> Result<Box<dyn VideoDecoder>, String> {
         self.events.lock().unwrap().push("opened".into());
+        changed().ring();
         Ok(Box::new(ParameterSetDecoder {
             sps: false,
             pps: false,
@@ -246,6 +263,8 @@ fn delta(frame_index: u64, value: u8) -> Body {
 
 fn wait_for(events: &Mutex<Vec<String>>, entry: &str, count: usize) {
     let deadline = Instant::now() + WAIT;
+    // A ring counted after the look makes the wait return at once, so nothing is missed.
+    let mut seen = 0;
     while events
         .lock()
         .unwrap()
@@ -255,7 +274,7 @@ fn wait_for(events: &Mutex<Vec<String>>, entry: &str, count: usize) {
         < count
     {
         assert!(Instant::now() < deadline, "{:?}", events.lock().unwrap());
-        thread::sleep(Duration::from_millis(10));
+        changed().wait_until(&mut seen, Some(deadline));
     }
 }
 

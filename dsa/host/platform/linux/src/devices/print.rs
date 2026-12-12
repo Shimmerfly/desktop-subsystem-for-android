@@ -161,10 +161,8 @@ pub fn media_of(lpoptions: &str) -> Option<(f64, f64)> {
     let size = media.rsplit('_').next()?;
     let (unit, scale) = if let Some(size) = size.strip_suffix("mm") {
         (size, 1.0)
-    } else if let Some(size) = size.strip_suffix("in") {
-        (size, MM_PER_INCH)
     } else {
-        return None;
+        (size.strip_suffix("in")?, MM_PER_INCH)
     };
     let (width, height) = unit.split_once('x')?;
     let width: f64 = width.parse().ok()?;

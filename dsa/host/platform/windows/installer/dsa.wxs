@@ -27,7 +27,8 @@
   Build variables (-d): Version, ProductName (with " (test package)" after it for a
   package that only tests the installer), SourceDir (the built binaries and
   dsa-hostd.json),
-  SettingsDir (the published settings app and APK Installer), and,
+  SettingsDir (the built settings app and APK Installer: their executables, .exe.config
+  files and language folders), and,
   when an image is bundled, ImageDir and ImageVersion, plus ImageManifest when the image
   is one make-image.py made (image.json, initrd.img, disk.vhdx) and ImageKernel, the file
   name of its own kernel, when it carries one. KernelName is the kernel's file name:
@@ -95,6 +96,21 @@
         </Property>
         <Launch Condition="Installed OR NATIVEARCH = &quot;ARM64&quot;"
                 Message="This is the ARM64 package of Desktop Subsystem for Android, and this PC does not have an ARM64 processor. Install the x64 package instead." />
+        <!-- The settings app and the APK Installer of this package are ARM64 .NET Framework
+             programs, and only .NET Framework 4.8.1 has the ARM64 runtime they need. Windows 11
+             21H2 on ARM64 has only 4.8, where they would install and then not start, so the
+             package stops before it changes anything and says where to get 4.8.1; it does not
+             install it. An installed DSA is still repaired and uninstalled (Installed).
+
+             The search reads the DWORD Release value from the machine's 64-bit view, which
+             gives "#" and its digits, so the comparison is between strings, as WiX's own
+             .NET Framework searches compare it. Every Release value since 4.5 has six digits,
+             so they order as the numbers do; a missing value is empty and stops. -->
+        <Property Id="NETFX4RELEASE">
+            <RegistrySearch Id="NetFx4Release" Root="HKLM" Key="SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" Name="Release" Type="raw" Bitness="always64" />
+        </Property>
+        <Launch Condition="Installed OR NETFX4RELEASE &gt;= &quot;#533320&quot;"
+                Message="!(loc.NetFx481Needed)" />
         <?endif?>
 
         <StandardDirectory Id="ProgramFiles64Folder">
@@ -103,6 +119,26 @@
                 <Directory Id="LICENSESFOLDER" Name="licenses" />
                 <Directory Id="GEODATAFOLDER" Name="geodata" />
                 <Directory Id="SETTINGSFOLDER" Name="settings" />
+            </Directory>
+        </StandardDirectory>
+        <!-- Group Policy's own folder, where the Local Group Policy Editor reads templates from,
+             and where an administrator copies them to a domain's central store from. -->
+        <StandardDirectory Id="WindowsFolder">
+            <Directory Id="POLICYDEFINITIONS" Name="PolicyDefinitions">
+                <Directory Id="POLICY_EN_US" Name="en-US" />
+                <Directory Id="POLICY_KO_KR" Name="ko-KR" />
+                <Directory Id="POLICY_JA_JP" Name="ja-JP" />
+                <Directory Id="POLICY_ZH_CN" Name="zh-CN" />
+                <Directory Id="POLICY_ZH_TW" Name="zh-TW" />
+                <Directory Id="POLICY_ES_ES" Name="es-ES" />
+                <Directory Id="POLICY_FR_FR" Name="fr-FR" />
+                <Directory Id="POLICY_DE_DE" Name="de-DE" />
+                <Directory Id="POLICY_PT_BR" Name="pt-BR" />
+                <Directory Id="POLICY_RU_RU" Name="ru-RU" />
+                <Directory Id="POLICY_IT_IT" Name="it-IT" />
+                <Directory Id="POLICY_VI_VN" Name="vi-VN" />
+                <Directory Id="POLICY_ID_ID" Name="id-ID" />
+                <Directory Id="POLICY_TR_TR" Name="tr-TR" />
             </Directory>
         </StandardDirectory>
         <StandardDirectory Id="CommonAppDataFolder">
@@ -123,9 +159,8 @@
                                CloseMessage="yes"
                                PromptToContinue="no"
                                RebootPrompt="no" />
-        <!-- The graphics renderer has no window to be asked to close, and it holds
-             gfxstream_backend.dll open: it ends with its window manager, and is ended here if
-             it is still running, so its files can be replaced. -->
+        <!-- The graphics renderer has no window to be asked to close: it ends with its window
+             manager, and is ended here if it is still running, so its file can be replaced. -->
         <util:CloseApplication Id="CloseRenderer"
                                Target="dsa-gfx.exe"
                                CloseMessage="no"
@@ -151,10 +186,11 @@
                                PromptToContinue="no"
                                RebootPrompt="no" />
 
-        <!-- The settings app, the APK Installer, and the runtime both carry in one folder. The
-             settings app's shortcut is named so that searching the Start menu for DSA or for
-             settings finds it. The APK Installer has none: .apk files open it, as Open with
-             lists it. -->
+        <!-- The settings app and the APK Installer in one folder: each is one executable for
+             the .NET Framework in Windows, with its .exe.config and its language folders, and
+             no runtime. The settings app's shortcut is named so that searching the Start menu
+             for DSA or for settings finds it. The APK Installer has none: .apk files open it,
+             as Open with lists it. -->
         <ComponentGroup Id="SettingsApp" Directory="SETTINGSFOLDER">
             <Files Include="$(SettingsDir)\**">
                 <Exclude Files="$(SettingsDir)\DsaSettings.exe" />
@@ -210,6 +246,16 @@
                         ThirdFailureActionType="restart"
                         RestartServiceDelayInSeconds="5"
                         ResetPeriodInDays="1" />
+                    <!-- The restarts above also follow a service that reports itself stopped
+                         with an error (dsa-hostd's own failures end that way, with exit code
+                         1), not only a process that dies: without this the SCM restarts only a
+                         crash, and the service would stay stopped where the Linux and macOS
+                         hosts restart it. A stop someone asks for ends with success and is not
+                         restarted. Set on every installation, upgrade and repair, so a service
+                         an earlier package installed gets it too. -->
+                    <ServiceConfig FailureActionsWhen="failedToStopOrReturnedError"
+                                   OnInstall="yes"
+                                   OnReinstall="yes" />
                 </ServiceInstall>
                 <ServiceControl Id="DsaHost" Name="DsaHost" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
             </Component>
@@ -221,8 +267,8 @@
                 <File Id="WindowManagerExe" Source="$(SourceDir)\dsa-wm.exe" KeyPath="yes" />
             </Component>
             <!-- The graphics renderer, which the window manager starts in a process of its own
-                 and starts again when it ends. It loads gfxstream_backend.dll from beside
-                 itself. -->
+                 and starts again when it ends. gfxstream is linked into it: no library is
+                 installed beside it. -->
             <Component Id="RendererExe" Guid="*">
                 <File Id="RendererExe" Source="$(SourceDir)\dsa-gfx.exe" KeyPath="yes" />
             </Component>
@@ -392,9 +438,6 @@
                 <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel"
                                Name="{6F1D4E2A-3B7C-4D85-9A1E-7C2B5D8F0A43}" Type="integer" Value="1" />
             </Component>
-            <Component Id="GfxstreamBackendDll" Guid="*">
-                <File Id="GfxstreamBackendDll" Source="$(SourceDir)\gfxstream_backend.dll" KeyPath="yes" />
-            </Component>
             <Component Id="WindowManagerRun" Guid="c1904da8-fec3-46a3-9d9f-676d1873a52e">
                 <RegistryValue Root="HKLM"
                                Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
@@ -402,71 +445,6 @@
                                Type="string"
                                Value="&quot;[INSTALLFOLDER]dsa-wm.exe&quot;"
                                KeyPath="yes" />
-            </Component>
-            <Component Id="GuestCommunicationCommandService" Guid="6a0a012a-3eb5-44ea-86ad-953e5e01b341">
-                <RegistryKey Root="HKLM"
-                             Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015be-facb-11e6-bd58-64006a7986d3"
-                             ForceCreateOnInstall="yes"
-                             ForceDeleteOnUninstall="yes">
-                    <RegistryValue Name="ElementName"
-                                   Type="string"
-                                   Value="Desktop Subsystem for Android Graphics Command Stream"
-                                   KeyPath="yes" />
-                    <PermissionEx Sddl="D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;OW)(A;OICI;GR;;;IU)(A;OICI;GR;;;AU)" />
-                </RegistryKey>
-            </Component>
-            <Component Id="GuestCommunicationProcessPipeService" Guid="5b1a0e1c-5264-42b4-82a1-547dfaaef758">
-                <RegistryKey Root="HKLM"
-                             Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015bf-facb-11e6-bd58-64006a7986d3"
-                             ForceCreateOnInstall="yes"
-                             ForceDeleteOnUninstall="yes">
-                    <RegistryValue Name="ElementName"
-                                   Type="string"
-                                   Value="Desktop Subsystem for Android Graphics Process Pipe"
-                                   KeyPath="yes" />
-                    <PermissionEx Sddl="D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;OW)(A;OICI;GR;;;IU)(A;OICI;GR;;;AU)" />
-                </RegistryKey>
-            </Component>
-            <Component Id="GuestCommunicationAudioService" Guid="85d8913c-10f8-40b3-a2a1-0967f1b1e59d">
-                <RegistryKey Root="HKLM"
-                             Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015c0-facb-11e6-bd58-64006a7986d3"
-                             ForceCreateOnInstall="yes"
-                             ForceDeleteOnUninstall="yes">
-                    <RegistryValue Name="ElementName"
-                                   Type="string"
-                                   Value="Desktop Subsystem for Android Audio"
-                                   KeyPath="yes" />
-                    <PermissionEx Sddl="D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;OW)(A;OICI;GR;;;IU)(A;OICI;GR;;;AU)" />
-                </RegistryKey>
-            </Component>
-            <!-- The sensor port (5580), where the guest's sensors HAL reads this computer's
-                 sensors from the window manager. -->
-            <Component Id="GuestCommunicationSensorsService" Guid="3f6c2b8e-91d4-4a57-b0e3-7c5d18a9f264">
-                <RegistryKey Root="HKLM"
-                             Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015cc-facb-11e6-bd58-64006a7986d3"
-                             ForceCreateOnInstall="yes"
-                             ForceDeleteOnUninstall="yes">
-                    <RegistryValue Name="ElementName"
-                                   Type="string"
-                                   Value="Desktop Subsystem for Android Sensors"
-                                   KeyPath="yes" />
-                    <PermissionEx Sddl="D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;OW)(A;OICI;GR;;;IU)(A;OICI;GR;;;AU)" />
-                </RegistryKey>
-            </Component>
-            <!-- The KeyMint root key port (5604), where the guest's control daemon asks the
-                 service for KeyMint's root key. Only the service listens on it, so only SYSTEM
-                 and Administrators are let in. -->
-            <Component Id="GuestCommunicationKeyMintService" Guid="c0c956ea-1d99-4e1a-9142-20b8ad16813a">
-                <RegistryKey Root="HKLM"
-                             Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015e4-facb-11e6-bd58-64006a7986d3"
-                             ForceCreateOnInstall="yes"
-                             ForceDeleteOnUninstall="yes">
-                    <RegistryValue Name="ElementName"
-                                   Type="string"
-                                   Value="Desktop Subsystem for Android KeyMint Root Key"
-                                   KeyPath="yes" />
-                    <PermissionEx Sddl="D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)" />
-                </RegistryKey>
             </Component>
             <Component Id="NoticeFile" Guid="*">
                 <File Id="NoticeFile" Source="$(SourceDir)\NOTICE.txt" KeyPath="yes" />
@@ -553,6 +531,57 @@
             </Component>
         </ComponentGroup>
 
+        <!-- The Group Policy templates: the organization's policy for DSA (which installs are
+             allowed, root elevation, developer mode, the alternative stores, Google Play), in
+             every language DSA's interface is shown in. -->
+        <ComponentGroup Id="PolicyTemplates" Directory="POLICYDEFINITIONS">
+            <Component Id="PolicyAdmx" Guid="*">
+                <File Id="PolicyAdmx" Source="policy\dsa.admx" Name="dsa.admx" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_en_US" Directory="POLICY_EN_US" Guid="*">
+                <File Id="PolicyAdml_en_US" Source="policy\en-US\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_ko_KR" Directory="POLICY_KO_KR" Guid="*">
+                <File Id="PolicyAdml_ko_KR" Source="policy\ko-KR\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_ja_JP" Directory="POLICY_JA_JP" Guid="*">
+                <File Id="PolicyAdml_ja_JP" Source="policy\ja-JP\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_zh_CN" Directory="POLICY_ZH_CN" Guid="*">
+                <File Id="PolicyAdml_zh_CN" Source="policy\zh-CN\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_zh_TW" Directory="POLICY_ZH_TW" Guid="*">
+                <File Id="PolicyAdml_zh_TW" Source="policy\zh-TW\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_es_ES" Directory="POLICY_ES_ES" Guid="*">
+                <File Id="PolicyAdml_es_ES" Source="policy\es-ES\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_fr_FR" Directory="POLICY_FR_FR" Guid="*">
+                <File Id="PolicyAdml_fr_FR" Source="policy\fr-FR\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_de_DE" Directory="POLICY_DE_DE" Guid="*">
+                <File Id="PolicyAdml_de_DE" Source="policy\de-DE\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_pt_BR" Directory="POLICY_PT_BR" Guid="*">
+                <File Id="PolicyAdml_pt_BR" Source="policy\pt-BR\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_ru_RU" Directory="POLICY_RU_RU" Guid="*">
+                <File Id="PolicyAdml_ru_RU" Source="policy\ru-RU\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_it_IT" Directory="POLICY_IT_IT" Guid="*">
+                <File Id="PolicyAdml_it_IT" Source="policy\it-IT\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_vi_VN" Directory="POLICY_VI_VN" Guid="*">
+                <File Id="PolicyAdml_vi_VN" Source="policy\vi-VN\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_id_ID" Directory="POLICY_ID_ID" Guid="*">
+                <File Id="PolicyAdml_id_ID" Source="policy\id-ID\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_tr_TR" Directory="POLICY_TR_TR" Guid="*">
+                <File Id="PolicyAdml_tr_TR" Source="policy\tr-TR\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+        </ComponentGroup>
+
         <!-- The kernel: readable by everyone and by the VMs. -->
         <ComponentGroup Id="Kernel" Directory="VMFOLDER">
             <Component Id="Kernel" Guid="*">
@@ -618,6 +647,19 @@
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
+        <!-- Earlier versions registered their Hyper-V socket ports for the whole machine,
+             under Virtualization in HKLM: the package five of them, the service eight at every
+             start. Nothing is registered now; each VM's own document says who may use each
+             port. On every install, upgrade, repair and uninstall the package's own dsa-hostd
+             removes those keys: only DSA's service IDs, and only where the name DSA wrote is
+             still there, so another program's key for the same port stays. A key already gone
+             is no error, and nothing it finds fails the installation. -->
+        <CustomAction Id="RemoveHvSocketRegistrations"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="remove-hvsocket-registrations"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="ignore" />
         <!-- The service's settings, logs and tmp folder in DATAFOLDER are not files of this
              package either. A users folder, where the first releases kept each user's Android
              disk, stays if a disk could not be moved out of it. -->
@@ -625,6 +667,32 @@
                       FileRef="HostdExe"
                       ExeCommand="remove-machine-data &quot;[DATAFOLDER]&quot;"
                       Execute="deferred"
+                      Impersonate="no"
+                      Return="ignore" />
+        <!-- A first installation starts the service (StartServices), and the service writes its
+             settings, logs and tmp folder in DATAFOLDER, and may begin downloading an image or an
+             update there. None of that is a file of this package, so a rollback that stops and
+             removes the service leaves it, and DATAFOLDER with it. When a first installation
+             rolls back, these remove it once the service has stopped, as an uninstall does. They
+             run from the package's own dsa-hostd, which is there whatever the rollback has
+             already removed. Not on an upgrade or repair, whose data belongs to the version that
+             stays. -->
+        <CustomAction Id="RollbackMachineData"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="remove-machine-data &quot;[DATAFOLDER]&quot;"
+                      Execute="rollback"
+                      Impersonate="no"
+                      Return="ignore" />
+        <CustomAction Id="RollbackImages"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="remove-images &quot;[IMAGESFOLDER]&quot;"
+                      Execute="rollback"
+                      Impersonate="no"
+                      Return="ignore" />
+        <CustomAction Id="RollbackUpdates"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="remove-updates &quot;[DATAFOLDER]updates&quot;"
+                      Execute="rollback"
                       Impersonate="no"
                       Return="ignore" />
         <!-- In each user's profile the window manager made a Start menu shortcut for each
@@ -654,8 +722,9 @@
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
-        <!-- The service is held from just before it is stopped until the new files are in
-             place, so nothing starts it again meanwhile: the dsa command starts a stopped
+        <!-- HoldService stops the service, waiting until every user's Android has shut down with
+             its data on the disk, which StopServices gives too little time for, and holds it
+             until the new files are in place, so nothing starts it again meanwhile: the dsa command starts a stopped
              service when it cannot reach it, and the settings app runs it every few seconds.
              An old service started that way kept its files in use, started a window manager and
              its renderer again after StopPrograms had ended them, and was the one still running
@@ -684,8 +753,20 @@
                       Impersonate="no"
                       Return="ignore" />
         <!-- Once the old version is gone too: the window manager again, for every signed-in
-             user, as signing in starts it. -->
+             user, as signing in starts it. It runs as a commit action, once the installation can
+             no longer roll back, so a cancelled or failed installation never starts a window
+             manager that its rollback would leave running (with its program file in use) and
+             whose files in each profile it would leave behind. Windows Installer runs no commit
+             action when rollback is disabled (the DisableRollback policy or DISABLEROLLBACK);
+             nothing can be undone then anyway, so StartWindowManagersNow does the same as a
+             deferred action, in the place this one has in the sequence. -->
         <CustomAction Id="StartWindowManagers"
+                      FileRef="HostdExe"
+                      ExeCommand="start-window-managers"
+                      Execute="commit"
+                      Impersonate="no"
+                      Return="ignore" />
+        <CustomAction Id="StartWindowManagersNow"
                       FileRef="HostdExe"
                       ExeCommand="start-window-managers"
                       Execute="deferred"
@@ -698,13 +779,65 @@
              boot entry set to Auto). Its lines go to virtualization-fix.log in the logs folder.
              It never fails the installation: DSA works once virtualization is on, however it
              is turned on later. It runs after the registry values, so it finds the data folder
-             this installation chose. -->
+             this installation chose. It is a commit action: it runs only once the installation
+             has succeeded and can no longer roll back, so a cancelled or failed installation
+             leaves Virtual Machine Platform and the boot configuration as they were. With
+             rollback disabled no commit action runs, and EnableVirtualizationNow does it as a
+             deferred action instead, since nothing would be undone then either. -->
         <CustomAction Id="EnableVirtualization"
+                      FileRef="DsaExe"
+                      ExeCommand="virtualization fix --from-setup &quot;[DSA_ENABLE_VIRTUALIZATION]&quot;"
+                      Execute="commit"
+                      Impersonate="no"
+                      Return="ignore" />
+        <CustomAction Id="EnableVirtualizationNow"
                       FileRef="DsaExe"
                       ExeCommand="virtualization fix --from-setup &quot;[DSA_ENABLE_VIRTUALIZATION]&quot;"
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
+        <!-- The native images of the settings app and the APK Installer, made by the .NET
+             Framework's own NGen once their files are in place, so neither compiles itself
+             with the JIT each time it starts. Every installation, upgrade and repair makes
+             them again for the executables it has just put in place, and NGen replaces the
+             image of an executable it already knew. A real uninstall removes them first. A
+             failure of NGen never fails the installation: its output and exit code go to the
+             installation's log (WixQuietExec), and the apps still start, compiled as they run.
+             The ARM64 package uses the ARM64 framework's NGen, which .NET Framework 4.8.1
+             brings. On a first installation a rollback removes the native images this
+             installation made (NgenRollback*), before the rollback removes the files, so a
+             cancelled or failed installation leaves no NGen root behind. An upgrade or repair
+             that rolls back keeps the roots, which name the same paths the restored files are at,
+             and NGen makes their images again. -->
+        <?if $(Arch) = "arm64" ?>
+        <?define NgenExe = "[WindowsFolder]Microsoft.NET\FrameworkArm64\v4.0.30319\ngen.exe" ?>
+        <?else?>
+        <?define NgenExe = "[WindowsFolder]Microsoft.NET\Framework64\v4.0.30319\ngen.exe" ?>
+        <?endif?>
+        <SetProperty Id="NgenInstallSettings" Sequence="execute" Before="NgenInstallSettings"
+                     Value="&quot;$(NgenExe)&quot; install &quot;[#SettingsExe]&quot; /nologo" />
+        <SetProperty Id="NgenInstallApkInstaller" Sequence="execute" Before="NgenInstallApkInstaller"
+                     Value="&quot;$(NgenExe)&quot; install &quot;[#ApkInstallerExe]&quot; /nologo" />
+        <SetProperty Id="NgenRollbackSettings" Sequence="execute" Before="NgenRollbackSettings"
+                     Value="&quot;$(NgenExe)&quot; uninstall &quot;[#SettingsExe]&quot; /nologo" />
+        <SetProperty Id="NgenRollbackApkInstaller" Sequence="execute" Before="NgenRollbackApkInstaller"
+                     Value="&quot;$(NgenExe)&quot; uninstall &quot;[#ApkInstallerExe]&quot; /nologo" />
+        <SetProperty Id="NgenUninstallSettings" Sequence="execute" Before="NgenUninstallSettings"
+                     Value="&quot;$(NgenExe)&quot; uninstall &quot;[#SettingsExe]&quot; /nologo" />
+        <SetProperty Id="NgenUninstallApkInstaller" Sequence="execute" Before="NgenUninstallApkInstaller"
+                     Value="&quot;$(NgenExe)&quot; uninstall &quot;[#ApkInstallerExe]&quot; /nologo" />
+        <CustomAction Id="NgenInstallSettings" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="NgenInstallApkInstaller" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="NgenRollbackSettings" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="rollback" Impersonate="no" Return="ignore" />
+        <CustomAction Id="NgenRollbackApkInstaller" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="rollback" Impersonate="no" Return="ignore" />
+        <CustomAction Id="NgenUninstallSettings" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="NgenUninstallApkInstaller" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="deferred" Impersonate="no" Return="ignore" />
         <!-- A same-version build installs over another build of that version as a major
              upgrade: its product code is new, so for Windows Installer it is a different
              product. REINSTALL on the command line (as in REINSTALL=ALL REINSTALLMODE=vamus,
@@ -727,15 +860,35 @@
             <Custom Action="HoldService" Before="StopServices" Condition="NOT UPGRADINGPRODUCTCODE" />
             <Custom Action="StopPrograms" After="StopServices" Condition="NOT UPGRADINGPRODUCTCODE" />
             <Custom Action="ReleaseService" After="InstallServices" Condition="NOT UPGRADINGPRODUCTCODE AND $HostdExe=3" />
-            <Custom Action="StartWindowManagers" After="RemoveExistingProducts" Condition="$HostdExe=3" />
+            <Custom Action="StartWindowManagers" After="RemoveExistingProducts" Condition="$HostdExe=3 AND NOT RollbackDisabled" />
+            <Custom Action="StartWindowManagersNow" After="StartWindowManagers" Condition="$HostdExe=3 AND RollbackDisabled" />
             <Custom Action="RemoveUserData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveMachineData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveImages" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveUpdates" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
+            <!-- Native images: made once the executables are in place (installation, upgrade,
+                 repair), removed before the files on a real uninstall. An upgrade removing the
+                 version before it leaves them, as the new version has just made its own. -->
+            <Custom Action="NgenRollbackSettings" After="InstallFiles" Condition="$SettingsExe=3 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+            <Custom Action="NgenInstallSettings" After="NgenRollbackSettings" Condition="$SettingsExe=3" />
+            <Custom Action="NgenRollbackApkInstaller" After="NgenInstallSettings" Condition="$ApkInstallerExe=3 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+            <Custom Action="NgenInstallApkInstaller" After="NgenRollbackApkInstaller" Condition="$ApkInstallerExe=3" />
+            <Custom Action="NgenUninstallSettings" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND ?SettingsExe=3 AND $SettingsExe=2" />
+            <Custom Action="NgenUninstallApkInstaller" After="NgenUninstallSettings" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND ?ApkInstallerExe=3 AND $ApkInstallerExe=2" />
+            <!-- After the old service has stopped, so it cannot register again, and before the
+                 new one starts. Not while a newer version removes this one: it does this itself. -->
+            <Custom Action="RemoveHvSocketRegistrations" After="StopPrograms" Condition="NOT UPGRADINGPRODUCTCODE" />
             <!-- Only when the user or the command line said yes, and dsa is being installed.
                  Then a restart is recommended, never made: REBOOT is ReallySuppress, so the
                  installation ends with 3010 and setup.exe asks. -->
-            <Custom Action="EnableVirtualization" After="WriteRegistryValues" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3" />
+            <Custom Action="EnableVirtualization" After="WriteRegistryValues" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3 AND NOT RollbackDisabled" />
+            <Custom Action="EnableVirtualizationNow" After="EnableVirtualization" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3 AND RollbackDisabled" />
+            <!-- A first installation that rolls back removes what the service it started wrote.
+                 Scheduled just before StartServices, so in the rollback they run after the
+                 service has been stopped and before it is removed. -->
+            <Custom Action="RollbackUpdates" Before="StartServices" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND $HostdExe=3" />
+            <Custom Action="RollbackImages" Before="RollbackUpdates" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND $HostdExe=3" />
+            <Custom Action="RollbackMachineData" Before="RollbackImages" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND $HostdExe=3" />
             <ScheduleReboot After="InstallFinalize" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3" />
         </InstallExecuteSequence>
 
@@ -744,6 +897,7 @@
             <ComponentGroupRef Id="SettingsApp" />
             <ComponentGroupRef Id="Licenses" />
             <ComponentGroupRef Id="AddressData" />
+            <ComponentGroupRef Id="PolicyTemplates" />
             <ComponentGroupRef Id="Data" />
             <ComponentGroupRef Id="Kernel" />
             <?ifdef ImageVersion ?>

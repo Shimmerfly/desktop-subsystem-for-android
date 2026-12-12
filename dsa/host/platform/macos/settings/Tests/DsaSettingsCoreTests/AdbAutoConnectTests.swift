@@ -63,18 +63,20 @@ final class AdbAutoConnectTests: XCTestCase {
         await settings.load()
         XCTAssertEqual(settings.adbAutoConnectState, .waitingForServer)
         cli.answer("settings --json", on.replacingOccurrences(of: "waiting-for-server", with: "attached"))
-        await settings.pollAdbAutoConnect()
+        // The watch of the status says the settings changed, which a move of auto-connect is.
+        await settings.followSettings()
         XCTAssertEqual(settings.adbAutoConnectState, .attached)
         XCTAssertEqual(settings.adbAutoConnectStateText, "AdbAutoConnect_Attached")
     }
 
-    func test_fr20_nothing_is_read_again_while_developer_mode_is_off() async {
+    func test_fr20_nothing_is_read_on_news_before_the_page_has_loaded() async {
         let (cli, service) = make()
         cli.answer("settings --json", off)
         let settings = SettingsViewModel(service: service, text: KeyText())
-        await settings.load()
-        let before = cli.calls.filter { $0 == ["settings", "--json"] }.count
-        await settings.pollAdbAutoConnect()
-        XCTAssertEqual(cli.calls.filter { $0 == ["settings", "--json"] }.count, before)
+        // News of a change only reads settings a page has shown; the page's own load reads
+        // them first.
+        await settings.followSettings()
+        XCTAssertFalse(cli.called("settings --json"))
+        XCTAssertFalse(settings.loaded)
     }
 }

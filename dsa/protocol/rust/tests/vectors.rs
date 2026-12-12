@@ -40,6 +40,7 @@ use dsa_protocol::control::{BluetoothGattValue, BluetoothRfcommData, BluetoothUs
 use dsa_protocol::control::{
     CameraDevice, CameraFacing, CameraFrame, CameraList, CameraMode, CameraOpen, CameraStill,
 };
+use dsa_protocol::control::{CapturedPointer, PointerCapture};
 use dsa_protocol::control::{
     CollectDiagnostics, DiagnosticsDone, DiagnosticsFile, LocationAccess, LocationFix,
     LocationRequest, LocationStatus, LogBuffer, LogDump, LogRecord, LogRecords, LogStream,
@@ -47,9 +48,9 @@ use dsa_protocol::control::{
     VideoPacket,
 };
 use dsa_protocol::control::{
-    DevicePortListening, GuestDiskReserve, GuestDiskSpace, GuestDiskSpaceQuery,
+    DevicePortListening, GuestDiskRoom, GuestDiskSpace, GuestDiskSpaceQuery,
 };
-use dsa_protocol::control::{GuestSharedMemory, VideoSlotReturned};
+use dsa_protocol::control::{GuestSharedMemory, PowerOff, VideoSlotReturned};
 use dsa_protocol::control::{NotificationButton, NotificationButtonClicked};
 use dsa_protocol::control::{
     PrintDocument, PrintDuplex, PrintJob, PrintJobCancel, PrintJobChunk, PrintJobResult,
@@ -498,6 +499,31 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             })),
         ),
         (
+            "pointer_capture",
+            wrap(Body::PointerCapture(PointerCapture {
+                task_id: 42,
+                captured: true,
+            })),
+        ),
+        (
+            "pointer_capture_released",
+            wrap(Body::PointerCapture(PointerCapture {
+                task_id: 42,
+                captured: false,
+            })),
+        ),
+        (
+            "captured_pointer",
+            wrap(Body::CapturedPointer(CapturedPointer {
+                task_id: 42,
+                dx: 1.5,
+                dy: -2.0,
+                buttons: 1,
+                scroll_x: 0.0,
+                scroll_y: 0.5,
+            })),
+        ),
+        (
             "pointer_event_pen_hover",
             wrap(Body::PointerEvent(PointerEvent {
                 task_id: 42,
@@ -896,6 +922,14 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             })),
         ),
         (
+            "power_off",
+            wrap(Body::PowerOff(PowerOff { at_once: false })),
+        ),
+        (
+            "power_off_at_once",
+            wrap(Body::PowerOff(PowerOff { at_once: true })),
+        ),
+        (
             "clipboard_text",
             wrap(Body::ClipboardText(ClipboardText {
                 text: "hello \u{c548}\u{b155}".into(),
@@ -1101,9 +1135,9 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             wrap(Body::GuestDiskSpace(GuestDiskSpace {
                 total_bytes: 1 << 40,
                 free_bytes: 500 << 30,
-                reserve_bytes: 200 << 30,
                 unwritten_bytes: 64 << 20,
                 error: String::new(),
+                used_bytes: 12 << 30,
             })),
         ),
         (
@@ -1114,10 +1148,12 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             })),
         ),
         (
-            "guest_disk_reserve",
-            wrap(Body::GuestDiskReserve(GuestDiskReserve {
-                reserve_bytes: 200 << 30,
-                data_partition_bytes: (1 << 40) + (4 << 20),
+            "guest_disk_room",
+            wrap(Body::GuestDiskRoom(GuestDiskRoom {
+                volume_bytes: 1 << 40,
+                room_bytes: 300 << 30,
+                grow_below_bytes: 4 << 30,
+                grow_step_bytes: 64 << 30,
             })),
         ),
         (

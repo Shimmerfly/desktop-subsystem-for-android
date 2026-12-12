@@ -168,8 +168,10 @@ public interface TaskUpdatedOrBuilder extends
 
   /**
    * <pre>
-   * The orientation the task's top activity is locked to, if any. A task locked to portrait
-   * opens as a window taller than it is wide.
+   * The orientation the task's top activity is locked to, if any: the last one it asked for
+   * while it runs, else its manifest's, also when Android ignores the manifest's on a large
+   * screen because of the app's target SDK. A task locked to portrait opens as a window taller
+   * than it is wide, and an open task's window turns when its top activity locks another.
    * </pre>
    *
    * <code>.dsa.control.v1.TaskOrientation orientation = 20;</code>
@@ -178,8 +180,10 @@ public interface TaskUpdatedOrBuilder extends
   int getOrientationValue();
   /**
    * <pre>
-   * The orientation the task's top activity is locked to, if any. A task locked to portrait
-   * opens as a window taller than it is wide.
+   * The orientation the task's top activity is locked to, if any: the last one it asked for
+   * while it runs, else its manifest's, also when Android ignores the manifest's on a large
+   * screen because of the app's target SDK. A task locked to portrait opens as a window taller
+   * than it is wide, and an open task's window turns when its top activity locks another.
    * </pre>
    *
    * <code>.dsa.control.v1.TaskOrientation orientation = 20;</code>
@@ -229,7 +233,12 @@ public interface TaskUpdatedOrBuilder extends
    * controls, which take the pointer, relative to the task's top left corner in guest
    * display pixels. They are what the app asked the system to keep its gestures out of
    * (View.setSystemGestureExclusionRects) inside the band, less the host's buttons and icon.
-   * The rest of the band drags the window.
+   * For a task of an app the host forces the title bar contract on (CaptionCompat's
+   * `title_bar_contract`), which marks no controls of its own, they are the parts of the band
+   * where its views can be pressed (clicked, long clicked, checked or typed in), which its
+   * windows find themselves once the framework tells them the band's height and report as
+   * their system gesture exclusion there, less the host's buttons and icon. The rest of the
+   * band drags the window.
    * </pre>
    *
    * <code>repeated .dsa.control.v1.Rect caption_interactive = 24;</code>
@@ -242,7 +251,12 @@ public interface TaskUpdatedOrBuilder extends
    * controls, which take the pointer, relative to the task's top left corner in guest
    * display pixels. They are what the app asked the system to keep its gestures out of
    * (View.setSystemGestureExclusionRects) inside the band, less the host's buttons and icon.
-   * The rest of the band drags the window.
+   * For a task of an app the host forces the title bar contract on (CaptionCompat's
+   * `title_bar_contract`), which marks no controls of its own, they are the parts of the band
+   * where its views can be pressed (clicked, long clicked, checked or typed in), which its
+   * windows find themselves once the framework tells them the band's height and report as
+   * their system gesture exclusion there, less the host's buttons and icon. The rest of the
+   * band drags the window.
    * </pre>
    *
    * <code>repeated .dsa.control.v1.Rect caption_interactive = 24;</code>
@@ -254,7 +268,12 @@ public interface TaskUpdatedOrBuilder extends
    * controls, which take the pointer, relative to the task's top left corner in guest
    * display pixels. They are what the app asked the system to keep its gestures out of
    * (View.setSystemGestureExclusionRects) inside the band, less the host's buttons and icon.
-   * The rest of the band drags the window.
+   * For a task of an app the host forces the title bar contract on (CaptionCompat's
+   * `title_bar_contract`), which marks no controls of its own, they are the parts of the band
+   * where its views can be pressed (clicked, long clicked, checked or typed in), which its
+   * windows find themselves once the framework tells them the band's height and report as
+   * their system gesture exclusion there, less the host's buttons and icon. The rest of the
+   * band drags the window.
    * </pre>
    *
    * <code>repeated .dsa.control.v1.Rect caption_interactive = 24;</code>
@@ -365,4 +384,21 @@ public interface TaskUpdatedOrBuilder extends
    * @return The belowTitleBar.
    */
   boolean getBelowTitleBar();
+
+  /**
+   * <pre>
+   * Whether the task's app has the title bar contract forced on it (CaptionCompat's
+   * `title_bar_contract`), settled when the task starts: it is reported with
+   * `transparent_caption` set although it never asked. Such an app is given no top inset, so it
+   * cannot know where the host's window would draw the app's icon and lays its top bar out from
+   * the window's left edge. The host's window then draws no icon cell (no icon, no back arrow)
+   * and leaves that place to the app's controls and the drag area like the rest of the band,
+   * and its SetTaskCaption says `start_width` 0. The agent says it, rather than the host reading
+   * it from its own list, because a task keeps what it started with after the list changes.
+   * </pre>
+   *
+   * <code>bool title_bar_contract_forced = 41;</code>
+   * @return The titleBarContractForced.
+   */
+  boolean getTitleBarContractForced();
 }

@@ -7,6 +7,14 @@
 //! it is a problem with this computer, with its reason. Only a failure after the guest ran
 //! (the boot never finishes, the guest dies while booting) counts against the image.
 //!
+//! One kind of start fails before any VM is made and is still the image's: the image does not
+//! bring a file its boot needs ([`image_problem`]), such as its initrd, or brings one whose
+//! contents its boot cannot use ([`unusable_file`]), such as a system disk that is not a disk.
+//! No host can boot that image, so the session reports it as the guest's failure and an update
+//! on trial is rolled back, whatever the launcher says about a start that made no VM. Which
+//! errors reading a file are the image's and which the host's is decided once, by the error's
+//! kind ([`read_error_side`]).
+//!
 //! Every platform's launcher says which side its last failed start failed on
 //! ([`crate::session::GuestLauncher::failure_side`]); the session and the update service act
 //! on it the same way on every host.
@@ -46,6 +54,19 @@ impl FailureSide {
     /// start tries it again.
     pub fn from_console(printed: Option<bool>) -> FailureSide {
         FailureSide::from_guest_output(printed.unwrap_or(false))
+    }
+
+    /// The side of a boot whose VM ended: the host's when `host_ended_it` (the process that
+    /// runs the VM died or was killed, or a device the host gives the VM failed), whatever the
+    /// guest printed, since the same image starts once the host works; otherwise as
+    /// [`from_console`](Self::from_console) reads `printed`. Each platform says only what it
+    /// saw; this decides.
+    pub fn from_ended_vm(host_ended_it: bool, printed: Option<bool>) -> FailureSide {
+        if host_ended_it {
+            FailureSide::Host
+        } else {
+            FailureSide::from_console(printed)
+        }
     }
 }
 
@@ -175,6 +196,107 @@ pub fn virtualization_off(reason: &str) -> bool {
 pub fn host_side_reason(reason: &str) -> bool {
     let first = reason.lines().next().unwrap_or_default();
     host_problem_reason(first).is_some() || virtualization_off(first)
+}
+
+/// What a start's error starts with when Android's image does not bring a file its boot needs.
+/// Nothing of the image ran, but fixing the computer does not make it boot, so it counts
+/// against the image.
+pub const IMAGE_PROBLEM_PREFIX: &str =
+    "Android's image lacks a file its boot needs, so it was not started: ";
+
+/// The account of a start whose image lacks what `why` says.
+pub fn image_problem(why: &str) -> String {
+    format!("{IMAGE_PROBLEM_PREFIX}{why}")
+}
+
+/// What a start's error starts with when a file Android's boot needs is there but its contents
+/// are not what the boot needs: a system disk that is not a disk, one cut short or without a
+/// partition table, a disk header that is not one. Nothing of the image ran, but no host boots
+/// it, so it counts against the image.
+pub const UNUSABLE_FILE_PREFIX: &str =
+    "Android's image has a file its boot cannot use, so it was not started: ";
+
+/// The account of a start whose image has the unusable file `why` says.
+pub fn unusable_file(why: &str) -> String {
+    format!("{UNUSABLE_FILE_PREFIX}{why}")
+}
+
+/// Whether `reason` (a start's error, or a status's last reason) says the image lacks a file
+/// its boot needs, or has one its boot cannot use ([`unusable_file`]). Only the first line
+/// counts: the lines below it are the guest's console.
+pub fn is_image_problem(reason: &str) -> bool {
+    reason.lines().next().is_some_and(|first| {
+        first.contains(IMAGE_PROBLEM_PREFIX) || first.contains(UNUSABLE_FILE_PREFIX)
+    })
+}
+
+/// Which side an `error` reading a file a boot needs is on. `image_brings` says whether the
+/// file is one of the image's (in its folder) rather than one the host made or installed.
+///
+/// The error's kind decides, never its words:
+///
+/// - A file the image brings whose contents are not what the boot needs (`InvalidData`: not the
+///   format it should be, a read past the end of the disk it holds; `UnexpectedEof`: the file
+///   is cut short), or that is not there (`NotFound`), is the image's. No host boots it.
+/// - The same in a file the host made is the host's: its copy of the image's system disk, cut
+///   short by a crash or a full disk, is made again from the image
+///   ([`crate::verified_boot::Verifier::verify_remaking`]), and a user's disk holds the user's
+///   data, which says nothing about the image.
+/// - Everything else is the host's: access denied, a file another program locked or holds
+///   without sharing, a device error. The host can fix those, and the same image boots then.
+pub fn read_error_side(error: &std::io::Error, image_brings: bool) -> FailureSide {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::InvalidData | ErrorKind::UnexpectedEof | ErrorKind::NotFound if image_brings => {
+            FailureSide::Guest
+        }
+        _ => FailureSide::Host,
+    }
+}
+
+/// Whether `error`, reading a file, says the file's contents are not what they should be or the
+/// file is not there: what making a file of the host's again mends, as against a file the host
+/// may not open now (access denied, held by another program), which making it again does not.
+pub(crate) fn is_content_error(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        error.kind(),
+        ErrorKind::InvalidData | ErrorKind::UnexpectedEof | ErrorKind::NotFound
+    )
+}
+
+/// The account of a start that could not read a file its boot needs, for `why` (which names
+/// the file) and the `error` it got, when the image is to blame ([`read_error_side`]):
+/// [`image_problem`] for a file that is not there, [`unusable_file`] for one whose contents are
+/// not what the boot needs. `None` when the host is, and the caller says so with `why`.
+pub fn image_read_error(why: &str, error: &std::io::Error, image_brings: bool) -> Option<String> {
+    match read_error_side(error, image_brings) {
+        FailureSide::Host => None,
+        FailureSide::Guest if error.kind() == std::io::ErrorKind::NotFound => {
+            Some(image_problem(why))
+        }
+        FailureSide::Guest => Some(unusable_file(why)),
+    }
+}
+
+/// The account of a start whose image brings no initrd. The initrd carries the boot's secret
+/// to the guest, so no boot goes without it.
+pub fn no_initrd() -> String {
+    image_problem(
+        "the image brings no initrd, which is what carries the boot's secret to the guest",
+    )
+}
+
+/// Reads `initrd`, the initrd the image brings, for a boot. One that is not there is the
+/// image's problem ([`image_problem`]): the image names it, or the host looked for it in the
+/// image's folder, and it is missing. Any other error reading it (access denied, the file
+/// locked) is the host's, and the same image boots once the host can read it
+/// ([`read_error_side`]).
+pub fn read_image_initrd(initrd: &std::path::Path) -> Result<Vec<u8>, String> {
+    std::fs::read(initrd).map_err(|e| {
+        let why = format!("could not read the initrd {}: {e}", initrd.display());
+        image_read_error(&why, &e, true).unwrap_or(why)
+    })
 }
 
 /// The sentence that virtualization is off, and the three things to check, in `lang`.

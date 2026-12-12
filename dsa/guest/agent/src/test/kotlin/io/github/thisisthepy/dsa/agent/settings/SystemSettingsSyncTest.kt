@@ -76,7 +76,14 @@ class SystemSettingsSyncTest {
             ),
             calls,
         )
-        assertEquals(5 * 13, accentPalette.size)
+        // The accent's whole scheme: each of the five palettes' thirteen shades under its plain,
+        // light and dark names, each role of the light and the dark theme, and the four fixed
+        // roles of primary, secondary and tertiary.
+        assertEquals(TonalPalette.of(0xFF0078D4.toInt()), accentPalette)
+        assertEquals(
+            5 * 13 * 3 + TonalPalette.LIGHT_ROLES.size + TonalPalette.DARK_ROLES.size + 3 * 4,
+            accentPalette.size,
+        )
     }
 
     @Test

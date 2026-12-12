@@ -41,6 +41,8 @@
 //!   takes from them.
 //! - [`guest_log`]: the guest's log, streamed only while someone reads it, and
 //!   [`diagnostics`]: the archive a problem report carries.
+//! - [`device_crash`]: a device that ended the process running the VM, left out of every start
+//!   until a new build is installed.
 //! - [`files`]: host files the user opens or shares in an app in the guest.
 //! - [`clipboard`]: the clipboard the host and the guest share, text and images.
 //! - [`notifications`]: the notifications of the guest, which the host shows.
@@ -68,8 +70,10 @@
 //! - [`gapps`]: Google Play for a user who asks for it, downloaded and laid over the guest's
 //!   system as an erofs image.
 //! - [`memory`]: how much memory a user's Android takes, in the guest and on the host.
-//! - [`idle_vm_trim`]: emptying the working set of a VM that has no app window open, every
-//!   minute, so what the idle guest does not touch leaves the host's RAM.
+//! - [`idle_vm_trim`]: emptying the working set of a VM that has no app window open each time
+//!   its guest settles (into Doze, after giving memory back, when a wake in Doze ends, when
+//!   frozen), so what the idle
+//!   guest does not touch leaves the host's RAM.
 //! - [`host_memory`]: the computer's physical memory, which Google Play sees as the device's.
 //! - [`window_manager`]: keeping a user's window manager running while their Android runs.
 //! - [`compositor`]: platform-neutral graphics stream bookkeeping, renderer interfaces, and
@@ -85,7 +89,13 @@
 //! - [`ui_language`]: the fourteen languages DSA's own user interface is shown in, and how the
 //!   system's display language picks one.
 //! - [`ui_text`]: the words the host shows itself, kept with the policy they belong to.
+//! - [`vsock_ports`]: every vsock port of the guest's VM, and whether the service, the user's
+//!   session or the guest listens on it and dials it.
+//! - [`accept_wait`]: what an accept loop waits for after its listener failed for itself: what
+//!   the listener knows ends the failure (another VM), or one of the connections it handed out
+//!   ending, never a timer.
 
+pub mod accept_wait;
 pub mod accessibility;
 pub mod adb_bridge;
 pub mod adb_discovery;
@@ -101,6 +111,7 @@ pub mod app_windows;
 pub mod apps;
 pub mod arm_translation;
 pub mod audio;
+pub mod awake;
 pub mod background;
 pub mod backup;
 pub mod bluetooth;
@@ -117,6 +128,7 @@ pub mod compositor;
 pub mod computer_identity;
 pub mod console_log;
 pub mod data_reset;
+pub mod device_crash;
 pub mod device_identity;
 pub mod diagnostics;
 pub mod direct_mapped;
@@ -160,6 +172,7 @@ pub mod ime;
 pub mod input;
 pub mod input_relay;
 pub mod input_trace;
+pub mod install_policy;
 pub mod key_map;
 pub mod key_map_follow;
 pub mod key_map_overlay;
@@ -174,10 +187,13 @@ pub mod log_file;
 pub mod memory;
 pub mod native_abi;
 pub mod notifications;
+pub mod org_policy;
+pub mod owner_proof;
 pub mod passkeys;
 pub mod percent;
 pub mod pin_questions;
 pub mod png;
+pub mod pointer_lock;
 pub mod power;
 pub mod power_hints;
 pub mod print;
@@ -213,6 +229,7 @@ pub mod video_layout;
 pub mod video_restore;
 pub mod video_slots;
 pub mod virtualization_fix;
+pub mod vsock_ports;
 pub mod widevine;
 pub mod widget_stacks;
 pub mod widget_windows;

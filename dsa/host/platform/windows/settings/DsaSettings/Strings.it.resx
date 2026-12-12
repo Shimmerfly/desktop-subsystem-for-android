@@ -76,22 +76,38 @@ Le finestre delle sue app si chiudono. Riapri le app quando si è avviato.</valu
     <value>DSA è in fase di aggiornamento. Avvia di nuovo Android al termine dell'aggiornamento.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>Questo computer non può eseguire Android perché la virtualizzazione è disattivata. La versione di Android in uso viene mantenuta. Controlla questi tre punti, poi riavvia il computer: 1. Attiva la virtualizzazione (Intel VT-x o AMD-V) nelle impostazioni UEFI/BIOS del computer; quando è attiva, Gestione attività mostra "Virtualizzazione: Abilitato" in Prestazioni, CPU. 2. Attiva la funzionalità di Windows "Piattaforma macchina virtuale" (Attiva o disattiva funzionalità Windows). 3. L'hypervisor non deve essere disattivato nella configurazione di avvio: se bcdedit mostra "hypervisorlaunchtype Off", esegui "bcdedit /set hypervisorlaunchtype auto" come amministratore.</value>
+    <value>Questo computer non può eseguire Android perché la virtualizzazione è disattivata.
+La versione di Android in uso viene mantenuta.
+Controlla questi tre punti, poi riavvia il computer:
+1. Attiva la virtualizzazione (Intel VT-x o AMD-V) nelle impostazioni UEFI/BIOS del computer.
+Quando è attiva, Gestione attività mostra "Virtualizzazione: Abilitato" in Prestazioni, CPU.
+2. Attiva la funzionalità di Windows "Piattaforma macchina virtuale" (Attiva o disattiva funzionalità Windows).
+3. L'hypervisor non deve essere disattivato nella configurazione di avvio.
+Se bcdedit mostra "hypervisorlaunchtype Off", esegui "bcdedit /set hypervisorlaunchtype auto" come amministratore.</value>
   </data>
   <data name="LastReason_VirtualizationOne" xml:space="preserve">
-    <value>Questo computer non può eseguire Android perché la virtualizzazione è disattivata. La versione di Android in uso viene mantenuta. {0} Poi riavvia il computer.</value>
+    <value>Questo computer non può eseguire Android perché la virtualizzazione è disattivata.
+La versione di Android in uso viene mantenuta.
+{0} Poi riavvia il computer.</value>
   </data>
   <data name="LastReason_VirtualizationTwo" xml:space="preserve">
-    <value>Questo computer non può eseguire Android perché la virtualizzazione è disattivata. La versione di Android in uso viene mantenuta. Correggi questi punti, poi riavvia il computer: 1. {0} 2. {1}</value>
+    <value>Questo computer non può eseguire Android perché la virtualizzazione è disattivata.
+La versione di Android in uso viene mantenuta.
+Correggi questi punti, poi riavvia il computer:
+1. {0}
+2. {1}</value>
   </data>
   <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
-    <value>La virtualizzazione (Intel VT-x o AMD-V) è disattivata nelle impostazioni UEFI/BIOS del computer: attivala lì; quando è attiva, Gestione attività mostra "Virtualizzazione: Abilitato" in Prestazioni, CPU.</value>
+    <value>La virtualizzazione (Intel VT-x o AMD-V) è disattivata nelle impostazioni UEFI/BIOS del computer: attivala lì.
+Quando è attiva, Gestione attività mostra "Virtualizzazione: Abilitato" in Prestazioni, CPU.</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>La funzionalità di Windows "Piattaforma macchina virtuale" è disattivata: attivala (Attiva o disattiva funzionalità Windows).</value>
+    <value>La funzionalità di Windows "Piattaforma macchina virtuale" è disattivata.
+Attivala (Attiva o disattiva funzionalità Windows).</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
-    <value>La configurazione di avvio impedisce l'avvio dell'hypervisor ("hypervisorlaunchtype Off"): esegui "bcdedit /set hypervisorlaunchtype auto" come amministratore.</value>
+    <value>La configurazione di avvio impedisce l'avvio dell'hypervisor ("hypervisorlaunchtype Off").
+Esegui "bcdedit /set hypervisorlaunchtype auto" come amministratore.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows ha rifiutato le impostazioni della macchina virtuale di Android. Aggiorna o reinstalla DSA.</value>
@@ -112,7 +128,8 @@ Le finestre delle sue app si chiudono. Riapri le app quando si è avviato.</valu
     <value>Impossibile avviare Android. Riprova e, se continua a non riuscire, controlla i dettagli.</value>
   </data>
   <data name="LastReason_Host" xml:space="preserve">
-    <value>Questo computer non è riuscito a eseguire Android. Il problema è del computer, non di Android; la versione di Android in uso viene mantenuta. Il motivo è nei dettagli.</value>
+    <value>Il computer, non Android, ha impedito di eseguire Android.
+La versione in uso resta; il motivo è nei dettagli.</value>
   </data>
   <data name="LastReason_NotVerified" xml:space="preserve">
     <value>L'immagine di Android non ha superato l'avvio verificato, quindi DSA non l'ha avviata. Vedi i dettagli.</value>
@@ -137,7 +154,9 @@ Le finestre delle sue app si chiudono. Riapri le app quando si è avviato.</valu
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} non si è avviato ({1}), quindi è di nuovo in uso Android {2}.
-Android {0} verrà riprovato quando ne uscirà una build più recente o una nuova versione di DSA, oppure quando sceglierai di nuovo la sua versione o selezionerai Controlla ora.</value>
+Android {0} resta su questo computer.
+Verrà riprovato all'avvio di una nuova versione di DSA, oppure quando sceglierai di nuovo la sua versione o selezionerai Controlla ora.
+Se ne uscirà una build più recente, verrà provata quella al suo posto.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} non si è avviato ({1}), quindi è di nuovo in uso Android {2}.
@@ -145,20 +164,50 @@ Android {2} non ha ancora terminato l'avvio ({3}). Avvia di nuovo Android per av
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} non si è avviato ({1}) e non è installata nessun'altra immagine.
-DSA scarica un'altra immagine, se disponibile. Per riprovare questa, scegli la sua versione o seleziona Controlla ora. Anche la prossima versione di DSA la riproverà.</value>
+DSA scarica un'altra immagine, se disponibile.
+Per riprovare questa, scegli la sua versione o seleziona Controlla ora.
+Anche la prossima versione di DSA la riproverà.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} resta in prova e non è la causa: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
     <value>Nessuna immagine di Android installata, perché le immagini disponibili per questo computer non si sono avviate: {0}
-Per riprovare, scegli una versione o seleziona Controlla ora (oppure esegui dsa android use {1}). Se non riesce di nuovo, raccogli i log con dsa logs collect -o dsa-logs.zip e allega il file alla segnalazione.</value>
+Per riprovare, scegli una versione o seleziona Controlla ora (oppure esegui dsa android use {1}).
+Se non riesce di nuovo, raccogli i log con dsa logs collect -o dsa-logs.zip e allega il file alla segnalazione.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
-    <value>Nessuna immagine di Android installata e nessuna è ancora disponibile da installare (supportate: Android {0}). DSA continua a controllare.</value>
+    <value>Nessuna immagine di Android installata e nessuna è ancora disponibile da installare (supportate: Android {0}).
+DSA continua a controllare.</value>
   </data>
   <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
-    <value>Android {0} in precedenza non si è avviato su questo computer e viene riprovato. DSA lo scarica ora e lo usa al prossimo avvio di Android; se non riesce di nuovo, DSA torna indietro.</value>
+    <value>Android {0} in precedenza non si è avviato su questo computer e viene riprovato.
+DSA lo scarica ora e lo usa al prossimo avvio di Android.
+Se non riesce di nuovo, DSA torna indietro.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetriedKept" xml:space="preserve">
+    <value>Android {0} in precedenza non si è avviato su questo computer e viene riprovato.
+È ancora su questo computer, quindi viene usato al prossimo avvio di Android.
+Se non riesce di nuovo, DSA torna indietro.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRolledBackRemoved" xml:space="preserve">
+    <value>Android {0} non si è avviato ({1}), quindi è di nuovo in uso Android {2}.
+Android {0} è stato rimosso da questo computer.
+Verrà riprovato solo quando esso o una sua build più recente verrà installato di nuovo.
+Finché l'elenco delle immagini lo offre, DSA lo riscarica all'avvio di una nuova versione di DSA o se ne sceglierai di nuovo la versione.</value>
+  </data>
+  <data name="UpdateNotice_AndroidGaveUpRemoved" xml:space="preserve">
+    <value>Android {0} non si è avviato ({1}) e non è installata nessun'altra immagine.
+DSA scarica un'altra immagine, se disponibile.
+Android {0} è stato rimosso da questo computer e verrà riprovato solo quando esso o una sua build più recente verrà installato di nuovo.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrial" xml:space="preserve">
+    <value>Android {0} è in prova.
+Viene mantenuto quando Android ha finito di avviarsi con esso, e annullato se non si avvia.</value>
+  </data>
+  <data name="UpdateNotice_AndroidTrialFailed" xml:space="preserve">
+    <value>Android {0} è in prova e non si è avviato ({1}).
+Il prossimo avvio di Android lo riprova, e un'immagine più recente lo sostituirà quando ce ne sarà una.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA è stato aggiornato a {0}.</value>
@@ -311,7 +360,8 @@ Per riprovare, scegli una versione o seleziona Controlla ora (oppure esegui dsa 
     <value>Memoria condivisa</value>
   </data>
   <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>Memoria usata insieme da più processi, come le immagini delle finestre e i buffer grafici. Viene liberata quando le app che la usano si chiudono.</value>
+    <value>Memoria usata insieme da più processi, come le immagini delle finestre e i buffer grafici.
+Viene liberata quando le app che la usano si chiudono.</value>
   </data>
   <data name="Memory_Zram" xml:space="preserve">
     <value>Memoria compressa</value>
@@ -803,7 +853,8 @@ Reinstalla Google Play per farlo ora.</value>
   </data>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>I servizi Google Play di questo pacchetto non funzionano su questo Android, quindi l'accesso a Google non riesce.
-Al prossimo avvio di Android, DSA scarica di nuovo i pacchetti per questo Android e per la versione successiva di Android e prende i servizi dal secondo. Reinstalla Google Play per farlo ora.
+Al prossimo avvio di Android, DSA scarica di nuovo i pacchetti per questo Android e per la versione successiva di Android.
+Prende i servizi dal secondo. Reinstalla Google Play per farlo ora.
 Fino ad allora l'immagine resta in uso e, se DSA non riesce a scaricare, riprova più tardi.
 DSA non conserva alcun pacchetto scaricato: li elimina appena l'immagine è creata.</value>
   </data>
@@ -1035,6 +1086,10 @@ Non è affiliato, approvato o sponsorizzato da Microsoft o Google.</value>
   </data>
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android è un marchio di Google LLC.</value>
+  </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
   </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>Impossibile aprire la cartella</value>
@@ -1801,6 +1856,14 @@ Ognuna ha un'icona nell'area di notifica della barra delle applicazioni. Arresta
 L'app inizia sotto la barra del titolo invece di disegnare dietro di essa.
 Si applica alla prossima apertura della finestra dell'app.</value>
   </data>
+  <data name="AppsTitleBarContract.Content" xml:space="preserve">
+    <value>Disegna nella barra del titolo</value>
+  </data>
+  <data name="AppsTitleBarContract.ToolTip" xml:space="preserve">
+    <value>Per le app con schede o una barra degli strumenti in alto, come un browser.
+La barra superiore dell'app sale nella barra del titolo, e trascinarne lo spazio vuoto sposta la finestra.
+Si applica alla prossima apertura della finestra dell'app.</value>
+  </data>
   <data name="AppsStartSize.ToolTip" xml:space="preserve">
     <value>La dimensione con cui si aprono le finestre di questa app</value>
   </data>
@@ -1909,7 +1972,8 @@ Prevale la scelta per un'app nella pagina App.</value>
     <value>Barra del titolo dal bordo superiore</value>
   </data>
   <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>Se lo schermo intero di questa app mostra la barra del titolo quando il puntatore raggiunge il bordo superiore dello schermo. Alt la mostra sempre ed Esc la nasconde.</value>
+    <value>Se lo schermo intero di questa app mostra la barra del titolo quando il puntatore raggiunge il bordo superiore dello schermo.
+Alt la mostra sempre ed Esc la nasconde.</value>
   </data>
   <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
     <value>Segui l'impostazione predefinita (Attivo)</value>
@@ -2557,6 +2621,36 @@ Usa Modifica come amministratore e Windows chiederà l'autorizzazione.</value>
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Ogni richiesta resta nel log del servizio con l'app, l'ora, se è stata approvata e il comando.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Chi approva le richieste root</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Un'impostazione del tuo account.
+Passare a Solo tu richiede una volta l'approvazione di un amministratore; tornare indietro non la richiede.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>Un amministratore (predefinito)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Solo tu</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Attiva le richieste root</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Scegli chi approva le richieste root delle tue app Android. Puoi cambiarlo più tardi in questa pagina.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>Controllo dell'account utente chiede ogni volta a un amministratore.
+Se approva un altro account, Windows Hello verifica poi che sei tu.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>Ogni volta Windows Hello (o la tua password di Windows) verifica solo che sei tu.
+Un amministratore approva questa scelta una volta.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Attiva</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Scegli il livello di ogni app nella pagina App. Ogni utente sceglie per le app del proprio Android.</value>
   </data>
@@ -2744,7 +2838,9 @@ Ottieni la build x86_64 o arm64-v8a dell'app.</value>
     <value>Store alternativi</value>
   </data>
   <data name="AltStoresCard.Description" xml:space="preserve">
-    <value>DSA scarica uno store dal suo sito ufficiale, controlla chi lo ha firmato e lo installa come qualsiasi altra app. DSA non include questi store e ogni nome è un marchio del suo proprietario. Gli store installati compaiono nell'elenco delle app come qualsiasi altra app, e si disinstallano da lì.</value>
+    <value>DSA scarica uno store dal suo sito ufficiale, controlla chi lo ha firmato e lo installa come qualsiasi altra app.
+DSA non include questi store e ogni nome è un marchio del suo proprietario.
+Gli store installati compaiono nell'elenco delle app come qualsiasi altra app, e si disinstallano da lì.</value>
   </data>
   <data name="AltStore_NotInstalled" xml:space="preserve">
     <value>Non installato</value>
@@ -2766,6 +2862,12 @@ Ottieni la build x86_64 o arm64-v8a dell'app.</value>
   </data>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Apri</value>
+  </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Non disponibile finché Google Play è installato: microG usa gli stessi nomi di pacchetto. Rimuovi prima Google Play.</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>Non disponibile finché microG è installato: Google Play usa gli stessi nomi di pacchetto. Disinstalla prima microG.</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Giochi</value>
@@ -2883,8 +2985,10 @@ Grilletti {5}, {6}</value>
     <value>Mappature dei tasti</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
-    <value>Gioca con tastiera e mouse ai giochi che accettano solo il tocco. Apri un gioco e premi Ctrl+Maiusc+E, o scegli Mappatura dei tasti
-nel menu della finestra. Durante il gioco, Ctrl+Maiusc+K attiva o disattiva la mappatura e Ctrl+Maiusc+H mostra o nasconde i tasti.</value>
+    <value>Gioca con tastiera e mouse ai giochi che accettano solo il tocco.
+Apri un gioco e premi Ctrl+Maiusc+E, o scegli Mappatura dei tasti nel menu della finestra.
+Durante il gioco, Ctrl+Maiusc+K attiva o disattiva la mappatura e Ctrl+Maiusc+H mostra o nasconde i tasti.
+Ctrl+Maiusc+M attiva o disattiva la visuale con il mouse.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Importa</value>
@@ -2901,6 +3005,12 @@ nel menu della finestra. Durante il gioco, Ctrl+Maiusc+K attiva o disattiva la m
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} controlli: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>Visuale con il mouse ({0}, sensibilità ×{1})</value>
+  </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (solo con la visuale con il mouse attivata)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Esporta la mappatura dei tasti</value>
   </data>
@@ -2909,5 +3019,95 @@ nel menu della finestra. Durante il gioco, Ctrl+Maiusc+K attiva o disattiva la m
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Mappature dei tasti DSA (*.json)</value>
+  </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>Sono stati omessi {0} controlli senza tasto né pulsante del mouse, che non farebbero nulla.</value>
+  </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>Il criterio dell'organizzazione ha bloccato questa installazione</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>Impossibile installare {0} su questo PC: {1}</value>
+  </data>
+  <data name="Managed_ByOrganization" xml:space="preserve">
+    <value>Gestito dalla tua organizzazione</value>
+  </data>
+  <data name="ManagementHeader.Text" xml:space="preserve">
+    <value>Gestione</value>
+  </data>
+  <data name="ManagementErrorBar.Title" xml:space="preserve">
+    <value>La modifica non è stata applicata</value>
+  </data>
+  <data name="ManagementApprovalBar.Title" xml:space="preserve">
+    <value>In attesa dell'approvazione di un amministratore</value>
+  </data>
+  <data name="ManagementApprovalBar.Message" xml:space="preserve">
+    <value>Questa modifica consente più app, quindi Windows chiede l'approvazione di un amministratore del PC. Vale dopo l'approvazione.</value>
+  </data>
+  <data name="InstallPolicyCard.Header" xml:space="preserve">
+    <value>Installazione delle app</value>
+  </data>
+  <data name="InstallPolicyCard.Description" xml:space="preserve">
+    <value>Quali app Android può installare su questo PC, per tutti gli utenti. Una modalità più aperta va approvata.</value>
+  </data>
+  <data name="InstallPolicy_Open" xml:space="preserve">
+    <value>Aperto</value>
+  </data>
+  <data name="InstallPolicy_OpenDescription" xml:space="preserve">
+    <value>Ogni installazione è consentita, da qualunque fonte arrivi l'app.</value>
+  </data>
+  <data name="InstallPolicy_NoSideload" xml:space="preserve">
+    <value>Blocca gli APK esterni</value>
+  </data>
+  <data name="InstallPolicy_NoSideloadDescription" xml:space="preserve">
+    <value>Solo app dagli store installati e APK il cui firmatario è nell'elenco consentiti.</value>
+  </data>
+  <data name="InstallPolicy_Allowlist" xml:space="preserve">
+    <value>Solo elenco consentiti</value>
+  </data>
+  <data name="InstallPolicy_AllowlistDescription" xml:space="preserve">
+    <value>Solo app il cui firmatario è nell'elenco consentiti, anche dagli store.</value>
+  </data>
+  <data name="AllowlistCard.Header" xml:space="preserve">
+    <value>Firmatari consentiti</value>
+  </data>
+  <data name="AllowlistCard.Description" xml:space="preserve">
+    <value>Le app firmate con questi certificati si installano nelle modalità limitate: tutte, o un solo pacchetto.</value>
+  </data>
+  <data name="AllowlistNone.Text" xml:space="preserve">
+    <value>Nessun firmatario nell'elenco consentiti per ora.</value>
+  </data>
+  <data name="Allowlist_EveryApp" xml:space="preserve">
+    <value>Tutte le app firmate da questo certificato</value>
+  </data>
+  <data name="Allowlist_Certificate" xml:space="preserve">
+    <value>SHA-256 del certificato: {0}</value>
+  </data>
+  <data name="AllowlistRemoveButton.Content" xml:space="preserve">
+    <value>Rimuovi</value>
+  </data>
+  <data name="AllowlistAddCard.Header" xml:space="preserve">
+    <value>Aggiungi un firmatario</value>
+  </data>
+  <data name="AllowlistAddCard.Description" xml:space="preserve">
+    <value>Incolla lo SHA-256 del certificato e, per una sola app, il nome del pacchetto. L'aggiunta va approvata.</value>
+  </data>
+  <data name="AllowlistShaEntry.Placeholder" xml:space="preserve">
+    <value>SHA-256, 64 cifre esadecimali (due punti ammessi)</value>
+  </data>
+  <data name="AllowlistShaEntry.Name" xml:space="preserve">
+    <value>SHA-256 del certificato</value>
+  </data>
+  <data name="AllowlistPackageEntry.Placeholder" xml:space="preserve">
+    <value>Nome del pacchetto (facoltativo), ad es. com.example.notes</value>
+  </data>
+  <data name="AllowlistPackageEntry.Name" xml:space="preserve">
+    <value>Nome del pacchetto</value>
+  </data>
+  <data name="AllowlistAddButton.Content" xml:space="preserve">
+    <value>Aggiungi</value>
+  </data>
+  <data name="Allowlist_BadSha256" xml:space="preserve">
+    <value>Lo SHA-256 di un certificato ha 64 cifre esadecimali (da 0 a 9 e da A a F), con o senza due punti.</value>
   </data>
 </root>

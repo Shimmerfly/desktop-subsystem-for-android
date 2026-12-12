@@ -68,7 +68,7 @@ public class ProgramUpdateViewModelTests
 
     /// <summary>An answer to the update request that waits until <paramref name="release"/>
     /// completes.</summary>
-    private static Func<Task<CliResult>> Held(TaskCompletionSource release, CliResult result) => async () =>
+    private static Func<Task<CliResult>> Held(TaskCompletionSource<bool> release, CliResult result) => async () =>
     {
         await release.Task;
         return result;
@@ -77,7 +77,7 @@ public class ProgramUpdateViewModelTests
     [Fact]
     public async Task Fr15_update_now_shows_progress_at_once_and_turns_the_button_off()
     {
-        var release = new TaskCompletionSource();
+        var release = new TaskCompletionSource<bool>();
         var cli = new SequenceCli()
             .Then(Update, Held(release, new CliResult(0, Installing, "")))
             .Then(Status, StatusWith(null))
@@ -100,7 +100,7 @@ public class ProgramUpdateViewModelTests
         await vm.PollAsync();
         Assert.Equal(ProgramUpdatePhase.Starting, vm.Phase);
 
-        release.SetResult();
+        release.SetResult(true);
         var answer = await asking;
         Assert.Equal("0.1.11", answer?.Installing);
         Assert.Equal(ProgramUpdatePhase.Installing, vm.Phase);
@@ -116,7 +116,7 @@ public class ProgramUpdateViewModelTests
     public async Task Fr15_each_phase_the_service_reports_is_shown_with_its_version(
         string name, ProgramUpdatePhase phase, string said)
     {
-        var release = new TaskCompletionSource();
+        var release = new TaskCompletionSource<bool>();
         var cli = new SequenceCli()
             .Then(Update, Held(release, new CliResult(0, Installing, "")))
             .Then(Status, StatusWith(name));
@@ -131,7 +131,7 @@ public class ProgramUpdateViewModelTests
         Assert.True(vm.InProgress);
         Assert.False(vm.CanStartUpdate);
         Assert.False(vm.HasError);
-        release.SetResult();
+        release.SetResult(true);
         await asking;
         Assert.True(vm.InProgress, "the update is still under way once its request is answered");
     }
@@ -216,7 +216,7 @@ public class ProgramUpdateViewModelTests
     [Fact]
     public async Task Fr15_an_answer_lost_to_the_restart_is_no_failure()
     {
-        var release = new TaskCompletionSource();
+        var release = new TaskCompletionSource<bool>();
         var cli = new SequenceCli()
             .Then(Update, Held(release, new CliResult(1, "", "dsa: the service closed the connection")))
             .Then(Status, StatusWith("installing"));
@@ -224,7 +224,7 @@ public class ProgramUpdateViewModelTests
         var asking = vm.UpdateNowAsync();
         await vm.PollAsync();
         Assert.Equal(ProgramUpdatePhase.Installing, vm.Phase);
-        release.SetResult();
+        release.SetResult(true);
         Assert.Null(await asking);
         Assert.Equal(ProgramUpdatePhase.Restarting, vm.Phase);
         Assert.False(vm.HasError);

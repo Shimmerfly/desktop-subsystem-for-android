@@ -17,7 +17,7 @@
 #include "power_messages.h"
 
 using dsa::health::Health;
-using dsa::power::ChannelClient;
+using dsa::guest::ChannelClient;
 
 int main() {
     signal(SIGPIPE, SIG_IGN);

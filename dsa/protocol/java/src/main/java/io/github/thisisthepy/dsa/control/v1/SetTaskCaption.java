@@ -15,7 +15,17 @@ package io.github.thisisthepy.dsa.control.v1;
  * from its left end (the app's icon) and from its right end (the caption buttons), in guest
  * display pixels. An app that draws its own title bar (TaskUpdated.transparent_caption)
  * receives them as the bounding rectangles of its caption bar inset
- * (WindowInsets.getBoundingRects), so it keeps its controls out of them.
+ * (WindowInsets.getBoundingRects), so it keeps its controls out of them. A window whose task
+ * has the title bar contract forced (TaskUpdated.title_bar_contract_forced) draws no icon cell
+ * and says `start_width` 0.
+ * `app_drawn_height` is the band's height while the task's app draws its own title bar: at
+ * least `height`, and at least as high as Chrome's tab strip (40 dp and its 2 dp top padding
+ * at the task's density), which Chrome never lays out lower, so the window's icon and caption
+ * buttons stand in the middle of the tabs' row. The agent gives it to the tasks it treats as
+ * drawing their own title bar (an app that asked for the transparent caption, a task given the
+ * desktop caption insets, a task with the contract forced) and `height` to the others, so the
+ * band such a task gets does not change when its app's request reaches the host. 0 means the
+ * same as `height`.
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.SetTaskCaption}
@@ -131,6 +141,32 @@ public  final class SetTaskCaption extends
     endWidth_ = 0;
   }
 
+  public static final int APP_DRAWN_HEIGHT_FIELD_NUMBER = 5;
+  private int appDrawnHeight_;
+  /**
+   * <code>uint32 app_drawn_height = 5;</code>
+   * @return The appDrawnHeight.
+   */
+  @java.lang.Override
+  public int getAppDrawnHeight() {
+    return appDrawnHeight_;
+  }
+  /**
+   * <code>uint32 app_drawn_height = 5;</code>
+   * @param value The appDrawnHeight to set.
+   */
+  private void setAppDrawnHeight(int value) {
+    
+    appDrawnHeight_ = value;
+  }
+  /**
+   * <code>uint32 app_drawn_height = 5;</code>
+   */
+  private void clearAppDrawnHeight() {
+    
+    appDrawnHeight_ = 0;
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.SetTaskCaption parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -224,7 +260,17 @@ public  final class SetTaskCaption extends
    * from its left end (the app's icon) and from its right end (the caption buttons), in guest
    * display pixels. An app that draws its own title bar (TaskUpdated.transparent_caption)
    * receives them as the bounding rectangles of its caption bar inset
-   * (WindowInsets.getBoundingRects), so it keeps its controls out of them.
+   * (WindowInsets.getBoundingRects), so it keeps its controls out of them. A window whose task
+   * has the title bar contract forced (TaskUpdated.title_bar_contract_forced) draws no icon cell
+   * and says `start_width` 0.
+   * `app_drawn_height` is the band's height while the task's app draws its own title bar: at
+   * least `height`, and at least as high as Chrome's tab strip (40 dp and its 2 dp top padding
+   * at the task's density), which Chrome never lays out lower, so the window's icon and caption
+   * buttons stand in the middle of the tabs' row. The agent gives it to the tasks it treats as
+   * drawing their own title bar (an app that asked for the transparent caption, a task given the
+   * desktop caption insets, a task with the contract forced) and `height` to the others, so the
+   * band such a task gets does not change when its app's request reaches the host. 0 means the
+   * same as `height`.
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.SetTaskCaption}
@@ -352,6 +398,34 @@ public  final class SetTaskCaption extends
       return this;
     }
 
+    /**
+     * <code>uint32 app_drawn_height = 5;</code>
+     * @return The appDrawnHeight.
+     */
+    @java.lang.Override
+    public int getAppDrawnHeight() {
+      return instance.getAppDrawnHeight();
+    }
+    /**
+     * <code>uint32 app_drawn_height = 5;</code>
+     * @param value The appDrawnHeight to set.
+     * @return This builder for chaining.
+     */
+    public Builder setAppDrawnHeight(int value) {
+      copyOnWrite();
+      instance.setAppDrawnHeight(value);
+      return this;
+    }
+    /**
+     * <code>uint32 app_drawn_height = 5;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearAppDrawnHeight() {
+      copyOnWrite();
+      instance.clearAppDrawnHeight();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.SetTaskCaption)
   }
   @java.lang.Override
@@ -372,10 +446,11 @@ public  final class SetTaskCaption extends
             "height_",
             "startWidth_",
             "endWidth_",
+            "appDrawnHeight_",
           };
           java.lang.String info =
-              "\u0000\u0004\u0000\u0000\u0001\u0004\u0004\u0000\u0000\u0000\u0001\u0004\u0002\u000b" +
-              "\u0003\u000b\u0004\u000b";
+              "\u0000\u0005\u0000\u0000\u0001\u0005\u0005\u0000\u0000\u0000\u0001\u0004\u0002\u000b" +
+              "\u0003\u000b\u0004\u000b\u0005\u000b";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

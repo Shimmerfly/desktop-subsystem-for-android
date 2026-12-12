@@ -86,6 +86,27 @@ namespace Dsa.Setup
             this.Announce(ScreenReader.Announcement(Text.NewerHeader, Text.NewerText));
         }
 
+        /// <summary>
+        /// The ARM64 package on an ARM64 PC without .NET Framework 4.8.1: setup has changed
+        /// nothing and stops here. It says what is needed and how to get it (Windows Update, or
+        /// Microsoft's download page as a link), and offers only Close.
+        /// </summary>
+        internal void ShowNetFrameworkNeeded()
+        {
+            this.SetResult(Badge.Error, Text.NetFrameworkHeader, null, false);
+            var text = this.ResultText.Inlines;
+            text.Add(new Run(Text.NetFrameworkBefore));
+            var link = this.Link(Text.NetFrameworkLink, () => SetupApplication.Open(NetFrameworkCheck.DownloadUrl));
+            // The address, for a mouse pointer and a screen reader, beside the words the link shows.
+            link.ToolTip = NetFrameworkCheck.DownloadUrl;
+            AutomationProperties.SetHelpText(link, NetFrameworkCheck.DownloadUrl);
+            text.Add(link);
+            text.Add(new Run(Text.NetFrameworkAfter));
+            this.Show(Screen.Result, close: true);
+            this.Announce(ScreenReader.Announcement(Text.NetFrameworkHeader,
+                Text.NetFrameworkBefore + Text.NetFrameworkLink + Text.NetFrameworkAfter));
+        }
+
         internal void ShowHelp()
         {
             this.Show(Screen.Help, close: true);
@@ -154,6 +175,23 @@ namespace Dsa.Setup
             this.SetResult(Badge.Success, title, text, restart);
             this.Show(Screen.Result, done: !restart, close: restart, restart: restart);
             this.Announce(ScreenReader.Announcement(title, text, restart ? Text.RestartText : null));
+        }
+
+        /// <summary>
+        /// The user asked to stop, but the engine had already finished: what was done stays
+        /// done. The screen says so rather than closing or showing "Installed" as if nothing had
+        /// been asked, and it does not start the window manager as a finished installation does.
+        /// </summary>
+        internal void ShowCancelTooLate(LaunchAction action, bool restart)
+        {
+            var title =
+                action == LaunchAction.Uninstall ? Text.SuccessUninstall
+                : action == LaunchAction.Repair ? Text.SuccessRepair
+                : action == LaunchAction.Layout ? Text.SuccessLayout
+                : Text.SuccessInstall;
+            this.SetResult(Badge.Info, title, Text.CancelTooLate, restart);
+            this.Show(Screen.Result, done: !restart, close: restart, restart: restart);
+            this.Announce(ScreenReader.Announcement(title, Text.CancelTooLate, restart ? Text.RestartText : null));
         }
 
         internal void ShowFailure(LaunchAction action, string message, bool cancelled, bool restart)
@@ -336,7 +374,7 @@ namespace Dsa.Setup
             this.HeroTitle.Text = Text.Title;
             this.HeroPublisher.Text = Text.Publisher;
             this.VersionChip.Text = string.Format(Text.VersionChip, this.app.Version);
-            this.ArchitectureChip.Text = Text.Architecture;
+            this.ArchitectureChip.Text = Text.Architecture(this.app.PackageArchitecture);
             if (string.IsNullOrEmpty(this.app.AndroidMajor))
             {
                 this.AndroidChipFrame.Visibility = Visibility.Collapsed;
@@ -523,8 +561,24 @@ namespace Dsa.Setup
             this.CaptionBar.Opacity = 0.6;
         }
 
+        /// <summary>One line in the setup log for each button pressed, with the screen it was on,
+        /// so a log tells which button started or stopped a run.</summary>
+        private void Pressed(object sender)
+        {
+            var element = sender as FrameworkElement;
+            var name = element == null ? "a button" : AutomationProperties.GetAutomationId(element);
+            if (string.IsNullOrEmpty(name))
+            {
+                name = element?.Name ?? "a button";
+            }
+
+            this.app.LogWindow("pressed " + name + " on the " + this.screen + " screen");
+        }
+
         protected override void OnClosing(CancelEventArgs e)
         {
+            // The caption's close button, Alt+F4, or setup closing the window itself.
+            this.app.LogWindow("the window is closing on the " + this.screen + " screen");
             base.OnClosing(e);
             if (!this.app.CanClose())
             {
@@ -534,31 +588,37 @@ namespace Dsa.Setup
 
         private void OnCaptionMinimize(object sender, RoutedEventArgs e)
         {
+            this.Pressed(sender);
             this.WindowState = WindowState.Minimized;
         }
 
         private void OnCaptionClose(object sender, RoutedEventArgs e)
         {
+            this.Pressed(sender);
             this.Close();
         }
 
         private void OnInstall(object sender, RoutedEventArgs e)
         {
+            this.Pressed(sender);
             this.app.Start(LaunchAction.Install);
         }
 
         private void OnRepair(object sender, RoutedEventArgs e)
         {
+            this.Pressed(sender);
             this.app.Start(LaunchAction.Repair);
         }
 
         private void OnUninstall(object sender, RoutedEventArgs e)
         {
+            this.Pressed(sender);
             this.app.Start(LaunchAction.Uninstall);
         }
 
         private void OnCancel(object sender, RoutedEventArgs e)
         {
+            this.Pressed(sender);
             switch (this.screen)
             {
                 case Screen.Options:
@@ -575,17 +635,20 @@ namespace Dsa.Setup
 
         private void OnClose(object sender, RoutedEventArgs e)
         {
+            this.Pressed(sender);
             this.Close();
         }
 
         private void OnRestart(object sender, RoutedEventArgs e)
         {
+            this.Pressed(sender);
             this.app.AcceptRestart();
             this.Close();
         }
 
         private void OnChange(object sender, RoutedEventArgs e)
         {
+            this.Pressed(sender);
             this.ProgramFolderBox.Text = this.app.GetFolder(InstallFolder);
             this.DataFolderBox.Text = this.app.GetFolder(DataFolder);
             // Showing the screen puts the focus in its first field.
@@ -595,11 +658,13 @@ namespace Dsa.Setup
 
         private void OnBrowseProgram(object sender, RoutedEventArgs e)
         {
+            this.Pressed(sender);
             this.Browse(this.ProgramFolderBox, Text.BrowseProgramTitle);
         }
 
         private void OnBrowseData(object sender, RoutedEventArgs e)
         {
+            this.Pressed(sender);
             this.Browse(this.DataFolderBox, Text.BrowseDataTitle);
         }
 
@@ -621,6 +686,7 @@ namespace Dsa.Setup
 
         private void OnOptionsOk(object sender, RoutedEventArgs e)
         {
+            this.Pressed(sender);
             var program = Clean(this.ProgramFolderBox.Text);
             var data = Clean(this.DataFolderBox.Text);
             if (program == null || data == null)

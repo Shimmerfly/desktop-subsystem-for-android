@@ -164,12 +164,12 @@ public sealed partial class AndroidVersionViewModel : ObservableObject
         }
         var match = DownloadNotice().Match(notice);
         return match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var percent)
-            ? Math.Clamp(percent, 0, 100)
+            ? Math.Min(Math.Max(percent, 0), 100)
             : null;
     }
 
-    [GeneratedRegex(@"^downloading Android [^:]*: (\d+)%")]
-    private static partial Regex DownloadNotice();
+    private static readonly Regex DownloadNoticePattern = new(@"^downloading Android [^:]*: (\d+)%");
+    private static Regex DownloadNotice() => DownloadNoticePattern;
 
     /// <summary>The choice the service keeps, or the one the user just picked.</summary>
     public int SelectedIndex

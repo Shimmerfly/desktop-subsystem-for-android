@@ -261,6 +261,28 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.ImeSetComposingRegion getImeSetComposingRegion();
 
   /**
+   * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+   * @return Whether the pointerCapture field is set.
+   */
+  boolean hasPointerCapture();
+  /**
+   * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+   * @return The pointerCapture.
+   */
+  io.github.thisisthepy.dsa.control.v1.PointerCapture getPointerCapture();
+
+  /**
+   * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+   * @return Whether the capturedPointer field is set.
+   */
+  boolean hasCapturedPointer();
+  /**
+   * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+   * @return The capturedPointer.
+   */
+  io.github.thisisthepy.dsa.control.v1.CapturedPointer getCapturedPointer();
+
+  /**
    * <code>.dsa.control.v1.RequestGuestMemory request_guest_memory = 20;</code>
    * @return Whether the requestGuestMemory field is set.
    */
@@ -580,6 +602,39 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.SuDecision getSuDecision();
 
   /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   * @return Whether the installCheck field is set.
+   */
+  boolean hasInstallCheck();
+  /**
+   * <code>.dsa.control.v1.InstallCheck install_check = 450;</code>
+   * @return The installCheck.
+   */
+  io.github.thisisthepy.dsa.control.v1.InstallCheck getInstallCheck();
+
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   * @return Whether the installVerdict field is set.
+   */
+  boolean hasInstallVerdict();
+  /**
+   * <code>.dsa.control.v1.InstallVerdict install_verdict = 451;</code>
+   * @return The installVerdict.
+   */
+  io.github.thisisthepy.dsa.control.v1.InstallVerdict getInstallVerdict();
+
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   * @return Whether the installPolicyState field is set.
+   */
+  boolean hasInstallPolicyState();
+  /**
+   * <code>.dsa.control.v1.InstallPolicyState install_policy_state = 452;</code>
+   * @return The installPolicyState.
+   */
+  io.github.thisisthepy.dsa.control.v1.InstallPolicyState getInstallPolicyState();
+
+  /**
    * <code>.dsa.control.v1.AddonImageRead addon_image_read = 414;</code>
    * @return Whether the addonImageRead field is set.
    */
@@ -611,6 +666,17 @@ public interface EnvelopeOrBuilder extends
    * @return The deviceIdle.
    */
   io.github.thisisthepy.dsa.control.v1.DeviceIdle getDeviceIdle();
+
+  /**
+   * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+   * @return Whether the dozeWakeEnded field is set.
+   */
+  boolean hasDozeWakeEnded();
+  /**
+   * <code>.dsa.control.v1.DozeWakeEnded doze_wake_ended = 47;</code>
+   * @return The dozeWakeEnded.
+   */
+  io.github.thisisthepy.dsa.control.v1.DozeWakeEnded getDozeWakeEnded();
 
   /**
    * <code>.dsa.control.v1.HostMemory host_memory = 43;</code>
@@ -1669,6 +1735,28 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.SetTaskFullScreen getSetTaskFullScreen();
 
   /**
+   * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+   * @return Whether the setTaskReturnSize field is set.
+   */
+  boolean hasSetTaskReturnSize();
+  /**
+   * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+   * @return The setTaskReturnSize.
+   */
+  io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize getSetTaskReturnSize();
+
+  /**
+   * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+   * @return Whether the setTaskTurnSize field is set.
+   */
+  boolean hasSetTaskTurnSize();
+  /**
+   * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+   * @return The setTaskTurnSize.
+   */
+  io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize getSetTaskTurnSize();
+
+  /**
    * <code>.dsa.control.v1.SystemSettings system_settings = 340;</code>
    * @return Whether the systemSettings field is set.
    */
@@ -2329,6 +2417,17 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.CaptionCompat getCaptionCompat();
 
   /**
+   * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+   * @return Whether the captionGeometry field is set.
+   */
+  boolean hasCaptionGeometry();
+  /**
+   * <code>.dsa.control.v1.CaptionGeometry caption_geometry = 716;</code>
+   * @return The captionGeometry.
+   */
+  io.github.thisisthepy.dsa.control.v1.CaptionGeometry getCaptionGeometry();
+
+  /**
    * <code>.dsa.control.v1.GetWidgetPreviews get_widget_previews = 740;</code>
    * @return Whether the getWidgetPreviews field is set.
    */
@@ -2703,15 +2802,15 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.GuestDiskSpace getGuestDiskSpace();
 
   /**
-   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
-   * @return Whether the guestDiskReserve field is set.
+   * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
+   * @return Whether the guestDiskRoom field is set.
    */
-  boolean hasGuestDiskReserve();
+  boolean hasGuestDiskRoom();
   /**
-   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
-   * @return The guestDiskReserve.
+   * <code>.dsa.control.v1.GuestDiskRoom guest_disk_room = 832;</code>
+   * @return The guestDiskRoom.
    */
-  io.github.thisisthepy.dsa.control.v1.GuestDiskReserve getGuestDiskReserve();
+  io.github.thisisthepy.dsa.control.v1.GuestDiskRoom getGuestDiskRoom();
 
   /**
    * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>
@@ -2723,6 +2822,17 @@ public interface EnvelopeOrBuilder extends
    * @return The devicePortListening.
    */
   io.github.thisisthepy.dsa.control.v1.DevicePortListening getDevicePortListening();
+
+  /**
+   * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+   * @return Whether the powerOff field is set.
+   */
+  boolean hasPowerOff();
+  /**
+   * <code>.dsa.control.v1.PowerOff power_off = 836;</code>
+   * @return The powerOff.
+   */
+  io.github.thisisthepy.dsa.control.v1.PowerOff getPowerOff();
 
   public io.github.thisisthepy.dsa.control.v1.Envelope.BodyCase getBodyCase();
 }

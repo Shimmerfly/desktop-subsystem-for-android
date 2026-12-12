@@ -36,6 +36,19 @@ pub struct GameSettings {
 pub const MAX_CONTROLLER_CHOICES: usize = 64;
 
 impl GameSettings {
+    /// The settings with every key map's controls that cannot work left out (a control with
+    /// no key or mouse button, which a DSA before such controls were refused may have kept),
+    /// and how many it left out.
+    pub fn without_broken_controls(mut self) -> (GameSettings, usize) {
+        let mut left_out = 0;
+        for map in &mut self.key_maps {
+            let (kept, dropped) = map.without_broken();
+            *map = kept;
+            left_out += dropped;
+        }
+        (self, left_out)
+    }
+
     /// The settings with the controller of `key` given to Android (`android`) or kept away.
     pub fn with_controller(&self, key: &str, android: bool) -> GameSettings {
         let mut settings = self.clone();

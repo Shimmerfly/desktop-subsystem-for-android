@@ -42,11 +42,12 @@ allow = [
 ]
 weak_copyleft = ["MS-RL"]
 separate_program = ["GPL-2.0-only", "GPL-2.0-only WITH Linux-syscall-note", "GPL-2.0-or-later"]
-# Map data the host reads, which no program links: allowed with distribution = "data" and the
-# attribution the licence asks for in `notice`, which the third-party notice carries.
-# LicenseRef-KOGL-Type-1 is the Korea Open Government License Type 1 (source indication);
-# LicenseRef-Public-Domain is data its makers put in the public domain.
-data = ["CC-BY-4.0", "LicenseRef-KOGL-Type-1", "LicenseRef-Public-Domain"]
+# Map data the host reads, and artwork the host draws, which no program links as code: allowed
+# with distribution = "data" and the attribution the licence asks for in `notice`, which the
+# third-party notice carries. LicenseRef-KOGL-Type-1 is the Korea Open Government License Type
+# 1 (source indication); LicenseRef-Public-Domain is data its makers put in the public domain;
+# CC-BY-3.0 is the licence Google shares the Android robot under.
+data = ["CC-BY-3.0", "CC-BY-4.0", "LicenseRef-KOGL-Type-1", "LicenseRef-Public-Domain"]
 
 # The setup program (setup.exe and DsaSetup.exe).
 
@@ -69,26 +70,59 @@ part = "setup"
 distribution = "build-only"
 source = "https://github.com/microsoft/dotnet"
 
-# The settings app (settings\DsaSettings.exe).
+# The settings app and the APK Installer (settings\DsaSettings.exe, DsaApkInstaller.exe). They
+# run on the .NET Framework in Windows, which DSA does not ship, and each is one executable:
+# the libraries below are merged into it when it is built.
 
 [[component]]
 name = "WPF UI"
-package = "WPF-UI"
 version = "3.0.5"
 license = "MIT"
 part = "settings"
 distribution = "linked"
+# Built from the 3.0.5 source (settings\WpfUi\fetch-wpf-ui.ps1) with one change, so its
+# theme manager finds its dictionaries in the merged executable.
+modified = true
 source = "https://github.com/lepoco/wpfui"
 
 [[component]]
-name = ".NET runtime and WPF"
-version = "8.0"
+name = "System.Text.Json"
+package = "System.Text.Json"
+version = "8.0.5"
 license = "MIT"
 part = "settings"
 distribution = "linked"
 source = "https://github.com/dotnet/runtime"
 
+[[component]]
+name = "System.Text.Json's .NET libraries (Microsoft.Bcl.AsyncInterfaces 8.0.0, System.Text.Encodings.Web 8.0.0, System.Memory 4.5.5, System.Buffers 4.5.1, System.Numerics.Vectors 4.5.0, System.Runtime.CompilerServices.Unsafe 6.0.0, System.Threading.Tasks.Extensions 4.5.4, System.ValueTuple 4.5.0)"
+license = "MIT"
+part = "settings"
+distribution = "linked"
+source = "https://github.com/dotnet/runtime"
+
+[[component]]
+name = "PolySharp (compiler support types generated into the executables)"
+version = "1.15.0"
+license = "MIT"
+part = "settings"
+distribution = "linked"
+source = "https://github.com/Sergio0694/PolySharp"
+
+[[component]]
+name = "ILRepack and ILRepack.Lib.MSBuild.Task (build time only: merge the libraries into each executable)"
+package = "ILRepack.Lib.MSBuild.Task"
+version = "2.0.40"
+license = "MIT AND Apache-2.0"
+part = "settings"
+distribution = "build-only"
+source = "https://github.com/ravibpatel/ILRepack.Lib.MSBuild.Task"
+
 # The host graphics path (gfxstream_backend.dll), from dsa/graphics/fetch.sh.
+# gfxstream_backend.dll is built only for the renderer's own tests: what ships is its static
+# library, linked into dsa-gfx (dsa/graphics/host/build.ps1, build.sh or build-macos.sh), so no
+# library ships beside dsa-gfx. Everything that library holds is listed here, each under a
+# licence that allows a static link beside Apache-2.0.
 
 [[component]]
 name = "gfxstream"
@@ -100,10 +134,52 @@ source = "https://android.googlesource.com/platform/hardware/google/gfxstream"
 
 [[component]]
 name = "aemu"
+version = "3ff20aed307f55bc4ae865373d07bf76c9efa43c"
 license = "Apache-2.0"
 part = "graphics"
 distribution = "linked"
+notice = "The base and host-common libraries, linked statically into dsa-gfx with gfxstream."
 source = "https://android.googlesource.com/platform/hardware/google/aemu"
+
+[[component]]
+name = "GLM (OpenGL Mathematics)"
+license = "MIT"
+part = "graphics"
+distribution = "linked"
+notice = "Headers only, in gfxstream's third-party/glm, compiled into dsa-gfx's renderer."
+source = "https://android.googlesource.com/platform/hardware/google/gfxstream/+/d047a57228332d995d36600792fa9ccc26cf8ae6/third-party/glm"
+
+[[component]]
+name = "stb_image and stb_image_write"
+license = "MIT OR Unlicense"
+part = "graphics"
+distribution = "linked"
+notice = "In gfxstream's third-party/stb (stb commit af1a5bc352164740c1cc1354942b1c6b72eacb8a), linked statically into dsa-gfx where the renderer uses it."
+source = "https://github.com/nothings/stb"
+
+[[component]]
+name = "RenderDoc in-application API"
+license = "MIT"
+part = "graphics"
+distribution = "linked"
+notice = "The renderdoc_app.h header, in gfxstream's third-party/renderdoc, compiled into dsa-gfx's renderer."
+source = "https://github.com/baldurk/renderdoc"
+
+[[component]]
+name = "Fuchsia magma headers"
+license = "BSD-3-Clause"
+part = "graphics"
+distribution = "linked"
+notice = "In gfxstream's third-party/fuchsia, compiled into dsa-gfx's renderer."
+source = "https://fuchsia.googlesource.com/fuchsia"
+
+[[component]]
+name = "Khronos Vulkan headers"
+license = "Apache-2.0 OR MIT"
+part = "graphics"
+distribution = "linked"
+notice = "Headers only, compiled into dsa-gfx's renderer and the guest's Vulkan driver."
+source = "https://github.com/KhronosGroup/Vulkan-Headers"
 
 [[component]]
 name = "Mesa 3D"
@@ -422,3 +498,15 @@ distribution = "data"
 modified = true
 source = "https://www.naturalearthdata.com/"
 notice = "Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com. Natural Earth is in the public domain (https://www.naturalearthdata.com/about/terms-of-use/)."
+
+# The artwork the window shown while Android starts carries: the green robot head in its title
+# bar and on its taskbar or Dock item, drawn from geometry in dsa/host/core (robot_head.rs).
+
+[[component]]
+name = "Android robot"
+license = "CC-BY-3.0"
+part = "art"
+distribution = "data"
+modified = true
+source = "https://developer.android.com/distribute/marketing-tools/brand-guidelines"
+notice = "The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the Creative Commons 3.0 Attribution License."

@@ -1,5 +1,6 @@
 using System.IO;
 using System.Diagnostics;
+using Dsa.Settings.Core;
 using MessageBox = Wpf.Ui.Controls.MessageBox;
 using MessageBoxResult = Wpf.Ui.Controls.MessageBoxResult;
 
@@ -25,7 +26,7 @@ internal static class Shell
         {
             try
             {
-                Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { path }, UseShellExecute = false });
+                Process.Start(new ProcessStartInfo("explorer.exe") { Arguments = CommandLine.Join(new[] { path }), UseShellExecute = false });
                 return;
             }
             catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
@@ -74,6 +75,69 @@ internal static class Shell
         return await box.ShowDialogAsync() == MessageBoxResult.Primary;
     }
 
+    /// <summary>Asks which approval mode root requests use, before root elevation is turned on:
+    /// an administrator (the default) or only the account's owner, one line each saying what
+    /// it asks. Returns "admin" or "owner", or null when cancelled.</summary>
+    public static async Task<string?> ChooseRootApproval()
+    {
+        System.Windows.Controls.RadioButton Choice(string title, string line, bool chosen)
+        {
+            var words = new System.Windows.Controls.StackPanel();
+            words.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = title,
+                FontWeight = System.Windows.FontWeights.SemiBold,
+                TextWrapping = System.Windows.TextWrapping.Wrap,
+            });
+            words.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = line,
+                Opacity = 0.8,
+                TextWrapping = System.Windows.TextWrapping.Wrap,
+            });
+            var button = new System.Windows.Controls.RadioButton
+            {
+                Content = words,
+                GroupName = "RootApproval",
+                IsChecked = chosen,
+                Margin = new System.Windows.Thickness(0, 8, 0, 0),
+            };
+            System.Windows.Automation.AutomationProperties.SetName(button, title);
+            System.Windows.Automation.AutomationProperties.SetHelpText(button, line);
+            return button;
+        }
+        var admin = Choice(App.Text.Get("RootApproval_Admin"), App.Text.Get("RootApprovalDialog.AdminLine"), true);
+        var owner = Choice(App.Text.Get("RootApproval_Owner"), App.Text.Get("RootApprovalDialog.OwnerLine"), false);
+        var content = new System.Windows.Controls.StackPanel();
+        content.Children.Add(new System.Windows.Controls.TextBlock
+        {
+            Text = App.Text.Get("RootApprovalDialog.Message"),
+            TextWrapping = System.Windows.TextWrapping.Wrap,
+        });
+        content.Children.Add(admin);
+        content.Children.Add(owner);
+        var box = new MessageBox
+        {
+            Title = App.Text.Get("RootApprovalDialog.Title"),
+            Content = content,
+            PrimaryButtonText = App.Text.Get("RootApprovalDialog.TurnOn"),
+            CloseButtonText = App.Text.Get("CancelButton"),
+        };
+        if (await box.ShowDialogAsync() != MessageBoxResult.Primary)
+        {
+            return null;
+        }
+        return owner.IsChecked == true ? "owner" : "admin";
+    }
+
+    /// <summary>This user's SID, which names the account whose approval mode an elevated dsa
+    /// sets: the elevated run may be another administrator's account.</summary>
+    public static string CurrentUserSid()
+    {
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        return identity.User?.Value ?? string.Empty;
+    }
+
     /// <summary>Whether this app runs as an administrator (elevated).</summary>
     public static bool IsAdministrator()
     {
@@ -92,10 +156,7 @@ internal static class Shell
             Verb = "runas",
             WindowStyle = ProcessWindowStyle.Hidden,
         };
-        foreach (var arg in args)
-        {
-            start.ArgumentList.Add(arg);
-        }
+        start.SetArguments(args);
         try
         {
             using var process = Process.Start(start);
@@ -130,10 +191,7 @@ internal static class Shell
             Verb = "runas",
             WindowStyle = ProcessWindowStyle.Hidden,
         };
-        foreach (var arg in args)
-        {
-            start.ArgumentList.Add(arg);
-        }
+        start.SetArguments(args);
         try
         {
             using var process = Process.Start(start);
@@ -164,7 +222,7 @@ internal static class Shell
             var shutdown = Path.Combine(Environment.SystemDirectory, "shutdown.exe");
             using var process = Process.Start(new ProcessStartInfo(shutdown)
             {
-                ArgumentList = { "/r", "/t", "0" },
+                Arguments = "/r /t 0",
                 UseShellExecute = false,
                 CreateNoWindow = true,
             });
@@ -224,10 +282,7 @@ internal static class Shell
         try
         {
             var start = new ProcessStartInfo(program) { UseShellExecute = false, WorkingDirectory = App.InstallFolder };
-            foreach (var argument in Dsa.Settings.Core.BootAnimationPreview.Arguments)
-            {
-                start.ArgumentList.Add(argument);
-            }
+            start.SetArguments(Dsa.Settings.Core.BootAnimationPreview.Arguments);
             Process.Start(start)?.Dispose();
             return null;
         }
@@ -246,7 +301,7 @@ internal static class Shell
     {
         try
         {
-            Process.Start(new ProcessStartInfo(ApkInstallerPath) { ArgumentList = { "--install-apk", apk }, UseShellExecute = false });
+            Process.Start(new ProcessStartInfo(ApkInstallerPath) { Arguments = CommandLine.Join(new[] { "--install-apk", apk }), UseShellExecute = false });
             return null;
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)

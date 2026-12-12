@@ -61,7 +61,7 @@ use dsa_host_core::memory::start_mb;
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::program_service::ProgramSettings;
 
-use crate::vm::{console_pipe_path, is_sid, AndroidVmConfig};
+use crate::vm::{console_pipe_path, is_sid, AndroidVmConfig, SocketPorts};
 
 /// `<dir>\<sid>\data.vhdx`. Built as text so it is a Windows path on every platform the
 /// tests run on.
@@ -279,12 +279,12 @@ pub struct HostConfig {
     /// memory is taken only while a document is printed.
     #[serde(default)]
     pub print_shared_memory_mb: Option<u64>,
-    /// The size in MiB of the memory the VM shares with the graphics renderer (512 when absent,
-    /// 0 for none). Apps' Vulkan host-visible memory and gralloc buffers' CPU uploads and read
-    /// backs go there instead of through the graphics stream; the size is fixed when the VM is
-    /// made and only reserved. The system's commit limit is charged only for what grants used,
-    /// up to the most at once, until the VM stops, and memory is taken only where the guest or
-    /// the GPU writes, which the renderer gives back when an app frees it.
+    /// A cap in MiB on the memory the VM shares with the graphics renderer (no cap but the
+    /// host's memory when absent, 0 for none). Apps' Vulkan host-visible memory and gralloc
+    /// buffers' CPU uploads and read backs go there instead of through the graphics stream. It
+    /// grows piece by piece as apps allocate and each piece goes back to the host, its memory
+    /// and its commit, as soon as the app lets go of it, while Android runs; nothing is held
+    /// for an app that is gone. With a cap, what would pass it is copied through the stream.
     #[serde(default)]
     pub graphics_shared_memory_mb: Option<u64>,
     /// Give the Android VM Hyper-V's paravirtualized GPU (GPU-PV, the guest's `/dev/dxg`), as
@@ -664,6 +664,7 @@ impl HostConfig {
         let graphics_region = crate::graphics_region::graphics_region(
             socket_sids.first().map(String::as_str),
             self.graphics_shared_memory_mb,
+            host_memory_bytes(),
         );
         let print_region = crate::print_section::print_region(
             socket_sids.first().map(String::as_str),
@@ -682,6 +683,11 @@ impl HostConfig {
             addon_disk,
             zram_disk,
             socket_sids,
+            socket_ports: SocketPorts {
+                control_port: self.control_port,
+                log_port: self.log_port,
+                service_sid: service_account_unless_system(),
+            },
             page_reporting_order: self.page_reporting_order,
             console_pipe: Some(console_pipe_path(vm_name)),
             image_version: match (&self.system_image, &self.first_image) {
@@ -730,3 +736,37 @@ impl HostConfigFile for HostConfig {
         self.freeze_after_minutes
     }
 }
+
+/// The host's physical memory in bytes, which the graphics memory's window is as large as when
+/// the settings set no cap; 0 when Windows cannot say.
+fn host_memory_bytes() -> u64 {
+    #[cfg(windows)]
+    {
+        crate::power::read_memory().map_or(0, |(total_kb, _)| total_kb * 1024)
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+/// The SID of the account this process runs as, unless it is SYSTEM (`S-1-5-18`), the account
+/// the installed service runs as. Someone running `dsa-hostd` by hand serves the service's
+/// Hyper-V socket ports from their own account, so the VM lets that account listen on them
+/// too. `None` when the account cannot be read, which leaves those ports to SYSTEM alone.
+fn service_account_unless_system() -> Option<String> {
+    #[cfg(windows)]
+    {
+        crate::account::current_user_sid()
+            .ok()
+            .filter(|sid| sid != LOCAL_SYSTEM_SID)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// The SID of the LocalSystem account.
+#[cfg(windows)]
+const LOCAL_SYSTEM_SID: &str = "S-1-5-18";

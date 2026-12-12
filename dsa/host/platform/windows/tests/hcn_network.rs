@@ -92,6 +92,7 @@ fn unbootable(dir: &std::path::Path) -> AndroidVmConfig {
         addon_disk: None,
         zram_disk: None,
         socket_sids: Vec::new(),
+        socket_ports: dsa_host_windows::vm::SocketPorts::default(),
         page_reporting_order: 9,
         console_pipe: None,
         image_version: None,

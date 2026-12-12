@@ -8,6 +8,7 @@
 //!
 //! Nothing here names a host operating system API.
 
+use crate::key_map::ControlKind;
 use crate::key_map_windows::Scene;
 
 /// A color as red, green, blue and alpha, each from 0 to 1, not premultiplied.
@@ -47,12 +48,26 @@ impl OverlayStyle {
     /// The instructions' banner's top.
     pub const INSTRUCTIONS_TOP: f32 = 48.0;
 
+    /// A mouse view's fill over the game: its area is large and lies where the game shows its
+    /// world, so it is barely shaded.
+    pub const VIEW_FILL: Color = (0.0, 0.0, 0.0, 0.08);
+
     /// A mark's fill.
     pub fn fill(editing: bool) -> Color {
         if editing {
             Self::FILL_EDITING
         } else {
             Self::FILL
+        }
+    }
+
+    /// The fill of a mark of `kind`: a mouse view's area over the game is barely shaded, and
+    /// every other mark as [`OverlayStyle::fill`] says.
+    pub fn fill_of(kind: ControlKind, editing: bool) -> Color {
+        if kind == ControlKind::MouseView && !editing {
+            Self::VIEW_FILL
+        } else {
+            Self::fill(editing)
         }
     }
 
@@ -261,7 +276,11 @@ pub fn paint(scene: &Scene, size: (u32, u32), scale: f32, text: DrawText<'_>) ->
                 OverlayStyle::SWIPE,
             );
         }
-        canvas.fill_circle(mark.centre, mark.radius, OverlayStyle::fill(scene.editing));
+        canvas.fill_circle(
+            mark.centre,
+            mark.radius,
+            OverlayStyle::fill_of(mark.kind, scene.editing),
+        );
         let (ring, line) = OverlayStyle::ring(mark.selected, mark.assigned, scale);
         canvas.ring(mark.centre, mark.radius, line, ring);
         let (half, px) = OverlayStyle::label(mark.radius, scale);
@@ -340,6 +359,38 @@ mod tests {
         assert!(pixel(&pixels, 200, (70, 50))[0] > 150);
         // Away from it, the game shows through.
         assert_eq!(pixel(&pixels, 200, (150, 90)), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn fr44_a_mouse_views_area_is_shown_and_barely_shades_the_game() {
+        let view = Mark {
+            kind: ControlKind::MouseView,
+            radius: 40.0,
+            label: "Ctrl+Shift+M".into(),
+            ..mark((100.0, 50.0), false)
+        };
+        let tap = mark((100.0, 50.0), false);
+        let paint_one = |mark: Mark, editing: bool| {
+            let scene = Scene {
+                marks: vec![mark],
+                editing,
+                note: None,
+                instructions: None,
+            };
+            paint(&scene, (200, 100), 1.0, &mut |_, _, _, _| None)
+        };
+        let over_game = paint_one(view.clone(), false);
+        // Its ring shows where the area ends; inside, the game is shaded far less than under
+        // a key's mark.
+        assert!(pixel(&over_game, 200, (140, 50))[0] > 150);
+        let inside = pixel(&over_game, 200, (100, 20))[3];
+        assert!(inside > 0);
+        assert!(inside < pixel(&paint_one(tap, false), 200, (100, 50))[3]);
+        // In the editor it is filled as every control is.
+        assert_eq!(
+            OverlayStyle::fill_of(ControlKind::MouseView, true),
+            OverlayStyle::FILL_EDITING
+        );
     }
 
     #[test]

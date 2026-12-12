@@ -193,12 +193,17 @@ pub mod system {
     use super::{pid_dir, uid_dir, watched_uid, Change, PARENTS};
     use super::{ArmTrigger, RunTriggers, Seen, CPU_PRESSURE, RUN_TRIGGER};
 
-    /// `CAP_DAC_OVERRIDE`: writing a file whose mode does not let the caller write it. Only the
-    /// opening of a group's `cpu.pressure` uses it ([`KernelArm`]).
+    /// `CAP_DAC_OVERRIDE`: reaching a file whose mode does not let the caller reach it. Only the
+    /// opening of a group's `cpu.pressure` ([`KernelArm`]) and the watch on a group made a moment
+    /// ago ([`AppCgroups`]) use it.
     pub const CAP_DAC_OVERRIDE: u32 = 1;
     /// `CAP_SYS_RESOURCE`: with it in effect, the kernel takes a stall trigger as a privileged
     /// one and starts a real-time thread for its group.
     pub const CAP_SYS_RESOURCE: u32 = 24;
+    /// `CAP_SYS_ADMIN`: the kernel asks it of `FITRIM`, which the disk trim makes once for
+    /// each build (`crate::data_disk`). It is in effect only around that call
+    /// ([`with_capability`]).
+    pub const CAP_SYS_ADMIN: u32 = 21;
 
     const CAPABILITY_VERSION_3: u32 = 0x2008_0522;
 
@@ -273,6 +278,20 @@ pub mod system {
         let mut data = capabilities()?;
         set_effective(&mut data, cap, false);
         set_capabilities(&data)
+    }
+
+    /// Runs `call` with `cap` in the calling thread's effective set, and takes it out again at
+    /// once. `cap` must be permitted; one that is not stays out of effect, and the call then
+    /// fails as the kernel refuses it.
+    pub fn with_capability<T>(cap: u32, call: impl FnOnce() -> T) -> std::io::Result<T> {
+        let saved = capabilities()?;
+        let mut raised = saved;
+        set_effective(&mut raised, cap, true);
+        set_capabilities(&raised)?;
+        // A call that fails reads its error inside `call`, before this changes it.
+        let result = call();
+        set_capabilities(&saved)?;
+        Ok(result)
     }
 
     /// Opens a group's `cpu.pressure` for writing a trigger. zygote makes each app process's
@@ -442,16 +461,39 @@ pub mod system {
             std::mem::take(&mut self.failures)
         }
 
+        /// Adds a watch on `path` with `CAP_DAC_OVERRIDE` in effect for that one call.
+        ///
+        /// libprocessgroup makes each `uid_<uid>` and `pid_<pid>` group with mkdir in the app's
+        /// process while it is still root, and only then gives the folder and its files the
+        /// owner and mode of the folder above it (`MkdirAndChown`). The kernel reports the
+        /// folder at mkdir, so the watch that follows can land before the chown and the chmod,
+        /// while the folder is root's and closed to everyone else. The daemon runs as the
+        /// system user, and without the capability the kernel refused that watch ("Permission
+        /// denied"), on the folder or on the `cgroup.events` inside it, and the process was
+        /// never heard of. The kernel checks only for read and search here.
         fn add(&self, path: &Path, mask: u32) -> std::io::Result<i32> {
             let name = CString::new(path.as_os_str().as_bytes())
                 .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-            // SAFETY: the descriptor is this watch's own and the name a valid C string.
-            let wd = unsafe { libc::inotify_add_watch(self.fd.as_raw_fd(), name.as_ptr(), mask) };
-            if wd < 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(wd)
-            }
+            with_capability(CAP_DAC_OVERRIDE, || {
+                // SAFETY: the descriptor is this watch's own and the name a valid C string.
+                let wd =
+                    unsafe { libc::inotify_add_watch(self.fd.as_raw_fd(), name.as_ptr(), mask) };
+                if wd < 0 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(wd)
+                }
+            })
+            .and_then(|added| added)
+        }
+
+        /// Lists a `uid_<uid>` group, which may still be root's alone for the same reason as in
+        /// [`AppCgroups::add`]. Only the open needs the capability; reading the entries of an
+        /// open folder is not checked again.
+        fn list(group: &Path) -> Option<std::fs::ReadDir> {
+            with_capability(CAP_DAC_OVERRIDE, || std::fs::read_dir(group))
+                .ok()?
+                .ok()
         }
 
         fn note(&mut self, path: &Path, error: std::io::Error) {
@@ -490,7 +532,7 @@ pub mod system {
                 Ok(wd) => {
                     self.watches.insert(wd, Watch::Uid(path.to_path_buf()));
                     // Processes that started before the watch: each counts as started.
-                    if let Ok(entries) = std::fs::read_dir(path) {
+                    if let Some(entries) = Self::list(path) {
                         for entry in entries.flatten() {
                             if let Some(pid) = entry.file_name().to_str().and_then(pid_dir) {
                                 change.started += 1;
@@ -540,7 +582,7 @@ pub mod system {
                 })
                 .collect();
             for uid in uids {
-                let Ok(entries) = std::fs::read_dir(&uid) else {
+                let Some(entries) = Self::list(&uid) else {
                     continue;
                 };
                 for entry in entries.flatten() {

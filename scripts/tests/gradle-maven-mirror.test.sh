@@ -63,14 +63,16 @@ for workflow in .github/workflows/*.yml; do
     }
     END { flush() }
   ' "$workflow")
-  while read -r job gradle mirror; do
+  # The line numbers have names of their own: $mirror is the mirror's address, which the
+  # checks below still need.
+  while read -r job gradle_line mirror_line; do
     [[ -z "$job" ]] && continue
     count=$((count + 1))
-    if [[ "$mirror" -eq 0 ]]; then
-      echo "$workflow: job $job runs Gradle (line $gradle) without the Maven Central mirror step ($install)" >&2
+    if [[ "$mirror_line" -eq 0 ]]; then
+      echo "$workflow: job $job runs Gradle (line $gradle_line) without the Maven Central mirror step ($install)" >&2
       failed=1
-    elif [[ "$mirror" -gt "$gradle" ]]; then
-      echo "$workflow: job $job runs Gradle (line $gradle) before the Maven Central mirror step (line $mirror)" >&2
+    elif [[ "$mirror_line" -gt "$gradle_line" ]]; then
+      echo "$workflow: job $job runs Gradle (line $gradle_line) before the Maven Central mirror step (line $mirror_line)" >&2
       failed=1
     fi
   done <<<"$report"
@@ -99,7 +101,9 @@ grep -Fq "def portalHost = 'plugins.gradle.org'" "$init"
 grep -Fq 'setUrlOf(repository, mirrorUrl)' "$init"
 grep -Fq 'setUrlOf(added, original.toString())' "$init"
 grep -Fq 'settings.pluginManagement.repositories' "$init"
-grep -Fq 'settings.dependencyResolutionManagement.repositories' "$init"
+# The settings' dependency repositories, read where the Gradle has them (6.8 and later).
+grep -Fq 'management = settings.dependencyResolutionManagement' "$init"
+grep -Fq "mirror(management.repositories, 'dependency')" "$init"
 grep -Fq 'settings.buildscript.repositories' "$init"
 grep -Fq 'project.buildscript.repositories' "$init"
 grep -Fq 'mirror(project.repositories' "$init"

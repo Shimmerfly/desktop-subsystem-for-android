@@ -12,27 +12,29 @@
 //!   works in them, so they stay the folders that were checked;
 //! - a file is opened the same way ([`check_plain_file`], [`open_existing`]): one that is a
 //!   reparse point, or has more than one name (a hard link), is refused;
+//! - a small file the service keeps there is read and written through the one handle it checked
+//!   ([`read_plain_file`], [`write_plain_file`]);
 //! - a file the service moves out of the user's folder is read and removed through the one
 //!   handle it checked ([`open_existing`], [`delete_open`]), never by its path again;
 //! - work that belongs to the user (their backup, their app programs, the logs their own
 //!   processes wrote) is done with the user's own rights ([`as_user`]).
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_NO_TOKEN, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_NO_TOKEN, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, TOKEN_IMPERSONATE, TOKEN_QUERY};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FileDispositionInfo, GetFileInformationByHandle, GetFinalPathNameByHandleW,
     GetLongPathNameW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
+    FILE_ADD_FILE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
     FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_TRAVERSE, OPEN_EXISTING, SYNCHRONIZE, VOLUME_NAME_DOS,
+    FILE_SHARE_WRITE, FILE_TRAVERSE, OPEN_ALWAYS, OPEN_EXISTING, SYNCHRONIZE, VOLUME_NAME_DOS,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken, SetThreadToken};
 
@@ -48,6 +50,11 @@ fn wide(path: &Path) -> Vec<u16> {
 
 /// Opens `path` itself, never what a reparse point at it leads to.
 fn open_itself(path: &Path, access: u32, share: u32) -> io::Result<File> {
+    open_itself_as(path, access, share, OPEN_EXISTING)
+}
+
+/// [`open_itself`], with what to do when there is nothing at `path` (`disposition`).
+fn open_itself_as(path: &Path, access: u32, share: u32, disposition: u32) -> io::Result<File> {
     let name = wide(path);
     // SAFETY: a NUL-terminated path; the handle is owned by the File returned.
     let handle = unsafe {
@@ -56,7 +63,7 @@ fn open_itself(path: &Path, access: u32, share: u32) -> io::Result<File> {
             access,
             share,
             std::ptr::null(),
-            OPEN_EXISTING,
+            disposition,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
             std::ptr::null_mut(),
         )
@@ -245,6 +252,53 @@ pub fn open_existing(path: &Path) -> Result<Option<File>, String> {
     }
 }
 
+/// Reads the plain file at `path`, at most `most` bytes of it, checked as [`check_plain_file`]
+/// checks and read through the handle checked. `None` when it is not there.
+pub fn read_plain_file(path: &Path, most: u64) -> Result<Option<Vec<u8>>, String> {
+    let read = |e: io::Error| format!("reading {}: {e}", path.display());
+    let file = match open_itself(path, GENERIC_READ | SYNCHRONIZE, FILE_SHARE_READ) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(read(e)),
+    };
+    check(&file, path, false)?;
+    let mut bytes = Vec::new();
+    file.take(most).read_to_end(&mut bytes).map_err(read)?;
+    Ok(Some(bytes))
+}
+
+/// Makes the plain file at `path` hold `bytes`, checked as [`check_plain_file`] checks and
+/// written through the handle checked, so a link put there meanwhile leads nowhere. It is on
+/// the disk, and so is its name in its folder, when this returns: a power cut after that does
+/// not take it back.
+pub fn write_plain_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let wrote = |e: io::Error| format!("writing {}: {e}", path.display());
+    let mut file = open_itself_as(
+        path,
+        GENERIC_WRITE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ,
+        OPEN_ALWAYS,
+    )
+    .map_err(wrote)?;
+    check(&file, path, false)?;
+    // Cut after it is written, so that at no point is there nothing.
+    file.write_all(bytes).map_err(wrote)?;
+    file.set_len(bytes.len() as u64).map_err(wrote)?;
+    file.sync_all().map_err(wrote)?;
+    flush_folder(path.parent().unwrap_or(path))
+}
+
+/// Puts the names in the folder at `path` on the disk. The folder may be a guarded one.
+fn flush_folder(path: &Path) -> Result<(), String> {
+    open_itself(
+        path,
+        FILE_ADD_FILE | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )
+    .and_then(|folder| folder.sync_all())
+    .map_err(|e| format!("writing the folder {}: {e}", path.display()))
+}
+
 /// Removes the file `file` was opened on by [`open_existing`], through that handle: it goes
 /// when the handle is closed.
 pub fn delete_open(file: &File) -> Result<(), String> {
@@ -428,6 +482,59 @@ mod tests {
         assert!(remove_plain_file(&file).unwrap());
         assert!(!file.exists());
         assert!(!remove_plain_file(&file).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nfr9_a_small_file_is_written_only_where_it_is_itself() {
+        let dir = scratch("small");
+        let file = dir.join("android.returned-size");
+        assert_eq!(read_plain_file(&file, 256).unwrap(), None);
+        write_plain_file(&file, b"a longer line\n").unwrap();
+        write_plain_file(&file, b"short\n").unwrap();
+        assert_eq!(read_plain_file(&file, 256).unwrap().unwrap(), b"short\n");
+        assert_eq!(read_plain_file(&file, 3).unwrap().unwrap(), b"sho");
+        // The folder's names reach the disk while it is guarded, and it is an error when
+        // they cannot.
+        let _guard = guard_files(&dir, &[&file]).unwrap();
+        write_plain_file(&file, b"guarded\n").unwrap();
+        assert!(flush_folder(&dir.join("nothing")).is_err());
+
+        // Another name of a file elsewhere, which its user could point anywhere.
+        let other = dir.join("other.txt");
+        fs::write(&other, b"not the service's").unwrap();
+        let linked = dir.join("linked.returned-size");
+        fs::hard_link(&other, &linked).unwrap();
+        assert!(write_plain_file(&linked, b"1").is_err());
+        assert!(read_plain_file(&linked, 256).is_err());
+        // A symbolic link, where the test may make one.
+        let symbolic = dir.join("symbolic.returned-size");
+        fs::remove_file(&linked).unwrap();
+        if std::os::windows::fs::symlink_file(&other, &symbolic).is_ok() {
+            let why = write_plain_file(&symbolic, b"1").unwrap_err();
+            assert!(why.contains("link to somewhere else"), "{why}");
+            assert!(read_plain_file(&symbolic, 256).is_err());
+        }
+        assert_eq!(fs::read(&other).unwrap(), b"not the service's");
+        // A folder on the way that leads elsewhere.
+        let junction = dir.join("junction");
+        let real = dir.join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("record"), b"kept").unwrap();
+        let made = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &real.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert!(write_plain_file(&junction.join("record"), b"1").is_err());
+        assert_eq!(fs::read(real.join("record")).unwrap(), b"kept");
+        let _ = fs::remove_dir(&junction);
         let _ = fs::remove_dir_all(&dir);
     }
 

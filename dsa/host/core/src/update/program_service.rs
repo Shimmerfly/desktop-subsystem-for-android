@@ -544,11 +544,14 @@ impl ProgramUpdates {
         )
     }
 
-    /// Tells the users that installing `version` failed, because of `detail`: in words, and
-    /// on every user's desktop.
+    /// Tells the users that installing `version` failed, because of `detail`: in words, in the
+    /// status's progress and on every user's desktop. The words come first: setting the
+    /// progress rings the watches of the status, and a watch that wakes then must read why.
+    /// Setting the words rings none of them, so set last they stayed unread until something
+    /// else changed.
     fn tell_failure(&self, version: &str, detail: &str) {
-        self.status.set_progress(ProgramPhase::Failed, version);
         self.tell(self.failure_notice(version, detail));
+        self.status.set_progress(ProgramPhase::Failed, version);
         self.status
             .notices
             .raise(UpdateAlert::failed(Subject::Program, version, detail));
@@ -1010,8 +1013,9 @@ impl ProgramUpdates {
         let version = pending.version.clone();
         let result = self.start_setup(pending);
         if let Err(error) = &result {
-            self.status.set_installing(None);
+            // Told before Android may start again, so whoever sees setup end reads why.
             self.tell_failure(&version, &error.to_string());
+            self.status.set_installing(None);
         }
         result
     }
@@ -1109,8 +1113,9 @@ impl ProgramUpdates {
         if let Err(error) = self.write_state(&state) {
             self.log(&error.to_string());
         }
-        self.status.set_installing(None);
+        // Told before Android may start again, so whoever sees setup end reads why.
         self.tell_failure(version, &detail);
+        self.status.set_installing(None);
     }
 
     /// Removes setup files no longer needed. The one setup ran from cannot be removed by
@@ -1267,6 +1272,12 @@ impl UserAndroid for WithProgramStatus {
     fn watch_tasks(&self) -> Option<TaskWatch> {
         self.android.watch_tasks()
     }
+    fn window_manager_watching(&self, watching: bool) {
+        self.android.window_manager_watching(watching)
+    }
+    fn watch_guest_idle(&self) -> Option<crate::session::GuestIdleWatch> {
+        self.android.watch_guest_idle()
+    }
     fn watch_log(&self, filter: crate::guest_log::LogFilter) -> Option<crate::guest_log::LogWatch> {
         self.android.watch_log(filter)
     }
@@ -1296,6 +1307,17 @@ impl UserAndroid for WithProgramStatus {
     }
     fn freeze_when_idle(&self, on: bool) {
         self.android.freeze_when_idle(on)
+    }
+    fn graphics_memory(
+        &self,
+    ) -> Option<std::sync::Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
+        self.android.graphics_memory()
+    }
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        self.android.graphics_memory_unavailable()
+    }
+    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
+        self.android.fixed_graphics_memory()
     }
     fn links_in_android(&self, on: bool) {
         self.android.links_in_android(on)
@@ -1355,6 +1377,19 @@ impl UserAndroid for WithProgramStatus {
     fn approve_keep_root(&self, package: &str) -> Result<(), String> {
         self.android.approve_keep_root(package)
     }
+    fn approve_owner_mode(&self) -> Result<String, String> {
+        self.android.approve_owner_mode()
+    }
+    fn approve_install_policy(&self, what: &str) -> Result<String, String> {
+        self.android.approve_install_policy(what)
+    }
+    fn set_install_policy(
+        &self,
+        policy: crate::install_policy::InstallPolicy,
+        locks: crate::install_policy::Locks,
+    ) {
+        self.android.set_install_policy(policy, locks)
+    }
     fn android_files(&self) -> Result<String, String> {
         self.android.android_files()
     }
@@ -1375,6 +1410,9 @@ impl UserAndroid for WithProgramStatus {
     }
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         self.android.ime(event)
+    }
+    fn captured(&self, event: &crate::input::CaptureInput) -> Result<(), TaskRequestError> {
+        self.android.captured(event)
     }
     fn share_clipboard(&self, on: bool) {
         self.android.share_clipboard(on)
@@ -1424,6 +1462,26 @@ impl UserAndroid for WithProgramStatus {
     }
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         UserAndroid::print_result(&*self.android, job_id, outcome)
+    }
+    fn lay_out_print_job(
+        &self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &crate::print::PrintLayout,
+    ) -> Result<(), TaskRequestError> {
+        UserAndroid::lay_out_print_job(&*self.android, job_id, layout_id, layout)
+    }
+    fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        UserAndroid::release_print_document(&*self.android, job_id, layout_id)
+    }
+    fn window_keys(&self, keys: &crate::keys::WindowKeys) -> Result<bool, TaskRequestError> {
+        UserAndroid::window_keys(&*self.android, keys)
+    }
+    fn ring_on_memory_change(&self, bell: &crate::queue::Bell) {
+        UserAndroid::ring_on_memory_change(&*self.android, bell)
+    }
+    fn device_port_listening(&self, port: u32) {
+        UserAndroid::device_port_listening(&*self.android, port)
     }
     fn backup(&self) -> Option<std::sync::Arc<crate::backup::BackupService>> {
         UserAndroid::backup(&*self.android)

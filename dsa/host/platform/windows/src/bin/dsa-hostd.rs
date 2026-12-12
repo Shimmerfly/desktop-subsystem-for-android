@@ -4,6 +4,17 @@
 //! dsa-hostd <config.json>          one VM, driven from standard input
 //! dsa-hostd serve <config.json>    the local API in the foreground, one VM per user
 //! dsa-hostd service <config.json>  the same, as a Windows service
+//! dsa-hostd disk-check <android.vhdx> [--release | --compact]
+//!                                  what the disk file of a stopped Android takes and would
+//!                                  after its free space is given back, and digests of what is
+//!                                  in use in it, without changing the file; with --release,
+//!                                  gives the free space back and checks nothing
+//!                                  else changed, which does not check that what it takes
+//!                                  for free is; with --compact, for a copy of a disk only,
+//!                                  compacts it first, saying what it takes after each
+//! dsa-hostd disk-check <copy.vhdx> --export <new file>
+//!                                  writes /data of a copy of a disk to a sparse raw image,
+//!                                  for e2fsck, dumpe2fs and e2image to check on their own
 //! dsa-hostd remove-images <folder> removes the downloaded images (the uninstaller runs it)
 //! dsa-hostd remove-updates <folder> removes the downloaded setup files (the same)
 //! dsa-hostd remove-machine-data <folder> removes the settings, logs and tmp folder (the same)
@@ -89,6 +100,7 @@ mod windows_host {
     use dsa_host_core::session::{Session, SessionState};
     use dsa_host_windows::account::current_user_sid;
     use dsa_host_windows::android_vm::AndroidVmLauncher;
+    use dsa_host_windows::disk_return::DiskCheck;
     use dsa_host_windows::guid::Guid;
     use dsa_host_windows::host_config::{expand_locations, HostConfig};
     use dsa_host_windows::hvsocket::HvSocketListener;
@@ -97,11 +109,13 @@ mod windows_host {
     use dsa_transport::Listener;
 
     const USAGE: &str = "usage: dsa-hostd [serve | service] <config.json> | \
+                         dsa-hostd disk-check <android.vhdx> [--release | --compact] | \
+                         dsa-hostd disk-check <copy.vhdx> --export <new file> | \
                          dsa-hostd remove-images <folder> | dsa-hostd remove-updates <folder> | \
                          dsa-hostd remove-machine-data <folder> | dsa-hostd remove-user-data | \
                          dsa-hostd stop-programs <folder> | dsa-hostd start-window-managers | \
                          dsa-hostd hold-service | dsa-hostd release-service [--start] | \
-                         dsa-hostd restart-service | \
+                         dsa-hostd restart-service | dsa-hostd remove-hvsocket-registrations | \
                          dsa-hostd install-image <folder> [<config.json>] | \
                          dsa-hostd check-setup <folder> [<config.json>]";
 
@@ -151,6 +165,20 @@ mod windows_host {
         match args.as_slice() {
             [mode, path] if mode == "serve" => serve_in_foreground(read_config(path)?),
             [mode, path] if mode == "service" => run_service(path.clone()),
+            [mode, path] if mode == "disk-check" => disk_check(path, DiskCheck::Look),
+            [mode, path, what] if mode == "disk-check" && what == "--release" => {
+                disk_check(path, DiskCheck::Release)
+            }
+            [mode, path, what] if mode == "disk-check" && what == "--compact" => {
+                disk_check(path, DiskCheck::Compact)
+            }
+            [mode, path, what, to] if mode == "disk-check" && what == "--export" => {
+                dsa_host_windows::disk_return::export_disk(
+                    std::path::Path::new(path),
+                    std::path::Path::new(to),
+                    &mut |line| println!("{line}"),
+                )
+            }
             [mode, path] if mode == "remove-images" => {
                 use dsa_host_windows::uninstall::{installer_folder, remove_downloaded_images};
                 remove_downloaded_images(&installer_folder(path))
@@ -180,6 +208,28 @@ mod windows_host {
                 }
                 Ok(())
             }
+            // Earlier versions registered their Hyper-V socket ports for the whole machine;
+            // each VM's own document says who may use them now.
+            [mode] if mode == "remove-hvsocket-registrations" => {
+                use dsa_host_windows::hvsocket_registration::{
+                    remove_earlier_registrations, Removal,
+                };
+                let (done, failed) = remove_earlier_registrations();
+                for removal in done {
+                    match removal {
+                        Removal::Removed(guid) => eprintln!("removed the registration of {guid}"),
+                        Removal::NotOurs(guid, name) => eprintln!(
+                            "left the registration of {guid}: another program's ({})",
+                            name.as_deref().unwrap_or("no name")
+                        ),
+                        Removal::Absent(_) => {}
+                    }
+                }
+                for why in failed {
+                    eprintln!("{why}");
+                }
+                Ok(())
+            }
             [mode] if mode == "start-window-managers" => {
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
                 let program = exe.with_file_name("dsa-wm.exe");
@@ -203,6 +253,12 @@ mod windows_host {
             [path] if path != "serve" && path != "service" => one_vm(read_config(path)?),
             _ => Err(USAGE.into()),
         }
+    }
+
+    fn disk_check(disk: &str, what: DiskCheck) -> Result<(), String> {
+        dsa_host_windows::disk_return::check_disk(std::path::Path::new(disk), what, &mut |line| {
+            println!("{line}")
+        })
     }
 
     /// The installed configuration: `dsa-hostd.json` in the data folder the installer
@@ -294,16 +350,19 @@ mod windows_host {
     /// Before setup stops the service to replace it: holds it so nothing starts it again
     /// meanwhile. The `dsa` command starts a stopped service when a client cannot reach it,
     /// and the settings app runs it every few seconds, so the old service came back the moment
-    /// setup stopped it and kept its files in use.
+    /// setup stopped it and kept its files in use. It is stopped here as well: every user's
+    /// Android shuts down first, and setup's own step gives a service half a minute before it
+    /// ends it.
     fn hold_service() -> Result<(), String> {
-        match scm::set_start_type(SERVICE, scm::StartType::Disabled) {
-            Ok(()) => Ok(()),
-            // A first installation has no service yet.
-            Err(why) => {
-                eprintln!("{why}");
-                Ok(())
-            }
+        // A first installation has no service yet.
+        if let Err(why) = scm::set_start_type(SERVICE, scm::StartType::Disabled) {
+            eprintln!("{why}");
+            return Ok(());
         }
+        if let Err(why) = scm::stop_and_wait(SERVICE, SERVICE_STOP_WAIT) {
+            eprintln!("{why}");
+        }
+        Ok(())
     }
 
     /// Once setup has put the new files in place (or, with `start`, when setup is rolled
@@ -469,6 +528,15 @@ mod windows_host {
     }
 
     fn one_vm(config: HostConfig) -> Result<(), String> {
+        // First, before anything uses COM: the VM worker process calls the graphics memory
+        // device's host in this process over COM.
+        match dsa_host_windows::com_security::admit_vm_workers() {
+            Ok(set) => eprintln!("device host access: {set}"),
+            Err(why) => eprintln!(
+                "device host access: the VM worker process may not reach this program ({why}); \
+                 Android's graphics memory device may be refused"
+            ),
+        }
         let fallback_sid = if config.user_sid.is_none() {
             Some(current_user_sid()?)
         } else {

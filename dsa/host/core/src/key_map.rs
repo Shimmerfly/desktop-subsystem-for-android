@@ -1,10 +1,12 @@
 //! Keyboard to touch mapping: a user's map, for one app, of keyboard keys and mouse buttons to
 //! touches at points of the app's window, for games that only take touch.
 //!
-//! A map holds controls of five kinds ([`ControlKind`]): a tap, a touch held while the key is
-//! down, a virtual joystick that four keys move around a centre, a swipe, and a tap repeated
-//! while the key is down. Every position and size is a fraction of the window's client area,
-//! so a control touches the same place of the window whatever its size or its monitor's scale.
+//! A map holds controls of six kinds ([`ControlKind`]): a tap, a touch held while the key is
+//! down, a virtual joystick that four keys move around a centre, a swipe, a tap repeated while
+//! the key is down, and a mouse view, which turns the mouse's own motion into a drag of a touch
+//! inside its area while a shortcut has it on. Every position and size is a fraction of the
+//! window's client area, so a control touches the same place of the window whatever its size
+//! or its monitor's scale.
 //!
 //! The service keeps the maps beside the user's other game settings
 //! ([`crate::games::GameSettings`]); the settings apps turn a map on or off, export and import
@@ -45,9 +47,23 @@ pub const MAX_INTERVAL_MS: u32 = 10_000;
 /// The time a new repeat control waits between taps.
 pub const DEFAULT_INTERVAL_MS: u32 = 100;
 
-/// How long a tap holds its touch down: long enough for a game that waits a frame or two to
-/// see the touch, short enough to read as a tap.
-pub const TAP_HOLD: Duration = Duration::from_millis(40);
+/// The radius a new mouse view gets: a large part of the window, so the drag seldom reaches
+/// its edge and presses again.
+pub const DEFAULT_VIEW_RADIUS: f32 = 0.3;
+
+/// The fewest and most touch pixels a mouse view moves its touch for each count of the mouse's
+/// own motion.
+pub const MIN_SENSITIVITY: f32 = 0.1;
+pub const MAX_SENSITIVITY: f32 = 10.0;
+
+/// The sensitivity a new mouse view gets: one touch pixel for each count, about as far as the
+/// pointer itself goes at the system's middle speed without acceleration.
+pub const DEFAULT_SENSITIVITY: f32 = 1.0;
+
+/// The most times one report of the mouse's motion lifts a mouse view's touch at its edge and
+/// presses it again at its centre. A report moves a few counts; the rest of a larger one is
+/// dropped rather than sent as a burst of presses.
+const MAX_VIEW_WRAPS: usize = 4;
 
 /// How long a swipe takes from its point to its end.
 pub const SWIPE_TIME: Duration = Duration::from_millis(150);
@@ -60,9 +76,14 @@ const SWIPE_STEPS: u32 = 6;
 /// slot whatever its ID, so a mapped touch and a real finger never take each other's place.
 pub const FIRST_POINTER_ID: u32 = 0x4b4d_0000;
 
-/// The mouse buttons a control may take, as the bits of a pointer event's buttons: secondary,
-/// middle, back and forward. The primary button stays the user's own, to click the game.
-pub const MOUSE_BUTTONS: [u32; 4] = [2, 4, 8, 16];
+/// The mouse buttons a control may take, as the bits of a pointer event's buttons: primary,
+/// secondary, middle, back and forward. The primary (left) button works its control only while
+/// the mouse view is on, when a shooting game fires with it; otherwise it stays the user's own
+/// click on the game ([`TouchMapper::mouse`]).
+pub const MOUSE_BUTTONS: [u32; 5] = [LEFT_BUTTON, 2, 4, 8, 16];
+
+/// The primary (left) mouse button, as its bit in a pointer event's buttons.
+pub const LEFT_BUTTON: u32 = 1;
 
 /// What a control does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -78,15 +99,21 @@ pub enum ControlKind {
     Swipe,
     /// The key taps the point again and again for as long as it is down.
     Repeat,
+    /// While its shortcut has it on, the mouse's own motion drags a touch inside the circle of
+    /// the radius around the point: pressed at the centre, moved by the motion times the
+    /// sensitivity, lifted at the circle's edge and pressed at the centre again. It takes no
+    /// key or mouse button, and a map holds at most one.
+    MouseView,
 }
 
 impl ControlKind {
-    pub const ALL: [ControlKind; 5] = [
+    pub const ALL: [ControlKind; 6] = [
         ControlKind::Tap,
         ControlKind::Hold,
         ControlKind::Joystick,
         ControlKind::Swipe,
         ControlKind::Repeat,
+        ControlKind::MouseView,
     ];
 
     pub fn name(self) -> &'static str {
@@ -96,6 +123,7 @@ impl ControlKind {
             ControlKind::Joystick => "joystick",
             ControlKind::Swipe => "swipe",
             ControlKind::Repeat => "repeat",
+            ControlKind::MouseView => "mouse-view",
         }
     }
 
@@ -107,6 +135,7 @@ impl ControlKind {
             types::KeyControlKind::Joystick => Some(ControlKind::Joystick),
             types::KeyControlKind::Swipe => Some(ControlKind::Swipe),
             types::KeyControlKind::Repeat => Some(ControlKind::Repeat),
+            types::KeyControlKind::MouseView => Some(ControlKind::MouseView),
         }
     }
 
@@ -117,6 +146,7 @@ impl ControlKind {
             ControlKind::Joystick => types::KeyControlKind::Joystick,
             ControlKind::Swipe => types::KeyControlKind::Swipe,
             ControlKind::Repeat => types::KeyControlKind::Repeat,
+            ControlKind::MouseView => types::KeyControlKind::MouseView,
         }) as i32
     }
 }
@@ -152,11 +182,16 @@ pub struct KeyControl {
     /// A repeat's time between taps, in milliseconds.
     #[serde(default)]
     pub interval_ms: u32,
+    /// A mouse view's touch pixels for each count of the mouse's own motion; 0 for the other
+    /// kinds.
+    #[serde(default)]
+    pub sensitivity: f32,
 }
 
 impl KeyControl {
     /// A new control of `kind` at (`x`, `y`) with no key yet, but for a joystick, which starts
-    /// on W, A, S and D, and a swipe, which starts upward.
+    /// on W, A, S and D, and a swipe, which starts upward. A mouse view takes no key; it starts
+    /// large, at the middle sensitivity.
     pub fn new(kind: ControlKind, x: f32, y: f32) -> KeyControl {
         KeyControl {
             kind,
@@ -168,10 +203,10 @@ impl KeyControl {
             mouse_button: 0,
             x: x.clamp(0.0, 1.0),
             y: y.clamp(0.0, 1.0),
-            radius: if kind == ControlKind::Joystick {
-                DEFAULT_JOYSTICK_RADIUS
-            } else {
-                DEFAULT_RADIUS
+            radius: match kind {
+                ControlKind::Joystick => DEFAULT_JOYSTICK_RADIUS,
+                ControlKind::MouseView => DEFAULT_VIEW_RADIUS,
+                _ => DEFAULT_RADIUS,
             },
             dx: 0.0,
             dy: if kind == ControlKind::Swipe {
@@ -183,6 +218,11 @@ impl KeyControl {
                 DEFAULT_INTERVAL_MS
             } else {
                 0
+            },
+            sensitivity: if kind == ControlKind::MouseView {
+                DEFAULT_SENSITIVITY
+            } else {
+                0.0
             },
         }
     }
@@ -196,12 +236,35 @@ impl KeyControl {
         triggers
     }
 
-    /// Whether the control does anything: it has a key or a mouse button.
+    /// Whether the control does anything: it has a key or a mouse button, or it is a mouse
+    /// view, which its shortcut works and which takes neither.
     pub fn is_assigned(&self) -> bool {
-        !self.triggers().is_empty()
+        self.kind == ControlKind::MouseView || !self.triggers().is_empty()
     }
 
     fn checked(&self) -> Result<(), String> {
+        if self.kind == ControlKind::MouseView {
+            if !self.keys.is_empty() || self.mouse_button != 0 {
+                return Err(
+                    "a mouse view takes no key or mouse button; its shortcut turns it on".into(),
+                );
+            }
+            if !self.sensitivity.is_finite()
+                || !(MIN_SENSITIVITY..=MAX_SENSITIVITY).contains(&self.sensitivity)
+            {
+                return Err(format!(
+                    "a mouse view's sensitivity of {} is not between {MIN_SENSITIVITY} and \
+                     {MAX_SENSITIVITY}",
+                    self.sensitivity
+                ));
+            }
+        }
+        if !self.is_assigned() {
+            return Err(format!(
+                "a {} control has no key or mouse button, so it would do nothing",
+                self.kind.name()
+            ));
+        }
         let unit = |value: f32| value.is_finite() && (0.0..=1.0).contains(&value);
         let signed_unit = |value: f32| value.is_finite() && (-1.0..=1.0).contains(&value);
         if !unit(self.x) || !unit(self.y) {
@@ -277,6 +340,7 @@ impl KeyControl {
             dx: control.dx,
             dy: control.dy,
             interval_ms: control.interval_ms,
+            sensitivity: control.sensitivity,
         })
     }
 
@@ -291,6 +355,7 @@ impl KeyControl {
             dx: self.dx,
             dy: self.dy,
             interval_ms: self.interval_ms,
+            sensitivity: self.sensitivity,
         }
     }
 }
@@ -338,8 +403,8 @@ impl KeyMap {
     }
 
     /// Checks the map, as a client sent it: an Android package name, at most
-    /// [`MAX_CONTROLS`] controls, each within the window and of a valid shape, and no key or
-    /// mouse button that works two controls.
+    /// [`MAX_CONTROLS`] controls, each with a key or mouse button, within the window and of a
+    /// valid shape, and no key or mouse button that works two controls.
     pub fn checked(self) -> Result<KeyMap, String> {
         if !crate::compositor::window_hosts::is_valid_package(&self.package_name) {
             return Err(format!(
@@ -352,6 +417,17 @@ impl KeyMap {
                 "a key map holds {MAX_CONTROLS} controls at most, not {}",
                 self.controls.len()
             ));
+        }
+        if self
+            .controls
+            .iter()
+            .filter(|control| control.kind == ControlKind::MouseView)
+            .count()
+            > 1
+        {
+            return Err(
+                "a key map holds one mouse view at most: the mouse's motion drags one touch".into(),
+            );
         }
         let mut seen: Vec<Trigger> = Vec::new();
         for control in &self.controls {
@@ -391,6 +467,13 @@ impl KeyMap {
         }
     }
 
+    /// The map's mouse view, if it has one.
+    pub fn view_control(&self) -> Option<usize> {
+        self.controls
+            .iter()
+            .position(|control| control.kind == ControlKind::MouseView)
+    }
+
     /// The control `trigger` works, if any.
     pub fn control_of(&self, trigger: Trigger) -> Option<usize> {
         self.controls
@@ -407,6 +490,8 @@ impl KeyMap {
             return map;
         };
         let wanted: Vec<u32> = match (control.kind, trigger) {
+            // A mouse view takes no key or button: its shortcut works it.
+            (ControlKind::MouseView, _) => return map,
             (ControlKind::Joystick, Trigger::Key(key)) if ARROWS.contains(&key) => ARROWS.to_vec(),
             (ControlKind::Joystick, Trigger::Key(key)) if WASD.contains(&key) => WASD.to_vec(),
             (ControlKind::Joystick, _) => return map,
@@ -453,13 +538,26 @@ impl KeyMap {
         map
     }
 
-    /// The map without the controls that cannot work (a joystick that gave up its keys), for
-    /// saving what the editor made.
-    pub fn without_broken(&self) -> KeyMap {
+    /// The map without the controls that cannot work, and how many it left out: a control
+    /// with no key or mouse button (its mark shows "?"), which would do nothing, and a joystick
+    /// that gave up its keys, and a mouse view after the first, which the mouse's one motion
+    /// cannot drag. A mouse view takes no key and is kept: its shortcut works it. What the
+    /// editor made, a map read from a file and a map read from the settings are kept this way,
+    /// so no map anyone keeps holds such a control.
+    pub fn without_broken(&self) -> (KeyMap, usize) {
         let mut map = self.clone();
-        map.controls
-            .retain(|control| control.kind != ControlKind::Joystick || control.keys.len() == 4);
-        map
+        let mut view_seen = false;
+        map.controls.retain(|control| {
+            if control.kind == ControlKind::MouseView {
+                let first = !view_seen;
+                view_seen = true;
+                return first;
+            }
+            control.is_assigned()
+                && (control.kind != ControlKind::Joystick || control.keys.len() == 4)
+        });
+        let left_out = self.controls.len() - map.controls.len();
+        (map, left_out)
     }
 }
 
@@ -515,8 +613,10 @@ pub fn export(map: &KeyMap) -> String {
     serde_json::to_string_pretty(&exported).unwrap_or_default() + "\n"
 }
 
-/// The map a file made by [`export`] holds, checked as the service checks a map.
-pub fn import(text: &str) -> Result<KeyMap, String> {
+/// The map a file made by [`export`] holds, checked as the service checks a map, and how many
+/// controls it left out because they could not work ([`KeyMap::without_broken`]): a file
+/// exported before such controls were refused may hold some.
+pub fn import(text: &str) -> Result<(KeyMap, usize), String> {
     let exported: Exported = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("this is not a DSA key map file: {e}"))?;
     if exported.format != EXPORT_FORMAT {
@@ -531,7 +631,8 @@ pub fn import(text: &str) -> Result<KeyMap, String> {
             exported.version
         ));
     }
-    exported.map.checked()
+    let (map, left_out) = exported.map.without_broken();
+    Ok((map.checked()?, left_out))
 }
 
 /// How a key or button is written on its control's mark: short, as on a key cap.
@@ -545,6 +646,7 @@ pub fn trigger_label(trigger: Trigger) -> String {
 /// How a mouse button is written on a control's mark.
 pub fn mouse_label(button: u32) -> &'static str {
     match button {
+        LEFT_BUTTON => "LMB",
         2 => "RMB",
         4 => "MMB",
         8 => "M4",
@@ -612,9 +714,18 @@ pub fn key_label(key: u32) -> String {
     name.to_string()
 }
 
-/// The label of a whole control: its key, its mouse button, a joystick's four keys, or
-/// nothing yet.
+/// The label of a whole control: its key, its mouse button, a joystick's four keys, a mouse
+/// view's shortcut (as Windows and the Linux desktops write it; [`control_label_in`] for a
+/// Mac), or nothing yet.
 pub fn control_label(control: &KeyControl) -> String {
+    control_label_in(control, ShortcutStyle::Control)
+}
+
+/// The label of a whole control on a host whose shortcuts take `style`'s modifier.
+pub fn control_label_in(control: &KeyControl, style: ShortcutStyle) -> String {
+    if control.kind == ControlKind::MouseView {
+        return MapShortcut::View.keys_in(style).into();
+    }
     if control.kind == ControlKind::Joystick {
         if control.keys == WASD {
             return "WASD".into();
@@ -646,6 +757,9 @@ pub enum MapShortcut {
     Hints,
     /// Ctrl+Shift+E: opens the editor over the game, or closes it.
     Edit,
+    /// Ctrl+Shift+M: turns the map's mouse view on or off. M for the mouse; like the others it
+    /// is a letter no game asks for with Ctrl and Shift, and no system takes.
+    View,
 }
 
 impl MapShortcut {
@@ -660,9 +774,11 @@ impl MapShortcut {
             (ShortcutStyle::Control, MapShortcut::Toggle) => "Ctrl+Shift+K",
             (ShortcutStyle::Control, MapShortcut::Hints) => "Ctrl+Shift+H",
             (ShortcutStyle::Control, MapShortcut::Edit) => "Ctrl+Shift+E",
+            (ShortcutStyle::Control, MapShortcut::View) => "Ctrl+Shift+M",
             (ShortcutStyle::Command, MapShortcut::Toggle) => "\u{21e7}\u{2318}K",
             (ShortcutStyle::Command, MapShortcut::Hints) => "\u{21e7}\u{2318}H",
             (ShortcutStyle::Command, MapShortcut::Edit) => "\u{21e7}\u{2318}E",
+            (ShortcutStyle::Command, MapShortcut::View) => "\u{21e7}\u{2318}M",
         }
     }
 }
@@ -710,6 +826,8 @@ pub fn shortcut(key: u32, ctrl: bool, shift: bool, alt: bool, meta: bool) -> Opt
         Some(MapShortcut::Hints)
     } else if Some(key) == letter('e') {
         Some(MapShortcut::Edit)
+    } else if Some(key) == letter('m') {
+        Some(MapShortcut::View)
     } else {
         None
     }
@@ -732,7 +850,7 @@ pub struct Touch {
     pub y: f32,
 }
 
-/// A touch to send later: a tap's lift, a swipe's moves and lift.
+/// A touch to send later: a swipe's moves and lift.
 #[derive(Debug, Clone, Copy)]
 struct Pending {
     at: Instant,
@@ -753,6 +871,8 @@ pub enum MapEnd {
     EditorOpened,
     /// The window is closing: nothing is left to lift its touches later.
     WindowClosed,
+    /// The window was minimized: the user left the game, and its keys go elsewhere.
+    Minimized,
     /// The mapped mouse buttons were released where the window does not hear it: another
     /// window took the mouse from it. Only the controls the mouse works end.
     MouseLost,
@@ -774,10 +894,16 @@ enum Held {
 /// [`TouchMapper::next_due`] for the touches that come later. A key the mapper takes never
 /// reaches the app as a key: neither its press, its repeats nor its release.
 ///
-/// Every touch the mapper puts down is lifted exactly once: by its own key's release, by its
-/// own time (a tap, a swipe), or by an event that ends the map's touches ([`MapEnd`], a new
-/// map, the map turned off, a text field taking the focus). After such an event a key still
-/// held works nothing until it is pressed again, since its release may never come.
+/// Every touch the mapper puts down is lifted exactly once: by its own key's release, at once
+/// (a tap, each of a repeat's taps), by its own time (a swipe), or by an event that ends the
+/// map's touches ([`MapEnd`], a new map, the map turned off, a text field taking the focus).
+/// After such an event a key still held works nothing until it is pressed again, since its
+/// release may never come.
+///
+/// A tap's press and lift, and a joystick's press and first move, go out together. The guest
+/// holds a contact's later events back until the app has had its press in a frame of its
+/// own, so a game that reads its touches once a frame sees the press; a fixed wait here would
+/// be either too short for a slow frame or a delay on every tap for a fast one.
 #[derive(Debug, Clone)]
 pub struct TouchMapper {
     map: KeyMap,
@@ -796,6 +922,9 @@ pub struct TouchMapper {
     /// The pointers that are down, by control index.
     touching: Vec<Option<(f32, f32)>>,
     pending: Vec<Pending>,
+    /// Whether the mouse view is on: its shortcut turned it on, and nothing ended the map's
+    /// touches since.
+    view_on: bool,
 }
 
 impl TouchMapper {
@@ -805,6 +934,7 @@ impl TouchMapper {
             map,
             size: (0.0, 0.0),
             text_field: false,
+            view_on: false,
             down: Vec::new(),
             released_unseen: Vec::new(),
             held: vec![None; count],
@@ -892,21 +1022,13 @@ impl TouchMapper {
         }
     }
 
-    /// A tap at control `index`'s point: down now, up after [`TAP_HOLD`] (or `hold` when that
-    /// is shorter).
-    fn tap(&mut self, index: usize, now: Instant, hold: Duration, out: &mut Vec<Touch>) {
+    /// A tap at control `index`'s point: down and up together. The guest puts the lift in a
+    /// later frame of the app than the press.
+    fn tap(&mut self, index: usize, out: &mut Vec<Touch>) {
         self.lift_now(index, out);
         let point = self.point(index);
         out.push(self.touch(index, TouchPhase::Down, point));
-        self.pending.push(Pending {
-            at: now + hold,
-            touch: Touch {
-                pointer_id: Self::pointer(index),
-                phase: TouchPhase::Up,
-                x: point.0,
-                y: point.1,
-            },
-        });
+        out.push(self.touch(index, TouchPhase::Up, point));
     }
 
     fn swipe(&mut self, index: usize, now: Instant, out: &mut Vec<Touch>) {
@@ -1009,7 +1131,7 @@ impl TouchMapper {
         self.down.push(trigger);
         let mut out = Vec::new();
         match self.map.controls[index].kind {
-            ControlKind::Tap => self.tap(index, now, TAP_HOLD, &mut out),
+            ControlKind::Tap => self.tap(index, &mut out),
             ControlKind::Hold => {
                 self.lift_now(index, &mut out);
                 let point = self.point(index);
@@ -1022,7 +1144,7 @@ impl TouchMapper {
             ControlKind::Swipe => self.swipe(index, now, &mut out),
             ControlKind::Repeat => {
                 let interval = self.interval(index);
-                self.tap(index, now, TAP_HOLD.min(interval / 2), &mut out);
+                self.tap(index, &mut out);
                 self.held[index] = Some(Held::Repeating {
                     next: now + interval,
                 });
@@ -1041,8 +1163,148 @@ impl TouchMapper {
                     y: point.1,
                 });
             }
+            // No key works a mouse view; its shortcut and the mouse's motion do.
+            ControlKind::MouseView => {}
         }
         Some(out)
+    }
+
+    /// A mouse button went down (`down`) or up, as [`TouchMapper::press`] takes a key.
+    /// `view_has_mouse` says whether the window's pointer is locked for the mouse view now
+    /// ([`crate::pointer_lock::PointerLock::view_has_mouse`]). The left button presses its
+    /// control only then: with the mouse view off, or while an app of the window holds pointer
+    /// capture, a left press is the app's (`None`), as a click or as the captured mouse's
+    /// button, and so is its release.
+    pub fn mouse(
+        &mut self,
+        button: u32,
+        down: bool,
+        view_has_mouse: bool,
+        now: Instant,
+    ) -> Option<Vec<Touch>> {
+        let trigger = Trigger::Mouse(button);
+        if button == LEFT_BUTTON && down && !(self.view_on && view_has_mouse) {
+            // A release the map still waited for after its control let go is not the map's
+            // once the button is the app's again: the app hears this press, and its release.
+            self.released_unseen.retain(|known| *known != trigger);
+            return None;
+        }
+        self.press(trigger, down, now)
+    }
+
+    /// The left button's control lets go while the button may still be down: the mouse view
+    /// turned off, or an app took the mouse from it. Its touch lifts as if the button came up,
+    /// and the button's release, if it comes, is still the map's.
+    fn left_let_go(&mut self, out: &mut Vec<Touch>) {
+        let trigger = Trigger::Mouse(LEFT_BUTTON);
+        if !self.down.contains(&trigger) {
+            return;
+        }
+        self.down.retain(|known| *known != trigger);
+        if let Some(index) = self.map.control_of(trigger) {
+            self.released(index, Instant::now(), out);
+        }
+        if !self.released_unseen.contains(&trigger) {
+            self.released_unseen.push(trigger);
+        }
+    }
+
+    /// Whether the mouse view is on.
+    pub fn view_on(&self) -> bool {
+        self.view_on
+    }
+
+    /// Turns the mouse view on or off, as its shortcut does: the touches to send now. It turns
+    /// on only while the map is active and has a mouse view; off lifts its touch.
+    pub fn set_view(&mut self, on: bool) -> Vec<Touch> {
+        let mut out = Vec::new();
+        if on {
+            self.view_on = self.active() && self.map.view_control().is_some();
+        } else {
+            self.view_on = false;
+            self.view_lost(&mut out);
+            self.left_let_go(&mut out);
+        }
+        out
+    }
+
+    /// The mouse view lost the mouse's motion for a while (an app of the window took pointer
+    /// capture): its touch lifts, and the next motion presses it again at the centre. It stays
+    /// on. The left button's control lets go too: the button is the app's while it holds the
+    /// mouse.
+    pub fn view_paused(&mut self) -> Vec<Touch> {
+        let mut out = Vec::new();
+        self.view_lost(&mut out);
+        self.left_let_go(&mut out);
+        out
+    }
+
+    fn view_lost(&mut self, out: &mut Vec<Touch>) {
+        if let Some(index) = self.map.view_control() {
+            self.lift_now(index, out);
+        }
+    }
+
+    /// The mouse moved by (`dx`, `dy`) of its own counts while the mouse view has its motion:
+    /// the touches that drag the view's touch by the motion times its sensitivity. The first
+    /// motion presses at the area's centre. A motion that would leave the area (its circle,
+    /// within the window) moves the touch to the edge, lifts it there, presses again at the
+    /// centre and goes on with the rest of the motion from there.
+    pub fn view_motion(&mut self, dx: f32, dy: f32) -> Vec<Touch> {
+        let mut out = Vec::new();
+        let Some(index) = self.map.view_control() else {
+            return out;
+        };
+        if !self.view_on || !self.active() || self.size.0 <= 0.0 || self.size.1 <= 0.0 {
+            return out;
+        }
+        if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+            return out;
+        }
+        let sensitivity = self.map.controls[index]
+            .sensitivity
+            .clamp(MIN_SENSITIVITY, MAX_SENSITIVITY);
+        let centre = self.point(index);
+        let radius = self.map.controls[index]
+            .radius
+            .clamp(MIN_RADIUS, MAX_RADIUS)
+            * self.size.0.min(self.size.1);
+        let mut motion = (dx * sensitivity, dy * sensitivity);
+        let mut from = match self.touching[index] {
+            Some(at) => at,
+            None => {
+                out.push(self.touch(index, TouchPhase::Down, centre));
+                centre
+            }
+        };
+        for _ in 0..=MAX_VIEW_WRAPS {
+            let to = (from.0 + motion.0, from.1 + motion.1);
+            match view_exit(centre, radius, self.size, from, to) {
+                None => {
+                    out.push(self.touch(index, TouchPhase::Move, to));
+                    return out;
+                }
+                // At the centre and still no room this way (a centre on the window's edge):
+                // nothing to drag toward.
+                Some(part) if part <= 0.0 && from == centre => return out,
+                Some(part) => {
+                    let edge = (from.0 + motion.0 * part, from.1 + motion.1 * part);
+                    if edge != from {
+                        out.push(self.touch(index, TouchPhase::Move, edge));
+                    }
+                    out.push(self.touch(index, TouchPhase::Up, edge));
+                    out.push(self.touch(index, TouchPhase::Down, centre));
+                    motion = (motion.0 * (1.0 - part), motion.1 * (1.0 - part));
+                    from = centre;
+                    if motion.0.abs() < f32::EPSILON && motion.1.abs() < f32::EPSILON {
+                        return out;
+                    }
+                }
+            }
+        }
+        // The rest of a motion far larger than the area is dropped: the touch waits at the
+        // centre for the next.
+        out
     }
 
     fn interval(&self, index: usize) -> Duration {
@@ -1055,14 +1317,14 @@ impl TouchMapper {
 
     fn released(&mut self, index: usize, _now: Instant, out: &mut Vec<Touch>) {
         match self.map.controls[index].kind {
-            // A tap and a swipe finish on their own.
-            ControlKind::Tap | ControlKind::Swipe => {}
+            // A tap and a swipe finish on their own; no key works a mouse view.
+            ControlKind::Tap | ControlKind::Swipe | ControlKind::MouseView => {}
             ControlKind::Hold => {
                 self.held[index] = None;
                 self.lift_now(index, out);
             }
             ControlKind::Repeat => {
-                // The last tap lifts on time; no new one starts.
+                // The last tap has lifted; no new one starts.
                 self.held[index] = None;
             }
             ControlKind::Joystick => {
@@ -1085,7 +1347,7 @@ impl TouchMapper {
         }
     }
 
-    /// The touches that are due by `now`: a tap's lift, a swipe's steps, a repeat's next tap.
+    /// The touches that are due by `now`: a swipe's steps, a repeat's next tap.
     pub fn tick(&mut self, now: Instant) -> Vec<Touch> {
         let mut out = Vec::new();
         self.pending.sort_by_key(|pending| pending.at);
@@ -1104,7 +1366,7 @@ impl TouchMapper {
             if let Some(Held::Repeating { next }) = self.held[index] {
                 if next <= now {
                     let interval = self.interval(index);
-                    self.tap(index, now, TAP_HOLD.min(interval / 2), &mut out);
+                    self.tap(index, &mut out);
                     // A late tick does not make up the taps it missed.
                     let base = now
                         .checked_sub(interval)
@@ -1129,17 +1391,20 @@ impl TouchMapper {
     }
 
     /// Ends the map's touches for `why`: the touches to send now. Every event but
-    /// [`MapEnd::MouseLost`] lifts every touch, drops what was still to come (a tap's lift, a
-    /// swipe's steps, a repeat's taps) and lets go of every key and button the mapper holds:
+    /// [`MapEnd::MouseLost`] lifts every touch, drops what was still to come (a swipe's steps,
+    /// a repeat's taps), turns the mouse view off and lets go of every key and button the
+    /// mapper holds:
     /// their releases, if they come, are still the mapper's, but a key works nothing again
     /// until it is pressed again. [`MapEnd::MouseLost`] does that for the mouse buttons alone,
-    /// whose releases will not come.
+    /// whose releases will not come; it leaves the mouse view, which is the mouse's motion and
+    /// not a button, as it is (a window lets go of the mouse after each mapped button too).
     pub fn end(&mut self, why: MapEnd) -> Vec<Touch> {
         match why {
             MapEnd::FocusLost
             | MapEnd::SystemLoop
             | MapEnd::EditorOpened
-            | MapEnd::WindowClosed => self.release_all(),
+            | MapEnd::WindowClosed
+            | MapEnd::Minimized => self.release_all(),
             MapEnd::MouseLost => {
                 let mut out = Vec::new();
                 let buttons: Vec<Trigger> = self
@@ -1163,9 +1428,10 @@ impl TouchMapper {
         }
     }
 
-    /// Lifts every touch at once and lets go of every key it holds.
+    /// Lifts every touch at once, turns the mouse view off and lets go of every key it holds.
     fn release_all(&mut self) -> Vec<Touch> {
         let mut out = Vec::new();
+        self.view_on = false;
         self.pending.clear();
         for index in 0..self.touching.len() {
             self.held[index] = None;
@@ -1197,6 +1463,50 @@ impl TouchMapper {
             .iter()
             .any(|trigger| matches!(trigger, Trigger::Mouse(_)))
     }
+}
+
+/// How far along the way from `from` to `to` (0 to 1) a mouse view's touch leaves its area:
+/// the circle of `radius` around `centre`, within a window of `size`. `None` when `to` is still
+/// inside; 0 when `from` already is not (the window became smaller under the touch).
+fn view_exit(
+    centre: (f32, f32),
+    radius: f32,
+    size: (f32, f32),
+    from: (f32, f32),
+    to: (f32, f32),
+) -> Option<f32> {
+    let inside = |(x, y): (f32, f32)| {
+        let (ox, oy) = (x - centre.0, y - centre.1);
+        ox * ox + oy * oy <= radius * radius
+            && (0.0..=size.0).contains(&x)
+            && (0.0..=size.1).contains(&y)
+    };
+    if !inside(from) {
+        return Some(0.0);
+    }
+    if inside(to) {
+        return None;
+    }
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    // The circle: |from - centre + t d| = radius, at the root past `from`.
+    let (ox, oy) = (from.0 - centre.0, from.1 - centre.1);
+    let a = dx * dx + dy * dy;
+    let b = 2.0 * (ox * dx + oy * dy);
+    let c = ox * ox + oy * oy - radius * radius;
+    let mut part: f32 = 1.0;
+    if a > 0.0 {
+        let root = ((-b + (b * b - 4.0 * a * c).max(0.0).sqrt()) / (2.0 * a)).clamp(0.0, 1.0);
+        part = part.min(root);
+    }
+    // The window's sides.
+    for (start, step, end) in [(from.0, dx, size.0), (from.1, dy, size.1)] {
+        if step > 0.0 && start + step > end {
+            part = part.min((end - start) / step);
+        } else if step < 0.0 && start + step < 0.0 {
+            part = part.min(-start / step);
+        }
+    }
+    Some(part.clamp(0.0, 1.0))
 }
 
 /// The part of a control the pointer is on, in the editor.
@@ -1239,10 +1549,17 @@ pub fn editor_hit(
             return Some((index, EditorPart::Edge));
         }
     }
-    for (index, control) in map.controls.iter().enumerate().rev() {
-        let radius = control.radius * smaller;
-        if distance(control.x * size.0, control.y * size.1) < radius {
-            return Some((index, EditorPart::Body));
+    // A mouse view's area is large and lies under the controls inside it: their bodies come
+    // first.
+    for views in [false, true] {
+        for (index, control) in map.controls.iter().enumerate().rev() {
+            if (control.kind == ControlKind::MouseView) != views {
+                continue;
+            }
+            let radius = control.radius * smaller;
+            if distance(control.x * size.0, control.y * size.1) < radius {
+                return Some((index, EditorPart::Body));
+            }
         }
     }
     None
@@ -1291,6 +1608,34 @@ pub fn editor_drag(
 
 /// The intervals the editor offers a repeat control, in milliseconds.
 pub const REPEAT_CHOICES: [u32; 4] = [50, 100, 200, 500];
+
+/// The sensitivities the editor offers a mouse view, in hundredths (100 is one touch pixel for
+/// each count of the mouse).
+pub const SENSITIVITY_CHOICES: [u32; 6] = [25, 50, 100, 150, 200, 400];
+
+/// A sensitivity in hundredths as the control keeps it.
+pub fn sensitivity_of(hundredths: u32) -> f32 {
+    (hundredths as f32 / 100.0).clamp(MIN_SENSITIVITY, MAX_SENSITIVITY)
+}
+
+/// A control's sensitivity in hundredths, as the editor's choices name it.
+pub fn sensitivity_hundredths(sensitivity: f32) -> u32 {
+    (sensitivity * 100.0).round().max(0.0) as u32
+}
+
+/// How a sensitivity is written beside its control: "x1.5", with no needless zeros.
+pub fn sensitivity_label(sensitivity: f32) -> String {
+    let hundredths = sensitivity_hundredths(sensitivity);
+    let whole = hundredths / 100;
+    let part = hundredths % 100;
+    if part == 0 {
+        format!("\u{d7}{whole}")
+    } else if part % 10 == 0 {
+        format!("\u{d7}{whole}.{}", part / 10)
+    } else {
+        format!("\u{d7}{whole}.{part:02}")
+    }
+}
 
 /// One control as the window draws it over the game: where, how large, and its label, in the
 /// window's client pixels.
@@ -1404,10 +1749,18 @@ impl KeyMapEditor {
         self.drag.is_some()
     }
 
-    /// Adds a control of `kind` at `point` and selects it; false when the map is full.
+    /// Adds a control of `kind` at `point` and selects it; false when the map is full, or when
+    /// it is a second mouse view (the existing one is selected instead).
     pub fn add(&mut self, kind: ControlKind, point: (f32, f32), size: (f32, f32)) -> bool {
         if self.map.controls.len() >= MAX_CONTROLS || size.0 <= 0.0 || size.1 <= 0.0 {
             return false;
+        }
+        if kind == ControlKind::MouseView {
+            if let Some(index) = self.map.view_control() {
+                self.selected = Some(index);
+                self.drag = None;
+                return false;
+            }
         }
         let mut control = KeyControl::new(kind, point.0 / size.0, point.1 / size.1);
         // A swipe keeps its end inside the window.
@@ -1442,6 +1795,15 @@ impl KeyMapEditor {
         }
     }
 
+    /// A mouse view's sensitivity, in hundredths ([`SENSITIVITY_CHOICES`]).
+    pub fn set_sensitivity(&mut self, index: usize, hundredths: u32) {
+        if let Some(control) = self.map.controls.get_mut(index) {
+            if control.kind == ControlKind::MouseView {
+                control.sensitivity = sensitivity_of(hundredths);
+            }
+        }
+    }
+
     /// Gives the selected control `trigger`; false when none is selected.
     pub fn assign(&mut self, trigger: Trigger) -> bool {
         let Some(index) = self.selected else {
@@ -1468,8 +1830,9 @@ impl KeyMapEditor {
         EditorKey::Changed
     }
 
-    /// What the editor made, to keep: the map without a joystick that gave up its keys.
-    pub fn finished(&self) -> KeyMap {
+    /// What the editor made, to keep, and how many controls it left out: the map without the
+    /// controls that cannot work ([`KeyMap::without_broken`]).
+    pub fn finished(&self) -> (KeyMap, usize) {
         self.map.without_broken()
     }
 }
@@ -1508,7 +1871,8 @@ mod tests {
         assert_eq!(editor.key(keycode::FORWARD_DEL), EditorKey::Changed);
         assert_eq!(editor.map.controls.len(), 1);
         assert_eq!(editor.key(keycode::ESCAPE), EditorKey::Close);
-        let kept = editor.finished();
+        let (kept, left_out) = editor.finished();
+        assert_eq!(left_out, 0);
         assert!(kept.clone().checked().is_ok());
         assert_eq!(kept.controls[0].kind, ControlKind::Joystick);
         // The marks follow the frame.
@@ -1573,25 +1937,38 @@ mod tests {
     fn fr44_a_tap_key_sends_one_touch_down_and_up_at_its_point() {
         let mut mapper = mapper();
         let now = Instant::now();
-        let down = mapper.press(Trigger::Key(SPACE), true, now).unwrap();
-        assert_eq!(
-            down,
-            vec![Touch {
-                pointer_id: FIRST_POINTER_ID,
-                phase: TouchPhase::Down,
-                x: 900.0,
-                y: 400.0
-            }]
-        );
+        let tapped = mapper.press(Trigger::Key(SPACE), true, now).unwrap();
+        let at = |phase| Touch {
+            pointer_id: FIRST_POINTER_ID,
+            phase,
+            x: 900.0,
+            y: 400.0,
+        };
+        assert_eq!(tapped, vec![at(TouchPhase::Down), at(TouchPhase::Up)]);
         // Its repeats and its release are the mapper's and send nothing more.
         assert_eq!(mapper.press(Trigger::Key(SPACE), true, now), Some(vec![]));
         assert_eq!(mapper.press(Trigger::Key(SPACE), false, now), Some(vec![]));
-        assert_eq!(mapper.next_due(), Some(now + TAP_HOLD));
-        let up = mapper.tick(now + TAP_HOLD);
-        assert_eq!(up.len(), 1);
-        assert_eq!(up[0].phase, TouchPhase::Up);
-        assert_eq!((up[0].x, up[0].y), (900.0, 400.0));
-        assert_eq!(mapper.next_due(), None);
+        assert!(!mapper.touching());
+    }
+
+    #[test]
+    fn fr44_a_tap_sends_its_press_and_its_lift_together_with_no_timer() {
+        // The host waits for nothing: the guest puts the lift in a later frame of the app.
+        let mut mapper = mapper();
+        let now = Instant::now();
+        let tapped = mapper.press(Trigger::Key(SPACE), true, now).unwrap();
+        let phases: Vec<TouchPhase> = tapped.iter().map(|touch| touch.phase).collect();
+        assert_eq!(phases, vec![TouchPhase::Down, TouchPhase::Up]);
+        assert_eq!(mapper.next_due(), None, "no lift is left for a timer");
+        // A repeat's every tap is a press and a lift together too.
+        let first = mapper.press(Trigger::Key(key('r')), true, now).unwrap();
+        let phases: Vec<TouchPhase> = first.iter().map(|touch| touch.phase).collect();
+        assert_eq!(phases, vec![TouchPhase::Down, TouchPhase::Up]);
+        assert_eq!(mapper.next_due(), Some(now + Duration::from_millis(100)));
+        let next = mapper.tick(now + Duration::from_millis(100));
+        let phases: Vec<TouchPhase> = next.iter().map(|touch| touch.phase).collect();
+        assert_eq!(phases, vec![TouchPhase::Down, TouchPhase::Up]);
+        assert!(!mapper.touching());
     }
 
     #[test]
@@ -1687,7 +2064,6 @@ mod tests {
             assert!((touch.x / width - 0.9).abs() < 1e-6);
             assert!((touch.y / height - 0.8).abs() < 1e-6);
             mapper.press(Trigger::Key(SPACE), false, now);
-            mapper.tick(now + TAP_HOLD);
         }
     }
 
@@ -1779,7 +2155,7 @@ mod tests {
     }
 
     /// The mapper with a hold on F, the WASD joystick, a repeat on R and a swipe on Q down,
-    /// and a tap on Space whose lift is still to come.
+    /// and a tap on Space.
     fn everything_held(mapper: &mut TouchMapper, sink: &mut Sink, now: Instant) {
         for trigger in [
             Trigger::Key(key('f')),
@@ -1908,13 +2284,13 @@ mod tests {
     }
 
     #[test]
-    fn fr44_a_tap_lifted_by_an_ending_event_is_not_lifted_again_by_its_time() {
+    fn fr44_a_tap_is_lifted_once_whatever_ends_the_map_after_it() {
         let mut mapper = mapper();
         let mut sink = Sink::default();
         let now = Instant::now();
         sink.take(&mapper.press(Trigger::Key(SPACE), true, now).unwrap());
         sink.take(&mapper.end(MapEnd::FocusLost));
-        sink.take(&mapper.tick(now + TAP_HOLD * 2));
+        sink.take(&mapper.tick(now + Duration::from_secs(1)));
         sink.all_lifted();
         assert_eq!(sink.downs, 1);
     }
@@ -1936,12 +2312,34 @@ mod tests {
         let map = game_map();
         let text = export(&map);
         assert!(text.contains("\"format\": \"dsa-key-map\""));
-        assert_eq!(import(&text).unwrap(), map);
+        assert_eq!(import(&text).unwrap(), (map.clone(), 0));
         assert!(import("{}").is_err());
         assert!(import(&text.replace("dsa-key-map", "something-else")).is_err());
         assert!(import(&text.replace("\"version\": 1", "\"version\": 9")).is_err());
         // It survives the local API as well.
         assert_eq!(KeyMap::from_wire(&map.to_wire()), map);
+    }
+
+    #[test]
+    fn fr44_a_control_without_a_key_is_never_kept() {
+        let mut map = game_map();
+        map.controls
+            .push(KeyControl::new(ControlKind::Hold, 0.3, 0.3));
+        // Sent as it is, the map is refused.
+        assert!(map.clone().checked().is_err());
+        // A file that holds one imports without it, and says how many it left out.
+        let (imported, left_out) = import(&export(&map)).unwrap();
+        assert_eq!(left_out, 1);
+        assert_eq!(imported, game_map());
+        // The editor leaves it out of what it keeps.
+        let mut editor = KeyMapEditor::new(game_map());
+        assert!(editor.add(ControlKind::Tap, (300.0, 150.0), (1000.0, 500.0)));
+        let (kept, left_out) = editor.finished();
+        assert_eq!((kept, left_out), (game_map(), 1));
+        // A joystick that gave up its keys is not kept either.
+        let mut broken = game_map();
+        broken.controls[1].keys.clear();
+        assert_eq!(broken.without_broken().1, 1);
     }
 
     #[test]
@@ -1953,9 +2351,14 @@ mod tests {
         let mut outside = game_map();
         outside.controls[0].x = 1.5;
         assert!(outside.checked().is_err());
+        // The left button may work a control (while the mouse view is on); a bit that is no
+        // button a control takes may not.
         let mut left_button = game_map();
-        left_button.controls[5].mouse_button = 1;
-        assert!(left_button.checked().is_err());
+        left_button.controls[5].mouse_button = LEFT_BUTTON;
+        assert!(left_button.checked().is_ok());
+        let mut not_a_button = game_map();
+        not_a_button.controls[5].mouse_button = 32;
+        assert!(not_a_button.checked().is_err());
         let mut short_joystick = game_map();
         short_joystick.controls[1].keys.pop();
         assert!(short_joystick.checked().is_err());
@@ -1976,13 +2379,17 @@ mod tests {
         let moved = map.assigned(2, Trigger::Key(SPACE));
         assert_eq!(moved.controls[2].keys, vec![SPACE]);
         assert!(moved.controls[0].keys.is_empty());
-        assert!(moved.clone().checked().is_ok());
+        // The tap, left with no key, is not kept.
+        assert!(moved.clone().checked().is_err());
+        let (kept, left_out) = moved.without_broken();
+        assert_eq!(left_out, 1);
+        assert!(kept.checked().is_ok());
         // An arrow makes the joystick the arrows; S on a tap takes the joystick's WASD away.
         let arrows = map.assigned(1, Trigger::Key(keycode::DPAD_LEFT));
         assert_eq!(arrows.controls[1].keys, ARROWS.to_vec());
         let broken = map.assigned(0, Trigger::Key(key('s')));
         assert!(broken.controls[1].keys.is_empty());
-        assert_eq!(broken.without_broken().controls.len(), 5);
+        assert_eq!(broken.without_broken().0.controls.len(), 5);
         // A mouse button replaces a key.
         let mouse = map.assigned(0, Trigger::Mouse(4));
         assert_eq!(mouse.controls[0].mouse_button, 4);
@@ -2089,6 +2496,264 @@ mod tests {
         assert!((pointed.dx - 0.2).abs() < 1e-6 && pointed.dy.abs() < 1e-6);
     }
 
+    /// A map with a tap on Space and a mouse view in the middle of a 1000 x 500 window, its
+    /// circle 100 px across from its centre.
+    fn view_map(sensitivity: f32) -> KeyMap {
+        KeyMap {
+            package_name: "com.example.game".into(),
+            on: true,
+            controls: vec![
+                tap_at(0.9, 0.8, SPACE),
+                KeyControl {
+                    radius: 0.2,
+                    sensitivity,
+                    ..KeyControl::new(ControlKind::MouseView, 0.5, 0.5)
+                },
+            ],
+        }
+    }
+
+    fn view_mapper(sensitivity: f32) -> TouchMapper {
+        let mut mapper = TouchMapper::new(view_map(sensitivity));
+        mapper.set_size(1000.0, 500.0);
+        mapper
+    }
+
+    fn near(touch: &Touch, phase: TouchPhase, x: f32, y: f32) -> bool {
+        touch.pointer_id == FIRST_POINTER_ID + 1
+            && touch.phase == phase
+            && (touch.x - x).abs() < 0.05
+            && (touch.y - y).abs() < 0.05
+    }
+
+    #[test]
+    fn fr44_mouse_view_drags_a_touch_in_its_area() {
+        let mut mapper = view_mapper(1.0);
+        let mut sink = Sink::default();
+        // Off until its shortcut turns it on: the mouse's motion does nothing.
+        assert!(mapper.view_motion(10.0, 0.0).is_empty());
+        assert!(mapper.set_view(true).is_empty());
+        assert!(mapper.view_on());
+        // The first motion presses at the centre and moves by it.
+        let first = mapper.view_motion(10.0, 0.0);
+        sink.take(&first);
+        assert_eq!(first.len(), 2);
+        assert!(near(&first[0], TouchPhase::Down, 500.0, 250.0));
+        assert!(near(&first[1], TouchPhase::Move, 510.0, 250.0));
+        // The next moves on from there, holding the touch down.
+        let next = mapper.view_motion(30.0, -40.0);
+        sink.take(&next);
+        assert_eq!(next.len(), 1);
+        assert!(near(&next[0], TouchPhase::Move, 540.0, 210.0));
+        // A motion past the circle's edge lifts at the edge, presses at the centre again and
+        // goes on there with the rest of the motion.
+        let edge_x = 500.0 + (100.0_f32 * 100.0 - 40.0 * 40.0).sqrt();
+        let wrapped = mapper.view_motion(100.0, 0.0);
+        sink.take(&wrapped);
+        assert_eq!(wrapped.len(), 4, "{wrapped:?}");
+        assert!(near(&wrapped[0], TouchPhase::Move, edge_x, 210.0));
+        assert!(near(&wrapped[1], TouchPhase::Up, edge_x, 210.0));
+        assert!(near(&wrapped[2], TouchPhase::Down, 500.0, 250.0));
+        let rest = 100.0 - (edge_x - 540.0);
+        assert!(near(&wrapped[3], TouchPhase::Move, 500.0 + rest, 250.0));
+        // Turning it off lifts the touch once.
+        sink.take(&mapper.set_view(false));
+        sink.all_lifted();
+        assert!(mapper.view_motion(5.0, 5.0).is_empty());
+        // The sensitivity scales the motion.
+        let mut doubled = view_mapper(2.0);
+        doubled.set_view(true);
+        let moved = doubled.view_motion(10.0, -5.0);
+        assert!(near(&moved[1], TouchPhase::Move, 520.0, 240.0));
+        let mut halved = view_mapper(0.5);
+        halved.set_view(true);
+        let moved = halved.view_motion(10.0, -5.0);
+        assert!(near(&moved[1], TouchPhase::Move, 505.0, 247.5));
+    }
+
+    #[test]
+    fn fr44_a_mouse_view_never_drags_its_touch_out_of_the_window() {
+        let mut map = view_map(1.0);
+        // A circle that reaches past the window's right side.
+        map.controls[1].x = 0.95;
+        let mut mapper = TouchMapper::new(map);
+        mapper.set_size(1000.0, 500.0);
+        let mut sink = Sink::default();
+        mapper.set_view(true);
+        let moved = mapper.view_motion(80.0, 0.0);
+        sink.take(&moved);
+        assert!(near(&moved[1], TouchPhase::Move, 1000.0, 250.0));
+        assert!(near(&moved[2], TouchPhase::Up, 1000.0, 250.0));
+        assert!(near(&moved[3], TouchPhase::Down, 950.0, 250.0));
+        assert!(moved.iter().all(|touch| touch.x <= 1000.0));
+        // A motion far larger than the area presses again a few times at most, and waits at
+        // the centre.
+        let huge = mapper.view_motion(100_000.0, 0.0);
+        sink.take(&huge);
+        let presses = huge
+            .iter()
+            .filter(|touch| touch.phase == TouchPhase::Down)
+            .count();
+        assert!(presses <= MAX_VIEW_WRAPS + 1);
+        sink.take(&mapper.set_view(false));
+        sink.all_lifted();
+    }
+
+    #[test]
+    fn fr44_the_mouse_view_turns_on_only_with_the_map_and_off_with_every_end() {
+        // A map that is off, or that has no mouse view, turns nothing on.
+        let mut off = TouchMapper::new(KeyMap {
+            on: false,
+            ..view_map(1.0)
+        });
+        off.set_size(1000.0, 500.0);
+        off.set_view(true);
+        assert!(!off.view_on());
+        let mut none = mapper();
+        none.set_view(true);
+        assert!(!none.view_on());
+        for why in [
+            MapEnd::FocusLost,
+            MapEnd::SystemLoop,
+            MapEnd::EditorOpened,
+            MapEnd::WindowClosed,
+            MapEnd::Minimized,
+        ] {
+            let mut mapper = view_mapper(1.0);
+            let mut sink = Sink::default();
+            mapper.set_view(true);
+            sink.take(&mapper.view_motion(3.0, 3.0));
+            sink.take(&mapper.end(why));
+            sink.all_lifted();
+            assert!(!mapper.view_on(), "{why:?}");
+            assert!(mapper.view_motion(3.0, 3.0).is_empty(), "{why:?}");
+        }
+        // The mouse letting go of a mapped button leaves the mouse view on.
+        let mut mapper = view_mapper(1.0);
+        mapper.set_view(true);
+        mapper.view_motion(3.0, 3.0);
+        assert!(mapper.end(MapEnd::MouseLost).is_empty());
+        assert!(mapper.view_on());
+        // A text field, the map turned off and a new map turn it off too.
+        let ends: [fn(&mut TouchMapper) -> Vec<Touch>; 3] = [
+            |mapper| mapper.set_text_field(true),
+            |mapper| mapper.set_on(false),
+            |mapper| mapper.set_map(view_map(1.0)),
+        ];
+        for end in ends {
+            let mut mapper = view_mapper(1.0);
+            let mut sink = Sink::default();
+            mapper.set_view(true);
+            sink.take(&mapper.view_motion(3.0, 3.0));
+            sink.take(&end(&mut mapper));
+            sink.all_lifted();
+            assert!(!mapper.view_on());
+        }
+    }
+
+    #[test]
+    fn fr44_a_paused_mouse_view_lifts_its_touch_and_presses_again_at_the_centre() {
+        let mut mapper = view_mapper(1.0);
+        let mut sink = Sink::default();
+        mapper.set_view(true);
+        sink.take(&mapper.view_motion(20.0, 0.0));
+        sink.take(&mapper.view_paused());
+        sink.all_lifted();
+        assert!(mapper.view_on());
+        let again = mapper.view_motion(5.0, 0.0);
+        sink.take(&again);
+        assert!(near(&again[0], TouchPhase::Down, 500.0, 250.0));
+        assert!(near(&again[1], TouchPhase::Move, 505.0, 250.0));
+    }
+
+    #[test]
+    fn fr44_a_map_with_a_mouse_view_and_no_key_is_kept_and_round_trips() {
+        let map = view_map(1.5);
+        assert!(map.clone().checked().is_ok());
+        // A map whose only control is the mouse view works: its shortcut works it.
+        let alone = KeyMap {
+            controls: vec![map.controls[1].clone()],
+            ..map.clone()
+        };
+        assert!(alone.clone().checked().is_ok());
+        assert_eq!(alone.without_broken(), (alone.clone(), 0));
+        assert!(TouchMapper::new(alone).active());
+        // The file and the local API keep its kind and sensitivity.
+        let text = export(&map);
+        assert!(text.contains("\"mouse-view\""));
+        assert!(text.contains("\"sensitivity\": 1.5"));
+        assert_eq!(import(&text).unwrap(), (map.clone(), 0));
+        assert_eq!(KeyMap::from_wire(&map.to_wire()), map);
+        assert_eq!(
+            map.to_wire().controls[1].kind,
+            types::KeyControlKind::MouseView as i32
+        );
+        // A second mouse view is refused, and left out of a file that holds one.
+        let mut two = map.clone();
+        two.controls
+            .push(KeyControl::new(ControlKind::MouseView, 0.2, 0.2));
+        assert!(two.clone().checked().is_err());
+        let (kept, left_out) = import(&export(&two)).unwrap();
+        assert_eq!((kept, left_out), (map.clone(), 1));
+        // A key or button on a mouse view, or a sensitivity out of bounds, is refused.
+        let mut keyed = map.clone();
+        keyed.controls[1].keys = vec![key('v')];
+        assert!(keyed.checked().is_err());
+        let mut fast = map.clone();
+        fast.controls[1].sensitivity = 50.0;
+        assert!(fast.checked().is_err());
+        let mut still = map.clone();
+        still.controls[1].sensitivity = 0.0;
+        assert!(still.checked().is_err());
+        // Assigning a key to it changes nothing.
+        assert_eq!(map.assigned(1, Trigger::Key(key('v'))), map);
+    }
+
+    #[test]
+    fn fr44_the_editor_adds_one_mouse_view_and_sets_its_sensitivity() {
+        let size = (1000.0, 500.0);
+        let mut editor = KeyMapEditor::new(KeyMap::empty("com.example.game"));
+        assert!(editor.add(ControlKind::Tap, (500.0, 250.0), size));
+        assert!(editor.add(ControlKind::MouseView, (500.0, 250.0), size));
+        let view = &editor.map.controls[1];
+        assert_eq!(view.kind, ControlKind::MouseView);
+        assert_eq!(view.radius, DEFAULT_VIEW_RADIUS);
+        assert_eq!(view.sensitivity, DEFAULT_SENSITIVITY);
+        // A second one selects the first instead.
+        editor.selected = Some(0);
+        assert!(!editor.add(ControlKind::MouseView, (100.0, 100.0), size));
+        assert_eq!(editor.selected, Some(1));
+        assert_eq!(editor.map.controls.len(), 2);
+        editor.set_sensitivity(1, 250);
+        assert_eq!(editor.map.controls[1].sensitivity, 2.5);
+        editor.set_sensitivity(1, 5_000);
+        assert_eq!(editor.map.controls[1].sensitivity, MAX_SENSITIVITY);
+        // The tap inside its area is still found by its body; the area's edge resizes it.
+        assert_eq!(
+            editor_hit(&editor.map, size, (500.0, 250.0)),
+            Some((0, EditorPart::Body))
+        );
+        assert_eq!(
+            editor_hit(&editor.map, size, (650.0, 250.0)),
+            Some((1, EditorPart::Edge))
+        );
+        assert_eq!(
+            editor_hit(&editor.map, size, (600.0, 250.0)),
+            Some((1, EditorPart::Body))
+        );
+        // It is kept with no key; its mark names its shortcut.
+        let (kept, left_out) = editor.finished();
+        assert_eq!(left_out, 1, "the tap had no key");
+        assert_eq!(kept.controls[0].kind, ControlKind::MouseView);
+        assert!(kept.clone().checked().is_ok());
+        let mark = &marks(&kept, (0.0, 0.0), size, None)[0];
+        assert_eq!(mark.label, "Ctrl+Shift+M");
+        assert!(mark.assigned);
+        assert_eq!(sensitivity_label(2.5), "\u{d7}2.5");
+        assert_eq!(sensitivity_label(1.0), "\u{d7}1");
+        assert_eq!(sensitivity_label(0.25), "\u{d7}0.25");
+    }
+
     #[test]
     fn fr44_keys_are_labelled_as_on_a_key_cap() {
         assert_eq!(key_label(key('w')), "W");
@@ -2100,5 +2765,135 @@ mod tests {
             control_label(&KeyControl::new(ControlKind::Tap, 0.5, 0.5)),
             "?"
         );
+    }
+
+    /// A map whose hold the left button works, with a mouse view.
+    fn left_hold_map() -> KeyMap {
+        KeyMap {
+            package_name: "com.example.game".into(),
+            on: true,
+            controls: vec![
+                KeyControl {
+                    mouse_button: LEFT_BUTTON,
+                    ..KeyControl::new(ControlKind::Hold, 0.8, 0.8)
+                },
+                KeyControl::new(ControlKind::MouseView, 0.5, 0.5),
+            ],
+        }
+    }
+
+    #[test]
+    fn fr44_the_mapper_takes_the_left_button_only_while_the_mouse_view_has_the_mouse() {
+        let now = Instant::now();
+        let mut mapper = TouchMapper::new(left_hold_map());
+        mapper.set_size(1000.0, 500.0);
+        // The mouse view is off: the left button is the app's click, press and release.
+        assert_eq!(mapper.mouse(LEFT_BUTTON, true, false, now), None);
+        assert_eq!(mapper.mouse(LEFT_BUTTON, false, false, now), None);
+        // The view on but the pointer not locked for it (an app holds capture): still the
+        // app's.
+        mapper.set_view(true);
+        assert!(mapper.view_on());
+        assert_eq!(mapper.mouse(LEFT_BUTTON, true, false, now), None);
+        assert_eq!(mapper.mouse(LEFT_BUTTON, false, false, now), None);
+        // The view on and holding the mouse: the left button holds its touch, and its release
+        // lifts it. Neither reaches the app.
+        let down = mapper
+            .mouse(LEFT_BUTTON, true, true, now)
+            .expect("the map's");
+        assert_eq!(down.len(), 1);
+        assert_eq!(down[0].phase, TouchPhase::Down);
+        assert_eq!((down[0].x, down[0].y), (800.0, 400.0));
+        assert!(mapper.holds_mouse());
+        let up = mapper
+            .mouse(LEFT_BUTTON, false, true, now)
+            .expect("the map's");
+        assert_eq!(up.len(), 1);
+        assert_eq!(up[0].phase, TouchPhase::Up);
+        // Off again: the app's click once more.
+        mapper.set_view(false);
+        assert_eq!(mapper.mouse(LEFT_BUTTON, true, true, now), None);
+        assert_eq!(mapper.mouse(LEFT_BUTTON, false, true, now), None);
+    }
+
+    #[test]
+    fn fr44_the_left_buttons_control_lets_go_when_the_mouse_view_loses_the_mouse() {
+        let now = Instant::now();
+        for paused in [false, true] {
+            let mut mapper = TouchMapper::new(left_hold_map());
+            mapper.set_size(1000.0, 500.0);
+            mapper.set_view(true);
+            mapper
+                .mouse(LEFT_BUTTON, true, true, now)
+                .expect("the map's");
+            // The view turned off (its shortcut), or an app took capture, with the button down:
+            // the touch lifts once.
+            let lifted = if paused {
+                mapper.view_paused()
+            } else {
+                mapper.set_view(false)
+            };
+            let ups = lifted
+                .iter()
+                .filter(|touch| touch.phase == TouchPhase::Up)
+                .count();
+            assert_eq!(ups, 1, "paused: {paused}");
+            assert!(!mapper.holds_mouse(), "paused: {paused}");
+            // The button's release, when it comes, is still the map's and lifts nothing more.
+            assert_eq!(
+                mapper.mouse(LEFT_BUTTON, false, false, now),
+                Some(Vec::new()),
+                "paused: {paused}"
+            );
+            // The next press with the view off (or without the mouse) is the app's, release too.
+            assert_eq!(mapper.mouse(LEFT_BUTTON, true, false, now), None);
+            assert_eq!(mapper.mouse(LEFT_BUTTON, false, false, now), None);
+        }
+    }
+
+    #[test]
+    fn fr44_the_left_button_works_a_tap_and_a_repeat_while_the_mouse_view_is_on() {
+        let now = Instant::now();
+        for kind in [ControlKind::Tap, ControlKind::Repeat] {
+            let mut map = left_hold_map();
+            map.controls[0].kind = kind;
+            map.controls[0].interval_ms = DEFAULT_INTERVAL_MS;
+            assert!(map.clone().checked().is_ok(), "{kind:?}");
+            let mut mapper = TouchMapper::new(map);
+            mapper.set_size(1000.0, 500.0);
+            mapper.set_view(true);
+            let down = mapper
+                .mouse(LEFT_BUTTON, true, true, now)
+                .expect("the map's");
+            let phases: Vec<TouchPhase> = down.iter().map(|touch| touch.phase).collect();
+            assert_eq!(phases, vec![TouchPhase::Down, TouchPhase::Up], "{kind:?}");
+            if kind == ControlKind::Repeat {
+                assert!(mapper.next_due().is_some(), "a held repeat taps again");
+            }
+            mapper
+                .mouse(LEFT_BUTTON, false, true, now)
+                .expect("the map's");
+            assert_eq!(mapper.next_due(), None, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn fr44_the_left_button_is_kept_exported_and_imported_with_its_label() {
+        let map = left_hold_map();
+        let (imported, left_out) = import(&export(&map)).unwrap();
+        assert_eq!((imported.clone(), left_out), (map.clone(), 0));
+        assert_eq!(imported.controls[0].mouse_button, LEFT_BUTTON);
+        assert_eq!(control_label(&imported.controls[0]), "LMB");
+        let wire = KeyMap::from_wire(&map.to_wire());
+        assert_eq!(wire, map);
+        // The editor gives the left button to a control, and takes it from any other.
+        let mut both = map.clone();
+        both.controls.push(KeyControl {
+            keys: vec![SPACE],
+            ..KeyControl::new(ControlKind::Tap, 0.2, 0.2)
+        });
+        let moved = both.assigned(2, Trigger::Mouse(LEFT_BUTTON));
+        assert_eq!(moved.controls[2].mouse_button, LEFT_BUTTON);
+        assert_eq!(moved.controls[0].mouse_button, 0);
     }
 }

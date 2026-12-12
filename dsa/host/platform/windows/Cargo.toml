@@ -7,11 +7,19 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Links gfxstream's renderer into dsa-gfx.exe (and the tests that play it), from the static
+# library DSA_GFX_BACKEND_DIR names for the one cargo command (dsa/graphics/host/build.ps1
+# makes it). Without it dsa-gfx.exe starts and says it has no renderer.
+gfxstream = ["dsa-gfx-sys/link"]
+
 [dependencies]
 dsa-exe-resources = { path = "resources" }
 dsa-transport.workspace = true
 dsa-host-core.workspace = true
 dsa-protocol.workspace = true
+# The renderer's entry points; only dsa-gfx.exe and the renderer's tests link the renderer.
+dsa-gfx-sys.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ed25519-dalek = "2"
@@ -33,6 +41,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # The owner check of a root request when Windows Hello is not set up for the account: the
+    # account's own Windows credential prompt (CredUI).
+    "Win32_Security_Credentials",
     # Each user's backup key and KeyMint root key: DPAPI, and the TPM through NCrypt.
     "Win32_Security_Cryptography",
     # Passkeys through Windows Hello: webauthn.dll's structures (its functions are loaded at
@@ -45,6 +56,9 @@ windows-sys = { version = "0.61", features = [
     # Freeing the path of a known folder the shell gives (the shared folders).
     "Win32_System_Com",
     "Win32_System_HostComputeSystem",
+    # The PCI device the VM's graphics memory comes through: its types (HDV); the functions are
+    # loaded from vmdevicehost.dll at run time.
+    "Win32_System_Hypervisor",
     "Win32_System_Console",
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",
@@ -189,6 +203,9 @@ windows = { version = "0.62", features = [
     "Devices_Radios",
     "Networking",
     "Networking_Sockets",
+    # The owner check of a root request: the account's Windows Hello key
+    # (KeyCredentialManager), which signs the service's challenge.
+    "Security_Credentials",
 ] }
 
 [build-dependencies]
@@ -196,4 +213,4 @@ dsa-exe-resources = { path = "resources" }
 
 [dev-dependencies]
 dsa-transport = { workspace = true, features = ["conformance"] }
-dsa-host-core = { workspace = true, features = ["conformance"] }
+dsa-host-core = { workspace = true, features = ["conformance", "test-images"] }

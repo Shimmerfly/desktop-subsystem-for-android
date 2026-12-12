@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dsa_host_core::host_api_conformance::{
     sample_print_request, FakeAndroid, FakeAndroids, RunningService,
@@ -19,13 +19,14 @@ use dsa_host_core::print::{Duplex, PageRange, PrintDocument, PrintEvent, PrintOu
 use dsa_host_core::print_follower::{LinkError, PrintJobLink};
 use dsa_host_windows::compositor::print::vector::{load_pdf, Renderer};
 use dsa_host_windows::compositor::print::{layout_for_page, serve, Printer};
+use dsa_host_windows::start_menu::ComApartment;
 use dsa_transport::{local, Stop};
-use windows::core::{implement, Ref, Result};
+use windows::core::{implement, Interface, Ref, Result};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D1_COMPOSITE_MODE, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap, ID2D1Brush, ID2D1CommandSink, ID2D1CommandSink_Impl, ID2D1GdiMetafile,
-    ID2D1Geometry, ID2D1Image, ID2D1Layer, ID2D1Mesh, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE,
-    D2D1_INTERPOLATION_MODE, D2D1_LAYER_PARAMETERS1, D2D1_PRIMITIVE_BLEND,
+    ID2D1Bitmap, ID2D1Brush, ID2D1CommandList, ID2D1CommandSink, ID2D1CommandSink_Impl,
+    ID2D1GdiMetafile, ID2D1Geometry, ID2D1Image, ID2D1Layer, ID2D1Mesh, ID2D1StrokeStyle,
+    D2D1_ANTIALIAS_MODE, D2D1_INTERPOLATION_MODE, D2D1_LAYER_PARAMETERS1, D2D1_PRIMITIVE_BLEND,
     D2D1_TEXT_ANTIALIAS_MODE, D2D1_UNIT_MODE,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -78,6 +79,10 @@ struct Drawn {
     glyph_runs: AtomicUsize,
     geometry: AtomicUsize,
     bitmaps: AtomicUsize,
+    /// Images that are an effect's output, which the print control rasterises.
+    effects: AtomicUsize,
+    /// Command lists drawn as images; what they hold is counted above.
+    nested_lists: AtomicUsize,
 }
 
 /// A fake printer's input: it takes the drawing commands of a page, as Direct2D's print
@@ -172,13 +177,27 @@ impl ID2D1CommandSink_Impl for FakePrinterInput_Impl {
     }
     fn DrawImage(
         &self,
-        _: Ref<ID2D1Image>,
+        image: Ref<ID2D1Image>,
         _: *const windows_numerics::Vector2,
         _: *const D2D_RECT_F,
         _: D2D1_INTERPOLATION_MODE,
         _: D2D1_COMPOSITE_MODE,
     ) -> Result<()> {
-        self.0.bitmaps.fetch_add(1, Ordering::Relaxed);
+        let image = image.ok()?;
+        // A command list drawn as an image is more drawing commands, not pixels: what reaches
+        // the printer is what the list holds, so that is what is counted. A bitmap is a bitmap,
+        // and an effect's output is rasterised by the print control.
+        if let Ok(nested) = image.cast::<ID2D1CommandList>() {
+            self.0.nested_lists.fetch_add(1, Ordering::Relaxed);
+            let input: ID2D1CommandSink = FakePrinterInput(Arc::clone(&self.0)).into();
+            // SAFETY: streams a closed command list the page drew into this fake printer.
+            return unsafe { nested.Stream(&input) };
+        }
+        if image.cast::<ID2D1Bitmap>().is_ok() {
+            self.0.bitmaps.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.0.effects.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(())
     }
     fn DrawGdiMetafile(
@@ -305,6 +324,9 @@ impl FakeDialog {
 
 impl Printer for FakeDialog {
     fn print(&self, link: Arc<PrintJobLink>) -> PrintOutcome {
+        // As Windows' print dialog does on the job's thread: the PDF renderer and Direct2D are
+        // COM objects, which need COM on this thread.
+        let _com = ComApartment::enter();
         let outcome = self.show(link);
         let _ = self.closed.lock().unwrap().send(outcome.clone());
         outcome
@@ -352,27 +374,26 @@ fn printing(
         let stop = stop.clone();
         thread::spawn(move || serve(Box::new(connector), dialog, stop, None))
     };
-    let deadline = Instant::now() + WAIT;
-    let android = loop {
-        if let Some(android) = androids.androids.lock().unwrap().values().next().cloned() {
-            break android;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the print jobs were never watched"
-        );
-        thread::sleep(Duration::from_millis(10));
-    };
-    (android, stop, serving, service)
+    (watching(&androids), stop, serving, service)
 }
 
-/// Starts the job `job_id` in the fake Android once the window manager watches print jobs.
+/// The fake Android, once the window manager has asked for it to watch its print jobs.
+fn watching(androids: &FakeAndroids) -> Arc<FakeAndroid> {
+    androids
+        .wait_until(WAIT, |androids| androids.values().next().cloned())
+        .expect("the print jobs were never watched")
+}
+
+/// Starts the job `job_id` in the fake Android once the window manager watches print jobs:
+/// the job is handed over again each time the fake Android takes a new watch.
 fn start(android: &FakeAndroid, job_id: u32) {
-    let deadline = Instant::now() + WAIT;
-    while !android.print(PrintEvent::Job(sample_print_request(job_id))) {
-        assert!(Instant::now() < deadline, "nobody took the print job");
-        thread::sleep(Duration::from_millis(10));
-    }
+    android
+        .wait_until(WAIT, |android| {
+            android
+                .print(PrintEvent::Job(sample_print_request(job_id)))
+                .then_some(())
+        })
+        .expect("nobody took the print job");
 }
 
 /// The app answers the next layout the dialog asks for with `pdf`.
@@ -389,15 +410,13 @@ fn answer(android: &FakeAndroid, layouts: &Receiver<u32>, job_id: u32, pdf: &[u8
     }));
 }
 
+/// The first outcome the fake Android was told, once it is told one.
 fn wait_for_result(android: &FakeAndroid) -> (u32, PrintOutcome) {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        if let Some(result) = android.print_results.lock().unwrap().first().cloned() {
-            return result;
-        }
-        assert!(Instant::now() < deadline, "no outcome reached Android");
-        thread::sleep(Duration::from_millis(10));
-    }
+    android
+        .wait_until(WAIT, |android| {
+            android.print_results.lock().unwrap().first().cloned()
+        })
+        .expect("no outcome reached Android")
 }
 
 #[test]
@@ -429,7 +448,7 @@ fn fr26_printing_opens_one_host_dialog_and_stays_vector() {
         "the page's text reached the printer: {drawn:?}"
     );
     assert_eq!(
-        drawn.bitmaps.load(Ordering::Relaxed),
+        drawn.bitmaps.load(Ordering::Relaxed) + drawn.effects.load(Ordering::Relaxed),
         0,
         "no bitmap: {drawn:?}"
     );
@@ -506,17 +525,7 @@ fn nfr5_a_printer_that_fails_badly_fails_the_job_and_nothing_else() {
         let stop = stop.clone();
         thread::spawn(move || serve(Box::new(connector), Arc::new(Panicking), stop, None))
     };
-    let deadline = Instant::now() + WAIT;
-    let android = loop {
-        if let Some(android) = androids.androids.lock().unwrap().values().next().cloned() {
-            break android;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the print jobs were never watched"
-        );
-        thread::sleep(Duration::from_millis(10));
-    };
+    let android = watching(&androids);
     start(&android, 1);
     assert!(matches!(
         wait_for_result(&android),

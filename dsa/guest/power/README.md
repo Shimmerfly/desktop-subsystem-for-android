@@ -2,8 +2,9 @@
 
 `dsa-power` and `dsa-health` are the guest's power HAL (`android.hardware.power`, version 5)
 and health HAL (`android.hardware.health`, version 3). They replace Cuttlefish's example power
-HAL and its made-up battery. Both reach the host through `dsa-channeld`'s binder service, as
-the hwcomposer does.
+HAL and its made-up battery. Both reach the host through `dsa-channeld`'s binder service, with
+the client the GNSS and Bluetooth HALs share (`dsa/guest/channel_link/`): each subscribes each
+time the service manager reports the daemon registered, and never looks for it on a timer.
 
 ## Power
 
@@ -30,16 +31,23 @@ that subscribes later, so a restarted `dsa-health` knows it at once. A host with
 and the time before the host has said, read as a full battery on AC power. Each change reaches
 the battery service through its callback.
 
+`dsa-health` is the guest's only source of the battery. Nothing else sets it: the battery
+service's `battery set` command would stop the service from following the HAL until a
+`battery reset`. The agent hears the same `PowerState` and follows only its battery saver, which
+the health HAL has no way to turn on or off.
+
 ## Building and testing
 
 - `build.sh [scratch] [out]` fetches the pinned AIDL definitions, binder headers and protobuf
   runtime (`fetch.sh`) and builds both programs with the NDK.
 - `test.sh` builds and runs the rules on the build machine: the messages against the protocol
   vectors, the battery for each host power, and the modes and boosts taken.
+- `dsa/guest/channel_link/test.sh` tests how they reach `dsa-channeld`, against fake daemons.
 
 `make-image.py --power-hal <out>` installs them, with their init scripts, VINTF fragments and
 labels (`hal_power_default`, `hal_health_default`), and removes Cuttlefish's power and health
-APEXes. `sepolicy/power.cil` lets both reach the daemon.
+APEXes. `sepolicy/power.cil` lets both reach the daemon, and lets the service manager tell them
+it is registered.
 
 ## Checking on a running guest
 

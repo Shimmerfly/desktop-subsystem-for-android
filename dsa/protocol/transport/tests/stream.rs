@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsa_transport::stream::{
-    accept_when_ready, FramedConnection, RawStreamConnection, Readiness, StreamSocket,
+    accept_when_ready, shut_down_both_ways, FramedConnection, RawStreamConnection, Readiness,
+    StreamSocket,
 };
 use dsa_transport::{Closer, Connection, Connector, Listener, TransportError, MAX_FRAME_LEN};
 
@@ -39,7 +40,7 @@ impl StreamSocket for Tcp {
         self.0.set_read_timeout(timeout)
     }
     fn shutdown(&mut self) {
-        let _ = self.0.shutdown(Shutdown::Both);
+        shut_down_both_ways(|how| self.0.shutdown(how));
     }
     fn try_clone(&self) -> io::Result<Self> {
         self.0.try_clone().map(Tcp)
@@ -156,6 +157,61 @@ fn pr1_a_closed_listener_is_reported_before_a_waiting_connection_is_taken() {
     assert_eq!(result, Err(TransportError::Closed));
 }
 
+/// A client that left before it was taken (the accept, or what the listener reads about the
+/// client once it has it, reports the connection gone) is dropped: the shared accept sleeps
+/// in the wait again and takes the next client, rather than reporting the listener closed.
+#[test]
+fn nfr5_a_client_that_left_before_it_was_accepted_does_not_end_the_accept() {
+    let tries = std::cell::RefCell::new(vec![
+        Err(io::Error::from(io::ErrorKind::ConnectionAborted)),
+        Err(io::Error::from(io::ErrorKind::NotConnected)),
+        Ok(7),
+    ]);
+    let waits = std::cell::RefCell::new(Vec::new());
+    let result = accept_when_ready(
+        None,
+        || tries.borrow_mut().remove(0),
+        |timeout| {
+            waits.borrow_mut().push(timeout);
+            Ok(if timeout == Some(Duration::ZERO) {
+                Readiness::TimedOut
+            } else {
+                Readiness::Ready
+            })
+        },
+    );
+    assert_eq!(result, Ok(7));
+    // Each client that left is followed by a wait, never by a spin of tries.
+    assert_eq!(*waits.borrow(), [Some(Duration::ZERO), None, None]);
+}
+
+/// Only the listener's closer ends an accept with `Closed`: a failed wait on the listening
+/// socket is reported as the failure it is, even when its kind would read as a closed
+/// connection.
+#[test]
+fn nfr5_a_failed_wait_is_not_read_as_a_closed_listener() {
+    let result: Result<(), TransportError> = accept_when_ready(
+        None,
+        || Err(io::ErrorKind::WouldBlock.into()),
+        |timeout| {
+            if timeout == Some(Duration::ZERO) {
+                return Ok(Readiness::TimedOut);
+            }
+            Err(io::ErrorKind::NotConnected.into())
+        },
+    );
+    assert!(
+        matches!(
+            result,
+            Err(TransportError::Io {
+                kind: io::ErrorKind::NotConnected,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn pr1_a_timed_accept_reports_the_timeout_its_wait_found() {
     let result: Result<(), TransportError> = accept_when_ready(
@@ -221,6 +277,55 @@ fn pr1_end_of_stream_inside_a_frame_is_reported_as_closed() {
         framed.recv(Some(Duration::from_secs(10))),
         Err(TransportError::Closed)
     );
+}
+
+/// A connection whose read has reported the end of the stream still lets its socket go when
+/// it is closed, so its peer sees the end at once rather than when the connection is dropped.
+/// The window manager closes an app window program's connection this way after the closer
+/// ended its read, and keeps it until the program exits, which it does only on that end.
+#[test]
+fn fr3_a_framed_connection_closed_after_its_end_was_read_ends_it_for_the_peer() {
+    let (mut framed, mut raw) = framed_and_raw();
+    // The timeout goes on before either end is shut: macOS refuses socket options
+    // (`EINVAL`) on a socket shut in both directions, which `raw` is once the end arrives.
+    raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    raw.shutdown(Shutdown::Write).expect("half close");
+    assert_eq!(
+        framed.recv(Some(Duration::from_secs(10))),
+        Err(TransportError::Closed)
+    );
+    framed.close();
+    let mut byte = [0u8; 1];
+    assert_eq!(
+        raw.read(&mut byte).expect("the end, not a timeout"),
+        0,
+        "the closed connection still held its socket"
+    );
+    drop(framed);
+}
+
+/// The same for a raw stream, which the renderer's guest connections use.
+#[test]
+fn pr1_a_raw_stream_closed_after_its_end_was_read_ends_it_for_the_peer() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let mut raw = TcpStream::connect(listener.local_addr().unwrap()).expect("connect");
+    let (accepted, _) = listener.accept().expect("accept");
+    let mut stream = RawStreamConnection::new(Tcp(accepted));
+    // Before the shutdowns, as above.
+    raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    raw.shutdown(Shutdown::Write).expect("half close");
+    assert_eq!(
+        stream.recv(Some(Duration::from_secs(10))),
+        Err(TransportError::Closed)
+    );
+    stream.close();
+    let mut byte = [0u8; 1];
+    assert_eq!(
+        raw.read(&mut byte).expect("the end, not a timeout"),
+        0,
+        "the closed stream still held its socket"
+    );
+    drop(stream);
 }
 
 /// A socket whose peer has gone and that refuses read timeouts, as macOS does once both
@@ -300,6 +405,98 @@ fn pr3_a_raw_stream_sends_while_another_thread_waits_to_receive() {
 
     guest.write_all(b"next").expect("guest writes");
     assert_eq!(reader.join().unwrap().expect("the reader gets it"), b"next");
+}
+
+/// A TCP socket that counts how often its read timeout is set.
+struct CountedTcp {
+    inner: Tcp,
+    timeouts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Read for CountedTcp {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Write for CountedTcp {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl StreamSocket for CountedTcp {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.timeouts.fetch_add(1, Ordering::SeqCst);
+        self.inner.set_read_timeout(timeout)
+    }
+    fn shutdown(&mut self) {
+        self.inner.shutdown();
+    }
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(CountedTcp {
+            inner: self.inner.try_clone()?,
+            timeouts: self.timeouts.clone(),
+        })
+    }
+}
+
+/// The host renderer reads a guest's command stream straight into its own buffer: each read
+/// is one system call, with no buffer allocated and copied on the way, and the read timeout,
+/// which never changes, is set once.
+#[test]
+fn pr3_a_raw_stream_reads_into_the_callers_buffer_with_one_call_a_read() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let mut guest = TcpStream::connect(listener.local_addr().unwrap()).expect("connect");
+    let (accepted, _) = listener.accept().expect("accept");
+    let timeouts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut host = RawStreamConnection::new(CountedTcp {
+        inner: Tcp(accepted),
+        timeouts: timeouts.clone(),
+    });
+
+    let mut buffer = [0u8; 16];
+    for message in [&b"first"[..], b"second", b"third"] {
+        guest.write_all(message).expect("guest writes");
+        let mut got = Vec::new();
+        while got.len() < message.len() {
+            let read = host
+                .recv_into(&mut buffer)
+                .expect("a raw stream reads into a buffer")
+                .expect("the guest's bytes");
+            got.extend_from_slice(&buffer[..read]);
+        }
+        assert_eq!(got, message);
+    }
+    assert_eq!(timeouts.load(Ordering::SeqCst), 1);
+
+    // An empty buffer reads nothing and waits for nothing.
+    assert_eq!(host.recv_into(&mut []), Some(Ok(0)));
+
+    // The end of the stream is an error, as with recv, and stays one.
+    drop(guest);
+    assert_eq!(
+        host.recv_into(&mut buffer),
+        Some(Err(TransportError::Closed))
+    );
+    assert_eq!(
+        host.recv_into(&mut buffer),
+        Some(Err(TransportError::Closed))
+    );
+}
+
+/// A framed connection keeps its frames whole: it has no raw read, and the caller receives
+/// frames.
+#[test]
+fn pr3_a_framed_connection_has_no_raw_read() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let _guest = TcpStream::connect(listener.local_addr().unwrap()).expect("connect");
+    let (accepted, _) = listener.accept().expect("accept");
+    let mut host = FramedConnection::new(Tcp(accepted));
+    assert!(host.recv_into(&mut [0u8; 4]).is_none());
 }
 
 /// The window manager hands each app window a frame from the renderer's thread while

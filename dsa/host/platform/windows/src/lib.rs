@@ -1,7 +1,9 @@
 //! The Windows host.
 //!
 //! - [`vm`]: the Android VM's configuration, as the HCS document that creates it.
-//! - [`hcs`] and [`android_vm`]: creating, starting and stopping that VM (Windows only).
+//! - [`hcs`] and [`android_vm`]: creating, starting and stopping that VM (Windows only);
+//!   [`compute_id`]: the name HCS knows it by, and clearing what is left of the VM before;
+//!   [`vm_exit`]: why it ended, as HCS says.
 //! - [`network`] and `hcn`: the VM's network, NAT or on the host's LAN, through the Host
 //!   Compute Network (`hcn` is Windows only).
 //! - [`console_log`]: the VM's serial console, kept in a log per user, and the end of it
@@ -55,11 +57,14 @@
 //!   (Windows only).
 //! - [`camera_capture`]: the computer's cameras, through Media Foundation, for the apps in
 //!   the guest.
+//! - [`background_process`]: starting DSA's own helper programs without the busy pointer
+//!   (the starting part on Windows only).
 //! - [`video_decoder`]: the guest's video, decoded with Media Foundation on the GPU (the
 //!   decoding part on Windows only).
 //! - [`picture_region`]: the memory the VM shares with the window manager, where decoded
 //!   video pictures go instead of through the video port (making and mapping it on Windows
 //!   only).
+//! - [`com_apartment`]: COM for as long as the process runs (Windows only).
 //! - [`sensors`]: the computer's motion, light and environment sensors, read for the guest's
 //!   sensors HAL (the reading part on Windows only).
 //! - [`start_menu`]: a Start menu shortcut for each app installed in the user's Android, which
@@ -85,11 +90,16 @@ pub mod android_vm;
 pub mod app_exe;
 #[cfg(windows)]
 pub mod app_window;
+pub mod background_process;
 pub mod camera_capture;
 pub mod capability_access;
 pub mod child_probe;
 #[cfg(windows)]
+pub mod com_apartment;
+pub mod com_security;
+#[cfg(windows)]
 pub mod compositor;
+pub mod compute_id;
 pub mod computer_identity;
 pub mod console_log;
 #[cfg(windows)]
@@ -105,9 +115,9 @@ pub mod disk_return;
 pub mod dns_resolver;
 #[cfg(windows)]
 pub mod file_share;
-pub mod graphics_region;
 #[cfg(windows)]
-pub mod guest_communication_services;
+pub mod graphics_device;
+pub mod graphics_region;
 pub mod guest_performance;
 pub mod guid;
 #[cfg(windows)]
@@ -124,15 +134,20 @@ pub mod https;
 #[cfg(windows)]
 pub mod hvsocket;
 #[cfg(windows)]
+pub mod hvsocket_registration;
+#[cfg(windows)]
 pub mod installed_apps;
 pub mod installer_actions;
 #[cfg(windows)]
 pub mod jump_list;
 #[cfg(windows)]
+pub mod locked_disk;
+#[cfg(windows)]
 pub mod machine_user_folder;
 pub mod mapped_pages;
 pub mod monitors;
 pub mod network;
+pub mod org_policy;
 pub mod paths;
 pub mod picture_region;
 #[cfg(windows)]
@@ -170,6 +185,7 @@ pub mod user_registry;
 pub mod video_decoder;
 pub mod virtualization_fix;
 pub mod vm;
+pub mod vm_exit;
 pub mod vm_listener;
 #[cfg(windows)]
 pub mod vm_working_set;

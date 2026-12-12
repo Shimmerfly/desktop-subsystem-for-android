@@ -297,7 +297,8 @@ fn capture(
                 Woken::Device => {
                     if !drain(&client, &mut sink, &mut silence) {
                         log(&format!(
-                            "audio input {name}: the capture device went away; moving to the                              default"
+                            "audio input {name}: the capture device went away; moving to the \
+                             default"
                         ));
                         break;
                     }
