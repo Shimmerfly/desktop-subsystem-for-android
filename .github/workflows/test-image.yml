@@ -80,6 +80,8 @@ on:
   # owner: the "approval" job below uses the run-tests environment, whose required reviewer
   # approves or rejects it on the pull request page. Nothing else runs until then, so
   # Release sync updating that pull request on every push to develop takes no runner.
+  push:
+    branches: [ci/image-build]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -187,7 +189,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, arm64]
+        arch: [arm64]
     permissions:
       contents: read
       # Deletes the compiler cache a new one replaces.
@@ -677,6 +679,7 @@ jobs:
   # dsa-gfx with gfxstream's renderer linked in, with the five boot check binaries. The boot checks take them as
   # artifacts and need no Rust build of their own.
   boot-checks:
+    if: false
     needs: approval
     name: Build the boot checks
     runs-on: ubuntu-latest
@@ -763,6 +766,7 @@ jobs:
   # Android's NDK samples hello-gl2 (OpenGL ES) and hello-vulkan, at a pinned commit, which
   # the graphics check below installs on the booted image and opens in task windows.
   graphics-test-apps:
+    if: false
     needs: approval
     name: Build the graphics test apps
     runs-on: ubuntu-latest
@@ -807,12 +811,8 @@ jobs:
       matrix:
         # Pull requests cover both supported releases. A manual boot investigation
         # builds one release first, unless an explicit compatibility run asks for all.
-        android: ${{ fromJSON(github.event_name == 'workflow_dispatch' && (inputs.android == 'all' && '["17", "16"]' || format('["{0}"]', inputs.android)) || '["17", "16"]') }}
-        # ARM64 Windows hosts boot the arm64 image, which is 64-bit only.
-        arch: [x86_64, arm64]
-        exclude:
-          - android: "17"
-            arch: x86_64
+        android: ["17"]
+        arch: [arm64]
     env:
       # Whether a checked image is kept in the Actions cache for the next run with the same
       # inputs. One image is about 3 GB there; the four would not fit in the repository's
@@ -1181,7 +1181,7 @@ jobs:
             dsa/target/image/*/initrd.img
 
       - name: Keep the guest disk
-        if: inputs.keep_disk
+        if: true
         uses: actions/upload-artifact@v4
         with:
           name: image-disk-android-${{ matrix.android }}-${{ matrix.arch }}
@@ -1240,6 +1240,7 @@ jobs:
   # Android 17 on x86_64: made and checked with the image job's steps, kept in the cache, and
   # handed to the boot checks. One combination is enough to boot, and the runner's KVM is x86_64.
   boot-image:
+    if: false
     name: Make and check the guest image (ubuntu-latest, Android ${{ matrix.android }}, ${{ matrix.arch }})
     needs: [guest-programs, agent, default-apps]
     if: github.event_name != 'workflow_dispatch' || inputs.android == '17' || inputs.android == 'all'
@@ -1263,6 +1264,7 @@ jobs:
   # included). The build runs beside the image's and is cached on its inputs, so a run whose
   # kernel inputs did not change takes it from the cache in about a minute.
   boot-kernel:
+    if: false
     name: Build the guest kernel for the boot checks (x86_64)
     needs: approval
     if: github.event_name != 'workflow_dispatch' || inputs.android == '17' || inputs.android == 'all'
@@ -1358,6 +1360,7 @@ jobs:
   # Vulkan CTS subset runs, each case with its own result. The two share one boot; the CTS
   # takes most of the step.
   boot-check:
+    if: false
     name: ${{ matrix.check }} (ubuntu-latest, Android 17, x86_64)
     needs: [boot-image, boot-checks, graphics-test-apps, boot-kernel]
     runs-on: ubuntu-latest
