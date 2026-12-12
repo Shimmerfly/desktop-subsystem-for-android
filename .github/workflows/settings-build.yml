@@ -1,0 +1,37 @@
+# Builds the macOS settings app (DSA.app's SwiftUI front end) on an arm64 macOS runner and
+# keeps the binary, so a Mac without Xcode can replace it in an installed DSA.app.
+name: macOS settings build
+
+on:
+  push:
+    branches: [ci/settings-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build dsa-settings (macos, arm64)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the settings app
+        id: build
+        run: |
+          package=dsa/host/platform/macos/settings
+          swift build -c release --package-path "$package" --product dsa-settings
+          bin="$(swift build -c release --package-path "$package" --show-bin-path)"
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
+          ls -l "$bin/dsa-settings"
+          file "$bin/dsa-settings"
+          lipo -archs "$bin/dsa-settings"
+
+      - name: Keep the settings app
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsa-settings-macos-arm64
+          path: ${{ steps.build.outputs.bin }}/dsa-settings
+          if-no-files-found: error
