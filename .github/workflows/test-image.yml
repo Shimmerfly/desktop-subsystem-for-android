@@ -1726,3 +1726,6 @@ jobs:
           path: ${{ matrix.logs }}
           include-hidden-files: true
           if-no-files-found: ignore
+
+
+# Registered in this fork so it can be started by hand (workflow_dispatch).
