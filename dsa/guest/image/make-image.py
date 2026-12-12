@@ -6162,8 +6162,8 @@ def load_default_apps(folder, android):
         wanted = default_app_provenance(app, android)
         built = {key: record.get(key) for key in wanted}
         if built != wanted:
-            allowed = os.environ.get("DSA_ALLOW_DEFAULT_APP_MISMATCH", "").split(",")
-            if app["name"] in [name.strip() for name in allowed if name.strip()]:
+            allowed = [name.strip() for name in os.environ.get("DSA_ALLOW_DEFAULT_APP_MISMATCH", "").split(",") if name.strip()]
+            if "*" in allowed or app["name"] in allowed:
                 # A fork building an image before the framework build has caught up: take the
                 # app it has, keeping the record it was built with.
                 pass

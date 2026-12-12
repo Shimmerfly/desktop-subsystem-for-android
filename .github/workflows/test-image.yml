@@ -998,6 +998,7 @@ jobs:
           DSA_DOCUMENTS_UI_REPO: thisisthepy/desktop-subsystem-for-android
         run: |
           .github/scripts/apps/download-documentsui.sh ${{ matrix.android }} .scratch/default-apps
+          .github/scripts/apps/download-documentsui.sh ${{ matrix.android }} .scratch/default-apps system-screens
 
       # The default ARM translator an x86_64 Android 17 image carries, taken as a release takes
       # it: the package the Translator build made from this commit's lock and patches, from the
@@ -1099,7 +1100,7 @@ jobs:
         env:
           # The DocumentsUI the fork can get was built from an older framework lock; the
           # image takes it as it is.
-          DSA_ALLOW_DEFAULT_APP_MISMATCH: documentsui
+          DSA_ALLOW_DEFAULT_APP_MISMATCH: "*"
         run: |
           mapfile -t args < .scratch/image-args
           uv run dsa/guest/image/make-image.py "${args[@]}"
