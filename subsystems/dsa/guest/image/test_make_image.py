@@ -10021,6 +10021,35 @@ on early-init
         self.assertFalse(make_image.flags_go_beside(""))
         self.assertEqual(make_image.with_flags_beside(other), other)
 
+    def test_nfr4_an_image_is_made_whose_flags_script_comes_before_init_rc_or_after(self):
+        # A member that was copied into the new archive cannot be read from the old one any more, and what
+        # init.rc waits for depends on the other script. The whole way from one archive to the other, therefore.
+        for android, flags_rc, waited in [("16", self.FLAGS_16, self.WAITED_16), ("17", self.FLAGS_17, self.WAITED_17)]:
+            scripts = {make_image.FLAGS_RC: flags_rc, make_image.INIT_RC: waited + self.ANDROID_17_INIT_RC}
+            for names in (list(scripts), list(reversed(scripts))):
+                with self.subTest(android=android, first=names[0]), tempfile.TemporaryDirectory() as tmp:
+                    source, modified = Path(tmp) / "target-files.zip", Path(tmp) / "modified.zip"
+                    with zipfile.ZipFile(source, "w") as archive:
+                        archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
+                        archive.writestr("META/vendor_filesystem_config.txt",
+                                         "vendor/bin/sh 0 2000 755 capabilities=0x0\n")
+                        archive.writestr("META/filesystem_config.txt",
+                                         "system/bin/sh 0 2000 755 capabilities=0x0\n")
+                        for name in names:
+                            archive.writestr(name, scripts[name])
+                    make_image.modify(source, modified)
+                    with zipfile.ZipFile(modified) as archive:
+                        self.assertEqual(archive.read(make_image.FLAGS_RC).decode(),
+                                         make_image.with_flags_beside(flags_rc))
+                        sections = make_image.rc_sections(archive.read(make_image.INIT_RC).decode())
+                        late = next(commands for trigger, commands in sections if trigger == "on late-fs")
+                        self.assertIn("wait_for_prop init.svc.system_aconfigd_platform_init stopped",
+                                      late[:late.index("class_start early_hal")])
+                        self.assertEqual(archive.read(make_image.DATA_DISK_RC).decode(),
+                                         (Path(make_image.__file__).with_name("dsa-data-disk.rc")).read_text())
+                        self.assertIn("system/etc/init/dsa-data-disk.rc 0 0 644 capabilities=0x0",
+                                      archive.read(make_image.SYSTEM_FS_CONFIG).decode().splitlines())
+
     def test_nfr5_no_code_of_a_module_runs_before_keymint_has_the_modules_hashes(self):
         # Android says why in init.rc: a module's code could interfere in the measurement of the modules.
         self.assertIn("wait_for_prop keystore.module_hash.sent true", make_image.MODULE_HASH)
