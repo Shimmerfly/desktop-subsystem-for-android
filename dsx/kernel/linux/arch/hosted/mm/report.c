@@ -37,6 +37,7 @@
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 
+#include <asm/aside.h>
 #include <asm/host.h>
 #include <asm/own.h>
 #include <asm/records.h>
@@ -139,14 +140,22 @@ static void someone_waits(void)
 static int give_back(struct page_reporting_dev_info *info, struct scatterlist *list,
 		     unsigned int count)
 {
+	struct hosted_aside free[HOSTED_ASIDES] = {};
 	struct scatterlist *one;
 	unsigned int at;
 
+	BUILD_BUG_ON(PAGE_REPORTING_CAPACITY > HOSTED_ASIDES);
 	hold_first(list, count);
-	/* Pages the host kept are offered again when more are freed. */
 	for_each_sg(list, one, count, at) {
 		hosted_used_goes(page_to_pfn(sg_page(one)), get_order(one->length), "reporting");
-		if (!hosted_host->memory_free(sg_phys(one), one->length))
+		free[at].what = HOSTED_ASIDE_MEMORY_FREE;
+		free[at].at = sg_phys(one);
+		free[at].length = one->length;
+	}
+	hosted_aside(free, count);
+	/* Pages the host kept, and those after them, are offered again when more are freed. */
+	for_each_sg(list, one, count, at) {
+		if (!free[at].result)
 			break;
 		hosted_records_give_back(sg_page(one), get_order(one->length));
 		atomic_long_inc(&calls);

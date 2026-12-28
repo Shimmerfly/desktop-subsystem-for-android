@@ -92,6 +92,14 @@ struct hosted_left {
 #define HOSTED_SPACE_OUT	0UL
 #define HOSTED_SPACE_LEFT	1UL
 
+/* The calls that memory_aside makes. */
+#define HOSTED_ASIDE_MEMORY_FREE	0UL
+#define HOSTED_ASIDE_MEMORY_RETIRE	1UL
+#define HOSTED_ASIDE_KERNEL_FREE	2UL
+#define HOSTED_ASIDE_KERNEL_APART	3UL
+#define HOSTED_ASIDE_PIECES_AWAY	4UL
+#define HOSTED_ASIDE_OWNERS_FREE	5UL
+
 /*
  * The calls on a passed descriptor that the host's kernel carries out (pass_file,
  * pass_rights): reads and writes of a stream, reads and writes at a place the call names,

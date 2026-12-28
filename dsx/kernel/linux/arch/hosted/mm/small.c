@@ -44,6 +44,7 @@
 #include <linux/sizes.h>
 #include <linux/vmstat.h>
 
+#include <asm/aside.h>
 #include <asm/host.h>
 #include <asm/own.h>
 #include <asm/records.h>
@@ -230,17 +231,31 @@ static void tell_list(struct zone *zone, unsigned int order, int type)
 {
 	unsigned long left = READ_ONCE(zone->free_area[order].nr_free);
 	struct page *blocks[AT_ONCE];
-	unsigned int count, at;
-	unsigned long told;
+	struct hosted_aside free[AT_ONCE];
+	unsigned int count, asks, at;
+	unsigned long told, asked;
 
 	while (left) {
 		count = take(zone, order, type, blocks, &left);
 		told = 0;
 		for (at = 0; at < count; at++)
 			hosted_used_goes(page_to_pfn(blocks[at]), order, "the pass of small blocks");
-		for (at = 0; at < count; at++)
-			if (!test_refuses(blocks[at]) &&
-			    hosted_host->memory_free(page_to_phys(blocks[at]), PAGE_SIZE << order))
+		asked = 0;
+		asks = 0;
+		for (at = 0; at < count; at++) {
+			if (test_refuses(blocks[at]))
+				continue;
+			free[asks++] = (struct hosted_aside){
+				.what = HOSTED_ASIDE_MEMORY_FREE,
+				.at = page_to_phys(blocks[at]),
+				.length = PAGE_SIZE << order,
+			};
+			__set_bit(at, &asked);
+		}
+		hosted_aside(free, asks);
+		asks = 0;
+		for_each_set_bit(at, &asked, count)
+			if (free[asks++].result)
 				__set_bit(at, &told);
 		if (count)
 			put_back(zone, order, blocks, count, told);

@@ -3215,6 +3215,75 @@ fn kernel_empty(address: u64, length: u64) -> u64 {
 }
 }
 
+/// The calls that the kernel has made aside (`HOSTED_ASIDE_*`).
+const ASIDE_MEMORY_FREE: u64 = 0;
+const ASIDE_MEMORY_RETIRE: u64 = 1;
+const ASIDE_KERNEL_FREE: u64 = 2;
+const ASIDE_KERNEL_APART: u64 = 3;
+const ASIDE_PIECES_AWAY: u64 = 4;
+const ASIDE_OWNERS_FREE: u64 = 5;
+
+/// One of them, as the kernel has it (`struct hosted_aside`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Aside {
+    what: u64,
+    at: u64,
+    length: u64,
+    result: u64,
+}
+
+impl Aside {
+    /// # Safety
+    ///
+    /// What the kernel asks for keeps to what the call it names asks.
+    unsafe fn made(&self) -> u64 {
+        let Self { at, length, .. } = *self;
+        match self.what {
+            ASIDE_MEMORY_FREE => return memory_free(at, length),
+            ASIDE_MEMORY_RETIRE => memory_retire(at, length),
+            ASIDE_KERNEL_FREE => return kernel_free(at, length),
+            ASIDE_KERNEL_APART => return kernel_apart(at, length),
+            // SAFETY: the caller's contract.
+            ASIDE_PIECES_AWAY => return unsafe { pieces_away(at as *mut u64, length) },
+            ASIDE_OWNERS_FREE => page_owners_free(at, length),
+            _ => {}
+        }
+        0
+    }
+}
+
+kernel_abi! {
+/// # Safety
+///
+/// `calls` is `count` of them and `done` a word, all of the kernel's own, valid until `done` is 1, or until this
+/// returns when it does not keep `task`.
+unsafe fn memory_aside(calls: *mut u64, count: u64, done: *mut u64, task: u64) -> u64 {
+    let Some(spaces) = spaces() else {
+        // SAFETY: the caller's contract.
+        let calls = unsafe { std::slice::from_raw_parts_mut(calls.cast::<Aside>(), count as usize) };
+        for call in calls {
+            // SAFETY: as above.
+            call.result = unsafe { call.made() };
+        }
+        return WAIT_ASKED;
+    };
+    let (calls, done) = (calls as usize, done as usize);
+    crate::aside::does(move || {
+        // SAFETY: the caller's contract: the task sleeps, and what is here is its own.
+        let calls = unsafe { std::slice::from_raw_parts_mut(calls as *mut Aside, count as usize) };
+        for call in calls {
+            // SAFETY: as above.
+            call.result = unsafe { call.made() };
+        }
+        // SAFETY: as above. Nothing of the task's is used after.
+        unsafe { AtomicU64::from_ptr(done as *mut u64) }.store(1, Ordering::Release);
+        spaces.wakes(task);
+    });
+    WAIT_KEPT
+}
+}
+
 kernel_abi! {
 fn file_rest(at: u64, length: u64) {
     if cfg!(feature = "counts") {
@@ -3384,7 +3453,11 @@ fn processor_doing(processor: u64, text: *mut u8, capacity: u64) -> u64 {
             unsafe { &*time.pending().add(index) }.load(Ordering::SeqCst)
         });
     let doing = spaces().map_or_else(String::new, |spaces| spaces.doing(index));
-    let mut says = format!("interrupts {waiting:#x} wait; {doing}");
+    let word = time().map_or(0, |time| time.noted(index).load(Ordering::Relaxed));
+    let waits = crate::waits::told(word).map_or_else(String::new, |(process, wait)| {
+        format!("it waits for host process {process} to {}, ", wait.says())
+    });
+    let mut says = format!("interrupts {waiting:#x} wait; {waits}{doing}");
     // The kernel shows letters, and as many as it has room for.
     says.retain(|letter| letter.is_ascii());
     says.truncate(capacity as usize);
@@ -5040,6 +5113,7 @@ fn run_from(
         memory_tries: crate::fault::reports_are_long().into(),
         empties_for_all: Pool::EMPTIES_FOR_ALL.into(),
         kernel_undefined: cfg!(windows).into(),
+        memory_waits: cfg!(windows).into(),
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(
@@ -5186,6 +5260,8 @@ fn run_from(
             let _ = thread.join();
         }
     }
+    // Nor does anything go on that one of its tasks waited for.
+    crate::aside::over();
     TABLE.store(std::ptr::null_mut(), Ordering::Release);
     *INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner()) = None;
     // What was typed for this kernel, or asked of it, is not for one that starts later.

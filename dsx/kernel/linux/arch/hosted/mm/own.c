@@ -60,6 +60,7 @@
 #include <linux/workqueue.h>
 #include <linux/xarray.h>
 
+#include <asm/aside.h>
 #include <asm/host.h>
 #include <asm/inside.h>
 #include <asm/own.h>
@@ -141,7 +142,7 @@ void hosted_owners_give_back(struct scatterlist *list, unsigned int count)
 	/* Who saw a part there may be at an entry of it still. */
 	synchronize_rcu();
 	for_each_sg(list, one, count, at)
-		hosted_host->page_owners_free(sg_phys(one), one->length);
+		hosted_aside_one(HOSTED_ASIDE_OWNERS_FREE, sg_phys(one), one->length);
 }
 
 /* A new page for a process. It reads as zeros, and takes no memory before it is used. */

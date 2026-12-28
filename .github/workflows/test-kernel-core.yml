@@ -2771,6 +2771,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # What may wait for a guest process is done while the kernel's task sleeps.
+          if ! grep -a "hosted_aside: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a processor of the kernel's waited for what the host does aside, or did not hear of it" >&2
+            grep -a "hosted_aside" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # What sleeping threads do not use of their kernel stacks goes back as well.
           if ! grep -a "hosted_stacks: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "a sleeping thread kept the unused part of its kernel stack, or lost what it used" >&2

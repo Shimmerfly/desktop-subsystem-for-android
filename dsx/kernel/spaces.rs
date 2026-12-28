@@ -540,6 +540,9 @@ pub trait Spaces: Sync {
         0
     }
 
+    /// `task` waited for something else than a process, and that is there: [`Spaces::woken`] gives it.
+    fn wakes(&self, _task: u64) {}
+
     /// What the host calls once a task waits no more ([`Spaces::wait`]): it has the kernel ask
     /// [`Spaces::woken`] and [`Spaces::rung`] which. Called once, before any thread runs.
     fn on_wake(&self, _wake: Box<dyn Fn() + Send + Sync>) {}

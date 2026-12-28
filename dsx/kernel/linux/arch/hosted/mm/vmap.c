@@ -31,6 +31,7 @@
 #include <linux/vmalloc.h>
 
 #include <asm/cacheflush.h>
+#include <asm/aside.h>
 #include <asm/host.h>
 #include <asm/records.h>
 #include <asm/pgtable.h>
@@ -224,7 +225,7 @@ int __meminit vmemmap_populate(unsigned long start, unsigned long end, int node,
 /* Takes away the memory behind the records of some pages that came later and are gone. */
 void __ref vmemmap_free(unsigned long start, unsigned long end, struct vmem_altmap *altmap)
 {
-	hosted_host->kernel_free(start, end - start);
+	hosted_aside_one(HOSTED_ASIDE_KERNEL_FREE, start, end - start);
 }
 
 void flush_cache_vmap(unsigned long start, unsigned long end)

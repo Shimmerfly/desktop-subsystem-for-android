@@ -1460,6 +1460,17 @@ struct hosted_host {
 	unsigned long kernel_undefined;
 	unsigned long (*kernel_apart)(unsigned long address, unsigned long length);
 	unsigned long (*kernel_empty)(unsigned long address, unsigned long length);
+	/*
+	 * 1 where a call that takes the kernel's memory from guest processes may wait for one of them, or for the host to
+	 * be done with one that ends, which takes seconds at times. A processor of the kernel's in such a call takes no
+	 * interrupts, and others wait for it. The kernel's task then has the host make the call on a thread that is no
+	 * processor, and sleeps: memory_aside makes the `count` calls at `calls`, one after another, each of four words
+	 * (struct hosted_aside): which call, its two arguments, and room for what it returns. It keeps the task, returns
+	 * HOSTED_WAIT_KEPT, writes 1 to `done` once all are made, and gives `task` back then as space_wait does. It uses
+	 * nothing of the kernel's after that. HOSTED_WAIT_ASKED: they are made already, and the task is not kept.
+	 */
+	unsigned long memory_waits;
+	unsigned long (*memory_aside)(unsigned long *calls, unsigned long count, unsigned long *done, unsigned long task);
 };
 
 #endif
