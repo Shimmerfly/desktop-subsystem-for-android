@@ -8382,8 +8382,9 @@ def data_disk_problems(names, read):
         for trigger, commands in rc_sections(read(name).decode(errors="replace")):
             for command in commands:
                 words = command.split()
-                if words[0] == "mount_all" and "--early" not in words and (
-                        trigger != "on late-fs" or name.startswith("SYSTEM/")):
+                # Android's cppreopts.rc mounts the other system partition by a list of its own, with no /data in it.
+                if words[0] == "mount_all" and "--early" not in words and words[-1].rsplit("/", 1)[-1] != (
+                        "fstab.postinstall") and (trigger != "on late-fs" or name.startswith("SYSTEM/")):
                     problems.append(f"{name} mounts /data at \"{trigger}\", which may be before its disk is ready")
                 if name != DATA_DISK_RC and words[0] in ("start", "restart", "exec_start") and (
                         words[-1] in ("dsa_data_template", "dsa_data_journal", "dsa_data_itable")):

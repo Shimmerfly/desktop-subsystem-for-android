@@ -9962,6 +9962,11 @@ on post-fs-data
         # A script of the system's comes before the wait, or may.
         system = {"SYSTEM/etc/init/a.rc": "on late-fs\n    mount_all /vendor/etc/fstab --late\n"}
         self.assertEqual(len(problems(**system)), 1)
+        # Android 17's own, which mounts the other system partition.
+        other = ("on property:sys.cppreopt=requested && property:ro.postinstall.fstab.prefix=/system\n"
+                 "    mount_all /system/etc/fstab.postinstall\n    exec_start cppreopts\n"
+                 "    umount_all /system/etc/fstab.postinstall\n")
+        self.assertEqual(problems(**{"SYSTEM/etc/init/cppreopts.rc": other}), [])
         without = {name: text for name, text in files.items() if name != make_image.DATA_DISK_RC}
         self.assertIn("is missing", make_image.data_disk_problems(
             list(without), lambda name: without[name].encode())[0])
