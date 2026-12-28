@@ -10029,6 +10029,8 @@ on early-init
             for names in (list(scripts), list(reversed(scripts))):
                 with self.subTest(android=android, first=names[0]), tempfile.TemporaryDirectory() as tmp:
                     source, modified = Path(tmp) / "target-files.zip", Path(tmp) / "modified.zip"
+                    daemon = Path(tmp) / "dsa-channeld"
+                    daemon.write_bytes(b"\x7fELF daemon")
                     with zipfile.ZipFile(source, "w") as archive:
                         archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
                         archive.writestr("META/vendor_filesystem_config.txt",
@@ -10037,7 +10039,7 @@ on early-init
                                          "system/bin/sh 0 2000 755 capabilities=0x0\n")
                         for name in names:
                             archive.writestr(name, scripts[name])
-                    make_image.modify(source, modified)
+                    make_image.modify(source, modified, channeld=daemon)
                     with zipfile.ZipFile(modified) as archive:
                         self.assertEqual(archive.read(make_image.FLAGS_RC).decode(),
                                          make_image.with_flags_beside(flags_rc))
@@ -10045,8 +10047,8 @@ on early-init
                         late = next(commands for trigger, commands in sections if trigger == "on late-fs")
                         self.assertIn("wait_for_prop init.svc.system_aconfigd_platform_init stopped",
                                       late[:late.index("class_start early_hal")])
-                        self.assertEqual(archive.read(make_image.DATA_DISK_RC).decode(),
-                                         (Path(make_image.__file__).with_name("dsa-data-disk.rc")).read_text())
+                        self.assertEqual(archive.read(make_image.DATA_DISK_RC),
+                                         Path(make_image.__file__).with_name("dsa-data-disk.rc").read_bytes())
                         self.assertIn("system/etc/init/dsa-data-disk.rc 0 0 644 capabilities=0x0",
                                       archive.read(make_image.SYSTEM_FS_CONFIG).decode().splitlines())
 
