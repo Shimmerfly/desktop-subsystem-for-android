@@ -36,7 +36,7 @@ class AskApexdAheadPatchTests(unittest.TestCase):
             text = patch(android)
             part = text[text.index(f"+++ b/{SERVER}\n"):]
             self.assertLess(part.index(" SystemServerInitThreadPool.start();"), part.index("+            ApexManager"))
-            self.assertLess(part.index("+            ApexManager"), part.index(" startSystemConfigInit(t);"))
+            self.assertLess(part.index("+            ApexManager"), part.index(" // SystemConfig init is expensive"))
 
     def test_nfr4_the_answer_is_waited_for_and_taken_once(self):
         for android in ANDROIDS:
