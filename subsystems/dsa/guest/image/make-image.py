@@ -9035,6 +9035,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         prebuilt = {apk: entry for apk, entry in prebuilt_oat(names, zin.read).items()
                     if not removed(apk, has_hwcomposer, has_power, has_gnss, has_sensors, has_camera, host_wifi)
                     and cellular_app_member(apk) is None}
+        # Read here for the same reason: init.rc is changed by it, and is copied after it.
+        flags_rc = zin.read(FLAGS_RC).decode() if FLAGS_RC in names else ""
         # The apps of a boot with the computer's SIM, from where the build has them to where only
         # such a boot finds them.
         cellular_members = {name: target for name in sorted(names) if (target := cellular_app_member(name))}
@@ -9275,9 +9277,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 data = with_ext4_payload(data, name, otatools, Path(dest).parent)
             if name == INIT_RC:
                 # The Widevine module's image, laid over /vendor/apex before apexd-bootstrap.
-                flags = zin.read(FLAGS_RC).decode() if FLAGS_RC in names else ""
                 data = with_work_beside(with_self_tests_beside(with_widevine_early(data.decode())),
-                                        flags_go_beside(flags))
+                                        flags_go_beside(flags_rc))
                 # The zygote starts before the network's BPF programs are loaded, where the
                 # framework's system_server waits for them.
                 data = with_zygote_first(
