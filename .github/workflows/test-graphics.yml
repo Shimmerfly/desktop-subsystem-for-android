@@ -245,6 +245,9 @@ jobs:
           nm --defined-only .scratch/build-host/dist/lib/libdsx_gfx_backend.a 2>/dev/null \
             | grep -q ' T dsx_gfx_set_display_pixels_callback$'
 
+      - name: Test the renderer without a guest
+        run: .scratch/build-host/dist/test/dsx_missing_function_test
+
       - name: Run host renderer smoke test on software Vulkan
         env:
           GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}/.scratch/build-host/dist/test/libgfxstream_backend.so
@@ -429,6 +432,12 @@ jobs:
           $jsonObj | ConvertTo-Json | Set-Content -Path $jsonPath -Encoding utf8
 
           & "$env:GITHUB_WORKSPACE/.github/scripts/graphics/register-vulkan-driver.ps1" -Manifest $jsonPath
+
+      - name: Test the renderer without a guest
+        shell: pwsh
+        run: |
+          & .scratch/build-host/dist/test/dsx_missing_function_test.exe
+          if ($LASTEXITCODE -ne 0) { throw "the test ended with $LASTEXITCODE" }
 
       - name: Run host renderer smoke test on software Vulkan
         shell: pwsh
@@ -789,6 +798,9 @@ jobs:
           nm -gU "$library" 2>/dev/null | grep -Fq _dsx_gfx_set_display_pixels_callback
           nm -gU "$library" 2>/dev/null | grep -Fq _dsx_gfx_set_display_iosurface_callbacks
           nm -gU "$library" 2>/dev/null | grep -Fq _dsx_gfx_forget_display
+
+      - name: Test the renderer without a guest
+        run: .scratch/build-host-macos/dist/test/dsx_missing_function_test
 
       - name: Run host renderer smoke test on MoltenVK
         env:

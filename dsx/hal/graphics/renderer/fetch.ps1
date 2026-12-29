@@ -153,6 +153,8 @@ git -C $GfxstreamDir clean -fdx
 # whole core busy for ever, and what any guest process leaves behind is not freed any more.
 # Without 0063 the renderer makes no display for a task's frames that hold no secure layer, and
 # the window of every such task stays empty.
+# Without 0064 a guest that calls a function the host's driver lacks ends the renderer, and the
+# pictures of every app go with it.
 # A patch that does not apply stops the fetch.
 $PatchDir = Join-Path $RepoRoot "patches/gfxstream"
 $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
@@ -214,7 +216,8 @@ $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0060-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0061-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0062-*.patch") +
-    @(Get-ChildItem -Path $PatchDir -Filter "0063-*.patch")
+    @(Get-ChildItem -Path $PatchDir -Filter "0063-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0064-*.patch")
 foreach ($Patch in $Patches) {
     Write-Host "Applying patch: $($Patch.Name)"
     git -C $GfxstreamDir apply --recount $Patch.FullName
