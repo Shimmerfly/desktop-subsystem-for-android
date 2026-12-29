@@ -513,7 +513,7 @@ class Agent(
             scheduler,
             log,
             isConnected = { channel.connected },
-            send = { frame -> channel.send(frame) },
+            send = { frame -> channel.sendAside(frame) },
             background = reads,
         )
     }
