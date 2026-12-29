@@ -66,13 +66,12 @@ class IdleReleaseTest {
     }
 
     @Test
-    fun nfr1_the_agents_renderer_is_trimmed_once_a_second_after_the_last_starting_window_goes() {
+    fun nfr1_uses_close_together_are_released_for_once() {
         var trims = 0
-        val renderer = IdleRelease(scheduler, { scheduler.now }, 1_000) { trims++ }
-        // Two apps opened together: their starting windows go half a second apart.
-        renderer.used()
+        val buffers = IdleRelease(scheduler, { scheduler.now }, 1_000) { trims++ }
+        buffers.used()
         scheduler.advance(500)
-        renderer.used()
+        buffers.used()
         scheduler.advance(999)
         assertEquals(0, trims)
         scheduler.advance(1)

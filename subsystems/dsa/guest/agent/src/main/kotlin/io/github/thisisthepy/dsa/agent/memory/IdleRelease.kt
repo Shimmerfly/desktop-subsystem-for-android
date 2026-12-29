@@ -9,9 +9,8 @@ import io.github.thisisthepy.dsa.agent.Scheduler
  * a burst of uses (an animation) costs nothing more than a single one.
  *
  * Used for the buffers of a widget's window, which the agent's image reader keeps free between
- * the widget's rare frames, and for the GPU memory the agent's renderer keeps after a starting
- * window is gone. Both run on one thread, the one [scheduler] posts to, with [clock] its time in
- * milliseconds.
+ * the widget's rare frames. It runs on one thread, the one [scheduler] posts to, with [clock] its
+ * time in milliseconds.
  */
 class IdleRelease(
     private val scheduler: Scheduler,

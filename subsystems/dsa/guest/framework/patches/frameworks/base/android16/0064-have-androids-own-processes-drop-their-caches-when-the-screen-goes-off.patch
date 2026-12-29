@@ -1,0 +1,39 @@
+Subject: AppProfiler: have Android's own processes drop their caches when the screen goes off
+
+As the screen goes off every process collects its garbage and gives back what its heap has free
+(0039). What it keeps only to be quicker the next time stayed: the pages SQLite keeps of each
+database, the fonts and laid out text of what it drew, and what each component drops in
+onLowMemory. A phone short of memory asks for them. Here nothing runs short, so the processes that
+never end (MediaProvider, the network stack, the agent) kept them for as long as Android ran.
+
+Android's own processes, those of the image's apps, are asked now, once, with the call the activity
+manager has for it (scheduleLowMemory). An app the user installed is not: it may be playing
+something with the screen off, and is told what Android tells it in the background. SQLite keeps
+its pages in the system's own process, as ActivityThread leaves it out.
+
+What was dropped is read from the disk or laid out again when it is needed next.
+
+Applies to frameworks/base of Android 16, after 0061.
+---
+--- a/services/core/java/com/android/server/am/AppProfiler.java
++++ b/services/core/java/com/android/server/am/AppProfiler.java
+@@ -63,6 +63,7 @@ import android.content.ComponentCallbacks2;
+ import android.content.ContentResolver;
+ import android.content.Context;
+ import android.content.Intent;
++import android.content.pm.ApplicationInfo;
+ import android.content.pm.PackageManager.NameNotFoundException;
+ import android.net.Uri;
+ import android.os.Binder;
+@@ -1520,6 +1521,11 @@ public class AppProfiler {
+             synchronized (mProfilerLock) {
+                 mService.mProcessList.forEachLruProcessesLOSP(false, app -> {
+                     if (!app.isFrozen()) {
++                        if ((app.info.flags & ApplicationInfo.FLAG_SYSTEM) != 0) {
++                            // Its caches first, so that what they free goes back as well.
++                            app.mProfile.setReportLowMemory(true);
++                            performAppGcLPf(app);
++                        }
+                         performAppGcLPf(app);
+                     }
+                 });
