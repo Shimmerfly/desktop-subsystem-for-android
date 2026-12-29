@@ -4,7 +4,7 @@
 //! Two more host threads wait for the kernel's word while every guest thread may be busy
 //! with its code: one sleeps on the process's line of stops, since only this process can take
 //! a thread out of its compartment, and one on the process's control channel, to start the
-//! threads the kernel asks for, and those that answer names.
+//! threads the kernel asks for.
 
 #[path = "inside.rs"]
 mod inside;
@@ -19,7 +19,7 @@ use crate::priority::Ahead;
 use crate::registers;
 use crate::socket::for_kernel;
 use crate::Start;
-use crate::{held, names, proxy, stack};
+use crate::{held, names, stack};
 use dsx_base::{heap, wiped_heap};
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::file::Held;
@@ -32,6 +32,7 @@ use inside::{Inside, Next};
 use spent::{clock, Applying, Asked, Passed, Spent, Timed};
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::BufRead;
 use std::os::windows::io::{AsHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -63,7 +64,12 @@ const STILL: Duration = Duration::from_millis(100);
 
 /// The whole life of a guest process's host process, from the line the kernel's process
 /// started it with to the status it ends with.
+///
+/// Or that of who answers names for one ([`crate::answers`]), which has nothing of what follows here.
 pub fn main(input: impl BufRead) -> i32 {
+    if std::env::args_os().nth(1).as_deref() == Some(OsStr::new(crate::answers::ANSWERS)) {
+        return crate::answers::run(input);
+    }
     let now = Instant::now();
     // Keeps the initializer in the program: nothing else names it.
     std::hint::black_box(&CRT_STARTS);
@@ -987,16 +993,6 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
                 passed.tell(control);
                 control.request(Request::Applied);
             }),
-            Some(Reply::Names(asked)) => {
-                // SAFETY: the kernel's process gave this process the handle, for this alone.
-                names::answer(unsafe { names::open(asked.pipe) }, asked.datagrams);
-                Ok(())
-            }
-            Some(Reply::Proxy(pipe)) => {
-                // SAFETY: as above.
-                proxy::answer(unsafe { names::open(pipe) }, proxy::Hand);
-                Ok(())
-            }
             Some(Reply::Socket(kind)) => {
                 // The kernel's process has the handle with that.
                 let made = for_kernel(kind);
@@ -1440,8 +1436,6 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
             }
             // Threads start through the control channel, never through a thread's own.
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
-            Reply::Names(_) => return Err("the kernel asked a thread for names".into()),
-            Reply::Proxy(_) => return Err("the kernel asked a thread for a way".into()),
             Reply::Files(_) => return Err("the kernel asked a thread what it holds".into()),
             Reply::LetGo(_) => return Err("the kernel asked a thread to let go of files".into()),
             // The state goes through the channel: the process may not have that part of the pool.

@@ -231,7 +231,7 @@ pub fn main(_input: impl BufRead) -> i32 {
     let mut arguments = std::env::args_os().skip(1);
     let first = arguments.next();
     if first.as_deref() == Some(OsStr::new(crate::answers::ANSWERS)) {
-        return crate::answers::run();
+        return crate::answers::run(std::io::empty());
     }
     if first.as_deref() != Some(OsStr::new(PLACED)) {
         // One that is started by hand has no such socket, and hears so of a line that says nothing.

@@ -8,6 +8,7 @@
 //!
 //! - [`admissions`]: which folders a user's service has the container let into while it runs.
 //! - `ahead`: which host processes are made before the guest asks for them, and when they go.
+//! - [`answers`]: who asks the host for names and the ways of proxies for a guest process.
 //! - [`awake`]: the time the computer was awake, which a guest's time follows.
 //! - `console`: the terminal a command line runs in: its size, raw input, and its keys and
 //!   size changes carried to a shell in the guest.
@@ -89,11 +90,14 @@ pub mod ahead;
 ))]
 #[path = "alarms.linux.rs"]
 mod alarms;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
-#[path = "answers.linux.rs"]
 pub mod answers;
 #[cfg(any(windows, test))]
 mod aside;
@@ -263,6 +267,9 @@ mod names;
 pub mod orders;
 #[cfg(any(windows, test))]
 mod pieces;
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "pipe.mingw.rs"]
+pub mod pipe;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod priority;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -280,23 +287,6 @@ mod proxy;
 #[cfg(windows)]
 #[path = "pseudo_console.mingw.rs"]
 pub mod pseudo_console;
-#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
-#[path = "relay.mingw.rs"]
-mod relay;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64"),
-    feature = "settle-dump"
-))]
-#[path = "standing.linux.rs"]
-mod standing;
-/// What a guest process does with a request to a proxy, for tests that have no compartment.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-#[doc(hidden)]
-pub use proxy::answer_handed;
-#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
-#[path = "pipe.mingw.rs"]
-pub mod pipe;
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 #[path = "registers_x86_64.rs"]
 mod registers;
@@ -306,6 +296,9 @@ mod registers;
 ))]
 #[path = "registers_aarch64.rs"]
 mod registers;
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "relay.mingw.rs"]
+mod relay;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "service_pipe.mingw.rs"]
 mod service_pipe;
@@ -353,6 +346,13 @@ mod stack;
 ))]
 #[path = "stand_in.linuxX64.rs"]
 pub mod stand_in;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    feature = "settle-dump"
+))]
+#[path = "standing.linux.rs"]
+mod standing;
 mod start;
 #[cfg(all(
     target_os = "linux",

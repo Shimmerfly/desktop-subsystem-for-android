@@ -113,8 +113,6 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             | Reply::Renew { .. }
             | Reply::Socket(_)
             | Reply::Spawn(_)
-            | Reply::Names(_)
-            | Reply::Proxy(_)
             | Reply::Files(_)
             | Reply::LetGo(_)
             // Nor has it a compartment that is emptied, or that the kernel's code could be in.

@@ -269,13 +269,6 @@ pub enum Reply {
     /// that reaches the network with it, whoever uses it then. On the process's control channel
     /// [`Reply::Resume`] comes next, when the kernel's process has its own.
     Socket(Socket),
-    /// Answer the names that are asked for over this pipe. Sent on the process's control channel
-    /// only, which then says [`Request::Spawned`] again at once.
-    Names(Names),
-    /// Find the way for the requests to a proxy that come over this pipe, one end of it as a handle
-    /// of the process, which is to close it. Sent on the process's control channel only, which then
-    /// says [`Request::Spawned`] again at once.
-    Proxy(usize),
     /// Say over this pipe, one end of it as a handle of the process, which is to close it, which
     /// pages of files the process holds. Sent on the process's control channel only, which then
     /// says [`Request::Spawned`] again at once, and only where the kernel's process cannot learn it
@@ -395,8 +388,6 @@ impl Reply {
             Self::Empty => "Empty",
             Self::Spawn(..) => "Spawn",
             Self::Socket(..) => "Socket",
-            Self::Names(..) => "Names",
-            Self::Proxy(..) => "Proxy",
             Self::Files(..) => "Files",
             Self::LetGo(..) => "LetGo",
             Self::Word { .. } => "Word",
@@ -438,15 +429,6 @@ pub struct Socket {
     pub datagrams: bool,
     /// No socket: a handle for echo requests of ICMP, which the host sends for any program.
     pub echoes: bool,
-}
-
-/// Where the names that a program asks for come from, and their answers go.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Names {
-    /// One end of a pipe, as a handle of the process, which is to close it.
-    pub pipe: usize,
-    /// The program asks in datagrams, so an answer is no longer than one it takes.
-    pub datagrams: bool,
 }
 
 /// The most bytes of a thread's extended state that go through its channel: all that a thread of a
@@ -498,8 +480,6 @@ const WANT_EXTENDED: u32 = 9;
 const SET_EXTENDED: u32 = 10;
 const RENEW: u32 = 11;
 const SOCKET: u32 = 12;
-const NAMES: u32 = 13;
-const PROXY: u32 = 14;
 const WORD: u32 = 15;
 const SET_DEBUG: u32 = 16;
 const PASS: u32 = 17;
@@ -1241,11 +1221,6 @@ impl Channel {
                 datagrams: self.word(1) != 0,
                 echoes: self.word(2) != 0,
             }),
-            NAMES => Reply::Names(Names {
-                pipe: self.word(0) as usize,
-                datagrams: self.word(1) != 0,
-            }),
-            PROXY => Reply::Proxy(self.word(0) as usize),
             FILES => Reply::Files(self.word(0) as usize),
             LET_GO => Reply::LetGo(self.word(0) as usize),
             ENTER => Reply::Enter {
@@ -1402,8 +1377,6 @@ impl Channel {
             RENEW => "Renew",
             EMPTY => "Empty",
             SOCKET => "Socket",
-            NAMES => "Names",
-            PROXY => "Proxy",
             FILES => "Files",
             LET_GO => "LetGo",
             WORD => "Word",
@@ -1632,10 +1605,6 @@ impl Channel {
                 let words = [socket.ipv6, socket.datagrams, socket.echoes].map(u64::from);
                 self.put(SOCKET, &words);
             }
-            Reply::Names(names) => {
-                self.put(NAMES, &[names.pipe as u64, names.datagrams as u64]);
-            }
-            Reply::Proxy(pipe) => self.put(PROXY, &[*pipe as u64]),
             Reply::Files(pipe) => self.put(FILES, &[*pipe as u64]),
             Reply::LetGo(pipe) => self.put(LET_GO, &[*pipe as u64]),
             Reply::SetDebug(registers) => self.put(SET_DEBUG, &registers[..]),

@@ -4,27 +4,29 @@
 
 use super::{locked, socket_in, Asked, Controls};
 use crate::above::Above;
+use crate::answers::Answers;
 use crate::child::{self, Child};
 use crate::ending::host::ThreadEnd;
 use crate::guests::Handing;
 use crate::held;
+use crate::named::Program;
 use crate::names;
 use crate::pieces::Pieces;
 use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
 use dsx_kernel::apart::Done;
-use dsx_kernel::links::{Fetch, Fetched, PipeEnd};
+use dsx_kernel::links::{Fetch, PipeEnd};
 use dsx_memory::file::Held;
 use dsx_memory::peer::Right;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
-use dsx_syscall::channel::{Names, Socket};
+use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{Read, Result, Write};
-use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::ExitStatus;
 use std::ptr::null;
@@ -77,6 +79,8 @@ pub struct Guest {
     /// The thread that is to be the process's next one, and what is told as it is there.
     waits: Mutex<NextThread>,
     next_made: Condvar,
+    /// Who asks the host for names and the ways of proxies for the process.
+    answers: Answers,
     /// How long each step of its start took ([`crate::guests::Process::start_steps`]).
     steps: String,
 }
@@ -200,9 +204,9 @@ impl Steps {
 }
 
 /// The bell of a guest process: an event that it sets when a thread asks that the kernel's side let
-/// go ([`Channel::let_go`]). The host's thread pool waits for it, as for the process's end, and calls
+/// go ([`Channel::let_go`]). Who answers names for one has a bell too ([`Answers`]). The host's thread pool waits for it, as for the process's end, and calls
 /// what the kernel's side gave for all processes ([`Asked`]). Dropped, nothing more is heard of it.
-struct Bell(Arc<Rung>);
+pub(crate) struct Bell(Arc<Rung>);
 
 struct Rung {
     event: OwnedHandle,
@@ -218,7 +222,12 @@ impl Rung {
 }
 
 impl Bell {
-    fn new(asked: &Asked) -> Result<Self> {
+    /// This process's handle of the event, to give another one that sets it.
+    pub(crate) fn handle(&self) -> usize {
+        self.0.event() as usize
+    }
+
+    pub(crate) fn new(asked: &Asked) -> Result<Self> {
         // SAFETY: an event without a name that wakes one wait each time it is set, this
         // function's own.
         let event = unsafe {
@@ -450,6 +459,7 @@ pub struct Waiting {
     start: Start,
     watch: Watch,
     pid: u32,
+    answers: Answers,
     steps: Steps,
 }
 
@@ -533,6 +543,7 @@ impl Waiting {
             start,
             watch,
             pid,
+            answers: Answers::new(program.to_path_buf()),
             steps,
         })
     }
@@ -540,6 +551,12 @@ impl Waiting {
     /// The process may be another child's once its program ended ([`Start::empties`]).
     pub fn empties(mut self, empties: bool) -> Self {
         self.start.empties = empties;
+        self
+    }
+
+    /// The process is an app's, whose program is `program`.
+    pub fn of_app(mut self, program: &Program) -> Self {
+        self.answers = Answers::of_app(program.file.clone(), program.above.clone());
         self
     }
 
@@ -575,6 +592,8 @@ impl Waiting {
         self.steps.done("its line");
         let mut pieces = Pieces::default();
         pieces.give(piece, made);
+        // Nobody answers for a process that ended, whoever has this one still.
+        self.watch.keep(self.answers.end_with());
         Ok(Guest {
             steps: self.steps.text,
             channel: self.channel,
@@ -590,6 +609,7 @@ impl Waiting {
             waits: Mutex::default(),
             next_made: Condvar::new(),
             away: Mutex::default(),
+            answers: self.answers,
             _left: None,
             _tie: self.tie,
             control: Controls::new(self.control, self.watch.child().clone()),
@@ -777,27 +797,9 @@ impl Guest {
         self.peer.take(file as usize);
     }
 
-    /// Has the process answer names that a program asks for, in datagrams or in a stream, and
-    /// returns the kernel's end of the pipe they go over: each question and each answer behind
-    /// its length in two bytes. The end comes when the process cannot answer.
-    pub fn names(&self, datagrams: bool) -> Result<OwnedHandle> {
-        let (ours, theirs) = names::pair()?;
-        let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
-        if !self.control.ask(Reply::Names(Names { pipe, datagrams })) {
-            return Err(std::io::ErrorKind::BrokenPipe.into());
-        }
-        Ok(ours)
-    }
-
-    /// Has the process find the way for the requests that a program sends to a proxy, and returns
-    /// the kernel's end of the pipe they go over ([`dsx_kernel::links::Links::through`]).
-    pub fn proxy(&self) -> Result<OwnedHandle> {
-        let (ours, theirs) = names::pair()?;
-        let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
-        if !self.control.ask(Reply::Proxy(pipe)) {
-            return Err(std::io::ErrorKind::BrokenPipe.into());
-        }
-        Ok(ours)
+    /// Who asks the host for names and the ways of proxies for the process.
+    pub fn answers(&self) -> &Answers {
+        &self.answers
     }
 
     /// The pages that the process holds of files, by its own handles of them, and of the kernel's
@@ -826,11 +828,6 @@ impl Guest {
         }
         // It writes nothing: this returns at the end.
         File::from(ours).read(&mut [0]).map(drop)
-    }
-
-    /// A handle of this process's own to what the process has as `handle`.
-    pub fn fetch(&self, handle: usize) -> Result<usize> {
-        self.peer.fetch(handle)
     }
 
     /// Waits for the process to end and returns how it ended.
@@ -989,6 +986,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn give_level(&self, level: Level) -> Result<()> {
+        self.answers.give_level(level);
         // The child's own handle, which stays this process's as long as the child is held.
         crate::priority::give(locked(&self.watch.0.child).as_handle(), level)
     }
@@ -1189,13 +1187,11 @@ impl crate::guests::Process for Guest {
     }
 
     fn names(&self, datagrams: bool) -> Result<PipeEnd> {
-        Ok((Guest::names(self, datagrams)?.into_raw_handle() as usize).into())
+        self.answers.names(datagrams)
     }
 
     fn proxy(self: Arc<Self>) -> Result<(PipeEnd, Fetch)> {
-        let pipe = Guest::proxy(&self)?.into_raw_handle() as usize;
-        let fetch = Box::new(move |socket| Guest::fetch(&self, socket).map(Fetched::Own));
-        Ok((pipe.into(), fetch))
+        self.answers.proxy()
     }
 }
 

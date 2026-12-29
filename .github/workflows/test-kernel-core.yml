@@ -504,7 +504,7 @@ jobs:
         working-directory: dsx
         run: |
           DSX_TEST_PROCESS_HOST="$PWD/target/release/dsx-process-host" \
-            cargo test -q -p dsx-process --test answers_linux --test errands_linux -- --nocapture --test-threads=1
+            cargo test -q -p dsx-process --test answers --test errands_linux -- --nocapture --test-threads=1
           DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
@@ -1274,7 +1274,7 @@ jobs:
         working-directory: dsx
         run: |
           DSX_TEST_PROCESS_HOST="$PWD/target/release/dsx-process-host" \
-            cargo test -q -p dsx-process --test answers_linux --test errands_linux -- --nocapture --test-threads=1
+            cargo test -q -p dsx-process --test answers --test errands_linux -- --nocapture --test-threads=1
           DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \

@@ -12,6 +12,7 @@ mod reach;
 #[path = "contain/uses.mingw.rs"]
 mod uses;
 
+use self::guests::Whose;
 use super::{Start, Use};
 use crate::above::host::{Above, Handed};
 use crate::child::{pipe, Attributes, Child};
@@ -77,6 +78,8 @@ const OF_A_KERNEL: [Use; 4] = [
 /// What the guest's processes may use of that: they make their compartments and the sockets, and
 /// the kernel's process opens the devices.
 const OF_ITS_GUESTS: [Use; 2] = [Use::Compartments, Use::Network];
+/// What a program may use that asks the host for names for one of them.
+const OF_THEIR_ANSWERS: [Use; 1] = [Use::Network];
 
 /// The kinds of devices, by the numbers drivers know them by: cameras (`KSCATEGORY_VIDEO_CAMERA`),
 /// and devices on USB (`GUID_DEVINTERFACE_USB_DEVICE`, and the class of WinUSB's).
@@ -755,9 +758,12 @@ impl Container {
     ) -> Result<(OwnedHandle, u32)> {
         // It needs no console.
         let quiet = tie.is_none() || how.streams.is_some();
-        let guests = (self.kernel.as_ref().filter(|_| tie.is_some()))
-            .map(|kernel| self.for_guests(kernel))
-            .transpose()?;
+        let kernel = self.kernel.as_ref().filter(|_| tie.is_some());
+        let tokens = (kernel.into_iter())
+            .flat_map(|kernel| Whose::ALL.map(|whose| (kernel, whose)))
+            .map(|(kernel, whose)| Ok((whose, self.token_of(kernel, whose)?)))
+            .collect::<Result<Vec<_>>>()?;
+        let tokens_given: Vec<_> = tokens.iter().map(|(whose, it)| (*whose, it.0)).collect();
         let own = how
             .environment
             .map(|given| block(&startable(given)))
@@ -773,9 +779,8 @@ impl Container {
             (None, None) => null(),
         };
         // SAFETY: the variables above, which are kept while they are used.
-        let told = guests
-            .as_ref()
-            .map(|guests| unsafe { guests::told(variables.cast(), guests.0) });
+        let told =
+            (!tokens.is_empty()).then(|| unsafe { guests::told(variables.cast(), &tokens_given) });
         let variables = told.as_ref().map_or(variables, |told| told.as_ptr().cast());
         // The program is the first word of its line, unless it is told another.
         let mut place = None;
@@ -820,7 +825,7 @@ impl Container {
         // Only handles that exist may be in the list, and an empty list is refused.
         let named: Vec<HANDLE> = (given.iter().copied())
             .filter(|handle| !handle.is_null())
-            .chain(guests.as_ref().map(|guests| guests.0))
+            .chain(tokens_given.iter().map(|&(_, token)| token))
             .collect();
         let container = [container];
         let parent = above.map(|above| [above.handle()]);
@@ -845,7 +850,10 @@ impl Container {
             (handles.into_iter())
                 .filter_map(|(which, it)| it.filter(|it| !it.is_empty()).map(|it| (which, it))),
         );
-        let attributes = Attributes::new(&about)?;
+        let attributes = match kernel {
+            Some(_) => Attributes::of_kernel(&about)?,
+            None => Attributes::new(&about)?,
+        };
         let mut start = STARTUPINFOEXW::default();
         start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;

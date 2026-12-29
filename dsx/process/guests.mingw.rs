@@ -61,8 +61,8 @@ impl Host for ThisHost {
         _begins: Begins,
         program: Option<&Program>,
     ) -> std::io::Result<Guest> {
-        let start = |file: &Path, above: Option<&Above>| {
-            Waiting::start(
+        let start = |file: &Path, above: Option<&Above>, app: Option<&Program>| {
+            let waiting = Waiting::start(
                 above,
                 file,
                 pool,
@@ -71,18 +71,22 @@ impl Host for ThisHost {
                 self.rings(),
                 false,
             )?
-            .empties(self.empties.load(Ordering::Relaxed))
+            .empties(self.empties.load(Ordering::Relaxed));
+            match app {
+                Some(app) => waiting.of_app(app),
+                None => waiting,
+            }
             .begin(queue_at, queue_pages)
         };
         // Without the process it is to be a child of it would be shown apart from the others. It
         // is for the caller to say whether there may be another.
         if let Some((program, above)) = program.and_then(|it| Some((it, it.above.as_ref()?))) {
-            return Ok(start(&program.file, Some(above))?.counted(&self.ends));
+            return Ok(start(&program.file, Some(above), Some(program))?.counted(&self.ends));
         }
         let own = program.and_then(|program| {
             // It may have been taken away since it was named, or be kept from starting by the
             // host's own rules. The process is as good without it.
-            start(&program.file, None)
+            start(&program.file, None, Some(program))
                 .inspect_err(|why| {
                     eprintln!(
                         "a guest process runs from the program of every other, as {} did not \
@@ -94,7 +98,7 @@ impl Host for ThisHost {
         });
         let guest = match own {
             Some(guest) => guest,
-            None => start(&self.program, None)?,
+            None => start(&self.program, None, None)?,
         };
         Ok(guest.counted(&self.ends))
     }
@@ -147,7 +151,7 @@ impl Host for ThisHost {
         let program = running.as_ref().map(|running| &running.program);
         let file = program.map_or(self.program.as_path(), |it| &it.file);
         let above = program.and_then(|it| it.above.as_deref());
-        let waiting = Waiting::start(
+        let mut waiting = Waiting::start(
             above,
             file,
             pool,
@@ -157,6 +161,9 @@ impl Host for ThisHost {
             true,
         )?
         .empties(self.empties.load(Ordering::Relaxed));
+        if let Some(program) = program {
+            waiting = waiting.of_app(program);
+        }
         // Also one that nobody takes runs from the program until it ended.
         waiting.keep(Box::new(running));
         let ends = self.ends.clone();
