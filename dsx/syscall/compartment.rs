@@ -505,20 +505,6 @@ impl Compartment {
         self.host.rest(quiet)
     }
 
-    /// Gives the host back the memory of the virtual processors that no thread used within the last
-    /// `quiet`, while others of the process work, so that the compartment cannot rest. A thread that had
-    /// one keeps its registers and takes another as it runs again, or has one made in about 3 ms when all
-    /// are in use. Each takes the host about a millisecond, and `goes_on` says before each whether to go on.
-    /// Returns how many went. The first one stays, and where a processor answers only the host thread that
-    /// made it, [`Compartment::rest`] is what gives it up.
-    pub fn give_unused(
-        &self,
-        quiet: std::time::Duration,
-        goes_on: impl Fn() -> bool,
-    ) -> Result<usize, Error> {
-        self.host.give_unused(quiet, goes_on)
-    }
-
     /// Gives the host back what the page tables have room for beside their entries, if the
     /// compartment still rests: attaching and detaching made that room again. One that a thread
     /// woke meanwhile is left as it is.

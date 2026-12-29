@@ -1159,13 +1159,7 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
                 heap::give_back();
                 process.rest_files(|| compartment.rests() && !channel.answered());
             }
-            // Others work. Of the processors that the process needed when most of it did, each has the
-            // hypervisor keep more for it than all the rest of its thread takes.
-            Ok(false) => {
-                if let Err(error) = compartment.give_unused(LONG * 9 / 10, || !channel.answered()) {
-                    eprintln!("the guest process keeps processors it does not use: {error}");
-                }
-            }
+            Ok(false) => {}
             // It is as it was: the process only keeps more than it has to.
             Err(error) => eprintln!("the guest process cannot rest: {error}"),
         }

@@ -31,12 +31,11 @@ use std::sync::{Mutex, OnceLock};
 use whp::*;
 use windows_sys::Win32::System::Hypervisor::{
     WHvCancelRunVirtualProcessor, WHvCreatePartition, WHvCreateVirtualProcessor,
-    WHvDeletePartition, WHvDeleteVirtualProcessor, WHvGetCapability,
-    WHvGetVirtualProcessorRegisters, WHvGetVirtualProcessorState, WHvMapGpaRange,
-    WHvMapGpaRangeFlagExecute, WHvMapGpaRangeFlagRead, WHvMapGpaRangeFlagWrite,
-    WHvResumePartitionTime, WHvRunVirtualProcessor, WHvSetPartitionProperty,
-    WHvSetVirtualProcessorRegisters, WHvSetVirtualProcessorState, WHvSetupPartition,
-    WHvUnmapGpaRange, WHV_PARTITION_HANDLE,
+    WHvDeletePartition, WHvGetCapability, WHvGetVirtualProcessorRegisters,
+    WHvGetVirtualProcessorState, WHvMapGpaRange, WHvMapGpaRangeFlagExecute, WHvMapGpaRangeFlagRead,
+    WHvMapGpaRangeFlagWrite, WHvResumePartitionTime, WHvRunVirtualProcessor,
+    WHvSetPartitionProperty, WHvSetVirtualProcessorRegisters, WHvSetVirtualProcessorState,
+    WHvSetupPartition, WHvUnmapGpaRange, WHV_PARTITION_HANDLE,
 };
 
 fn check(call: &'static str, code: i32) -> Result<(), Error> {
@@ -753,12 +752,9 @@ unsafe impl partition::Hypervisor for Vm {
         Ok(())
     }
 
-    /// The memory that the hypervisor holds for it is the host's again.
-    fn unmake(&self, index: u32) -> Result<(), Error> {
-        // SAFETY: the call takes plain values, and nobody uses the processor.
-        check("WHvDeleteVirtualProcessor", unsafe {
-            WHvDeleteVirtualProcessor(self.handle, index)
-        })
+    /// A processor goes with its partition.
+    fn unmake(&self, _index: u32) -> Result<(), Error> {
+        Ok(())
     }
 
     fn cancel(&self, index: u32) -> Result<(), Error> {

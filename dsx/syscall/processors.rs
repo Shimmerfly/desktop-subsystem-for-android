@@ -8,10 +8,6 @@
 //! of; that one gets them back on whichever processor it takes next. The same happens to all of
 //! them when the partition goes ([`Processors::clear`]).
 //!
-//! There are as many processors as threads that ran at once ever needed, which is most of all while a
-//! program begins. One that nobody used for long goes then, and is made again when as many run at once
-//! ([`Processors::give_unused`]).
-//!
 //! The rules are the same under every hypervisor. What a hypervisor does for them (make a
 //! processor, take a thread's registers off one and put them on another, take a thread out of
 //! its run) is [`Hypervisor`]'s.
@@ -29,7 +25,7 @@
 use crate::partition::Hypervisor;
 use crate::Error;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The most processors any hypervisor gives a partition here: what [`Processors`] has room for.
@@ -47,8 +43,6 @@ const REST: Duration = Duration::from_millis(2);
 
 /// What [`Processor::holder`] is when no thread's registers are there.
 const NOBODY: u32 = u32::MAX;
-/// What [`Processor::holder`] is while an unbound processor is not there: used, by no thread that can be.
-const AWAY: u32 = u32::MAX - 1;
 /// What [`Processor::clock`] is before its counter was set: no [`Hypervisor::clock`] is as large.
 pub(crate) const UNSET: u64 = u64::MAX;
 /// What [`Processor::owner`] is while a bound processor is not there.
@@ -158,27 +152,9 @@ impl Processor {
 
     /// Takes the processor for `place` if it rests with the registers of `holder`.
     fn claim(&self, holder: u32, place: u32) -> bool {
-        self.becomes(holder, place | USED)
-    }
-
-    fn becomes(&self, holder: u32, now: u32) -> bool {
         self.holder
-            .compare_exchange(holder, now, Ordering::SeqCst, Ordering::SeqCst)
+            .compare_exchange(holder, place | USED, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
-    }
-
-    fn is_away(&self) -> bool {
-        self.holder.load(Ordering::SeqCst) == AWAY
-    }
-
-    /// It was made again where one went, for `place`. Nothing that was said of the old one is so any more.
-    fn anew(&self, place: u32, outdated: bool, waits_for: u64) {
-        self.since.store(0, Ordering::Relaxed);
-        self.forgot.store(0, Ordering::SeqCst);
-        self.outdated.store(outdated, Ordering::Relaxed);
-        self.clock.store(UNSET, Ordering::Relaxed);
-        self.waits_for.store(waits_for, Ordering::Relaxed);
-        self.holder.store(place | USED, Ordering::SeqCst);
     }
 }
 
@@ -282,16 +258,13 @@ pub struct Processors {
     bound: bool,
     /// Whether a processor that is made forgets the ways of the page tables before it runs.
     forgets_first: bool,
-    /// How many processors are there.
+    /// How many bound processors are there.
     live: AtomicU32,
-    /// The processors that were made, from the lowest index up, also those that went.
+    /// The processors that were made, from the lowest index up.
     made: [OnceLock<Box<Processor>>; ROOM],
     count: AtomicU32,
     /// Held by the one who looks for a processor that is not its own.
     looking: Mutex<()>,
-    /// Held for writing while an unbound processor goes, and by whoever has the hypervisor do something with
-    /// a processor that is not its own.
-    going: RwLock<()>,
     /// How many wait for any processor to rest, because every one that can be is used.
     waiting: AtomicU32,
     rested: Condvar,
@@ -316,7 +289,6 @@ impl Processors {
             made: [const { OnceLock::new() }; ROOM],
             count: AtomicU32::new(0),
             looking: Mutex::new(()),
-            going: RwLock::new(()),
             waiting: AtomicU32::new(0),
             rested: Condvar::new(),
             later_ones_remember: H::LATER_ONES_REMEMBER,
@@ -326,17 +298,19 @@ impl Processors {
         }
     }
 
-    /// How many were made, those that went among them.
-    fn made(&self) -> usize {
+    pub fn made(&self) -> usize {
         self.count.load(Ordering::SeqCst) as usize
     }
 
     /// How many processors there are now.
     pub fn live(&self) -> usize {
-        self.live.load(Ordering::SeqCst) as usize
+        match self.bound {
+            true => self.live.load(Ordering::SeqCst) as usize,
+            false => self.made(),
+        }
     }
 
-    /// Every processor that was made, from index 0 up. No thread is on one that went.
+    /// Every processor there is, from index 0 up.
     pub fn all(&self) -> impl Iterator<Item = &Processor> {
         self.made[..self.made()]
             .iter()
@@ -456,102 +430,6 @@ impl Processors {
             .find(|(_, one)| one.owner.load(Ordering::SeqCst) == me)
     }
 
-    /// Has the processors go that no thread used within the last `quiet`, where they are not bound, with the
-    /// registers on them kept for their threads. Goes on to the next one only as long as `goes_on` says so: each
-    /// takes the host about a millisecond, for which a thread that has no processor waits. Returns how many
-    /// went.
-    pub fn give_unused<H: Hypervisor>(
-        &self,
-        hypervisor: &H,
-        seats: &Seats<H::Saved>,
-        quiet: Duration,
-        goes_on: impl Fn() -> bool,
-    ) -> Result<usize, Error> {
-        if self.bound {
-            return Ok(0);
-        }
-        let mut gone = 0;
-        // The first one stays: the time of the partition began with it.
-        for (index, processor) in (0..).zip(self.all()).skip(1) {
-            if !goes_on() {
-                break;
-            }
-            // Not for all of them at once: others look meanwhile.
-            let _looking = self.looking();
-            gone += usize::from(self.goes(hypervisor, seats, index, processor, quiet)?);
-        }
-        if gone != 0 {
-            self.rests();
-        }
-        Ok(gone)
-    }
-
-    /// Has unbound processor `index` go if nobody used it within the last `quiet`. Only the one who looks
-    /// does it.
-    fn goes<H: Hypervisor>(
-        &self,
-        hypervisor: &H,
-        seats: &Seats<H::Saved>,
-        index: u32,
-        processor: &Processor,
-        quiet: Duration,
-    ) -> Result<bool, Error> {
-        let holder = processor.holder.load(Ordering::SeqCst);
-        let since = processor.since.load(Ordering::Relaxed);
-        let rested = self.now().saturating_sub(since);
-        if (holder != NOBODY && holder & USED != 0) || rested < quiet.as_nanos() as u64 {
-            return Ok(false);
-        }
-        // One that is made later may have to wait for one on which code ran ([`Processors::old_ones_pass`]).
-        let others = (0..).zip(self.all()).filter(|&(other, _)| other != index);
-        let ran = |one: &Processor| one.ran.load(Ordering::SeqCst);
-        if ran(processor) && !others.into_iter().any(|(_, one)| ran(one)) {
-            return Ok(false);
-        }
-        if holder == NOBODY {
-            if !processor.becomes(NOBODY, AWAY) {
-                return Ok(false);
-            }
-        } else {
-            let Some(owner) = seats.at(holder as usize) else {
-                return Ok(false);
-            };
-            let mut kept = owner.kept();
-            // As in [`Processors::take_from`].
-            if kept.ended || !processor.becomes(holder, AWAY) {
-                return Ok(false);
-            }
-            match hypervisor.save(index) {
-                Ok(registers) => kept.registers = Some(registers),
-                Err(error) => {
-                    processor.holder.store(holder, Ordering::SeqCst);
-                    return Err(error);
-                }
-            }
-        }
-        let gone = {
-            let _going = self.going.write().unwrap_or_else(|held| held.into_inner());
-            hypervisor.unmake(index)
-        };
-        if let Err(error) = gone {
-            // It is there, with nobody's registers.
-            processor.holder.store(NOBODY, Ordering::SeqCst);
-            return Err(error);
-        }
-        processor.ran.store(false, Ordering::SeqCst);
-        self.live.fetch_sub(1, Ordering::SeqCst);
-        Ok(true)
-    }
-
-    /// As [`Hypervisor::cancel`], for a processor that another thread may have had go meanwhile.
-    pub fn cancel<H: Hypervisor>(&self, hypervisor: &H, index: u32) -> Result<(), Error> {
-        let _stays = self.going.read().unwrap_or_else(|held| held.into_inner());
-        match self.processor(index).is_away() {
-            true => Ok(()),
-            false => hypervisor.cancel(index),
-        }
-    }
-
     /// Whether no thread used a processor for this long.
     pub fn unused_for(&self, long: Duration) -> bool {
         let last = self.all().map(|one| one.since.load(Ordering::Relaxed));
@@ -567,7 +445,7 @@ impl Processors {
     ) -> Result<(), Error> {
         for (index, processor) in (0..).zip(self.all()) {
             let holder = processor.holder.load(Ordering::SeqCst);
-            debug_assert!(holder == NOBODY || holder == AWAY || holder & USED == 0);
+            debug_assert!(holder == NOBODY || holder & USED == 0);
             let Some(owner) = seats.at(holder as usize) else {
                 continue;
             };
@@ -650,7 +528,7 @@ impl Processors {
         let mut waits = false;
         let mut refused = false;
         let found = loop {
-            let full = refused || self.live() == self.most as usize;
+            let full = refused || self.made() == self.most as usize;
             let rest = if full { 0 } else { REST.as_nanos() as u64 };
             if let Some((index, processor, holder)) = self.resting(rest, |_| true) {
                 match self.take_from(hypervisor, index, processor, holder, seats, seat) {
@@ -662,7 +540,7 @@ impl Processors {
             if !full {
                 match self.make(hypervisor, seat) {
                     // The host has nothing left for one more. The threads share those there are.
-                    Err(_) if self.live() != 0 => {
+                    Err(_) if self.made() != 0 => {
                         refused = true;
                         continue;
                     }
@@ -749,10 +627,15 @@ impl Processors {
             self.processor(index)
                 .owner
                 .store(this_thread(), Ordering::SeqCst);
+            self.live.fetch_add(1, Ordering::SeqCst);
             return Ok(index);
         };
         hypervisor.make(index)?;
-        processor.anew(seat.place, self.forgets_first, 0);
+        processor.since.store(0, Ordering::Relaxed);
+        processor.forgot.store(0, Ordering::SeqCst);
+        (processor.outdated).store(self.forgets_first, Ordering::Relaxed);
+        processor.clock.store(UNSET, Ordering::Relaxed);
+        processor.holder.store(seat.place | USED, Ordering::SeqCst);
         processor.owner.store(this_thread(), Ordering::SeqCst);
         self.live.fetch_add(1, Ordering::SeqCst);
         Ok(index)
@@ -818,10 +701,9 @@ impl Processors {
         }
     }
 
-    /// One more processor, for `seat`, where one went or after the last. Only the one who looks makes one.
+    /// One more processor, for `seat`. Only the one who looks makes one.
     fn make<H: Hypervisor>(&self, hypervisor: &H, seat: &Seat<H::Saved>) -> Result<u32, Error> {
-        let gone = (0..).zip(self.all()).find(|(_, one)| one.is_away());
-        let index = gone.map_or(self.made() as u32, |(index, _)| index);
+        let index = self.made() as u32;
         hypervisor.make(index)?;
         // Where no code ran yet, or runs first after this, nothing was used that this one could remember.
         let late =
@@ -830,12 +712,6 @@ impl Processors {
             true => self.wanted.fetch_add(1, Ordering::SeqCst) + 1,
             false => 0,
         };
-        self.live.fetch_add(1, Ordering::SeqCst);
-        if let Some((_, processor)) = gone {
-            // Nothing says that the hypervisor forgot what the one before it here had looked up.
-            processor.anew(seat.place, true, waits_for);
-            return Ok(index);
-        }
         self.made[index as usize].get_or_init(|| {
             Box::new(Processor {
                 holder: AtomicU32::new(seat.place | USED),
@@ -924,7 +800,7 @@ impl Processors {
                 let told = (0..)
                     .zip(self.all())
                     .filter(|&(_, one)| ran(one) && one.inside.load(Ordering::SeqCst))
-                    .try_for_each(|(index, _)| self.cancel(hypervisor, index));
+                    .try_for_each(|(index, _)| hypervisor.cancel(index));
                 match told {
                     Ok(()) => continue,
                     error => break error,
