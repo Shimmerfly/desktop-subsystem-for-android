@@ -1,0 +1,79 @@
+Subject: SystemServer: start the DSA agent's process as soon as apps may start
+
+The screen of a finished boot waits for the first picture of home, and home is the guest's agent
+(io.github.thisisthepy.dsa.agent). Its process began only after every service had heard that apps may
+start (boot phase 600) and the first user had been started. In a restart of Android 17 on a Linux host
+the phase began 1.68 s before the agent's process did, and the process took 0.95 s from its start to the
+first step of home's activity, with system_server's main thread at work beside it or waiting for it.
+
+Now the agent's process starts right before that phase, beside it and beside the start of the user, so
+that home finds it running. Nothing waits for it, and nothing runs twice: it is the activity manager's
+own start of the persistent apps, for this one app. The start of them all comes later, as before, and
+passes over an app that runs or is starting.
+
+Why it may start there, from the source of this version:
+
+- SystemServer says of this place that services may start other people's code from here on. The apps'
+  data is prepared, the WebView is, and processes may start (mProcessesReady).
+- Services start apps in this phase already. In a first boot the location service binds the agent in it,
+  before the first user's start, so the agent has always had to stand a start there.
+
+The other persistent apps start when they did.
+
+Both versions make the same change. Applies to frameworks/base at
+45034f0663f960d9ee5fb0a101a4732b71f6e2f4 (Android 16).
+
+---
+diff --git a/services/core/java/com/android/server/am/ActivityManagerService.java b/services/core/java/com/android/server/am/ActivityManagerService.java
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -7181,7 +7181,22 @@ public class ActivityManagerService extends IActivityManager.Stub
+         }
+     }
+ 
++    // DSA: the guest's agent, which is Android's home.
++    private static final String DSA_AGENT_PACKAGE = "io.github.thisisthepy.dsa.agent";
++
++    /**
++     * DSA: starts the process of the guest's agent, for a caller that knows apps may start now.
++     * The start of the persistent apps later finds it running, or starting.
++     */
++    public void startDsaAgent() {
++        startPersistentApps(PackageManager.MATCH_DIRECT_BOOT_AWARE, DSA_AGENT_PACKAGE);
++    }
++
+     void startPersistentApps(int matchFlags) {
++        startPersistentApps(matchFlags, null /* every one */);
++    }
++
++    private void startPersistentApps(int matchFlags, @Nullable String only) {
+         if (mFactoryTest == FactoryTest.FACTORY_TEST_LOW_LEVEL) return;
+ 
+         synchronized (this) {
+@@ -7189,6 +7204,7 @@ public class ActivityManagerService extends IActivityManager.Stub
+                 final List<ApplicationInfo> apps = AppGlobals.getPackageManager()
+                         .getPersistentApplications(STOCK_PM_FLAGS | matchFlags).getList();
+                 for (ApplicationInfo app : apps) {
++                    if (only != null && !only.equals(app.packageName)) continue;
+                     if (!"android".equals(app.packageName)) {
+                         final ProcessRecord proc = addAppLocked(
+                                 app, null, false, null /* ABI override */,
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -3488,6 +3488,15 @@ public final class SystemServer implements Dumpable {
+             if (webviewPrep != null) {
+                 ConcurrentUtils.waitForFutureNoInterrupt(webviewPrep, WEBVIEW_PREPARATION);
+             }
++            // DSA: apps may start from here on, and the screen waits for the first picture of the
++            // agent, which is home. Its process begins now, beside the services' phase.
++            t.traceBegin("StartDsaAgent");
++            try {
++                mActivityManagerService.startDsaAgent();
++            } catch (Throwable e) {
++                reportWtf("starting the DSA agent", e);
++            }
++            t.traceEnd();
+             mSystemServiceManager.startBootPhase(t, SystemService.PHASE_THIRD_PARTY_APPS_CAN_START);
+             t.traceEnd();
+ 
