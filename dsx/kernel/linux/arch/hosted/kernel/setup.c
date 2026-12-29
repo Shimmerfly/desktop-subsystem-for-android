@@ -153,9 +153,14 @@ size_t hosted_random(unsigned long *words, size_t count)
  * it. It would act when the pieces are most of the zone. The zone here is as large as the host's
  * memory and most of it is whole blocks that nobody used, so it never would. Compaction for an
  * allocation that finds no block of its size does not need this.
+ *
+ * Every processor keeps a slab of each kind of object that it makes. With many processors the allocator
+ * would choose slabs of up to 32 KiB, so that it takes a lock less often, and most of each would wait
+ * for objects that never come. They are of 8 KiB at most, unless one object is larger.
  */
 static const char hosted_defaults[] __initconst =
-	"sysctl.vm.percpu_pagelist_high_fraction=1048576 sysctl.vm.compaction_proactiveness=0 ";
+	"sysctl.vm.percpu_pagelist_high_fraction=1048576 sysctl.vm.compaction_proactiveness=0 "
+	"slab_max_order=1 ";
 
 #ifdef CONFIG_HOSTED_WASM
 /* The module's linker keeps a word of its own behind the kernel's data, for every later instance. */

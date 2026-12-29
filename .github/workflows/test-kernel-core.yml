@@ -2973,6 +2973,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # And the slabs that a processor kept for the objects it makes next.
+          if ! grep -a "hosted_slabs: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "slabs that nothing uses stayed as nobody looked at the guest, or one that is used went" >&2
+            grep -a "hosted_slabs" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # The pages that a journal wrote go with its commit.
           if ! grep -a "hosted_journal: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "what a journal wrote stayed in memory, or something else went" >&2

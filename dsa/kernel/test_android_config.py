@@ -370,6 +370,14 @@ class AndroidKernelConfigTests(unittest.TestCase):
                        "MEM_ALLOC_PROFILING", "SLUB_DEBUG_ON", "DEBUG_PAGEALLOC_ENABLE_DEFAULT"]:
             self.assertNotIn(f"CONFIG_{option}=y", options)
 
+    def test_nfr4_no_processor_waits_for_another_to_make_an_object_of_the_kernels(self):
+        # tinyconfig, which the options go over, has the slab allocator for the smallest computers:
+        # each object takes the one lock of its kind. What the processors keep instead has a bound,
+        # and goes when nobody looks (mm/let_go.c, tested in a running kernel by mm/slabs_test.c).
+        self.assertIn("# CONFIG_SLUB_TINY is not set", shipped())
+        self.assertIn("# CONFIG_SLUB_CPU_PARTIAL is not set", shipped())
+        self.assertIn('"slab_max_order=1 "', (HOSTED_ARCH / "kernel" / "setup.c").read_text(encoding="utf-8"))
+
     def test_nfr1_the_kernel_keeps_nothing_for_nodes_of_memory_it_does_not_have(self):
         # Its memory is one range of the host's addresses. An architecture that could have more
         # nodes would keep lists for each of them in every slab cache.
