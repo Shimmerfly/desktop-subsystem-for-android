@@ -77,6 +77,7 @@ class AgentTest {
                 booted = done
             }
 
+            override val open = false
             override fun whenOpen(ready: () -> Unit) = Unit
         }
         val unlocked = java.util.concurrent.CountDownLatch(1)
@@ -121,6 +122,53 @@ class AgentTest {
         )
         scheduler.runDue()
         assertTrue(unlocked.await(10, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun nfr4_an_app_opened_before_the_storage_is_open_starts_once_it_opens() {
+        val opened = mutableListOf<() -> Unit>()
+        val storage = object : io.github.thisisthepy.dsa.agent.lock.UserStorage {
+            override var open = false
+            override fun whenBooted(done: () -> Unit) = Unit
+            override fun whenOpen(ready: () -> Unit) {
+                opened += ready
+            }
+        }
+        locator.up = daemon
+        Agent(
+            AGENT, tasks, actions, locator, windowing, injector, scheduler, log,
+            userStorage = storage,
+        ).start()
+        scheduler.runDue()
+        // What waits for the storage besides launches, such as the shared folders.
+        val others = opened.size
+        fun launch(app: String) {
+            daemon.deliver(Envelope.newBuilder().setLaunchApp(LaunchApp.newBuilder().setPackageName(app)).build().toByteArray())
+            scheduler.runDue()
+        }
+
+        // An app that runs on locked storage starts at once, and is not started again.
+        actions.launchable = setOf("org.example.clock")
+        launch("org.example.clock")
+        // The user clicks twice on one that does not.
+        launch("org.example.mail")
+        launch("org.example.mail")
+        assertEquals(listOf("org.example.clock", "org.example.mail", "org.example.mail"), actions.launched)
+        assertEquals(others + 1, opened.size)
+
+        actions.launched.clear()
+        actions.launchable = setOf("org.example.clock", "org.example.mail")
+        storage.open = true
+        opened.last()()
+        scheduler.runDue()
+        assertEquals(listOf("org.example.mail"), actions.launched)
+
+        // With the storage open, an app that does not start is not tried again.
+        actions.launched.clear()
+        launch("org.example.gone")
+        scheduler.runDue()
+        assertEquals(listOf("org.example.gone"), actions.launched)
+        assertEquals(others + 1, opened.size)
     }
 
     @Test
