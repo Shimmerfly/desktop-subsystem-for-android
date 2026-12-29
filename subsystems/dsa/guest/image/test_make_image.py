@@ -13716,6 +13716,11 @@ class SlimSystemServerTests(unittest.TestCase):
         vendor = make_image.edit_props("ro.config.isolated_compilation_enabled=true\n", vendor=True)
         self.assertNotIn("isolated_compilation_enabled", vendor)
 
+    def test_nfr1_the_system_server_does_not_time_its_own_messages(self):
+        name = "debug.sys.looper_stats_enabled"
+        self.assertIn(f"{name}=false", make_image.edit_props("").splitlines())
+        self.assertNotIn(name, make_image.edit_props("", vendor=True))
+
     def test_nfr1_storaged_wakes_once_an_hour(self):
         name = "ro.storaged.event.interval"
         seconds = int(make_image.SERVICE_PROPS[name])

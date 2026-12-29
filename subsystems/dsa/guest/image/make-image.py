@@ -1010,9 +1010,14 @@ def edit_cgroups(text):
 # as Android ran, and touched its memory each time, to look for stalls of a phone's flash. What it
 # keeps and writes (what each app read and wrote, the history dumpsys shows) it does once an hour,
 # so it now wakes that often. The number has to divide 3600, or that work comes late.
+#
+# The system server timed the messages of its own threads for the maker's statistics: each message
+# of every thread went through an observer, and up to 1500 kinds of them were kept with their
+# times. Only `dumpsys looper_stats` and statsd's record of them read that.
 SERVICE_PROPS = {
     "ro.config.isolated_compilation_enabled": "false",
     "ro.storaged.event.interval": "3600",
+    "debug.sys.looper_stats_enabled": "false",
 }
 
 # Tells the media libraries that no service takes their metrics (MEDIA_METRICS_SERVICE). Each reads
