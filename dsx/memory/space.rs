@@ -73,7 +73,8 @@ pub enum Change {
     },
     /// As [`Change::MapOwn`] of new pages, which the kernel's code in the process's compartment attached
     /// itself, where the process had said that there is room ([`Change::Whole`]). All that is left is to know
-    /// of them, in their turn among the changes, so nobody waits for it.
+    /// of them, in their turn among the changes, so nobody waits for it. Or of pages that are attached there
+    /// already, which it has the program write to from now on.
     Noted {
         guest: u64,
         pages: u64,

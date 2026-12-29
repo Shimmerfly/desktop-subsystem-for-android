@@ -325,6 +325,34 @@ SYM_FUNC_START(hosted_direct_entry)
 SYM_FUNC_END(hosted_direct_entry)
 	WAY	.Lentry_begin, .Lentry_done, hosted_entry_not
 
+/*
+ * unsigned long hosted_direct_written(unsigned long guest, unsigned long, unsigned long, unsigned long base)
+ *
+ * As above. The entry is read once and written only if it is the same still. One whose page may be run has its
+ * highest bit clear, as one has that is not there.
+ */
+SYM_FUNC_START(hosted_direct_written)
+	movabsq	$0x000ffffffffff000, %r11
+.Lwritten_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lentry_not
+	ENTRY_OF %rdi, %r8
+	movq	(%r8), %rax
+	testb	$PRESENT, %al
+	jz	.Lentry_not
+	testq	%rax, %rax
+	jns	.Lentry_not
+	movq	%rax, %rsi
+	movq	%rax, %r9
+	orq	$WRITABLE, %r9
+	lock cmpxchgq %r9, (%r8)
+.Lwritten_done:
+	xorq	%rsi, %rax
+	ret
+SYM_FUNC_END(hosted_direct_written)
+	WAY	.Lwritten_begin, .Lwritten_done, hosted_entry_not
+
 SYM_CODE_START(hosted_entry_not)
 	movl	$1, %eax
 	ret

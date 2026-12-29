@@ -167,7 +167,7 @@ struct hosted_offers {
 #define HOSTED_CHANGE_READ_ONLY	(1UL << 16)
 /*
  * With HOSTED_CHANGE_MAP and HOSTED_CHANGE_OWN: the pages are in the process's tables already, which the
- * kernel's code wrote (hosted_queue_at_once()).
+ * kernel's code wrote (hosted_queue_at_once(), hosted_queue_written()).
  */
 #define HOSTED_CHANGE_NOTED	(1UL << 19)
 /*
@@ -187,6 +187,12 @@ struct hosted_offers {
  * missing, where the process has not said that there is room, and outside of the compartment.
  */
 bool hosted_entry_new(unsigned long guest, unsigned long beside, unsigned long offset);
+/*
+ * As above: has the program write to the page that its tables have at `guest`, which it could only read, or could
+ * write already. False, with nothing done, where they have none or one whose bytes may be run, and outside of the
+ * compartment.
+ */
+bool hosted_entry_written(unsigned long guest);
 
 /*
  * Where the bytes of one page of the kernel's memory are. `space` is 0 when they are there, or
@@ -586,6 +592,41 @@ HOSTED_STATIC unsigned long hosted_queue_at_once(struct hosted_queue *queue, uns
 			*lost = 1;
 		hosted_queue_put(queue, written, there, 1, one, flags);
 		done++;
+	}
+	hosted_lock_let_go(&queue->turn, hosted_lock_me);
+	return done;
+}
+
+/*
+ * As hosted_queue_new(), for pages that the process has at `guest` already and is to write to as well as read: the
+ * kernel's code changes their entries itself, and the process notes that later. Nobody is to forget anything for
+ * it: a processor that remembers the entry as it was comes with a fault, and has forgotten it by that.
+ *
+ * As in hosted_queue_at_once() the process has nothing left to apply then: so what is at `guest` is what it was
+ * told of last, which is this page. It is noted also where the entry says so already. The thread may have ended
+ * between the two before, and the process has to know of each page that can be written.
+ */
+HOSTED_STATIC unsigned long hosted_queue_written(struct hosted_queue *queue, unsigned long space,
+						 unsigned long guest, unsigned long pages, unsigned long at,
+						 unsigned int access)
+{
+	unsigned long written, applied, done = 0;
+
+	hosted_lock_take(&queue->turn, hosted_lock_me);
+	written = HOSTED_LOAD(queue->written);
+	applied = __atomic_load_n(&queue->applied, __ATOMIC_ACQUIRE);
+	if (HOSTED_LOAD(queue->open) && HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS &&
+	    (long)(applied - HOSTED_LOAD(queue->needed)) >= 0 &&
+	    written - applied < HOSTED_LOAD(queue->capacity) / 2) {
+		while (done < pages && hosted_page_stays(at + (done << PAGE_SHIFT), space,
+							 guest + (done << PAGE_SHIFT)) &&
+		       hosted_entry_written(guest + (done << PAGE_SHIFT)))
+			done++;
+		if (done)
+			hosted_queue_put(queue, written, guest, done, at,
+					 access | HOSTED_CHANGE_MAP | HOSTED_CHANGE_OWN |
+						 HOSTED_CHANGE_NOTED |
+						 (at >> PAGE_SHIFT) << HOSTED_CHANGE_SLOT);
 	}
 	hosted_lock_let_go(&queue->turn, hosted_lock_me);
 	return done;

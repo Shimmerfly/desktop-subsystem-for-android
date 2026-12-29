@@ -42,6 +42,7 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 		    beside.at >> HOSTED_WHOLE_SHIFT == at >> HOSTED_WHOLE_SHIFT &&
 		    beside.at >> HOSTED_WHOLE_SHIFT ==
 			    (at + (pages << PAGE_SHIFT) - 1) >> HOSTED_WHOLE_SHIFT;
+	bool written = access == (HOSTED_ACCESS_READ | HOSTED_ACCESS_WRITE);
 	bool lost = false;
 
 	if (!hosted_is_inside() || mm != current->mm)
@@ -57,11 +58,16 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 		done = hosted_queue_at_once(queue, space, guest, pages, at, access, &beside, &lost);
 		at_once = lost ? done - 1 : done;
 	}
+	/* One that it has and is to write now, as after a fork or an mprotect(). */
+	if (!done && written && hosted_page_stays(at, space, guest)) {
+		done = hosted_queue_written(queue, space, guest, pages, at, access);
+		at_once = done;
+	}
 	if (done < pages)
 		done += hosted_queue_new(queue, space, guest + (done << PAGE_SHIFT), pages - done,
 					 at + (done << PAGE_SHIFT), access);
 	/* The process hears of the piece with its first page, and once more where that one's entry changed. */
-	if (of_room && done && (lost || !told)) {
+	if (of_room && done > at_once && (lost || !told)) {
 		beside.at = at + ((done - 1) << PAGE_SHIFT);
 		beside.guest = guest + ((done - 1) << PAGE_SHIFT);
 		if (~beside.at & ((1UL << HOSTED_WHOLE_SHIFT) - PAGE_SIZE) &&

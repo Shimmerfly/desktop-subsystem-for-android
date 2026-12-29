@@ -70,6 +70,8 @@ void hosted_direct_out(unsigned long *words);
  */
 unsigned long hosted_direct_entry(unsigned long guest, unsigned long beside, unsigned long offset,
 				  unsigned long base);
+/* hosted_entry_written(), as above. `base` is where the other has it, and what is between is for nothing. */
+unsigned long hosted_direct_written(unsigned long guest, unsigned long, unsigned long, unsigned long base);
 /*
  * The thread's floating point and vector registers, all that XCR0 has, into an XSAVE area of the standard
  * form at a multiple of 64 bytes, and from there. False outside, or when it was not done. Nobody looks

@@ -481,6 +481,16 @@ fn nfr4_a_page_that_the_kernels_code_attached_is_the_processs_as_any_other() {
     assert_eq!(code.0.borrow()[&there], (place, Access::READ));
     assert_eq!((code.read(AT), code.read(there)), (7, 9));
 
+    // It has the program write there again by itself. The process hears of that later too, so the next fork
+    // finds a page that is written.
+    for _ in 0..2 {
+        code.0
+            .borrow_mut()
+            .insert(there, (place, Access::READ_WRITE));
+        space.apply(&code, [noted, forked]).unwrap();
+        assert_eq!(code.0.borrow()[&there], (place, Access::READ));
+    }
+
     // It goes, and the page comes anew.
     let gone = [
         Change::Unmap {

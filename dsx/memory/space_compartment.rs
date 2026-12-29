@@ -989,7 +989,7 @@ impl AddressSpace {
     }
 
     /// Knows from now on of `pages` pages of the process's own, from `at` of its memory, that the kernel's
-    /// code attached at `guest`.
+    /// code attached at `guest`, or whose access it changed there. Either all are new or none is.
     fn note<T: Attach>(
         &mut self,
         to: &T,
@@ -1004,8 +1004,17 @@ impl AddressSpace {
             at,
             access,
         };
+        let before = self.runs.forget(guest, pages);
         self.runs.add(guest, run);
-        to.noted(guest, pages * PAGE);
+        if before.is_empty() {
+            to.noted(guest, pages * PAGE);
+        }
+        debug_assert!(
+            before
+                .iter()
+                .all(|(was_at, was)| was.from == from && was.at == at + (was_at - guest)),
+            "the kernel's code wrote the entry of another page: {before:x?}"
+        );
     }
 
     /// Notes what the kernel's code attached and the process has not heard of yet, of the changes that nobody
