@@ -110,6 +110,11 @@ static inline bool hosted_report_now(void)
 
 /* For the test of mm/shortage.c: what the host's word asked for is done when this returns. */
 void hosted_shortage_test_wait(void);
+/*
+ * Looks at every page that a program has mapped, and says in the log which entry of a table names a page that its own
+ * record says is not mapped there (mm/shortage_look.c, CONFIG_HOSTED_TEST_SHORTAGE). `when` is a few words for the log.
+ */
+void hosted_shortage_look(const char *when);
 /* For the test of mm/let_go.c: whether files go too. Returns whether they did before. */
 bool hosted_let_go_test_files(bool now);
 /* As that, for names and inodes alone. */

@@ -302,7 +302,7 @@ void hosted_report_round(void)
 		schedule_delayed_work(&reporting.work, 2 * HZ);
 }
 
-#ifdef CONFIG_HOSTED_TEST_MEMORY
+#if defined(CONFIG_HOSTED_TEST_MEMORY) || defined(CONFIG_HOSTED_TEST_SHORTAGE)
 void hosted_report_round_now(void)
 {
 	mod_delayed_work(system_wq, &reporting.work, 0);
