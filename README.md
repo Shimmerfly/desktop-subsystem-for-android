@@ -452,9 +452,9 @@ machine. DSX is in design, and nothing is released yet.
 
 | Subsystem | Guest | Hosts |
 | --- | --- | --- |
-| DSL, Desktop Subsystem for Linux | Linux distributions, Ubuntu Server by default | Windows, macOS, Linux, Android |
-| DSW, Windmill | apps built for Microsoft Windows | Windows, macOS, Linux |
-| DSG, Galápagos | apps built for macOS and iOS | Windows, macOS, Linux |
+| DSL, Desktop Subsystem for Linux | Linux distributions, Ubuntu Server by default | Windows, macOS, Linux, Android, WASM |
+| DSW, Windmill | apps built for Microsoft Windows | Windows, macOS, Linux, Android |
+| DSG, Galápagos | apps built for macOS and iOS | Windows, macOS, Linux, Android, WASM |
 
 DSA and DSX share one core, the `dsx/` folder, which the two repositories keep identical.
 Android questions, issues and pull requests belong here; those about the other guests
