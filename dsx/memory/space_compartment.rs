@@ -507,8 +507,11 @@ impl AddressSpace {
         let mut making = Making::default();
         // The pages may have gone with everything else since the last pass.
         self.copied = None;
+        // The kernel's code writes no entry while one of these is to be applied.
+        let mut waited_for = false;
         for change in changes {
             let change = *change.borrow();
+            waited_for |= !change.is_note() && !matches!(change, Change::Drop { .. });
             let copied = self.copied.take();
             // The process maps pages of the pool alone, and is given pieces of all that the kernel has.
             change.check(match change {
@@ -680,10 +683,20 @@ impl AddressSpace {
                 Change::Unmap { guest, pages } => self.take(to, guest, pages)?,
                 Change::ReadOnly { guest, pages } => self.read_only(to, guest, pages, false)?,
                 Change::Unwritten { guest, pages } => self.read_only(to, guest, pages, true)?,
+                Change::Taken { guest, pages } => {
+                    let gone = self.forget(guest, pages);
+                    for (start, run) in &gone {
+                        to.taken(*start, run.pages * PAGE);
+                    }
+                    self.leave(to, gone)?;
+                }
             }
         }
         self.make(to, &mut making, &mut gone)?;
         self.drop_own(to, &mut gone)?;
+        if waited_for {
+            to.tidy();
+        }
         self.left = false;
         let refused = self.refused;
         to.settle_after(&|| {
@@ -1035,6 +1048,12 @@ impl AddressSpace {
         {
             change.check(self.pool.len());
             self.note(to, guest, (pages, own), access);
+        }
+        if let Change::Taken { guest, pages } = *change {
+            change.check(self.pool.len());
+            for (start, run) in self.forget(guest, pages) {
+                to.taken(start, run.pages * PAGE);
+            }
         }
     }
 

@@ -47,7 +47,7 @@ static unsigned long goes_on(unsigned long fixup, unsigned long result, unsigned
 	return x0;
 }
 #else
-#define WAYS	14
+#define WAYS	16
 #define TOLD	true
 #define AC	0x40000
 
@@ -154,6 +154,9 @@ static const char *wrong_fixups(void)
 		return "a page that is not in the program's tables is said to be";
 	if (goes_on(goes_to(way_in(hosted_direct_written)), 0, 0, &old, &open, 0) != 1)
 		return "a page that can only be read is said to be one that can be written";
+	if (goes_on(goes_to(way_in(hosted_direct_taken)), 0, 0, &old, &open, 0) != 1 ||
+	    goes_on(goes_to(way_in(hosted_direct_room)), 0, 0, &old, &open, 0) != 1)
+		return "a page that the program has is said to be gone, or to have room";
 	if (goes_on(goes_to(way_in(hosted_direct_unwritten)), 0, 0, &old, &open, 0) != 1)
 		return "a page that can be written is said to be one that can only be read";
 	if (goes_on(goes_to(way_in(hosted_direct_show)), 0, 0, &old, &open, 0) != 1)
@@ -189,9 +192,10 @@ static const char *wrong_outside(void)
 		return "a word was changed outside";
 	if (hosted_ring(0) || hosted_inside_send(0, HOSTED_IRQ_RESCHEDULE))
 		return "a processor is rung outside";
-	if (hosted_direct_fill(PAGE_SIZE, PAGE_SIZE, PAGE_SIZE, &begun) || begun)
+	if (hosted_direct_fill(PAGE_SIZE, PAGE_SIZE, &begun) || begun)
 		return "a page of a program's is filled outside";
-	if (hosted_entry_new(PAGE_SIZE, 0, PAGE_SIZE) || hosted_entry_written(PAGE_SIZE) ||
+	if (hosted_entry_new(PAGE_SIZE, PAGE_SIZE) || hosted_entry_of_room(PAGE_SIZE) ||
+	    hosted_entry_taken(PAGE_SIZE) || hosted_entry_written(PAGE_SIZE) ||
 	    hosted_entry_unwritten(PAGE_SIZE))
 		return "the compartment's tables are written outside";
 	memset(registers, 0x5a, sizeof(registers));

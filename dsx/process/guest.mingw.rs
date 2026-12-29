@@ -580,6 +580,11 @@ impl Process {
         (self.queue.read().unwrap_or_else(|held| held.into_inner())).behind()
     }
 
+    /// Whether pages of the process's own that the program has no more are yet to go back to the host.
+    fn owes_pages(&self) -> bool {
+        !(self.queue.read().unwrap_or_else(|held| held.into_inner())).drops_applied()
+    }
+
     /// The calling thread stays for the next child's program ([`Process::empty`]).
     fn stays(&self) -> std::io::Result<()> {
         if self.empties {

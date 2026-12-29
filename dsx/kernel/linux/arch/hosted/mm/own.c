@@ -759,7 +759,12 @@ void hosted_room_ends(struct mm_struct *mm, bool ending)
 	WRITE_ONCE(mm->context.room_left, 0);
 	WRITE_ONCE(mm->context.room_used, false);
 	spin_unlock(&mm->context.room_lock);
-	told = !ending && READ_ONCE(mm->context.room_at) >> HOSTED_WHOLE_SHIFT == pfn >> ROOM_ORDER;
+	/* The piece may be this process's again before long, and it has to have room for it anew then. */
+	spin_lock(&mm->context.lock);
+	told = !ending && mm->context.room_at >> HOSTED_WHOLE_SHIFT == pfn >> ROOM_ORDER;
+	WRITE_ONCE(mm->context.room_at, 0);
+	WRITE_ONCE(mm->context.room_entry, 0);
+	spin_unlock(&mm->context.lock);
 	for (one = pfn; told && one < pfn + left; one++) {
 		/*
 		 * The process has room for the page and nothing in it. A page that is the process's when it comes

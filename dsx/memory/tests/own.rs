@@ -512,6 +512,43 @@ fn nfr4_a_page_that_the_kernels_code_attached_is_the_processs_as_any_other() {
     );
     assert_eq!(code.2.get(), settled + 2, "once for each time");
 
+    // It takes the page away by itself, and gives another of the piece at the same address. The first goes back
+    // to the host, and the second stays.
+    code.0.borrow_mut().remove(&there);
+    let taken = Change::Taken {
+        guest: there,
+        pages: 1,
+    };
+    let dropped = Change::Drop {
+        pages: 1,
+        at: 3 * PAGE,
+        own: 3 * PAGE,
+    };
+    let next = place + PAGE as usize;
+    code.0
+        .borrow_mut()
+        .insert(there, (next, Access::READ_WRITE));
+    let other = Change::Noted {
+        guest: there,
+        pages: 1,
+        at: 4 * PAGE,
+        own: 4 * PAGE,
+        access: Access::READ_WRITE,
+    };
+    space.apply(&code, [taken, dropped, other]).unwrap();
+    assert_eq!(code.0.borrow()[&there], (next, Access::READ_WRITE));
+    code.write(there, 9);
+    // As it was before, for what follows.
+    let back = [
+        Change::Unmap {
+            guest: there,
+            pages: 1,
+        },
+        own(there, 1, 3, Access::READ),
+    ];
+    space.apply(&code, back).unwrap();
+    assert_eq!(code.read(there), 0, "the page went back to the host");
+
     // It goes, and the page comes anew.
     let gone = [
         Change::Unmap {

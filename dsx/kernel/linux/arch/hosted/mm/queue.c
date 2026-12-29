@@ -35,7 +35,11 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 	/* The host counts from 0, and the kernel's numbers for the same spaces are one higher. */
 	unsigned long space = mm->context.space - 1;
 	unsigned long flags, done = 0, at_once = 0;
-	struct hosted_beside beside = { .at = mm->context.room_at, .guest = mm->context.room_guest };
+	struct hosted_beside beside = {
+		.at = mm->context.room_at,
+		.guest = mm->context.room_guest,
+		.entry = mm->context.room_entry,
+	};
 	/* New ones that this thread just took of its process's piece of them (mm/own.c). */
 	bool of_room = at >= current->thread.room_from &&
 		       at + (pages << PAGE_SHIFT) <= current->thread.room_to &&
@@ -59,6 +63,7 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 	if (told) {
 		done = hosted_queue_at_once(queue, space, guest, pages, at, access, &beside, &lost);
 		at_once = lost ? done - 1 : done;
+		WRITE_ONCE(mm->context.room_entry, beside.entry);
 	}
 	/* One that it has and is to write now, as after a fork or an mprotect(). */
 	if (!done && written && hosted_page_stays(at, space, guest)) {
@@ -75,8 +80,9 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 		if (~beside.at & ((1UL << HOSTED_WHOLE_SHIFT) - PAGE_SIZE) &&
 		    hosted_queue_whole(queue, beside.guest, beside.at,
 				       READ_ONCE(mm->context.room_used))) {
-			mm->context.room_guest = beside.guest;
-			mm->context.room_at = beside.at;
+			WRITE_ONCE(mm->context.room_entry, 0);
+			WRITE_ONCE(mm->context.room_guest, beside.guest);
+			WRITE_ONCE(mm->context.room_at, beside.at);
 		}
 	}
 	WRITE_ONCE(door->turn, 0);
@@ -87,6 +93,19 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 	if (!hosted_is_inside())
 		hosted_pages_behind();
 	return done;
+}
+
+/* hosted_queue_takes(), and this processor forgets what it took: the kernel's code goes by the same entries. */
+static bool takes(struct hosted_queue *queue, unsigned long guest, unsigned long pages, bool all)
+{
+#ifdef CONFIG_HOSTED_X86_64
+	if (!hosted_queue_takes(queue, guest, pages, all))
+		return false;
+	hosted_direct_forget(HOSTED_DIRECT_TOLD);
+	return true;
+#else
+	return false;
+#endif
 }
 
 bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages, bool *holds)
@@ -101,13 +120,8 @@ bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned 
 		return false;
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
-	done = hosted_queue_unwritten(queue, guest, pages);
+	done = takes(queue, guest, pages, false);
 	*holds = done;
-#ifdef CONFIG_HOSTED_X86_64
-	/* The kernel's code goes by the same entries, and the program next. */
-	if (done)
-		hosted_direct_forget(HOSTED_DIRECT_TOLD);
-#endif
 	if (!done)
 		done = hosted_queue_no_writes(queue, guest, pages);
 	WRITE_ONCE(door->turn, 0);
@@ -127,7 +141,10 @@ bool hosted_queue_unmap(struct mm_struct *mm, unsigned long guest, unsigned long
 		return false;
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
-	done = hosted_queue_nothing(queue, guest, pages);
+	/* Before the page goes that says it: others of its piece go to the program after it. */
+	if (mm->context.room_at && !mm->context.room_entry && !hosted_queue_behind(queue))
+		mm->context.room_entry = hosted_entry_of_room(mm->context.room_guest);
+	done = takes(queue, guest, pages, true) || hosted_queue_nothing(queue, guest, pages);
 	WRITE_ONCE(door->turn, 0);
 	local_irq_restore(flags);
 	return done;
@@ -153,16 +170,16 @@ bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pag
 
 bool hosted_queue_fill(struct mm_struct *mm, unsigned long at, unsigned long from, bool *begun)
 {
-	unsigned long beside = READ_ONCE(mm->context.room_at), guest = READ_ONCE(mm->context.room_guest);
+	unsigned long beside = READ_ONCE(mm->context.room_at), entry;
 
 	*begun = false;
 	if (mm != current->mm || !beside || beside >> HOSTED_WHOLE_SHIFT != at >> HOSTED_WHOLE_SHIFT)
 		return false;
-	if (hosted_direct_fill(from, guest, at - beside, begun))
-		return true;
 	/* The process was told of the piece just before, with the page that this call filled first. */
-	return !*begun && hosted_queue_waits(mm) && hosted_ring(HOSTED_RINGS_CHANGES) &&
-	       hosted_direct_fill(from, guest, at - beside, begun);
+	if (!READ_ONCE(mm->context.room_entry) && hosted_queue_waits(mm))
+		hosted_ring(HOSTED_RINGS_CHANGES);
+	entry = READ_ONCE(mm->context.room_entry) ?: hosted_entry_of_room(READ_ONCE(mm->context.room_guest));
+	return entry && hosted_direct_fill(from, entry + (at - beside), begun);
 }
 
 bool hosted_queue_copy(struct mm_struct *mm, unsigned long at, unsigned long from)

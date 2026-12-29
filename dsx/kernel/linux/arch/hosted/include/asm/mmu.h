@@ -71,6 +71,8 @@ typedef struct {
 	bool room_used;
 	/* Under the first lock: a page of such a piece, of which the process was told. Both 0 for none. */
 	unsigned long room_at, room_guest;
+	/* The entry of that page in the program's tables, once it says that there is room, or 0 (asm/change_queue.h). */
+	unsigned long room_entry;
 	/* Its pages that a plain get_user_pages() took and that are held (mm/own.c), or NULL. */
 	struct xarray *held;
 	/* Where the program writes new memory from one end to the other (mm/walks.c), or NULL. */

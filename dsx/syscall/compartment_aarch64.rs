@@ -1012,6 +1012,14 @@ impl dsx_memory::Attach for Compartment {
         self.host.noted(guest, len);
     }
 
+    fn taken(&self, guest: u64, len: u64) {
+        self.host.taken(guest, len);
+    }
+
+    fn tidy(&self) {
+        self.host.tidy();
+    }
+
     fn has_room(&self, guest: u64, fill: bool) {
         self.host.has_room(guest, fill);
     }

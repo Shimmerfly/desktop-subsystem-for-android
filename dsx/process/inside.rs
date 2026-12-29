@@ -126,6 +126,15 @@ unsafe fn hears_of_clock(process: &Process, thread: &Thread, at: u64) {
     }
 }
 
+/// Gives the host back what the kernel's code took from the program without the thread leaving for it. It leaves
+/// now, for something else and maybe to wait for long: nothing that went is held by a process that does nothing.
+fn gives_back(process: &Process, channel: &Channel) -> Result<(), Failure> {
+    match process.owes_pages() {
+        true => process.applies(channel),
+        false => Ok(()),
+    }
+}
+
 /// Why a thread that left its compartment asks the kernel for something, or does not.
 pub(super) enum Next {
     /// It left its own code.
@@ -357,6 +366,7 @@ impl Inside {
             Exit::KernelStopped => self.leave(process, channel, thread, Leaves::Stopped, (0, 0)),
             // It wrote all of that itself.
             Exit::Outside => {
+                gives_back(process, channel)?;
                 let (base, state) =
                     (self.door).ok_or("a thread left the kernel's code with no way in")?;
                 // No change takes the words away meanwhile.
@@ -457,6 +467,7 @@ impl Inside {
             )
             .into());
         };
+        gives_back(process, channel)?;
         let at = state - base;
         // It is attached, unless a change took it away since the thread entered.
         let _memory = spent::stood(|| process.still());

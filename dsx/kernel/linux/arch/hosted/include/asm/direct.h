@@ -67,18 +67,21 @@ bool hosted_ring(unsigned long cpu);
 void hosted_direct_out(unsigned long *words);
 /*
  * hosted_entry_new() (asm/change_queue.h), where the compartment's first page is at `base`: 0 when it was done.
+ * What is before that is for nothing.
  */
-unsigned long hosted_direct_entry(unsigned long guest, unsigned long beside, unsigned long offset,
-				  unsigned long base);
+unsigned long hosted_direct_entry(unsigned long guest, unsigned long entry, unsigned long, unsigned long base);
+/* hosted_entry_of_room(), the same way: the entry goes to `*entry`. */
+unsigned long hosted_direct_room(unsigned long beside, unsigned long *entry, unsigned long, unsigned long base);
+/* hosted_entry_taken(). */
+unsigned long hosted_direct_taken(unsigned long guest, unsigned long, unsigned long, unsigned long base);
 /* hosted_entry_written(), as above. `base` is where the other has it, and what is between is for nothing. */
 unsigned long hosted_direct_written(unsigned long guest, unsigned long, unsigned long, unsigned long base);
 /*
- * In a compartment: has the kernel's code reach the new page that is `offset` bytes from the one that the program has
- * at `beside`, by the entry at `entry` of a table that the program has no way to. As hosted_entry_new() finds the
- * page. With `beside` 0 nothing is there any more. 0 when it was done. The page is at `at` then.
+ * In a compartment: has the kernel's code reach at `at` the page that the program would have by the entry `page`, by
+ * the entry at `entry` of a table that the program has no way to. With `page` 0 nothing is there any more. 0 when it
+ * was done.
  */
-unsigned long hosted_direct_show(unsigned long *entry, unsigned long beside, unsigned long offset,
-				 unsigned long base, unsigned long at);
+unsigned long hosted_direct_show(unsigned long *entry, unsigned long page, unsigned long at);
 /* hosted_entry_unwritten(), the same way. */
 unsigned long hosted_direct_unwritten(unsigned long guest, unsigned long, unsigned long, unsigned long base);
 /*
@@ -105,10 +108,10 @@ extern const struct hosted_direct_way hosted_direct_ways[], hosted_direct_ways_e
 #endif
 
 /*
- * Copies the page of the program's at `from` into the new page that is `offset` bytes from the one that it has at
- * `beside`, before it has that page itself. False when it was not done: with `*begun` some of it may have been.
+ * Copies the page of the program's at `from` into the new page that it will have by the entry `page`, before it has
+ * that. False when it was not done: with `*begun` some of it may have been.
  */
-bool hosted_direct_fill(unsigned long from, unsigned long beside, unsigned long offset, bool *begun);
+bool hosted_direct_fill(unsigned long from, unsigned long page, bool *begun);
 
 /*
  * Whether the window shows all of the `count` bytes from `address`, for a program whose addresses end

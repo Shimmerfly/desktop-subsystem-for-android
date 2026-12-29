@@ -1059,6 +1059,20 @@ impl<H: Hypervisor> Compartment<H> {
         ways.tables.noted(guest, len / PAGE);
     }
 
+    /// The kernel's code took the `len` bytes at `guest` out of the tables itself, all of which were in them.
+    pub fn taken(&self, guest: u64, len: u64) {
+        let mut ways = self.ways();
+        self.show(&mut ways);
+        ways.tables.taken(guest, len / PAGE);
+    }
+
+    /// Takes the tables that nothing is in any more since [`Compartment::taken`] out of those above them. The
+    /// kernel's code writes no entry meanwhile, and what it wrote is noted.
+    pub fn tidy(&self) {
+        let mut ways = self.ways();
+        ways.stale |= ways.tables.tidy();
+    }
+
     /// The kernel's code may attach others of the piece that the page at `guest` is in, as that one is
     /// ([`Tables::has_room`]). With `fill` those behind it in the piece are taken up with what was attached
     /// since the last settling: they come to be by that, and the code finds them there.
@@ -1126,6 +1140,8 @@ impl<H: Hypervisor> Compartment<H> {
     /// Gives the host back the page tables of a compartment that nothing is attached in any more. They
     /// are made again with the next entry.
     pub fn shed(&self) -> Result<(), Error> {
+        self.settle()?;
+        self.tidy();
         self.settle()?;
         let mut ways = self.ways();
         let gone = ways.tables.shed();

@@ -710,6 +710,14 @@ impl Attach for Timed<'_> {
         self.to.noted(guest, len);
     }
 
+    fn taken(&self, guest: u64, len: u64) {
+        self.to.taken(guest, len);
+    }
+
+    fn tidy(&self) {
+        self.to.tidy();
+    }
+
     fn has_room(&self, guest: u64, fill: bool) {
         self.to.has_room(guest, fill);
     }

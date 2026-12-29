@@ -70,11 +70,35 @@ bool hosted_direct_cmpxchg(unsigned long address, u32 *old, u32 new)
 }
 
 /* An ARM64 processor's code has every new page go by the queue. */
-bool hosted_entry_new(unsigned long guest, unsigned long beside, unsigned long offset)
+bool hosted_entry_new(unsigned long guest, unsigned long entry)
 {
 #ifdef CONFIG_HOSTED_X86_64
 	return hosted_is_inside() &&
-	       !hosted_direct_entry(guest, beside, offset, hosted_inside_window + HOSTED_INSIDE_GAP);
+	       !hosted_direct_entry(guest, entry, 0, hosted_inside_window + HOSTED_INSIDE_GAP);
+#else
+	return false;
+#endif
+}
+
+unsigned long hosted_entry_of_room(unsigned long beside)
+{
+#ifdef CONFIG_HOSTED_X86_64
+	unsigned long entry = 0;
+
+	if (!beside || !hosted_is_inside() ||
+	    hosted_direct_room(beside, &entry, 0, hosted_inside_window + HOSTED_INSIDE_GAP))
+		return 0;
+	return entry;
+#else
+	return 0;
+#endif
+}
+
+bool hosted_entry_taken(unsigned long guest)
+{
+#ifdef CONFIG_HOSTED_X86_64
+	return hosted_is_inside() &&
+	       !hosted_direct_taken(guest, 0, 0, hosted_inside_window + HOSTED_INSIDE_GAP);
 #else
 	return false;
 #endif
@@ -90,7 +114,7 @@ bool hosted_entry_new(unsigned long guest, unsigned long beside, unsigned long o
 #define SLOTS_ON	(1UL << 30)
 #endif
 
-bool hosted_direct_fill(unsigned long from, unsigned long beside, unsigned long offset, bool *begun)
+bool hosted_direct_fill(unsigned long from, unsigned long page, bool *begun)
 {
 	*begun = false;
 #ifdef CONFIG_HOSTED_X86_64
@@ -100,17 +124,17 @@ bool hosted_direct_fill(unsigned long from, unsigned long beside, unsigned long 
 		unsigned int cpu;
 		unsigned long *entry;
 
-		if (!user || !beside)
+		if (!user)
 			return false;
 		/* Nobody else uses the entry of this processor meanwhile. */
 		local_irq_save(flags);
 		cpu = raw_smp_processor_id();
 		entry = (unsigned long *)(table + 511 * PAGE_SIZE) + SHOWS + cpu;
 		at = table + (SHOWS + cpu) * PAGE_SIZE;
-		if (cpu < SHOWS_MOST && !hosted_direct_show(entry, beside, offset, base, at)) {
+		if (cpu < SHOWS_MOST && !hosted_direct_show(entry, page, at)) {
 			*begun = true;
 			left = hosted_direct_from((void *)at, (void *)user, PAGE_SIZE, HOSTED_DIRECT_TOLD);
-			hosted_direct_show(entry, 0, 0, base, at);
+			hosted_direct_show(entry, 0, at);
 		}
 		local_irq_restore(flags);
 		return !left;

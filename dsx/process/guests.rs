@@ -4431,6 +4431,7 @@ impl<H: Host> Space<H> {
             | Change::Unmap { guest, pages }
             | Change::ReadOnly { guest, pages }
             | Change::Unwritten { guest, pages }
+            | Change::Taken { guest, pages }
             | Change::Bring { guest, pages, .. }
             | Change::Home { guest, pages, .. } => {
                 // The process may write the records on some hosts: any number may be there.
@@ -4484,6 +4485,8 @@ impl<H: Host> Space<H> {
             Change::ReadOnly { .. } | Change::Give { .. } | Change::Take { .. } => false,
             // It is where it is to be: only the process has yet to hear of it.
             Change::Noted { .. } | Change::Unwritten { .. } | Change::Whole { .. } => false,
+            // It leads nowhere there already, and what goes from it goes by a change of its own.
+            Change::Taken { .. } => false,
         };
         (self.late.iter()).any(|&change| moves(change))
             || (self.queue.iter()).any(|queue| queue.waiting(known).any(moves))
