@@ -782,7 +782,11 @@ app drew its first frame. The guest has no SystemUI, so the agent registers the 
   visible circle. `windowSplashScreenBrandingImage` sits at the bottom. An animated icon
   plays.
 - **How.** The window is a `TYPE_APPLICATION_STARTING` window on the activity's token,
-  added from the agent's process, as the shell does. The window manager asks for its
+  added from the agent's process, as the shell does. It draws in software, so an app's start
+  opens no graphics driver in the agent, and it is only as large as the icon. A background of
+  one color is a layer with no picture behind the task's windows (`splash/TaskColors.kt`), which
+  the host's GPU fills, so a window over a 4K monitor costs what a small one does. A background
+  that is a drawable, or a branding image, makes the window as large as the task. The window manager asks for its
   removal when the app has drawn, and the agent removes it at once, without the shell's
   reveal animation. An app that asks to animate the splash screen away itself is told it
   gets no copy of it, and goes on.

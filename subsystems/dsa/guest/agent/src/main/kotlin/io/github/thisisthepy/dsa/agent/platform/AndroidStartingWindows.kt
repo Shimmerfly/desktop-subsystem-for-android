@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.Rect
@@ -30,6 +31,7 @@ import android.window.StartingWindowInfo
 import android.window.StartingWindowRemovalInfo
 import android.window.TaskOrganizer
 import io.github.thisisthepy.dsa.agent.Log
+import io.github.thisisthepy.dsa.agent.splash.ColorSurfaces
 import io.github.thisisthepy.dsa.agent.splash.IconKind
 import io.github.thisisthepy.dsa.agent.splash.IconSource
 import io.github.thisisthepy.dsa.agent.splash.LeashPlace
@@ -42,7 +44,9 @@ import io.github.thisisthepy.dsa.agent.splash.StartingWindow
 import io.github.thisisthepy.dsa.agent.splash.StartingWindowPolicy
 import io.github.thisisthepy.dsa.agent.splash.StartingWindowStyle
 import io.github.thisisthepy.dsa.agent.splash.StartingWindows
+import io.github.thisisthepy.dsa.agent.splash.TaskColors
 import io.github.thisisthepy.dsa.agent.splash.TaskLeashes
+import java.lang.reflect.Method
 import java.util.concurrent.Executor
 
 /**
@@ -64,6 +68,9 @@ import java.util.concurrent.Executor
  * 9 seconds beside a starting Settings, and the renderer went away again ten seconds after the
  * window, so the next app paid for it anew. The driver also stayed loaded in this process, which
  * never ends.
+ *
+ * What is drawn is only the square around the icon. A background of one color is a layer of its own
+ * with no picture ([TaskColors]), so a large window costs no more than a small one.
  *
  * Every callback and every starting window runs on [looper], not the main thread, so the
  * home activity on the main thread still answers focus changes at once.
@@ -89,6 +96,37 @@ class AndroidStartingWindows(
 
         override fun release(leash: SurfaceControl) = leash.release()
     })
+    private val colors = TaskColors(object : ColorSurfaces<SurfaceControl, SurfaceControl> {
+        override fun fill(leash: SurfaceControl, argb: Int): SurfaceControl {
+            val builder = SurfaceControl.Builder().setName("DSA splash color").setParent(leash)
+            call(colorLayer, builder)
+            val layer = builder.build()
+            val rgb = floatArrayOf(Color.red(argb) / 255f, Color.green(argb) / 255f, Color.blue(argb) / 255f)
+            try {
+                SurfaceControl.Transaction().use { t ->
+                    call(setColor, t, layer, rgb)
+                    // Under the activities of the task, whose layers begin at 0.
+                    t.setLayer(layer, -1)
+                    t.setAlpha(layer, Color.alpha(argb) / 255f)
+                    t.setVisibility(layer, true)
+                    t.apply()
+                }
+            } catch (e: RuntimeException) {
+                layer.release()
+                throw e
+            }
+            return layer
+        }
+
+        override fun remove(layer: SurfaceControl) {
+            SurfaceControl.Transaction().use { t -> t.reparent(layer, null).apply() }
+            layer.release()
+        }
+    })
+
+    /** SurfaceControl.Builder.setColorLayer and Transaction.setColor, which are not in the SDK. */
+    private val colorLayer = method(SurfaceControl.Builder::class.java, "setColorLayer")
+    private val setColor = method(SurfaceControl.Transaction::class.java, "setColor", SurfaceControl::class.java, FloatArray::class.java)
 
     private val organizer = object : TaskOrganizer(null, Executor { handler.post(it) }) {
         override fun addStartingWindow(info: StartingWindowInfo) = guarded("draw a starting window") { add(info) }
@@ -104,11 +142,13 @@ class AndroidStartingWindows(
 
         override fun onTaskAppeared(taskInfo: ActivityManager.RunningTaskInfo, leash: SurfaceControl) = guarded("place a task") {
             leashes.appeared(taskInfo.taskId, leash, place(taskInfo))
+            colors.appeared(taskInfo.taskId, leash)
         }
 
         override fun onTaskVanished(taskInfo: ActivityManager.RunningTaskInfo) = guarded("forget a task") {
-            leashes.vanished(taskInfo.taskId)
             windows.remove(taskInfo.taskId)
+            colors.vanished(taskInfo.taskId)
+            leashes.vanished(taskInfo.taskId)
         }
 
         override fun onTaskInfoChanged(taskInfo: ActivityManager.RunningTaskInfo) = guarded("place a task") {
@@ -133,6 +173,7 @@ class AndroidStartingWindows(
                 val tasks = organizer.registerOrganizer()
                 for (task in tasks) {
                     leashes.appeared(task.taskInfo.taskId, task.leash, place(task.taskInfo))
+                    colors.appeared(task.taskInfo.taskId, task.leash)
                 }
                 log.info("drawing starting windows; organizing ${tasks.size} tasks")
             } catch (e: RuntimeException) {
@@ -191,12 +232,9 @@ class AndroidStartingWindows(
     ): StartingWindow? {
         val themed = themedContext(task, activity, info.splashScreenThemeResId, densityDpi) ?: return null
         val root = FrameLayout(themed)
-        fill(root, themed, activity, style)
-
         val params = WindowManager.LayoutParams(WindowManager.LayoutParams.TYPE_APPLICATION_STARTING).apply {
             setFitInsetsSides(0)
             setFitInsetsTypes(0)
-            format = if (style == StartingWindowStyle.LEGACY) PixelFormat.OPAQUE else PixelFormat.TRANSLUCENT
             // Not touchable or focusable: input goes to the app's window under it.
             flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR or
@@ -211,14 +249,23 @@ class AndroidStartingWindows(
         }
         val wm = themed.getSystemService(WindowManager::class.java)
         try {
+            fill(root, params, task.taskId, themed, activity, style)
             wm.addView(root, params)
-        } catch (e: WindowManager.BadTokenException) {
+        } catch (e: RuntimeException) {
+            colors.hide(task.taskId)
+            if (e !is WindowManager.BadTokenException) throw e
             // The activity drew or ended before its starting window could be added.
             log.info("no starting window for task ${task.taskId}: ${e.message}")
             return null
         }
         return object : StartingWindow {
-            override fun remove() = wm.removeView(root)
+            override fun remove() {
+                try {
+                    wm.removeView(root)
+                } finally {
+                    colors.hide(task.taskId)
+                }
+            }
 
             // The same window, its content made again from the app's resources at the new
             // density: the window manager keeps its place, so nothing flickers.
@@ -226,17 +273,56 @@ class AndroidStartingWindows(
                 val again = themedContext(task, activity, info.splashScreenThemeResId, densityDpi)
                     ?: throw IllegalStateException("the display of task ${task.taskId} is gone")
                 root.removeAllViews()
-                fill(root, again, activity, style)
+                fill(root, params, task.taskId, again, activity, style)
+                wm.updateViewLayout(root, params)
             }
         }
     }
 
-    /** Puts the content of a starting window of [style] into [root], drawn for [themed]. */
-    private fun fill(root: FrameLayout, themed: Context, activity: ActivityInfo, style: StartingWindowStyle) {
+    /**
+     * Puts the content of a starting window of [style] into [root], drawn for [themed], and gives
+     * [params] the size that holds it. A background of one color is not drawn: it goes behind the
+     * task's windows by itself, and the window is as large as the icon.
+     */
+    private fun fill(
+        root: FrameLayout,
+        params: WindowManager.LayoutParams,
+        taskId: Int,
+        themed: Context,
+        activity: ActivityInfo,
+        style: StartingWindowStyle,
+    ) {
         val attrs = Attributes(themed, activity)
         val night = themed.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val content = StartingWindowPolicy.content(style, attrs.theme(), if (night) FALLBACK_NIGHT else FALLBACK_DAY)
-        view(root, themed, content, attrs)
+        val square = StartingWindowPolicy.squareDp(content)?.takeIf { showsColor(taskId, content.background) }
+        if (square == null) {
+            colors.hide(taskId)
+            params.width = WindowManager.LayoutParams.MATCH_PARENT
+            params.height = WindowManager.LayoutParams.MATCH_PARENT
+            params.format = if (style == StartingWindowStyle.LEGACY) PixelFormat.OPAQUE else PixelFormat.TRANSLUCENT
+        } else {
+            // The window manager waits for a window that has drawn, so there is one even for a color
+            // alone.
+            val side = SplashIconSize.pixels(square, themed.resources.configuration.densityDpi).coerceAtLeast(1)
+            params.width = side
+            params.height = side
+            params.gravity = Gravity.CENTER
+            params.format = PixelFormat.TRANSLUCENT
+        }
+        view(root, themed, content, attrs, drawsBackground = square == null)
+    }
+
+    /** Whether [background] shows as a layer of its own behind the task; false has it drawn instead. */
+    private fun showsColor(taskId: Int, background: SplashBackground): Boolean {
+        if (background !is SplashBackground.Color || colorLayer == null || setColor == null) return false
+        return try {
+            colors.show(taskId, background.argb)
+            true
+        } catch (e: RuntimeException) {
+            log.warn("could not put a color behind task $taskId; its starting window draws it", e)
+            false
+        }
     }
 
     /**
@@ -353,11 +439,11 @@ class AndroidStartingWindows(
         }
     }
 
-    /** Fills [root] with [content], laid out at [themed]'s density. */
-    private fun view(root: FrameLayout, themed: Context, content: SplashContent, attrs: Attributes) {
+    /** Fills [root] with [content], laid out at [themed]'s density, its background only when [drawsBackground]. */
+    private fun view(root: FrameLayout, themed: Context, content: SplashContent, attrs: Attributes, drawsBackground: Boolean) {
         val densityDpi = themed.resources.configuration.densityDpi
         fun dp(value: Int) = SplashIconSize.pixels(value, densityDpi)
-        root.background = when (val background = content.background) {
+        root.background = if (!drawsBackground) null else when (val background = content.background) {
             is SplashBackground.Color -> ColorDrawable(background.argb)
             SplashBackground.WindowBackground -> attrs.windowBackground
         }
@@ -452,6 +538,21 @@ class AndroidStartingWindows(
             null
         }
         return LeashPlace(position.x, position.y, bounds?.width() ?: 0, bounds?.height() ?: 0)
+    }
+
+    private fun method(type: Class<*>, name: String, vararg parameters: Class<*>): Method? = try {
+        type.getMethod(name, *parameters)
+    } catch (e: ReflectiveOperationException) {
+        null
+    }
+
+    /** Calls [method], a failure of which is an unchecked exception as from any other call. */
+    private fun call(method: Method?, target: Any, vararg arguments: Any) {
+        try {
+            checkNotNull(method).invoke(target, *arguments)
+        } catch (e: ReflectiveOperationException) {
+            throw IllegalStateException("${method?.name} failed", e)
+        }
     }
 
     @Suppress("UNCHECKED_CAST")
