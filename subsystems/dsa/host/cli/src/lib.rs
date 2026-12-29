@@ -490,7 +490,8 @@
 //! it, and installs them as `dsa install` does. DSA ships none of them. A store is removed like any
 //! other app, with `dsa apps uninstall`. microG is no store: it goes into the system as Google Play
 //! does, from the next start of Android, and leaves it the same way with `dsa stores remove
-//! microg`. Installing it again brings a newer release without a restart, and makes a microG that
+//! microg`. It updates itself in the turns of the update checks, without a restart, unless Android's
+//! own updates are turned off; installing it again brings a newer release at once, and makes a microG that
 //! an older DSA installed as an app a part of the system, with its data. microG and Google Play
 //! take the same package names, so microG is refused while Google Play is installed (and Google
 //! Play while microG is), and the reason says what changing from one to the other deletes.
@@ -6527,6 +6528,9 @@ pub struct StoreRow {
     pub state: alt_stores::State,
     /// What stands in the way of installing it.
     pub blocked: Option<alt_stores::Block>,
+    /// When microG was last installed or updated, in milliseconds since the Unix epoch; 0 for a
+    /// store, and when it was not recorded.
+    pub updated_unix_ms: i64,
 }
 
 /// Each store's row, from the apps installed in the user's Android, whether the organization's
@@ -6550,6 +6554,10 @@ pub fn store_rows(
                 play,
             );
             StoreRow {
+                updated_unix_ms: match store.role {
+                    alt_stores::Role::Foundation => microg.updated_unix_ms,
+                    alt_stores::Role::Store => 0,
+                },
                 store,
                 state,
                 blocked,
@@ -6564,7 +6572,8 @@ pub fn store_rows(
 /// and what stands in the way of installing it (`blocked_by`: `organization`, `google_play`, or
 /// null) and why (`blocked_reason`). `restart_needed` and `user_app` are true for microG alone: it
 /// is chosen or removed and Android's next start applies that, or it is an app of the user's that
-/// installing makes a part of the system.
+/// installing makes a part of the system. `updated_unix_ms` says when microG was last installed or
+/// updated, 0 where that is not known.
 pub fn stores_json(rows: &[StoreRow]) -> Value {
     let stores: Vec<Value> = rows
         .iter()
@@ -6590,6 +6599,7 @@ pub fn stores_json(rows: &[StoreRow]) -> Value {
                 ),
                 "user_app": matches!(state, State::UserApp { .. }),
                 "version": version,
+                "updated_unix_ms": row.updated_unix_ms,
                 "blocked_by": blocked.map(alt_stores::Block::code),
                 "blocked_reason": blocked.map(alt_stores::Block::reason),
             })
@@ -6635,6 +6645,9 @@ pub fn describe_stores(rows: &[StoreRow]) -> String {
             }
         };
         lines.push(format!("  {} ({}): {what}", store.name, store.id.code()));
+        if row.updated_unix_ms > 0 {
+            lines.push(format!("    last updated: {}", when(row.updated_unix_ms)));
+        }
         if let Some(blocked) = row.blocked {
             lines.push(format!("    cannot be installed now: {}", blocked.reason()));
         }

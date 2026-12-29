@@ -37,6 +37,7 @@ use crate::session::SessionState;
 use crate::settings::{MemorySettings, Settings, SettingsStore};
 use crate::tasks::TaskRequestError;
 use crate::terminal::{ShellLink, ShellSpec};
+use crate::update::service::CheckTurns;
 use dsa_protocol::control::{self, envelope::Body as Said};
 use dsx_process::console::TerminalInput;
 use dsx_process::shell_client::{ShellReply, ShellStream};
@@ -1976,6 +1977,7 @@ fn old_gapps_record(zip: &[u8]) -> gapps::GappsPackage {
         image_format: 0,
         services: None,
         permissions: String::new(),
+        updated_unix_ms: 0,
     }
 }
 
@@ -2202,7 +2204,6 @@ fn microg_service(
     name: &str,
     scratch: &std::path::Path,
     disks: AddonDiskSource,
-    updates_at_start: bool,
 ) -> (HostApiService, Arc<Mutex<Vec<String>>>) {
     let zip = gapps::package::fixture::sample();
     let mut lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
@@ -2212,12 +2213,9 @@ fn microg_service(
         "dsa-conformance-gapps-{name}-{}",
         std::process::id()
     ));
-    let mut source = gapps::Source::new(Arc::new(lite), work)
+    let source = gapps::Source::new(Arc::new(lite), work)
         .with_project(FAKE_PROJECT)
         .with_microg(gapps::microg::fixture::store());
-    if updates_at_start {
-        source = source.with_microg_updates_at_start();
-    }
     let service = HostApiService::new(androids, "test service")
         .with_android_part::<FakeAndroid>()
         .with_settings(store, facts())
@@ -2243,7 +2241,6 @@ pub fn microg_becomes_a_part_of_the_system(make: MakeLocal<'_>, scratch: &std::p
         "microg-system",
         scratch,
         disks.clone(),
-        false,
     );
     let changed = crate::queue::Bell::new();
     service.ring_on_gapps_rebuild(&changed);
@@ -2329,7 +2326,6 @@ pub fn microg_is_refused_beside_google_play(make: MakeLocal<'_>, scratch: &std::
         "microg-beside",
         scratch,
         gapps_disks("microg-beside", scratch),
-        false,
     );
     let _service = RunningService::start_service(listener, service);
     connect(&mut *connector).start().unwrap();
@@ -2372,19 +2368,19 @@ pub fn microg_is_refused_beside_google_play(make: MakeLocal<'_>, scratch: &std::
 }
 
 /// A newer microG is installed over the one in the running Android, without a restart, and the
-/// image is made again only for a release that asks for other permissions. Nothing looks for it
-/// before the user installs microG again.
+/// image is made again only for a release that asks for other permissions. Here the user installs
+/// microG again.
 pub fn microg_is_updated_without_a_restart(make: MakeLocal<'_>, scratch: &std::path::Path) {
     microg_is_updated(make, scratch, false);
 }
 
-/// The same with a source that looks for a newer microG at each start of Android, where nobody asks
-/// for it. Android starts again at once here, and the second boot is looked after all the same.
-pub fn microg_is_updated_at_a_start(make: MakeLocal<'_>, scratch: &std::path::Path) {
+/// The same where nobody asks for it: the update checks have a turn, which is the one time the
+/// release is looked at, and no start of Android looks by itself.
+pub fn microg_updates_itself(make: MakeLocal<'_>, scratch: &std::path::Path) {
     microg_is_updated(make, scratch, true);
 }
 
-fn microg_is_updated(make: MakeLocal<'_>, scratch: &std::path::Path, at_start: bool) {
+fn microg_is_updated(make: MakeLocal<'_>, scratch: &std::path::Path, by_itself: bool) {
     use gapps::microg::fixture;
     let mut more = fixture::SERVICES_PERMISSIONS.to_vec();
     more.push("android.permission.BACKUP");
@@ -2393,7 +2389,7 @@ fn microg_is_updated(make: MakeLocal<'_>, scratch: &std::path::Path, at_start: b
         ("microg-newer", fixture::release(20), false),
         ("microg-asks-more", fixture::release_asking(20, &more), true),
     ] {
-        let name = &format!("{name}{}", if at_start { "-at-start" } else { "" });
+        let name = &format!("{name}{}", if by_itself { "-by-itself" } else { "" });
         let (listener, mut connector, user) = make();
         let store = Arc::new(MemorySettings::default());
         let androids = Arc::new(FakeAndroids::default());
@@ -2421,7 +2417,12 @@ fn microg_is_updated(make: MakeLocal<'_>, scratch: &std::path::Path, at_start: b
             .unwrap()
             .install(Addon::Gapps, prepared.size, None, &mut image)
             .unwrap();
-        store.set_gapps(&user, Some(&prepared.package)).unwrap();
+        let first_updated = 1;
+        let recorded = gapps::GappsPackage {
+            updated_unix_ms: first_updated,
+            ..prepared.package.clone()
+        };
+        store.set_gapps(&user, Some(&recorded)).unwrap();
         drop((image, prepared));
 
         let (service, asked) = microg_service(
@@ -2431,8 +2432,9 @@ fn microg_is_updated(make: MakeLocal<'_>, scratch: &std::path::Path, at_start: b
             name,
             scratch,
             disks.clone(),
-            at_start,
         );
+        let turns = Arc::new(CheckTurns::default());
+        let service = service.with_update_turns(Arc::clone(&turns));
         let changed = crate::queue::Bell::new();
         service.ring_on_gapps_rebuild(&changed);
         let _service = RunningService::start_service(listener, service);
@@ -2445,13 +2447,12 @@ fn microg_is_updated(make: MakeLocal<'_>, scratch: &std::path::Path, at_start: b
         *android.gapps_active.lock().unwrap() = true;
         *android.other_packages.lock().unwrap() = microg_packages(19);
         client.start().unwrap();
-        if !at_start {
+        if by_itself {
+            turns.next();
+        } else {
             connect(&mut *connector)
                 .install_gapps_kind(gapps::Kind::Microg, &mut |_| {})
                 .expect("installing microG again");
-            // The install alone asked for the release: no start of Android did.
-            let looked = asked.lock().unwrap().iter().filter(is_release).count();
-            assert_eq!(looked, 1, "{name}");
         }
         let names = || -> Vec<String> {
             android
@@ -2463,13 +2464,13 @@ fn microg_is_updated(make: MakeLocal<'_>, scratch: &std::path::Path, at_start: b
                 .collect()
         };
         assert!(
-            eventually(&changed, || names().len() >= 2),
+            eventually(&changed, || names().len() == 2),
             "{name}: {:?} of {:?}",
             names(),
             asked.lock().unwrap()
         );
         assert_eq!(
-            names()[..2],
+            names(),
             ["com.google.android.gms.apk", "com.android.vending.apk"]
         );
         // With the guest's own native code, whatever an ARM translator adds.
@@ -2481,24 +2482,26 @@ fn microg_is_updated(make: MakeLocal<'_>, scratch: &std::path::Path, at_start: b
             .all(|abi| abi.as_deref() == Some("x86_64")));
         *android.other_packages.lock().unwrap() = microg_packages(20);
         assert!(
-            eventually(&changed, || client.gapps().unwrap().restart_needed
-                == remade),
+            eventually(&changed, || {
+                // The settings say when that was, whoever asked for it.
+                store.gapps(&user).unwrap().unwrap().updated_unix_ms > first_updated
+                    && client.gapps().unwrap().restart_needed == remade
+            }),
             "{name}"
         );
         let recorded = store.gapps(&user).unwrap().unwrap();
         assert_eq!(recorded.version, if remade { "0.3.20" } else { "0.3.19" });
 
-        // The first boot's look may have met the second boot, which then looks again, and this fake
-        // Android goes on naming the old version until it is told: only an install that somebody
-        // asked for has a count.
-        if at_start {
-            continue;
-        }
+        // Looked at to find it, and once more to download it where nobody had asked.
+        let looks = || asked.lock().unwrap().iter().filter(is_release).count();
+        let looked = if by_itself { 2 } else { 1 };
+        assert_eq!(looks(), looked, "{name}: no start of Android looks");
         // Asked for again, there is nothing newer to install.
         connect(&mut *connector)
             .install_gapps_kind(gapps::Kind::Microg, &mut |_| {})
             .expect("installing microG again");
         assert_eq!(names().len(), 2);
+        assert_eq!(looks(), looked + 1, "{name}");
     }
 }
 
@@ -3081,8 +3084,8 @@ macro_rules! android_api_conformance {
             );
         }
         #[test]
-        fn fr43_a_source_that_looks_at_each_start_brings_a_newer_microg_by_itself() {
-            $crate::android_api::conformance::microg_is_updated_at_a_start(
+        fn fr43_microg_updates_itself_in_the_turns_of_the_update_checks() {
+            $crate::android_api::conformance::microg_updates_itself(
                 &mut || $make,
                 ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
             );

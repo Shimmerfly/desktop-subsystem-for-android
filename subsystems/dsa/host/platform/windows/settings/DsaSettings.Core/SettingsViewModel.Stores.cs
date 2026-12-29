@@ -73,6 +73,10 @@ public sealed partial class SettingsViewModel
         {
             status = _text.Get("AltStore_NotInstalled");
         }
+        if (store.Installed && store.UpdatedUnixMs > 0 && !installing && !_storeErrors.ContainsKey(store.Id))
+        {
+            status += "\n" + string.Format(CultureInfo.CurrentCulture, _text.Get("AltStore_Updated"), When(store.UpdatedUnixMs));
+        }
         return new AltStoreRow(store.Id, store.Name, store.Package, status,
             CanInstall: !_busy && (!store.Installed || store.UserApp) && StoreBlock(store).Length == 0,
             CanOpen: !_busy && store.Installed && (!store.RestartNeeded || store.UserApp),

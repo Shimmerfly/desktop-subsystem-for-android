@@ -21,10 +21,13 @@ public struct AltStoreInfo: Equatable, Sendable {
     /// microG is an app of the user's, as a DSA from before installed it. Installing it makes it a
     /// part of the system and keeps its data.
     public var userApp: Bool
+    /// When microG was last installed or updated, in milliseconds since the Unix epoch; 0 for a store,
+    /// and where that is not known.
+    public var updatedMs: Int64
 
     public init(id: String, name: String, package: String, homepage: String, installed: Bool, version: String,
                 blockedBy: String = "", isFoundation: Bool = false, restartNeeded: Bool = false,
-                userApp: Bool = false) {
+                userApp: Bool = false, updatedMs: Int64 = 0) {
         self.id = id
         self.name = name
         self.package = package
@@ -35,6 +38,7 @@ public struct AltStoreInfo: Equatable, Sendable {
         self.isFoundation = isFoundation
         self.restartNeeded = restartNeeded
         self.userApp = userApp
+        self.updatedMs = updatedMs
     }
 
     /// The stores, as a service from before `dsa stores` would have listed them, so the item
@@ -82,7 +86,8 @@ public extension DsaService {
                                 homepage: s.string("homepage"), installed: s.bool("installed"),
                                 version: s.string("version"), blockedBy: s.string("blocked_by"),
                                 isFoundation: s.string("role") == "foundation",
-                                restartNeeded: s.bool("restart_needed"), userApp: s.bool("user_app"))
+                                restartNeeded: s.bool("restart_needed"), userApp: s.bool("user_app"),
+                                updatedMs: s.int64("updated_unix_ms"))
         }
     }
 
@@ -160,8 +165,16 @@ public final class StoresViewModel: ObservableObject {
     /// microG, a part of the system, is removed from its row; a store from the app list.
     public func canRemove(_ store: AltStoreInfo) -> Bool { !isBusy && store.isFoundation && store.installed }
 
-    /// One line on where the store stands.
+    /// Where the store stands, and for microG when it was last updated on a line of its own.
     public func status(_ store: AltStoreInfo, allowed: Bool = true) -> String {
+        let stands = standing(store, allowed: allowed)
+        guard store.installed, store.updatedMs > 0, installing != store.id, errors[store.id] == nil else {
+            return stands
+        }
+        return stands + "\n" + text.format("AltStore_Updated", BackupViewModel.dateTime(store.updatedMs))
+    }
+
+    private func standing(_ store: AltStoreInfo, allowed: Bool) -> String {
         if installing == store.id {
             return text.get("AltStore_Installing")
         }

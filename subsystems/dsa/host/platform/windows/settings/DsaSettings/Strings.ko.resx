@@ -2859,6 +2859,9 @@ DSA는 Widevine을 싣거나 다시 배포하지 않습니다.</value>
   <data name="AltStore_UserApp" xml:space="preserve">
     <value>앱으로 설치됨, 버전 {0}. 다시 설치하면 Android의 일부가 됩니다. 데이터는 그대로 남습니다.</value>
   </data>
+  <data name="AltStore_Updated" xml:space="preserve">
+    <value>마지막 업데이트: {0}</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>받아서 설치하는 중…</value>
   </data>
