@@ -89,9 +89,10 @@ while read -r run sha id; do
         .github/workflows/test-graphics.yml | .github/workflows/checks.yml) ;;
         *) continue ;;
     esac
-    conclusion="$(gh api --paginate "repos/$repo/actions/runs/$run/jobs?per_page=100" \
+    # In small pages: GitHub ends a request after 10 s, and 89 jobs of one run took it longer.
+    conclusion="$(gh api --paginate "repos/$repo/actions/runs/$run/jobs?per_page=30" \
         --jq ".jobs[] | select(.name == \"$job\" or (.name | endswith(\" / $job\"))) | .conclusion" \
-        | tr -d '\r' | head -n 1)"
+        | tr -d '\r' | awk 'NR == 1')"
     [[ "$conclusion" == success ]] || continue
     echo "$run $id"
     exit 0

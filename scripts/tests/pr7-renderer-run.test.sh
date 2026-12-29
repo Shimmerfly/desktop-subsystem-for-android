@@ -86,6 +86,11 @@ case "$path" in
         done
         ;;
     repos/*/actions/runs/*/jobs*)
+        # As GitHub does for a run of 89 jobs: it takes longer than the 10 s a request may.
+        if ((${path##*per_page=} > 50)); then
+            echo "gh: Server Error (HTTP 502)" >&2
+            exit 1
+        fi
         run="${path#*actions/runs/}"
         cat "$JOBS/${run%%/*}" 2>/dev/null || true
         ;;
