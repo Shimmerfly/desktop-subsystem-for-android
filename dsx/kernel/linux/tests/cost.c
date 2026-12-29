@@ -59,6 +59,7 @@ typedef unsigned int half;
 #define NONE (~0UL)
 #define TICK 10000000UL		/* what Linux tells programs times in: a hundredth of a second */
 #define REMOVE_DIRECTORY 0x200
+#define FUTEX_WAIT 0
 #define FUTEX_WAIT_OWN 128
 #define FUTEX_WAKE_OWN 129
 #define AT_CWD (-100)
@@ -83,7 +84,7 @@ typedef unsigned int half;
 enum { READ = 0, WRITE = 1, MREMAP = 25, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110, CLONE = 56,
        EXECVE = 59, EXIT = 60, WAIT4 = 61, FUTEX = 202, SETAFFINITY = 203, GETAFFINITY = 204,
        SOCKETPAIR = 53, CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, GETPID = 39, KILL = 62, SIGACTION = 13,
-       PIPE = 293, GETRUSAGE = 98, MKNODAT = 259, UNLINKAT = 263, MKDIRAT = 258,
+       SET_TID_ADDRESS = 218, PIPE = 293, GETRUSAGE = 98, MKNODAT = 259, UNLINKAT = 263, MKDIRAT = 258,
        PRLIMIT = 302, SETITIMER = 38, NANOSLEEP = 35, MOUNT = 165, UMOUNT = 166, CLOSE = 3,
        GETITIMER = 36, TIMES = 100, TIMER_CREATE = 222, TIMER_SETTIME = 223, TIMER_GETTIME = 224,
        SOCKET = 41, SENDTO = 44, RECVFROM = 45, SENDMSG = 46, GETUID = 102, PPOLL = 271,
@@ -253,7 +254,7 @@ static void breaks(word *context, int how)
 enum { READ = 63, WRITE = 64, MREMAP = 216, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID = 173, CLONE = 220,
        EXECVE = 221, EXIT = 93, WAIT4 = 260, FUTEX = 98, SETAFFINITY = 122, GETAFFINITY = 123,
        SOCKETPAIR = 199, CLOCK = 113, EXIT_ALL = 94, OPENAT = 56, GETPID = 172, KILL = 129, SIGACTION = 134,
-       PIPE = 59, GETRUSAGE = 165, MKNODAT = 33, UNLINKAT = 35, MKDIRAT = 34,
+       SET_TID_ADDRESS = 96, PIPE = 59, GETRUSAGE = 165, MKNODAT = 33, UNLINKAT = 35, MKDIRAT = 34,
        PRLIMIT = 261, SETITIMER = 103, NANOSLEEP = 101, MOUNT = 40, UMOUNT = 39, CLOSE = 57,
        GETITIMER = 102, TIMES = 153, TIMER_CREATE = 107, TIMER_SETTIME = 110, TIMER_GETTIME = 108,
        SOCKET = 198, SENDTO = 206, RECVFROM = 207, SENDMSG = 211, GETUID = 174, PPOLL = 73,
@@ -824,6 +825,23 @@ static void await_turn(half mine)
 /* What the other threads do instead of taking turns, NULL when they do that. */
 static void (*others_do)(void);
 
+/* 1 from before a thread is made until the kernel is done with it, once the thread said that this is its word. */
+static half thread_there;
+
+static void ends_at_once(void)
+{
+	call(SET_TID_ADDRESS, (long)&thread_there, 0, 0, 0, 0, 0);
+	for (;;)
+		call(EXIT, 0, 0, 0, 0, 0, 0);
+}
+
+static void await_end(void)
+{
+	/* The kernel wakes who waits for the word, by its page, as anybody's. */
+	while (__atomic_load_n(&thread_there, __ATOMIC_SEQ_CST))
+		call(FUTEX, (long)&thread_there, FUTEX_WAIT, 1, 0, 0, 0);
+}
+
 void other(void);
 void other(void)
 {
@@ -847,14 +865,14 @@ void other(void)
 				(void)*(volatile char *)(meanwhile + at * PAGE);
 		}
 	}
-	for (;;)
-		call(EXIT, 0, 0, 0, 0, 0, 0);
+	ends_at_once();
 }
 
 static void time_wakes(word rounds)
 {
 	word at, from;
 
+	thread_there = 1;
 	must(start_thread((word)(stack + sizeof(stack))), "a thread");
 	for (at = 0; at < rounds; at++) {
 		from = counter();
@@ -872,7 +890,66 @@ static void time_wakes(word rounds)
 		await_turn(0);
 	}
 	pass_turn(2);
+	/* The next one has its stack. */
+	await_end();
 	tell("a sleeping thread woken, the call alone", rounds, 10000);
+}
+
+/* What the thread that sends a byte back reads from and writes to, a pipe each. */
+static half there_pipe[2], back_pipe[2];
+
+static void sends_back(void)
+{
+	char byte;
+
+	while (call(READ, there_pipe[0], (long)&byte, 1, 0, 0, 0) == 1)
+		must(call(WRITE, back_pipe[1], (long)&byte, 1, 0, 0, 0), "write");
+	ends_at_once();
+}
+
+/*
+ * What a binder call and a lock that is handed over have in them: the caller sleeps until the other
+ * thread has woken and answered. And a thread as a program makes one for a short task, from the call to
+ * the word that it is gone.
+ */
+static void time_threads(word rounds)
+{
+	word at, from;
+	char byte = 0;
+
+	must(call(PIPE, (long)there_pipe, 0, 0, 0, 0, 0), "pipe2");
+	must(call(PIPE, (long)back_pipe, 0, 0, 0, 0, 0), "pipe2");
+	others_do = sends_back;
+	thread_there = 1;
+	must(start_thread((word)(stack + sizeof(stack))), "a thread");
+	count_calls();
+	for (at = 0; at < rounds; at++) {
+		from = counter();
+		must(call(WRITE, there_pipe[1], (long)&byte, 1, 0, 0, 0), "write");
+		must(call(READ, back_pipe[0], (long)&byte, 1, 0, 0, 0), "read");
+		took[at] = counter() - from;
+	}
+	tell("a byte to another thread and back", rounds, 10000);
+	say_calls(rounds);
+	must(call(CLOSE, there_pipe[1], 0, 0, 0, 0, 0), "close");
+	await_end();
+	must(call(CLOSE, there_pipe[0], 0, 0, 0, 0, 0), "close");
+	must(call(CLOSE, back_pipe[0], 0, 0, 0, 0, 0), "close");
+	must(call(CLOSE, back_pipe[1], 0, 0, 0, 0, 0), "close");
+
+	others_do = ends_at_once;
+	rounds /= 4;
+	count_calls();
+	for (at = 0; at < rounds; at++) {
+		from = counter();
+		thread_there = 1;
+		must(start_thread((word)(stack + sizeof(stack))), "a thread");
+		await_end();
+		took[at] = counter() - from;
+	}
+	others_do = 0;
+	tell("a thread made, ended and waited for", rounds, 20000);
+	say_calls(rounds);
 }
 
 static void time_pages(word rounds)
@@ -3220,6 +3297,7 @@ void begin(word *start)
 	time_signals(ROUNDS / part);
 	check_signals();
 	time_wakes(ROUNDS / 2 / part);
+	time_threads(ROUNDS / 2 / part);
 	time_pages(2000 / part);
 	time_new((part == 1 ? 256 : 16) * MIB / PAGE, 1);
 	time_new((part == 1 ? 64 : 4) * MIB / PAGE, 17);
