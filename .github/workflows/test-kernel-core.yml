@@ -2973,6 +2973,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # A name that ends with its page is read without the page behind it.
+          if ! grep -a "hosted_word: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a word of a name at the end of a page was read wrong" >&2
+            grep -a "hosted_word" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # And the slabs that a processor kept for the objects it makes next.
           if ! grep -a "hosted_slabs: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "slabs that nothing uses stayed as nobody looked at the guest, or one that is used went" >&2

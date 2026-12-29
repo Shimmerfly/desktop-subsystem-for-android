@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
-obj-y := census.o direct.o init.o fault.o host.o iter.o leave.o own.o pressure.o ranges.o refused.o space.o uaccess.o
+obj-y := census.o direct.o init.o fault.o host.o iter.o leave.o own.o pressure.o ranges.o refused.o space.o uaccess.o word.o
 ifdef CONFIG_HOSTED_WASM
 # The kernel's memory is one run of bytes: nothing is mapped in it, and nothing in it faults. So the
 # records of all its pages are there from the start (asm/records.h).
@@ -25,6 +25,10 @@ obj-$(CONFIG_HOSTED_TEST_MEMORY) += direct_test.o shown_test.o
 endif
 ifdef CONFIG_HOSTED_TEST_SPENT
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += space_test.o gather_test.o
+endif
+ifndef CONFIG_HOSTED_WASM
+# In WebAssembly nothing faults, and no page is missing.
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += word_test.o
 endif
 obj-$(CONFIG_HOSTED_TEST_PAGE) += page_said_test.o
 obj-$(CONFIG_HOSTED_TEST_PAGES_USED) += used.o
