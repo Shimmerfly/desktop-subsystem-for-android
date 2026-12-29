@@ -232,6 +232,12 @@ pub trait Host: Send + Sync + 'static {
         dsx_base::heap::give_back();
     }
 
+    /// Has the host put away what this process alone has, as [`Process::put_away`] does for a guest's.
+    /// [`std::io::ErrorKind::Unsupported`] on a host that has no such call.
+    fn put_own_away(goes_on: &dyn Fn() -> bool) -> std::io::Result<(u64, bool)> {
+        dsx_memory::peer::put_own_away(goes_on)
+    }
+
     /// Where each piece of `pool` is that holds memory now: the parts a guest process is given
     /// one at a time ([`Process::piece_to_give`]). Empty on a host whose processes map the pool
     /// whole.
@@ -2577,7 +2583,7 @@ impl<H: Host> Guests<H> {
     /// of what the kernel frees for as long.
     ///
     /// Once the guest is as `quiet` as it gets, the memory that the processes that rest have of their own
-    /// goes too ([`crate::cold`]).
+    /// goes too, and what this process has ([`crate::cold`]).
     pub fn rest(&'static self, quiet: Quiet, frees: fn()) {
         {
             let mut round = locked(&self.letting_go);
@@ -2649,8 +2655,9 @@ impl<H: Host> Guests<H> {
         }
     }
 
-    /// Has the host put away what the processes that rest have of their own ([`crate::cold`]). An app that
-    /// the user opens ends it: `opened` is how many there were as the rest began.
+    /// Has the host put away what the processes that rest have of their own ([`crate::cold`]), and then what
+    /// this process has. An app that the user opens ends it: `opened` is how many there were as the rest
+    /// began.
     fn put_away(&self, opened: u64) {
         let began = std::time::Instant::now();
         let goes_on = || self.opened.load(Ordering::Relaxed) == opened;
@@ -2709,6 +2716,23 @@ impl<H: Host> Guests<H> {
         if !cold.tally.is_empty() {
             let took = began.elapsed().as_micros();
             eprintln!("memory: {}, in {took} us", cold.tally);
+        }
+        // A guest that says nothing of its processes says no more than that nobody looks at it. It may be
+        // wanted again at once, as by a script's next command, and all that it does needs this process.
+        if !says {
+            return;
+        }
+        // Last: all of the above is done with it.
+        let began = std::time::Instant::now();
+        match H::put_own_away(&goes_on) {
+            Ok((0, _)) => {}
+            Ok((bytes, _)) => eprintln!(
+                "memory: {} KiB of the kernel's process's own were put away, in {} us",
+                bytes >> 10,
+                began.elapsed().as_micros()
+            ),
+            Err(why) if why.kind() == std::io::ErrorKind::Unsupported => {}
+            Err(why) => eprintln!("memory: the kernel's process keeps what it has: {why}"),
         }
     }
 
@@ -7166,6 +7190,11 @@ mod tests {
         const TELLS_HELD: bool = true;
 
         const HOLDS_FILES_TO_ITS_END: bool = true;
+
+        /// The tests' own process, which has other tests in it.
+        fn put_own_away(_goes_on: &dyn Fn() -> bool) -> std::io::Result<(u64, bool)> {
+            Ok((0, true))
+        }
 
         fn held(_pool: &Pool) -> Vec<file::Held> {
             vec![part(1, 0, 0b1001), part(file::POOL, VIEW, 0b0110)]
