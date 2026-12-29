@@ -2246,3 +2246,219 @@ msgstr "インストール済み。次に Android を起動したときから使
 
 msgid "Removed. It leaves Android at its next start."
 msgstr "削除済み。次に Android を起動するとなくなります。"
+
+msgid "Do this later"
+msgstr "あとで行う"
+
+msgid "Back"
+msgstr "戻る"
+
+msgid "Next"
+msgstr "次へ"
+
+msgid "Recommended"
+msgstr "おすすめ"
+
+msgid "Nothing chosen"
+msgstr "選択なし"
+
+msgid "Check"
+msgstr "確認"
+
+msgid "Close"
+msgstr "閉じる"
+
+msgid "Try again"
+msgstr "再試行"
+
+msgid "Go through the first setup again"
+msgstr "初期設定をもう一度行う"
+
+msgid "Choose Google services, stores, the ARM translator and shared folders again. It starts from what you have now."
+msgstr "Google サービス、ストア、ARM トランスレーター、共有フォルダーを選び直します。現在の状態から始まります。"
+
+msgid "First setup"
+msgstr "初期設定"
+
+msgid "Steps"
+msgstr "手順"
+
+msgid "Get and start"
+msgstr "ダウンロードして開始"
+
+msgid "Apply and finish"
+msgstr "適用して完了"
+
+msgid "Getting started"
+msgstr "はじめに"
+
+msgid "DSA opens Android apps one window each, like Linux apps. Choose a few things you need to use apps. You can change all of it later in the settings."
+msgstr "DSA は Android アプリを Linux のアプリと同じように 1 つずつウィンドウで開きます。アプリを使うのに必要なものをいくつか選んでください。どれもあとから設定で変更できます。"
+
+msgid "Google services"
+msgstr "Google サービス"
+
+msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together. DSA ships neither; the one you choose is downloaded from its own source."
+msgstr "多くの Android アプリは、サインイン、通知、地図に Google サービスを使います。この 2 つを一緒にインストールすることはできません。DSA には含まれておらず、選んだものをそれぞれの配布元からダウンロードします。"
+
+msgid "Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply."
+msgstr "Play ストアと Play 開発者サービスを使います。Google アカウントでサインインします。Google の規約が適用されます。"
+
+msgid "Open source that stands in for Google services. It runs apps that use notifications and location without Google Play. Some apps do not work."
+msgstr "Google サービスの代わりになるオープンソースです。通知や位置情報を使うアプリを Google Play なしで動かします。一部のアプリは動作しません。"
+
+msgid "Install neither"
+msgstr "インストールしない"
+
+msgid "Only for apps that need no Google services."
+msgstr "Google サービスを必要としないアプリだけを使います。"
+
+msgid "The other one is installed, and both take the same package names. To change, remove it in the settings first."
+msgstr "もう一方がすでにインストールされており、両方とも同じパッケージ名を使います。変更するには、先に設定で削除してください。"
+
+msgid "Other stores"
+msgstr "ほかのストア"
+
+msgid "Add stores to get apps from. You can choose several. Each is downloaded from its publisher's official source and installed only when its signature matches."
+msgstr "アプリを入手するストアを追加します。複数選べます。公式の配布元からダウンロードし、署名が一致した場合だけインストールします。"
+
+msgid "A Korean store for apps and games."
+msgstr "韓国のアプリとゲームのストアです。"
+
+msgid "Gets apps from Google Play without the Play Store."
+msgstr "Play ストアを使わずに Google Play のアプリを入手します。"
+
+msgid "A store of open source apps only."
+msgstr "オープンソースのアプリだけを集めたストアです。"
+
+msgid "Epic's games and those of its partners."
+msgstr "Epic のゲームと提携ゲームを入手します。"
+
+msgid "Huawei's app store."
+msgstr "Huawei のアプリストアです。"
+
+msgid "A store for games, with many from China and the rest of Asia."
+msgstr "ゲーム中心のストアです。中国をはじめアジアのゲームが豊富です。"
+
+msgid "Games from Japan and the rest of Asia."
+msgstr "日本やアジアのゲームを集めたストアです。"
+
+msgid "Another way to browse F-Droid's apps."
+msgstr "F-Droid のアプリを別の画面で見るアプリです。"
+
+msgid "Gets and updates apps straight from their developers' release pages, such as on GitHub."
+msgstr "GitHub など開発者の公開ページから、アプリを直接入手して更新します。"
+
+msgid "A small store that puts security first."
+msgstr "セキュリティを優先する小さなストアです。"
+
+msgid "Apps and older versions from many countries. They may not have been uploaded by their developers."
+msgstr "さまざまな国のアプリと以前のバージョンを入手できます。開発者本人が公開したものではない場合があります。"
+
+msgid "Many Android apps contain only ARM code for phones. To run them on this PC, a translator is needed."
+msgstr "Android アプリには、スマートフォン用の ARM コードしか含まないものが多くあります。この PC で動かすにはトランスレーターが必要です。"
+
+msgid "Default translator"
+msgstr "標準のトランスレーター"
+
+msgid "Default translator ({0})"
+msgstr "標準のトランスレーター ({0})"
+
+msgid "The open source translator that comes with DSA. Nothing is downloaded."
+msgstr "DSA に含まれているオープンソースのトランスレーターです。ダウンロードするものはありません。"
+
+msgid "Google's translator"
+msgstr "Google のトランスレーター"
+
+msgid "Downloaded from Google's servers. It is a highly compatible translator; choose it when an app does not work with the default one."
+msgstr "Google のサーバーからダウンロードします。互換性の高いトランスレーターです。標準のトランスレーターで動かないアプリがあるときに選んでください。"
+
+msgid "A translator you have"
+msgstr "手持ちのトランスレーター"
+
+msgid "You choose the translator's folder."
+msgstr "トランスレーターのフォルダーを自分で選びます。"
+
+msgid "Choose folder"
+msgstr "フォルダーを選択"
+
+msgid "Choose the translator's folder to go on."
+msgstr "続けるにはトランスレーターのフォルダーを選んでください。"
+
+msgid "Off"
+msgstr "オフ"
+
+msgid "Only apps with code for PCs can be installed."
+msgstr "PC 用のコードを含むアプリだけをインストールできます。"
+
+msgid "Video services"
+msgstr "動画サービス"
+
+msgid "Video apps such as Netflix need copy protection (Widevine) to play. It is downloaded from Google's servers. Each app decides the picture quality and may keep it low."
+msgstr "Netflix などの動画アプリの再生には、著作権保護機能 (Widevine) が必要です。Google のサーバーからダウンロードします。画質はアプリが決め、低く制限されることがあります。"
+
+msgid "Not needed if you use no video apps."
+msgstr "動画アプリを使わない場合は必要ありません。"
+
+msgid "Together with your PC"
+msgstr "PC と一緒に使う"
+
+msgid "Choose the folders of this PC that Android apps can open, and what happens when you sign in to Linux."
+msgstr "Android アプリから開ける PC のフォルダーと、Linux にサインインしたときの動作を決めます。"
+
+msgid "Start ahead when you sign in to Linux"
+msgstr "Linux へのサインイン時に起動しておく"
+
+msgid "The first app opens faster. It uses a little memory even while you use no app."
+msgstr "最初のアプリが速く開きます。使っていない間もメモリを少し使います。"
+
+msgid "Everything you chose is downloaded at once, and Android starts again only once at the end. App windows open at that time close."
+msgstr "選んだものをまとめてダウンロードし、Android は最後に 1 回だけ再起動します。そのとき開いているアプリのウィンドウは閉じます。"
+
+msgid "What is downloaded"
+msgstr "ダウンロードするもの"
+
+msgid "From {0}, {1} MB"
+msgstr "{0} から、{1} MB"
+
+msgid "From {0}"
+msgstr "{0} から"
+
+msgid "Read the terms"
+msgstr "規約を読む"
+
+msgid "By going on you accept the terms of what is downloaded from Google."
+msgstr "続行すると、Google からダウンロードするものの規約に同意したことになります。"
+
+msgid "Start Android again"
+msgstr "Android の再起動"
+
+msgid "Waiting"
+msgstr "待機中"
+
+msgid "In progress"
+msgstr "進行中"
+
+msgid "In progress, {0}%"
+msgstr "進行中、{0}%"
+
+msgid "Done"
+msgstr "完了"
+
+msgid "Not done: {0}"
+msgstr "できませんでした: {0}"
+
+msgid "Canceled"
+msgstr "キャンセル済み"
+
+msgid "Everything is done."
+msgstr "すべて完了しました。"
+
+msgid "Some parts were not done; the others are in place. Try again to do only what is missing, or do it later in the settings."
+msgstr "一部を完了できませんでした。それ以外は適用済みです。再試行すると残りだけを行います。あとで設定から行うこともできます。"
+
+msgid "Canceled. What was done stays, and Android uses it from its next start. Try again to go on with the rest."
+msgstr "キャンセルしました。完了したものは残り、次に Android を起動したときから使われます。再試行すると残りを続けます。"
+
+msgid "Current step"
+msgstr "現在の手順"

@@ -324,6 +324,9 @@ pub struct Settings {
     /// Whether Android starts when the user signs in. On by default; off, Android starts when
     /// an app opens or from Start.
     pub start_at_sign_in: bool,
+    /// Whether the first setup is to be shown by itself now: after a new installation, until the
+    /// user finished it or put it off.
+    pub first_setup_due: bool,
     pub network: Option<Network>,
     pub file_sharing: bool,
     pub shared_folders: Vec<String>,
@@ -466,6 +469,7 @@ impl Settings {
             stop_without_asking: flag(json, "stop_without_asking", false),
             image_auto_restart: flag(json, "image_auto_restart", true),
             start_at_sign_in: flag(json, "start_at_sign_in", true),
+            first_setup_due: flag(json, "first_setup_due", false),
             network: json
                 .get("network")
                 .filter(|n| n.is_object())
@@ -2335,6 +2339,23 @@ impl Client {
         } else {
             self.json(args)
         }
+    }
+
+    /// The first setup: its steps, with what each offers now.
+    pub fn first_setup(&self) -> Result<crate::guide::Guide, Failure> {
+        let json = self.json(&["first-setup", "status"])?;
+        Ok(crate::guide::Guide::read(&json))
+    }
+
+    /// What the choices in `words` ([`crate::guide::Guide::command`]) would download.
+    pub fn first_setup_downloads(&self, words: &[String]) -> Result<Value, Failure> {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        self.json(&words)
+    }
+
+    /// The first setup was closed or put off: it does not open by itself again.
+    pub fn close_first_setup(&self) -> Result<(), Failure> {
+        self.json(&["first-setup", "close"]).map(drop)
     }
 
     pub fn status(&self) -> Result<Status, Failure> {

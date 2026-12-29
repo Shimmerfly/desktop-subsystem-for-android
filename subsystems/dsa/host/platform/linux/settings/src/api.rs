@@ -10,7 +10,7 @@
 //! administrator may make (machine settings), which [`Elevated`] runs through `pkexec`.
 
 use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
 /// What kind of thing went wrong, so a page can say it in the user's language. The detail is
 /// what the client said, in English, for a bug report.
@@ -150,32 +150,58 @@ pub fn spawn_lines(
     args: &[String],
     mut lines: impl FnMut(Result<String, Failure>) -> bool + Send + 'static,
 ) -> Result<Child, Failure> {
-    let mut child = Command::new(dsa_program())
+    let mut child = start(args, Stdio::null())?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    std::thread::spawn(move || read_lines(stdout, stderr, &mut lines));
+    Ok(child)
+}
+
+/// [`spawn_lines`] for a command that works through several things and is stopped by the end of
+/// its input: it goes on until that is let go, then puts away what it was doing and ends by
+/// itself. It is never killed.
+pub fn spawn_task(
+    args: &[String],
+    mut lines: impl FnMut(Result<String, Failure>) -> bool + Send + 'static,
+) -> Result<ChildStdin, Failure> {
+    let mut child = start(args, Stdio::piped())?;
+    let input = child.stdin.take();
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    std::thread::spawn(move || {
+        read_lines(stdout, stderr, &mut lines);
+        let _ = child.wait();
+    });
+    input.ok_or_else(|| Failure::new(Problem::CliMissing, "dsa takes no input"))
+}
+
+fn start(args: &[String], input: Stdio) -> Result<Child, Failure> {
+    Command::new(dsa_program())
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| Failure::new(Problem::CliMissing, format!("{}: {e}", dsa_program())))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    std::thread::spawn(move || {
-        if let Some(stdout) = stdout {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if !lines(Ok(line)) {
-                    return;
-                }
+        .map_err(|e| Failure::new(Problem::CliMissing, format!("{}: {e}", dsa_program())))
+}
+
+fn read_lines(
+    stdout: Option<ChildStdout>,
+    stderr: Option<ChildStderr>,
+    lines: &mut dyn FnMut(Result<String, Failure>) -> bool,
+) {
+    if let Some(stdout) = stdout {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if !lines(Ok(line)) {
+                return;
             }
         }
-        let mut error = String::new();
-        if let Some(mut stderr) = stderr {
-            use std::io::Read;
-            let _ = stderr.read_to_string(&mut error);
-        }
-        if !error.trim().is_empty() {
-            lines(Err(Failure::from_client(&error)));
-        }
-    });
-    Ok(child)
+    }
+    let mut error = String::new();
+    if let Some(mut stderr) = stderr {
+        use std::io::Read;
+        let _ = stderr.read_to_string(&mut error);
+    }
+    if !error.trim().is_empty() {
+        lines(Err(Failure::from_client(&error)));
+    }
 }

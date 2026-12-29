@@ -92,6 +92,15 @@ pub fn general(ctx: &Shared) -> gtk::Widget {
         &tr("The logs of the DSA service and of Android itself."),
     );
     more.add(&service_logs);
+    let first_setup = link_row(
+        &tr("Go through the first setup again"),
+        &tr("Choose Google services, stores, the ARM translator and shared folders again. It starts from what you have now."),
+    );
+    more.add(&first_setup);
+    {
+        let ctx = ctx.clone();
+        first_setup.connect_activated(move |_| super::guide::show(&ctx));
+    }
     let (refresh_row, refresh) = button_row(
         &tr("Refresh"),
         &tr("Ask the DSA service for the state again."),
