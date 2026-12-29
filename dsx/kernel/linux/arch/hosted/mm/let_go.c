@@ -183,6 +183,16 @@ static void drop_files(struct super_block *sb, void *pass)
 }
 
 /*
+ * Whose list is looked at after that of `memcg`, NULL for the first and after the last. A group of programs has
+ * lists of its own only where the kernel counts its own memory by group. Where it does not (cgroup.memory=nokmem)
+ * all of them have one, which is looked at once: a second look would find no marks left, and what was used would go.
+ */
+static struct mem_cgroup *next_list(struct mem_cgroup *memcg)
+{
+	return mem_cgroup_kmem_disabled() ? NULL : mem_cgroup_iter(NULL, memcg, NULL);
+}
+
+/*
  * A name holds its inode, which nobody can have used either when its last name went just now. The
  * look above took place before that, and there may be no other.
  */
@@ -192,13 +202,13 @@ static void drop_inodes(struct super_block *sb, void *gone)
 	unsigned long *count = gone;
 
 	for_each_online_node(look.nid) {
-		look.memcg = mem_cgroup_iter(NULL, NULL, NULL);
+		look.memcg = next_list(NULL);
 		do {
 			look.nr_to_scan = list_lru_shrink_count(&sb->s_inode_lru, &look);
 			if (look.nr_to_scan)
 				*count += prune_icache_sb(sb, &look);
 			cond_resched();
-		} while ((look.memcg = mem_cgroup_iter(NULL, look.memcg, NULL)));
+		} while ((look.memcg = next_list(look.memcg)));
 	}
 }
 
@@ -215,7 +225,7 @@ static void drop_names_of(struct super_block *sb, void *gone)
 	unsigned long *count = gone, left;
 
 	for_each_online_node(look.nid) {
-		look.memcg = mem_cgroup_iter(NULL, NULL, NULL);
+		look.memcg = next_list(NULL);
 		do {
 			left = list_lru_shrink_count(&sb->s_dentry_lru, &look);
 			while (left) {
@@ -224,7 +234,7 @@ static void drop_names_of(struct super_block *sb, void *gone)
 				*count += prune_dcache_sb(sb, &look);
 				cond_resched();
 			}
-		} while ((look.memcg = mem_cgroup_iter(NULL, look.memcg, NULL)));
+		} while ((look.memcg = next_list(look.memcg)));
 	}
 }
 
@@ -250,7 +260,7 @@ static void drop_objects(struct shrinker *it)
 	unsigned long left, most = it->batch ?: NAMES_AT_ONCE;
 
 	for_each_online_node(look.nid) {
-		look.memcg = mem_cgroup_iter(NULL, NULL, NULL);
+		look.memcg = next_list(NULL);
 		do {
 			left = it->count_objects(it, &look);
 			if (left == SHRINK_EMPTY)
@@ -266,7 +276,7 @@ static void drop_objects(struct shrinker *it)
 				mem_cgroup_iter_break(NULL, look.memcg);
 				break;
 			}
-		} while ((look.memcg = mem_cgroup_iter(NULL, look.memcg, NULL)));
+		} while ((look.memcg = next_list(look.memcg)));
 	}
 }
 
