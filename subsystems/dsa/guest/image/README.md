@@ -33,6 +33,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-arm-translation.rc`, `arm-translation-on.prop`, `arm-translation-off.prop` | Use an ARM translation package (the one the user installed, or the image's default one), only on a boot the host marks (`../arm-translation/README.md`) |
 | `dsa-gapps.rc`, `gapps-on.prop`, `gapps-microg.prop`, `gapps-off.prop` | Lay the Google apps the user installed (`dsa gapps install`), or microG (`dsa stores install microg`), over the app and configuration folders of `/product` and `/system_ext`, only on a boot the host marks |
 | `dsa-app-memory.rc`, `app-compile.sh` | Take, as the shell, an app an earlier version compiled with `speed` back to `speed-profile`, once, when the agent asks (`sepolicy/app-memory.cil`) |
+| `dsa-processors.rc` | Gives the processes behind the app in front a twentieth of its share of the processors, where both want the same one |
 | `sepolicy/` | Policy added to the image: the host's GPU for system_server and gpuservice, the control daemon's domain and binder service, the memory controls (`memory.cil`), the audio module's socket to the host (`audio.cil`), and what the agent needs to force Doze (`agent.cil`) |
 
 ```
