@@ -26,7 +26,7 @@ use dsx_memory::file::Held;
 use dsx_memory::{AddressSpace, Change, Changes, Pool, VIEW};
 use dsx_syscall::channel::no_way;
 use dsx_syscall::stop as stops;
-use dsx_syscall::{Channel, Compartment, Exit, Reply, Request, Stops, Thread};
+use dsx_syscall::{Channel, Compartment, Exit, Reply, Request, Stops, Thread, ALL_WENT};
 use inside::{Inside, Next};
 use spent::{clock, Applying, Asked, Passed, Spent, Timed};
 use std::cell::Cell;
@@ -591,9 +591,18 @@ impl Process {
 
     /// Lets go of all that was the program's, whose only thread this was, but for what this thread's
     /// stack still has: its registers, its address space with its own memory in it, every piece of the
-    /// kernel's memory and the page tables. The kernel is done with the program and queues nothing more.
+    /// kernel's memory that may have something of the program's, those that hold a byte of `kept` too,
+    /// and the page tables. The kernel is done with the program and queues nothing more.
+    ///
+    /// Returns how many of the pieces that the kernel knows of went, which are named in the channel
+    /// ([`Request::Emptied`]).
     #[inline(never)]
-    fn empty(&self, thread: &mut Thread<'_>, channel: &Channel) -> Result<(), Failure> {
+    fn empty(
+        &self,
+        thread: &mut Thread<'_>,
+        channel: &Channel,
+        kept: &[u64],
+    ) -> Result<u64, Failure> {
         if !self.empties {
             return Err("the kernel asked a process to empty itself that is one program's".into());
         }
@@ -603,23 +612,43 @@ impl Process {
         let none = Arc::new(Changes::none());
         self.next_queue(&none);
         let old = std::mem::replace(&mut memory.1, none);
+        let mut went = Vec::new();
         for change in old.take() {
             // What the kernel's code attached goes with all the rest.
             memory.0.note_left(&*self.compartment, &change);
-            // It was made for this process, which never came to take it.
-            if let Change::Give { handle, .. } = change {
-                // SAFETY: the kernel's process made the handle for this process alone, and only the
-                // change names it.
-                drop(unsafe { OwnedHandle::from_raw_handle(handle as _) });
+            match change {
+                // It was made for this process, which never came to take it.
+                Change::Give { at, handle, .. } => {
+                    // SAFETY: the kernel's process made the handle for this process alone, and only the
+                    // change names it.
+                    drop(unsafe { OwnedHandle::from_raw_handle(handle as _) });
+                    went.push(at);
+                }
+                // Another may have been given in its place, which is named then.
+                Change::Take { at } => went.push(at),
+                _ => {}
             }
         }
         // It lies in one of the pieces that go.
         drop(old);
-        memory.0.empty(&*self.compartment)?;
+        let gone = memory
+            .0
+            .empty(&*self.compartment, &[kept, &went].concat())?;
+        went.extend(gone);
+        went.sort_unstable();
+        went.dedup();
         self.refused.store(false, Ordering::Release);
         self.compartment.shed()?;
         channel.forget();
-        Ok(())
+        let numbers: Option<Vec<u32>> = (went.iter())
+            .map(|&at| u32::try_from(at / VIEW).ok())
+            .collect();
+        let named = numbers.map_or(ALL_WENT, |numbers| channel.leave_pieces(&numbers));
+        if named == ALL_WENT {
+            // More than can be named: none stays then.
+            memory.0.lets_go_of_all(&*self.compartment)?;
+        }
+        Ok(named)
     }
 
     /// Overwrites what the stacks of the threads that stay still have of calls that are over, and gives
@@ -1030,8 +1059,9 @@ enum Over {
     Thread(Option<i32>),
     /// The thread ends, and the host's thread is to be the process's next one ([`Reply::Again`]).
     Next,
-    /// The program ended, and the process waits for the next child's ([`Reply::Empty`]).
-    Program,
+    /// The program ended, and the process waits for the next child's ([`Reply::Empty`]). The kernel has
+    /// kept the thread's registers at these bytes of its memory.
+    Program(Vec<u64>),
 }
 
 /// What a thread has through every program it runs.
@@ -1072,7 +1102,7 @@ fn thread(
                 channel.forget();
                 waits = true;
             }
-            Over::Program => unreachable!("a thread goes on with the next program itself"),
+            Over::Program(_) => unreachable!("a thread goes on with the next program itself"),
         }
     }
 }
@@ -1102,15 +1132,15 @@ fn one(
     };
     loop {
         match program(&mut life, first)? {
-            Over::Program => {
+            Over::Program(kept) => {
                 let Some(thread) = life.running.as_mut() else {
                     return Err("the kernel asked a thread to empty itself that ran nothing".into());
                 };
-                process.empty(thread, channel)?;
+                let went = process.empty(thread, channel, &kept)?;
                 // Last: what ran until here is in no call that is still to return.
                 stack::clear_ahead();
                 process.wipe()?;
-                first = First::Emptied;
+                first = First::Emptied { went };
             }
             over => return Ok(over),
         }
@@ -1123,7 +1153,7 @@ enum First {
     /// [`Request::Start`], with its place.
     Start(u32),
     /// [`Request::Emptied`].
-    Emptied,
+    Emptied { went: u64 },
 }
 
 /// Has the thread say `first` and then do what the kernel says, until its program is over. Nothing of
@@ -1133,8 +1163,10 @@ enum First {
 fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
     let mut request = match first {
         First::Start(place) => Request::Start { place },
-        First::Emptied => Request::Emptied,
+        First::Emptied { went } => Request::Emptied { went },
     };
+    // Nothing is attached and nothing of the process's own is there, until the kernel says what comes next.
+    let mut is_empty = matches!(first, First::Emptied { .. });
     let Life {
         process,
         channel,
@@ -1215,7 +1247,7 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
             }
             Reply::Empty => {
                 place.over();
-                return Ok(Over::Program);
+                return Ok(Over::Program(inside.keeps_registers()));
             }
             _ => {}
         }
@@ -1314,11 +1346,15 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
                 thread.begin(registers::START, registers::START)?;
                 let mut memory = process.memory.first();
                 let (space, changes) = &mut *memory;
-                space.clear_with(compartment, changes)?;
+                if !std::mem::take(&mut is_empty) {
+                    space.clear_with(compartment, changes)?;
+                }
                 if piece != 0 {
                     let at = changes_at - changes_at % VIEW;
-                    // SAFETY: the kernel's process made the handle for this process alone, which has
-                    // nothing of the kernel's memory since it emptied itself.
+                    // One that the kernel freed while the process waited.
+                    space.lets_go(compartment, at)?;
+                    // SAFETY: the kernel's process made the handle for this process alone, which attached
+                    // nothing from there.
                     unsafe { process.pool.give(at, piece as usize)? };
                 }
                 // The old queue's pages are the kernel's again once this is answered.

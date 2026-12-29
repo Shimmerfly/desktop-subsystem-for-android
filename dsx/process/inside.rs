@@ -149,8 +149,7 @@ pub(super) struct Inside {
     wanted: Option<(u64, Option<(u64, u64)>)>,
     /// The piece it reached for last and was to find there. When it does not, it asks for it.
     found: Option<u64>,
-    /// The end of the thread's registers on its kernel stack, for what call it left in.
-    #[cfg(feature = "settle-dump")]
+    /// The end of the thread's registers on its kernel stack.
     stack: u64,
 }
 
@@ -217,11 +216,21 @@ impl Inside {
         thread.open(door)?;
         *self = Self {
             door: Some((kernel[0], door.state)),
-            #[cfg(feature = "settle-dump")]
             stack: door.stack,
             ..Self::default()
         };
         Ok(host::this_thread())
+    }
+
+    /// The bytes of the kernel's memory where its code kept the program's registers for this thread: on
+    /// the thread's kernel stack, and what it wrote as it left. None without a way in.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(super) fn keeps_registers(&self) -> Vec<u64> {
+        let Some((base, state)) = self.door else {
+            return Vec::new();
+        };
+        let registers = self.stack - door::REGISTERS_LEN;
+        vec![state - base, registers - base, self.stack - 1 - base]
     }
 
     /// Before `thread` runs. The kernel's code there hears of its touches, unless the host had no memory

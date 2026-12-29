@@ -20,6 +20,7 @@ use dsx_memory::peer::Right;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
 use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops};
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{Read, Result, Write};
@@ -1022,8 +1023,19 @@ impl crate::guests::Process for Guest {
         self.pieces().renew()
     }
 
-    fn emptied(&self) {
-        *self.pieces() = Pieces::default();
+    fn emptied(&self, went: Option<&[u64]>) {
+        match went {
+            Some(went) => self.pieces().empty(went),
+            None => *self.pieces() = Pieces::default(),
+        }
+    }
+
+    fn drop_old_pieces(&self, pool: &Pool) -> Vec<u64> {
+        // Looked up first: whoever gives a piece holds the pool's and then these.
+        let now: BTreeMap<u64, u64> = (Guest::given(self).into_iter())
+            .filter_map(|at| Some((at, pool.piece(at)?.1)))
+            .collect();
+        self.pieces().drop_old(|at| now.get(&at).copied())
     }
 
     fn piece_gone(&self, piece: u64, made: u64) -> bool {

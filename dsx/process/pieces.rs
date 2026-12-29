@@ -199,6 +199,26 @@ impl Pieces {
         done
     }
 
+    /// The process has nothing of the program's any more, and let go of the pieces at `went`. All that it
+    /// still has is for the kernel's code, with whatever program comes next ([`Pieces::keep`]).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn empty(&mut self, went: &[u64]) {
+        went.iter().for_each(|&at| self.forget(at));
+        for (at, given) in std::mem::take(&mut self.given) {
+            self.kept.put(at, given.made);
+        }
+    }
+
+    /// Forgets the pieces that are not the ones there now, whose numbers `now` says, and returns where they
+    /// were: what the kernel freed while the process heard of nothing.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn drop_old(&mut self, now: impl Fn(u64) -> Option<u64>) -> Vec<u64> {
+        let mut old = self.all();
+        old.retain(|&at| self.made(at) != now(at));
+        old.iter().for_each(|&at| self.forget(at));
+        old
+    }
+
     /// The process reads another queue from now on, whose changes are counted from the first. It
     /// says anew which pieces it has no page of, and never the one it reads the queue in.
     pub(crate) fn renew(&mut self) {
@@ -269,6 +289,32 @@ mod tests {
         // What comes there next is not the one that was used.
         pieces.give(0, 8);
         assert!(pieces.idle(0, 0));
+    }
+
+    #[test]
+    fn x_fr23_an_empty_process_has_what_the_kernels_code_uses_until_the_kernel_frees_it() {
+        let mut pieces = Pieces::default();
+        for at in [0, VIEW, 2 * VIEW, 3 * VIEW] {
+            pieces.give(at, 7);
+            pieces.keep(at);
+        }
+        // One that the program had pages of, and one that is given for the kernel's code only now.
+        pieces.give(4 * VIEW, 7);
+        pieces.give(5 * VIEW, 7);
+        pieces.hold(5 * VIEW);
+        // What the process says of pieces that it never had changes nothing.
+        pieces.empty(&[VIEW, 4 * VIEW, 9 * VIEW]);
+        assert_eq!(pieces.all(), [0, 2 * VIEW, 3 * VIEW, 5 * VIEW]);
+        assert!(!pieces.idle(5 * VIEW, 0));
+        // The kernel freed one and has none there, and another one where the last is.
+        let now = |at| match at {
+            0 | VIEW => Some(7),
+            at if at == 2 * VIEW => None,
+            _ => Some(if at == 3 * VIEW { 8 } else { 7 }),
+        };
+        assert_eq!(pieces.drop_old(now), [2 * VIEW, 3 * VIEW]);
+        assert_eq!(pieces.all(), [0, 5 * VIEW]);
+        assert_eq!(pieces.drop_old(now), []);
     }
 
     #[test]
