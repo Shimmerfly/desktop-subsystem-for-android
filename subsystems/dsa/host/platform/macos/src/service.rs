@@ -666,20 +666,22 @@ pub fn serve(
         Ok(updates) => (updates, None),
         Err(disabled) => (None, Some(disabled)),
     };
-    // The Terminal app's profiles, one for each Android version this computer offers, as
-    // `.terminal` files in the user's DSA folder: written now and again when the image store
-    // records other versions. The menu bar item opens them.
+    // The Terminal app's profile, named after the installed Android's version, as a `.terminal`
+    // file in the user's DSA folder: written now and again when the image store records another
+    // version. The menu bar item opens it.
     {
         let write = {
             let (folder, build) = (terminal_profiles_folder(home), build.to_string());
-            move |majors: &[u32]| {
+            move |major: Option<u32>| {
                 let written = std::env::current_exe()
                     .map_err(|e| e.to_string())
                     .and_then(|exe| {
                         let dsa = exe.with_file_name("dsa").display().to_string();
+                        let profile =
+                            dsa_host_core::terminal::android_profile(&dsa, "", "~", major);
                         dsa_host_core::terminal::host::write_in(
                             &folder,
-                            &dsa_host_core::terminal::android_profiles(&dsa, "", "~", majors),
+                            std::slice::from_ref(&profile),
                         )
                     });
                 if let Err(why) = written {
@@ -689,11 +691,11 @@ pub fn serve(
         };
         match &updates {
             Some(updates) => {
-                if let Err(why) = updates.store.follow_versions(write) {
-                    eprintln!("{build}: terminal profiles: the versions could not be read ({why})");
+                if let Err(why) = updates.store.follow_installed_android(write) {
+                    eprintln!("{build}: terminal profiles: the version could not be read ({why})");
                 }
             }
-            None => write(&[]),
+            None => write(None),
         }
     }
     // Images an older build blamed for this computer's fault are tried again: a start that
