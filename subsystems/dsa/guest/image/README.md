@@ -699,6 +699,10 @@ on, because the framework and the image carry it already.
 
    `dsa logcat -d -b all > start.txt` saves the log, and `boot-record.py start.txt` reads it later.
 
+Android's heaps are not collected in the background while it starts. With
+`androidboot.hardware.dsa_start_collects=1` in `kernel_cmdline` they are, to compare the two in one
+image.
+
 Processes are counted in steps of 10 ms, and so is the kernel's part of a step. The record itself
 costs a little of one processor at the end of each stage, when it reads what every process has
 run. A framework without DSA's patches writes no steps, only the stages.
