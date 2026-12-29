@@ -37,6 +37,9 @@
 //! architecture again and records them ([`Source::download_again`]). While it cannot download
 //! them, the image the user has stays in use.
 //!
+//! microG, the open source stand-in, takes the same place on the same disk ([`microg`]): a user has
+//! one of the two at most, and which one is what [`GappsPackage::variant`] says ([`Kind`]).
+//!
 //! ```text
 //! image root
 //!   product/{app,priv-app,framework}/...             over the same folders of /product
@@ -46,6 +49,7 @@
 
 pub mod listing;
 pub mod md5;
+pub mod microg;
 pub mod package;
 pub mod privapp;
 pub mod tar;
@@ -57,12 +61,17 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use crate::alt_stores::{PlayPackages, Store, StoreId};
 use crate::android_settings::AndroidSettings;
 use crate::settings::{user_file_stem, SettingsStore};
 use crate::update::store::Fetch;
+use crate::wanted_fetch::WhileWanted;
 
 /// The bootconfig line that lays the Google apps over the system for one boot.
 pub const BOOTCONFIG_ON: &str = "androidboot.dsa.gapps = \"on\"\n";
+/// The same line for an image of microG. The guest lays any image over the same way, and only
+/// what is Google's own (its geocoder, its fused location) waits for `on`.
+pub const BOOTCONFIG_MICROG: &str = "androidboot.dsa.gapps = \"microg\"\n";
 /// The bootconfig key that says where the image is for one boot
 /// ([`crate::addon_disk::image_bootconfig`]).
 pub const IMAGE_KEY: &str = "gapps_image";
@@ -103,8 +112,37 @@ const WORK_FILES: [&str; 6] = [
     "gapps-system.scan.apk",
 ];
 /// The folder Google Play services wait in, taken out of their build, until they go into the
-/// image.
-const WORK_DIRS: [&str; 1] = ["gapps-system.services"];
+/// image, and the ones microG's release is downloaded into.
+const WORK_DIRS: [&str; 3] = ["gapps-system.services", INSTALL.microg, REBUILD.microg];
+
+/// Which stand-in for Google Play services an image holds. Both take the same package names, so a
+/// user has one image, of one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    /// Google Play, from LiteGapps' builds.
+    #[default]
+    GooglePlay,
+    /// microG, from its own release.
+    Microg,
+}
+
+impl Kind {
+    /// Its name, for the log and the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::GooglePlay => "Google Play",
+            Kind::Microg => "microG",
+        }
+    }
+
+    /// Whether what a user's Android has of the two packages is this one's.
+    fn in_android(self, play: &PlayPackages) -> bool {
+        match self {
+            Kind::GooglePlay => play.other_than_microg(),
+            Kind::Microg => play.microg(),
+        }
+    }
+}
 
 /// The API level of the build Google Play services are taken from for a guest at API level
 /// `sdk`, when that guest's own build's do not work there: LiteGapps' Android 16 build carries
@@ -151,6 +189,10 @@ pub struct GappsPackage {
     /// ([`services_sdk`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub services: Option<ServicesPackage>,
+    /// For microG, a digest of the permissions its two apps ask for, which the image's list
+    /// names: a newer release that asks for others needs the image made again. Empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub permissions: String,
 }
 
 /// The LiteGapps Core build of another Android version that the installed Google apps take
@@ -190,6 +232,15 @@ impl ServicesPackage {
 }
 
 impl GappsPackage {
+    /// What it is a build of.
+    pub fn kind(&self) -> Kind {
+        if self.variant == microg::VARIANT {
+            Kind::Microg
+        } else {
+            Kind::GooglePlay
+        }
+    }
+
     /// Whether the image made from it is of an older format than this host makes, so that no
     /// boot lays it over the system.
     pub fn outdated(&self) -> bool {
@@ -200,7 +251,9 @@ impl GappsPackage {
     /// not work ([`services_sdk`]), as an install from before DSA took them from another build
     /// does. The image is still laid over, but Google Play does not work until it is made again.
     pub fn services_update_needed(&self) -> bool {
-        services_sdk(self.sdk).is_some() && self.services.is_none()
+        self.kind() == Kind::GooglePlay
+            && services_sdk(self.sdk).is_some()
+            && self.services.is_none()
     }
 }
 
@@ -237,19 +290,23 @@ impl Target {
     }
 }
 
-/// What a boot's bootconfig carries for the Google apps: [`BOOTCONFIG_ON`] while a build is
+/// What a boot's bootconfig carries for the Google apps: [`BOOTCONFIG_ON`] (or
+/// [`BOOTCONFIG_MICROG`]) while a build is
 /// installed whose image is of the format this host makes, with where the image is: on the
 /// add-on disk the boot attaches when `on_disk`, else where an older DSA kept it in `/data`.
 /// Nothing otherwise.
 pub fn bootconfig(installed: Option<&GappsPackage>, on_disk: bool) -> String {
-    if installed.is_some_and(|package| !package.outdated()) {
-        format!(
-            "{BOOTCONFIG_ON}{}",
-            crate::addon_disk::image_bootconfig(IMAGE_KEY, on_disk)
-        )
-    } else {
-        String::new()
-    }
+    let Some(package) = installed.filter(|package| !package.outdated()) else {
+        return String::new();
+    };
+    let which = match package.kind() {
+        Kind::GooglePlay => BOOTCONFIG_ON,
+        Kind::Microg => BOOTCONFIG_MICROG,
+    };
+    format!(
+        "{which}{}",
+        crate::addon_disk::image_bootconfig(IMAGE_KEY, on_disk)
+    )
 }
 
 /// The bootconfig for `user`'s next boot, from what their settings record and whether the
@@ -309,6 +366,36 @@ pub struct GuestGapps {
 pub fn restart_needed(installed: Option<&GappsPackage>, guest: Option<&GuestGapps>) -> bool {
     let usable = installed.is_some_and(|package| !package.outdated());
     guest.is_some_and(|guest| guest.active != usable)
+}
+
+/// The packages an earlier image of `removed` left in a user's Android as their own apps, given
+/// what it has of the two (`play`). An update over an app of the system lives in the user's data,
+/// and Android keeps it as an app of the user's when the system no longer has the app. So both are
+/// uninstalled at the first boot without the image; until then they would stand in the way of the
+/// other one, which takes the same names.
+pub fn left_behind(removed: Kind, play: &PlayPackages) -> Vec<&'static str> {
+    [
+        (crate::alt_stores::PLAY_SERVICES_PACKAGE, &play.services),
+        (crate::alt_stores::PLAY_STORE_PACKAGE, &play.store),
+    ]
+    .into_iter()
+    .filter(|(_, installed)| {
+        installed.as_ref().is_some_and(|package| {
+            crate::alt_stores::microg_signed(package) == (removed == Kind::Microg)
+        })
+    })
+    .map(|(package, _)| package)
+    .collect()
+}
+
+/// What the image laid over the running Android holds, from what it has of the two packages
+/// (`play`). An Android that could not say is taken to run what is installed.
+pub fn active_kind(installed: Option<&GappsPackage>, play: Option<&PlayPackages>) -> Kind {
+    match play {
+        Some(play) if Kind::Microg.in_android(play) => Kind::Microg,
+        Some(play) if Kind::GooglePlay.in_android(play) => Kind::GooglePlay,
+        _ => installed.map(GappsPackage::kind).unwrap_or_default(),
+    }
 }
 
 /// Whether the user's Google apps wait for the image to be made again and it could not be
@@ -435,6 +522,10 @@ pub struct Source {
     /// user's in it ([`KEPT_BEFORE`]). Nothing is kept there now, and what is found there goes
     /// as the service starts ([`Source::remove_leftovers`]).
     old_package_dir: PathBuf,
+    /// microG, with its release and the certificate it is signed with.
+    microg: Store,
+    /// See [`MICROG_UPDATES_AT_START`].
+    microg_updates_at_start: bool,
     /// Held while an install runs and while an image is made, so two do not share the folder.
     turn: Mutex<()>,
 }
@@ -486,22 +577,43 @@ impl Drop for Download {
 /// files are deleted when this is dropped.
 pub struct Downloaded {
     target: Target,
-    build: Download,
-    /// The build Google Play services are taken from, with its API level.
-    services: Option<(Download, u32)>,
+    files: Files,
+}
+
+enum Files {
+    LiteGapps {
+        build: Download,
+        /// The build Google Play services are taken from, with its API level.
+        services: Option<(Box<Download>, u32)>,
+    },
+    Microg(microg::Release),
 }
 
 impl Downloaded {
     /// The build for the guest, as the file host describes it.
     pub fn package(&self) -> &GappsPackage {
-        &self.build.package
+        match &self.files {
+            Files::LiteGapps { build, .. } => &build.package,
+            Files::Microg(release) => &release.package,
+        }
     }
 
     /// The build Google Play services are taken from, as the file host describes it.
     pub fn services(&self) -> Option<&GappsPackage> {
-        self.services
-            .as_ref()
-            .map(|(services, _)| &services.package)
+        match &self.files {
+            Files::LiteGapps { services, .. } => {
+                services.as_ref().map(|(services, _)| &services.package)
+            }
+            Files::Microg(_) => None,
+        }
+    }
+
+    /// microG's APKs, when that is what was downloaded.
+    pub fn microg(&self) -> Option<&microg::Release> {
+        match &self.files {
+            Files::Microg(release) => Some(release),
+            Files::LiteGapps { .. } => None,
+        }
     }
 }
 
@@ -528,19 +640,28 @@ impl std::fmt::Display for RebuildError {
 struct Names {
     build: &'static str,
     services: &'static str,
+    /// The folder microG's release goes into.
+    microg: &'static str,
 }
 
 /// An install's downloads.
 const INSTALL: Names = Names {
     build: DOWNLOAD,
     services: SERVICES_DOWNLOAD,
+    microg: "microg-download",
 };
 /// The downloads for making an image again, which run without the install's lock and so never
 /// share an install's names.
 const REBUILD: Names = Names {
     build: REBUILD_DOWNLOAD,
     services: SERVICES_REBUILD_DOWNLOAD,
+    microg: "microg-rebuild-download",
 };
+
+/// Whether each start of Android that has microG in its system looks for a newer microG and installs
+/// it. Off: a newer one comes when the user installs microG again. This is the one place that
+/// decides it.
+const MICROG_UPDATES_AT_START: bool = false;
 
 impl Source {
     /// Downloads through `fetch` from LiteGapps' project, and makes builds ready in `work_dir`.
@@ -551,6 +672,8 @@ impl Source {
             project: listing::PROJECT.to_string(),
             old_package_dir: work_dir.clone(),
             work_dir,
+            microg: StoreId::MicroG.store(),
+            microg_updates_at_start: MICROG_UPDATES_AT_START,
             turn: Mutex::new(()),
         }
     }
@@ -559,6 +682,30 @@ impl Source {
     pub fn with_project(mut self, project: &str) -> Source {
         self.project = project.trim_end_matches('/').to_string();
         self
+    }
+
+    /// Takes microG as `store` describes it, whose certificate is a test's.
+    #[cfg(any(test, feature = "conformance"))]
+    pub fn with_microg(mut self, store: Store) -> Source {
+        self.microg = store;
+        self
+    }
+
+    /// Looks for a newer microG at each start of Android, whatever DSA does by itself.
+    #[cfg(any(test, feature = "conformance"))]
+    pub fn with_microg_updates_at_start(mut self) -> Source {
+        self.microg_updates_at_start = true;
+        self
+    }
+
+    /// Whether each start of Android looks for a newer microG.
+    pub fn microg_updates_at_start(&self) -> bool {
+        self.microg_updates_at_start
+    }
+
+    /// Whether microG's newest release holds something newer than what Android has (`play`).
+    pub fn microg_is_newer(&self, play: &PlayPackages) -> Result<bool, String> {
+        microg::is_newer(&self.microg, &*self.fetch, play)
     }
 
     /// Names `dir` as where a DSA from before kept each user's downloaded builds, when that is
@@ -621,13 +768,14 @@ impl Source {
     /// off leaves nothing.
     fn download_build(
         &self,
+        fetch: &dyn Fetch,
         dir: &Path,
         from: &Target,
         name: &str,
         stage: Stage,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Download, String> {
-        let build = listing::newest(&*self.fetch, &self.project, from)?;
+        let build = listing::newest(fetch, &self.project, from)?;
         let total = build.size;
         let zip = dir.join(name);
         eprintln!(
@@ -646,39 +794,49 @@ impl Source {
             done: 0,
             total,
         });
-        let package = listing::download(
-            &*self.fetch,
-            &self.project,
-            from,
-            &build,
-            &zip,
-            &mut |done| {
-                if done >= told + NEWS_STEP || done == total {
-                    told = done;
-                    progress(Progress { stage, done, total });
-                }
-            },
-        )?;
+        let package = listing::download(fetch, &self.project, from, &build, &zip, &mut |done| {
+            if done >= told + NEWS_STEP || done == total {
+                told = done;
+                progress(Progress { stage, done, total });
+            }
+        })?;
         Ok(Download { path: zip, package })
     }
 
-    /// Downloads the newest build for `target` into `user`'s work folder under `names`, and
-    /// where Google Play services come from another build ([`services_sdk`]), the newest of that
+    /// Downloads the newest build of `kind` for `target` into `user`'s work folder under `names`,
+    /// and where Google Play services come from another build ([`services_sdk`]), the newest of that
     /// one too. When either fails, nothing of either stays.
     fn download_all(
         &self,
+        fetch: &dyn Fetch,
         user: &str,
+        kind: Kind,
         target: &Target,
         names: &Names,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Downloaded, String> {
         let dir = self.user_work_dir(user)?;
+        if kind == Kind::Microg {
+            let into = dir.join(names.microg);
+            let release = microg::download(&self.microg, fetch, target, &into, progress)?;
+            return Ok(Downloaded {
+                target: *target,
+                files: Files::Microg(release),
+            });
+        }
         progress(Progress {
             stage: Stage::Listing,
             done: 0,
             total: 0,
         });
-        let build = self.download_build(&dir, target, names.build, Stage::Downloading, progress)?;
+        let build = self.download_build(
+            fetch,
+            &dir,
+            target,
+            names.build,
+            Stage::Downloading,
+            progress,
+        )?;
         let services = match services_sdk(target.sdk) {
             None => None,
             Some(sdk) => {
@@ -694,6 +852,7 @@ impl Source {
                 // On a failure `build` is dropped here, which deletes it.
                 let services = self
                     .download_build(
+                        fetch,
                         &dir,
                         &from,
                         names.services,
@@ -707,13 +866,12 @@ impl Source {
                             target.sdk
                         )
                     })?;
-                Some((services, sdk))
+                Some((Box::new(services), sdk))
             }
         };
         Ok(Downloaded {
             target: *target,
-            build,
-            services,
+            files: Files::LiteGapps { build, services },
         })
     }
 
@@ -732,16 +890,18 @@ impl Source {
             total: 0,
         });
         let image = dir.join(IMAGE);
-        let built = package::build_image_with_services(
-            &downloaded.build.path,
-            downloaded
-                .services
-                .as_ref()
-                .map(|(services, sdk)| (services.path.as_path(), *sdk)),
-            &downloaded.target,
-            &image,
-        );
-        let mut package = downloaded.build.package.clone();
+        let built = match &downloaded.files {
+            Files::LiteGapps { build, services } => package::build_image_with_services(
+                &build.path,
+                services
+                    .as_ref()
+                    .map(|(services, sdk)| (services.path.as_path(), *sdk)),
+                &downloaded.target,
+                &image,
+            ),
+            Files::Microg(release) => microg::build_image(release, &downloaded.target, &image),
+        };
+        let mut package = downloaded.package().clone();
         let services = downloaded.services().cloned();
         // Both builds go now, made or not: nothing of them is kept.
         drop(downloaded);
@@ -793,23 +953,70 @@ impl Source {
         target: &Target,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Prepared, String> {
+        self.prepare_while(user, Kind::GooglePlay, target, &|| true, progress)
+    }
+
+    /// [`prepare`](Self::prepare) for either `kind`, while `wanted` says yes: once whoever asked is
+    /// gone, the download ends and no image is made.
+    pub fn prepare_while(
+        &self,
+        user: &str,
+        kind: Kind,
+        target: &Target,
+        wanted: &dyn Fn() -> bool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Prepared, String> {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let downloaded = self.download_all(user, target, &INSTALL, progress)?;
+        let downloaded = self.download_while(user, kind, target, wanted, progress)?;
         self.build(user, downloaded, progress)
     }
 
+    /// Downloads microG's newest release for `target` for an install and checks it. The caller
+    /// installs it over the microG the running Android has, or makes the image of it
+    /// ([`rebuild_with`](Self::rebuild_with)), or both. The download ends once `wanted` says no.
+    pub fn download_microg(
+        &self,
+        user: &str,
+        target: &Target,
+        wanted: &dyn Fn() -> bool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Downloaded, String> {
+        self.download_while(user, Kind::Microg, target, wanted, progress)
+    }
+
+    /// Downloads what an install of `kind` needs, while `wanted` says yes.
+    fn download_while(
+        &self,
+        user: &str,
+        kind: Kind,
+        target: &Target,
+        wanted: &dyn Fn() -> bool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Downloaded, String> {
+        let fetch = WhileWanted {
+            inner: &*self.fetch,
+            wanted,
+        };
+        let downloaded = self.download_all(&fetch, user, kind, target, &INSTALL, progress)?;
+        if !wanted() {
+            return Err(format!("nobody waits for {} any more", kind.name()));
+        }
+        Ok(downloaded)
+    }
+
     /// Downloads again what making `user`'s image again needs, since nothing is kept once an
-    /// image is made: the newest build for `target` (the guest's API level and architecture),
+    /// image is made: the newest build of `kind` for `target` (the guest's API level and architecture),
     /// and where Google Play services come from another build, the newest of that one. This
     /// holds no lock, so installs and other rebuilds go on meanwhile; then
     /// [`rebuild_with`](Self::rebuild_with) makes the image.
     pub fn download_again(
         &self,
         user: &str,
+        kind: Kind,
         target: &Target,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Downloaded, String> {
-        self.download_all(user, target, &REBUILD, progress)
+        self.download_all(&*self.fetch, user, kind, target, &REBUILD, progress)
     }
 
     /// Makes `user`'s image again from `downloaded` ([`download_again`](Self::download_again)),
@@ -824,7 +1031,7 @@ impl Source {
     /// [`download_again`](Self::download_again) and then [`rebuild_with`](Self::rebuild_with).
     pub fn rebuild(&self, user: &str, target: &Target) -> Result<Prepared, RebuildError> {
         let downloaded = self
-            .download_again(user, target, &mut |_| {})
+            .download_again(user, Kind::GooglePlay, target, &mut |_| {})
             .map_err(RebuildError::Download)?;
         self.rebuild_with(user, downloaded)
             .map_err(RebuildError::Build)
@@ -905,6 +1112,7 @@ mod tests {
             md5: "ea9945a6d63849fa9e51782edfe613a4".into(),
             image_format: IMAGE_FORMAT,
             services: Some(services()),
+            permissions: String::new(),
         }
     }
 
@@ -1553,5 +1761,100 @@ mod tests {
         assert_eq!(served.asked(&services_url), 2);
         assert_eq!(files_under(&dir), Vec::<String>::new());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn microg() -> GappsPackage {
+        GappsPackage {
+            variant: microg::VARIANT.into(),
+            services: None,
+            permissions: "asked".into(),
+            ..package()
+        }
+    }
+
+    fn play(services: &str) -> PlayPackages {
+        let package = |hex: &str| crate::apk::InstalledPackage {
+            version_code: 1,
+            version_name: "1".into(),
+            signer_sha256: vec![(0..32)
+                .map(|at| u8::from_str_radix(&hex[at * 2..at * 2 + 2], 16).unwrap())
+                .collect()],
+        };
+        PlayPackages {
+            services: Some(package(services)),
+            store: None,
+        }
+    }
+
+    /// One who stopped an install of either gets nothing of it, and nothing stays of the download.
+    #[test]
+    fn fr17_an_install_nobody_waits_for_ends_and_leaves_nothing() {
+        struct Nothing;
+        impl Fetch for Nothing {
+            fn fetch(&self, url: &str, _out: &mut dyn std::io::Write) -> Result<u64, String> {
+                panic!("{url} was asked for")
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("dsa-gapps-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let source = Source::new(Arc::new(Nothing), &dir);
+        for kind in [Kind::GooglePlay, Kind::Microg] {
+            let why = source
+                .prepare_while("S-1-5-21-1", kind, &X86_36, &|| false, &mut |_| {})
+                .err()
+                .unwrap();
+            assert!(why.contains("stopped"), "{why}");
+        }
+        assert!(source
+            .download_microg("S-1-5-21-1", &X86_36, &|| false, &mut |_| {})
+            .is_err());
+        assert_eq!(files_under(&dir), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr43_a_boot_with_microg_says_so_and_never_takes_it_for_google_play() {
+        assert_eq!(
+            bootconfig(Some(&microg()), true),
+            "androidboot.dsa.gapps = \"microg\"\nandroidboot.dsa.gapps_image = \"disk\"\n"
+        );
+        assert!(bootconfig(Some(&package()), true).starts_with(BOOTCONFIG_ON));
+        // Nothing of Google Play's own upkeep applies to it, on Android 16 either.
+        assert!(!GappsPackage {
+            sdk: 36,
+            ..microg()
+        }
+        .services_update_needed());
+        assert_eq!(
+            (microg().kind(), package().kind()),
+            (Kind::Microg, Kind::GooglePlay)
+        );
+    }
+
+    #[test]
+    fn fr43_the_running_image_is_told_by_who_signed_play_services() {
+        use crate::alt_stores::{GOOGLE_CERTIFICATE_SHA256, MICROG_CERTIFICATE_SHA256};
+        let (google, micro) = (
+            play(GOOGLE_CERTIFICATE_SHA256),
+            play(MICROG_CERTIFICATE_SHA256),
+        );
+        // What waits for the next start does not say what runs now.
+        assert_eq!(
+            active_kind(Some(&microg()), Some(&google)),
+            Kind::GooglePlay
+        );
+        assert_eq!(active_kind(Some(&package()), Some(&micro)), Kind::Microg);
+        assert_eq!(active_kind(Some(&microg()), None), Kind::Microg);
+        // Only the removed one's packages are what it left.
+        assert_eq!(
+            left_behind(Kind::Microg, &micro),
+            ["com.google.android.gms"]
+        );
+        assert_eq!(
+            left_behind(Kind::GooglePlay, &google),
+            ["com.google.android.gms"]
+        );
+        assert!(left_behind(Kind::Microg, &google).is_empty());
+        assert!(left_behind(Kind::GooglePlay, &micro).is_empty());
     }
 }

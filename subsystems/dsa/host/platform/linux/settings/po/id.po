@@ -1980,11 +1980,20 @@ msgstr "Toko alternatif"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA mengunduh toko dari situs resminya, memeriksa siapa yang menandatanganinya, lalu memasangnya seperti aplikasi lain. DSA tidak menyertakan toko-toko ini, dan setiap nama adalah merek dagang pemiliknya. Toko yang terpasang muncul di daftar aplikasi seperti aplikasi lain, dan Anda mencopotnya dari sana."
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "Tidak tersedia selama Google Play terpasang: microG memakai nama paket yang sama. Hapus Google Play terlebih dahulu."
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "Terpasang, versi {0}. Mulai ulang Android untuk menerapkan ini."
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Copot microG terlebih dahulu."
+msgid "Removed. Restart Android to apply this."
+msgstr "Dihapus. Mulai ulang Android untuk menerapkan ini."
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "Terpasang sebagai aplikasi, versi {0}. Pasang lagi untuk menjadikannya bagian dari Android. Datanya tetap ada."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "Tidak tersedia selama Google Play terpasang: microG memakai nama paket yang sama. Hapus Google Play dan mulai ulang Android terlebih dahulu. Akun dan datanya akan terhapus."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Hapus microG dan mulai ulang Android terlebih dahulu. Akun dan datanya akan terhapus."
 
 msgid "Installed, version {0}"
 msgstr "Terpasang, versi {0}"
@@ -2234,3 +2243,240 @@ msgstr "Diubah"
 
 msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
 msgstr "Aplikasi yang mendukung PC menawarkan tata letak mouse dan keyboard, efek arahkan kursor, dan menu klik kanan."
+
+msgid "Replacement for Google services"
+msgstr "Pengganti layanan Google"
+
+msgid "Do this later"
+msgstr "Nanti saja"
+
+msgid "Back"
+msgstr "Kembali"
+
+msgid "Next"
+msgstr "Berikutnya"
+
+msgid "Recommended"
+msgstr "Disarankan"
+
+msgid "Nothing chosen"
+msgstr "Tidak ada yang dipilih"
+
+msgid "Check"
+msgstr "Periksa"
+
+msgid "Close"
+msgstr "Tutup"
+
+msgid "Try again"
+msgstr "Coba lagi"
+
+msgid "Go through the first setup again"
+msgstr "Ulangi penyiapan awal"
+
+msgid "Choose Google services, stores, the ARM translator and shared folders again. It starts from what you have now."
+msgstr "Pilih lagi layanan Google, toko, penerjemah ARM, dan folder bersama. Dimulai dari keadaan sekarang."
+
+msgid "First setup"
+msgstr "Penyiapan awal"
+
+msgid "Steps"
+msgstr "Langkah"
+
+msgid "Get and start"
+msgstr "Unduh dan mulai"
+
+msgid "Apply and finish"
+msgstr "Terapkan dan selesai"
+
+msgid "Getting started"
+msgstr "Mulai"
+
+msgid "DSA opens Android apps one window each, like Linux apps. Choose a few things you need to use apps. You can change all of it later in the settings."
+msgstr "DSA membuka setiap aplikasi Android di jendelanya sendiri, seperti aplikasi Linux. Pilih beberapa hal yang Anda perlukan untuk memakai aplikasi. Semuanya dapat diubah nanti di pengaturan."
+
+msgid "Google services"
+msgstr "Layanan Google"
+
+msgid "Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply."
+msgstr "Memakai Play Store dan layanan Play. Anda masuk dengan akun Google. Ketentuan Google berlaku."
+
+msgid "Open source that stands in for Google services. It runs apps that use notifications and location without Google Play. Some apps do not work."
+msgstr "Perangkat lunak sumber terbuka pengganti layanan Google. Menjalankan aplikasi yang memakai notifikasi dan lokasi tanpa Google Play. Sebagian aplikasi tidak berjalan."
+
+msgid "Install neither"
+msgstr "Tidak memasang keduanya"
+
+msgid "Only for apps that need no Google services."
+msgstr "Hanya untuk aplikasi yang tidak memerlukan layanan Google."
+
+msgid "Other stores"
+msgstr "Toko lain"
+
+msgid "Add stores to get apps from. You can choose several. Each is downloaded from its publisher's official source and installed only when its signature matches."
+msgstr "Tambahkan toko untuk mendapatkan aplikasi. Anda dapat memilih beberapa. Toko diunduh dari sumber resminya dan hanya dipasang jika tanda tangannya cocok."
+
+msgid "A Korean store for apps and games."
+msgstr "Toko aplikasi dan game dari Korea."
+
+msgid "Gets apps from Google Play without the Play Store."
+msgstr "Mengambil aplikasi dari Google Play tanpa Play Store."
+
+msgid "A store of open source apps only."
+msgstr "Toko khusus aplikasi sumber terbuka."
+
+msgid "Epic's games and those of its partners."
+msgstr "Game dari Epic dan mitranya."
+
+msgid "Huawei's app store."
+msgstr "Toko aplikasi Huawei."
+
+msgid "A store for games, with many from China and the rest of Asia."
+msgstr "Toko khusus game, banyak yang berasal dari Tiongkok dan Asia."
+
+msgid "Games from Japan and the rest of Asia."
+msgstr "Game dari Jepang dan Asia."
+
+msgid "Another way to browse F-Droid's apps."
+msgstr "Tampilan lain untuk aplikasi F-Droid."
+
+msgid "Gets and updates apps straight from their developers' release pages, such as on GitHub."
+msgstr "Mengambil dan memperbarui aplikasi langsung dari halaman rilis pengembang, seperti GitHub."
+
+msgid "A small store that puts security first."
+msgstr "Toko kecil yang mengutamakan keamanan."
+
+msgid "Apps and older versions from many countries. They may not have been uploaded by their developers."
+msgstr "Aplikasi dari berbagai negara dan versi lamanya. Mungkin tidak diunggah langsung oleh pengembangnya."
+
+msgid "Many Android apps contain only ARM code for phones. To run them on this PC, a translator is needed."
+msgstr "Banyak aplikasi Android hanya berisi kode ARM untuk ponsel. Untuk menjalankannya di PC ini diperlukan penerjemah."
+
+msgid "Default translator"
+msgstr "Penerjemah bawaan"
+
+msgid "Default translator ({0})"
+msgstr "Penerjemah bawaan ({0})"
+
+msgid "The open source translator that comes with DSA. Nothing is downloaded."
+msgstr "Penerjemah sumber terbuka yang disertakan dalam DSA. Tidak ada yang perlu diunduh."
+
+msgid "Google's translator"
+msgstr "Penerjemah Google"
+
+msgid "Downloaded from Google's servers. It is a highly compatible translator; choose it when an app does not work with the default one."
+msgstr "Diunduh dari server Google. Penerjemah ini sangat kompatibel; pilih jika ada aplikasi yang tidak berjalan dengan penerjemah bawaan."
+
+msgid "A translator you have"
+msgstr "Penerjemah milik Anda"
+
+msgid "You choose the translator's folder."
+msgstr "Anda memilih sendiri folder penerjemahnya."
+
+msgid "Choose folder"
+msgstr "Pilih folder"
+
+msgid "Choose the translator's folder to go on."
+msgstr "Pilih folder penerjemah untuk melanjutkan."
+
+msgid "Off"
+msgstr "Nonaktif"
+
+msgid "Only apps with code for PCs can be installed."
+msgstr "Hanya aplikasi dengan kode untuk PC yang dapat dipasang."
+
+msgid "Video services"
+msgstr "Layanan video"
+
+msgid "Video apps such as Netflix need copy protection (Widevine) to play. It is downloaded from Google's servers. Each app decides the picture quality and may keep it low."
+msgstr "Aplikasi video seperti Netflix memerlukan perlindungan hak cipta (Widevine) untuk memutar. Widevine diunduh dari server Google. Kualitas gambar ditentukan aplikasi dan dapat dibatasi rendah."
+
+msgid "Not needed if you use no video apps."
+msgstr "Tidak diperlukan jika Anda tidak memakai aplikasi video."
+
+msgid "Together with your PC"
+msgstr "Bersama PC Anda"
+
+msgid "Choose the folders of this PC that Android apps can open, and what happens when you sign in to Linux."
+msgstr "Pilih folder PC ini yang dapat dibuka aplikasi Android dan apa yang terjadi saat Anda masuk ke Linux."
+
+msgid "Start ahead when you sign in to Linux"
+msgstr "Mulai lebih dulu saat Anda masuk ke Linux"
+
+msgid "The first app opens faster. It uses a little memory even while you use no app."
+msgstr "Aplikasi pertama terbuka lebih cepat. Sedikit memori tetap terpakai saat tidak ada aplikasi yang digunakan."
+
+msgid "Everything you chose is downloaded at once, and Android starts again only once at the end. App windows open at that time close."
+msgstr "Semua pilihan Anda diunduh sekaligus, dan Android hanya dinyalakan ulang satu kali di akhir. Jendela aplikasi yang terbuka saat itu akan ditutup."
+
+msgid "What is downloaded"
+msgstr "Yang diunduh"
+
+msgid "From {0}, {1} MB"
+msgstr "Dari {0}, {1} MB"
+
+msgid "From {0}"
+msgstr "Dari {0}"
+
+msgid "Read the terms"
+msgstr "Baca ketentuan"
+
+msgid "By going on you accept the terms of what is downloaded from Google."
+msgstr "Dengan melanjutkan, Anda menyetujui ketentuan untuk yang diunduh dari Google."
+
+msgid "Start Android again"
+msgstr "Menyalakan ulang Android"
+
+msgid "Waiting"
+msgstr "Menunggu"
+
+msgid "In progress"
+msgstr "Sedang berjalan"
+
+msgid "In progress, {0}%"
+msgstr "Sedang berjalan, {0}%"
+
+msgid "Done"
+msgstr "Selesai"
+
+msgid "Not done: {0}"
+msgstr "Tidak berhasil: {0}"
+
+msgid "Canceled"
+msgstr "Dibatalkan"
+
+msgid "Everything is done."
+msgstr "Semuanya selesai."
+
+msgid "Some parts were not done; the others are in place. Try again to do only what is missing, or do it later in the settings."
+msgstr "Sebagian tidak berhasil; sisanya sudah diterapkan. Coba lagi untuk mengerjakan yang kurang saja, atau lakukan nanti di pengaturan."
+
+msgid "Canceled. What was done stays, and Android uses it from its next start. Try again to go on with the rest."
+msgstr "Dibatalkan. Yang sudah selesai tetap ada dan dipakai saat Android dinyalakan berikutnya. Coba lagi untuk melanjutkan sisanya."
+
+msgid "Current step"
+msgstr "Langkah saat ini"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names."
+msgstr "microG bukan toko. Banyak aplikasi memakai layanan Google untuk notifikasi dan lokasi, dan microG menggantikannya agar aplikasi itu berjalan tanpa Google Play. Sebagian aplikasi tidak berjalan dengannya. microG menjadi bagian dari Android mulai Android dinyalakan berikutnya. microG tidak dapat dipasang bersama Google Play karena keduanya memakai nama paket yang sama."
+
+msgid "Remove microG"
+msgstr "Hapus microG"
+
+msgid "Remove microG?"
+msgstr "Hapus microG?"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android."
+msgstr "Akun dan data yang Anda masukkan ke microG akan dihapus.\n\nBerlaku mulai Android dinyalakan berikutnya."
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies at once."
+msgstr "Akun dan data yang Anda masukkan ke microG akan dihapus.\n\nBerlaku segera."
+
+msgid "Installed as an app. Going through with this makes it part of Android; its data stays."
+msgstr "Terpasang sebagai aplikasi. Setelah diterapkan, menjadi bagian dari Android dan datanya tetap ada."
+
+msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source."
+msgstr "Banyak aplikasi Android memakai layanan Google untuk masuk, notifikasi, dan peta. Keduanya tidak dapat dipasang bersamaan karena memakai nama paket yang sama. DSA tidak menyertakannya; pilihan Anda diunduh dari sumbernya sendiri."
+
+msgid "The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."
+msgstr "Yang lain sudah ada di Android dan keduanya memakai nama paket yang sama. Untuk mengganti, hapus dulu di pengaturan lalu nyalakan ulang Android. Akun dan datanya akan dihapus."

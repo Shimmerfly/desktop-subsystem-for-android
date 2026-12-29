@@ -324,6 +324,9 @@ pub struct Settings {
     /// Whether Android starts when the user signs in. On by default; off, Android starts when
     /// an app opens or from Start.
     pub start_at_sign_in: bool,
+    /// Whether the first setup is to be shown by itself now: after a new installation, until the
+    /// user finished it or put it off.
+    pub first_setup_due: bool,
     pub network: Option<Network>,
     pub file_sharing: bool,
     pub shared_folders: Vec<String>,
@@ -466,6 +469,7 @@ impl Settings {
             stop_without_asking: flag(json, "stop_without_asking", false),
             image_auto_restart: flag(json, "image_auto_restart", true),
             start_at_sign_in: flag(json, "start_at_sign_in", true),
+            first_setup_due: flag(json, "first_setup_due", false),
             network: json
                 .get("network")
                 .filter(|n| n.is_object())
@@ -1422,7 +1426,7 @@ pub const GOOGLE_ARM_SOURCE: &str = "https://dl.google.com/android/repository/sy
 /// One alternative store, as `dsa stores` describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AltStore {
-    /// The name `dsa stores install` takes: `onestore`, `aurora`, `fdroid` or `microg`.
+    /// The name `dsa stores install` takes, such as `onestore` or `microg`.
     pub id: String,
     /// The store's plain name, a trademark of its owner.
     pub name: String,
@@ -1436,49 +1440,38 @@ pub struct AltStore {
     /// microG while Google Play is installed, since both take the same package names; empty
     /// when nothing does.
     pub blocked_by: String,
+    /// It is no store but what apps are built on (microG), and is shown apart.
+    pub foundation: bool,
+    /// microG was installed or removed, and Android's next start applies it: it is a part of the
+    /// system, as Google Play is.
+    pub restart_needed: bool,
+    /// microG is an app of the user's, as a DSA from before installed it. Installing it makes it a
+    /// part of the system and keeps its data.
+    pub user_app: bool,
 }
 
 impl AltStore {
-    /// The stores, as a service from before `dsa stores` would have listed them, so the item
-    /// still shows its buttons when the service cannot say where they stand.
+    /// Every store as the core lists it, so the page still shows its buttons when the service cannot
+    /// say where they stand.
     pub fn defaults() -> Vec<AltStore> {
-        [
-            (
-                "onestore",
-                "ONE store",
-                "com.skt.skaf.A000Z00040",
-                "https://m.onestore.co.kr/",
-            ),
-            (
-                "aurora",
-                "Aurora Store",
-                "com.aurora.store",
-                "https://auroraoss.com/",
-            ),
-            (
-                "fdroid",
-                "F-Droid",
-                "org.fdroid.fdroid",
-                "https://f-droid.org/",
-            ),
-            (
-                "microg",
-                "microG",
-                "com.google.android.gms",
-                "https://microg.org/",
-            ),
-        ]
-        .into_iter()
-        .map(|(id, name, package, homepage)| AltStore {
-            id: id.into(),
-            name: name.into(),
-            package: package.into(),
-            homepage: homepage.into(),
-            installed: false,
-            version: String::new(),
-            blocked_by: String::new(),
-        })
-        .collect()
+        dsa_host_core::alt_stores::ALL
+            .into_iter()
+            .map(|id| {
+                let store = id.store();
+                AltStore {
+                    id: id.code().into(),
+                    name: store.name.into(),
+                    package: store.package.into(),
+                    homepage: store.homepage.into(),
+                    installed: false,
+                    version: String::new(),
+                    blocked_by: String::new(),
+                    foundation: store.role == dsa_host_core::alt_stores::Role::Foundation,
+                    restart_needed: false,
+                    user_app: false,
+                }
+            })
+            .collect()
     }
 
     /// Reads what `dsa stores ... --json` printed.
@@ -1492,6 +1485,7 @@ impl AltStore {
                 .unwrap_or_default()
                 .to_string()
         };
+        let is = |s: &Value, name: &str| s.get(name).and_then(Value::as_bool).unwrap_or(false);
         stores
             .iter()
             .map(|s| AltStore {
@@ -1499,9 +1493,12 @@ impl AltStore {
                 name: text(s, "name"),
                 package: text(s, "package"),
                 homepage: text(s, "homepage"),
-                installed: s.get("installed").and_then(Value::as_bool).unwrap_or(false),
+                installed: is(s, "installed"),
                 version: text(s, "version"),
                 blocked_by: text(s, "blocked_by"),
+                foundation: text(s, "role") == "foundation",
+                restart_needed: is(s, "restart_needed"),
+                user_app: is(s, "user_app"),
             })
             .filter(|s| !s.id.is_empty())
             .collect()
@@ -1510,7 +1507,17 @@ impl AltStore {
     /// Install is offered while the store is not installed, nothing stands in its way and
     /// nothing is being installed.
     pub fn can_install(&self, busy: bool) -> bool {
-        !busy && !self.installed && self.blocked_by.is_empty()
+        !busy && self.offers_install() && self.blocked_by.is_empty()
+    }
+
+    /// Whether the row has Install: also for a microG that is an app of the user's.
+    pub fn offers_install(&self) -> bool {
+        !self.installed || self.user_app
+    }
+
+    /// microG, a part of the system, is removed from its row; a store from the app list.
+    pub fn can_remove(&self, busy: bool) -> bool {
+        !busy && self.foundation && self.installed
     }
 
     /// The store as the organization's policy leaves it (`stores_allowed`), in the order every
@@ -1536,8 +1543,9 @@ impl AltStore {
         self.blocked_by == "google_play" && !self.installed
     }
 
+    /// microG that waits for a restart is not there to open yet.
     pub fn can_open(&self, busy: bool) -> bool {
-        !busy && self.installed
+        !busy && self.installed && !self.restart_needed
     }
 }
 
@@ -2325,6 +2333,23 @@ impl Client {
         }
     }
 
+    /// The first setup: its steps, with what each offers now.
+    pub fn first_setup(&self) -> Result<crate::guide::Guide, Failure> {
+        let json = self.json(&["first-setup", "status"])?;
+        Ok(crate::guide::Guide::read(&json))
+    }
+
+    /// What the choices in `words` ([`crate::guide::Guide::command`]) would download.
+    pub fn first_setup_downloads(&self, words: &[String]) -> Result<Value, Failure> {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        self.json(&words)
+    }
+
+    /// The first setup was closed or put off: it does not open by itself again.
+    pub fn close_first_setup(&self) -> Result<(), Failure> {
+        self.json(&["first-setup", "close"]).map(drop)
+    }
+
     pub fn status(&self) -> Result<Status, Failure> {
         Ok(Status::read(&self.json(&["status"])?))
     }
@@ -2550,6 +2575,14 @@ impl Client {
     /// signer, and installs it, starting Android first when it is not running.
     pub fn install_store(&self, id: &str) -> Result<Vec<AltStore>, Failure> {
         Ok(AltStore::read_all(&self.json(&["stores", "install", id])?))
+    }
+
+    /// Takes microG out of the system, from the next start of Android, which deletes its accounts
+    /// and data.
+    pub fn remove_microg(&self) -> Result<Vec<AltStore>, Failure> {
+        Ok(AltStore::read_all(
+            &self.json(&["stores", "remove", "microg"])?,
+        ))
     }
 
     /// Where Google Play stands.

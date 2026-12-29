@@ -689,7 +689,7 @@ fn take_translator(partition: &Path) -> Result<(Taken, Option<String>), String> 
 }
 
 /// Downloads `image` to `zip` and checks it against the size and SHA-1 Google's list gives.
-pub(crate) fn download(
+pub fn download(
     fetch: &dyn Fetch,
     image: &SdkImage,
     zip: &Path,
@@ -729,19 +729,16 @@ pub(crate) fn download(
 }
 
 fn build(
-    fetch: &dyn Fetch,
     image: &SdkImage,
+    zip: Zip<'_>,
     work: &Path,
     out: &Path,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Package, String> {
-    let zip = work.join("image.zip");
-    download(fetch, image, &zip, progress)?;
     progress(Progress::Extracting);
     let partition = work.join("system.part");
-    extract_system(&zip, &partition)?;
-    // The image is no longer needed; it is the largest file here.
-    let _ = fs::remove_file(&zip);
+    extract_system(zip.path(), &partition)?;
+    zip.done();
     progress(Progress::Building);
     let (mut taken, build) = take_translator(&partition)?;
     let _ = fs::remove_file(&partition);
@@ -767,6 +764,28 @@ fn build(
     Ok(open_package(out)?.package)
 }
 
+/// A downloaded image that something is taken out of. It is the largest file there is, so it goes
+/// as soon as it was read, unless something else is to be taken out of it too.
+#[derive(Debug, Clone, Copy)]
+pub enum Zip<'a> {
+    Last(&'a Path),
+    Kept(&'a Path),
+}
+
+impl<'a> Zip<'a> {
+    pub(crate) fn path(self) -> &'a Path {
+        match self {
+            Zip::Last(path) | Zip::Kept(path) => path,
+        }
+    }
+
+    pub(crate) fn done(self) {
+        if let Zip::Last(path) = self {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 /// Downloads `image` into the new folder `work`, checks it against Google's list, and makes a
 /// translation package of the translator's files in the new folder `out`. `work` is removed
 /// afterwards whatever happens, and so is `out` when the package could not be made.
@@ -782,8 +801,25 @@ pub fn make_package(
     }
     fs::create_dir_all(work).map_err(io(work))?;
     let scratch = Scratch(work.to_path_buf());
-    let made = build(fetch, image, &scratch.0, out, progress);
+    let zip = scratch.0.join("image.zip");
+    let made = download(fetch, image, &zip, progress)
+        .and_then(|()| make_package_of(image, Zip::Last(&zip), &scratch.0, out, progress));
     drop(scratch);
+    made
+}
+
+/// Makes the translation package of `image`, which was downloaded and checked ([`download`]) as
+/// `zip`, in the new folder `out`, which is removed when the package could not be made. What is
+/// taken apart goes through the folder `work`.
+pub fn make_package_of(
+    image: &SdkImage,
+    zip: Zip<'_>,
+    work: &Path,
+    out: &Path,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Package, String> {
+    fs::create_dir_all(work).map_err(io(work))?;
+    let made = build(image, zip, work, out, progress);
     if made.is_err() {
         let _ = fs::remove_dir_all(out);
     }

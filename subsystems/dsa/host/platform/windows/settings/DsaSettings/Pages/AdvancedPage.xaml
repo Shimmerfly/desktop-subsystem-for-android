@@ -384,6 +384,47 @@
                     <ui:HyperlinkButton Content="{l:Text GappsRegisterLink.Content}" Click="OnOpenGappsRegistration" />
                 </ui:CardControl>
 
+                <!-- microG is no store: it stands in for the Google services apps are built on, so it
+                     has a section of its own above the stores. -->
+                <TextBlock Text="{l:Text Foundation_Header}" Style="{StaticResource SectionHeader}" />
+                <TextBlock Text="{l:Text Foundation_Description}" Style="{StaticResource CardDescription}" Margin="0,0,0,8" />
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8"
+                            Visibility="{Binding AlternativeStoresLocked, Converter={StaticResource Visible}}">
+                    <ui:SymbolIcon Symbol="LockClosed24" FontSize="12" Margin="0,0,4,0" VerticalAlignment="Center" />
+                    <TextBlock Text="{l:Text Managed_ByOrganization}" Style="{StaticResource CardDescription}" />
+                </StackPanel>
+                <l:RowList ItemsSource="{Binding Foundations, Mode=OneWay}" AutomationProperties.Name="{l:Text Foundation_Header}">
+                    <l:RowList.ItemTemplate>
+                        <DataTemplate>
+                            <ui:CardControl Icon="{ui:SymbolIcon PuzzlePiece24}">
+                                <ui:CardControl.Header>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Name, Mode=OneWay}" Style="{StaticResource CardTitle}" />
+                                        <TextBlock l:Words.Text="{Binding Status, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                                    </StackPanel>
+                                </ui:CardControl.Header>
+                                <StackPanel Style="{StaticResource CardControls}">
+                                    <ui:ProgressRing IsIndeterminate="True" Width="20" Height="20" Margin="0,0,12,0"
+                                                     Visibility="{Binding IsInstalling, Converter={StaticResource Visible}}"
+                                                     AutomationProperties.Name="{Binding Name, Mode=OneWay}" />
+                                    <ui:Button Content="{l:Text AltStoreInstallButton.Content}" Click="OnInstallStore" Tag="{Binding Id}"
+                                               IsEnabled="{Binding CanInstall, Mode=OneWay}"
+                                               AutomationProperties.Name="{l:ItemName AltStoreInstallButton.Content, Path=Name}" />
+                                    <ui:Button Content="{l:Text AltStoreOpenButton.Content}" Click="OnOpenStore" Tag="{Binding Id}" Margin="8,0,0,0"
+                                               IsEnabled="{Binding CanOpen, Mode=OneWay}"
+                                               Visibility="{Binding IsInstalled, Converter={StaticResource Visible}}"
+                                               AutomationProperties.Name="{l:ItemName AltStoreOpenButton.Content, Path=Name}" />
+                                    <!-- A part of the system is not in the list of apps, so it is removed here. -->
+                                    <ui:Button Content="{l:Text GappsRemoveButton.Content}" Click="OnRemoveMicrog" Margin="8,0,0,0"
+                                               IsEnabled="{Binding CanRemove, Mode=OneWay}"
+                                               Visibility="{Binding IsInstalled, Converter={StaticResource Visible}}"
+                                               AutomationProperties.Name="{l:ItemName GappsRemoveButton.Content, Path=Name}" />
+                                </StackPanel>
+                            </ui:CardControl>
+                        </DataTemplate>
+                    </l:RowList.ItemTemplate>
+                </l:RowList>
+
                 <TextBlock Text="{l:Text AltStoresHeader.Text}" Style="{StaticResource SectionHeader}" />
                 <TextBlock Text="{l:Text AltStoresCard.Description}" Style="{StaticResource CardDescription}" Margin="0,0,0,8" />
                 <!-- The organization's policy can forbid every alternative store and microG: their
@@ -393,7 +434,7 @@
                     <ui:SymbolIcon Symbol="LockClosed24" FontSize="12" Margin="0,0,4,0" VerticalAlignment="Center" />
                     <TextBlock Text="{l:Text Managed_ByOrganization}" Style="{StaticResource CardDescription}" />
                 </StackPanel>
-                <l:RowList ItemsSource="{Binding AltStores, Mode=OneWay}">
+                <l:RowList ItemsSource="{Binding AltStores, Mode=OneWay}" AutomationProperties.Name="{l:Text AltStoresHeader.Text}">
                     <l:RowList.ItemTemplate>
                         <DataTemplate>
                             <ui:CardControl Icon="{ui:SymbolIcon ShoppingBag24}">

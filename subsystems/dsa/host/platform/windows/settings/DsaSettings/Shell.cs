@@ -13,6 +13,24 @@ internal static class Shell
     /// <summary>This user's DSA logs: the window manager's and the app windows'.</summary>
     public static string UserLogFolder => Dsa.Settings.Core.StoragePaths.UserLogs;
 
+    /// <summary>Opens an https page in the default browser. Those that call it give only https
+    /// addresses; anything else is left alone.</summary>
+    public static void OpenWebPage(string url)
+    {
+        if (!url.StartsWith("https://", System.StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // No program opens web pages on this computer, so nothing opens.
+        }
+    }
+
     /// <summary>The service's and Android's logs: the folder the service reports, or the
     /// machine's DSA folder's when it has not answered.</summary>
     public static string ServiceLogFolder(string? reported) =>

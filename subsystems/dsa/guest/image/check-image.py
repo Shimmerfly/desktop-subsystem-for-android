@@ -564,7 +564,7 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # Google Play: the image the user installed is laid over the system, and the boot made an
     # upgrade, only when the host says one is installed.
     for needed in ["SYSTEM/etc/init/dsa-gapps.rc", "SYSTEM/etc/dsa/gapps-on.prop",
-                   "SYSTEM/etc/dsa/gapps-off.prop"]:
+                   "SYSTEM/etc/dsa/gapps-microg.prop", "SYSTEM/etc/dsa/gapps-off.prop"]:
         if needed not in names:
             problems.append(f"{needed} is missing, so the Google apps a user installs are never used")
     if "PRODUCT/etc/build.prop" in names:
@@ -579,10 +579,10 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         for section in sections:
             first = section.split("\n", 1)[0]
             trigger = first[3:] if first.startswith("on ") else first
-            if "mount " in section and not trigger.startswith("post-fs-data && property:ro.boot.dsa.gapps=on"):
+            if "mount " in section and not trigger.startswith("post-fs-data && property:ro.boot.dsa.gapps=*"):
                 problems.append("dsa-gapps.rc lays the Google apps over the system without waiting "
                                 "for the host to say they are installed")
-        if "on post-fs-data && property:ro.boot.dsa.gapps=on" not in rc:
+        if "on post-fs-data && property:ro.boot.dsa.gapps=*" not in rc:
             problems.append("dsa-gapps.rc never lays the Google apps over the system")
         # Each folder the Google apps are laid over is in the system, so its overlay mounts.
         problems += make_image.gapps_folder_problems(names)
@@ -595,12 +595,14 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     problems += make_image.zygote_first_problems(names, z.read)
     # The programs init starts beside the rest of the start, and where it waits for them.
     problems += make_image.work_beside_problems(names, z.read)
-    if "SYSTEM/etc/dsa/gapps-on.prop" in names:
+    for name in ["gapps-on.prop", "gapps-microg.prop"]:
+        if f"SYSTEM/etc/dsa/{name}" not in names:
+            continue
         on = [line.strip() for line in
-              z.read("SYSTEM/etc/dsa/gapps-on.prop").decode(errors="replace").splitlines()]
+              z.read(f"SYSTEM/etc/dsa/{name}").decode(errors="replace").splitlines()]
         if make_image.GAPPS_PRIVAPP_LOG not in on:
-            problems.append("gapps-on.prop does not set " + make_image.GAPPS_PRIVAPP_LOG + ", so a "
-                            "privileged permission LiteGapps' lists miss stops Android at every boot")
+            problems.append(f"{name} does not set " + make_image.GAPPS_PRIVAPP_LOG + ", so a "
+                            "privileged permission the image's lists miss stops Android at every boot")
     if "SYSTEM/etc/dsa/gapps-off.prop" in names:
         off = [line for line in z.read("SYSTEM/etc/dsa/gapps-off.prop").decode(errors="replace").splitlines()
                if line.strip() and not line.startswith("#")]

@@ -14,8 +14,62 @@ public interface IDsaCli
 }
 
 /// <summary>Runs dsa.exe as a hidden child process.</summary>
-public sealed class ProcessDsaCli : IDsaCli, ILogStream
+public sealed class ProcessDsaCli : IDsaCli, ILogStream, IGuideWork
 {
+    public async Task FollowAsync(IReadOnlyList<string> args, Action<string> line, CancellationToken stop)
+    {
+        var start = new ProcessStartInfo(_path)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        start.SetArguments(args);
+        using var process = new Process { StartInfo = start };
+        try
+        {
+            process.Start();
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            throw new DsaException(Problem.CliMissing, $"{_path}: {e.Message}");
+        }
+        var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        // The end of its input tells dsa to stop, which it also gets when this app ends meanwhile.
+        using (stop.Register(() =>
+               {
+                   try
+                   {
+                       process.StandardInput.Close();
+                   }
+                   catch (IOException)
+                   {
+                       // It has ended.
+                   }
+               }))
+        {
+            while (await process.StandardOutput.ReadLineAsync(CancellationToken.None).ConfigureAwait(true) is { } said)
+            {
+                line(said);
+            }
+        }
+        await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(true);
+        var detail = (await error.ConfigureAwait(true)).Trim();
+        if (process.ExitCode != 0)
+        {
+            detail = detail.StartsWith("dsa: ", StringComparison.Ordinal) ? detail[5..] : detail;
+            throw new DsaException(
+                detail.Contains("cannot reach the DSA service", StringComparison.Ordinal)
+                    ? Problem.ServiceUnreachable
+                    : Problem.Refused,
+                detail.Length > 0 ? detail : $"dsa ended with code {process.ExitCode}");
+        }
+    }
+
     /// <summary>Runs dsa with <paramref name="args"/> and gives each line it prints as it comes,
     /// until it ends or <paramref name="cancel"/> stops it, which ends the process.</summary>
     public async IAsyncEnumerable<string> LinesAsync(

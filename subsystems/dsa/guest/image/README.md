@@ -31,7 +31,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-channel-manifest.xml` | The vendor manifest entry declaring the daemon's binder service |
 | `dsa-trace.rc` | Turns on main thread timing in every app when the input trace is on, and marks the steps of a start for a kernel program made to be tested |
 | `dsa-arm-translation.rc`, `arm-translation-on.prop`, `arm-translation-off.prop` | Use an ARM translation package (the one the user installed, or the image's default one), only on a boot the host marks (`../arm-translation/README.md`) |
-| `dsa-gapps.rc`, `gapps-on.prop`, `gapps-off.prop` | Lay the Google apps the user installed (`dsa gapps install`) over the app and configuration folders of `/product` and `/system_ext`, only on a boot the host marks |
+| `dsa-gapps.rc`, `gapps-on.prop`, `gapps-microg.prop`, `gapps-off.prop` | Lay the Google apps the user installed (`dsa gapps install`), or microG (`dsa stores install microg`), over the app and configuration folders of `/product` and `/system_ext`, only on a boot the host marks |
 | `dsa-app-memory.rc`, `app-compile.sh` | Take, as the shell, an app an earlier version compiled with `speed` back to `speed-profile`, once, when the agent asks (`sepolicy/app-memory.cil`) |
 | `sepolicy/` | Policy added to the image: the host's GPU for system_server and gpuservice, the control daemon's domain and binder service, the memory controls (`memory.cil`), the audio module's socket to the host (`audio.cil`), and what the agent needs to force Doze (`agent.cil`) |
 
@@ -385,6 +385,10 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   permission its privileged apps ask for (`dsa-gapps-privapp-permissions.xml` in each
   partition's `etc/permissions`), so the log should stay empty. `sepolicy/gapps.cil` lets init
   lay the image over.
+- microG takes the same place with `androidboot.dsa.gapps=microg`: the same script lays its image
+  over, and the "microg" file sets the same properties with a fingerprint of its own. Google's
+  geocoder and fused location provider are for `on` alone, so with microG the computer's location
+  and the agent's geocoder stay.
 - Every app sees the computer's own memory as the device's, from the kernel, which is a program of
   the host. The memory the computer is sold with (`MemoryInfo.advertisedMem`, which Google Play
   uploads) comes from the host in the bootconfig as Android's own `androidboot.ddr_size`.

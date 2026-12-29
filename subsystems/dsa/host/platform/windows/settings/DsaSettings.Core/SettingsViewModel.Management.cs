@@ -232,7 +232,7 @@ public sealed partial class SettingsViewModel
         nameof(RootApproval), nameof(RootApprovalIndex), nameof(RootApprovalManaged), nameof(CanChangeRootApproval),
         nameof(DeveloperMode), nameof(DeveloperModeManaged), nameof(CanChangeDeveloperMode),
         nameof(AdbAutoConnectState), nameof(AdbAutoConnectStateText),
-        nameof(AlternativeStoresAllowed), nameof(AlternativeStoresLocked), nameof(AltStores),
+        nameof(AlternativeStoresAllowed), nameof(AlternativeStoresLocked), nameof(Foundations), nameof(AltStores),
         nameof(GooglePlayAllowed), nameof(GooglePlayLocked), nameof(CanInstallGapps),
         nameof(GappsBlock), nameof(GappsBlocked), nameof(GappsBlockedText),
     ];

@@ -37,7 +37,7 @@ use sha2::Digest;
 
 use crate::android_settings::AndroidSettings;
 use crate::apk_info::zip::Archive;
-use crate::arm_translation::google::{self, ext4, Progress, Scratch, SdkImage};
+use crate::arm_translation::google::{self, ext4, Progress, Scratch, SdkImage, Zip};
 use crate::erofs_read;
 use crate::read_at::ReadAt;
 use crate::settings::SettingsStore;
@@ -636,8 +636,29 @@ pub fn take_apex(
     }
     fs::create_dir_all(work).map_err(google::io(work))?;
     let scratch = Scratch(work.to_path_buf());
-    let taken = take(fetch, image, android_major, abi, &scratch.0, out, progress);
+    let zip = scratch.0.join("image.zip");
+    let taken = google::download(fetch, image, &zip, progress).and_then(|()| {
+        let zip = Zip::Last(&zip);
+        take_apex_of(image, zip, android_major, abi, &scratch.0, out, progress)
+    });
     drop(scratch);
+    taken
+}
+
+/// Writes Widevine's APEX out of `image`, which was downloaded and checked
+/// ([`google::download`]) as `zip`, to `out`, as [`take_apex`] does. What is taken apart goes
+/// through the folder `work`.
+pub fn take_apex_of(
+    image: &SdkImage,
+    zip: Zip<'_>,
+    android_major: u32,
+    abi: &str,
+    work: &Path,
+    out: &Path,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<WidevinePackage, String> {
+    fs::create_dir_all(work).map_err(google::io(work))?;
+    let taken = take(image, zip, android_major, abi, work, out, progress);
     if taken.is_err() {
         let _ = fs::remove_file(out);
     }
@@ -645,8 +666,8 @@ pub fn take_apex(
 }
 
 fn take(
-    fetch: &dyn Fetch,
     image: &SdkImage,
+    archive: Zip<'_>,
     android_major: u32,
     abi: &str,
     work: &Path,
@@ -662,9 +683,8 @@ fn take(
             image.url
         ))
     };
-    let zip = work.join("image.zip");
-    google::download(fetch, image, &zip, progress)?;
-    if let Some(properties) = google::source_properties(&zip)? {
+    let zip = archive.path();
+    if let Some(properties) = google::source_properties(zip)? {
         if let Some(level) = property(&properties, "AndroidVersion.ApiLevel") {
             if api_major(&level) != Some(api) {
                 return refuse(format!("of API level {level}"));
@@ -678,8 +698,8 @@ fn take(
     }
     progress(Progress::Extracting);
     let partition = work.join("vendor.part");
-    google::extract_partition(&zip, &partition, "vendor")?;
-    let _ = fs::remove_file(&zip);
+    google::extract_partition(zip, &partition, "vendor")?;
+    archive.done();
     progress(Progress::Building);
     let (apex, build_prop) = vendor_apex(&partition)?;
     let _ = fs::remove_file(&partition);

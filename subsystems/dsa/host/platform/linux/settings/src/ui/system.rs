@@ -1554,7 +1554,9 @@ fn google_play(
     reload
 }
 
-/// The alternative stores item, under Google Play: a row for each store with its plain name
+/// microG and the alternative stores, under Google Play. microG has a group of its own, since it
+/// is no store but stands in for the Google services apps are built on; the stores are in the
+/// next. Each has a row with its plain name
 /// (no logo, as each name is its owner's trademark), where it stands, and Install or Open.
 /// A store is removed from the app list like any other app. Install is off while the
 /// organization's policy forbids the stores and microG (each row shows the lock), and
@@ -1567,11 +1569,19 @@ fn alt_stores(
     reload_gapps: Rc<dyn Fn()>,
     followers: &Followers,
 ) -> Rc<dyn Fn()> {
+    let foundation_group = group(
+        &tr("Replacement for Google services"),
+        Some(&tr("microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names.")),
+    );
+    page.add(&foundation_group);
     let stores_group = group(
         &tr("Alternative stores"),
         Some(&tr("DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there.")),
     );
     page.add(&stores_group);
+    // microG is a part of the system, so it is not in the list of apps to remove it there.
+    let (remove_row, remove) = button_row(&tr("Remove microG"), "", &tr("Remove"));
+    remove.add_css_class("destructive-action");
     type Row = (adw::ActionRow, gtk::Button, gtk::Button, Lock);
     let rows: Rc<Vec<Row>> = Rc::new(
         crate::model::AltStore::defaults()
@@ -1582,7 +1592,12 @@ fn alt_stores(
                 let open = item_button(&tr("Open"), &store.name);
                 open.set_visible(false);
                 row.add_suffix(&open);
-                stores_group.add(&row);
+                if store.foundation {
+                    foundation_group.add(&row);
+                    foundation_group.add(&remove_row);
+                } else {
+                    stores_group.add(&row);
+                }
                 let lock = Lock::new(&row);
                 (row, install, open, lock)
             })
@@ -1604,8 +1619,12 @@ fn alt_stores(
             failures.clone(),
             allowed.clone(),
         );
+        let (remove_row, remove) = (remove_row.clone(), remove.clone());
         Rc::new(move || {
             let busy = installing.borrow().is_some();
+            let microg = now.borrow().iter().find(|store| store.foundation).cloned();
+            remove_row.set_visible(microg.as_ref().is_some_and(|store| store.installed));
+            remove.set_sensitive(microg.is_some_and(|store| store.can_remove(busy)));
             for (store, (row, install, open, lock)) in now.borrow().iter().zip(rows.iter()) {
                 let store = &store.under_policy(allowed.get());
                 let failures = failures.borrow();
@@ -1617,7 +1636,7 @@ fn alt_stores(
                 row.set_title_words(&store.name);
                 lock.set_subtitle_words(&view::alt_store_status(store, this, failure));
                 lock.set(!allowed.get());
-                install.set_visible(!store.installed);
+                install.set_visible(store.offers_install());
                 install.set_sensitive(store.can_install(busy));
                 open.set_visible(store.installed);
                 open.set_sensitive(store.can_open(busy));
@@ -1700,6 +1719,61 @@ fn alt_stores(
             });
         }
     }
+    {
+        let (ctx, now, installing, failures, show, reload_gapps) = (
+            ctx.clone(),
+            now.clone(),
+            installing.clone(),
+            failures.clone(),
+            show.clone(),
+            reload_gapps.clone(),
+        );
+        remove.connect_clicked(move |_| {
+            let is_app = now.borrow().iter().any(|store| store.user_app);
+            let body = if is_app {
+                tr("The accounts and data you put into microG are deleted.\n\nThis applies at once.")
+            } else {
+                tr("The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android.")
+            };
+            let (ctx2, now, installing, failures, show, reload_gapps) = (
+                ctx.clone(),
+                now.clone(),
+                installing.clone(),
+                failures.clone(),
+                show.clone(),
+                reload_gapps.clone(),
+            );
+            confirm(&ctx, &tr("Remove microG?"), &body, &tr("Remove"), true, move || {
+                // No button works meanwhile; no row says it is being installed.
+                *installing.borrow_mut() = Some(String::new());
+                failures.borrow_mut().retain(|(id, _)| id != "microg");
+                show();
+                let (now, installing, failures, show, reload_gapps) = (
+                    now.clone(),
+                    installing.clone(),
+                    failures.clone(),
+                    show.clone(),
+                    reload_gapps.clone(),
+                );
+                request(
+                    &ctx2,
+                    |client| client.remove_microg(),
+                    move |answer| {
+                        *installing.borrow_mut() = None;
+                        match answer {
+                            Ok(stores) if !stores.is_empty() => *now.borrow_mut() = stores,
+                            Ok(_) => {}
+                            Err(failure) => {
+                                failures.borrow_mut().push(("microg".into(), failure));
+                            }
+                        }
+                        show();
+                        reload_gapps();
+                    },
+                );
+            });
+        });
+    }
     show();
     let reload: Rc<dyn Fn()> = {
         let ctx = ctx.clone();
@@ -1710,6 +1784,7 @@ fn alt_stores(
                 |c| c.stores(),
                 move |r| {
                     if let Ok(stores) = r {
+                        // The rows are the core's list, which the service answers in the same order.
                         if stores.len() == now.borrow().len() {
                             *now.borrow_mut() = stores;
                         }

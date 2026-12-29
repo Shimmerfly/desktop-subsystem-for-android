@@ -2852,6 +2852,15 @@ DSA non include né ridistribuisce Widevine.</value>
   <data name="AltStore_InstalledVersion" xml:space="preserve">
     <value>Installato, versione {0}</value>
   </data>
+  <data name="AltStore_WaitsForRestart" xml:space="preserve">
+    <value>Installato, versione {0}. Riavvia Android per applicare la modifica.</value>
+  </data>
+  <data name="AltStore_RemovedAtRestart" xml:space="preserve">
+    <value>Rimosso. Riavvia Android per applicare la modifica.</value>
+  </data>
+  <data name="AltStore_UserApp" xml:space="preserve">
+    <value>Installato come app, versione {0}. Installalo di nuovo per renderlo parte di Android. I suoi dati restano.</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>Download e installazione in corso…</value>
   </data>
@@ -2865,10 +2874,263 @@ DSA non include né ridistribuisce Widevine.</value>
     <value>Apri</value>
   </data>
   <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
-    <value>Non disponibile finché Google Play è installato: microG usa gli stessi nomi di pacchetto. Rimuovi prima Google Play.</value>
+    <value>Non disponibile finché Google Play è installato: microG usa gli stessi nomi di pacchetto. Rimuovi prima Google Play e riavvia Android. I suoi account e dati vengono eliminati.</value>
   </data>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
-    <value>Non disponibile finché microG è installato: Google Play usa gli stessi nomi di pacchetto. Disinstalla prima microG.</value>
+    <value>Non disponibile finché microG è installato: Google Play usa gli stessi nomi di pacchetto. Rimuovi prima microG e riavvia Android. I suoi account e dati vengono eliminati.</value>
+  </data>
+  <data name="Foundation_Header" xml:space="preserve">
+    <value>Sostituto dei servizi Google</value>
+  </data>
+  <data name="Foundation_Description" xml:space="preserve">
+    <value>microG non è uno store. Molte app usano i servizi Google per le notifiche e la posizione, e microG li sostituisce perché funzionino senza Google Play. Alcune app non funzionano con microG. Dal prossimo avvio di Android ne diventa parte. Non si può installare insieme a Google Play, perché entrambi usano gli stessi nomi di pacchetto.</value>
+  </data>
+  <data name="MicrogRemoveCard.Header" xml:space="preserve">
+    <value>Rimuovi microG</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Title" xml:space="preserve">
+    <value>Rimuovere microG?</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Body" xml:space="preserve">
+    <value>Gli account e i dati inseriti in microG vengono eliminati.
+
+La modifica vale dal prossimo avvio di Android.</value>
+  </data>
+  <data name="MicrogRemoveConfirm.AppBody" xml:space="preserve">
+    <value>Gli account e i dati inseriti in microG vengono eliminati.
+
+La modifica vale subito.</value>
+  </data>
+  <data name="FirstSetup_MicrogApp" xml:space="preserve">
+    <value>Installato come app. Applicando, diventa parte di Android e i suoi dati restano.</value>
+  </data>
+  <data name="Guide_Current" xml:space="preserve">
+    <value>Passaggio attuale</value>
+  </data>
+  <data name="Guide_Later" xml:space="preserve">
+    <value>Più tardi</value>
+  </data>
+  <data name="Guide_Back" xml:space="preserve">
+    <value>Indietro</value>
+  </data>
+  <data name="Guide_Next" xml:space="preserve">
+    <value>Avanti</value>
+  </data>
+  <data name="Guide_Recommended" xml:space="preserve">
+    <value>Consigliato</value>
+  </data>
+  <data name="Guide_None" xml:space="preserve">
+    <value>Nessuna scelta</value>
+  </data>
+  <data name="Guide_Check" xml:space="preserve">
+    <value>Riepilogo</value>
+  </data>
+  <data name="Guide_Close" xml:space="preserve">
+    <value>Chiudi</value>
+  </data>
+  <data name="Guide_Retry" xml:space="preserve">
+    <value>Riprova</value>
+  </data>
+  <data name="Guide_Again" xml:space="preserve">
+    <value>Ripeti la configurazione iniziale</value>
+  </data>
+  <data name="Guide_Again_Description" xml:space="preserve">
+    <value>Scegli di nuovo i servizi Google, gli store, il traduttore ARM e le cartelle condivise. Si parte da ciò che hai ora.</value>
+  </data>
+  <data name="FirstSetup_Title" xml:space="preserve">
+    <value>Configurazione iniziale</value>
+  </data>
+  <data name="FirstSetup_Steps" xml:space="preserve">
+    <value>Passaggi</value>
+  </data>
+  <data name="FirstSetup_Go" xml:space="preserve">
+    <value>Scarica e inizia</value>
+  </data>
+  <data name="FirstSetup_Finish" xml:space="preserve">
+    <value>Applica e termina</value>
+  </data>
+  <data name="FirstSetup_Welcome" xml:space="preserve">
+    <value>Inizio</value>
+  </data>
+  <data name="FirstSetup_Welcome_Text" xml:space="preserve">
+    <value>DSA apre ogni app Android in una finestra, come le app di Windows. Scegli le poche cose che ti servono per usare le app. Potrai cambiare tutto in seguito nelle impostazioni.</value>
+  </data>
+  <data name="FirstSetup_Google" xml:space="preserve">
+    <value>Servizi Google</value>
+  </data>
+  <data name="FirstSetup_Google_Text" xml:space="preserve">
+    <value>Molte app Android usano i servizi Google per l'accesso, le notifiche e le mappe. I due non si possono installare insieme, perché usano gli stessi nomi di pacchetto. DSA non li include: quello che scegli viene scaricato dalla sua fonte.</value>
+  </data>
+  <data name="FirstSetup_GooglePlay_Text" xml:space="preserve">
+    <value>Usa il Play Store e Play Services. Si accede con un account Google. Si applicano i termini di Google.</value>
+  </data>
+  <data name="FirstSetup_Microg_Text" xml:space="preserve">
+    <value>Software open source che sostituisce i servizi Google. Fa funzionare senza Google Play le app che usano notifiche e posizione. Alcune app non funzionano.</value>
+  </data>
+  <data name="FirstSetup_NoGoogle" xml:space="preserve">
+    <value>Non installare nessuno dei due</value>
+  </data>
+  <data name="FirstSetup_NoGoogle_Text" xml:space="preserve">
+    <value>Solo per app che non richiedono i servizi Google.</value>
+  </data>
+  <data name="FirstSetup_Rival" xml:space="preserve">
+    <value>L'altro è già in Android ed entrambi usano gli stessi nomi di pacchetto. Per cambiare, rimuovilo prima nelle impostazioni e riavvia Android. I suoi account e dati vengono eliminati.</value>
+  </data>
+  <data name="FirstSetup_Stores" xml:space="preserve">
+    <value>Altri store</value>
+  </data>
+  <data name="FirstSetup_Stores_Text" xml:space="preserve">
+    <value>Aggiungi gli store da cui ottenere le app. Puoi sceglierne più di uno. Vengono scaricati dalla fonte ufficiale e installati solo se la firma corrisponde.</value>
+  </data>
+  <data name="FirstSetup_Store_onestore" xml:space="preserve">
+    <value>Store coreano di app e giochi.</value>
+  </data>
+  <data name="FirstSetup_Store_aurora" xml:space="preserve">
+    <value>Scarica le app di Google Play senza il Play Store.</value>
+  </data>
+  <data name="FirstSetup_Store_fdroid" xml:space="preserve">
+    <value>Store di sole app open source.</value>
+  </data>
+  <data name="FirstSetup_Store_epic" xml:space="preserve">
+    <value>Giochi di Epic e dei suoi partner.</value>
+  </data>
+  <data name="FirstSetup_Store_appgallery" xml:space="preserve">
+    <value>Store di app di Huawei.</value>
+  </data>
+  <data name="FirstSetup_Store_taptap" xml:space="preserve">
+    <value>Store dedicato ai giochi, molti dalla Cina e dal resto dell'Asia.</value>
+  </data>
+  <data name="FirstSetup_Store_qooapp" xml:space="preserve">
+    <value>Giochi dal Giappone e dal resto dell'Asia.</value>
+  </data>
+  <data name="FirstSetup_Store_droidify" xml:space="preserve">
+    <value>Un altro modo di sfogliare le app di F-Droid.</value>
+  </data>
+  <data name="FirstSetup_Store_neostore" xml:space="preserve">
+    <value>Un altro modo di sfogliare le app di F-Droid.</value>
+  </data>
+  <data name="FirstSetup_Store_obtainium" xml:space="preserve">
+    <value>Scarica e aggiorna le app direttamente dalle pagine degli sviluppatori, come GitHub.</value>
+  </data>
+  <data name="FirstSetup_Store_accrescent" xml:space="preserve">
+    <value>Piccolo store che mette al primo posto la sicurezza.</value>
+  </data>
+  <data name="FirstSetup_Store_apkpure" xml:space="preserve">
+    <value>App di molti Paesi e le loro versioni precedenti. Potrebbero non essere state caricate dallo sviluppatore.</value>
+  </data>
+  <data name="FirstSetup_Arm" xml:space="preserve">
+    <value>App ARM</value>
+  </data>
+  <data name="FirstSetup_Arm_Text" xml:space="preserve">
+    <value>Molte app Android contengono solo codice ARM per telefoni. Per eseguirle su questo PC serve un traduttore.</value>
+  </data>
+  <data name="FirstSetup_ArmDefault" xml:space="preserve">
+    <value>Traduttore predefinito</value>
+  </data>
+  <data name="FirstSetup_ArmDefault_Named" xml:space="preserve">
+    <value>Traduttore predefinito ({0})</value>
+  </data>
+  <data name="FirstSetup_ArmDefault_Text" xml:space="preserve">
+    <value>Il traduttore open source incluso in DSA. Non c'è nulla da scaricare.</value>
+  </data>
+  <data name="FirstSetup_ArmGoogle" xml:space="preserve">
+    <value>Traduttore di Google</value>
+  </data>
+  <data name="FirstSetup_ArmGoogle_Text" xml:space="preserve">
+    <value>Scaricato dai server di Google. È un traduttore molto compatibile: sceglilo se un'app non funziona con quello predefinito.</value>
+  </data>
+  <data name="FirstSetup_ArmOwn" xml:space="preserve">
+    <value>Un traduttore che hai già</value>
+  </data>
+  <data name="FirstSetup_ArmOwn_Text" xml:space="preserve">
+    <value>Scegli tu la cartella del traduttore.</value>
+  </data>
+  <data name="FirstSetup_ArmFolder" xml:space="preserve">
+    <value>Scegli cartella</value>
+  </data>
+  <data name="FirstSetup_ArmFolder_Needed" xml:space="preserve">
+    <value>Scegli la cartella del traduttore per continuare.</value>
+  </data>
+  <data name="FirstSetup_ArmOff" xml:space="preserve">
+    <value>Disattivato</value>
+  </data>
+  <data name="FirstSetup_ArmOff_Text" xml:space="preserve">
+    <value>Si possono installare solo le app con codice per PC.</value>
+  </data>
+  <data name="FirstSetup_Video" xml:space="preserve">
+    <value>Servizi video</value>
+  </data>
+  <data name="FirstSetup_Video_Text" xml:space="preserve">
+    <value>Le app video come Netflix richiedono la protezione dei contenuti (Widevine) per la riproduzione. Viene scaricata dai server di Google. La qualità è decisa dall'app e può essere limitata.</value>
+  </data>
+  <data name="FirstSetup_Widevine" xml:space="preserve">
+    <value>Scarica Widevine</value>
+  </data>
+  <data name="FirstSetup_Widevine_Text" xml:space="preserve">
+    <value>Non serve se non usi app video.</value>
+  </data>
+  <data name="FirstSetup_Computer" xml:space="preserve">
+    <value>Insieme al PC</value>
+  </data>
+  <data name="FirstSetup_Computer_Text" xml:space="preserve">
+    <value>Scegli le cartelle di questo PC che le app Android possono aprire e cosa succede quando accedi a Windows.</value>
+  </data>
+  <data name="FirstSetup_StartAtSignIn" xml:space="preserve">
+    <value>Avvia in anticipo quando accedi a Windows</value>
+  </data>
+  <data name="FirstSetup_StartAtSignIn_Text" xml:space="preserve">
+    <value>La prima app si apre più in fretta. Usa un po' di memoria anche quando non usi app.</value>
+  </data>
+  <data name="FirstSetup_Check_Text" xml:space="preserve">
+    <value>Tutto ciò che hai scelto viene scaricato in una volta e Android si riavvia una sola volta alla fine. Le finestre delle app aperte in quel momento si chiudono.</value>
+  </data>
+  <data name="FirstSetup_Downloads" xml:space="preserve">
+    <value>Cosa viene scaricato</value>
+  </data>
+  <data name="FirstSetup_Download_Size" xml:space="preserve">
+    <value>Da {0}, {1} MB</value>
+  </data>
+  <data name="FirstSetup_Download" xml:space="preserve">
+    <value>Da {0}</value>
+  </data>
+  <data name="FirstSetup_Terms" xml:space="preserve">
+    <value>Leggi i termini</value>
+  </data>
+  <data name="FirstSetup_Terms_Notice" xml:space="preserve">
+    <value>Continuando accetti i termini di ciò che viene scaricato da Google.</value>
+  </data>
+  <data name="FirstSetup_Restart" xml:space="preserve">
+    <value>Riavvio di Android</value>
+  </data>
+  <data name="Guide_Waiting" xml:space="preserve">
+    <value>In attesa</value>
+  </data>
+  <data name="Guide_Working" xml:space="preserve">
+    <value>In corso</value>
+  </data>
+  <data name="Guide_Working_Percent" xml:space="preserve">
+    <value>In corso, {0}%</value>
+  </data>
+  <data name="Guide_Done" xml:space="preserve">
+    <value>Fatto</value>
+  </data>
+  <data name="FirstSetup_Failed" xml:space="preserve">
+    <value>Non eseguito: {0}</value>
+  </data>
+  <data name="FirstSetup_Canceled" xml:space="preserve">
+    <value>Annullato</value>
+  </data>
+  <data name="FirstSetup_Stopping" xml:space="preserve">
+    <value>Interruzione in corso</value>
+  </data>
+  <data name="FirstSetup_AllDone" xml:space="preserve">
+    <value>È tutto fatto.</value>
+  </data>
+  <data name="FirstSetup_SomeFailed" xml:space="preserve">
+    <value>Alcune parti non sono state eseguite; il resto è già attivo. Riprova per fare solo ciò che manca, oppure fallo più tardi nelle impostazioni.</value>
+  </data>
+  <data name="FirstSetup_CanceledText" xml:space="preserve">
+    <value>Annullato. Ciò che è stato fatto resta e Android lo userà dal prossimo avvio. Riprova per continuare con il resto.</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Giochi</value>

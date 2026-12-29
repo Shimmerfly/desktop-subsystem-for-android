@@ -1980,11 +1980,20 @@ msgstr "Альтернативные магазины"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA скачивает магазин с его официального сайта, проверяет, кем он подписан, и устанавливает его как любое другое приложение. DSA не поставляет эти магазины, и каждое название является товарным знаком своего владельца. Установленные магазины видны в списке приложений, как любые другие приложения, и удаляются там же."
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "Недоступно, пока установлен Google Play: microG использует те же имена пакетов. Сначала удалите Google Play."
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "Установлен, версия {0}. Перезапустите Android, чтобы применить изменение."
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "Недоступно, пока установлен microG: Google Play использует те же имена пакетов. Сначала удалите microG."
+msgid "Removed. Restart Android to apply this."
+msgstr "Удалён. Перезапустите Android, чтобы применить изменение."
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "Установлен как приложение, версия {0}. Установите ещё раз, чтобы сделать его частью Android. Данные сохранятся."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "Недоступно, пока установлен Google Play: microG использует те же имена пакетов. Сначала удалите Google Play и перезапустите Android. При этом удаляются его аккаунты и данные."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "Недоступно, пока установлен microG: Google Play использует те же имена пакетов. Сначала удалите microG и перезапустите Android. При этом удаляются его аккаунты и данные."
 
 msgid "Installed, version {0}"
 msgstr "Установлен, версия {0}"
@@ -2234,3 +2243,240 @@ msgstr "Изменено"
 
 msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
 msgstr "Приложения с поддержкой ПК предлагают макеты для мыши и клавиатуры, наведение и контекстные меню по правому щелчку."
+
+msgid "Replacement for Google services"
+msgstr "Замена сервисов Google"
+
+msgid "Do this later"
+msgstr "Сделать позже"
+
+msgid "Back"
+msgstr "Назад"
+
+msgid "Next"
+msgstr "Далее"
+
+msgid "Recommended"
+msgstr "Рекомендуется"
+
+msgid "Nothing chosen"
+msgstr "Ничего не выбрано"
+
+msgid "Check"
+msgstr "Проверка"
+
+msgid "Close"
+msgstr "Закрыть"
+
+msgid "Try again"
+msgstr "Повторить"
+
+msgid "Go through the first setup again"
+msgstr "Пройти начальную настройку заново"
+
+msgid "Choose Google services, stores, the ARM translator and shared folders again. It starts from what you have now."
+msgstr "Заново выберите сервисы Google, магазины, транслятор ARM и общие папки. Настройка начинается с текущего состояния."
+
+msgid "First setup"
+msgstr "Начальная настройка"
+
+msgid "Steps"
+msgstr "Шаги"
+
+msgid "Get and start"
+msgstr "Загрузить и начать"
+
+msgid "Apply and finish"
+msgstr "Применить и завершить"
+
+msgid "Getting started"
+msgstr "Начало"
+
+msgid "DSA opens Android apps one window each, like Linux apps. Choose a few things you need to use apps. You can change all of it later in the settings."
+msgstr "DSA открывает каждое приложение Android в своём окне, как приложения Linux. Выберите то немногое, что нужно для работы приложений. Всё это можно изменить позже в настройках."
+
+msgid "Google services"
+msgstr "Сервисы Google"
+
+msgid "Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply."
+msgstr "Использует Play Маркет и сервисы Play. Вход выполняется с аккаунтом Google. Действуют условия Google."
+
+msgid "Open source that stands in for Google services. It runs apps that use notifications and location without Google Play. Some apps do not work."
+msgstr "Открытая замена сервисов Google. Приложения с уведомлениями и определением местоположения работают без Google Play. Некоторые приложения не работают."
+
+msgid "Install neither"
+msgstr "Не устанавливать"
+
+msgid "Only for apps that need no Google services."
+msgstr "Только для приложений, которым не нужны сервисы Google."
+
+msgid "Other stores"
+msgstr "Другие магазины"
+
+msgid "Add stores to get apps from. You can choose several. Each is downloaded from its publisher's official source and installed only when its signature matches."
+msgstr "Добавьте магазины, из которых будете брать приложения. Можно выбрать несколько. Они загружаются из официального источника и устанавливаются, только если подпись совпадает."
+
+msgid "A Korean store for apps and games."
+msgstr "Корейский магазин приложений и игр."
+
+msgid "Gets apps from Google Play without the Play Store."
+msgstr "Загружает приложения из Google Play без Play Маркета."
+
+msgid "A store of open source apps only."
+msgstr "Магазин только с открытыми приложениями."
+
+msgid "Epic's games and those of its partners."
+msgstr "Игры Epic и её партнёров."
+
+msgid "Huawei's app store."
+msgstr "Магазин приложений Huawei."
+
+msgid "A store for games, with many from China and the rest of Asia."
+msgstr "Магазин игр, многие из которых созданы в Китае и других странах Азии."
+
+msgid "Games from Japan and the rest of Asia."
+msgstr "Игры из Японии и других стран Азии."
+
+msgid "Another way to browse F-Droid's apps."
+msgstr "Другой интерфейс для приложений F-Droid."
+
+msgid "Gets and updates apps straight from their developers' release pages, such as on GitHub."
+msgstr "Загружает и обновляет приложения прямо со страниц разработчиков, например с GitHub."
+
+msgid "A small store that puts security first."
+msgstr "Небольшой магазин, где главное безопасность."
+
+msgid "Apps and older versions from many countries. They may not have been uploaded by their developers."
+msgstr "Приложения из разных стран и их прежние версии. Возможно, их загрузил не сам разработчик."
+
+msgid "Many Android apps contain only ARM code for phones. To run them on this PC, a translator is needed."
+msgstr "Во многих приложениях Android есть только код ARM для телефонов. Чтобы запускать их на этом ПК, нужен транслятор."
+
+msgid "Default translator"
+msgstr "Транслятор по умолчанию"
+
+msgid "Default translator ({0})"
+msgstr "Транслятор по умолчанию ({0})"
+
+msgid "The open source translator that comes with DSA. Nothing is downloaded."
+msgstr "Открытый транслятор, входящий в DSA. Загружать ничего не нужно."
+
+msgid "Google's translator"
+msgstr "Транслятор Google"
+
+msgid "Downloaded from Google's servers. It is a highly compatible translator; choose it when an app does not work with the default one."
+msgstr "Загружается с серверов Google. Это транслятор с высокой совместимостью: выберите его, если какое-то приложение не работает с транслятором по умолчанию."
+
+msgid "A translator you have"
+msgstr "Имеющийся у вас транслятор"
+
+msgid "You choose the translator's folder."
+msgstr "Папку транслятора вы выбираете сами."
+
+msgid "Choose folder"
+msgstr "Выбрать папку"
+
+msgid "Choose the translator's folder to go on."
+msgstr "Чтобы продолжить, выберите папку транслятора."
+
+msgid "Off"
+msgstr "Выключено"
+
+msgid "Only apps with code for PCs can be installed."
+msgstr "Можно установить только приложения с кодом для ПК."
+
+msgid "Video services"
+msgstr "Видеосервисы"
+
+msgid "Video apps such as Netflix need copy protection (Widevine) to play. It is downloaded from Google's servers. Each app decides the picture quality and may keep it low."
+msgstr "Видеоприложениям, таким как Netflix, для воспроизведения нужна защита контента (Widevine). Она загружается с серверов Google. Качество выбирает само приложение и может его ограничить."
+
+msgid "Not needed if you use no video apps."
+msgstr "Не требуется, если вы не пользуетесь видеоприложениями."
+
+msgid "Together with your PC"
+msgstr "Вместе с ПК"
+
+msgid "Choose the folders of this PC that Android apps can open, and what happens when you sign in to Linux."
+msgstr "Выберите папки этого ПК, доступные приложениям Android, и что происходит при входе в Linux."
+
+msgid "Start ahead when you sign in to Linux"
+msgstr "Запускать заранее при входе в Linux"
+
+msgid "The first app opens faster. It uses a little memory even while you use no app."
+msgstr "Первое приложение открывается быстрее. Немного памяти занято, даже когда приложения не используются."
+
+msgid "Everything you chose is downloaded at once, and Android starts again only once at the end. App windows open at that time close."
+msgstr "Всё выбранное загружается за один раз, а Android перезапускается только один раз, в конце. Открытые в этот момент окна приложений закроются."
+
+msgid "What is downloaded"
+msgstr "Что будет загружено"
+
+msgid "From {0}, {1} MB"
+msgstr "Источник: {0}, {1} МБ"
+
+msgid "From {0}"
+msgstr "Источник: {0}"
+
+msgid "Read the terms"
+msgstr "Читать условия"
+
+msgid "By going on you accept the terms of what is downloaded from Google."
+msgstr "Продолжая, вы принимаете условия для того, что загружается от Google."
+
+msgid "Start Android again"
+msgstr "Перезапуск Android"
+
+msgid "Waiting"
+msgstr "Ожидание"
+
+msgid "In progress"
+msgstr "Выполняется"
+
+msgid "In progress, {0}%"
+msgstr "Выполняется, {0}%"
+
+msgid "Done"
+msgstr "Готово"
+
+msgid "Not done: {0}"
+msgstr "Не выполнено: {0}"
+
+msgid "Canceled"
+msgstr "Отменено"
+
+msgid "Everything is done."
+msgstr "Всё готово."
+
+msgid "Some parts were not done; the others are in place. Try again to do only what is missing, or do it later in the settings."
+msgstr "Кое-что не выполнено, остальное уже применено. Повторите, чтобы сделать только недостающее, или сделайте это позже в настройках."
+
+msgid "Canceled. What was done stays, and Android uses it from its next start. Try again to go on with the rest."
+msgstr "Отменено. Сделанное сохранено и начнёт использоваться при следующем запуске Android. Повторите, чтобы продолжить с остальным."
+
+msgid "Current step"
+msgstr "Текущий шаг"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names."
+msgstr "microG не является магазином. Многим приложениям сервисы Google нужны для уведомлений и определения местоположения. microG заменяет их, и такие приложения работают без Google Play. Некоторые приложения с ним не работают. При следующем запуске Android он становится частью системы. Установить его вместе с Google Play нельзя: имена пакетов у них одинаковые."
+
+msgid "Remove microG"
+msgstr "Удалить microG"
+
+msgid "Remove microG?"
+msgstr "Удалить microG?"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android."
+msgstr "Аккаунты и данные, добавленные в microG, будут удалены.\n\nИзменение вступит в силу при следующем запуске Android."
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies at once."
+msgstr "Аккаунты и данные, добавленные в microG, будут удалены.\n\nИзменение вступит в силу сразу."
+
+msgid "Installed as an app. Going through with this makes it part of Android; its data stays."
+msgstr "Установлен как приложение. После применения станет частью Android, данные сохранятся."
+
+msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source."
+msgstr "Многие приложения Android используют сервисы Google для входа, уведомлений и карт. Установить оба варианта вместе нельзя: имена пакетов у них одинаковые. DSA их не содержит: выбранный загружается из своего источника."
+
+msgid "The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."
+msgstr "Другой вариант уже есть в Android, а имена пакетов у них одинаковые. Чтобы сменить его, сначала удалите его в настройках и перезапустите Android. При этом его аккаунты и данные удалятся."

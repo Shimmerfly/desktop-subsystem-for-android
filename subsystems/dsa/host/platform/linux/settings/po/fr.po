@@ -1980,11 +1980,20 @@ msgstr "Magasins alternatifs"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA télécharge un magasin depuis son site officiel, vérifie qui l'a signé et l'installe comme toute autre app. DSA ne fournit pas ces magasins, et chaque nom est une marque de son propriétaire. Les magasins installés apparaissent dans la liste des apps comme toute autre app, et vous les désinstallez depuis cette liste."
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "Indisponible tant que Google Play est installé : microG utilise les mêmes noms de paquets. Supprimez d'abord Google Play."
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "Installé, version {0}. Redémarrez Android pour appliquer ce changement."
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "Indisponible tant que microG est installé : Google Play utilise les mêmes noms de paquets. Désinstallez d'abord microG."
+msgid "Removed. Restart Android to apply this."
+msgstr "Supprimé. Redémarrez Android pour appliquer ce changement."
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "Installé comme application, version {0}. Installez-le à nouveau pour l'intégrer à Android. Ses données sont conservées."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "Indisponible tant que Google Play est installé : microG utilise les mêmes noms de paquets. Supprimez d'abord Google Play et redémarrez Android. Cela efface ses comptes et ses données."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "Indisponible tant que microG est installé : Google Play utilise les mêmes noms de paquets. Supprimez d'abord microG et redémarrez Android. Cela efface ses comptes et ses données."
 
 msgid "Installed, version {0}"
 msgstr "Installé, version {0}"
@@ -2234,3 +2243,240 @@ msgstr "Modifié"
 
 msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
 msgstr "Les applications compatibles PC proposent des dispositions pour souris et clavier, le survol et les menus du clic droit."
+
+msgid "Replacement for Google services"
+msgstr "Remplacement des services Google"
+
+msgid "Do this later"
+msgstr "Plus tard"
+
+msgid "Back"
+msgstr "Précédent"
+
+msgid "Next"
+msgstr "Suivant"
+
+msgid "Recommended"
+msgstr "Recommandé"
+
+msgid "Nothing chosen"
+msgstr "Aucun choix"
+
+msgid "Check"
+msgstr "Vérification"
+
+msgid "Close"
+msgstr "Fermer"
+
+msgid "Try again"
+msgstr "Réessayer"
+
+msgid "Go through the first setup again"
+msgstr "Refaire la configuration initiale"
+
+msgid "Choose Google services, stores, the ARM translator and shared folders again. It starts from what you have now."
+msgstr "Choisissez à nouveau les services Google, les boutiques, le traducteur ARM et les dossiers partagés, à partir de ce que vous avez."
+
+msgid "First setup"
+msgstr "Configuration initiale"
+
+msgid "Steps"
+msgstr "Étapes"
+
+msgid "Get and start"
+msgstr "Télécharger et commencer"
+
+msgid "Apply and finish"
+msgstr "Appliquer et terminer"
+
+msgid "Getting started"
+msgstr "Bienvenue"
+
+msgid "DSA opens Android apps one window each, like Linux apps. Choose a few things you need to use apps. You can change all of it later in the settings."
+msgstr "DSA ouvre chaque application Android dans sa propre fenêtre, comme les applications Linux. Choisissez quelques éléments utiles pour vos applications. Tout peut être modifié plus tard dans les paramètres."
+
+msgid "Google services"
+msgstr "Services Google"
+
+msgid "Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply."
+msgstr "Utilise le Play Store et les services Play. Vous vous connectez avec un compte Google. Les conditions de Google s'appliquent."
+
+msgid "Open source that stands in for Google services. It runs apps that use notifications and location without Google Play. Some apps do not work."
+msgstr "Logiciel libre qui remplace les services Google. Il fait fonctionner sans Google Play les applications qui utilisent les notifications et la position. Certaines applications ne fonctionnent pas."
+
+msgid "Install neither"
+msgstr "N'installer aucun des deux"
+
+msgid "Only for apps that need no Google services."
+msgstr "Uniquement pour les applications qui n'ont pas besoin des services Google."
+
+msgid "Other stores"
+msgstr "Autres boutiques"
+
+msgid "Add stores to get apps from. You can choose several. Each is downloaded from its publisher's official source and installed only when its signature matches."
+msgstr "Ajoutez des boutiques où trouver des applications. Vous pouvez en choisir plusieurs. Chacune est téléchargée depuis sa source officielle et installée seulement si sa signature correspond."
+
+msgid "A Korean store for apps and games."
+msgstr "Boutique coréenne d'applications et de jeux."
+
+msgid "Gets apps from Google Play without the Play Store."
+msgstr "Récupère les applications de Google Play sans le Play Store."
+
+msgid "A store of open source apps only."
+msgstr "Boutique réservée aux applications libres."
+
+msgid "Epic's games and those of its partners."
+msgstr "Jeux d'Epic et de ses partenaires."
+
+msgid "Huawei's app store."
+msgstr "Boutique d'applications de Huawei."
+
+msgid "A store for games, with many from China and the rest of Asia."
+msgstr "Boutique centrée sur les jeux, dont beaucoup viennent de Chine et d'Asie."
+
+msgid "Games from Japan and the rest of Asia."
+msgstr "Jeux du Japon et du reste de l'Asie."
+
+msgid "Another way to browse F-Droid's apps."
+msgstr "Une autre façon de parcourir les applications de F-Droid."
+
+msgid "Gets and updates apps straight from their developers' release pages, such as on GitHub."
+msgstr "Récupère et met à jour les applications depuis les pages de leurs développeurs, comme GitHub."
+
+msgid "A small store that puts security first."
+msgstr "Petite boutique qui privilégie la sécurité."
+
+msgid "Apps and older versions from many countries. They may not have been uploaded by their developers."
+msgstr "Applications de nombreux pays et leurs anciennes versions. Elles n'ont pas forcément été mises en ligne par leur développeur."
+
+msgid "Many Android apps contain only ARM code for phones. To run them on this PC, a translator is needed."
+msgstr "Beaucoup d'applications Android ne contiennent que du code ARM pour téléphones. Pour les exécuter sur ce PC, il faut un traducteur."
+
+msgid "Default translator"
+msgstr "Traducteur par défaut"
+
+msgid "Default translator ({0})"
+msgstr "Traducteur par défaut ({0})"
+
+msgid "The open source translator that comes with DSA. Nothing is downloaded."
+msgstr "Le traducteur libre fourni avec DSA. Rien à télécharger."
+
+msgid "Google's translator"
+msgstr "Traducteur de Google"
+
+msgid "Downloaded from Google's servers. It is a highly compatible translator; choose it when an app does not work with the default one."
+msgstr "Téléchargé depuis les serveurs de Google. Ce traducteur est très compatible : choisissez-le si une application ne fonctionne pas avec celui par défaut."
+
+msgid "A translator you have"
+msgstr "Un traducteur que vous avez"
+
+msgid "You choose the translator's folder."
+msgstr "Vous choisissez le dossier du traducteur."
+
+msgid "Choose folder"
+msgstr "Choisir un dossier"
+
+msgid "Choose the translator's folder to go on."
+msgstr "Choisissez le dossier du traducteur pour continuer."
+
+msgid "Off"
+msgstr "Désactivé"
+
+msgid "Only apps with code for PCs can be installed."
+msgstr "Seules les applications contenant du code pour PC peuvent être installées."
+
+msgid "Video services"
+msgstr "Services vidéo"
+
+msgid "Video apps such as Netflix need copy protection (Widevine) to play. It is downloaded from Google's servers. Each app decides the picture quality and may keep it low."
+msgstr "Les applications vidéo comme Netflix ont besoin de la protection des contenus (Widevine) pour la lecture. Elle est téléchargée depuis les serveurs de Google. Chaque application décide de la qualité et peut la limiter."
+
+msgid "Not needed if you use no video apps."
+msgstr "Inutile si vous n'utilisez pas d'applications vidéo."
+
+msgid "Together with your PC"
+msgstr "Avec votre PC"
+
+msgid "Choose the folders of this PC that Android apps can open, and what happens when you sign in to Linux."
+msgstr "Choisissez les dossiers de ce PC que les applications Android peuvent ouvrir et ce qui se passe à l'ouverture de session Linux."
+
+msgid "Start ahead when you sign in to Linux"
+msgstr "Démarrer à l'avance à l'ouverture de session Linux"
+
+msgid "The first app opens faster. It uses a little memory even while you use no app."
+msgstr "La première application s'ouvre plus vite. Un peu de mémoire est utilisée même sans application ouverte."
+
+msgid "Everything you chose is downloaded at once, and Android starts again only once at the end. App windows open at that time close."
+msgstr "Tout ce que vous avez choisi est téléchargé en une fois et Android ne redémarre qu'une fois, à la fin. Les fenêtres d'applications alors ouvertes se ferment."
+
+msgid "What is downloaded"
+msgstr "Ce qui est téléchargé"
+
+msgid "From {0}, {1} MB"
+msgstr "Depuis {0}, {1} Mo"
+
+msgid "From {0}"
+msgstr "Depuis {0}"
+
+msgid "Read the terms"
+msgstr "Lire les conditions"
+
+msgid "By going on you accept the terms of what is downloaded from Google."
+msgstr "En continuant, vous acceptez les conditions de ce qui est téléchargé depuis Google."
+
+msgid "Start Android again"
+msgstr "Redémarrer Android"
+
+msgid "Waiting"
+msgstr "En attente"
+
+msgid "In progress"
+msgstr "En cours"
+
+msgid "In progress, {0}%"
+msgstr "En cours, {0} %"
+
+msgid "Done"
+msgstr "Terminé"
+
+msgid "Not done: {0}"
+msgstr "Non effectué : {0}"
+
+msgid "Canceled"
+msgstr "Annulé"
+
+msgid "Everything is done."
+msgstr "Tout est terminé."
+
+msgid "Some parts were not done; the others are in place. Try again to do only what is missing, or do it later in the settings."
+msgstr "Certaines parties n'ont pas abouti ; le reste est en place. Réessayez pour ne faire que ce qui manque, ou faites-le plus tard dans les paramètres."
+
+msgid "Canceled. What was done stays, and Android uses it from its next start. Try again to go on with the rest."
+msgstr "Annulé. Ce qui a été fait est conservé et Android l'utilisera à son prochain démarrage. Réessayez pour continuer avec le reste."
+
+msgid "Current step"
+msgstr "Étape actuelle"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names."
+msgstr "microG n'est pas une boutique. De nombreuses applications utilisent les services Google pour les notifications et la position ; microG les remplace pour qu'elles fonctionnent sans Google Play. Certaines applications ne fonctionnent pas avec lui. Il fait partie d'Android à partir de son prochain démarrage. Il ne peut pas être installé avec Google Play, car les deux utilisent les mêmes noms de paquet."
+
+msgid "Remove microG"
+msgstr "Supprimer microG"
+
+msgid "Remove microG?"
+msgstr "Supprimer microG ?"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android."
+msgstr "Les comptes et les données ajoutés à microG sont effacés.\n\nCela s'applique au prochain démarrage d'Android."
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies at once."
+msgstr "Les comptes et les données ajoutés à microG sont effacés.\n\nCela s'applique immédiatement."
+
+msgid "Installed as an app. Going through with this makes it part of Android; its data stays."
+msgstr "Installé en tant qu'application. En appliquant, il fera partie d'Android et gardera ses données."
+
+msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source."
+msgstr "De nombreuses applications Android utilisent les services Google pour la connexion, les notifications et les cartes. Les deux ne peuvent pas être installés ensemble, car ils utilisent les mêmes noms de paquet. DSA ne les fournit pas : votre choix est téléchargé depuis sa propre source."
+
+msgid "The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."
+msgstr "L'autre est déjà dans Android et les deux utilisent les mêmes noms de paquet. Pour changer, supprimez-le d'abord dans les paramètres et redémarrez Android. Cela efface ses comptes et ses données."

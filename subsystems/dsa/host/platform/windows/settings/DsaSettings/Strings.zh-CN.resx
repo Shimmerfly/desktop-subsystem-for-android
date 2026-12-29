@@ -2852,6 +2852,15 @@ DSA 不会附带或转发 Widevine。</value>
   <data name="AltStore_InstalledVersion" xml:space="preserve">
     <value>已安装，版本 {0}</value>
   </data>
+  <data name="AltStore_WaitsForRestart" xml:space="preserve">
+    <value>已安装，版本 {0}。重新启动 Android 以应用此更改。</value>
+  </data>
+  <data name="AltStore_RemovedAtRestart" xml:space="preserve">
+    <value>已移除。重新启动 Android 以应用此更改。</value>
+  </data>
+  <data name="AltStore_UserApp" xml:space="preserve">
+    <value>已作为应用安装，版本 {0}。重新安装即可使其成为 Android 的一部分，数据会保留。</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>正在下载并安装…</value>
   </data>
@@ -2865,10 +2874,263 @@ DSA 不会附带或转发 Widevine。</value>
     <value>打开</value>
   </data>
   <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
-    <value>已安装 Google Play 时不可用：microG 使用相同的软件包名称。请先移除 Google Play。</value>
+    <value>已安装 Google Play 时不可用：microG 使用相同的软件包名称。请先移除 Google Play 并重新启动 Android。这会删除其账号和数据。</value>
   </data>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
-    <value>已安装 microG 时不可用：Google Play 使用相同的软件包名称。请先卸载 microG。</value>
+    <value>已安装 microG 时不可用：Google Play 使用相同的软件包名称。请先移除 microG 并重新启动 Android。这会删除其账号和数据。</value>
+  </data>
+  <data name="Foundation_Header" xml:space="preserve">
+    <value>替代 Google 服务的基础组件</value>
+  </data>
+  <data name="Foundation_Description" xml:space="preserve">
+    <value>microG 不是应用商店。许多应用依靠 Google 服务来提供通知和位置信息，microG 可以代替这些服务，让应用在没有 Google Play 的情况下也能使用。部分应用无法配合它使用。安装后，它会从下次启动 Android 起成为 Android 的一部分。它与 Google Play 使用相同的包名，因此不能同时安装。</value>
+  </data>
+  <data name="MicrogRemoveCard.Header" xml:space="preserve">
+    <value>移除 microG</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Title" xml:space="preserve">
+    <value>要移除 microG 吗？</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Body" xml:space="preserve">
+    <value>您添加到 microG 的账号和数据将被删除。
+
+下次启动 Android 后生效。</value>
+  </data>
+  <data name="MicrogRemoveConfirm.AppBody" xml:space="preserve">
+    <value>您添加到 microG 的账号和数据将被删除。
+
+立即生效。</value>
+  </data>
+  <data name="FirstSetup_MicrogApp" xml:space="preserve">
+    <value>已作为应用安装。应用后会成为 Android 的一部分，数据会保留。</value>
+  </data>
+  <data name="Guide_Current" xml:space="preserve">
+    <value>当前步骤</value>
+  </data>
+  <data name="Guide_Later" xml:space="preserve">
+    <value>以后再说</value>
+  </data>
+  <data name="Guide_Back" xml:space="preserve">
+    <value>上一步</value>
+  </data>
+  <data name="Guide_Next" xml:space="preserve">
+    <value>下一步</value>
+  </data>
+  <data name="Guide_Recommended" xml:space="preserve">
+    <value>推荐</value>
+  </data>
+  <data name="Guide_None" xml:space="preserve">
+    <value>未选择</value>
+  </data>
+  <data name="Guide_Check" xml:space="preserve">
+    <value>确认</value>
+  </data>
+  <data name="Guide_Close" xml:space="preserve">
+    <value>关闭</value>
+  </data>
+  <data name="Guide_Retry" xml:space="preserve">
+    <value>重试</value>
+  </data>
+  <data name="Guide_Again" xml:space="preserve">
+    <value>重新进行初始设置</value>
+  </data>
+  <data name="Guide_Again_Description" xml:space="preserve">
+    <value>重新选择 Google 服务、应用商店、ARM 转译器和共享文件夹。从当前状态开始。</value>
+  </data>
+  <data name="FirstSetup_Title" xml:space="preserve">
+    <value>初始设置</value>
+  </data>
+  <data name="FirstSetup_Steps" xml:space="preserve">
+    <value>步骤</value>
+  </data>
+  <data name="FirstSetup_Go" xml:space="preserve">
+    <value>下载并开始</value>
+  </data>
+  <data name="FirstSetup_Finish" xml:space="preserve">
+    <value>应用并完成</value>
+  </data>
+  <data name="FirstSetup_Welcome" xml:space="preserve">
+    <value>开始</value>
+  </data>
+  <data name="FirstSetup_Welcome_Text" xml:space="preserve">
+    <value>DSA 会像打开 Windows 应用一样，为每个 Android 应用打开一个窗口。只需选择几项使用应用所需的内容，之后都可以在设置中更改。</value>
+  </data>
+  <data name="FirstSetup_Google" xml:space="preserve">
+    <value>Google 服务</value>
+  </data>
+  <data name="FirstSetup_Google_Text" xml:space="preserve">
+    <value>许多 Android 应用在登录、通知和地图方面使用 Google 服务。两者使用相同的包名，因此不能同时安装。DSA 不附带它们，您选择后会从各自的发布处下载。</value>
+  </data>
+  <data name="FirstSetup_GooglePlay_Text" xml:space="preserve">
+    <value>使用 Play 商店和 Play 服务，用 Google 账号登录。须遵守 Google 的条款。</value>
+  </data>
+  <data name="FirstSetup_Microg_Text" xml:space="preserve">
+    <value>替代 Google 服务的开源软件。无需 Google Play 即可运行使用通知和位置信息的应用。部分应用无法使用。</value>
+  </data>
+  <data name="FirstSetup_NoGoogle" xml:space="preserve">
+    <value>都不安装</value>
+  </data>
+  <data name="FirstSetup_NoGoogle_Text" xml:space="preserve">
+    <value>只使用不需要 Google 服务的应用。</value>
+  </data>
+  <data name="FirstSetup_Rival" xml:space="preserve">
+    <value>另一个已在 Android 中，两者使用相同的包名。如要更换，请先在设置中将其移除并重新启动 Android。届时其账号和数据会被删除。</value>
+  </data>
+  <data name="FirstSetup_Stores" xml:space="preserve">
+    <value>其他应用商店</value>
+  </data>
+  <data name="FirstSetup_Stores_Text" xml:space="preserve">
+    <value>添加用来获取应用的商店，可以选择多个。从官方发布处下载，只有签名相符时才会安装。</value>
+  </data>
+  <data name="FirstSetup_Store_onestore" xml:space="preserve">
+    <value>韩国的应用和游戏商店。</value>
+  </data>
+  <data name="FirstSetup_Store_aurora" xml:space="preserve">
+    <value>无需 Play 商店即可获取 Google Play 上的应用。</value>
+  </data>
+  <data name="FirstSetup_Store_fdroid" xml:space="preserve">
+    <value>只收录开源应用的商店。</value>
+  </data>
+  <data name="FirstSetup_Store_epic" xml:space="preserve">
+    <value>获取 Epic 及其合作伙伴的游戏。</value>
+  </data>
+  <data name="FirstSetup_Store_appgallery" xml:space="preserve">
+    <value>华为的应用商店。</value>
+  </data>
+  <data name="FirstSetup_Store_taptap" xml:space="preserve">
+    <value>以游戏为主的商店，有许多来自中国和亚洲的游戏。</value>
+  </data>
+  <data name="FirstSetup_Store_qooapp" xml:space="preserve">
+    <value>汇集日本和亚洲游戏的商店。</value>
+  </data>
+  <data name="FirstSetup_Store_droidify" xml:space="preserve">
+    <value>以另一种界面浏览 F-Droid 应用的客户端。</value>
+  </data>
+  <data name="FirstSetup_Store_neostore" xml:space="preserve">
+    <value>以另一种界面浏览 F-Droid 应用的客户端。</value>
+  </data>
+  <data name="FirstSetup_Store_obtainium" xml:space="preserve">
+    <value>直接从 GitHub 等开发者的发布页面获取并更新应用。</value>
+  </data>
+  <data name="FirstSetup_Store_accrescent" xml:space="preserve">
+    <value>注重安全的小型商店。</value>
+  </data>
+  <data name="FirstSetup_Store_apkpure" xml:space="preserve">
+    <value>获取各国的应用及其旧版本。这些应用不一定由开发者本人上传。</value>
+  </data>
+  <data name="FirstSetup_Arm" xml:space="preserve">
+    <value>ARM 应用</value>
+  </data>
+  <data name="FirstSetup_Arm_Text" xml:space="preserve">
+    <value>许多 Android 应用只包含手机用的 ARM 代码，要在这台电脑上运行，就需要转译器。</value>
+  </data>
+  <data name="FirstSetup_ArmDefault" xml:space="preserve">
+    <value>默认转译器</value>
+  </data>
+  <data name="FirstSetup_ArmDefault_Named" xml:space="preserve">
+    <value>默认转译器 ({0})</value>
+  </data>
+  <data name="FirstSetup_ArmDefault_Text" xml:space="preserve">
+    <value>DSA 自带的开源转译器，无需下载。</value>
+  </data>
+  <data name="FirstSetup_ArmGoogle" xml:space="preserve">
+    <value>Google 转译器</value>
+  </data>
+  <data name="FirstSetup_ArmGoogle_Text" xml:space="preserve">
+    <value>从 Google 的服务器下载。它的兼容性较高，当有应用无法使用默认转译器运行时请选择它。</value>
+  </data>
+  <data name="FirstSetup_ArmOwn" xml:space="preserve">
+    <value>已有的转译器</value>
+  </data>
+  <data name="FirstSetup_ArmOwn_Text" xml:space="preserve">
+    <value>自行选择转译器所在的文件夹。</value>
+  </data>
+  <data name="FirstSetup_ArmFolder" xml:space="preserve">
+    <value>选择文件夹</value>
+  </data>
+  <data name="FirstSetup_ArmFolder_Needed" xml:space="preserve">
+    <value>请选择转译器文件夹以继续。</value>
+  </data>
+  <data name="FirstSetup_ArmOff" xml:space="preserve">
+    <value>关闭</value>
+  </data>
+  <data name="FirstSetup_ArmOff_Text" xml:space="preserve">
+    <value>只能安装包含电脑用代码的应用。</value>
+  </data>
+  <data name="FirstSetup_Video" xml:space="preserve">
+    <value>视频服务</value>
+  </data>
+  <data name="FirstSetup_Video_Text" xml:space="preserve">
+    <value>Netflix 等视频应用需要版权保护功能 (Widevine) 才能播放。它从 Google 的服务器下载。画质由应用决定，可能会被限制在较低水平。</value>
+  </data>
+  <data name="FirstSetup_Widevine" xml:space="preserve">
+    <value>获取 Widevine</value>
+  </data>
+  <data name="FirstSetup_Widevine_Text" xml:space="preserve">
+    <value>如果不使用视频应用，则不需要。</value>
+  </data>
+  <data name="FirstSetup_Computer" xml:space="preserve">
+    <value>与电脑配合使用</value>
+  </data>
+  <data name="FirstSetup_Computer_Text" xml:space="preserve">
+    <value>选择 Android 应用可以打开的电脑文件夹，以及登录 Windows 时的行为。</value>
+  </data>
+  <data name="FirstSetup_StartAtSignIn" xml:space="preserve">
+    <value>登录 Windows 时预先启动</value>
+  </data>
+  <data name="FirstSetup_StartAtSignIn_Text" xml:space="preserve">
+    <value>第一个应用会打开得更快，但在不使用时也会占用少量内存。</value>
+  </data>
+  <data name="FirstSetup_Check_Text" xml:space="preserve">
+    <value>所选内容会一次下载完成，Android 只在最后重新启动一次。届时打开的应用窗口会关闭。</value>
+  </data>
+  <data name="FirstSetup_Downloads" xml:space="preserve">
+    <value>将要下载的内容</value>
+  </data>
+  <data name="FirstSetup_Download_Size" xml:space="preserve">
+    <value>来自 {0}，{1} MB</value>
+  </data>
+  <data name="FirstSetup_Download" xml:space="preserve">
+    <value>来自 {0}</value>
+  </data>
+  <data name="FirstSetup_Terms" xml:space="preserve">
+    <value>查看条款</value>
+  </data>
+  <data name="FirstSetup_Terms_Notice" xml:space="preserve">
+    <value>继续即表示您接受从 Google 下载的内容的条款。</value>
+  </data>
+  <data name="FirstSetup_Restart" xml:space="preserve">
+    <value>重新启动 Android</value>
+  </data>
+  <data name="Guide_Waiting" xml:space="preserve">
+    <value>等待中</value>
+  </data>
+  <data name="Guide_Working" xml:space="preserve">
+    <value>进行中</value>
+  </data>
+  <data name="Guide_Working_Percent" xml:space="preserve">
+    <value>进行中，{0}%</value>
+  </data>
+  <data name="Guide_Done" xml:space="preserve">
+    <value>完成</value>
+  </data>
+  <data name="FirstSetup_Failed" xml:space="preserve">
+    <value>未完成：{0}</value>
+  </data>
+  <data name="FirstSetup_Canceled" xml:space="preserve">
+    <value>已取消</value>
+  </data>
+  <data name="FirstSetup_Stopping" xml:space="preserve">
+    <value>正在停止</value>
+  </data>
+  <data name="FirstSetup_AllDone" xml:space="preserve">
+    <value>全部完成。</value>
+  </data>
+  <data name="FirstSetup_SomeFailed" xml:space="preserve">
+    <value>部分内容未能完成，其余已生效。重试时只会处理未完成的部分，也可以以后在设置中处理。</value>
+  </data>
+  <data name="FirstSetup_CanceledText" xml:space="preserve">
+    <value>已取消。已完成的内容会保留，并在下次启动 Android 后生效。重试可继续处理其余部分。</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>游戏</value>

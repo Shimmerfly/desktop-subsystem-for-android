@@ -66,7 +66,7 @@ public class Fr45ManagementTests
         Assert.True(vm.DeveloperModeManaged);
         Assert.False(vm.CanChangeDeveloperMode);
         Assert.True(vm.AlternativeStoresLocked);
-        Assert.All(vm.AltStores, store => Assert.False(store.CanInstall));
+        Assert.All(vm.Foundations.Concat(vm.AltStores), store => Assert.False(store.CanInstall));
         Assert.True(vm.GooglePlayLocked);
         Assert.False(vm.CanInstallGapps);
 
@@ -89,7 +89,7 @@ public class Fr45ManagementTests
         // and microG would be blocked by it: every row and the Google Play item name the
         // organization, not each other.
         var microgBlocked =
-            "{\"stores\":[{\"id\":\"microg\",\"name\":\"microG\",\"package\":\"com.google.android.gms\"," +
+            "{\"stores\":[{\"id\":\"microg\",\"role\":\"foundation\",\"name\":\"microG\",\"package\":\"com.google.android.gms\"," +
             "\"homepage\":\"https://microg.org/\",\"installed\":false,\"version\":\"\",\"blocked_by\":\"google_play\"}]}";
         var gapps =
             "{\"package\":null,\"installed\":false,\"android\":null,\"restart_needed\":false," +
@@ -100,7 +100,7 @@ public class Fr45ManagementTests
             .Answer("gapps status --json", gapps);
         var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
         await vm.LoadAsync();
-        var microg = vm.AltStores.Single();
+        var microg = vm.Foundations.Single();
         Assert.Equal("Managed_ByOrganization", microg.Status);
         Assert.False(microg.CanInstall);
         Assert.Equal("organization", vm.GappsBlock);
@@ -117,7 +117,7 @@ public class Fr45ManagementTests
         var stale =
             "{\"stores\":[{\"id\":\"fdroid\",\"name\":\"F-Droid\",\"package\":\"org.fdroid.fdroid\"," +
             "\"homepage\":\"https://f-droid.org/\",\"installed\":false,\"version\":\"\",\"blocked_by\":\"organization\"}," +
-            "{\"id\":\"microg\",\"name\":\"microG\",\"package\":\"com.google.android.gms\"," +
+            "{\"id\":\"microg\",\"role\":\"foundation\",\"name\":\"microG\",\"package\":\"com.google.android.gms\"," +
             "\"homepage\":\"https://microg.org/\",\"installed\":false,\"version\":\"\",\"blocked_by\":\"google_play\"}]}";
         cli = Cli(Open)
             .Answer("stores status --json", stale)
@@ -125,8 +125,8 @@ public class Fr45ManagementTests
         vm = new SettingsViewModel(new DsaService(cli), new KeyText());
         await vm.LoadAsync();
         Assert.True(vm.AltStores[0].CanInstall);
-        Assert.Equal("AltStore_BlockedByGooglePlay", vm.AltStores[1].Status);
-        Assert.False(vm.AltStores[1].CanInstall);
+        Assert.Equal("AltStore_BlockedByGooglePlay", vm.Foundations[0].Status);
+        Assert.False(vm.Foundations[0].CanInstall);
         Assert.Equal("microg", vm.GappsBlock);
         Assert.True(vm.GappsBlocked);
         Assert.Equal("Gapps_BlockedByMicrog", vm.GappsBlockedText);
@@ -150,7 +150,7 @@ public class Fr45ManagementTests
         Assert.True(vm.CanChangeDeveloperMode);
         Assert.False(vm.AlternativeStoresLocked);
         Assert.False(vm.GooglePlayLocked);
-        Assert.All(vm.AltStores, store => Assert.True(store.CanInstall));
+        Assert.All(vm.Foundations.Concat(vm.AltStores), store => Assert.True(store.CanInstall));
     }
 
     [Fact]
@@ -236,6 +236,7 @@ public class Fr45ManagementTests
         Assert.True(vm.AlternativeStoresLocked);
         Assert.Contains(nameof(SettingsViewModel.InstallPolicyManaged), changed);
         Assert.Contains(nameof(SettingsViewModel.AltStores), changed);
+        Assert.Contains(nameof(SettingsViewModel.Foundations), changed);
         // Only what the policy moves is raised, so a value being typed on a page is kept.
         Assert.DoesNotContain(string.Empty, changed);
 

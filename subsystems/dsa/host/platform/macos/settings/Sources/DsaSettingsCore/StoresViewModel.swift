@@ -13,9 +13,18 @@ public struct AltStoreInfo: Equatable, Sendable {
     /// What stands in the way of installing it: `google_play` for microG while Google Play is
     /// installed, since both take the same package names; empty when nothing does.
     public var blockedBy: String
+    /// It is no store but what apps are built on (microG), and is shown apart.
+    public var isFoundation: Bool
+    /// microG was installed or removed, and Android's next start applies it: it is a part of the
+    /// system, as Google Play is.
+    public var restartNeeded: Bool
+    /// microG is an app of the user's, as a DSA from before installed it. Installing it makes it a
+    /// part of the system and keeps its data.
+    public var userApp: Bool
 
     public init(id: String, name: String, package: String, homepage: String, installed: Bool, version: String,
-                blockedBy: String = "") {
+                blockedBy: String = "", isFoundation: Bool = false, restartNeeded: Bool = false,
+                userApp: Bool = false) {
         self.id = id
         self.name = name
         self.package = package
@@ -23,19 +32,40 @@ public struct AltStoreInfo: Equatable, Sendable {
         self.installed = installed
         self.version = version
         self.blockedBy = blockedBy
+        self.isFoundation = isFoundation
+        self.restartNeeded = restartNeeded
+        self.userApp = userApp
     }
 
     /// The stores, as a service from before `dsa stores` would have listed them, so the item
     /// still shows its buttons when the service cannot say where they stand.
     public static let defaults: [AltStoreInfo] = [
+        AltStoreInfo(id: "microg", name: "microG", package: "com.google.android.gms",
+                     homepage: "https://microg.org/", installed: false, version: "", isFoundation: true),
         AltStoreInfo(id: "onestore", name: "ONE store", package: "com.skt.skaf.A000Z00040",
                      homepage: "https://m.onestore.co.kr/", installed: false, version: ""),
         AltStoreInfo(id: "aurora", name: "Aurora Store", package: "com.aurora.store",
                      homepage: "https://auroraoss.com/", installed: false, version: ""),
         AltStoreInfo(id: "fdroid", name: "F-Droid", package: "org.fdroid.fdroid",
                      homepage: "https://f-droid.org/", installed: false, version: ""),
-        AltStoreInfo(id: "microg", name: "microG", package: "com.google.android.gms",
-                     homepage: "https://microg.org/", installed: false, version: ""),
+        AltStoreInfo(id: "epic", name: "Epic Games Store", package: "com.epicgames.portal",
+                     homepage: "https://store.epicgames.com/mobile/android", installed: false, version: ""),
+        AltStoreInfo(id: "appgallery", name: "AppGallery", package: "com.huawei.appmarket",
+                     homepage: "https://consumer.huawei.com/en/mobileservices/appgallery/", installed: false, version: ""),
+        AltStoreInfo(id: "taptap", name: "TapTap", package: "com.taptap.global",
+                     homepage: "https://www.taptap.io/", installed: false, version: ""),
+        AltStoreInfo(id: "qooapp", name: "QooApp", package: "com.qooapp.qoohelper",
+                     homepage: "https://www.qoo-app.com/", installed: false, version: ""),
+        AltStoreInfo(id: "apkpure", name: "APKPure", package: "com.apkpure.aegon",
+                     homepage: "https://apkpure.com/apkpure-app.html", installed: false, version: ""),
+        AltStoreInfo(id: "droidify", name: "Droid-ify", package: "com.looker.droidify",
+                     homepage: "https://github.com/Droid-ify/client", installed: false, version: ""),
+        AltStoreInfo(id: "neostore", name: "Neo Store", package: "com.machiav3lli.fdroid",
+                     homepage: "https://github.com/NeoApplications/Neo-Store", installed: false, version: ""),
+        AltStoreInfo(id: "obtainium", name: "Obtainium", package: "dev.imranr.obtainium",
+                     homepage: "https://obtainium.imranr.dev/", installed: false, version: ""),
+        AltStoreInfo(id: "accrescent", name: "Accrescent", package: "app.accrescent.client",
+                     homepage: "https://accrescent.app/", installed: false, version: ""),
     ]
 }
 
@@ -50,7 +80,9 @@ public extension DsaService {
             guard !id.isEmpty else { return nil }
             return AltStoreInfo(id: id, name: s.string("name"), package: s.string("package"),
                                 homepage: s.string("homepage"), installed: s.bool("installed"),
-                                version: s.string("version"), blockedBy: s.string("blocked_by"))
+                                version: s.string("version"), blockedBy: s.string("blocked_by"),
+                                isFoundation: s.string("role") == "foundation",
+                                restartNeeded: s.bool("restart_needed"), userApp: s.bool("user_app"))
         }
     }
 
@@ -62,6 +94,12 @@ public extension DsaService {
     /// and installs it, starting Android first when it is not running.
     func installStore(_ id: String) async throws -> [AltStoreInfo] {
         DsaService.readStores(try await runJson(["stores", "install", id]))
+    }
+
+    /// Takes microG out of the system, from the next start of Android, which deletes its accounts
+    /// and data. A store is an app and is removed as one.
+    func removeMicrog() async throws -> [AltStoreInfo] {
+        DsaService.readStores(try await runJson(["stores", "remove", "microg"]))
     }
 
     /// Opens the installed store in a window of its own.
@@ -81,6 +119,7 @@ public final class StoresViewModel: ObservableObject {
 
     @Published public private(set) var stores: [AltStoreInfo] = AltStoreInfo.defaults
     @Published public private(set) var installing: String?
+    @Published private var removing = false
     @Published public private(set) var errors: [String: String] = [:]
     /// Run after microG is installed: microG and Google Play take the same package names, so
     /// the Google Play item reads where it stands again.
@@ -91,7 +130,13 @@ public final class StoresViewModel: ObservableObject {
         self.text = text
     }
 
-    public var isBusy: Bool { installing != nil }
+    public var isBusy: Bool { installing != nil || removing }
+
+    /// microG, which is no store: it stands in for the Google services apps are built on, so it
+    /// has a section of its own above the stores.
+    public var foundations: [AltStoreInfo] { stores.filter(\.isFoundation) }
+    /// The stores, in the order the service lists them.
+    public var appStores: [AltStoreInfo] { stores.filter { !$0.isFoundation } }
 
     /// What stands in the way of installing `store`, in the order every host checks: the
     /// organization's policy (`organization`, shown as managed by the organization), then
@@ -106,9 +151,14 @@ public final class StoresViewModel: ObservableObject {
     }
 
     public func canInstall(_ store: AltStoreInfo, allowed: Bool = true) -> Bool {
-        !isBusy && !store.installed && block(store, allowed: allowed).isEmpty
+        !isBusy && offersInstall(store) && block(store, allowed: allowed).isEmpty
     }
-    public func canOpen(_ store: AltStoreInfo) -> Bool { !isBusy && store.installed }
+    /// Whether the row has Install: also for a microG that is an app of the user's.
+    public func offersInstall(_ store: AltStoreInfo) -> Bool { !store.installed || store.userApp }
+    /// microG that waits for a restart is not there to open yet.
+    public func canOpen(_ store: AltStoreInfo) -> Bool { !isBusy && store.installed && !store.restartNeeded }
+    /// microG, a part of the system, is removed from its row; a store from the app list.
+    public func canRemove(_ store: AltStoreInfo) -> Bool { !isBusy && store.isFoundation && store.installed }
 
     /// One line on where the store stands.
     public func status(_ store: AltStoreInfo, allowed: Bool = true) -> String {
@@ -120,6 +170,13 @@ public final class StoresViewModel: ObservableObject {
         }
         if block(store, allowed: allowed) == "google_play" && !store.installed {
             return text.get("AltStore_BlockedByGooglePlay")
+        }
+        if store.restartNeeded {
+            return store.installed ? text.format("AltStore_WaitsForRestart", store.version)
+                : text.get("AltStore_RemovedAtRestart")
+        }
+        if store.userApp {
+            return text.format("AltStore_UserApp", store.version)
         }
         if store.installed {
             return store.version.isEmpty ? text.get("AltStore_Installed") : text.format("AltStore_InstalledVersion", store.version)
@@ -134,16 +191,35 @@ public final class StoresViewModel: ObservableObject {
     }
 
     public func install(_ id: String, allowed: Bool = true) async {
-        guard !isBusy, let store = stores.first(where: { $0.id == id }),
+        guard let store = stores.first(where: { $0.id == id }),
               block(store, allowed: allowed).isEmpty else { return }
+        guard !isBusy else { return }
         installing = id
+        await change(id) { try await self.service.installStore(id) }
+        installing = nil
+        await followed(id)
+    }
+
+    /// Removes microG, which Android's next start applies and which deletes its accounts and data.
+    public func removeMicrog() async {
+        guard !isBusy else { return }
+        removing = true
+        await change("microg") { try await self.service.removeMicrog() }
+        removing = false
+        await followed("microg")
+    }
+
+    private func change(_ id: String, _ run: () async throws -> [AltStoreInfo]) async {
         errors[id] = nil
         do {
-            stores = try await service.installStore(id)
+            stores = try await run()
         } catch {
             errors[id] = Format.problem(text, error)
         }
-        installing = nil
+    }
+
+    /// Has the Google Play item read where it stands after a change of microG.
+    private func followed(_ id: String) async {
         if id == "microg" {
             await microgChanged?()
         }

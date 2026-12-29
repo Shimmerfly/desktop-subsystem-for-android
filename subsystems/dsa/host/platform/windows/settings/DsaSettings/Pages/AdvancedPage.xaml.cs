@@ -94,7 +94,7 @@ public partial class AdvancedPage : Page
         }
     }
 
-    private void OnOpenGoogleArmTerms(object sender, RoutedEventArgs e) => OpenWebPage(ViewModel.GoogleArmTermsUrl);
+    private void OnOpenGoogleArmTerms(object sender, RoutedEventArgs e) => Shell.OpenWebPage(ViewModel.GoogleArmTermsUrl);
 
     /// <summary>Says where Widevine comes from and under which terms, and takes it only when the
     /// user accepts.</summary>
@@ -110,7 +110,7 @@ public partial class AdvancedPage : Page
     private async void OnRemoveWidevine(object sender, RoutedEventArgs e) =>
         await ViewModel.RemoveWidevineAsync();
 
-    private void OnOpenWidevineTerms(object sender, RoutedEventArgs e) => OpenWebPage(ViewModel.WidevineTermsUrl);
+    private void OnOpenWidevineTerms(object sender, RoutedEventArgs e) => Shell.OpenWebPage(ViewModel.WidevineTermsUrl);
 
     private async void OnInstallGapps(object sender, RoutedEventArgs e) =>
         await ViewModel.InstallGappsAsync();
@@ -134,28 +134,22 @@ public partial class AdvancedPage : Page
         }
     }
 
-    private void OnOpenGappsTerms(object sender, RoutedEventArgs e) => OpenWebPage(ViewModel.GappsTermsUrl);
-
-    private void OnOpenGappsRegistration(object sender, RoutedEventArgs e) =>
-        OpenWebPage(ViewModel.GappsRegistrationUrl);
-
-    /// <summary>Opens an https page in the default browser. The view model gives only https
-    /// addresses; anything else is left alone.</summary>
-    private static void OpenWebPage(string url)
+    /// <summary>microG's accounts and data go with it, so it is asked first.</summary>
+    private async void OnRemoveMicrog(object sender, RoutedEventArgs e)
     {
-        if (!url.StartsWith("https://", System.StringComparison.OrdinalIgnoreCase))
+        var isApp = ViewModel.Foundations.Any(row => row.IsUserApp);
+        if (await Shell.Confirm(App.Text.Get("MicrogRemoveConfirm.Title"),
+                App.Text.Get(isApp ? "MicrogRemoveConfirm.AppBody" : "MicrogRemoveConfirm.Body"),
+                App.Text.Get("GappsRemoveButton.Content")))
         {
-            return;
-        }
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            // No program opens web pages on this computer, so nothing opens.
+            await ViewModel.RemoveMicrogAsync();
         }
     }
+
+    private void OnOpenGappsTerms(object sender, RoutedEventArgs e) => Shell.OpenWebPage(ViewModel.GappsTermsUrl);
+
+    private void OnOpenGappsRegistration(object sender, RoutedEventArgs e) =>
+        Shell.OpenWebPage(ViewModel.GappsRegistrationUrl);
 
     /// <summary>Copies the Android ID the registration page asks for, and shows a check mark
     /// on the button for a moment.</summary>

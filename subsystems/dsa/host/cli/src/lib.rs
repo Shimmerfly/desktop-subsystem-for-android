@@ -48,6 +48,7 @@
 //! dsa arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default]
 //! dsa gapps [status | install [--progress] | remove]
 //! dsa drm widevine [status | install [--yes] | remove]
+//! dsa first-setup [status | downloads <choice>... | apply <choice>... | close]
 //! dsa reset-data --yes
 //! dsa backup [status | on | off [--delete-backups] | now | restore | key show |
 //!             key import <recovery key> | key export <file> |
@@ -484,11 +485,15 @@
 //! `dsa stores status` (or `dsa stores`) says whether each alternative store DSA can install
 //! (ONE store, Aurora Store, F-Droid, and microG, the open source stand-in for Google Play
 //! services) is installed, which version, and what stands in its way. `dsa stores install
-//! onestore|aurora|fdroid|microg` downloads the store's newest APKs from the project's official
+//! <store>` downloads the store's newest APKs from the project's official
 //! address, checks that each is the store's package signed by the certificate DSA records for
-//! it, and installs them as `dsa install` does. DSA ships none of them. microG and Google Play
+//! it, and installs them as `dsa install` does. DSA ships none of them. A store is removed like any
+//! other app, with `dsa apps uninstall`. microG is no store: it goes into the system as Google Play
+//! does, from the next start of Android, and leaves it the same way with `dsa stores remove
+//! microg`. Installing it again brings a newer release without a restart, and makes a microG that
+//! an older DSA installed as an app a part of the system, with its data. microG and Google Play
 //! take the same package names, so microG is refused while Google Play is installed (and Google
-//! Play while microG is). A store is removed like any other app, with `dsa apps uninstall`.
+//! Play while microG is), and the reason says what changing from one to the other deletes.
 //!
 //! `dsa gapps status` (or `dsa gapps`) says whether Google Play is installed: which LiteGapps
 //! build, for which Android, where it came from, whether the running Android has it, and the
@@ -642,8 +647,11 @@ pub const USAGE: &str =
      logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...] | logs collect -o <file.zip> | \
      arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default] | \
      files [open | winfsp | install-winfsp] | gapps [status | install [--progress] | remove] | \
-     stores [status | install onestore|aurora|fdroid|microg [--progress]] | \
-     drm widevine [status | install [--yes] | remove] | reset-data --yes | \
+     stores [status | install <store> [--progress] | remove microg] | \
+     drm widevine [status | install [--yes] | remove] | \
+     first-setup [status | downloads <choice>... | \
+     apply <choice>... [--arm-folder <folder>] [--cancel-with-input] [--yes] | close] | \
+     reset-data --yes | \
      backup [status | on | off [--delete-backups] | now | restore | key show | \
      key import <recovery key> | key export <file> | \
      key restore <file> <recovery key>] | \
@@ -655,6 +663,7 @@ pub const USAGE: &str =
 pub mod app_screen;
 pub mod desktop;
 pub mod device;
+pub mod first_setup;
 pub mod game_controls;
 pub mod logs;
 pub mod mcp;
@@ -740,6 +749,10 @@ pub enum Command {
     /// Download an alternative store, named in [`Invocation::package`], check it, and install
     /// it.
     StoresInstall,
+    /// Go through the recommended first choices ([`Invocation::first_setup`]).
+    FirstSetup,
+    /// Take microG, named in [`Invocation::package`], out of the system.
+    StoresRemove,
     /// Say whether Widevine is installed, and from which image.
     WidevineStatus,
     /// Take Widevine out of Google's emulator image and install it.
@@ -1406,6 +1419,8 @@ pub struct Invocation {
     /// What to do in an app's window, for `dsa tree`, `screenshot`, `drag`, `move`, `scroll`,
     /// `text` and `mcp`.
     pub app_screen: Option<app_screen::AppScreen>,
+    /// What to do with the first setup, for `dsa first-setup`.
+    pub first_setup: Option<first_setup::FirstSetupAction>,
 }
 
 impl Command {
@@ -1437,7 +1452,12 @@ fn is_package_name(name: &str) -> bool {
 fn takes_yes(command: Option<Command>) -> bool {
     matches!(
         command,
-        Some(Command::ResetData | Command::ArmTranslationFetchGoogle | Command::WidevineInstall)
+        Some(
+            Command::ResetData
+                | Command::ArmTranslationFetchGoogle
+                | Command::WidevineInstall
+                | Command::FirstSetup
+        )
     )
 }
 
@@ -1464,6 +1484,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut no_start = false;
     let mut if_running = false;
     let mut watch = false;
+    let mut first_setup = None;
     let mut backup_key = None;
     let mut key_file = None;
     let mut delete_backups = false;
@@ -1868,6 +1889,21 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     }
                 });
             }
+            "first-setup" if command.is_none() => {
+                // The words of its own, up to the options every command takes.
+                let mut words = Vec::new();
+                while let Some(word) = args.next_if(|word| {
+                    !word.starts_with("--")
+                        || matches!(word.as_str(), "--arm-folder" | "--cancel-with-input")
+                }) {
+                    words.push(word.clone());
+                    if word == "--arm-folder" {
+                        words.extend(args.next().cloned());
+                    }
+                }
+                first_setup = Some(first_setup::parse(&words)?);
+                command = Some(Command::FirstSetup);
+            }
             "stores" if command.is_none() => {
                 // A bare option such as --json belongs to the default action, status.
                 let action = match args.peek() {
@@ -1879,17 +1915,29 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     Some("install") => {
                         let name = args.next().ok_or_else(|| {
                             format!(
-                                "dsa stores install needs the store: onestore, aurora, fdroid \
-                                 or microg\n{USAGE}"
+                                "dsa stores install needs the store: {}\n{USAGE}",
+                                alt_stores::StoreId::codes(", ")
                             )
                         })?;
                         let id = alt_stores::StoreId::parse(name)?;
                         package = Some(id.code().to_string());
                         Command::StoresInstall
                     }
+                    Some("remove") => {
+                        let name = args.next().map_or("", String::as_str);
+                        let id = alt_stores::StoreId::parse(name);
+                        if id != Ok(alt_stores::StoreId::MicroG) {
+                            return Err(format!(
+                                "dsa stores remove takes microg alone; a store is removed like \
+                                 any other app: dsa apps uninstall <package>\n{USAGE}"
+                            ));
+                        }
+                        package = Some(alt_stores::StoreId::MicroG.code().to_string());
+                        Command::StoresRemove
+                    }
                     Some(other) => {
                         return Err(format!(
-                            "dsa stores takes status or install, not {other:?}\n{USAGE}"
+                            "dsa stores takes status, install or remove, not {other:?}\n{USAGE}"
                         ))
                     }
                 });
@@ -2473,6 +2521,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         root_approval,
         tap,
         app_screen,
+        first_setup,
     })
 }
 
@@ -5408,11 +5457,16 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             }
         }
     }
-    Ok(if invocation.json {
-        settings_json(&report).to_string()
-    } else {
-        describe_settings(&report)
-    })
+    if !invocation.json {
+        return Ok(describe_settings(&report));
+    }
+    let mut json = settings_json(&report);
+    if invocation.change.is_none() {
+        // The settings app reads its settings as it opens, so this tells it whether to go through
+        // the first setup without a command of its own each time.
+        json["first_setup_due"] = client.first_setup_due().unwrap_or(false).into();
+    }
+    Ok(json.to_string())
 }
 
 /// One task of `list`, as [`tasks_json`] has it.
@@ -6136,24 +6190,44 @@ fn start_for_gapps(
         .map_err(|e| format!("Android did not start: {e}"))
 }
 
-/// `dsa gapps install`: starts Android when it is not running, then has the service download,
-/// check and put Google Play on the add-on disk, printing each step with `--progress`.
-fn install_gapps(
+/// Starts Android when it is not running, then has the service download, check and put Google Play
+/// or microG (`kind`) on the add-on disk, for as long as `told`, which hears each step, answers
+/// that it is wanted.
+fn install_gapps_told(
     invocation: &Invocation,
     mut client: HostApiClient,
     connector: &mut dyn Connector,
-) -> Result<String, String> {
-    // The organization's policy is checked before Android is started for it; the service
-    // checks microG once Android runs, in the order every host keeps.
-    let (_, google_play_allowed) = policy_allows(&mut client);
-    if !google_play_allowed {
-        let block = alt_stores::Block::OrganizationGooglePlay;
-        return Err(format!("Google Play was not installed: {}", block.reason()));
+    kind: gapps::Kind,
+    told: &mut dyn FnMut(gapps::Progress) -> bool,
+) -> Result<GappsStatus, String> {
+    // The organization's policy is checked before Android is started for it. The service checks the
+    // rival once Android runs, before it downloads anything, in the order every host keeps.
+    let (stores_allowed, google_play_allowed) = policy_allows(&mut client);
+    let block = match kind {
+        gapps::Kind::GooglePlay if !google_play_allowed => {
+            Some(alt_stores::Block::OrganizationGooglePlay)
+        }
+        gapps::Kind::Microg if !stores_allowed => Some(alt_stores::Block::OrganizationStores),
+        _ => None,
+    };
+    if let Some(block) = block {
+        return Err(format!(
+            "{} was not installed: {}",
+            kind.name(),
+            block.reason()
+        ));
     }
     start_for_gapps(invocation, &mut client, connector)?;
     drop(client);
+    connect(connector, None, false, Duration::from_secs(10))?
+        .install_gapps_while(kind, told)
+        .map_err(|e| format!("{} was not installed: {e}", kind.name()))
+}
+
+/// Prints each step of an install the service makes, with `--progress`.
+fn show_gapps_progress(invocation: &Invocation) -> impl FnMut(gapps::Progress) + '_ {
     let mut shown: Option<(gapps::Stage, u64)> = None;
-    let mut step = |news: gapps::Progress| {
+    move |news: gapps::Progress| {
         if !invocation.progress {
             return;
         }
@@ -6180,10 +6254,27 @@ fn install_gapps(
             writeln!(out, "stage {name}")
         };
         let _ = out.flush();
-    };
-    let status = connect(connector, None, false, Duration::from_secs(10))?
-        .install_gapps(&mut step)
-        .map_err(|e| format!("Google Play was not installed: {e}"))?;
+    }
+}
+
+/// `dsa gapps install`: [`install_gapps_told`], printing each step with `--progress`.
+fn install_gapps(
+    invocation: &Invocation,
+    client: HostApiClient,
+    connector: &mut dyn Connector,
+) -> Result<String, String> {
+    let mut step = show_gapps_progress(invocation);
+    let status = install_gapps_told(
+        invocation,
+        client,
+        connector,
+        gapps::Kind::GooglePlay,
+        &mut |news| {
+            step(news);
+            true
+        },
+    )?
+    .of(gapps::Kind::GooglePlay);
     let done = match &status.package {
         Some(package) => {
             let mut done = format!(
@@ -6209,11 +6300,15 @@ fn install_gapps(
 /// the next start goes without them; a running Android loses the image now, any other at its
 /// next start.
 fn remove_gapps(invocation: &Invocation, mut client: HostApiClient) -> Result<String, String> {
-    let status = client.remove_gapps().map_err(|e| e.to_string())?;
+    let status = client
+        .remove_gapps()
+        .map_err(|e| e.to_string())?
+        .of(gapps::Kind::GooglePlay);
     let done = if status.guest.is_some() {
-        "Removed Google Play"
+        "Removed Google Play; Android's next start deletes its accounts and data"
     } else {
-        "Removed Google Play; Android starts without it from its next start"
+        "Removed Google Play; Android starts without it from its next start, which deletes its \
+         accounts and data"
     };
     Ok(show_gapps(invocation, &status, None, Some(done)))
 }
@@ -6395,34 +6490,21 @@ fn play_packages(client: &mut HostApiClient) -> alt_stores::PlayPackages {
     }
 }
 
-/// What the running Android has of the two packages Google Play and microG both take, or why
-/// it could not say: an install must not take a failed question for an absent package.
-fn asked_play_packages(client: &mut HostApiClient) -> Result<alt_stores::PlayPackages, String> {
-    let mut ask = |package: &str| {
-        client
-            .package_state(package)
-            .map_err(|e| format!("Android could not say whether {package} is installed: {e}"))
-    };
-    Ok(alt_stores::PlayPackages {
-        services: ask(alt_stores::PLAY_SERVICES_PACKAGE)?,
-        store: ask(alt_stores::PLAY_STORE_PACKAGE)?,
-    })
-}
-
 /// What stands in the way of installing Google Play, in the order every host checks it: the
-/// organization's policy (`google_play_allowed`), then microG when the running Android has it
-/// (`android_running`; the packages cannot be asked about otherwise).
+/// organization's policy (`google_play_allowed`), then microG when the user chose it or the running
+/// Android has it (`status`; the packages cannot be asked about otherwise).
 fn gapps_blocked(
     client: &mut HostApiClient,
     google_play_allowed: bool,
-    android_running: bool,
+    status: &GappsStatus,
 ) -> Option<alt_stores::Block> {
-    let play = if google_play_allowed && android_running {
+    let play = if google_play_allowed && status.guest.is_some() {
         play_packages(client)
     } else {
         alt_stores::PlayPackages::default()
     };
-    alt_stores::google_play_install_blocked(google_play_allowed, &play)
+    let microg_chosen = status.of(gapps::Kind::Microg).package.is_some();
+    alt_stores::google_play_install_blocked(google_play_allowed, microg_chosen, &play)
 }
 
 /// Whether the organization's policy allows the alternative stores and microG, and Google
@@ -6438,23 +6520,27 @@ fn policy_allows(client: &mut HostApiClient) -> (bool, bool) {
     })
 }
 
-/// Where each alternative store stands: its state and what stands in the way of installing it.
-pub type StoreRow = (
-    alt_stores::Store,
-    alt_stores::State,
-    Option<alt_stores::Block>,
-);
+/// Where microG or an alternative store stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreRow {
+    pub store: alt_stores::Store,
+    pub state: alt_stores::State,
+    /// What stands in the way of installing it.
+    pub blocked: Option<alt_stores::Block>,
+}
 
 /// Each store's row, from the apps installed in the user's Android, whether the organization's
 /// policy allows the alternative stores and microG (`stores_allowed`), whether the user
-/// installed Google Play, and what Android has of the packages Google Play and microG both take.
+/// installed Google Play, what Android has of the packages Google Play and microG both take, and
+/// where microG stands as a part of the system.
 pub fn store_rows(
     installed: &[dsa_host_core::tasks::AppInfo],
     stores_allowed: bool,
     google_play_installed: bool,
     play: &alt_stores::PlayPackages,
+    microg: &alt_stores::MicrogSystem,
 ) -> Vec<StoreRow> {
-    alt_stores::states(installed, play)
+    alt_stores::states(installed, play, microg)
         .into_iter()
         .map(|(store, state)| {
             let blocked = alt_stores::store_install_blocked(
@@ -6463,29 +6549,46 @@ pub fn store_rows(
                 google_play_installed,
                 play,
             );
-            (store, state, blocked)
+            StoreRow {
+                store,
+                state,
+                blocked,
+            }
         })
         .collect()
 }
 
-/// Where each alternative store stands, as one JSON object: `stores`, in the order the settings
-/// apps show them, each with its `id`, `name`, `package`, `homepage`, whether it is
-/// `installed`, its `version`, and what stands in the way of installing it (`blocked_by`:
-/// `organization`, `google_play`, or null) and why (`blocked_reason`).
+/// Where microG and each alternative store stand, as one JSON object: `stores`, in the order the
+/// settings apps show them, each with its `id`, its `role` (`foundation` for microG, which is no
+/// store, or `store`), its `name`, `package`, `homepage`, whether it is `installed`, its `version`,
+/// and what stands in the way of installing it (`blocked_by`: `organization`, `google_play`, or
+/// null) and why (`blocked_reason`). `restart_needed` and `user_app` are true for microG alone: it
+/// is chosen or removed and Android's next start applies that, or it is an app of the user's that
+/// installing makes a part of the system.
 pub fn stores_json(rows: &[StoreRow]) -> Value {
     let stores: Vec<Value> = rows
         .iter()
-        .map(|(store, state, blocked)| {
+        .map(|row| {
+            use alt_stores::State;
+            let (store, state, blocked) = (&row.store, &row.state, row.blocked);
             let version = match state {
-                alt_stores::State::Installed { version } => version.as_str(),
-                alt_stores::State::NotInstalled => "",
+                State::Installed { version }
+                | State::UserApp { version }
+                | State::WaitsForRestart { version } => version.as_str(),
+                State::NotInstalled | State::LeavesAtRestart => "",
             };
             json!({
                 "id": store.id.code(),
+                "role": store.role.code(),
                 "name": store.name,
                 "package": store.package,
                 "homepage": store.homepage,
-                "installed": matches!(state, alt_stores::State::Installed { .. }),
+                "installed": !matches!(state, State::NotInstalled | State::LeavesAtRestart),
+                "restart_needed": matches!(
+                    state,
+                    State::WaitsForRestart { .. } | State::LeavesAtRestart
+                ),
+                "user_app": matches!(state, State::UserApp { .. }),
                 "version": version,
                 "blocked_by": blocked.map(alt_stores::Block::code),
                 "blocked_reason": blocked.map(alt_stores::Block::reason),
@@ -6495,23 +6598,52 @@ pub fn stores_json(rows: &[StoreRow]) -> Value {
     json!({ "stores": stores })
 }
 
-/// Where each alternative store stands, one line each.
+/// Where microG and each alternative store stand, one line each, microG apart from the stores.
 pub fn describe_stores(rows: &[StoreRow]) -> String {
-    let mut lines = vec!["Alternative stores (dsa stores install <store>):".to_string()];
-    for (store, state, blocked) in rows {
+    let mut lines = Vec::new();
+    let mut role = None;
+    for row in rows {
+        let (store, state) = (&row.store, &row.state);
+        if role.replace(store.role) != Some(store.role) {
+            lines.push(
+                match store.role {
+                    alt_stores::Role::Foundation => {
+                        "Replacement for Google services (dsa stores install microg):"
+                    }
+                    alt_stores::Role::Store => "Alternative stores (dsa stores install <store>):",
+                }
+                .to_string(),
+            );
+        }
         let what = match state {
             alt_stores::State::Installed { version } if !version.is_empty() => {
                 format!("installed, {version}")
             }
             alt_stores::State::Installed { .. } => "installed".to_string(),
             alt_stores::State::NotInstalled => "not installed".to_string(),
+            alt_stores::State::UserApp { version } => format!(
+                "installed as an app, {version}, which may not wake sleeping apps for a push; dsa \
+                 stores install microg makes it a part of the system and keeps its data"
+            ),
+            alt_stores::State::WaitsForRestart { version } => format!(
+                "installed, {version}; restart Android to apply this (dsa stop --wait, then dsa \
+                 start)"
+            ),
+            alt_stores::State::LeavesAtRestart => {
+                "removed; restart Android to apply this (dsa stop --wait, then dsa start)"
+                    .to_string()
+            }
         };
         lines.push(format!("  {} ({}): {what}", store.name, store.id.code()));
-        if let Some(blocked) = blocked {
+        if let Some(blocked) = row.blocked {
             lines.push(format!("    cannot be installed now: {}", blocked.reason()));
         }
     }
-    lines.push("A store is removed like any other app: dsa apps uninstall <package>".into());
+    lines.push(
+        "A store is removed like any other app: dsa apps uninstall <package>. microG is a part of \
+         the system: dsa stores remove microg"
+            .into(),
+    );
     lines.join("\n")
 }
 
@@ -6532,21 +6664,38 @@ fn current_store_rows(client: &mut HostApiClient) -> Result<Vec<StoreRow>, Strin
         .installed_apps()
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
-    let google_play = client.gapps().map_err(|e| e.to_string())?.package.is_some();
+    let status = client.gapps().map_err(|e| e.to_string())?;
+    let google_play = status.of(gapps::Kind::GooglePlay).package.is_some();
     let play = play_packages(client);
     let (stores_allowed, _) = policy_allows(client);
-    Ok(store_rows(&installed, stores_allowed, google_play, &play))
+    Ok(store_rows(
+        &installed,
+        stores_allowed,
+        google_play,
+        &play,
+        &status.microg(),
+    ))
 }
 
 /// `dsa stores install <store>`: downloads the store's newest APKs from its official address
 /// into a folder of its own, checks each one's package and signing certificate, and installs
 /// them in order as `dsa install` does. The folder, with the downloads, is removed whatever
-/// happens. microG is refused before anything is downloaded while Google Play is installed,
-/// which needs Android running to tell.
+/// happens. microG is the service's to install, on the add-on disk as Google Play is.
 fn install_store(
+    invocation: &Invocation,
+    client: HostApiClient,
+    connector: &mut dyn Connector,
+) -> Result<String, String> {
+    let web = dsa_host_core::update::web(version());
+    install_store_from(invocation, client, connector, &web)
+}
+
+/// [`install_store`], with `fetch` reading the web.
+fn install_store_from(
     invocation: &Invocation,
     mut client: HostApiClient,
     connector: &mut dyn Connector,
+    fetch: &dyn dsa_host_core::update::store::Fetch,
 ) -> Result<String, String> {
     let id = alt_stores::StoreId::parse(invocation.package.as_deref().unwrap_or_default())?;
     let store = id.store();
@@ -6562,12 +6711,25 @@ fn install_store(
         ));
     }
     if id == alt_stores::StoreId::MicroG {
-        start_for_gapps(invocation, &mut client, connector)?;
-        let google_play = client.gapps().map_err(|e| e.to_string())?.package.is_some();
-        let play = asked_play_packages(&mut client)?;
-        if let Some(blocked) = alt_stores::store_install_blocked(id, true, google_play, &play) {
-            return Err(blocked.reason());
-        }
+        let mut step = show_gapps_progress(invocation);
+        let status = install_gapps_told(
+            invocation,
+            client,
+            connector,
+            gapps::Kind::Microg,
+            &mut |news| {
+                step(news);
+                true
+            },
+        )?;
+        let mut client = connect(connector, None, false, Duration::from_secs(10))?;
+        let rows = current_store_rows(&mut client)?;
+        let done = if status.microg().restart_needed {
+            "Installed microG; it is a part of Android from its next start"
+        } else {
+            "microG is up to date"
+        };
+        return Ok(show_stores(invocation, &rows, Some(done)));
     }
     drop(client);
     if invocation.progress {
@@ -6575,8 +6737,7 @@ fn install_store(
     }
     let dir = user_tmp()?.join(format!("dsa-store-{}-{}", id.code(), std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let fetch = dsa_host_core::update::web(version());
-    let result = alt_stores::download(&store, &fetch, &dir).and_then(|paths| {
+    let result = alt_stores::download(&store, fetch, &dir).and_then(|paths| {
         paths.into_iter().try_for_each(|path| {
             let mut install_as = invocation.clone();
             install_as.command = Command::Install;
@@ -6591,16 +6752,48 @@ fn install_store(
     result?;
     let mut client = connect(connector, None, false, Duration::from_secs(10))?;
     let mut rows = current_store_rows(&mut client).unwrap_or_default();
-    if let Some((_, state, _)) = rows.iter_mut().find(|(row, _, _)| row.id == id) {
-        if *state == alt_stores::State::NotInstalled {
+    if let Some(row) = rows.iter_mut().find(|row| row.store.id == id) {
+        if row.state == alt_stores::State::NotInstalled {
             // The service's list may not have heard of the new app yet; it is installed.
-            *state = alt_stores::State::Installed {
+            row.state = alt_stores::State::Installed {
                 version: String::new(),
             };
         }
     }
     let done = format!("Installed {}", store.name);
     Ok(show_stores(invocation, &rows, Some(&done)))
+}
+
+/// `dsa stores remove microg`: takes microG out of the system from Android's next start, without
+/// starting Android, as `dsa gapps remove` does. One that is an app of the user's is uninstalled.
+fn remove_microg(invocation: &Invocation, mut client: HostApiClient) -> Result<String, String> {
+    let status = client
+        .remove_gapps_kind(gapps::Kind::Microg)
+        .map_err(|e| e.to_string())?;
+    let mut rows = current_store_rows(&mut client)?;
+    let is_app = rows
+        .iter()
+        .any(|row| matches!(row.state, alt_stores::State::UserApp { .. }));
+    let done = if is_app {
+        for package in alt_stores::StoreId::MicroG.store().packages() {
+            let outcome = client.uninstall_app(package).map_err(|e| e.to_string())?;
+            let gone = outcome.uninstalled()
+                || outcome.status == dsa_host_core::apps::UninstallStatus::NotInstalled;
+            if !gone {
+                return Err(format!(
+                    "Android did not uninstall {package}: {}",
+                    outcome.message
+                ));
+            }
+        }
+        rows = current_store_rows(&mut client)?;
+        "Removed microG with its accounts and data"
+    } else if status.microg().restart_needed || status.guest.is_none() {
+        "Removed microG; Android's next start goes without it and deletes its accounts and data"
+    } else {
+        "microG is not installed"
+    };
+    Ok(show_stores(invocation, &rows, Some(done)))
 }
 
 /// Where ARM translation stands as one JSON object.
@@ -7586,7 +7779,8 @@ pub fn run_with_starter(
             // The organization's policy, and Android, when it runs, says whether microG stands
             // in Google Play's way.
             let (_, google_play_allowed) = policy_allows(&mut client);
-            let blocked = gapps_blocked(&mut client, google_play_allowed, status.guest.is_some());
+            let blocked = gapps_blocked(&mut client, google_play_allowed, &status);
+            let status = status.of(gapps::Kind::GooglePlay);
             return Ok(show_gapps(invocation, &status, blocked, None));
         }
         Command::GappsInstall => return install_gapps(invocation, client, connector),
@@ -7595,6 +7789,8 @@ pub fn run_with_starter(
             return Ok(show_stores(invocation, &rows, None));
         }
         Command::StoresInstall => return install_store(invocation, client, connector),
+        Command::FirstSetup => return first_setup::run(invocation, client, connector),
+        Command::StoresRemove => return remove_microg(invocation, client),
         Command::GappsRemove => return remove_gapps(invocation, client),
         Command::WidevineStatus => {
             let status = client.widevine().map_err(|e| e.to_string())?;
