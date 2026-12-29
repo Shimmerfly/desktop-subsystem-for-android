@@ -841,13 +841,13 @@ pub trait Process: Send + Sync + 'static {
         true
     }
 
-    /// Has the process answer names, and returns the kernel's end of the pipe they go over
+    /// Has names answered as the process's, and returns the kernel's end of the pipe they go over
     /// ([`Spaces::names`]).
     fn names(&self, _datagrams: bool) -> std::io::Result<PipeEnd> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
-    /// Has the process find the way for a request to a proxy, and returns the kernel's end of the
+    /// Has the way found for a request to a proxy, as the process's, and returns the kernel's end of the
     /// pipe it goes over, and what has the socket found be the kernel's ([`Spaces::proxy`]).
     fn proxy(self: Arc<Self>) -> std::io::Result<(PipeEnd, Fetch)> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -1127,7 +1127,7 @@ struct Space<H: Host> {
     /// The program of the host's that the process is a run of, when it has one of its own.
     runs_from: Option<Arc<crate::named::Running>>,
     /// Something is in the process, or asks it for something, that may outlive the program in it: a
-    /// second thread was in it, or it answers names, the way of a proxy or whoever wants sockets of its.
+    /// second thread was in it, or it answers whoever wants sockets of its.
     /// It is no other child's then ([`Spaces::leaves`]).
     outlived: bool,
     /// The kernel said that its program ended by itself, and the process is to be the next child's: by
@@ -2644,6 +2644,7 @@ impl<H: Host> Guests<H> {
     }
 
     fn rest_once(&'static self, frees: fn()) {
+        crate::answers::rest();
         let spaces: Vec<_> = self.held().spaces.values().cloned().collect();
         let (began, mut pieces, mut ran) = (std::time::Instant::now(), 0, 0);
         for space in spaces {
@@ -5214,8 +5215,8 @@ impl<H: Host> Spaces for Guests<H> {
         let gone = std::io::ErrorKind::NotFound;
         let space = self.held().threads.get(&thread).map(|(space, _)| *space);
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
-        // The thread may be one that runs now, so it is not asked.
-        let guest = locked(&space).asked_aside().ok_or(gone)?;
+        // Nothing of the process is asked, so it may be another child's afterwards.
+        let guest = locked(&space).guest.clone().ok_or(gone)?;
         guest.names(datagrams)
     }
 
@@ -5224,8 +5225,8 @@ impl<H: Host> Spaces for Guests<H> {
         let gone = std::io::ErrorKind::NotFound;
         let space = self.held().threads.get(&thread).map(|(space, _)| *space);
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
-        // The thread may be one that runs now, so it is not asked.
-        let guest = locked(&space).asked_aside().ok_or(gone)?;
+        // As in `names`.
+        let guest = locked(&space).guest.clone().ok_or(gone)?;
         guest.proxy()
     }
 
@@ -6717,6 +6718,9 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn memory_low(&self, low: bool) {
+        if low {
+            crate::answers::rest();
+        }
         self.ahead.low(low);
     }
 

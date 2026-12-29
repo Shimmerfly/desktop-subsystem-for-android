@@ -769,7 +769,7 @@ fn l_fr21_a_connection_over_a_socket_of_a_guest_process_reaches_another_computer
 }
 
 #[test]
-fn fr28_a_guest_process_answers_names_with_the_resolver_of_the_host() {
+fn fr28_the_names_of_a_guest_process_are_answered_by_the_resolver_of_the_host_and_beside_it() {
     use dsx_names::wire::{self, Name, Rcode, Rdata, TYPE_A};
     use std::io::{Read, Write};
     if !hypervisor() {
@@ -777,9 +777,9 @@ fn fr28_a_guest_process_answers_names_with_the_resolver_of_the_host() {
     }
     let (guest, _second, _pool) = two_threads();
     // Both at once, and while neither of the guest's threads asks for anything.
-    let pipes = [true, false].map(|datagrams| guest.names(datagrams).unwrap());
+    let pipes = [true, false].map(|datagrams| pipe_of(guest.answers().names(datagrams).unwrap()));
     for (number, pipe) in (1..).zip(pipes) {
-        let mut pipe = std::fs::File::from(pipe);
+        let mut pipe = pipe;
         // More than one, one after the other.
         for id in [number, number + 10] {
             let name = Name::from_dotted("localhost").unwrap();
@@ -796,9 +796,32 @@ fn fr28_a_guest_process_answers_names_with_the_resolver_of_the_host() {
             assert!(answer.answers.iter().any(|one| one.data == here));
         }
     }
-    // The process runs on as ever.
+    let (pipe, _fetch) = guest.answers().proxy().unwrap();
+    let head = b"no request at all";
+    let length = (head.len() as u32).to_le_bytes();
+    let mut pipe = pipe_of(pipe);
+    pipe.write_all(&[&length[..], head].concat()).unwrap();
+    pipe.read_exact(&mut [0; 12]).unwrap();
+    // What reads what a program and other computers wrote is in another process, which has none of the
+    // kernel's memory. This one has never asked for it.
+    for library in ["dnsapi.dll", "winhttp.dll"] {
+        assert!(!asked_itself(&guest, library), "{library}");
+        assert!(
+            !libraries_of(&guest).iter().any(|it| it == library),
+            "{library}"
+        );
+    }
+    // It goes with the process.
+    assert_eq!(guest.answers().runs().len(), 1);
     guest.channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
+}
+
+/// A pipe that was given to this test to close it.
+fn pipe_of(end: dsx_kernel::links::PipeEnd) -> std::fs::File {
+    use std::os::windows::io::FromRawHandle;
+    // SAFETY: a handle of this process's that nobody else here has.
+    unsafe { std::fs::File::from_raw_handle(end.reads as _) }
 }
 
 /// The process says which pages of a file it holds, by its own name for the file, and holds none of

@@ -65,6 +65,11 @@ test = true
 name = "contain_devices"
 harness = false
 
+# Its own `main`: who answers for a guest process is the program it is in, started with an argument.
+[[test]]
+name = "shared_sockets_macos"
+harness = false
+
 # Its own `main`: a program whose streams are partly a pseudo console's is started by the program
 # it is in, run again inside that console.
 [[test]]

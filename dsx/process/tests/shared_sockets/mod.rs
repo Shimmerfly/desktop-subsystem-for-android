@@ -2,19 +2,20 @@
 //! whether a socket's calls wait, and how long its close does, in the socket itself, so whoever
 //! else has it decides that for the kernel's process too, at any moment. So the kernel's process
 //! uses one only when nobody else has it, and lets go of the others without waiting. It takes no
-//! descriptor that it did not ask for either.
+//! descriptor that it did not ask for either. The same holds for the sockets of the ways to proxies,
+//! which come from who asks the host for the process ([`dsx_process::answers`]).
 //!
 //! The guest process here is this test's own program, started again, which hands sockets over as
 //! [`Manner`] says: no compartment is needed, so it runs on a Mac without a hypervisor too.
-#![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
 use dsx_kernel::links::{Links, PipeEnd, BROKEN, BYTES, ENDED, SPACE};
 use dsx_kernel::networks::own_addresses;
 use dsx_kernel::spaces::{SocketKind, Spaces, Waited};
 use dsx_memory::{Pool, PAGE};
+use dsx_process::answers::Answers;
 use dsx_process::contain::Container;
 use dsx_process::guests::{Guests, Handing, Process};
-use dsx_process::kernel::{Asked, Guest, BELL, CHANNEL, CONTROL, FILES_SOCKET, HAND_SOCKET};
+use dsx_process::kernel::{Asked, Guest, BELL, CHANNEL, FILES_SOCKET, HAND_SOCKET};
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
 use std::fs::File;
@@ -22,11 +23,12 @@ use std::io::{Error, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const TEST: &str = "nfr5_a_guest_process_cannot_have_the_kernel_wait_on_a_socket_on_macos";
+/// What the program that answers is started with.
+const ANSWERS: &str = "--answers";
 /// Set for the guest process: what it does.
 const MANNER: &str = "DSX_TEST_MANNER";
 /// Set for the guest process that connects: where to.
@@ -63,16 +65,21 @@ enum Manner {
     Two,
     /// It leaves connected sockets, whose close waits, on both lines to the kernel's process.
     Leaves,
-    /// It sends descriptors with what it says over the pipes it answers names and a proxy's
-    /// requests over.
-    Litters,
     /// It sends one behind another thread's place.
     Misplaces,
     /// It takes the request for one and says nothing.
     Mute,
     /// It hands it over, and says nothing when it is to close its own.
     MuteLater,
-    /// It finds the ways of a proxy's requests as it is written to.
+}
+
+/// What the program that answers for a guest process does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Answering {
+    /// It sends descriptors with what it says over the pipes it answers names and a proxy's
+    /// requests over.
+    Litters,
+    /// As it is written to: it is the program itself.
     Finds,
     /// It says that it let go of the socket of a way, and has it still.
     KeepsWay,
@@ -82,21 +89,24 @@ enum Manner {
     LateWay,
 }
 
-const MANNERS: [Manner; 14] = [
+const MANNERS: [Manner; 9] = [
     Manner::Honest,
     Manner::Lingers,
     Manner::Keeps,
     Manner::Hides,
     Manner::Two,
     Manner::Leaves,
-    Manner::Litters,
     Manner::Misplaces,
     Manner::Mute,
     Manner::MuteLater,
-    Manner::Finds,
-    Manner::KeepsWay,
-    Manner::MuteWay,
-    Manner::LateWay,
+];
+
+const ANSWERINGS: [Answering; 5] = [
+    Answering::Litters,
+    Answering::Finds,
+    Answering::KeepsWay,
+    Answering::MuteWay,
+    Answering::LateWay,
 ];
 
 /// The place that the guest process's one thread says it is at.
@@ -139,39 +149,46 @@ fn send_with(socket: RawFd, bytes: &[u8], fds: &[RawFd]) -> std::io::Result<()> 
     }
 }
 
-/// The descriptor that the next message over `socket` carries.
-fn receive(socket: RawFd) -> OwnedFd {
-    let mut byte = [0u8];
+/// The next question over the line, which is this program's input: its kind, the number of a request to
+/// a proxy, and the pipe that it is answered over, to read from and to write to. `None` at the end.
+fn question() -> Option<(u8, u32, [File; 2])> {
+    let mut bytes = [0u8; 5];
     let mut part = libc::iovec {
-        iov_base: byte.as_mut_ptr().cast(),
-        iov_len: 1,
+        iov_base: bytes.as_mut_ptr().cast(),
+        iov_len: bytes.len(),
     };
     let mut control = [0u64; 8];
-    // SAFETY: as in `send_with`; the descriptor that came is nobody else's.
+    // SAFETY: as in `send_with`; the descriptors that came are nobody else's.
     unsafe {
         let mut message: libc::msghdr = std::mem::zeroed();
         message.msg_iov = &mut part;
         message.msg_iovlen = 1;
         message.msg_control = control.as_mut_ptr().cast();
         message.msg_controllen = size_of_val(&control) as libc::socklen_t;
-        let came = libc::recvmsg(socket, &mut message, 0);
-        assert_eq!(came, 1, "{}", Error::last_os_error());
+        match libc::recvmsg(libc::STDIN_FILENO, &mut message, 0) {
+            0 => return None,
+            came => assert_eq!(came, 5, "{}", Error::last_os_error()),
+        }
         let header = libc::CMSG_FIRSTHDR(&message);
-        assert!(!header.is_null(), "no descriptor came");
-        OwnedFd::from_raw_fd(libc::CMSG_DATA(header).cast::<RawFd>().read_unaligned())
+        assert!(!header.is_null(), "no pipe came");
+        assert_eq!((*header).cmsg_len, libc::CMSG_LEN(8));
+        let pipe = [0, 1].map(|at| {
+            let fd = libc::CMSG_DATA(header).cast::<RawFd>().add(at);
+            File::from_raw_fd(fd.read_unaligned())
+        });
+        let [kind, number @ ..] = bytes;
+        Some((kind, u32::from_ne_bytes(number), pipe))
     }
 }
 
-/// What the guest process says over the pipe of names: a message, behind its length.
+/// What who answers says over the pipe of names: a message, behind its length.
 const ANSWER: &[u8] = b"\0\x06answer";
 /// What it says over the pipe of a proxy's request: no socket, and what the program is told.
 const TOLD: &[u8] = b"no way";
 
-/// Says `bytes` over the pipe that the kernel's process just handed over, a byte at a time, each
-/// with descriptors where the host takes them, and waits until the kernel's process closed its side.
-fn litters(bytes: &[u8]) {
-    let mut reads = File::from(receive(HAND_SOCKET));
-    let mut writes = File::from(receive(HAND_SOCKET));
+/// Says `bytes` over `pipe`, a byte at a time, each with descriptors where the host takes them, and
+/// waits until the kernel's process closed its side.
+fn litters([mut reads, mut writes]: [File; 2], bytes: &[u8]) {
     for &byte in bytes {
         if send_with(writes.as_raw_fd(), &[byte], &[0, 1, 2]).is_err() {
             writes.write_all(&[byte]).unwrap();
@@ -180,43 +197,33 @@ fn litters(bytes: &[u8]) {
     reads.read_to_end(&mut Vec::new()).unwrap();
 }
 
-/// The control's thread of a guest process that [`Manner::Litters`]. It says `closed` for each pipe
-/// that the kernel's process is done with.
-fn answers(closed: Sender<()>) {
-    // SAFETY: the descriptor the process was started with for this.
-    let control = unsafe { Channel::open([CONTROL as usize, 0, 0], Channel::SPIN) }.unwrap();
-    while let Some(reply) = control.request(Request::Spawned) {
-        match reply {
-            Reply::Names(_) => litters(ANSWER),
-            Reply::Proxy(_) => {
-                let length = (TOLD.len() as u32).to_le_bytes();
-                litters(&[&[0; 8], &length[..], TOLD].concat())
+/// The kind of a question that asks for the way of a request to a proxy.
+const PROXY: u8 = 2;
+
+/// The program that answers for a guest process, and does not do as it is written to.
+fn answers(manner: Answering) {
+    // It ends though the test did not end it.
+    // SAFETY: a plain call.
+    unsafe { libc::alarm(120) };
+    let mut honest = false;
+    while let Some((kind, number, pipe)) = question() {
+        if manner == Answering::Litters {
+            let length = (TOLD.len() as u32).to_le_bytes();
+            match kind {
+                PROXY => litters(pipe, &[&[0; 8], &length[..], TOLD].concat()),
+                _ => litters(pipe, ANSWER),
             }
-            _ => return,
+            continue;
         }
-        closed.send(()).unwrap();
+        let how = (!std::mem::replace(&mut honest, true)).then_some(manner);
+        std::thread::spawn(move || finds_badly(how, number, pipe));
     }
 }
 
-/// The control's thread of a guest process that finds ways. All but the first of them, and all of
-/// [`Manner::Finds`], as a guest process does.
-fn finds(manner: Manner) {
-    // SAFETY: the descriptor the process was started with for this.
-    let control = unsafe { Channel::open([CONTROL as usize, 0, 0], Channel::SPIN) }.unwrap();
-    let mut honest = manner == Manner::Finds;
-    while let Some(Reply::Proxy(number)) = control.request(Request::Spawned) {
-        if std::mem::replace(&mut honest, true) {
-            dsx_process::answer_handed(number).unwrap();
-        } else {
-            let reads = File::from(receive(HAND_SOCKET));
-            let writes = File::from(receive(HAND_SOCKET));
-            std::thread::spawn(move || finds_badly(manner, number, reads, writes));
-        }
-    }
-}
-
-fn finds_badly(manner: Manner, number: usize, mut reads: File, mut writes: File) {
-    if manner == Manner::LateWay {
+/// Finds the way of request `number` to [`TO`], and does as `manner` says, or as the program does with
+/// a way that it found.
+fn finds_badly(manner: Option<Answering>, number: u32, [mut reads, mut writes]: [File; 2]) {
+    if manner == Some(Answering::LateWay) {
         // The end: nobody waits for the way any more.
         reads.read_to_end(&mut Vec::new()).unwrap();
     } else {
@@ -227,17 +234,27 @@ fn finds_badly(manner: Manner, number: usize, mut reads: File, mut writes: File)
     }
     let to: SocketAddr = std::env::var(TO).unwrap().parse().unwrap();
     let stream = TcpStream::connect(to).unwrap();
-    let behind = (number as u32).to_ne_bytes();
-    send_with(HAND_SOCKET, &behind, &[stream.as_raw_fd()]).unwrap();
-    if manner == Manner::LateWay {
+    let behind = number.to_ne_bytes();
+    send_with(libc::STDIN_FILENO, &behind, &[stream.as_raw_fd()]).unwrap();
+    if manner == Some(Answering::LateWay) {
         return;
     }
-    let length = (TOLD.len() as u32).to_le_bytes();
-    let said = [&(number as u64).to_le_bytes()[..], &length, TOLD].concat();
+    let told = if manner.is_some() { TOLD } else { MADE };
+    let length = (told.len() as u32).to_le_bytes();
+    let said = [&u64::from(number).to_le_bytes()[..], &length, told].concat();
     writes.write_all(&said).unwrap();
-    reads.read_exact(&mut [0]).unwrap();
-    if manner == Manner::KeepsWay {
-        drop((reads, writes));
+    // It is to let go of the socket, and of the pipe after that.
+    let wanted = reads.read(&mut [0]).unwrap() != 0;
+    match manner {
+        None => {
+            if !wanted {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            drop(stream);
+            return;
+        }
+        Some(Answering::KeepsWay) => drop((reads, writes)),
+        _ => {}
     }
     loop {
         std::thread::park();
@@ -308,20 +325,6 @@ fn acts(manner: Manner) -> ! {
             streams.push(stream);
         }
     }
-    let (closed, pipes) = mpsc::channel();
-    if manner == Manner::Litters {
-        std::thread::spawn(move || answers(closed));
-    }
-    if [
-        Manner::Finds,
-        Manner::KeepsWay,
-        Manner::MuteWay,
-        Manner::LateWay,
-    ]
-    .contains(&manner)
-    {
-        std::thread::spawn(move || finds(manner));
-    }
     let mut request = Request::Start { place: PLACE };
     while let Some(reply) = channel.request(request) {
         if manner == Manner::Mute && matches!(reply, Reply::Socket(_))
@@ -363,12 +366,6 @@ fn acts(manner: Manner) -> ! {
                     own.clear();
                 }
                 Request::Applied
-            }
-            // Once the kernel's process is done with the two pipes it asked over.
-            Reply::Resume => {
-                pipes.recv().unwrap();
-                pipes.recv().unwrap();
-                Request::Start { place: 0 }
             }
             _ => break,
         };
@@ -550,45 +547,61 @@ fn descriptors() -> usize {
     (0..4096).filter(open).count()
 }
 
-/// Has `guest` answer a name and a proxy's request, and takes what it says as the guest's kernel
-/// does. Nothing of that is open any more when this returns.
-fn asks(guest: &Guest, program: &Program) {
-    let names: PipeEnd = Process::names(guest, false).unwrap();
+/// Who answers for a guest process as `manner` says. The process itself is no part of it.
+fn answered(manner: Answering) -> Answers {
+    // It is started with the first question.
+    std::env::set_var(MANNER, format!("{manner:?}"));
+    Answers::new(std::env::current_exe().unwrap())
+}
+
+/// Has a name and a proxy's request answered, and takes what is said as the guest's kernel does.
+fn asks(answers: &Answers, program: &Program) {
+    let names: PipeEnd = answers.names(false).unwrap();
     let link = program.links.over(names).unwrap();
     assert_eq!(program.receive(link, ANSWER.len()), ANSWER);
     program.links.close(link);
 
-    let (proxy, fetch) = guest.proxy().unwrap();
+    let (proxy, fetch) = answers.proxy().unwrap();
     let link = program.links.through(proxy, fetch).unwrap();
     program.send(link, b"GET http://nowhere/ HTTP/1.1\r\n\r\n");
     assert_eq!(program.receive(link, TOLD.len()), TOLD);
     program.links.close(link);
+}
 
-    guest.channel.reply(Reply::Resume);
-    assert_eq!(guest.channel.next(), Some(Request::Start { place: 0 }));
+/// Whether `happens` within [`SOON`].
+fn soon(mut happens: impl FnMut() -> bool) -> bool {
+    let began = Instant::now();
+    while !happens() {
+        if began.elapsed() > SOON {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
 }
 
 /// Descriptors that nobody asked for, over the pipes that only bytes are to come over.
 fn takes_none() {
-    let guest = guest(Manner::Litters);
+    let answers = answered(Answering::Litters);
     let program = Program::new();
-    // What the process keeps for its connections is there from the first on.
-    asks(&guest, &program);
+    // What the process keeps for its connections is there from the first on, and the program that
+    // answers never says that it is through, so it is the same one all along.
+    asks(&answers, &program);
+    std::thread::sleep(Duration::from_millis(200));
     let before = descriptors();
-    asks(&guest, &program);
-    assert_eq!(
-        descriptors(),
-        before,
-        "descriptors of the guest process's stayed open in the kernel's"
+    asks(&answers, &program);
+    assert!(
+        soon(|| descriptors() == before),
+        "descriptors of who answers stayed open in the kernel's process"
     );
-    guest.channel.reply(Reply::End);
-    assert!(guest.wait().unwrap().success());
 }
 
-/// Connections through the host's proxy, or past it as the host's settings say: the guest process
-/// finds the way, and the kernel's process has its socket once that let go of it.
+/// What a program is told of a connection that was made for it.
+const MADE: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
+
+/// Connections through the host's proxy, or past it as the host's settings say: who answers for the
+/// guest process finds the way, and the kernel's process has its socket once that let go of it.
 fn goes_through() {
-    const MADE: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
     const REFUSED: &[u8] = b"HTTP/1.1 403 ";
     // The way is found to no address of the loopback, so the other side has one of the Mac's own.
     let own = (own_addresses().unwrap().into_iter())
@@ -598,17 +611,17 @@ fn goes_through() {
     let to = other.local_addr().unwrap();
     std::env::set_var(TO, to.to_string());
     let program = Program::new();
-    let asks_for = |guest: &Guest, to: SocketAddr| {
-        let (pipe, fetch) = guest.proxy().unwrap();
+    let asks_for = |answers: &Answers, to: SocketAddr| {
+        let (pipe, fetch) = answers.proxy().unwrap();
         let link = program.links.through(pipe, fetch).unwrap();
         let head = format!("CONNECT {to} HTTP/1.1\r\nHost: {to}\r\n\r\nhello");
         program.send(link, head.as_bytes());
         link
     };
-    let asks = |guest: &Guest| asks_for(guest, to);
-    // What goes over a connection whose way the guest process finds as it is written to.
-    let goes = |guest: &Guest, says_end: Duration| {
-        let link = asks(guest);
+    let asks = |answers: &Answers| asks_for(answers, to);
+    // What goes over a connection whose way is found as the program is written to.
+    let goes = |answers: &Answers, says_end: Duration| {
+        let link = asks(answers);
         let mut ended = true;
         assert_eq!(program.receive(link, MADE.len()), MADE);
         // Those of the others come here too, and end with their processes or say nothing.
@@ -629,14 +642,10 @@ fn goes_through() {
         program.links.close(link);
         ended
     };
-    let soon = Duration::from_millis(500);
-    let ends = |guest: Guest| {
-        guest.channel.reply(Reply::End);
-        assert!(guest.wait().unwrap().success());
-    };
+    let moment = Duration::from_millis(500);
 
-    let finds = guest(Manner::Finds);
-    goes(&finds, soon);
+    let finds = answered(Answering::Finds);
+    goes(&finds, moment);
     // A request whose way is refused has no socket, and the next one goes on.
     let refused = asks_for(&finds, (Ipv4Addr::LOCALHOST, to.port()).into());
     let told = program.receive(refused, REFUSED.len());
@@ -647,28 +656,30 @@ fn goes_through() {
         program.links.close(asks(&finds));
         assert!(goes(&finds, Duration::from_secs(20)), "one stays");
     }
-    ends(finds);
+    drop(finds);
 
-    let keeps = guest(Manner::KeepsWay);
+    let keeps = answered(Answering::KeepsWay);
     let link = asks(&keeps);
     assert_eq!(program.receive(link, TOLD.len() + 1), TOLD);
-    assert!(!keeps.wait().unwrap().success(), "it goes on");
+    assert!(soon(|| keeps.runs().is_empty()), "it goes on");
     program.links.close(link);
+    drop(keeps);
 
-    let mute = guest(Manner::MuteWay);
+    let mute = answered(Answering::MuteWay);
     let waits = asks(&mute);
-    goes(&mute, soon);
+    goes(&mute, moment);
     assert_eq!(program.links.state(waits) & (BYTES | ENDED), 0);
     program.links.close(waits);
-    goes(&mute, soon);
-    ends(mute);
+    goes(&mute, moment);
+    drop(mute);
 
-    let late = guest(Manner::LateWay);
+    let late = answered(Answering::LateWay);
     program.links.close(asks(&late));
-    goes(&late, soon);
-    goes(&late, soon);
-    ends(late);
+    goes(&late, moment);
+    goes(&late, moment);
+    drop(late);
     std::env::remove_var(TO);
+    std::env::remove_var(MANNER);
 }
 
 /// Closes that would wait.
@@ -735,12 +746,7 @@ fn in_the_sandbox() {
     let written = File::from(OwnedFd::from(written));
     std::env::set_var(INSIDE, "1");
     let run = container
-        .start_into(
-            &own,
-            &["--exact", TEST, "--nocapture"],
-            &File::open("/dev/null").unwrap(),
-            &written,
-        )
+        .start_into(&own, &[], &File::open("/dev/null").unwrap(), &written)
         .unwrap();
     std::env::remove_var(INSIDE);
     drop(written);
@@ -751,12 +757,7 @@ fn in_the_sandbox() {
 
 /// The only test of this program, so nothing else reads the environment meanwhile, and nothing else
 /// starts a process that would have a copy of a socket for a moment.
-#[test]
 fn nfr5_a_guest_process_cannot_have_the_kernel_wait_on_a_socket_on_macos() {
-    if let Ok(manner) = std::env::var(MANNER) {
-        let known = MANNERS.into_iter().find(|it| format!("{it:?}") == manner);
-        acts(known.unwrap());
-    }
     hands_over();
     takes_none();
     holds_its_own_task_alone();
@@ -765,4 +766,23 @@ fn nfr5_a_guest_process_cannot_have_the_kernel_wait_on_a_socket_on_macos() {
         goes_through();
         in_the_sandbox();
     }
+}
+
+/// This program is the guest process of the test too, and who answers for it.
+pub fn main() {
+    let manner = std::env::var(MANNER).unwrap_or_default();
+    if std::env::args().nth(1).as_deref() == Some(ANSWERS) {
+        let known = ANSWERINGS
+            .into_iter()
+            .find(|it| format!("{it:?}") == manner);
+        match known.unwrap() {
+            Answering::Finds => std::process::exit(dsx_process::programs::guest()),
+            other => return answers(other),
+        }
+    }
+    if let Some(known) = MANNERS.into_iter().find(|it| format!("{it:?}") == manner) {
+        acts(known);
+    }
+    nfr5_a_guest_process_cannot_have_the_kernel_wait_on_a_socket_on_macos();
+    println!("test nfr5_a_guest_process_cannot_have_the_kernel_wait_on_a_socket_on_macos ... ok");
 }
