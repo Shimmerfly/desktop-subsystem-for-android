@@ -116,6 +116,10 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     /// ([`Hypervisor::passes`]).
     const LATER_ONES_REMEMBER: bool = false;
 
+    /// Whether a processor that another thread had before forgets where the page tables led as a thread
+    /// comes to it. The guest's kernel then knows of each thread what its processor may still remember.
+    const FORGETS_FOR_ANOTHER: bool;
+
     /// The size of the host's pages: where memory that [`Hypervisor::map`] takes starts and ends.
     const GRAIN: u64;
 
@@ -184,6 +188,15 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     /// own kernel tells it to. `Some` with an address of the compartment where the partition has
     /// no memory that it needs for that; it forgets once that is attached.
     fn forget(&self, index: u32) -> Result<Option<u64>, Error>;
+
+    /// As [`Hypervisor::forget`], for a thread that changes to other page tables before anything else
+    /// ([`Thread::forgets_itself`]). False where that is not enough this time.
+    fn forgets_with_tables(&self, index: u32) -> bool;
+
+    /// What the code on processor `index` gives the processor to change to the guest kernel's page tables,
+    /// and what to change to the process's.
+    #[cfg(target_arch = "x86_64")]
+    fn tables(&self, index: u32) -> [u64; 2];
 
     /// Has processor `index` run an instruction of the compartment's own, and leaves its registers as they
     /// were. A cancel that comes meanwhile is lost. Or says where in the compartment it needs memory that is
@@ -1011,6 +1024,8 @@ impl<H: Hypervisor> Compartment<H> {
             compartment: self,
             seat: self.seats.seat()?,
             forgets: std::cell::Cell::default(),
+            #[cfg(target_arch = "x86_64")]
+            tables: std::cell::Cell::default(),
             affinity: PhantomData,
             #[cfg(feature = "counts")]
             left_for_host: std::cell::Cell::default(),
@@ -1106,6 +1121,9 @@ pub struct Thread<'a, H: Hypervisor> {
     seat: Arc<Seat<H::Saved>>,
     /// What [`Thread::forgets_itself`] said, until its code ran or was given registers.
     forgets: std::cell::Cell<bool>,
+    /// What [`Thread::goes_by`] said.
+    #[cfg(target_arch = "x86_64")]
+    tables: std::cell::Cell<Option<std::ptr::NonNull<[u64; 2]>>>,
     affinity: PhantomData<H::Affinity>,
     #[cfg(feature = "counts")]
     left_for_host: std::cell::Cell<u64>,
@@ -1226,8 +1244,8 @@ impl<H: Hypervisor> Thread<'_, H> {
             let hypervisor = &held.partition().hypervisor;
             // Code that is to do it itself first needs nobody to have the processor do it.
             while let Some(at) = match self.forgets.get() {
-                true => None,
-                false => hypervisor.forget(held.index)?,
+                true if hypervisor.forgets_with_tables(held.index) => None,
+                _ => hypervisor.forget(held.index)?,
             } {
                 // The fixed pages are attached for as long as the compartment exists.
                 if self.compartment.attach_late(held.partition(), at)? != Some(true) {
@@ -1240,6 +1258,11 @@ impl<H: Hypervisor> Thread<'_, H> {
             processor.outdated.store(false, Ordering::Relaxed);
             processor.forgot.store(told, Ordering::SeqCst);
             self.compartment.moved();
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let Some(tables) = self.tables.get() {
+            // SAFETY: the words are there as long as the thread, whose code does not run.
+            unsafe { tables.write_volatile(held.partition().hypervisor.tables(held.index)) };
         }
         let clock = H::clock();
         let now = u64::from(clock);
@@ -1405,6 +1428,17 @@ impl<H: Hypervisor> Thread<'_, H> {
         self.forgets.set(true);
     }
 
+    /// The thread's code takes what it gives the processor to change its page tables from `words`: first
+    /// the guest kernel's, then the process's ([`Hypervisor::tables`]). They are written before each run,
+    /// since they are another processor's as the thread comes to one.
+    ///
+    /// # Safety
+    /// `words` stay valid as long as the thread is there, and nobody else writes them.
+    #[cfg(target_arch = "x86_64")]
+    pub unsafe fn goes_by(&self, words: std::ptr::NonNull<[u64; 2]>) {
+        self.tables.set(Some(words));
+    }
+
     pub fn get(&self, registers: &[H::Reg]) -> Result<Vec<u64>, Error> {
         let held = self.sit()?;
         held.partition().hypervisor.get(held.index, registers)
@@ -1484,6 +1518,7 @@ mod tests {
         const BOUND: bool = BOUND;
         const FORGETS_FIRST: bool = false;
         const LATER_ONES_REMEMBER: bool = !BOUND;
+        const FORGETS_FOR_ANOTHER: bool = true;
         const GRAIN: u64 = PAGE;
 
         fn available() -> bool {
@@ -1535,6 +1570,13 @@ mod tests {
         }
         fn forget(&self, _: u32) -> Result<Option<u64>, Error> {
             Ok(None)
+        }
+        fn forgets_with_tables(&self, _: u32) -> bool {
+            true
+        }
+        #[cfg(target_arch = "x86_64")]
+        fn tables(&self, _: u32) -> [u64; 2] {
+            [0; 2]
         }
         fn passes(&self, index: u32) -> Result<Option<u64>, Error> {
             PASSES.with_borrow_mut(|passes| passes.push(index));

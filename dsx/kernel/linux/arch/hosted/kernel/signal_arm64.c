@@ -152,7 +152,7 @@ static bool records_whole(unsigned long area, unsigned long length)
  * As guest_extended of the host's, in the thread's compartment: 0 outside, when the thread left meanwhile, and
  * for one that may have more than this record.
  */
-static unsigned long extended_here(unsigned long area)
+unsigned long hosted_extended_here(unsigned long area)
 {
 	struct fpsimd_context *record = (void *)area;
 
@@ -175,7 +175,7 @@ static bool extended_here_back(unsigned long area, unsigned long length)
 	       hosted_direct_load(record, HOSTED_DIRECT_TOLD);
 }
 #else
-static unsigned long extended_here(unsigned long area)
+static unsigned long hosted_extended_here(unsigned long area)
 {
 	return 0;
 }
@@ -213,7 +213,7 @@ int hosted_signal_frame(struct ksignal *signal, struct pt_regs *regs)
 	area = __get_free_pages(GFP_KERNEL, HOSTED_EXTENDED_ORDER);
 	if (!area)
 		return -ENOMEM;
-	length = extended_here(area);
+	length = hosted_extended_here(area);
 	if (!length)
 		length = hosted_host->guest_extended(thread->guest, __pa(area), HOSTED_EXTENDED_MOST,
 						     &features);

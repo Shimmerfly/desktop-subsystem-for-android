@@ -73,6 +73,8 @@ pub struct Guest {
     _bell: Bell,
     /// The process's end, and the channels of its threads that it closes.
     watch: Watch,
+    /// The channel of a thread that ended and is to be the process's next one.
+    waits: Mutex<Option<Arc<Channel>>>,
     /// How long each step of its start took ([`crate::guests::Process::start_steps`]).
     steps: String,
 }
@@ -554,6 +556,7 @@ impl Waiting {
             pieces: Mutex::new(pieces),
             rested: AtomicU64::new(0),
             rested_files: AtomicU64::new(0),
+            waits: Mutex::default(),
             away: Mutex::default(),
             _left: None,
             _tie: self.tie,
@@ -821,6 +824,42 @@ impl crate::guests::Process for Guest {
 
     fn thread(&self) -> Result<Arc<Channel>> {
         Guest::thread(self)
+    }
+
+    fn waits_on(&self, thread: &Arc<Channel>) -> bool {
+        let mut waits = locked(&self.waits);
+        // One that waited for long is gone, and only its channel is here still.
+        let one = waits.as_ref().is_some_and(|it| !it.closed());
+        if one || thread.closed() || self.control.is_over() {
+            return false;
+        }
+        *waits = Some(thread.clone());
+        true
+    }
+
+    fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
+        let channel = locked(&self.waits).take()?;
+        // It says so as soon as it is done with the thread that ended. `None` when it went, or the process.
+        let said = channel.next()?;
+        let Request::Start { place } = said else {
+            let said = said.told();
+            crate::guests::Process::end(
+                self,
+                &format!("a thread was told to be the next one, and said {said}"),
+            );
+            return None;
+        };
+        // What the last one ran at the end is not the next one's.
+        channel.ran();
+        #[cfg(feature = "settle-dump")]
+        channel.counts_anew();
+        Some((channel, place))
+    }
+
+    fn none_waits(&self) {
+        if let Some((channel, _)) = self.waiting() {
+            channel.reply(Reply::End);
+        }
     }
 
     fn settle(&self) -> bool {

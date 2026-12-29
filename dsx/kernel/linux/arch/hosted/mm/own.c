@@ -64,9 +64,11 @@
 #include <asm/host.h>
 #include <asm/inside.h>
 #include <asm/own.h>
+#include <asm/queue.h>
 #include <asm/records.h>
 #include <asm/refused.h>
 #include <asm/spent.h>
+#include <asm/tlb.h>
 #include <asm/tlbflush.h>
 #include <asm/wraps_call.h>
 
@@ -824,6 +826,93 @@ void clear_user_highpage(struct page *page, unsigned long address)
 		clear_page(page_address(page));
 }
 
+#ifdef HOSTED_CHANGES_INSIDE
+/* Pages of a process's own that lie side by side, each held by nobody: folio_ref_freeze(). */
+struct leaving {
+	struct mm_struct *mm;
+	unsigned long first, pages;
+	bool drained;
+};
+
+/*
+ * The pages go to the kernel's memory by the entries only once the process is to give them back. Nobody takes hold
+ * of one between: a page that is moved, closed away or looked at by its number is held by who does so.
+ */
+static void leaving_end(struct leaving *run)
+{
+	unsigned long pfn, end = run->first + run->pages;
+	bool queued;
+
+	if (!run->pages)
+		return;
+	queued = hosted_queue_drop(run->mm, run->first << PAGE_SHIFT, run->pages);
+	for (pfn = run->first; pfn < end; pfn++) {
+		/* What the entry says of the kernel's memory there stays, as the host leaves it. */
+		if (queued)
+			smp_store_release(&hosted_owner_of(pfn << PAGE_SHIFT)->space, 0);
+		folio_ref_unfreeze(page_folio(pfn_to_page(pfn)), 1);
+	}
+	run->pages = 0;
+}
+
+static bool leaves(struct leaving *run, struct folio *folio)
+{
+	unsigned long at = folio_pfn(folio) << PAGE_SHIFT, space = run->mm->context.space - 1;
+	const struct hosted_owner *owner;
+
+	if (folio_test_large(folio) || at >= hosted_host->memory_size)
+		return false;
+	/* The caller holds the page. */
+	owner = hosted_owner_of(at);
+	if (!owner || !hosted_owner_leaves(owner, space))
+		return false;
+	if (!folio_ref_freeze(folio, 1)) {
+		/* One that came a moment ago is held by the list of new pages of this processor. */
+		if (run->drained || folio_test_lru(folio))
+			return false;
+		run->drained = true;
+		lru_add_drain();
+		if (!folio_ref_freeze(folio, 1))
+			return false;
+	}
+	/* What was seen before may have changed until nobody else could hold it. */
+	if (hosted_owner_leaves(owner, space))
+		return true;
+	folio_ref_unfreeze(folio, 1);
+	return false;
+}
+
+void hosted_pages_leave(struct mmu_gather *tlb)
+{
+	struct leaving run = { .mm = tlb->mm };
+	struct mmu_gather_batch *batch;
+	unsigned int at;
+
+	if (!hosted_is_inside() || tlb->mm != current->mm || !current->thread.door.takes_to)
+		return;
+	for (batch = &tlb->local; batch && batch->nr; batch = batch->next) {
+		for (at = 0; at < batch->nr; at++) {
+			struct encoded_page *one = batch->encoded_pages[at];
+			struct page *page = encoded_page_ptr(one);
+
+			/* Several of a large folio, and how many are in the next word. */
+			if (encoded_page_flags(one) & ENCODED_PAGE_BIT_NR_PAGES_NEXT) {
+				at++;
+				continue;
+			}
+			if (run.pages && page_to_pfn(page) != run.first + run.pages)
+				leaving_end(&run);
+			if (!leaves(&run, page_folio(page)))
+				continue;
+			if (!run.pages)
+				run.first = page_to_pfn(page);
+			run.pages++;
+		}
+	}
+	leaving_end(&run);
+}
+#endif
+
 static void own_page_freed(unsigned long pfn);
 
 void arch_free_page(struct page *page, int order)
@@ -1117,7 +1206,8 @@ void __wrap_folio_add_new_anon_rmap(struct folio *folio, struct vm_area_struct *
  * keeps with it, page after page. Upstream copies each into the new page here, and only then says
  * that the page is a process's (__wrap_folio_add_new_anon_rmap()), so the bytes came out of the
  * process's memory and went back there, and the kernel's page had to be made and given back for
- * them. The host copies such a page from the one to the other while the task is in here.
+ * them. The host copies such a page from the one to the other while the task is in here, and the
+ * kernel has no memory put behind the new one (hosted_page_to_fill()).
  */
 ssize_t __real_mfill_atomic_copy(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 				 unsigned long src_start, unsigned long len, uffd_flags_t flags);
@@ -1171,6 +1261,11 @@ bool hosted_page_fills(const void *to, unsigned long count)
 	/* An interrupt that reads the process's memory meanwhile reads it for itself. */
 	return current->thread.fills_pages && in_task() && count == PAGE_SIZE && PAGE_ALIGNED(to) &&
 	       virt_addr_valid(to) && !folio_test_large(virt_to_folio(to));
+}
+
+void hosted_page_to_fill(void *page)
+{
+	clear_for_one(page);
 }
 
 bool hosted_page_filled(void *to, const void *from)

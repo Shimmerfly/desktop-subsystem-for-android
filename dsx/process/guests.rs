@@ -416,6 +416,20 @@ pub trait Process: Send + Sync + 'static {
     /// [`Request::Start`] on it once it can run, and waits for its registers.
     fn thread(&self) -> std::io::Result<Arc<Channel>>;
 
+    /// Whether the thread on `thread`, which ends now, is to stay and be the next one that the process begins
+    /// ([`Reply::Again`]): to make one costs the host a thread, a channel and a word with the process. The
+    /// kernel's side has what the thread said last. A process has at most one that waits so, whatever came
+    /// of the threads that it had, and one that nobody needs for long goes by itself.
+    fn waits_on(&self, thread: &Arc<Channel>) -> bool;
+
+    /// The thread that waits since [`Process::waits_on`], for the kernel to have as its next one: its channel,
+    /// and where it runs from here on. `None` when none waits.
+    fn waiting(&self) -> Option<(Arc<Channel>, u32)>;
+
+    /// No thread waits any more: the process is to run another program, which none of this one's threads
+    /// takes part in.
+    fn none_waits(&self);
+
     /// Has the process apply every change queued for it, also while its threads' code runs.
     /// `false` when the process is gone, or was told to end ([`Process::is_told_to_end`]).
     fn settle(&self) -> bool;
@@ -1536,13 +1550,14 @@ struct Leaving {
 type Forgets = Box<dyn FnOnce(Option<Request>) + Send>;
 
 /// Tells the thread on `channel` that it ends, which waits, or just said something that nobody took:
-/// `first` has that.
-fn end_told(channel: &Channel, first: Option<Forgets>) {
+/// `first` has that. `stays` says whether the host's thread is to be the process's next one.
+fn end_told(channel: &Channel, first: Option<Forgets>, stays: impl FnOnce() -> bool) {
     let said = channel.next_asked();
     if let Some(first) = first {
         first(said);
     }
-    channel.reply(Reply::End);
+    // What it said is taken by now: whoever has it as the next thread waits for its next word.
+    channel.reply(if stays() { Reply::Again } else { Reply::End });
 }
 
 /// A task of the kernel's that waits for the threads of a process ([`Spaces::wait_space`]).
@@ -1656,7 +1671,10 @@ impl<P: Process> Aways<P> {
     /// The kernel has no use for `thread` any more, which waits for what it is told: it ends now.
     /// `false` when it has not said yet what it was asked for: it ends once it does, or with its
     /// process.
-    fn end(&self, thread: u64, known: &Thread<P>) -> bool {
+    ///
+    /// `stays` says whether the process may keep the host's thread for the next one that it begins
+    /// ([`Process::waits_on`]).
+    fn end(&self, thread: u64, known: &Thread<P>, stays: impl FnOnce() -> bool) -> bool {
         let mut held = locked(&self.held);
         let away = held.threads.remove(&thread);
         let woke = held.look_at_waiters();
@@ -1682,7 +1700,7 @@ impl<P: Process> Aways<P> {
         if silent {
             return false;
         }
-        end_told(&known.channel, first);
+        end_told(&known.channel, first, stays);
         true
     }
 
@@ -1713,7 +1731,7 @@ impl<P: Process> Aways<P> {
             gone
         };
         for leaving in gone {
-            end_told(&leaving.channel, leaving.first);
+            end_told(&leaving.channel, leaving.first, || false);
         }
         let emptied = {
             let mut held = locked(&self.held);
@@ -3822,7 +3840,14 @@ impl<H: Host> Guests<H> {
         if to % PAGE != 0 || from % PAGE != 0 || to >= memory.len() || from >= memory.len() {
             return false;
         }
-        if owners.of(to) != Owner::Kernel || !owners.ready(to) {
+        // A new page has nothing in the kernel's memory, and the kernel has no memory put there for the
+        // copy: it is the process that makes it, or nobody.
+        let new = owners.of(to) == Owner::New;
+        let theirs = matches!(owners.of(from), Owner::Space { space: whose, .. } if whose == space);
+        if new && !(theirs && (H::OWN_COPIES || H::OWN_UNPLACED)) {
+            return false;
+        }
+        if !new && owners.of(to) != Owner::Kernel || !owners.ready(to) {
             return false;
         }
         let Some(its) = self.space(space) else {
@@ -3831,7 +3856,9 @@ impl<H: Host> Guests<H> {
         {
             let mut its = locked(&its);
             if its.guest.is_none() {
-                its.copied.insert(to);
+                if !new {
+                    its.copied.insert(to);
+                }
                 return false;
             }
         }
@@ -4076,6 +4103,11 @@ impl<H: Host> Guests<H> {
     /// process and that it did not have brought.
     fn shut(&self, at: u64, pages: u64, shut: bool) {
         if !cfg!(debug_assertions) {
+            return;
+        }
+        // The kernel's code in a process takes a page back without a word to the host, where each page of a
+        // process's own has its place: nobody would open it again.
+        if shut && self.inside.load(Ordering::Relaxed) && self.places.get().is_none() {
             return;
         }
         if let Some(memory) = self.memory.get() {
@@ -4551,6 +4583,10 @@ impl<H: Host> Space<H> {
     /// this is soon the case again.
     fn own_reachable(&self) -> bool {
         if (self.late.iter()).any(|change| matches!(change, Change::Drop { .. })) {
+            return false;
+        }
+        // The kernel's code gives pages back without this side.
+        if (self.queue.iter()).any(|queue| !queue.drops_applied()) {
             return false;
         }
         match (self.last_drop, &self.queue) {
@@ -6016,6 +6052,9 @@ impl<H: Host> Spaces for Guests<H> {
                 return;
             }
         };
+        // One that waits for this program's next thread would be there beside the new one's only thread. None
+        // comes from here on: the space says that it passes.
+        known.guest.none_waits();
         let renew = Reply::Renew {
             changes_at,
             changes_pages,
@@ -6198,6 +6237,8 @@ impl<H: Host> Spaces for Guests<H> {
         if first.is_some() {
             self.held().knows(&guest);
         }
+        // Where a thread runs that waited to be the next one: it said so already.
+        let mut waited_at = None;
         let channel = match first {
             Some(First::New(channel)) => channel,
             // It said where it runs when the last child began.
@@ -6211,7 +6252,13 @@ impl<H: Host> Spaces for Guests<H> {
             // it first runs it, and those before it may have ended by then.
             None => {
                 locked(&its_space).outlived = true;
-                guest.thread().ok()?
+                match guest.waiting() {
+                    Some((channel, at)) => {
+                        waited_at = Some(at);
+                        channel
+                    }
+                    None => guest.thread().ok()?,
+                }
             }
         };
         // A thread whose code needs pages of the host's starts once it has them
@@ -6237,7 +6284,10 @@ impl<H: Host> Spaces for Guests<H> {
         };
         if self.host.host_thread_pages() == 0 {
             let asked = std::time::Instant::now();
-            made.place = Some(made.starts()?);
+            made.place = Some(match waited_at {
+                Some(at) => at,
+                None => made.starts()?,
+            });
             if let Some(starting) = starts {
                 let now = std::time::Instant::now();
                 lives::started(space, now - starting);
@@ -6274,7 +6324,16 @@ impl<H: Host> Spaces for Guests<H> {
             // It ends by itself.
             known.end = None;
             // Not before the thread is held: whoever holds it asks one that was not let go.
-            if !self.aways.end(thread, &known) {
+            // With the space held: from when it says that its process goes on to another program, none
+            // stays that this one had.
+            let stays = || {
+                self.space(space).is_some_and(|its| {
+                    let its = locked(&its);
+                    let there = its.guest.is_some() && !its.passing;
+                    there && known.guest.waits_on(&known.channel)
+                })
+            };
+            if !self.aways.end(thread, &known, stays) {
                 // It uses its pages until it says something, and nobody waits for that.
                 if let Some(space) = self.space(space) {
                     locked(&space).keeps_thread = true;
@@ -7262,6 +7321,16 @@ mod tests {
             Err(std::io::ErrorKind::Unsupported.into())
         }
 
+        fn waits_on(&self, _thread: &Arc<Channel>) -> bool {
+            false
+        }
+
+        fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
+            None
+        }
+
+        fn none_waits(&self) {}
+
         fn settle(&self) -> bool {
             false
         }
@@ -7969,6 +8038,16 @@ mod tests {
             Err(std::io::ErrorKind::Unsupported.into())
         }
 
+        fn waits_on(&self, _thread: &Arc<Channel>) -> bool {
+            false
+        }
+
+        fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
+            None
+        }
+
+        fn none_waits(&self) {}
+
         fn settle(&self) -> bool {
             *locked(&self.asked) += 1;
             *locked(&self.applies)
@@ -8231,6 +8310,16 @@ mod tests {
         fn thread(&self) -> std::io::Result<Arc<Channel>> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
+
+        fn waits_on(&self, _thread: &Arc<Channel>) -> bool {
+            false
+        }
+
+        fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
+            None
+        }
+
+        fn none_waits(&self) {}
 
         /// Only [`Change::MapOwn`] of a page is queued here: `own` is where the page was.
         fn settle(&self) -> bool {
@@ -9916,6 +10005,16 @@ mod tests {
             Err(std::io::ErrorKind::Unsupported.into())
         }
 
+        fn waits_on(&self, _thread: &Arc<Channel>) -> bool {
+            false
+        }
+
+        fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
+            None
+        }
+
+        fn none_waits(&self) {}
+
         fn settle(&self) -> bool {
             *locked(&self.settled) += 1;
             self.queue.apply(|changes| {
@@ -10152,6 +10251,18 @@ mod tests {
             own: VIEW,
         });
         assert!(!space.own_reachable());
+
+        // The kernel's code in the process's compartment gave one back by itself.
+        space.late.clear();
+        assert!(space.own_reachable());
+        let words = space.memory.address(space.queue_at).cast::<AtomicU64>();
+        // SAFETY: the queue's page is there as long as the space, and is only reached through atomics.
+        let word = |at: usize| unsafe { &*words.add(at) };
+        let before = word(0).fetch_add(1, Ordering::AcqRel) + 1;
+        word(5).store(before, Ordering::Release);
+        assert!(!space.own_reachable(), "that drop is not applied");
+        word(1).store(before, Ordering::Release);
+        assert!(space.own_reachable());
 
         // With no queue, the process has applied nothing.
         let mut gone = self::space(false);

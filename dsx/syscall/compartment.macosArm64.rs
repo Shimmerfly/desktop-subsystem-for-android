@@ -675,6 +675,8 @@ unsafe impl partition::Hypervisor for Vm {
 
     const BOUND: bool = true;
     const FORGETS_FIRST: bool = true;
+    /// The guest's kernel has all of them forget its own mappings at once (`tlbi`).
+    const FORGETS_FOR_ANOTHER: bool = false;
     const GRAIN: u64 = Vm::GRAIN_BYTES as u64;
 
     fn available() -> bool {
@@ -823,6 +825,11 @@ unsafe impl partition::Hypervisor for Vm {
             Run::Trapped(syndrome) => Ran::Left(Left::Trapped { syndrome }),
             Run::Broken(reason) => Ran::Left(Left::Broken { reason }),
         })
+    }
+
+    /// The two kinds of tables have numbers of their own, and to change between them forgets nothing.
+    fn forgets_with_tables(&self, _index: u32) -> bool {
+        false
     }
 
     /// The broadcast `tlbi` of the fixed pages has every processor of the machine forget.

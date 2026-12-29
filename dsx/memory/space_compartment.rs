@@ -100,8 +100,6 @@ pub struct AddressSpace {
     runs: Runs,
     // The views of files that pages are attached from, each with how many.
     views: BTreeMap<ViewKey, (View, u64)>,
-    // Pages of the process's own went and no thread was told yet to forget where they were.
-    dropped: bool,
     // What was attached went, or may be written no more, and no thread was told yet either.
     left: bool,
     // The host had no memory for a page of the process's own, which was left out.
@@ -166,7 +164,6 @@ impl AddressSpace {
             own,
             runs: Runs::default(),
             views: BTreeMap::new(),
-            dropped: false,
             left: false,
             refused: false,
             copied: None,
@@ -496,7 +493,17 @@ impl AddressSpace {
                 Change::Give { .. } | Change::Take { .. } => self.pool.inside_len(),
                 _ => self.pool.len(),
             });
-            if !matches!(change, Change::Drop { .. }) {
+            // The place of one that went may be used again by these alone. Past all others the pages wait, so
+            // that the threads are told once for all that a call took away.
+            if matches!(
+                change,
+                Change::MapOwn { .. }
+                    | Change::Noted { .. }
+                    | Change::Whole { .. }
+                    | Change::Bring { .. }
+                    | Change::Home { .. }
+                    | Change::Copy { .. }
+            ) {
                 self.drop_own(to, &mut gone)?;
             }
             match change {
@@ -637,7 +644,6 @@ impl AddressSpace {
             }
         }
         self.drop_own(to, &mut gone)?;
-        self.dropped = false;
         self.left = false;
         let refused = self.refused;
         to.settle_after(&|| {
@@ -650,9 +656,16 @@ impl AddressSpace {
     /// Gives the host back the process's own pages at `gone`, each run by where it begins and
     /// ends, and empties the list. The kernel frees a program's memory page by page, and one call
     /// to the host takes as long for all the pages that lie side by side as for one.
+    ///
+    /// No thread knows the way to any of them when this returns, so their places may be used again at once.
     fn drop_own<T: Attach>(&mut self, to: &T, gone: &mut Vec<(u64, u64)>) -> Result<(), T::Error> {
         // A page may be one the kernel put there and never mapped: a copy for this process that
         // turned out not to be needed. With no places made yet, nobody put one there.
+        if self.left && !gone.is_empty() {
+            // What led to them may have gone just before. A thread that still knows the way may touch one until
+            // it has forgotten, and is not to find it without memory.
+            self.settle(to)?;
+        }
         if let (Some(own), false) = (&self.own, gone.is_empty()) {
             gone.sort_unstable();
             gone.dedup_by(|next, before| {
@@ -665,7 +678,6 @@ impl AddressSpace {
             for &(at, end) in gone.iter() {
                 to.host(Step::Drop, || own.drop_pages(at, end - at))?;
             }
-            self.dropped = true;
         }
         gone.clear();
         Ok(())
@@ -673,7 +685,6 @@ impl AddressSpace {
 
     /// Has every thread of the process forget what was taken away.
     fn settle<T: Attach>(&mut self, to: &T) -> Result<(), T::Error> {
-        self.dropped = false;
         self.left = false;
         to.settle()
     }
@@ -684,7 +695,7 @@ impl AddressSpace {
     fn copy<T: Attach>(&mut self, to: &T, at: u64, from: u64) -> Result<(), T::Error> {
         // A thread that still knew the way to a page that was at this place before would write into
         // the copy, and one that could still write to the page that is copied would tear it.
-        if self.dropped || self.left {
+        if self.left {
             self.settle(to)?;
         }
         let own = self.own_pages()?;
@@ -765,7 +776,6 @@ impl AddressSpace {
                 }
             }
             to.host(Step::Drop, || own.drop_pages(place, len))?;
-            self.dropped = true;
             // The copy made this process hold the pool's pages. It holds those it attaches.
             to.host(Step::LetGo, || self.pool.let_go(at, len));
         }
@@ -853,11 +863,8 @@ impl AddressSpace {
             match run.from {
                 Source::Pool => {}
                 Source::Own => {
-                    // A page may be there again at a place where one went. A thread that still
-                    // knew the way to that one would reach this one by it.
-                    if self.dropped {
-                        self.settle(to)?;
-                    }
+                    // A page may be there again at a place where one went: every thread forgot the
+                    // way to that one before it went ([`AddressSpace::drop_own`]).
                     let there = self.copied.take() == Some(run.at) && run.pages == 1;
                     let own = self.own_pages()?;
                     let made = match there {
@@ -938,10 +945,6 @@ impl AddressSpace {
         let there = |(_, run): &(u64, Run)| run.from == Source::Own && run.at == at;
         if !self.attached(guest, 1).first().is_some_and(there) {
             return Ok(());
-        }
-        // As for any page that comes to be there ([`AddressSpace::put`]).
-        if self.dropped {
-            self.settle(to)?;
         }
         let first = at - at % WHOLE;
         let len = WHOLE.min(self.pool.len() - first);
