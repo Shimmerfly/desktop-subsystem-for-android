@@ -2625,7 +2625,8 @@ jobs:
           bash ../.github/scripts/kernel/spawns.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/spawns.txt" ../.github/scripts/kernel/timed.sh 600 target/debug/dsx-process-kernel.exe
 
   # Whether a write of a guest process's is lost when the kernel's process gave the page back before and memory is
-  # really short. It says what it finds, and fails only when it cannot be run.
+  # really short. All cases go once with memory to spare before that: whether the program itself works. It says what
+  # it finds with memory short, and fails only when it cannot be run.
   windows-lost:
     name: Look for writes that are lost when memory is short (windows, x64, computer ${{ matrix.computer }})
     if: ${{ inputs.shortage_only }}
@@ -2659,11 +2660,17 @@ jobs:
             core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
             core-kernel-cargo-windows-${{ runner.os }}-
 
+      - name: Go through all cases once with memory to spare
+        timeout-minutes: 15
+        working-directory: dsx
+        run: |
+          cargo build -q --release -p dsx-syscall --example lost
+          timeout 300 target/release/examples/lost.exe try
+
       - name: See whether what is written after a page was given back stays
         timeout-minutes: 30
         working-directory: dsx
         run: |
-          cargo build -q --release -p dsx-syscall --example lost
           status=0
           timeout 1500 target/release/examples/lost.exe fill > "$RUNNER_TEMP/lost.txt" 2>&1 || status=$?
           echo "it ended with $status" >> "$RUNNER_TEMP/lost.txt"

@@ -7,10 +7,16 @@
 //! ([`Pool::for_kernel_with_window`]) in this process, the same pieces given to a second one, and there a partition
 //! whose processor reads and writes the pages with no exit between.
 //!
+//!   lost try
 //!   lost fill [<MiB to leave free>] [must]
 //!
-//! It fills the computer's memory five times: this is for a disposable computer that nobody uses. With `must` a lost
-//! write makes it fail, and so does a run in which no page left memory, which says nothing.
+//! `try` goes through all cases once and fills nothing, which takes some seconds: whether this program itself works.
+//! With memory to spare every page reads as written last, and it fails where one does not. `fill` fills the
+//! computer's memory five times: this is for a disposable computer that nobody uses. With `must` a lost write makes
+//! it fail, and so does a run in which no page left memory, which says nothing.
+//!
+//! What goes wrong with the program itself ends both processes, with the case, the last line that the second one was
+//! told and what became of it.
 //!
 //! Each page has a value of its own, in its first, its middle and its last word, that says when it was written: before
 //! the pages were put away the first time (`put away earlier`), before they were given back (`as given back`), and
@@ -28,12 +34,16 @@ fn main() {
     let word = words.next();
     match word.as_deref() {
         Some("guest") => guest::main(words.map(|it| it.parse().expect("a number")).collect()),
+        Some("try") => kernel::tries(),
         Some("fill") => {
             let words: Vec<String> = words.collect();
             let leave = words.iter().find_map(|it| it.parse().ok()).unwrap_or(256);
             kernel::main(leave << 20, words.iter().any(|it| it == "must"));
         }
-        _ => println!("for a computer that nobody uses, whose memory it fills: lost fill [<MiB to leave free>] [must]"),
+        _ => {
+            println!("lost try");
+            println!("for a computer that nobody uses, whose memory it fills: lost fill [<MiB to leave free>] [must]");
+        }
     }
 }
 
@@ -67,15 +77,24 @@ mod both {
     pub const WAITING: u64 = 0x2B;
     pub const LAST: u64 = 0x39;
     pub const READS: u64 = 0x5E;
+
+    /// What a line of the guest's process begins with that answers what it was told, and one that says why the
+    /// processor left the partition. The processor runs while the process does other things.
+    pub const DID: &str = "did: ";
+    pub const RAN: &str = "ran: ";
 }
 
-/// The process that has the partition. It does what it is told line by line, and says of each what became of it.
+/// The process that has the partition. It does what it is told line by line, and says of each what became of it. The
+/// processor runs on a thread of its own, so the process does the rest meanwhile, as pieces come and go while a
+/// guest's code runs. It ends with its input, whatever the processor does.
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod guest {
     use super::both::*;
     use dsx_memory::{Pool, PAGE, VIEW};
+    use std::collections::BTreeSet;
     use std::io::BufRead;
     use std::ptr::null;
+    use std::sync::mpsc::{channel, Sender};
     use windows_sys::Win32::System::Hypervisor::*;
     use windows_sys::Win32::System::Memory::{
         VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE,
@@ -118,9 +137,56 @@ mod guest {
         assert!(result >= 0, "{what}: {result:#x}");
     }
 
+    /// What the processor is to do: where it begins, and the numbers [`run`] takes.
+    type Runs = (u64, [u64; 5]);
+
+    struct Partition {
+        made: WHV_PARTITION_HANDLE,
+        /// The host took the addresses of all that the kernel has at once.
+        whole: bool,
+        processor: Sender<Runs>,
+    }
+
+    impl Partition {
+        fn new(pool: &Pool, given: &BTreeSet<u64>) -> Self {
+            let (made, whole) = partition(pool);
+            let (processor, runs) = channel::<Runs>();
+            std::thread::spawn(move || {
+                for (ip, numbers) in runs {
+                    println!("{RAN}{}", run(made, ip, numbers));
+                }
+            });
+            let partition = Self {
+                made,
+                whole,
+                processor,
+            };
+            given.iter().for_each(|&at| partition.given(pool, at));
+            partition
+        }
+
+        /// Attaches a piece that the process was given, where the addresses are not attached already.
+        fn given(&self, pool: &Pool, at: u64) {
+            if !self.whole {
+                let piece = pool.address(at).cast();
+                // SAFETY: the piece is there until it is taken, and is detached before.
+                let done = unsafe { WHvMapGpaRange(self.made, piece, MEMORY_AT + at, VIEW, ALL) };
+                check("attach a piece", done);
+            }
+        }
+
+        fn taken(&self, at: u64) {
+            if !self.whole {
+                // SAFETY: only the partition loses the piece.
+                let done = unsafe { WHvUnmapGpaRange(self.made, MEMORY_AT + at, VIEW) };
+                check("detach a piece", done);
+            }
+        }
+    }
+
     /// The partition, with the addresses of all that the kernel has attached at once, as a compartment has the
-    /// kernel's memory: pieces come and go under them.
-    fn partition(pool: &Pool) -> WHV_PARTITION_HANDLE {
+    /// kernel's memory: pieces come and go under them. Or says that the host did not take them so.
+    fn partition(pool: &Pool) -> (WHV_PARTITION_HANDLE, bool) {
         // SAFETY: each call has what it is documented to take. The pool and the code stay until the process ends.
         unsafe {
             let mut made = 0;
@@ -146,12 +212,12 @@ mod guest {
             std::ptr::copy_nonoverlapping(CODE.as_ptr(), code.cast(), CODE.len());
             check("code", WHvMapGpaRange(made, code, CODE_AT, PAGE, ALL));
             let base = pool.address(0).cast();
-            check(
-                "attach",
-                WHvMapGpaRange(made, base, MEMORY_AT, pool.inside_len(), ALL),
-            );
+            let done = WHvMapGpaRange(made, base, MEMORY_AT, pool.inside_len(), ALL);
+            if done < 0 {
+                eprintln!("the host refused the addresses of all pieces at once ({done:#x}): each is attached by itself");
+            }
             check("processor", WHvCreateVirtualProcessor(made, 0, 0));
-            made
+            (made, done >= 0)
         }
     }
 
@@ -201,7 +267,7 @@ mod guest {
             word(busy),
         ]);
         // SAFETY: as in `partition`, and the processor runs nowhere else.
-        let reason = unsafe {
+        let exit = unsafe {
             let count = names.len() as u32;
             check(
                 "set",
@@ -219,11 +285,17 @@ mod guest {
                 "run",
                 WHvRunVirtualProcessor(partition, 0, (&raw mut exit).cast(), len),
             );
-            exit.ExitReason
+            exit
         };
-        match reason {
+        let rip = exit.VpContext.Rip;
+        match exit.ExitReason {
             reason if reason == WHvRunVpExitReasonX64Halt => "halted".into(),
-            reason => format!("left for reason {reason:#x}"),
+            reason if reason == WHvRunVpExitReasonMemoryAccess => {
+                // SAFETY: what the structure holds for this reason.
+                let at = unsafe { exit.Anonymous.MemoryAccess.Gpa };
+                format!("left at {rip:#x} for the memory at {at:#x}")
+            }
+            reason => format!("left at {rip:#x} for reason {reason:#x}"),
         }
     }
 
@@ -258,29 +330,54 @@ mod guest {
         let [len, all] = lens[..] else {
             panic!("how long the pool is, and all that is behind it")
         };
+        // Also a thread that is not the first ends the process, and with it what the other one waits for.
+        let says = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |why| {
+            says(why);
+            std::process::exit(101);
+        }));
         let pool = Pool::open_with_window(len, all).expect("addresses for the pool");
-        let mut made = None;
-        println!("{}", pool.address(0) as u64);
+        let mut made: Option<Partition> = None;
+        let mut given = BTreeSet::new();
+        println!("{DID}{}", pool.address(0) as u64);
         for line in std::io::stdin().lock().lines() {
             let line = line.expect("a line");
             let mut words = line.split(' ');
             let what = words.next().unwrap_or_default();
             let numbers: Vec<u64> = words.map(|it| it.parse().expect("a number")).collect();
             let said = match (what, &numbers[..]) {
-                // SAFETY: the handle was made for this view alone.
-                ("give", &[at, handle]) => unsafe { pool.give(at, handle as usize) }
-                    .map_or_else(|why| why.to_string(), |()| "given".into()),
-                ("take", &[at]) => pool
-                    .take(at)
-                    .map_or_else(|why| why.to_string(), |()| "taken".into()),
-                ("up", &[at, len]) => {
-                    takes_up(*made.get_or_insert_with(|| partition(&pool)), at, len)
+                ("give", &[at, handle]) => {
+                    // SAFETY: the handle was made for this view alone.
+                    match unsafe { pool.give(at, handle as usize) } {
+                        Ok(()) => {
+                            given.insert(at);
+                            if let Some(made) = &made {
+                                made.given(&pool, at);
+                            }
+                            "given".into()
+                        }
+                        Err(why) => why.to_string(),
+                    }
                 }
-                ("run", &[ip, at, len, first, last, busy]) => run(
-                    *made.get_or_insert_with(|| partition(&pool)),
-                    ip,
-                    [at, len, first, last, busy],
-                ),
+                ("take", &[at]) => {
+                    given.remove(&at);
+                    if let Some(made) = &made {
+                        made.taken(at);
+                    }
+                    pool.take(at)
+                        .map_or_else(|why| why.to_string(), |()| "taken".into())
+                }
+                ("up", &[at, len]) => {
+                    let made = made.get_or_insert_with(|| Partition::new(&pool, &given));
+                    takes_up(made.made, at, len)
+                }
+                ("run", &[ip, at, len, first, last, busy]) => {
+                    let made = made.get_or_insert_with(|| Partition::new(&pool, &given));
+                    let runs = (ip, [at, len, first, last, busy]);
+                    made.processor.send(runs).expect("the processor's thread");
+                    // The thread answers.
+                    continue;
+                }
                 ("write", &[at, len, value]) => {
                     debug_assert!(at % VIEW == 0);
                     for page in 0..len / PAGE {
@@ -293,8 +390,10 @@ mod guest {
                 }
                 _ => panic!("{line}"),
             };
-            println!("{said}");
+            println!("{DID}{said}");
         }
+        // The one that told it things is gone. The processor may still run.
+        std::process::exit(0);
     }
 }
 
@@ -318,7 +417,10 @@ mod kernel {
     use dsx_memory::{Pool, Window, PAGE, VIEW};
     use std::io::{BufRead, BufReader, Write};
     use std::os::windows::io::AsRawHandle;
-    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+    use std::process::{Child, ChildStdin, Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError};
+    use std::sync::Mutex;
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
     use windows_sys::Win32::System::Memory::{
@@ -328,7 +430,9 @@ mod kernel {
     use windows_sys::Win32::System::ProcessStatus::{
         K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
     };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetExitCodeProcess, TerminateProcess, WaitForSingleObject,
+    };
 
     /// Pages of each case.
     const PAGES: u64 = 2048;
@@ -337,6 +441,46 @@ mod kernel {
     const CASES_AT: u64 = 2 * VIEW;
     /// One page of so many is read at once after the last write.
     const LOOKED_AT: u64 = 8;
+
+    /// How long the guest's process and its processor may take for one thing.
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    /// What is being done, the last line that the guest's process was told, and the handle of that process: what is
+    /// said when something goes wrong.
+    static NOW: Mutex<String> = Mutex::new(String::new());
+    static TOLD: Mutex<String> = Mutex::new(String::new());
+    static GUEST: AtomicUsize = AtomicUsize::new(0);
+
+    fn set(what: &Mutex<String>, to: String) {
+        *what.lock().unwrap_or_else(|held| held.into_inner()) = to;
+    }
+
+    /// Has a panic say where it was and what became of the guest's process, and end both processes.
+    fn ends_both() {
+        let says = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |why| {
+            says(why);
+            let text = |of: &Mutex<String>| of.try_lock().map(|it| it.clone()).unwrap_or_default();
+            eprintln!("it was at: {}", text(&NOW));
+            eprintln!("the guest's process was told last: {}", text(&TOLD));
+            let guest = GUEST.load(Ordering::Relaxed) as HANDLE;
+            if !guest.is_null() {
+                // SAFETY: the handle of a process this one started, open until the number above is 0 again.
+                unsafe {
+                    // One that is ending has closed its output a little before.
+                    if WaitForSingleObject(guest, 2000) == 0 {
+                        let mut code = 0;
+                        GetExitCodeProcess(guest, &mut code);
+                        eprintln!("the guest's process ended with {code:#x}");
+                    } else {
+                        eprintln!("the guest's process is still there, and is ended now");
+                        TerminateProcess(guest, 1);
+                    }
+                }
+            }
+            std::process::exit(101);
+        }));
+    }
 
     /// Whose the pages are, and how their memory goes back.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -490,7 +634,12 @@ mod kernel {
     struct Guest {
         child: Child,
         to: ChildStdin,
-        from: BufReader<ChildStdout>,
+        /// Its answers to what it was told.
+        did: Receiver<String>,
+        /// Why its processor left, each time it did.
+        ran: Receiver<String>,
+        /// One of those that came before it was asked for.
+        early: Option<String>,
         /// Where the pool begins in it.
         base: u64,
     }
@@ -505,11 +654,25 @@ mod kernel {
                 .spawn()
                 .expect("a second process");
             let to = child.stdin.take().expect("it is piped");
+            GUEST.store(child.as_raw_handle() as usize, Ordering::Relaxed);
             let from = BufReader::new(child.stdout.take().expect("it is piped"));
+            let ((does, did), (runs, ran)) = (channel(), channel());
+            // It ends with the other process's output, and nobody hears any more then.
+            std::thread::spawn(move || {
+                for line in from.lines().map_while(Result::ok) {
+                    let _ = match (line.strip_prefix(DID), line.strip_prefix(RAN)) {
+                        (Some(said), _) => does.send(said.to_string()),
+                        (_, Some(said)) => runs.send(said.to_string()),
+                        _ => does.send(line),
+                    };
+                }
+            });
             let mut guest = Self {
                 child,
                 to,
-                from,
+                did,
+                ran,
+                early: None,
                 base: 0,
             };
             guest.base = guest.hears().parse().expect("where its pool begins");
@@ -517,14 +680,28 @@ mod kernel {
         }
 
         fn tell(&mut self, line: &str) {
+            set(&TOLD, line.into());
             writeln!(self.to, "{line}").expect("the guest's process is there");
         }
 
-        fn hears(&mut self) -> String {
-            let mut line = String::new();
-            self.from.read_line(&mut line).expect("a line");
-            assert!(!line.is_empty(), "the guest's process ended");
-            line.trim_end().into()
+        fn heard(from: &Receiver<String>, what: &str) -> String {
+            match from.recv_timeout(LIMIT) {
+                Ok(said) => said,
+                Err(RecvTimeoutError::Timeout) => panic!("{what} did not come in {LIMIT:?}"),
+                Err(RecvTimeoutError::Disconnected) => panic!("the guest's process ended"),
+            }
+        }
+
+        /// The answer to what it was told.
+        fn hears(&self) -> String {
+            Self::heard(&self.did, "an answer of the guest's process")
+        }
+
+        /// Waits until its processor leaves the partition, which it does only to halt.
+        fn has_halted(&mut self) {
+            let said = (self.early.take())
+                .unwrap_or_else(|| Self::heard(&self.ran, "the end of the processor's run"));
+            assert_eq!(said, "halted", "what the processor did");
         }
 
         fn ask(&mut self, line: &str, right: &str) {
@@ -568,6 +745,7 @@ mod kernel {
 
     impl Drop for Guest {
         fn drop(&mut self) {
+            GUEST.store(0, Ordering::Relaxed);
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
@@ -692,21 +870,25 @@ mod kernel {
             ));
         }
 
-        fn has_written(&self) {
+        fn has_written(&mut self) {
             let since = Instant::now();
             // SAFETY: as above.
-            while unsafe { self.control(0).read_volatile() } == 0 {
+            let written = |round: &Self| unsafe { round.control(0).read_volatile() } != 0;
+            while !written(self) {
+                match self.guest.ran.try_recv() {
+                    Ok(said) => {
+                        assert!(written(self), "the processor {said} before it had written");
+                        self.guest.early = Some(said);
+                    }
+                    Err(TryRecvError::Disconnected) => panic!("the guest's process ended"),
+                    Err(TryRecvError::Empty) => {}
+                }
                 assert!(
-                    since.elapsed() < Duration::from_secs(60),
+                    since.elapsed() < LIMIT,
                     "the processor did not get through its pages"
                 );
                 std::thread::yield_now();
             }
-        }
-
-        fn has_halted(&mut self) {
-            let said = self.guest.hears();
-            assert_eq!(said, "halted");
         }
 
         /// Writes the pages of the case, as the ones whose memory is put away before anything else.
@@ -718,7 +900,7 @@ mod kernel {
             if before != By::Kernel {
                 self.release(HALT);
                 self.begins(number, FIRST, 1, false);
-                self.has_halted();
+                self.guest.has_halted();
             }
         }
 
@@ -753,11 +935,14 @@ mod kernel {
         }
 
         /// The pages of the case are written, go, and are written again. Says how many of those that are looked at
-        /// at once are not as written.
-        fn goes(&mut self, number: usize) -> usize {
+        /// at once are not as written. With `looks` this process reads them before they go too, which it otherwise
+        /// leaves alone: they are as written then, or this program does not work.
+        fn goes(&mut self, number: usize, looks: bool) -> usize {
             let (_, goes, before, after, with) = CASES[number];
             let at = self.at(number);
             let runs = before != By::Kernel || after != By::Kernel;
+            let step = |what: &str| set(&NOW, format!("{}: {what}", CASES[number].0));
+            step("written before its memory goes");
             if before != By::Guest {
                 self.write(number, 2);
             }
@@ -776,9 +961,14 @@ mod kernel {
                     }
                 }
                 if with == With::Halted {
-                    self.has_halted();
+                    self.guest.has_halted();
                 }
             }
+            if looks {
+                let found = self.finds(number, 1);
+                assert_eq!(found[2], PAGES as usize, "pages as given back: {found:?}");
+            }
+            step("its memory goes");
             if with == With::TakenAway {
                 self.guest.take(at, LEN);
             }
@@ -805,34 +995,40 @@ mod kernel {
                 }
                 _ => {}
             }
+            step("written for the last time");
             match after {
                 By::Guest if with == With::Halted => {
                     self.release(WRITE);
                     self.begins(number, LAST, 2, false);
-                    self.has_halted();
+                    self.guest.has_halted();
                 }
                 By::Guest => {
                     self.release(WRITE);
-                    self.has_halted();
+                    self.guest.has_halted();
                 }
                 By::Process => {
                     self.release(HALT);
-                    self.has_halted();
+                    self.guest.has_halted();
                     (self.guest).ask(&format!("write {at} {LEN} {}", value(3, number)), "written");
                 }
                 By::Kernel | By::Both => {
                     self.write(number, 3);
                     if runs {
                         self.release(HALT);
-                        self.has_halted();
+                        self.guest.has_halted();
                     }
                 }
             }
+            (PAGES / LOOKED_AT) as usize - self.finds(number, LOOKED_AT)[0]
+        }
+
+        /// What this process finds in one of so many pages of the case.
+        fn finds(&self, number: usize, one_of: u64) -> Found {
             let mut found = Found::default();
-            for page in (0..PAGES).step_by(LOOKED_AT as usize) {
+            for page in (0..PAGES).step_by(one_of as usize) {
                 sort(&mut found, number, page, &self.words(number, page));
             }
-            (PAGES / LOOKED_AT) as usize - found[0]
+            found
         }
 
         fn words(&self, number: usize, page: u64) -> [u32; 3] {
@@ -847,8 +1043,12 @@ mod kernel {
 
         /// What the processor finds in the pages of the case.
         fn guest_finds(&mut self, number: usize) -> Found {
+            set(
+                &NOW,
+                format!("{}: the guest's code reads it", CASES[number].0),
+            );
             self.begins(number, READS, 0, false);
-            self.has_halted();
+            self.guest.has_halted();
             let mut found = Found::default();
             for page in 0..PAGES {
                 // SAFETY: the processor wrote a word for each page there, and halted.
@@ -910,6 +1110,18 @@ mod kernel {
         format!("{last} as written last, {zeros} zeros, {back} as given back, {earlier} put away earlier, {else_} something else")
     }
 
+    /// Says which case begins, so that the last one said is the one something went wrong in.
+    fn begins(what: &str, number: usize) {
+        println!(
+            "{what} {} of {}: {}",
+            number + 1,
+            CASES.len(),
+            CASES[number].0
+        );
+        set(&NOW, format!("{what} {}", CASES[number].0));
+        let _ = std::io::stdout().flush();
+    }
+
     /// With `stores` each page is in the paging file already as it is written and goes. With `asked` the processes'
     /// working sets are emptied, and otherwise Windows takes from them what it wants.
     fn round(leave: u64, stores: bool, asked: bool) -> (usize, usize) {
@@ -924,26 +1136,30 @@ mod kernel {
         );
         let mut round = Round::new();
         if stores {
-            (0..CASES.len()).for_each(|number| round.stores(number));
+            for number in 0..CASES.len() {
+                begins("puts away", number);
+                round.stores(number);
+            }
+            set(&NOW, "other memory takes the place of the pages".into());
             round.leaves(leave, true);
         }
         let mut at_once = Vec::new();
         for number in 0..CASES.len() {
-            at_once.push(round.goes(number));
+            begins("does", number);
+            at_once.push(round.goes(number, false));
         }
+        set(&NOW, "other memory takes the place of the pages".into());
         // SAFETY: only the working set is emptied.
         unsafe { SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0) };
         let most = in_memory(round.view(0), PAGES as usize);
         round.leaves(leave, asked);
         let (mut lost, mut left) = (0, 0);
         for (number, case) in CASES.iter().enumerate() {
+            begins("looks at", number);
             let places = round.places(number);
             let took = touches(round.view(number), PAGES as usize);
             let away = took.iter().filter(|&&took| took > most).count();
-            let mut kernel = Found::default();
-            (0..PAGES).for_each(|page| {
-                sort(&mut kernel, number, page, &round.words(number, page));
-            });
+            let kernel = round.finds(number, 1);
             let guest = (case.1 != Goes::Private).then(|| round.guest_finds(number));
             let bad = PAGES as usize - kernel[0].min(guest.map_or(kernel[0], |guest| guest[0]));
             lost += bad.max(at_once[number]);
@@ -963,11 +1179,60 @@ mod kernel {
         (lost, left)
     }
 
-    pub fn main(leave: u64, must: bool) {
+    fn says_processor() {
         println!(
             "processor: {}",
             std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default()
         );
+    }
+
+    /// Every case once, with memory to spare.
+    pub fn tries() {
+        ends_both();
+        says_processor();
+        let since = Instant::now();
+        set(&NOW, "both processes begin".into());
+        let mut round = Round::new();
+        let all = [PAGES as usize, 0, 0, 0, 0];
+        let mut wrong = 0;
+        for (number, case) in CASES.iter().enumerate() {
+            begins("tries", number);
+            round.stores(number);
+            let at_once = round.goes(number, true);
+            let kernel = round.finds(number, 1);
+            let guest = match case.1 {
+                Goes::Private => all,
+                _ => round.guest_finds(number),
+            };
+            if at_once == 0 && kernel == all && guest == all {
+                println!("    as written last");
+                continue;
+            }
+            wrong += 1;
+            println!(
+                "    WRONG\n    the kernel's process: {}\n    the guest's code: {}\n    at once after the last \
+                 write {at_once} of {} were not as written",
+                said(kernel),
+                said(guest),
+                PAGES / LOOKED_AT
+            );
+        }
+        set(&NOW, "both processes end".into());
+        drop(round);
+        println!(
+            "{wrong} of {} cases were wrong, in {:.1} s{}",
+            CASES.len(),
+            since.elapsed().as_secs_f32(),
+            if wrong == 0 { ": the probe works" } else { "" }
+        );
+        if wrong > 0 {
+            std::process::exit(1);
+        }
+    }
+
+    pub fn main(leave: u64, must: bool) {
+        ends_both();
+        says_processor();
         let (mut lost, mut left) = (0, 0);
         for (stores, asked) in [(false, true), (true, true), (true, false)] {
             let (its, went) = round(leave, stores, asked);
