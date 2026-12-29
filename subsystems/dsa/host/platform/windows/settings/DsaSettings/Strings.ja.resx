@@ -2861,6 +2861,9 @@ DSA は Widevine を同梱も再配布もしません。</value>
   <data name="AltStore_UserApp" xml:space="preserve">
     <value>アプリとしてインストール済み、バージョン {0}。もう一度インストールすると Android の一部になります。データは残ります。</value>
   </data>
+  <data name="AltStore_Updated" xml:space="preserve">
+    <value>最終更新: {0}</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>ダウンロードしてインストールしています…</value>
   </data>

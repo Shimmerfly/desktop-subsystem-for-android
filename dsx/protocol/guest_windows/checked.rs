@@ -63,6 +63,9 @@ pub fn news(body: &Body) -> Result<(), String> {
                 if let Some(beside) = &popup.beside {
                     place(beside, "what a popup is beside")?;
                 }
+                if let Some(body) = &popup.body {
+                    place(body, "a popup in its picture")?;
+                }
             }
             Ok(())
         }
@@ -264,6 +267,14 @@ mod tests {
             window(|told, _| told.parent_id = 7),
             window(|told, _| told.parent_id = -1),
             window(|told, _| told.popup = Some(Popup::default().into())),
+            window(|told, _| {
+                told.parent_id = 3;
+                let inside_out = Popup {
+                    body: Some(rect(10, 0, 0, 1)),
+                    ..Popup::default()
+                };
+                told.popup = Some(inside_out.into());
+            }),
             window(|told, _| {
                 told.parent_id = 3;
                 let far = Popup {

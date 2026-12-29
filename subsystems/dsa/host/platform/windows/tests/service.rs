@@ -395,6 +395,7 @@ fn fr14_a_new_image_that_does_not_boot_is_undone_by_the_service() {
         boot_timeout: Duration::from_secs(10),
         trial_running: Arc::new(AtomicBool::new(false)),
         check_now: Default::default(),
+        turns: Default::default(),
     };
     let sid = current_user_sid().unwrap();
     // The copies of the system disk the kernel boots from, made as the service makes them.

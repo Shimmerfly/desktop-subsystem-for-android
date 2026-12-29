@@ -136,6 +136,22 @@ public class AltStoresViewModelTests
     }
 
     [Fact]
+    public async Task Fr43_microg_says_its_version_and_when_it_was_last_updated()
+    {
+        static string Microg(string updated) => Stores(false,
+            "\"installed\":true,\"version\":\"0.3.20\",\"updated_unix_ms\":" + updated + ",\"blocked_by\":null");
+        var cli = Cli().Answer("stores status --json", Microg("1798600000000"));
+        var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
+        await vm.LoadAsync();
+        Assert.Equal("AltStore_InstalledVersion\nAltStore_Updated", vm.Foundations[0].Status);
+        // One from before this was recorded says its version alone.
+        cli.Answer("stores status --json", Microg("0"));
+        vm = new SettingsViewModel(new DsaService(cli), new KeyText());
+        await vm.LoadAsync();
+        Assert.Equal("AltStore_InstalledVersion", vm.Foundations[0].Status);
+    }
+
+    [Fact]
     public async Task Fr43_microg_waits_for_a_restart_and_is_removed_from_its_row()
     {
         static string Microg(string fields) => Stores(false, fields + ",\"blocked_by\":null");
@@ -168,7 +184,7 @@ public class AltStoresViewModelTests
 
     private static readonly string[] Keys =
     {
-        "Foundation_Header", "Foundation_Description", "MicrogRemoveCard.Header", "MicrogRemoveConfirm.Title",
+        "Foundation_Header", "Foundation_Description", "AltStore_Updated", "MicrogRemoveCard.Header", "MicrogRemoveConfirm.Title",
         "MicrogRemoveConfirm.Body", "MicrogRemoveConfirm.AppBody",
         "AltStoresHeader.Text", "AltStoresCard.Description", "AltStore_NotInstalled", "AltStore_Installed",
         "AltStore_InstalledVersion", "AltStore_Installing", "AltStore_Failed", "AltStoreInstallButton.Content",

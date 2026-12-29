@@ -1986,6 +1986,9 @@ msgstr "インストール済み、バージョン {0}。適用するには Andr
 msgid "Removed. Restart Android to apply this."
 msgstr "削除済み。適用するには Android を再起動してください。"
 
+msgid "Last updated: {0}"
+msgstr "最終更新: {0}"
+
 msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
 msgstr "アプリとしてインストール済み、バージョン {0}。もう一度インストールすると Android の一部になります。データは残ります。"
 
