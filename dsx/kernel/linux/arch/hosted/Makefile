@@ -219,6 +219,16 @@ ifeq ($(CONFIG_DRM)$(CONFIG_TRACING),yy)
 LDFLAGS_vmlinux += --wrap=drm_trace_init --wrap=param_ops_ulong
 endif
 
+# A rule of the audit and the name of a label are each one security module's, where two that have labels
+# are at work, in security/labels.c.
+ifdef CONFIG_HOSTED_SELINUX_AND_APPARMOR
+LDFLAGS_vmlinux += --wrap=security_secctx_to_secid
+ifdef CONFIG_AUDIT
+LDFLAGS_vmlinux += --wrap=security_audit_rule_init --wrap=security_audit_rule_match \
+		   --wrap=security_audit_rule_free
+endif
+endif
+
 # The memory programs are told of is the host's, which counts the memory of every guest process:
 # who asks how much there is and how much is free gets the host's figures, in mm/pressure.c.
 LDFLAGS_vmlinux += --wrap=si_meminfo --wrap=si_mem_available

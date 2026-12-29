@@ -308,6 +308,16 @@ config HOSTED_SU_GUARD
 	  drives it through /sys/kernel/security/dsa_su/control. CONFIG_LSM has to name it,
 	  before selinux, so that what is hidden is missing and not refused.
 
+config HOSTED_SELINUX_AND_APPARMOR
+	bool "Have SELinux and AppArmor at work together"
+	depends on SECURITY_SELINUX && SECURITY_APPARMOR
+	help
+	  Linux starts one of the two and leaves the other out. With this both start when CONFIG_LSM
+	  (or lsm=) names both, and a call is allowed only when both allow it. For a guest that has
+	  Android with its SELinux policy beside a distribution with its AppArmor profiles. SELinux
+	  has to be named first: where a program asks for a label and does not say whose, as with
+	  SO_PEERSEC, the first one answers, and binder's calls carry SELinux's alone.
+
 config HOSTED_PROCESS_STATES
 	bool "Tell the host which of the guest's processes the user uses"
 	select TRACEPOINTS

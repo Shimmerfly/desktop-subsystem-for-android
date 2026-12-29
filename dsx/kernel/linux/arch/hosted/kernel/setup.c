@@ -30,6 +30,7 @@
 #include <asm/archrandom.h>
 #include <asm/door.h>
 #include <asm/host.h>
+#include <asm/labels.h>
 #include <asm/pgtable.h>
 #include <asm/records.h>
 #include <asm/sections.h>
@@ -183,6 +184,8 @@ void __init setup_arch(char **command_line)
 	/* A process is given no address below the first one its compartment has. */
 	if (dac_mmap_min_addr < hosted_user_start)
 		dac_mmap_min_addr = hosted_user_start;
+
+	hosted_labels_start();
 
 	/*
 	 * A host may give a process fewer addresses than the most of its processor. As many bits
