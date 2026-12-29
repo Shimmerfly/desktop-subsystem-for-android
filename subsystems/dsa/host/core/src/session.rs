@@ -8507,6 +8507,15 @@ impl Worker {
     fn done_in_doze(&mut self) {
         if self.state() == SessionState::Dozing && !self.lifecycle.shown() {
             self.launcher.let_go_of_unused(Quiet::Rests);
+            // This process has as little to do from here on.
+            match dsx_process::service_rest::rest() {
+                Ok(0) => {}
+                Ok(bytes) => eprintln!(
+                    "memory: {} KiB of the service's own were put away",
+                    bytes >> 10
+                ),
+                Err(why) => eprintln!("memory: the service keeps what it has: {why}"),
+            }
         }
     }
 
