@@ -2852,6 +2852,15 @@ DSA не поставляет и не передаёт Widevine.</value>
   <data name="AltStore_InstalledVersion" xml:space="preserve">
     <value>Установлен, версия {0}</value>
   </data>
+  <data name="AltStore_WaitsForRestart" xml:space="preserve">
+    <value>Установлен, версия {0}. Перезапустите Android, чтобы применить изменение.</value>
+  </data>
+  <data name="AltStore_RemovedAtRestart" xml:space="preserve">
+    <value>Удалён. Перезапустите Android, чтобы применить изменение.</value>
+  </data>
+  <data name="AltStore_UserApp" xml:space="preserve">
+    <value>Установлен как приложение, версия {0}. Установите ещё раз, чтобы сделать его частью Android. Данные сохранятся.</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>Загрузка и установка…</value>
   </data>
@@ -2865,22 +2874,35 @@ DSA не поставляет и не передаёт Widevine.</value>
     <value>Открыть</value>
   </data>
   <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
-    <value>Недоступно, пока установлен Google Play: microG использует те же имена пакетов. Сначала удалите Google Play.</value>
+    <value>Недоступно, пока установлен Google Play: microG использует те же имена пакетов. Сначала удалите Google Play и перезапустите Android. При этом удаляются его аккаунты и данные.</value>
   </data>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
-    <value>Недоступно, пока установлен microG: Google Play использует те же имена пакетов. Сначала удалите microG.</value>
+    <value>Недоступно, пока установлен microG: Google Play использует те же имена пакетов. Сначала удалите microG и перезапустите Android. При этом удаляются его аккаунты и данные.</value>
   </data>
   <data name="Foundation_Header" xml:space="preserve">
     <value>Замена сервисов Google</value>
   </data>
   <data name="Foundation_Description" xml:space="preserve">
-    <value>microG не является магазином. Многим приложениям сервисы Google нужны для уведомлений и определения местоположения. microG заменяет их, и такие приложения работают без Google Play. Некоторые приложения с ним не работают. DSA не содержит microG и загружает его с официального сайта.</value>
+    <value>microG не является магазином. Многим приложениям сервисы Google нужны для уведомлений и определения местоположения. microG заменяет их, и такие приложения работают без Google Play. Некоторые приложения с ним не работают. При следующем запуске Android он становится частью системы. Установить его вместе с Google Play нельзя: имена пакетов у них одинаковые.</value>
   </data>
-  <data name="AltStore_InstalledPending" xml:space="preserve">
-    <value>Установлено. Начнёт использоваться при следующем запуске Android.</value>
+  <data name="MicrogRemoveCard.Header" xml:space="preserve">
+    <value>Удалить microG</value>
   </data>
-  <data name="AltStore_RemovedPending" xml:space="preserve">
-    <value>Удалено. Исчезнет при следующем запуске Android.</value>
+  <data name="MicrogRemoveConfirm.Title" xml:space="preserve">
+    <value>Удалить microG?</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Body" xml:space="preserve">
+    <value>Аккаунты и данные, добавленные в microG, будут удалены.
+
+Изменение вступит в силу при следующем запуске Android.</value>
+  </data>
+  <data name="MicrogRemoveConfirm.AppBody" xml:space="preserve">
+    <value>Аккаунты и данные, добавленные в microG, будут удалены.
+
+Изменение вступит в силу сразу.</value>
+  </data>
+  <data name="FirstSetup_MicrogApp" xml:space="preserve">
+    <value>Установлен как приложение. После применения станет частью Android, данные сохранятся.</value>
   </data>
   <data name="Guide_Current" xml:space="preserve">
     <value>Текущий шаг</value>
@@ -2937,7 +2959,7 @@ DSA не поставляет и не передаёт Widevine.</value>
     <value>Сервисы Google</value>
   </data>
   <data name="FirstSetup_Google_Text" xml:space="preserve">
-    <value>Многие приложения Android используют сервисы Google для входа, уведомлений и карт. Установить оба варианта вместе нельзя. DSA их не содержит: выбранный загружается из своего источника.</value>
+    <value>Многие приложения Android используют сервисы Google для входа, уведомлений и карт. Установить оба варианта вместе нельзя: имена пакетов у них одинаковые. DSA их не содержит: выбранный загружается из своего источника.</value>
   </data>
   <data name="FirstSetup_GooglePlay_Text" xml:space="preserve">
     <value>Использует Play Маркет и сервисы Play. Вход выполняется с аккаунтом Google. Действуют условия Google.</value>
@@ -2952,7 +2974,7 @@ DSA не поставляет и не передаёт Widevine.</value>
     <value>Только для приложений, которым не нужны сервисы Google.</value>
   </data>
   <data name="FirstSetup_Rival" xml:space="preserve">
-    <value>Другой вариант уже установлен, а имена пакетов у них одинаковые. Чтобы сменить его, сначала удалите его в настройках.</value>
+    <value>Другой вариант уже есть в Android, а имена пакетов у них одинаковые. Чтобы сменить его, сначала удалите его в настройках и перезапустите Android. При этом его аккаунты и данные удалятся.</value>
   </data>
   <data name="FirstSetup_Stores" xml:space="preserve">
     <value>Другие магазины</value>

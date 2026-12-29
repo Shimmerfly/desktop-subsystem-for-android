@@ -4040,10 +4040,12 @@ pub struct Widevine {
     pub restart_needed: bool,
 }
 /// The Google apps package a user installed: LiteGapps' Core build for their Android, which the
-/// service downloaded from LiteGapps' file host.
+/// service downloaded from LiteGapps' file host. Or microG's release, which goes on the same
+/// add-on disk in the same place: then variant is "microg", version is microG Services' own, md5
+/// is empty, and services is absent.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GappsPackage {
-    /// LiteGapps' name for the build: "core".
+    /// LiteGapps' name for the build: "core", or "microg".
     #[prost(string, tag = "1")]
     pub variant: ::prost::alloc::string::String,
     /// The build's date, yyyymmdd, from its file name.
@@ -4111,15 +4113,25 @@ pub struct GappsServices {
 /// While it works it answers the request id with GappsProgress, as often as there is news; it
 /// then answers once more with Gapps, or an error. The connection then ends. Android must be
 /// running, because it says which Android version and processor the build is for.
+/// With kind GAPPS_KIND_MICROG the same is done with microG's newest release. Where the running
+/// Android has microG as a part of its system already, a newer release is installed over it, which
+/// needs no restart.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct InstallGapps {}
+pub struct InstallGapps {
+    #[prost(enumeration = "GappsKind", tag = "1")]
+    pub kind: i32,
+}
 /// Asks where Google Play stands for the caller. Answered with Gapps.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetGapps {}
 /// Removes the caller's Google apps. Answered with Gapps. Android goes on using an image it
-/// has mounted until it restarts.
+/// has mounted until it restarts. Only what kind names is removed: a user who has the other one
+/// keeps it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RemoveGapps {}
+pub struct RemoveGapps {
+    #[prost(enumeration = "GappsKind", tag = "1")]
+    pub kind: i32,
+}
 /// News of an InstallGapps under way.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GappsProgress {
@@ -4183,6 +4195,9 @@ pub struct Gapps {
     /// later.
     #[prost(bool, tag = "12")]
     pub services_update_needed: bool,
+    /// What the image laid over the running Android holds. Holds only when guest_active.
+    #[prost(enumeration = "GappsKind", tag = "13")]
+    pub active_kind: i32,
 }
 /// Asks for the device identity of the caller's Android.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -7121,6 +7136,39 @@ impl PasskeyResult {
             "PASSKEY_RESULT_UNAVAILABLE" => Some(Self::Unavailable),
             "PASSKEY_RESULT_ERROR" => Some(Self::Error),
             "PASSKEY_RESULT_NOT_ALLOWED" => Some(Self::NotAllowed),
+            _ => None,
+        }
+    }
+}
+/// Which stand-in for Google Play services an add-on image holds. Both take the same package
+/// names, so a user has one of them at most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum GappsKind {
+    /// Google Play, as from a client that names none.
+    Unspecified = 0,
+    GooglePlay = 1,
+    /// microG, the open source one, from its own release.
+    Microg = 2,
+}
+impl GappsKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "GAPPS_KIND_UNSPECIFIED",
+            Self::GooglePlay => "GAPPS_KIND_GOOGLE_PLAY",
+            Self::Microg => "GAPPS_KIND_MICROG",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "GAPPS_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "GAPPS_KIND_GOOGLE_PLAY" => Some(Self::GooglePlay),
+            "GAPPS_KIND_MICROG" => Some(Self::Microg),
             _ => None,
         }
     }

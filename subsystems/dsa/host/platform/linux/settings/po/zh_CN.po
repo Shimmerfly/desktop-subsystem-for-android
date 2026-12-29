@@ -1980,11 +1980,20 @@ msgstr "其他应用商店"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA 从官方网站下载应用商店，确认签名者后，像其他应用一样安装。DSA 不附带这些应用商店，各名称是其所有者的商标。已安装的应用商店会像其他应用一样显示在应用列表中，卸载也在应用列表中进行。"
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "已安装 Google Play 时不可用：microG 使用相同的软件包名称。请先移除 Google Play。"
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "已安装，版本 {0}。重新启动 Android 以应用此更改。"
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "已安装 microG 时不可用：Google Play 使用相同的软件包名称。请先卸载 microG。"
+msgid "Removed. Restart Android to apply this."
+msgstr "已移除。重新启动 Android 以应用此更改。"
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "已作为应用安装，版本 {0}。重新安装即可使其成为 Android 的一部分，数据会保留。"
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "已安装 Google Play 时不可用：microG 使用相同的软件包名称。请先移除 Google Play 并重新启动 Android。这会删除其账号和数据。"
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "已安装 microG 时不可用：Google Play 使用相同的软件包名称。请先移除 microG 并重新启动 Android。这会删除其账号和数据。"
 
 msgid "Installed, version {0}"
 msgstr "已安装，版本 {0}"
@@ -2238,15 +2247,6 @@ msgstr "支持 PC 的应用会提供适合鼠标和键盘的布局、悬停效�
 msgid "Replacement for Google services"
 msgstr "替代 Google 服务的基础组件"
 
-msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it."
-msgstr "microG 不是应用商店。许多应用依靠 Google 服务来提供通知和位置信息，microG 可以代替这些服务，让应用在没有 Google Play 的情况下也能使用。部分应用无法配合它使用。DSA 不附带 microG，而是从其官方发布处下载。"
-
-msgid "Installed. It is used from the next start of Android."
-msgstr "已安装。下次启动 Android 后生效。"
-
-msgid "Removed. It leaves Android at its next start."
-msgstr "已移除。下次启动 Android 后消失。"
-
 msgid "Do this later"
 msgstr "以后再说"
 
@@ -2298,9 +2298,6 @@ msgstr "DSA 会像打开 Linux 应用一样，为每个 Android 应用打开一�
 msgid "Google services"
 msgstr "Google 服务"
 
-msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together. DSA ships neither; the one you choose is downloaded from its own source."
-msgstr "许多 Android 应用在登录、通知和地图方面使用 Google 服务。两者不能同时安装。DSA 不附带它们，您选择后会从各自的发布处下载。"
-
 msgid "Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply."
 msgstr "使用 Play 商店和 Play 服务，用 Google 账号登录。须遵守 Google 的条款。"
 
@@ -2312,9 +2309,6 @@ msgstr "都不安装"
 
 msgid "Only for apps that need no Google services."
 msgstr "只使用不需要 Google 服务的应用。"
-
-msgid "The other one is installed, and both take the same package names. To change, remove it in the settings first."
-msgstr "另一个已经安装，两者使用相同的包名。如要更换，请先在设置中将其移除。"
 
 msgid "Other stores"
 msgstr "其他应用商店"
@@ -2462,3 +2456,27 @@ msgstr "已取消。已完成的内容会保留，并在下次启动 Android 后
 
 msgid "Current step"
 msgstr "当前步骤"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names."
+msgstr "microG 不是应用商店。许多应用依靠 Google 服务来提供通知和位置信息，microG 可以代替这些服务，让应用在没有 Google Play 的情况下也能使用。部分应用无法配合它使用。安装后，它会从下次启动 Android 起成为 Android 的一部分。它与 Google Play 使用相同的包名，因此不能同时安装。"
+
+msgid "Remove microG"
+msgstr "移除 microG"
+
+msgid "Remove microG?"
+msgstr "要移除 microG 吗？"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android."
+msgstr "您添加到 microG 的账号和数据将被删除。\n\n下次启动 Android 后生效。"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies at once."
+msgstr "您添加到 microG 的账号和数据将被删除。\n\n立即生效。"
+
+msgid "Installed as an app. Going through with this makes it part of Android; its data stays."
+msgstr "已作为应用安装。应用后会成为 Android 的一部分，数据会保留。"
+
+msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source."
+msgstr "许多 Android 应用在登录、通知和地图方面使用 Google 服务。两者使用相同的包名，因此不能同时安装。DSA 不附带它们，您选择后会从各自的发布处下载。"
+
+msgid "The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."
+msgstr "另一个已在 Android 中，两者使用相同的包名。如要更换，请先在设置中将其移除并重新启动 Android。届时其账号和数据会被删除。"

@@ -24,6 +24,7 @@ public class TextLengthTests
         "ResetData_Warning", "AppsRunAsArmEraseBody", "AppsUninstallConfirmBody", "IdentityResetConfirmBody",
         "RestartWindowManagerBody", "AndroidRestartConfirm.Body", "Android_DownWarning", "AndroidUpConfirm.Body",
         "UpdateNowBody", "FolderMissingBody", "RestartConfirm.Body",
+        "MicrogRemoveConfirm.Body", "MicrogRemoveConfirm.AppBody",
     };
 
     private static Dictionary<string, string> Strings(string file) => StringTables.Load(file);

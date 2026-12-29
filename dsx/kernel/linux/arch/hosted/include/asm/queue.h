@@ -29,10 +29,16 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages);
 /*
  * In the compartment of `mm`: has its process have nothing in the `pages` pages from `guest` any more, for a
- * call that takes files away there alone (door.files_from). False when the host is to be told: it knows
+ * call that takes them away there (door.takes_from). False when the host is to be told: it knows
  * where a program has the memory of a device, which is not taken so.
  */
 bool hosted_queue_unmap(struct mm_struct *mm, unsigned long guest, unsigned long pages);
+/*
+ * In the compartment of `mm`: has its process give the host back its own `pages` pages from `at` of the kernel's
+ * memory, which are in the program's tables no more and which the caller has to itself. False when the host is
+ * to be told.
+ */
+bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pages);
 /* In the compartment of `mm`: whether its process has changes to apply that were queued so far. */
 bool hosted_queue_waits(struct mm_struct *mm);
 #else
@@ -48,6 +54,10 @@ static inline bool hosted_queue_read_only(struct mm_struct *mm, unsigned long gu
 	return false;
 }
 static inline bool hosted_queue_unmap(struct mm_struct *mm, unsigned long guest, unsigned long pages)
+{
+	return false;
+}
+static inline bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pages)
 {
 	return false;
 }

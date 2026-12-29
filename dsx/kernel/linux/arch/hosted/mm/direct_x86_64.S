@@ -18,7 +18,10 @@
 
 #include <linux/linkage.h>
 
+#include <asm/door.h>
+
 #define AC	0x40000
+#define CR4_GLOBAL	0x80
 
 .macro WAY begin:req, end:req, fixup:req
 	.pushsection .rodata.hosted_direct, "a", @progbits
@@ -141,7 +144,8 @@ SYM_CODE_END(hosted_direct_done)
 /*
  * bool hosted_ring(unsigned long cpu)
  *
- * The host does what the halt asks for and goes on behind it. Code that left the compartment before the
+ * The host does what the halt asks for and goes on behind it. It reads the number where GS leads to and not in
+ * the register, which it would have to ask the hypervisor for. Code that left the compartment before the
  * halt has the kernel's process ask the host instead: there it is no instruction a program may use.
  */
 SYM_FUNC_START(hosted_ring)
@@ -149,6 +153,7 @@ SYM_FUNC_START(hosted_ring)
 	movl	%cs, %eax
 	testb	$3, %al
 	jnz	.Lring_not
+	movq	%rdi, %gs:HOSTED_SLOT_RINGS
 	hlt
 .Lring_done:
 	movl	$1, %eax
@@ -163,6 +168,58 @@ SYM_CODE_START(hosted_ring_not)
 	xorl	%eax, %eax
 	ret
 SYM_CODE_END(hosted_ring_not)
+
+/*
+ * void hosted_direct_out(unsigned long *words)
+ *
+ * The rest is the host's, at an address that is in every compartment. It goes on at %rsi, with the stack as it
+ * is here, and in the kernel's process. A return gets there, which no program has the processor foresee.
+ */
+SYM_FUNC_START(hosted_direct_out)
+.Lout_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lout_end
+	leaq	.Lout_end(%rip), %rsi
+	movabsq	$HOSTED_DOOR_OUT, %rax
+	pushq	%rax
+.Lout_pushed:
+	ret
+.Lout_end:
+	ret
+SYM_FUNC_END(hosted_direct_out)
+	WAY	.Lout_begin, .Lout_pushed, hosted_direct_is_out
+	WAY	.Lout_pushed, .Lout_end, hosted_direct_pushed
+
+SYM_CODE_START(hosted_direct_pushed)
+	addq	$8, %rsp
+SYM_INNER_LABEL(hosted_direct_is_out, SYM_L_LOCAL)
+	ret
+SYM_CODE_END(hosted_direct_pushed)
+
+/*
+ * bool hosted_direct_forget(bool smap)
+ *
+ * No entry of the kernel's is a global one, so the bit that allows them means nothing by itself. Any change
+ * of it has the processor forget all that it looked up, in whichever tables. To give CR3 its own value again
+ * would do as well, but the host may give the thread another one between the two instructions.
+ */
+SYM_FUNC_START(hosted_direct_forget)
+.Lforget_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lforget_not
+	movq	%cr4, %rax
+	xorq	$CR4_GLOBAL, %rax
+	movq	%rax, %cr4
+.Lforget_end:
+	movl	$1, %eax
+	ret
+.Lforget_not:
+	xorl	%eax, %eax
+	ret
+SYM_FUNC_END(hosted_direct_forget)
+	WAY	.Lforget_begin, .Lforget_end, hosted_direct_not
 
 /* What the host and this know of the program's tables (dsx/syscall/x86_64.rs, tables.rs, inside_x86_64.rs). */
 #define PRESENT		0x1

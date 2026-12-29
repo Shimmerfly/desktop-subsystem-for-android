@@ -1980,11 +1980,20 @@ msgstr "Alternatif mağazalar"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA bir mağazayı resmi sitesinden indirir, kimin imzaladığını denetler ve diğer uygulamalar gibi yükler. DSA bu mağazaları içermez ve her ad kendi sahibinin ticari markasıdır. Yüklenen mağazalar diğer uygulamalar gibi uygulama listesinde görünür ve oradan kaldırılır."
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırın."
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "Yüklü, sürüm {0}. Uygulamak için Android'i yeniden başlatın."
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırın."
+msgid "Removed. Restart Android to apply this."
+msgstr "Kaldırıldı. Uygulamak için Android'i yeniden başlatın."
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "Uygulama olarak yüklü, sürüm {0}. Android'in bir parçası yapmak için yeniden yükleyin. Verileri kalır."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırıp Android'i yeniden başlatın. Bu, hesaplarını ve verilerini siler."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırıp Android'i yeniden başlatın. Bu, hesaplarını ve verilerini siler."
 
 msgid "Installed, version {0}"
 msgstr "Yüklü, sürüm {0}"
@@ -2238,15 +2247,6 @@ msgstr "PC'leri destekleyen uygulamalar fare ve klavye düzenleri, üzerine gelm
 msgid "Replacement for Google services"
 msgstr "Google hizmetlerinin yerine geçen altyapı"
 
-msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it."
-msgstr "microG bir mağaza değildir. Birçok uygulama bildirimler ve konum için Google hizmetlerini kullanır; microG bunların yerini alarak uygulamaların Google Play olmadan çalışmasını sağlar. Bazı uygulamalar onunla çalışmaz. DSA microG'yi içermez, resmi sitesinden indirir."
-
-msgid "Installed. It is used from the next start of Android."
-msgstr "Yüklendi. Android'in bir sonraki başlatılışından itibaren kullanılır."
-
-msgid "Removed. It leaves Android at its next start."
-msgstr "Kaldırıldı. Android'in bir sonraki başlatılışında kaybolur."
-
 msgid "Do this later"
 msgstr "Daha sonra"
 
@@ -2298,9 +2298,6 @@ msgstr "DSA her Android uygulamasını, Linux uygulamaları gibi ayrı bir pence
 msgid "Google services"
 msgstr "Google hizmetleri"
 
-msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together. DSA ships neither; the one you choose is downloaded from its own source."
-msgstr "Birçok Android uygulaması oturum açma, bildirimler ve haritalar için Google hizmetlerini kullanır. İkisi birlikte yüklenemez. DSA bunları içermez; seçtiğiniz kendi kaynağından indirilir."
-
 msgid "Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply."
 msgstr "Play Store ve Play hizmetlerini kullanır. Google hesabıyla oturum açılır. Google'ın koşulları geçerlidir."
 
@@ -2312,9 +2309,6 @@ msgstr "Hiçbirini yükleme"
 
 msgid "Only for apps that need no Google services."
 msgstr "Yalnızca Google hizmetleri gerektirmeyen uygulamalar için."
-
-msgid "The other one is installed, and both take the same package names. To change, remove it in the settings first."
-msgstr "Diğeri zaten yüklü ve ikisi de aynı paket adlarını kullanıyor. Değiştirmek için önce onu ayarlardan kaldırın."
 
 msgid "Other stores"
 msgstr "Diğer mağazalar"
@@ -2462,3 +2456,27 @@ msgstr "İptal edildi. Yapılanlar kalır ve Android bir sonraki başlatılış�
 
 msgid "Current step"
 msgstr "Geçerli adım"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names."
+msgstr "microG bir mağaza değildir. Birçok uygulama bildirimler ve konum için Google hizmetlerini kullanır; microG bunların yerini alarak uygulamaların Google Play olmadan çalışmasını sağlar. Bazı uygulamalar onunla çalışmaz. Android'in bir sonraki başlatılışından itibaren Android'in parçası olur. İkisi de aynı paket adlarını kullandığı için Google Play ile birlikte yüklenemez."
+
+msgid "Remove microG"
+msgstr "microG'yi kaldır"
+
+msgid "Remove microG?"
+msgstr "microG kaldırılsın mı?"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android."
+msgstr "microG'ye eklediğiniz hesaplar ve veriler silinir.\n\nAndroid'in bir sonraki başlatılışından itibaren geçerli olur."
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies at once."
+msgstr "microG'ye eklediğiniz hesaplar ve veriler silinir.\n\nHemen geçerli olur."
+
+msgid "Installed as an app. Going through with this makes it part of Android; its data stays."
+msgstr "Uygulama olarak yüklü. Uygulandığında Android'in parçası olur, verileri kalır."
+
+msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source."
+msgstr "Birçok Android uygulaması oturum açma, bildirimler ve haritalar için Google hizmetlerini kullanır. İkisi aynı paket adlarını kullandığı için birlikte yüklenemez. DSA bunları içermez; seçtiğiniz kendi kaynağından indirilir."
+
+msgid "The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."
+msgstr "Diğeri zaten Android'de ve ikisi de aynı paket adlarını kullanıyor. Değiştirmek için önce onu ayarlardan kaldırıp Android'i yeniden başlatın. Bu, onun hesaplarını ve verilerini siler."

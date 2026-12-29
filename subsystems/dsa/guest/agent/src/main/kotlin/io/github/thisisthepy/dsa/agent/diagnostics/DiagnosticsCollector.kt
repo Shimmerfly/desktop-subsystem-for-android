@@ -201,12 +201,14 @@ class DiagnosticsCollector(
         /**
          * The processes whose memory the snapshot always breaks down (`dumpsys meminfo -a`),
          * besides the shown apps: the system server (its process name is "system") and Google
-         * Play services' two resident processes, the largest the guest has while idle.
+         * Play services' two resident processes, the largest the guest has while idle. microG's
+         * second one has a colon in its name.
          */
         val MEMINFO_PROCESSES: List<String> = listOf(
             "system",
             "com.google.android.gms",
             "com.google.android.gms.persistent",
+            "com.google.android.gms:persistent",
         )
 
         /**

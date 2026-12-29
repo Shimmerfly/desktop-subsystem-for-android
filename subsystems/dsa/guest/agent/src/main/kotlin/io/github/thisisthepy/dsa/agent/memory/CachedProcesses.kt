@@ -685,11 +685,13 @@ class CachedProcesses(
 
         /**
          * Google Play services' main processes: they hold the push connection that delivers
-         * every app's messages, and the work other apps start through them.
+         * every app's messages, and the work other apps start through them. microG has that
+         * connection in a process of the same package with a name of its own.
          */
         val KEPT_PROCESSES = setOf(
             "com.google.android.gms",
             "com.google.android.gms.persistent",
+            "com.google.android.gms:persistent",
             "com.google.process.gapps",
         )
 

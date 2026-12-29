@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::alt_stores::{self, Kind, StoreId};
+use crate::alt_stores::{self, Role, StoreId};
 use crate::file_share;
 use crate::settings::{Section, Sections, SettingsStore};
 
@@ -79,12 +79,38 @@ pub fn seen(store: &(impl SettingsStore + ?Sized), user: &str) -> Result<(), Str
     store.write_section(Section::User(user, SECTION), Some(&Seen { seen: true }))
 }
 
-/// Which of Google Play and its stand-in the user has.
+/// Which of Google Play and its stand-in the user has. Both are parts of the system, so what is
+/// installed or removed applies from the next start of Android, and until then the one that leaves
+/// still stands in the other's way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Play {
     Neither,
+    /// Also while it waits for the next start.
     GooglePlay,
+    /// Removed, and gone from the next start.
+    GooglePlayLeaves,
+    /// Also while it waits for the next start.
     MicroG,
+    /// microG as an app of the user's, as a DSA from before installed it. Installing it makes it a
+    /// part of the system and keeps its data.
+    MicrogApp,
+    /// Removed, and gone from the next start.
+    MicrogLeaves,
+}
+
+impl Play {
+    /// Whether the user has one of the two, not counting one that leaves.
+    fn has_one(self) -> bool {
+        matches!(self, Play::GooglePlay | Play::MicroG | Play::MicrogApp)
+    }
+
+    fn is_microg(self) -> bool {
+        matches!(self, Play::MicroG | Play::MicrogApp | Play::MicrogLeaves)
+    }
+
+    fn is_google_play(self) -> bool {
+        matches!(self, Play::GooglePlay | Play::GooglePlayLeaves)
+    }
 }
 
 /// Which translator runs ARM apps.
@@ -145,8 +171,11 @@ pub enum Can {
     Installed,
     /// The organization's policy decides it.
     Managed,
-    /// Its rival is installed: Google Play and microG take the same package names.
+    /// Its rival is in Android: Google Play and microG take the same package names.
     Rival,
+    /// microG is an app of the user's: it stays chosen, and going through with the first setup
+    /// makes it a part of the system.
+    AsApp,
 }
 
 /// Something a step offers.
@@ -213,15 +242,16 @@ fn step(id: StepId, choices: Vec<Choice>) -> Step {
 }
 
 fn google_step(facts: &Facts) -> Step {
-    let offered = |id, name: &str, this: Play, allowed: bool| Choice {
+    let offered = |id, name: &str, here: bool, rival: bool, allowed: bool| Choice {
         name: Some(name.to_string()),
         can: match facts.play {
-            play if play == this => Can::Installed,
+            Play::MicrogApp if here && allowed => Can::AsApp,
+            _ if here => Can::Installed,
             _ if !allowed => Can::Managed,
-            Play::Neither => Can::Choose,
-            _ => Can::Rival,
+            _ if rival => Can::Rival,
+            _ => Can::Choose,
         },
-        ..choice(id, facts.play == this)
+        ..choice(id, here)
     };
     // Google Play is recommended, but never chosen beforehand: DSA ships none of it, and it is
     // downloaded only for somebody who asked for it.
@@ -230,7 +260,8 @@ fn google_step(facts: &Facts) -> Step {
         ..offered(
             GOOGLE_PLAY,
             "Google Play",
-            Play::GooglePlay,
+            facts.play == Play::GooglePlay,
+            facts.play.is_microg(),
             facts.google_play_allowed,
         )
     };
@@ -238,11 +269,12 @@ fn google_step(facts: &Facts) -> Step {
     let microg = offered(
         microg.code(),
         microg.store().name,
-        Play::MicroG,
+        matches!(facts.play, Play::MicroG | Play::MicrogApp),
+        facts.play.is_google_play(),
         facts.stores_allowed,
     );
     let mut choices = vec![play, microg];
-    if facts.play == Play::Neither {
+    if !facts.play.has_one() {
         choices.push(choice(NO_GOOGLE, false));
     }
     step(StepId::Google, choices)
@@ -252,7 +284,7 @@ fn google_step(facts: &Facts) -> Step {
 fn app_stores() -> impl Iterator<Item = StoreId> {
     alt_stores::ALL
         .into_iter()
-        .filter(|id| id.store().kind == Kind::Store)
+        .filter(|id| id.store().role == Role::Store)
 }
 
 fn stores_step(facts: &Facts) -> Step {
@@ -380,7 +412,7 @@ impl Task {
     fn may_need_restart(&self) -> bool {
         match self {
             Task::Computer { .. } | Task::Restart => false,
-            Task::Store(id) => id.store().kind == Kind::Foundation,
+            Task::Store(id) => id.store().role == Role::Foundation,
             _ => true,
         }
     }
@@ -402,7 +434,7 @@ pub fn plan(facts: &Facts, chosen: &[String], folder: Option<&Path>) -> Result<V
             .flat_map(|step| &step.choices)
             .find(|choice| choice.id == *id);
         match choice.map(|choice| choice.can) {
-            Some(Can::Choose | Can::Installed) => {}
+            Some(Can::Choose | Can::Installed | Can::AsApp) => {}
             Some(Can::Managed) => {
                 return Err(format!(
                     "{id} is managed by your organization on this computer, so it cannot be \
@@ -411,9 +443,9 @@ pub fn plan(facts: &Facts, chosen: &[String], folder: Option<&Path>) -> Result<V
             }
             Some(Can::Rival) => {
                 return Err(format!(
-                    "{id} cannot be installed while its rival is: Google Play and microG take the \
-                     same package names"
-                ))
+                "{id} cannot be installed while its rival is in Android: Google Play and microG \
+                     take the same package names. Remove the other one and restart Android first"
+            ))
             }
             // Offered only while neither is installed, and it asks for nothing: a second try
             // after Google Play was installed may still name it.
@@ -467,7 +499,10 @@ pub fn plan(facts: &Facts, chosen: &[String], folder: Option<&Path>) -> Result<V
 
     // Android runs ARM code from its next start on, and does not yet.
     let arm_later = !facts.arm_computer && changes && facts.translator == Translator::Off;
-    if is(StoreId::MicroG.code()) && facts.play != Play::MicroG {
+    if is(StoreId::MicroG.code())
+        && (facts.play != Play::MicrogApp || facts.stores_allowed)
+        && facts.play != Play::MicroG
+    {
         tasks.push(Task::Store(StoreId::MicroG));
     }
     let stores = || app_stores().filter(|id| is(id.code()) && !facts.stores.contains(id));
@@ -754,6 +789,57 @@ mod tests {
         assert_eq!(google.choices[0].can, Can::Rival);
         assert_eq!(google.choices[1].can, Can::Installed);
         assert!(plan(&facts, &[GOOGLE_PLAY.into()], None).is_err());
+    }
+
+    #[test]
+    fn fr43_the_one_that_leaves_stands_in_the_way_until_android_starts_again() {
+        let google = |play| {
+            let facts = Facts {
+                due: false,
+                play,
+                restart_waits: true,
+                ..new_user()
+            };
+            let can: Vec<Can> = one(&facts, StepId::Google)
+                .choices
+                .iter()
+                .map(|choice| choice.can)
+                .collect();
+            (facts, can)
+        };
+        use Can::{Choose, Rival};
+        // The one that leaves can be taken again, which is no change of hands.
+        let (facts, can) = google(Play::MicrogLeaves);
+        assert_eq!(can, [Rival, Choose, Choose]);
+        assert!(chosen(&facts, &[]).iter().all(|id| id != "microg"));
+        assert_eq!(
+            ids(&plan(&facts, &chosen(&facts, &["microg"]), None).unwrap()),
+            ["microg", "restart"]
+        );
+        let (_, can) = google(Play::GooglePlayLeaves);
+        assert_eq!(can, [Choose, Rival, Choose]);
+    }
+
+    #[test]
+    fn fr43_a_microg_that_is_an_app_becomes_a_part_of_the_system() {
+        let facts = Facts {
+            due: false,
+            play: Play::MicrogApp,
+            ..new_user()
+        };
+        let microg = &one(&facts, StepId::Google).choices[1];
+        assert!(microg.chosen);
+        assert_eq!(microg.can, Can::AsApp);
+        assert_eq!(
+            ids(&plan(&facts, &chosen(&facts, &[]), None).unwrap()),
+            ["microg", "restart"]
+        );
+        // Not where the organization does not allow it: it stays as it is.
+        let managed = Facts {
+            stores_allowed: false,
+            ..facts
+        };
+        assert_eq!(plan(&managed, &chosen(&managed, &[]), None).unwrap(), []);
     }
 
     #[test]

@@ -38,6 +38,10 @@ pub struct Archive<R> {
     pub entries: Vec<Entry>,
     /// Where the central directory starts, which is where the signing block ends.
     pub central_directory_offset: u64,
+    /// Where the end of central directory record starts, which runs to the file's end.
+    pub end_record_offset: u64,
+    /// The file's length.
+    pub length: u64,
 }
 
 /// The most entries an archive may have; real APKs have a few thousand.
@@ -155,6 +159,8 @@ impl<R: Read + Seek> Archive<R> {
             reader,
             entries,
             central_directory_offset: directory_offset,
+            end_record_offset: end_offset,
+            length,
         })
     }
 

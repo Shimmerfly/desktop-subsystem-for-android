@@ -449,6 +449,7 @@ public sealed class GuideChoice : ObservableObject
             "installed" => text.Get("AltStore_Installed"),
             "managed" => text.Get("Managed_ByOrganization"),
             "rival" => text.Get("FirstSetup_Rival"),
+            "as-app" => text.Get("FirstSetup_MicrogApp"),
             _ => "",
         };
         IsRecommended = _recommended;

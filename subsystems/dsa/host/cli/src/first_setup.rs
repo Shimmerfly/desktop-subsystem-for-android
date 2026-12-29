@@ -109,12 +109,19 @@ fn facts(client: &mut HostApiClient) -> Result<Facts, String> {
             row.store.id == id && matches!(row.state, alt_stores::State::Installed { .. })
         })
     };
-    let play = if installed(StoreId::MicroG) {
-        Play::MicroG
-    } else if gapps.package.is_some() {
-        Play::GooglePlay
-    } else {
-        Play::Neither
+    let microg = rows
+        .iter()
+        .find(|row| row.store.id == StoreId::MicroG)
+        .map(|row| &row.state);
+    let google_play = gapps.of(gapps::Kind::GooglePlay);
+    use alt_stores::State as At;
+    let play = match microg {
+        Some(At::Installed { .. } | At::WaitsForRestart { .. }) => Play::MicroG,
+        Some(At::UserApp { .. }) => Play::MicrogApp,
+        _ if google_play.package.is_some() => Play::GooglePlay,
+        Some(At::LeavesAtRestart) => Play::MicrogLeaves,
+        _ if google_play.active.is_some() => Play::GooglePlayLeaves,
+        _ => Play::Neither,
     };
     let settings = &report.settings;
     Ok(Facts {
@@ -136,10 +143,8 @@ fn facts(client: &mut HostApiClient) -> Result<Facts, String> {
             Vec::new()
         },
         start_at_sign_in: settings.start_at_sign_in,
-        restart_waits: gapps.restart_needed
-            || arm.restart_needed
-            || widevine.restart_needed
-            || rows.iter().any(|row| row.restart_needed),
+        // Google Play and microG alike: they are on one image.
+        restart_waits: gapps.restart_needed || arm.restart_needed || widevine.restart_needed,
     })
 }
 
@@ -169,7 +174,10 @@ fn describe_status(facts: &Facts) -> String {
                 first_setup::Can::Choose => {}
                 first_setup::Can::Installed => line.push_str(", installed"),
                 first_setup::Can::Managed => line.push_str(", managed by your organization"),
-                first_setup::Can::Rival => line.push_str(", its rival is installed"),
+                first_setup::Can::Rival => line.push_str(", its rival is in Android"),
+                first_setup::Can::AsApp => {
+                    line.push_str(", installed as an app; applying makes it part of Android")
+                }
             }
             lines.push(line);
         }
@@ -418,14 +426,20 @@ impl Worker<'_> {
             .map_err(|e| format!("Widevine was not installed: {e}"))
     }
 
-    fn google_play(&mut self, progress: &mut dyn FnMut(Option<u8>)) -> Result<(), String> {
+    /// Has the service install Google Play or microG, and stops it once it is not wanted.
+    fn play(
+        &mut self,
+        kind: gapps::Kind,
+        progress: &mut dyn FnMut(Option<u8>),
+    ) -> Result<(), String> {
         let client = self.client()?;
         let wanted = self.wanted;
         let mut told = |news: gapps::Progress| {
             progress(percent(news.done, news.total));
             wanted()
         };
-        super::install_gapps_told(&self.quiet, client, &mut *self.connector, &mut told).map(drop)
+        super::install_gapps_told(&self.quiet, client, &mut *self.connector, kind, &mut told)
+            .map(drop)
     }
 }
 
@@ -458,6 +472,7 @@ impl Work for Worker<'_> {
             }
             Task::ArmGoogle => self.google_translator(progress),
             Task::ArmOwn(folder) => self.own_translator(folder),
+            Task::Store(StoreId::MicroG) => self.play(gapps::Kind::Microg, progress),
             Task::Store(id) => {
                 let install = Invocation {
                     command: Command::StoresInstall,
@@ -468,7 +483,7 @@ impl Work for Worker<'_> {
                 super::install_store_from(&install, client, &mut *self.connector, self.fetch)
                     .map(drop)
             }
-            Task::GooglePlay => self.google_play(progress),
+            Task::GooglePlay => self.play(gapps::Kind::GooglePlay, progress),
             Task::Widevine => self.widevine(progress),
             Task::Restart => {
                 let restart = Invocation {

@@ -1276,6 +1276,17 @@ impl crate::guests::Process for Guest {
         Guest::thread(self)
     }
 
+    // A thread's pages and what the host knows of it go with it, and the process's leader makes the next one.
+    fn waits_on(&self, _thread: &Arc<Channel>) -> bool {
+        false
+    }
+
+    fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
+        None
+    }
+
+    fn none_waits(&self) {}
+
     fn set_debug(&self, place: u32, words: &Words) -> Option<bool> {
         let set = (self.check_thread(place)).and_then(|()| debug::ask(place, &Ask::Set(*words)));
         if let Err(why) = &set {

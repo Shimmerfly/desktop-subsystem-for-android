@@ -1,0 +1,8 @@
+# microG, imported from the product build.prop when the host has said
+# androidboot.dsa.gapps=microg (dsa-gapps.rc lays microG over /product as it does the Google
+# apps). Everything is as in gapps-on.prop and for the same reasons; the fingerprint is another
+# one, so that a change between Google Play and microG is an upgrade too, which grants the new apps
+# their default permissions.
+ro.oem.build.fingerprint=DSA/microg/on:user/release-keys
+ro.control_privapp_permissions=log
+pm.dexopt.first-boot=verify

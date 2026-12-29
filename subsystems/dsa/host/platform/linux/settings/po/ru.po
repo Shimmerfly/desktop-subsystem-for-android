@@ -1980,11 +1980,20 @@ msgstr "Альтернативные магазины"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA скачивает магазин с его официального сайта, проверяет, кем он подписан, и устанавливает его как любое другое приложение. DSA не поставляет эти магазины, и каждое название является товарным знаком своего владельца. Установленные магазины видны в списке приложений, как любые другие приложения, и удаляются там же."
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "Недоступно, пока установлен Google Play: microG использует те же имена пакетов. Сначала удалите Google Play."
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "Установлен, версия {0}. Перезапустите Android, чтобы применить изменение."
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "Недоступно, пока установлен microG: Google Play использует те же имена пакетов. Сначала удалите microG."
+msgid "Removed. Restart Android to apply this."
+msgstr "Удалён. Перезапустите Android, чтобы применить изменение."
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "Установлен как приложение, версия {0}. Установите ещё раз, чтобы сделать его частью Android. Данные сохранятся."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "Недоступно, пока установлен Google Play: microG использует те же имена пакетов. Сначала удалите Google Play и перезапустите Android. При этом удаляются его аккаунты и данные."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "Недоступно, пока установлен microG: Google Play использует те же имена пакетов. Сначала удалите microG и перезапустите Android. При этом удаляются его аккаунты и данные."
 
 msgid "Installed, version {0}"
 msgstr "Установлен, версия {0}"
@@ -2238,15 +2247,6 @@ msgstr "Приложения с поддержкой ПК предлагают �
 msgid "Replacement for Google services"
 msgstr "Замена сервисов Google"
 
-msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it."
-msgstr "microG не является магазином. Многим приложениям сервисы Google нужны для уведомлений и определения местоположения. microG заменяет их, и такие приложения работают без Google Play. Некоторые приложения с ним не работают. DSA не содержит microG и загружает его с официального сайта."
-
-msgid "Installed. It is used from the next start of Android."
-msgstr "Установлено. Начнёт использоваться при следующем запуске Android."
-
-msgid "Removed. It leaves Android at its next start."
-msgstr "Удалено. Исчезнет при следующем запуске Android."
-
 msgid "Do this later"
 msgstr "Сделать позже"
 
@@ -2298,9 +2298,6 @@ msgstr "DSA открывает каждое приложение Android в св
 msgid "Google services"
 msgstr "Сервисы Google"
 
-msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together. DSA ships neither; the one you choose is downloaded from its own source."
-msgstr "Многие приложения Android используют сервисы Google для входа, уведомлений и карт. Установить оба варианта вместе нельзя. DSA их не содержит: выбранный загружается из своего источника."
-
 msgid "Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply."
 msgstr "Использует Play Маркет и сервисы Play. Вход выполняется с аккаунтом Google. Действуют условия Google."
 
@@ -2312,9 +2309,6 @@ msgstr "Не устанавливать"
 
 msgid "Only for apps that need no Google services."
 msgstr "Только для приложений, которым не нужны сервисы Google."
-
-msgid "The other one is installed, and both take the same package names. To change, remove it in the settings first."
-msgstr "Другой вариант уже установлен, а имена пакетов у них одинаковые. Чтобы сменить его, сначала удалите его в настройках."
 
 msgid "Other stores"
 msgstr "Другие магазины"
@@ -2462,3 +2456,27 @@ msgstr "Отменено. Сделанное сохранено и начнёт 
 
 msgid "Current step"
 msgstr "Текущий шаг"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names."
+msgstr "microG не является магазином. Многим приложениям сервисы Google нужны для уведомлений и определения местоположения. microG заменяет их, и такие приложения работают без Google Play. Некоторые приложения с ним не работают. При следующем запуске Android он становится частью системы. Установить его вместе с Google Play нельзя: имена пакетов у них одинаковые."
+
+msgid "Remove microG"
+msgstr "Удалить microG"
+
+msgid "Remove microG?"
+msgstr "Удалить microG?"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android."
+msgstr "Аккаунты и данные, добавленные в microG, будут удалены.\n\nИзменение вступит в силу при следующем запуске Android."
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies at once."
+msgstr "Аккаунты и данные, добавленные в microG, будут удалены.\n\nИзменение вступит в силу сразу."
+
+msgid "Installed as an app. Going through with this makes it part of Android; its data stays."
+msgstr "Установлен как приложение. После применения станет частью Android, данные сохранятся."
+
+msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source."
+msgstr "Многие приложения Android используют сервисы Google для входа, уведомлений и карт. Установить оба варианта вместе нельзя: имена пакетов у них одинаковые. DSA их не содержит: выбранный загружается из своего источника."
+
+msgid "The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."
+msgstr "Другой вариант уже есть в Android, а имена пакетов у них одинаковые. Чтобы сменить его, сначала удалите его в настройках и перезапустите Android. При этом его аккаунты и данные удалятся."

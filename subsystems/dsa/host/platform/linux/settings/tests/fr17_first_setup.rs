@@ -312,8 +312,8 @@ fn fr17_the_texts_of_the_first_setup_are_in_every_language() {
 
 #[test]
 fn fr43_every_store_says_what_it_is() {
-    use dsa_host_core::alt_stores::{Kind, ALL};
-    for id in ALL.into_iter().filter(|id| id.store().kind == Kind::Store) {
+    use dsa_host_core::alt_stores::{Role, ALL};
+    for id in ALL.into_iter().filter(|id| id.store().role == Role::Store) {
         assert!(!store_text(id.code()).is_empty(), "{}", id.code());
     }
 }

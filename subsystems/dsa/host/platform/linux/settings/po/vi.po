@@ -1980,11 +1980,20 @@ msgstr "Cửa hàng thay thế"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA tải cửa hàng từ trang chính thức, kiểm tra ai đã ký và cài đặt như mọi ứng dụng khác. DSA không đi kèm các cửa hàng này, và mỗi tên là nhãn hiệu của chủ sở hữu. Các cửa hàng đã cài xuất hiện trong danh sách ứng dụng như mọi ứng dụng khác, và bạn gỡ chúng ngay tại đó."
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "Không khả dụng khi Google Play đang được cài đặt: microG dùng cùng tên gói. Hãy gỡ Google Play trước."
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "Đã cài đặt, phiên bản {0}. Khởi động lại Android để áp dụng."
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "Không khả dụng khi microG đang được cài đặt: Google Play dùng cùng tên gói. Hãy gỡ cài đặt microG trước."
+msgid "Removed. Restart Android to apply this."
+msgstr "Đã gỡ. Khởi động lại Android để áp dụng."
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "Đã cài đặt dưới dạng ứng dụng, phiên bản {0}. Cài đặt lại để đưa vào Android. Dữ liệu được giữ lại."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "Không khả dụng khi Google Play đang được cài đặt: microG dùng cùng tên gói. Trước tiên hãy gỡ Google Play và khởi động lại Android. Việc này xóa tài khoản và dữ liệu của Google Play."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "Không khả dụng khi microG đang được cài đặt: Google Play dùng cùng tên gói. Trước tiên hãy gỡ microG và khởi động lại Android. Việc này xóa tài khoản và dữ liệu của microG."
 
 msgid "Installed, version {0}"
 msgstr "Đã cài đặt, phiên bản {0}"
@@ -2238,15 +2247,6 @@ msgstr "Ứng dụng hỗ trợ PC sẽ có bố cục cho chuột và bàn phí
 msgid "Replacement for Google services"
 msgstr "Nền tảng thay thế dịch vụ Google"
 
-msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it."
-msgstr "microG không phải là cửa hàng. Nhiều ứng dụng dùng dịch vụ Google cho thông báo và vị trí, và microG thay thế các dịch vụ đó để ứng dụng chạy được mà không cần Google Play. Một số ứng dụng không chạy được với microG. DSA không kèm sẵn mà tải từ trang chính thức của microG."
-
-msgid "Installed. It is used from the next start of Android."
-msgstr "Đã cài đặt. Sẽ được dùng từ lần khởi động Android tiếp theo."
-
-msgid "Removed. It leaves Android at its next start."
-msgstr "Đã gỡ. Sẽ biến mất ở lần khởi động Android tiếp theo."
-
 msgid "Do this later"
 msgstr "Để sau"
 
@@ -2298,9 +2298,6 @@ msgstr "DSA mở mỗi ứng dụng Android trong một cửa sổ, như ứng d
 msgid "Google services"
 msgstr "Dịch vụ Google"
 
-msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together. DSA ships neither; the one you choose is downloaded from its own source."
-msgstr "Nhiều ứng dụng Android dùng dịch vụ Google để đăng nhập, thông báo và bản đồ. Không thể cài cả hai cùng lúc. DSA không kèm sẵn; thứ bạn chọn được tải từ nguồn của nó."
-
 msgid "Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply."
 msgstr "Dùng Cửa hàng Play và dịch vụ Play. Đăng nhập bằng tài khoản Google. Áp dụng điều khoản của Google."
 
@@ -2312,9 +2309,6 @@ msgstr "Không cài đặt"
 
 msgid "Only for apps that need no Google services."
 msgstr "Chỉ dùng ứng dụng không cần dịch vụ Google."
-
-msgid "The other one is installed, and both take the same package names. To change, remove it in the settings first."
-msgstr "Thứ kia đã được cài và cả hai dùng cùng tên gói. Muốn đổi, hãy gỡ nó trong cài đặt trước."
 
 msgid "Other stores"
 msgstr "Cửa hàng khác"
@@ -2462,3 +2456,27 @@ msgstr "Đã hủy. Phần đã làm được giữ lại và Android sẽ dùng
 
 msgid "Current step"
 msgstr "Bước hiện tại"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names."
+msgstr "microG không phải là cửa hàng. Nhiều ứng dụng dùng dịch vụ Google cho thông báo và vị trí, và microG thay thế các dịch vụ đó để ứng dụng chạy được mà không cần Google Play. Một số ứng dụng không chạy được với microG. Nó trở thành một phần của Android từ lần khởi động tiếp theo. Không thể cài cùng Google Play vì cả hai dùng cùng tên gói."
+
+msgid "Remove microG"
+msgstr "Gỡ microG"
+
+msgid "Remove microG?"
+msgstr "Gỡ microG?"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android."
+msgstr "Các tài khoản và dữ liệu bạn đã đưa vào microG sẽ bị xóa.\n\nÁp dụng từ lần khởi động Android tiếp theo."
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies at once."
+msgstr "Các tài khoản và dữ liệu bạn đã đưa vào microG sẽ bị xóa.\n\nÁp dụng ngay."
+
+msgid "Installed as an app. Going through with this makes it part of Android; its data stays."
+msgstr "Đã cài như một ứng dụng. Khi áp dụng, nó trở thành một phần của Android và dữ liệu vẫn còn."
+
+msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source."
+msgstr "Nhiều ứng dụng Android dùng dịch vụ Google để đăng nhập, thông báo và bản đồ. Không thể cài cả hai cùng lúc vì chúng dùng cùng tên gói. DSA không kèm sẵn; thứ bạn chọn được tải từ nguồn của nó."
+
+msgid "The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."
+msgstr "Thứ kia đã có trong Android và cả hai dùng cùng tên gói. Muốn đổi, trước tiên hãy gỡ nó trong cài đặt rồi khởi động lại Android. Tài khoản và dữ liệu của nó sẽ bị xóa."

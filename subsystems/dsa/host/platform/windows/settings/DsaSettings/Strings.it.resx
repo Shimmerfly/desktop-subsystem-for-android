@@ -2852,6 +2852,15 @@ DSA non include né ridistribuisce Widevine.</value>
   <data name="AltStore_InstalledVersion" xml:space="preserve">
     <value>Installato, versione {0}</value>
   </data>
+  <data name="AltStore_WaitsForRestart" xml:space="preserve">
+    <value>Installato, versione {0}. Riavvia Android per applicare la modifica.</value>
+  </data>
+  <data name="AltStore_RemovedAtRestart" xml:space="preserve">
+    <value>Rimosso. Riavvia Android per applicare la modifica.</value>
+  </data>
+  <data name="AltStore_UserApp" xml:space="preserve">
+    <value>Installato come app, versione {0}. Installalo di nuovo per renderlo parte di Android. I suoi dati restano.</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>Download e installazione in corso…</value>
   </data>
@@ -2865,22 +2874,35 @@ DSA non include né ridistribuisce Widevine.</value>
     <value>Apri</value>
   </data>
   <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
-    <value>Non disponibile finché Google Play è installato: microG usa gli stessi nomi di pacchetto. Rimuovi prima Google Play.</value>
+    <value>Non disponibile finché Google Play è installato: microG usa gli stessi nomi di pacchetto. Rimuovi prima Google Play e riavvia Android. I suoi account e dati vengono eliminati.</value>
   </data>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
-    <value>Non disponibile finché microG è installato: Google Play usa gli stessi nomi di pacchetto. Disinstalla prima microG.</value>
+    <value>Non disponibile finché microG è installato: Google Play usa gli stessi nomi di pacchetto. Rimuovi prima microG e riavvia Android. I suoi account e dati vengono eliminati.</value>
   </data>
   <data name="Foundation_Header" xml:space="preserve">
     <value>Sostituto dei servizi Google</value>
   </data>
   <data name="Foundation_Description" xml:space="preserve">
-    <value>microG non è uno store. Molte app usano i servizi Google per le notifiche e la posizione, e microG li sostituisce perché funzionino senza Google Play. Alcune app non funzionano con microG. DSA non lo include e lo scarica dal sito ufficiale di microG.</value>
+    <value>microG non è uno store. Molte app usano i servizi Google per le notifiche e la posizione, e microG li sostituisce perché funzionino senza Google Play. Alcune app non funzionano con microG. Dal prossimo avvio di Android ne diventa parte. Non si può installare insieme a Google Play, perché entrambi usano gli stessi nomi di pacchetto.</value>
   </data>
-  <data name="AltStore_InstalledPending" xml:space="preserve">
-    <value>Installato. Sarà usato dal prossimo avvio di Android.</value>
+  <data name="MicrogRemoveCard.Header" xml:space="preserve">
+    <value>Rimuovi microG</value>
   </data>
-  <data name="AltStore_RemovedPending" xml:space="preserve">
-    <value>Rimosso. Scomparirà al prossimo avvio di Android.</value>
+  <data name="MicrogRemoveConfirm.Title" xml:space="preserve">
+    <value>Rimuovere microG?</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Body" xml:space="preserve">
+    <value>Gli account e i dati inseriti in microG vengono eliminati.
+
+La modifica vale dal prossimo avvio di Android.</value>
+  </data>
+  <data name="MicrogRemoveConfirm.AppBody" xml:space="preserve">
+    <value>Gli account e i dati inseriti in microG vengono eliminati.
+
+La modifica vale subito.</value>
+  </data>
+  <data name="FirstSetup_MicrogApp" xml:space="preserve">
+    <value>Installato come app. Applicando, diventa parte di Android e i suoi dati restano.</value>
   </data>
   <data name="Guide_Current" xml:space="preserve">
     <value>Passaggio attuale</value>
@@ -2937,7 +2959,7 @@ DSA non include né ridistribuisce Widevine.</value>
     <value>Servizi Google</value>
   </data>
   <data name="FirstSetup_Google_Text" xml:space="preserve">
-    <value>Molte app Android usano i servizi Google per l'accesso, le notifiche e le mappe. I due non si possono installare insieme. DSA non li include: quello che scegli viene scaricato dalla sua fonte.</value>
+    <value>Molte app Android usano i servizi Google per l'accesso, le notifiche e le mappe. I due non si possono installare insieme, perché usano gli stessi nomi di pacchetto. DSA non li include: quello che scegli viene scaricato dalla sua fonte.</value>
   </data>
   <data name="FirstSetup_GooglePlay_Text" xml:space="preserve">
     <value>Usa il Play Store e Play Services. Si accede con un account Google. Si applicano i termini di Google.</value>
@@ -2952,7 +2974,7 @@ DSA non include né ridistribuisce Widevine.</value>
     <value>Solo per app che non richiedono i servizi Google.</value>
   </data>
   <data name="FirstSetup_Rival" xml:space="preserve">
-    <value>L'altro è già installato ed entrambi usano gli stessi nomi di pacchetto. Per cambiare, rimuovilo prima nelle impostazioni.</value>
+    <value>L'altro è già in Android ed entrambi usano gli stessi nomi di pacchetto. Per cambiare, rimuovilo prima nelle impostazioni e riavvia Android. I suoi account e dati vengono eliminati.</value>
   </data>
   <data name="FirstSetup_Stores" xml:space="preserve">
     <value>Altri store</value>

@@ -414,6 +414,11 @@
                                                IsEnabled="{Binding CanOpen, Mode=OneWay}"
                                                Visibility="{Binding IsInstalled, Converter={StaticResource Visible}}"
                                                AutomationProperties.Name="{l:ItemName AltStoreOpenButton.Content, Path=Name}" />
+                                    <!-- A part of the system is not in the list of apps, so it is removed here. -->
+                                    <ui:Button Content="{l:Text GappsRemoveButton.Content}" Click="OnRemoveMicrog" Margin="8,0,0,0"
+                                               IsEnabled="{Binding CanRemove, Mode=OneWay}"
+                                               Visibility="{Binding IsInstalled, Converter={StaticResource Visible}}"
+                                               AutomationProperties.Name="{l:ItemName GappsRemoveButton.Content, Path=Name}" />
                                 </StackPanel>
                             </ui:CardControl>
                         </DataTemplate>

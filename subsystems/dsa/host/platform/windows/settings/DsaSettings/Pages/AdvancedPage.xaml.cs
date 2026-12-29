@@ -134,6 +134,18 @@ public partial class AdvancedPage : Page
         }
     }
 
+    /// <summary>microG's accounts and data go with it, so it is asked first.</summary>
+    private async void OnRemoveMicrog(object sender, RoutedEventArgs e)
+    {
+        var isApp = ViewModel.Foundations.Any(row => row.IsUserApp);
+        if (await Shell.Confirm(App.Text.Get("MicrogRemoveConfirm.Title"),
+                App.Text.Get(isApp ? "MicrogRemoveConfirm.AppBody" : "MicrogRemoveConfirm.Body"),
+                App.Text.Get("GappsRemoveButton.Content")))
+        {
+            await ViewModel.RemoveMicrogAsync();
+        }
+    }
+
     private void OnOpenGappsTerms(object sender, RoutedEventArgs e) => Shell.OpenWebPage(ViewModel.GappsTermsUrl);
 
     private void OnOpenGappsRegistration(object sender, RoutedEventArgs e) =>

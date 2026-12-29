@@ -4434,8 +4434,10 @@ CELLULAR_HAL_START = "enable vendor.dsa-radio"
 CELLULAR_PROPS = {
     ("off", "off"): None,
     ("off", "on"): None,
+    ("off", "microg"): None,
     ("on", "off"): "DSA/cellular/on:user/release-keys",
     ("on", "on"): "DSA/cellular-gapps/on:user/release-keys",
+    ("on", "microg"): "DSA/cellular-microg/on:user/release-keys",
 }
 CELLULAR_IMPORT = ("import /system/etc/dsa/cellular-${ro.boot.dsa.cellular:-off}"
                    "-gapps-${ro.boot.dsa.gapps:-off}.prop")
@@ -5643,6 +5645,8 @@ def addon_disk_problems(names, read):
 # zygote starts, and the product build.prop imports the "on" file, whose fingerprint for the
 # oem partition (which the image does not have) makes the boot an upgrade, so the package
 # manager installs the new system apps for every user and grants their default permissions.
+# microG (`dsa stores install microg`) goes the same way with androidboot.dsa.gapps=microg and a file
+# of its own, so what is for Google's apps alone (GAPPS_FRAMEWORK_OVERLAY) leaves it out.
 # Without it the "off" file sets nothing. ro.* properties are fixed once read, so this is decided
 # at boot.
 # Widevine, for a user who installs it (`dsa drm widevine install`). DSA ships none of Google's
@@ -6152,6 +6156,7 @@ def widevine_problems(names, read):
 GAPPS_RC = "SYSTEM/etc/init/dsa-gapps.rc"
 GAPPS_PROPS = {
     "SYSTEM/etc/dsa/gapps-on.prop": HERE / "gapps-on.prop",
+    "SYSTEM/etc/dsa/gapps-microg.prop": HERE / "gapps-microg.prop",
     "SYSTEM/etc/dsa/gapps-off.prop": HERE / "gapps-off.prop",
 }
 GAPPS_IMPORT = "import /system/etc/dsa/gapps-${ro.boot.dsa.gapps:-off}.prop"
@@ -6199,6 +6204,7 @@ DATA_FS_CONFIG = ["system/etc/init/dsa-data.rc 0 0 644 capabilities=0x0"]
 GAPPS_FS_CONFIG = [
     "system/etc/init/dsa-gapps.rc 0 0 644 capabilities=0x0",
     "system/etc/dsa/gapps-on.prop 0 0 644 capabilities=0x0",
+    "system/etc/dsa/gapps-microg.prop 0 0 644 capabilities=0x0",
     "system/etc/dsa/gapps-off.prop 0 0 644 capabilities=0x0",
     "system/etc/dsa/gapps-compile.sh 0 0 644 capabilities=0x0",
 ]
@@ -6930,6 +6936,11 @@ FRAMEWORK_OVERLAY_BOOLEANS = {
     "config_checkWallpaperAtBoot": False,
     "config_enableNetworkLocationOverlay": False,
     "config_enableGeocoderOverlay": False,
+    # Off, only Android's own fused provider is taken. On, any app of the system can be it: microG
+    # offers one of a higher version, which would then answer from its own network location, off
+    # until the user turns it on, and not from the computer's, which the agent gives.
+    # GAPPS_FRAMEWORK_OVERLAY turns it on again with Google Play.
+    "config_enableFusedLocationOverlay": False,
     "config_navBarDefaultTransparent": True,
     "config_navBarNeedsScrim": False,
     # The network watchlist service takes the image's own apps' hashes from its cache, which
@@ -6956,11 +6967,14 @@ FRAMEWORK_OVERLAY_STRINGS = {
 # not the geocode provider: Google's answers with street addresses and turns addresses into
 # positions, which the host's boundary data does not. Without the Google apps image the package
 # manager leaves the overlay out, and the agent's geocoder (the framework overlay's values)
-# stands. The network location provider stays the agent's either way.
+# stands. With microG it stands too: microG's geocoder answers only once the user turned a service
+# for it on. The network location provider stays the agent's in every case, and the fused one is
+# Google's with Google Play alone.
 GAPPS_FRAMEWORK_OVERLAY_APK = "DsaFrameworkGappsOverlay.apk"
 GAPPS_GEOCODER_PACKAGE = "com.google.android.gms"
 GAPPS_FRAMEWORK_OVERLAY = {
     "bool/config_enableGeocoderOverlay": False,
+    "bool/config_enableFusedLocationOverlay": True,
     "string/config_geocoderProviderPackageName": GAPPS_GEOCODER_PACKAGE,
 }
 # A boot with the computer's SIM: this static overlay says that the device places no calls and has

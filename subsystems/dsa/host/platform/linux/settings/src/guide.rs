@@ -96,7 +96,8 @@ impl Choice {
             note: match can.as_deref() {
                 Some("installed") => tr("Installed"),
                 Some("managed") => crate::view::managed_text(),
-                Some("rival") => tr("The other one is installed, and both take the same package names. To change, remove it in the settings first."),
+                Some("rival") => tr("The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."),
+                Some("as-app") => tr("Installed as an app. Going through with this makes it part of Android; its data stays."),
                 _ => String::new(),
             },
             can_change: matches!(can.as_deref(), None | Some("choose")),
@@ -125,7 +126,7 @@ impl Step {
     fn read(json: &Value) -> Step {
         let id = text(json, "id").unwrap_or_default();
         let (title, about) = match id.as_str() {
-            "google" => (tr("Google services"), tr("Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together. DSA ships neither; the one you choose is downloaded from its own source.")),
+            "google" => (tr("Google services"), tr("Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source.")),
             "stores" => (tr("Other stores"), tr("Add stores to get apps from. You can choose several. Each is downloaded from its publisher's official source and installed only when its signature matches.")),
             "arm" => (tr("ARM apps"), tr("Many Android apps contain only ARM code for phones. To run them on this PC, a translator is needed.")),
             "video" => (tr("Video services"), tr("Video apps such as Netflix need copy protection (Widevine) to play. It is downloaded from Google's servers. Each app decides the picture quality and may keep it low.")),

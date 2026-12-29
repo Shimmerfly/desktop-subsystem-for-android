@@ -5932,7 +5932,11 @@ fn fr43_dsa_stores_install_names_one_of_three_stores() {
     }
     assert!(parse(&args("stores install")).is_err());
     assert!(parse(&args("stores install playstore")).is_err());
+    // microG alone is a part of the system; a store is an app.
+    let remove = parse(&args("stores remove microG --json")).unwrap();
+    assert_eq!(remove.command, Cmd::StoresRemove);
     assert!(parse(&args("stores remove aurora")).is_err());
+    assert!(parse(&args("stores remove")).is_err());
 }
 
 #[test]
@@ -6086,6 +6090,7 @@ fn fr43_dsa_stores_json_lists_every_store_with_its_state() {
         true,
         false,
         &alt_stores::PlayPackages::default(),
+        &alt_stores::MicrogSystem::default(),
     ));
     let stores = json["stores"].as_array().unwrap();
     let ids: Vec<&str> = stores.iter().map(|s| s["id"].as_str().unwrap()).collect();
@@ -6106,12 +6111,18 @@ fn fr43_dsa_stores_json_lists_every_store_with_its_state() {
 #[test]
 fn fr43_dsa_stores_shows_microg_apart_from_the_stores() {
     use dsa_host_core::alt_stores;
-    let mut rows = dsa_cli::store_rows(&[], true, false, &alt_stores::PlayPackages::default());
+    let rows = dsa_cli::store_rows(
+        &[],
+        true,
+        false,
+        &alt_stores::PlayPackages::default(),
+        &alt_stores::MicrogSystem::default(),
+    );
     let json = dsa_cli::stores_json(&rows);
     let stores = json["stores"].as_array().unwrap();
     assert_eq!(stores[0]["id"], "microg");
-    assert_eq!(stores[0]["kind"], "foundation");
-    assert!(stores[1..].iter().all(|store| store["kind"] == "store"));
+    assert_eq!(stores[0]["role"], "foundation");
+    assert!(stores[1..].iter().all(|store| store["role"] == "store"));
     // Two headings, with microG alone under the first.
     let text = dsa_cli::describe_stores(&rows);
     let lines: Vec<&str> = text.lines().collect();
@@ -6121,27 +6132,19 @@ fn fr43_dsa_stores_shows_microg_apart_from_the_stores() {
     );
     assert_eq!(lines[1], "  microG (microg): not installed");
     assert!(lines[2].starts_with("Alternative stores"), "{text}");
-    // One that waits for Android to start again says so.
-    rows[0].state = alt_stores::State::Installed {
-        version: "1.0".into(),
-    };
-    rows[0].restart_needed = true;
-    assert_eq!(
-        dsa_cli::stores_json(&rows)["stores"][0]["restart_needed"],
-        true
-    );
-    let text = dsa_cli::describe_stores(&rows);
-    assert!(
-        text.contains("microG (microg): installed, 1.0, from the next start of Android"),
-        "{text}"
-    );
 }
 
 #[test]
 fn fr43_microg_and_google_play_exclude_each_other() {
     use dsa_host_core::alt_stores;
     // Google Play installed: microG's row says so, with the reason, and the app stores do not.
-    let rows = dsa_cli::store_rows(&[], true, true, &alt_stores::PlayPackages::default());
+    let rows = dsa_cli::store_rows(
+        &[],
+        true,
+        true,
+        &alt_stores::PlayPackages::default(),
+        &alt_stores::MicrogSystem::default(),
+    );
     let json = dsa_cli::stores_json(&rows);
     let stores = json["stores"].as_array().unwrap();
     assert_eq!(stores[0]["id"], "microg");
@@ -6162,6 +6165,7 @@ fn fr43_microg_and_google_play_exclude_each_other() {
     let status = dsa_host_core::android_api::GappsStatus {
         package: None,
         guest: None,
+        active: None,
         restart_needed: false,
         reinstall_needed: false,
         services_update_needed: false,
@@ -6181,11 +6185,86 @@ fn fr43_microg_and_google_play_exclude_each_other() {
 }
 
 #[test]
+fn fr43_dsa_stores_says_where_microg_stands_as_a_part_of_the_system() {
+    use dsa_host_core::alt_stores::{self, MicrogSystem, PlayPackages};
+    use dsa_host_core::apk::InstalledPackage;
+    let signer: Vec<u8> = (0..32)
+        .map(|i| {
+            let hex = &alt_stores::MICROG_CERTIFICATE_SHA256[i * 2..i * 2 + 2];
+            u8::from_str_radix(hex, 16).unwrap()
+        })
+        .collect();
+    let has = PlayPackages {
+        services: Some(InstalledPackage {
+            version_code: 1,
+            version_name: "0.3.18".into(),
+            signer_sha256: vec![signer],
+        }),
+        store: None,
+    };
+    let system = |chosen: bool, active, restart_needed| MicrogSystem {
+        chosen: chosen.then(|| "0.3.19".to_string()),
+        active,
+        restart_needed,
+    };
+    // Installed, waiting for a restart, and an app of the user's: what the settings apps read.
+    for (play, microg, installed, waits, user_app, says) in [
+        (
+            &has,
+            system(true, true, false),
+            true,
+            false,
+            false,
+            "installed, 0.3.18",
+        ),
+        (
+            &PlayPackages::default(),
+            system(true, false, true),
+            true,
+            true,
+            false,
+            "installed, 0.3.19; restart Android",
+        ),
+        (
+            &has,
+            system(false, true, true),
+            false,
+            true,
+            false,
+            "removed; restart Android",
+        ),
+        (
+            &has,
+            system(false, false, false),
+            true,
+            false,
+            true,
+            "keeps its data",
+        ),
+    ] {
+        let rows = dsa_cli::store_rows(&[], true, false, play, &microg);
+        let store = dsa_cli::stores_json(&rows)["stores"][0].clone();
+        assert_eq!(store["id"], "microg");
+        assert_eq!(store["installed"], installed, "{store}");
+        assert_eq!(store["restart_needed"], waits, "{store}");
+        assert_eq!(store["user_app"], user_app, "{store}");
+        let text = dsa_cli::describe_stores(&rows);
+        assert!(text.contains(says), "{text}");
+    }
+}
+
+#[test]
 fn fr45_the_organization_lock_is_shown_before_the_microg_exclusion() {
     use dsa_host_core::alt_stores;
     // The policy forbids the alternative stores and microG while Google Play is installed:
     // every row, microG's included, names the organization, not Google Play.
-    let rows = dsa_cli::store_rows(&[], false, true, &alt_stores::PlayPackages::default());
+    let rows = dsa_cli::store_rows(
+        &[],
+        false,
+        true,
+        &alt_stores::PlayPackages::default(),
+        &alt_stores::MicrogSystem::default(),
+    );
     let json = dsa_cli::stores_json(&rows);
     let stores = json["stores"].as_array().unwrap();
     assert_eq!(stores.len(), alt_stores::ALL.len());
@@ -6202,6 +6281,7 @@ fn fr45_the_organization_lock_is_shown_before_the_microg_exclusion() {
     let status = dsa_host_core::android_api::GappsStatus {
         package: None,
         guest: None,
+        active: None,
         restart_needed: false,
         reinstall_needed: false,
         services_update_needed: false,
@@ -6340,6 +6420,7 @@ fn fr32_dsa_gapps_remove_works_while_android_is_stopped_and_starts_nothing() {
         md5: "ea9945a6d63849fa9e51782edfe613a4".into(),
         image_format: 0,
         services: None,
+        permissions: String::new(),
     };
     store.set_gapps(&user, Some(&old)).unwrap();
     let androids = Arc::new(FakeAndroids::default());

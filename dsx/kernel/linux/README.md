@@ -169,6 +169,11 @@ The guest's first files can come from the host too (`first_files` in `asm/host.h
 end of the kernel's memory, which the kernel unpacks beside the files it carries inside itself, as
 it does with a boot loader's. `dsx-process-kernel --first-files` gives one.
 
+A kernel can have SELinux and AppArmor at work at once (`CONFIG_HOSTED_SELINUX_AND_APPARMOR`,
+`security/labels.c`), of which Linux starts only one. It is off unless a guest's options ask for it. `tests/labels/`
+starts such a kernel with a small policy for each. Look at that file again with every new revision of
+the kernel: it clears a mark in a table that Linux means for itself, and stands in for four of its functions.
+
 ## Building
 
 On Linux, with clang, lld, flex, bison and bc:

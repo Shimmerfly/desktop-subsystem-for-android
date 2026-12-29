@@ -1980,11 +1980,20 @@ msgstr "代替ストア"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA はストアを公式サイトからダウンロードし、署名者を確認してから、ほかのアプリと同じようにインストールします。DSA にはこれらのストアは含まれておらず、各名称はその所有者の商標です。インストールしたストアは他のアプリと同じようにアプリの一覧に表示され、削除もアプリの一覧から行います。"
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "Google Play がインストールされている間は使用できません。microG は同じパッケージ名を使います。先に Google Play を削除してください。"
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "インストール済み、バージョン {0}。適用するには Android を再起動してください。"
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "microG がインストールされている間は使用できません。Google Play は同じパッケージ名を使います。先に microG をアンインストールしてください。"
+msgid "Removed. Restart Android to apply this."
+msgstr "削除済み。適用するには Android を再起動してください。"
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "アプリとしてインストール済み、バージョン {0}。もう一度インストールすると Android の一部になります。データは残ります。"
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "Google Play がインストールされている間は使用できません。microG は同じパッケージ名を使います。先に Google Play を削除して Android を再起動してください。そのアカウントとデータは削除されます。"
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "microG がインストールされている間は使用できません。Google Play は同じパッケージ名を使います。先に microG を削除して Android を再起動してください。そのアカウントとデータは削除されます。"
 
 msgid "Installed, version {0}"
 msgstr "インストール済み、バージョン {0}"
@@ -2238,15 +2247,6 @@ msgstr "PC に対応したアプリは、マウスとキーボード向けのレ
 msgid "Replacement for Google services"
 msgstr "Google サービスの代わりになる基盤"
 
-msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it."
-msgstr "microG はストアではありません。多くのアプリは通知や位置情報に Google サービスを使います。microG はその代わりとなり、Google Play がなくてもアプリを使えるようにします。一部のアプリは動作しません。DSA には含まれておらず、microG の公式の配布元からダウンロードします。"
-
-msgid "Installed. It is used from the next start of Android."
-msgstr "インストール済み。次に Android を起動したときから使われます。"
-
-msgid "Removed. It leaves Android at its next start."
-msgstr "削除済み。次に Android を起動するとなくなります。"
-
 msgid "Do this later"
 msgstr "あとで行う"
 
@@ -2298,9 +2298,6 @@ msgstr "DSA は Android アプリを Linux のアプリと同じように 1 つ�
 msgid "Google services"
 msgstr "Google サービス"
 
-msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together. DSA ships neither; the one you choose is downloaded from its own source."
-msgstr "多くの Android アプリは、サインイン、通知、地図に Google サービスを使います。この 2 つを一緒にインストールすることはできません。DSA には含まれておらず、選んだものをそれぞれの配布元からダウンロードします。"
-
 msgid "Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply."
 msgstr "Play ストアと Play 開発者サービスを使います。Google アカウントでサインインします。Google の規約が適用されます。"
 
@@ -2312,9 +2309,6 @@ msgstr "インストールしない"
 
 msgid "Only for apps that need no Google services."
 msgstr "Google サービスを必要としないアプリだけを使います。"
-
-msgid "The other one is installed, and both take the same package names. To change, remove it in the settings first."
-msgstr "もう一方がすでにインストールされており、両方とも同じパッケージ名を使います。変更するには、先に設定で削除してください。"
 
 msgid "Other stores"
 msgstr "ほかのストア"
@@ -2462,3 +2456,27 @@ msgstr "キャンセルしました。完了したものは残り、次に Andro
 
 msgid "Current step"
 msgstr "現在の手順"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names."
+msgstr "microG はストアではありません。多くのアプリは通知や位置情報に Google サービスを使います。microG はその代わりとなり、Google Play がなくてもアプリを使えるようにします。一部のアプリは動作しません。インストールすると、次に Android を起動したときから Android の一部になります。Google Play とは同じパッケージ名を使うため、一緒にインストールすることはできません。"
+
+msgid "Remove microG"
+msgstr "microG を削除"
+
+msgid "Remove microG?"
+msgstr "microG を削除しますか?"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android."
+msgstr "microG に追加したアカウントとデータは削除されます。\n\n次に Android を起動したときから適用されます。"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies at once."
+msgstr "microG に追加したアカウントとデータは削除されます。\n\nすぐに適用されます。"
+
+msgid "Installed as an app. Going through with this makes it part of Android; its data stays."
+msgstr "アプリとしてインストールされています。適用すると Android の一部になり、データはそのまま残ります。"
+
+msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source."
+msgstr "多くの Android アプリは、サインイン、通知、地図に Google サービスを使います。この 2 つは同じパッケージ名を使うため、一緒にインストールすることはできません。DSA には含まれておらず、選んだものをそれぞれの配布元からダウンロードします。"
+
+msgid "The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."
+msgstr "もう一方が Android に入っており、両方とも同じパッケージ名を使います。変更するには、先に設定で削除して Android を再起動してください。そのとき、もう一方のアカウントとデータは削除されます。"

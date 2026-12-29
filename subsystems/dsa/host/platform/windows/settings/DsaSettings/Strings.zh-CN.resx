@@ -2852,6 +2852,15 @@ DSA 不会附带或转发 Widevine。</value>
   <data name="AltStore_InstalledVersion" xml:space="preserve">
     <value>已安装，版本 {0}</value>
   </data>
+  <data name="AltStore_WaitsForRestart" xml:space="preserve">
+    <value>已安装，版本 {0}。重新启动 Android 以应用此更改。</value>
+  </data>
+  <data name="AltStore_RemovedAtRestart" xml:space="preserve">
+    <value>已移除。重新启动 Android 以应用此更改。</value>
+  </data>
+  <data name="AltStore_UserApp" xml:space="preserve">
+    <value>已作为应用安装，版本 {0}。重新安装即可使其成为 Android 的一部分，数据会保留。</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>正在下载并安装…</value>
   </data>
@@ -2865,22 +2874,35 @@ DSA 不会附带或转发 Widevine。</value>
     <value>打开</value>
   </data>
   <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
-    <value>已安装 Google Play 时不可用：microG 使用相同的软件包名称。请先移除 Google Play。</value>
+    <value>已安装 Google Play 时不可用：microG 使用相同的软件包名称。请先移除 Google Play 并重新启动 Android。这会删除其账号和数据。</value>
   </data>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
-    <value>已安装 microG 时不可用：Google Play 使用相同的软件包名称。请先卸载 microG。</value>
+    <value>已安装 microG 时不可用：Google Play 使用相同的软件包名称。请先移除 microG 并重新启动 Android。这会删除其账号和数据。</value>
   </data>
   <data name="Foundation_Header" xml:space="preserve">
     <value>替代 Google 服务的基础组件</value>
   </data>
   <data name="Foundation_Description" xml:space="preserve">
-    <value>microG 不是应用商店。许多应用依靠 Google 服务来提供通知和位置信息，microG 可以代替这些服务，让应用在没有 Google Play 的情况下也能使用。部分应用无法配合它使用。DSA 不附带 microG，而是从其官方发布处下载。</value>
+    <value>microG 不是应用商店。许多应用依靠 Google 服务来提供通知和位置信息，microG 可以代替这些服务，让应用在没有 Google Play 的情况下也能使用。部分应用无法配合它使用。安装后，它会从下次启动 Android 起成为 Android 的一部分。它与 Google Play 使用相同的包名，因此不能同时安装。</value>
   </data>
-  <data name="AltStore_InstalledPending" xml:space="preserve">
-    <value>已安装。下次启动 Android 后生效。</value>
+  <data name="MicrogRemoveCard.Header" xml:space="preserve">
+    <value>移除 microG</value>
   </data>
-  <data name="AltStore_RemovedPending" xml:space="preserve">
-    <value>已移除。下次启动 Android 后消失。</value>
+  <data name="MicrogRemoveConfirm.Title" xml:space="preserve">
+    <value>要移除 microG 吗？</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Body" xml:space="preserve">
+    <value>您添加到 microG 的账号和数据将被删除。
+
+下次启动 Android 后生效。</value>
+  </data>
+  <data name="MicrogRemoveConfirm.AppBody" xml:space="preserve">
+    <value>您添加到 microG 的账号和数据将被删除。
+
+立即生效。</value>
+  </data>
+  <data name="FirstSetup_MicrogApp" xml:space="preserve">
+    <value>已作为应用安装。应用后会成为 Android 的一部分，数据会保留。</value>
   </data>
   <data name="Guide_Current" xml:space="preserve">
     <value>当前步骤</value>
@@ -2937,7 +2959,7 @@ DSA 不会附带或转发 Widevine。</value>
     <value>Google 服务</value>
   </data>
   <data name="FirstSetup_Google_Text" xml:space="preserve">
-    <value>许多 Android 应用在登录、通知和地图方面使用 Google 服务。两者不能同时安装。DSA 不附带它们，您选择后会从各自的发布处下载。</value>
+    <value>许多 Android 应用在登录、通知和地图方面使用 Google 服务。两者使用相同的包名，因此不能同时安装。DSA 不附带它们，您选择后会从各自的发布处下载。</value>
   </data>
   <data name="FirstSetup_GooglePlay_Text" xml:space="preserve">
     <value>使用 Play 商店和 Play 服务，用 Google 账号登录。须遵守 Google 的条款。</value>
@@ -2952,7 +2974,7 @@ DSA 不会附带或转发 Widevine。</value>
     <value>只使用不需要 Google 服务的应用。</value>
   </data>
   <data name="FirstSetup_Rival" xml:space="preserve">
-    <value>另一个已经安装，两者使用相同的包名。如要更换，请先在设置中将其移除。</value>
+    <value>另一个已在 Android 中，两者使用相同的包名。如要更换，请先在设置中将其移除并重新启动 Android。届时其账号和数据会被删除。</value>
   </data>
   <data name="FirstSetup_Stores" xml:space="preserve">
     <value>其他应用商店</value>

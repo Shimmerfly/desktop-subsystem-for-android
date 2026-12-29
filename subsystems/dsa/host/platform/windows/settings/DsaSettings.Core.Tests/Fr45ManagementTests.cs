@@ -89,7 +89,7 @@ public class Fr45ManagementTests
         // and microG would be blocked by it: every row and the Google Play item name the
         // organization, not each other.
         var microgBlocked =
-            "{\"stores\":[{\"id\":\"microg\",\"kind\":\"foundation\",\"name\":\"microG\",\"package\":\"com.google.android.gms\"," +
+            "{\"stores\":[{\"id\":\"microg\",\"role\":\"foundation\",\"name\":\"microG\",\"package\":\"com.google.android.gms\"," +
             "\"homepage\":\"https://microg.org/\",\"installed\":false,\"version\":\"\",\"blocked_by\":\"google_play\"}]}";
         var gapps =
             "{\"package\":null,\"installed\":false,\"android\":null,\"restart_needed\":false," +
@@ -117,7 +117,7 @@ public class Fr45ManagementTests
         var stale =
             "{\"stores\":[{\"id\":\"fdroid\",\"name\":\"F-Droid\",\"package\":\"org.fdroid.fdroid\"," +
             "\"homepage\":\"https://f-droid.org/\",\"installed\":false,\"version\":\"\",\"blocked_by\":\"organization\"}," +
-            "{\"id\":\"microg\",\"kind\":\"foundation\",\"name\":\"microG\",\"package\":\"com.google.android.gms\"," +
+            "{\"id\":\"microg\",\"role\":\"foundation\",\"name\":\"microG\",\"package\":\"com.google.android.gms\"," +
             "\"homepage\":\"https://microg.org/\",\"installed\":false,\"version\":\"\",\"blocked_by\":\"google_play\"}]}";
         cli = Cli(Open)
             .Answer("stores status --json", stale)

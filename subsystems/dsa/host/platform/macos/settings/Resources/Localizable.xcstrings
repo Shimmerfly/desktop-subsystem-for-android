@@ -70066,91 +70066,358 @@
         }
       }
     },
+    "AltStore_WaitsForRestart": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installiert, Version {0}. Starten Sie Android neu, um dies zu übernehmen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed, version {0}. Restart Android to apply this."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalado, versión {0}. Reinicie Android para aplicar esto."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installé, version {0}. Redémarrez Android pour appliquer ce changement."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terpasang, versi {0}. Mulai ulang Android untuk menerapkan ini."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installato, versione {0}. Riavvia Android per applicare la modifica."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インストール済み、バージョン {0}。適用するには Android を再起動してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설치됨, 버전 {0}. 적용하려면 Android를 다시 시작하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalado, versão {0}. Reinicie o Android para aplicar isto."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установлен, версия {0}. Перезапустите Android, чтобы применить изменение."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yüklü, sürüm {0}. Uygulamak için Android'i yeniden başlatın."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã cài đặt, phiên bản {0}. Khởi động lại Android để áp dụng."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装，版本 {0}。重新启动 Android 以应用此更改。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安裝，版本 {0}。重新啟動 Android 以套用此變更。"
+          }
+        }
+      }
+    },
+    "AltStore_RemovedAtRestart": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entfernt. Starten Sie Android neu, um dies zu übernehmen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed. Restart Android to apply this."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminado. Reinicie Android para aplicar esto."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supprimé. Redémarrez Android pour appliquer ce changement."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dihapus. Mulai ulang Android untuk menerapkan ini."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rimosso. Riavvia Android per applicare la modifica."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除済み。適用するには Android を再起動してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "제거됨. 적용하려면 Android를 다시 시작하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removido. Reinicie o Android para aplicar isto."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалён. Перезапустите Android, чтобы применить изменение."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kaldırıldı. Uygulamak için Android'i yeniden başlatın."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã gỡ. Khởi động lại Android để áp dụng."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除。重新启动 Android 以应用此更改。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除。重新啟動 Android 以套用此變更。"
+          }
+        }
+      }
+    },
+    "AltStore_UserApp": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Als App installiert, Version {0}. Installieren Sie es erneut, um es zu einem Teil von Android zu machen. Die Daten bleiben erhalten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalado como aplicación, versión {0}. Instálelo de nuevo para que forme parte de Android. Sus datos se conservan."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installé comme application, version {0}. Installez-le à nouveau pour l'intégrer à Android. Ses données sont conservées."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terpasang sebagai aplikasi, versi {0}. Pasang lagi untuk menjadikannya bagian dari Android. Datanya tetap ada."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installato come app, versione {0}. Installalo di nuovo per renderlo parte di Android. I suoi dati restano."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリとしてインストール済み、バージョン {0}。もう一度インストールすると Android の一部になります。データは残ります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱으로 설치됨, 버전 {0}. 다시 설치하면 Android의 일부가 됩니다. 데이터는 그대로 남습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalado como app, versão {0}. Instale de novo para torná-lo parte do Android. Os dados são mantidos."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установлен как приложение, версия {0}. Установите ещё раз, чтобы сделать его частью Android. Данные сохранятся."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uygulama olarak yüklü, sürüm {0}. Android'in bir parçası yapmak için yeniden yükleyin. Verileri kalır."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã cài đặt dưới dạng ứng dụng, phiên bản {0}. Cài đặt lại để đưa vào Android. Dữ liệu được giữ lại."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已作为应用安装，版本 {0}。重新安装即可使其成为 Android 的一部分，数据会保留。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已以應用程式形式安裝，版本 {0}。重新安裝即可使其成為 Android 的一部分，資料會保留。"
+          }
+        }
+      }
+    },
     "AltStore_BlockedByGooglePlay": {
       "extractionState": "manual",
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nicht verfügbar, solange Google Play installiert ist: microG verwendet dieselben Paketnamen. Entfernen Sie zuerst Google Play."
+            "value": "Nicht verfügbar, solange Google Play installiert ist: microG verwendet dieselben Paketnamen. Entfernen Sie zuerst Google Play und starten Sie Android neu. Dabei werden die zugehörigen Konten und Daten gelöscht."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+            "value": "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No disponible mientras Google Play esté instalado: microG usa los mismos nombres de paquete. Quita primero Google Play."
+            "value": "No disponible mientras Google Play esté instalado: microG usa los mismos nombres de paquete. Primero quite Google Play y reinicie Android. Eso elimina sus cuentas y datos."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Indisponible tant que Google Play est installé : microG utilise les mêmes noms de paquets. Supprimez d'abord Google Play."
+            "value": "Indisponible tant que Google Play est installé : microG utilise les mêmes noms de paquets. Supprimez d'abord Google Play et redémarrez Android. Cela efface ses comptes et ses données."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tidak tersedia selama Google Play terpasang: microG memakai nama paket yang sama. Hapus Google Play terlebih dahulu."
+            "value": "Tidak tersedia selama Google Play terpasang: microG memakai nama paket yang sama. Hapus Google Play dan mulai ulang Android terlebih dahulu. Akun dan datanya akan terhapus."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Non disponibile finché Google Play è installato: microG usa gli stessi nomi di pacchetto. Rimuovi prima Google Play."
+            "value": "Non disponibile finché Google Play è installato: microG usa gli stessi nomi di pacchetto. Rimuovi prima Google Play e riavvia Android. I suoi account e dati vengono eliminati."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Google Play がインストールされている間は使用できません。microG は同じパッケージ名を使います。先に Google Play を削除してください。"
+            "value": "Google Play がインストールされている間は使用できません。microG は同じパッケージ名を使います。先に Google Play を削除して Android を再起動してください。そのアカウントとデータは削除されます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Google Play가 설치되어 있어 설치할 수 없습니다. microG는 같은 패키지 이름을 씁니다. 먼저 Google Play를 제거하세요."
+            "value": "Google Play가 설치되어 있어 설치할 수 없습니다. microG는 같은 패키지 이름을 씁니다. 먼저 Google Play를 제거하고 Android를 다시 시작하세요. 이때 Google Play의 계정과 데이터가 지워집니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Indisponível enquanto o Google Play estiver instalado: o microG usa os mesmos nomes de pacote. Remova o Google Play primeiro."
+            "value": "Indisponível enquanto o Google Play estiver instalado: o microG usa os mesmos nomes de pacote. Primeiro remova o Google Play e reinicie o Android. Isso exclui as contas e os dados dele."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Недоступно, пока установлен Google Play: microG использует те же имена пакетов. Сначала удалите Google Play."
+            "value": "Недоступно, пока установлен Google Play: microG использует те же имена пакетов. Сначала удалите Google Play и перезапустите Android. При этом удаляются его аккаунты и данные."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırın."
+            "value": "Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırıp Android'i yeniden başlatın. Bu, hesaplarını ve verilerini siler."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Không khả dụng khi Google Play đang được cài đặt: microG dùng cùng tên gói. Hãy gỡ Google Play trước."
+            "value": "Không khả dụng khi Google Play đang được cài đặt: microG dùng cùng tên gói. Trước tiên hãy gỡ Google Play và khởi động lại Android. Việc này xóa tài khoản và dữ liệu của Google Play."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已安装 Google Play 时不可用：microG 使用相同的软件包名称。请先移除 Google Play。"
+            "value": "已安装 Google Play 时不可用：microG 使用相同的软件包名称。请先移除 Google Play 并重新启动 Android。这会删除其账号和数据。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已安裝 Google Play 時無法使用：microG 使用相同的套件名稱。請先移除 Google Play。"
+            "value": "已安裝 Google Play 時無法使用：microG 使用相同的套件名稱。請先移除 Google Play 並重新啟動 Android。這會刪除其帳戶和資料。"
           }
         }
       }
@@ -70161,85 +70428,85 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nicht verfügbar, solange microG installiert ist: Google Play verwendet dieselben Paketnamen. Deinstallieren Sie zuerst microG."
+            "value": "Nicht verfügbar, solange microG installiert ist: Google Play verwendet dieselben Paketnamen. Entfernen Sie zuerst microG und starten Sie Android neu. Dabei werden die zugehörigen Konten und Daten gelöscht."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+            "value": "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No disponible mientras microG esté instalado: Google Play usa los mismos nombres de paquete. Desinstala primero microG."
+            "value": "No disponible mientras microG esté instalado: Google Play usa los mismos nombres de paquete. Primero quite microG y reinicie Android. Eso elimina sus cuentas y datos."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Indisponible tant que microG est installé : Google Play utilise les mêmes noms de paquets. Désinstallez d'abord microG."
+            "value": "Indisponible tant que microG est installé : Google Play utilise les mêmes noms de paquets. Supprimez d'abord microG et redémarrez Android. Cela efface ses comptes et ses données."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Copot microG terlebih dahulu."
+            "value": "Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Hapus microG dan mulai ulang Android terlebih dahulu. Akun dan datanya akan terhapus."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Non disponibile finché microG è installato: Google Play usa gli stessi nomi di pacchetto. Disinstalla prima microG."
+            "value": "Non disponibile finché microG è installato: Google Play usa gli stessi nomi di pacchetto. Rimuovi prima microG e riavvia Android. I suoi account e dati vengono eliminati."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG がインストールされている間は使用できません。Google Play は同じパッケージ名を使います。先に microG をアンインストールしてください。"
+            "value": "microG がインストールされている間は使用できません。Google Play は同じパッケージ名を使います。先に microG を削除して Android を再起動してください。そのアカウントとデータは削除されます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG가 설치되어 있어 설치할 수 없습니다. Google Play는 같은 패키지 이름을 씁니다. 먼저 microG를 제거하세요."
+            "value": "microG가 설치되어 있어 설치할 수 없습니다. Google Play는 같은 패키지 이름을 씁니다. 먼저 microG를 제거하고 Android를 다시 시작하세요. 이때 microG의 계정과 데이터가 지워집니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Indisponível enquanto o microG estiver instalado: o Google Play usa os mesmos nomes de pacote. Desinstale o microG primeiro."
+            "value": "Indisponível enquanto o microG estiver instalado: o Google Play usa os mesmos nomes de pacote. Primeiro remova o microG e reinicie o Android. Isso exclui as contas e os dados dele."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Недоступно, пока установлен microG: Google Play использует те же имена пакетов. Сначала удалите microG."
+            "value": "Недоступно, пока установлен microG: Google Play использует те же имена пакетов. Сначала удалите microG и перезапустите Android. При этом удаляются его аккаунты и данные."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırın."
+            "value": "microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırıp Android'i yeniden başlatın. Bu, hesaplarını ve verilerini siler."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Không khả dụng khi microG đang được cài đặt: Google Play dùng cùng tên gói. Hãy gỡ cài đặt microG trước."
+            "value": "Không khả dụng khi microG đang được cài đặt: Google Play dùng cùng tên gói. Trước tiên hãy gỡ microG và khởi động lại Android. Việc này xóa tài khoản và dữ liệu của microG."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已安装 microG 时不可用：Google Play 使用相同的软件包名称。请先卸载 microG。"
+            "value": "已安装 microG 时不可用：Google Play 使用相同的软件包名称。请先移除 microG 并重新启动 Android。这会删除其账号和数据。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已安裝 microG 時無法使用：Google Play 使用相同的套件名稱。請先解除安裝 microG。"
+            "value": "已安裝 microG 時無法使用：Google Play 使用相同的套件名稱。請先移除 microG 並重新啟動 Android。這會刪除其帳戶和資料。"
           }
         }
       }
@@ -70339,263 +70606,708 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG ist kein Store. Viele Apps nutzen die Google-Dienste für Benachrichtigungen und den Standort. microG tritt an deren Stelle, damit diese Apps ohne Google Play funktionieren. Einige Apps funktionieren damit nicht. DSA liefert microG nicht mit, sondern lädt es von der offiziellen Quelle herunter."
+            "value": "microG ist kein Store. Viele Apps nutzen die Google-Dienste für Benachrichtigungen und den Standort. microG tritt an deren Stelle, damit diese Apps ohne Google Play funktionieren. Einige Apps funktionieren damit nicht. Ab dem nächsten Start von Android ist es ein Teil von Android. Es lässt sich nicht zusammen mit Google Play installieren, weil beide dieselben Paketnamen verwenden."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it."
+            "value": "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG no es una tienda. Muchas aplicaciones usan los servicios de Google para las notificaciones y la ubicación, y microG ocupa su lugar para que funcionen sin Google Play. Algunas aplicaciones no funcionan con él. DSA no lo incluye: lo descarga del sitio oficial de microG."
+            "value": "microG no es una tienda. Muchas aplicaciones usan los servicios de Google para las notificaciones y la ubicación, y microG ocupa su lugar para que funcionen sin Google Play. Algunas aplicaciones no funcionan con él. Pasa a formar parte de Android en su próximo inicio. No se puede instalar junto con Google Play, porque ambos usan los mismos nombres de paquete."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG n'est pas une boutique. De nombreuses applications utilisent les services Google pour les notifications et la position ; microG les remplace pour qu'elles fonctionnent sans Google Play. Certaines applications ne fonctionnent pas avec lui. DSA ne le fournit pas et le télécharge depuis le site officiel de microG."
+            "value": "microG n'est pas une boutique. De nombreuses applications utilisent les services Google pour les notifications et la position ; microG les remplace pour qu'elles fonctionnent sans Google Play. Certaines applications ne fonctionnent pas avec lui. Il fait partie d'Android à partir de son prochain démarrage. Il ne peut pas être installé avec Google Play, car les deux utilisent les mêmes noms de paquet."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG bukan toko. Banyak aplikasi memakai layanan Google untuk notifikasi dan lokasi, dan microG menggantikannya agar aplikasi itu berjalan tanpa Google Play. Sebagian aplikasi tidak berjalan dengannya. DSA tidak menyertakannya dan mengunduhnya dari situs resmi microG."
+            "value": "microG bukan toko. Banyak aplikasi memakai layanan Google untuk notifikasi dan lokasi, dan microG menggantikannya agar aplikasi itu berjalan tanpa Google Play. Sebagian aplikasi tidak berjalan dengannya. microG menjadi bagian dari Android mulai Android dinyalakan berikutnya. microG tidak dapat dipasang bersama Google Play karena keduanya memakai nama paket yang sama."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG non è uno store. Molte app usano i servizi Google per le notifiche e la posizione, e microG li sostituisce perché funzionino senza Google Play. Alcune app non funzionano con microG. DSA non lo include e lo scarica dal sito ufficiale di microG."
+            "value": "microG non è uno store. Molte app usano i servizi Google per le notifiche e la posizione, e microG li sostituisce perché funzionino senza Google Play. Alcune app non funzionano con microG. Dal prossimo avvio di Android ne diventa parte. Non si può installare insieme a Google Play, perché entrambi usano gli stessi nomi di pacchetto."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG はストアではありません。多くのアプリは通知や位置情報に Google サービスを使います。microG はその代わりとなり、Google Play がなくてもアプリを使えるようにします。一部のアプリは動作しません。DSA には含まれておらず、microG の公式の配布元からダウンロードします。"
+            "value": "microG はストアではありません。多くのアプリは通知や位置情報に Google サービスを使います。microG はその代わりとなり、Google Play がなくてもアプリを使えるようにします。一部のアプリは動作しません。インストールすると、次に Android を起動したときから Android の一部になります。Google Play とは同じパッケージ名を使うため、一緒にインストールすることはできません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG는 스토어가 아닙니다. 많은 앱이 알림과 위치에 Google 서비스를 쓰는데, microG가 그 자리를 대신해 Google Play 없이도 앱을 쓸 수 있게 합니다. 일부 앱은 되지 않습니다. DSA에는 들어 있지 않으며 microG의 공식 배포처에서 받습니다."
+            "value": "microG는 스토어가 아닙니다. 많은 앱이 알림과 위치에 Google 서비스를 쓰는데, microG가 그 자리를 대신해 Google Play 없이도 앱을 쓸 수 있게 합니다. 일부 앱은 되지 않습니다. 설치하면 Android를 다음에 시작할 때부터 Android의 일부가 됩니다. Google Play와는 같은 패키지 이름을 쓰므로 함께 설치할 수 없습니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "O microG não é uma loja. Muitos aplicativos usam os serviços do Google para notificações e localização, e o microG assume esse papel para que eles funcionem sem o Google Play. Alguns aplicativos não funcionam com ele. O DSA não o inclui e o baixa do site oficial do microG."
+            "value": "O microG não é uma loja. Muitos aplicativos usam os serviços do Google para notificações e localização, e o microG assume esse papel para que eles funcionem sem o Google Play. Alguns aplicativos não funcionam com ele. Ele passa a fazer parte do Android no próximo início. Não pode ser instalado junto com o Google Play, porque os dois usam os mesmos nomes de pacote."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG не является магазином. Многим приложениям сервисы Google нужны для уведомлений и определения местоположения. microG заменяет их, и такие приложения работают без Google Play. Некоторые приложения с ним не работают. DSA не содержит microG и загружает его с официального сайта."
+            "value": "microG не является магазином. Многим приложениям сервисы Google нужны для уведомлений и определения местоположения. microG заменяет их, и такие приложения работают без Google Play. Некоторые приложения с ним не работают. При следующем запуске Android он становится частью системы. Установить его вместе с Google Play нельзя: имена пакетов у них одинаковые."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG bir mağaza değildir. Birçok uygulama bildirimler ve konum için Google hizmetlerini kullanır; microG bunların yerini alarak uygulamaların Google Play olmadan çalışmasını sağlar. Bazı uygulamalar onunla çalışmaz. DSA microG'yi içermez, resmi sitesinden indirir."
+            "value": "microG bir mağaza değildir. Birçok uygulama bildirimler ve konum için Google hizmetlerini kullanır; microG bunların yerini alarak uygulamaların Google Play olmadan çalışmasını sağlar. Bazı uygulamalar onunla çalışmaz. Android'in bir sonraki başlatılışından itibaren Android'in parçası olur. İkisi de aynı paket adlarını kullandığı için Google Play ile birlikte yüklenemez."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG không phải là cửa hàng. Nhiều ứng dụng dùng dịch vụ Google cho thông báo và vị trí, và microG thay thế các dịch vụ đó để ứng dụng chạy được mà không cần Google Play. Một số ứng dụng không chạy được với microG. DSA không kèm sẵn mà tải từ trang chính thức của microG."
+            "value": "microG không phải là cửa hàng. Nhiều ứng dụng dùng dịch vụ Google cho thông báo và vị trí, và microG thay thế các dịch vụ đó để ứng dụng chạy được mà không cần Google Play. Một số ứng dụng không chạy được với microG. Nó trở thành một phần của Android từ lần khởi động tiếp theo. Không thể cài cùng Google Play vì cả hai dùng cùng tên gói."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG 不是应用商店。许多应用依靠 Google 服务来提供通知和位置信息，microG 可以代替这些服务，让应用在没有 Google Play 的情况下也能使用。部分应用无法配合它使用。DSA 不附带 microG，而是从其官方发布处下载。"
+            "value": "microG 不是应用商店。许多应用依靠 Google 服务来提供通知和位置信息，microG 可以代替这些服务，让应用在没有 Google Play 的情况下也能使用。部分应用无法配合它使用。安装后，它会从下次启动 Android 起成为 Android 的一部分。它与 Google Play 使用相同的包名，因此不能同时安装。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "microG 不是應用程式商店。許多應用程式依靠 Google 服務來提供通知和位置資訊，microG 可以取代這些服務，讓應用程式在沒有 Google Play 的情況下也能使用。部分應用程式無法搭配使用。DSA 不內附 microG，而是從其官方發布處下載。"
+            "value": "microG 不是應用程式商店。許多應用程式依靠 Google 服務來提供通知和位置資訊，microG 可以取代這些服務，讓應用程式在沒有 Google Play 的情況下也能使用。部分應用程式無法搭配使用。安裝後，它會從下次啟動 Android 起成為 Android 的一部分。它與 Google Play 使用相同的套件名稱，因此不能同時安裝。"
           }
         }
       }
     },
-    "AltStore_InstalledPending": {
+    "MicrogRemoveCard.Header": {
       "extractionState": "manual",
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Installiert. Wird ab dem nächsten Start von Android verwendet."
+            "value": "microG entfernen"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Installed. It is used from the next start of Android."
+            "value": "Remove microG"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Instalado. Se usará a partir del próximo inicio de Android."
+            "value": "Quitar microG"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Installé. Il sera utilisé au prochain démarrage d'Android."
+            "value": "Supprimer microG"
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Terpasang. Dipakai mulai Android dinyalakan berikutnya."
+            "value": "Hapus microG"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Installato. Sarà usato dal prossimo avvio di Android."
+            "value": "Rimuovi microG"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "インストール済み。次に Android を起動したときから使われます。"
+            "value": "microG を削除"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "설치됨. 다음에 Android를 시작할 때부터 쓰입니다."
+            "value": "microG 제거"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Instalado. Será usado a partir do próximo início do Android."
+            "value": "Remover o microG"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Установлено. Начнёт использоваться при следующем запуске Android."
+            "value": "Удалить microG"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Yüklendi. Android'in bir sonraki başlatılışından itibaren kullanılır."
+            "value": "microG'yi kaldır"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Đã cài đặt. Sẽ được dùng từ lần khởi động Android tiếp theo."
+            "value": "Gỡ microG"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已安装。下次启动 Android 后生效。"
+            "value": "移除 microG"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已安裝。下次啟動 Android 後生效。"
+            "value": "移除 microG"
           }
         }
       }
     },
-    "AltStore_RemovedPending": {
+    "MicrogRemoveConfirm.Title": {
       "extractionState": "manual",
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Entfernt. Verschwindet beim nächsten Start von Android."
+            "value": "microG entfernen?"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Removed. It leaves Android at its next start."
+            "value": "Remove microG?"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eliminado. Desaparecerá en el próximo inicio de Android."
+            "value": "¿Quitar microG?"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Supprimé. Il disparaîtra au prochain démarrage d'Android."
+            "value": "Supprimer microG ?"
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dihapus. Hilang saat Android dinyalakan berikutnya."
+            "value": "Hapus microG?"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rimosso. Scomparirà al prossimo avvio di Android."
+            "value": "Rimuovere microG?"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "削除済み。次に Android を起動するとなくなります。"
+            "value": "microG を削除しますか?"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "제거됨. 다음에 Android를 시작하면 사라집니다."
+            "value": "microG를 제거할까요?"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Removido. Sai do Android no próximo início."
+            "value": "Remover o microG?"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Удалено. Исчезнет при следующем запуске Android."
+            "value": "Удалить microG?"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kaldırıldı. Android'in bir sonraki başlatılışında kaybolur."
+            "value": "microG kaldırılsın mı?"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Đã gỡ. Sẽ biến mất ở lần khởi động Android tiếp theo."
+            "value": "Gỡ microG?"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已移除。下次启动 Android 后消失。"
+            "value": "要移除 microG 吗？"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已移除。下次啟動 Android 後消失。"
+            "value": "要移除 microG 嗎？"
+          }
+        }
+      }
+    },
+    "MicrogRemoveConfirm.Body": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Konten und Daten in microG werden gelöscht.\n\nDas gilt ab dem nächsten Start von Android."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se borrarán las cuentas y los datos que añadió a microG.\n\nSe aplica a partir del próximo inicio de Android."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les comptes et les données ajoutés à microG sont effacés.\n\nCela s'applique au prochain démarrage d'Android."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Akun dan data yang Anda masukkan ke microG akan dihapus.\n\nBerlaku mulai Android dinyalakan berikutnya."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gli account e i dati inseriti in microG vengono eliminati.\n\nLa modifica vale dal prossimo avvio di Android."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG に追加したアカウントとデータは削除されます。\n\n次に Android を起動したときから適用されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG에 넣은 계정과 데이터가 지워집니다.\n\nAndroid를 다음에 시작할 때부터 적용됩니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As contas e os dados que você colocou no microG são apagados.\n\nIsso vale a partir do próximo início do Android."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Аккаунты и данные, добавленные в microG, будут удалены.\n\nИзменение вступит в силу при следующем запуске Android."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG'ye eklediğiniz hesaplar ve veriler silinir.\n\nAndroid'in bir sonraki başlatılışından itibaren geçerli olur."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Các tài khoản và dữ liệu bạn đã đưa vào microG sẽ bị xóa.\n\nÁp dụng từ lần khởi động Android tiếp theo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您添加到 microG 的账号和数据将被删除。\n\n下次启动 Android 后生效。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您加入 microG 的帳戶和資料將被刪除。\n\n下次啟動 Android 後生效。"
+          }
+        }
+      }
+    },
+    "MicrogRemoveConfirm.AppBody": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Konten und Daten in microG werden gelöscht.\n\nDas gilt sofort."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The accounts and data you put into microG are deleted.\n\nThis applies at once."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se borrarán las cuentas y los datos que añadió a microG.\n\nSe aplica de inmediato."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les comptes et les données ajoutés à microG sont effacés.\n\nCela s'applique immédiatement."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Akun dan data yang Anda masukkan ke microG akan dihapus.\n\nBerlaku segera."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gli account e i dati inseriti in microG vengono eliminati.\n\nLa modifica vale subito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG に追加したアカウントとデータは削除されます。\n\nすぐに適用されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG에 넣은 계정과 데이터가 지워집니다.\n\n곧바로 적용됩니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As contas e os dados que você colocou no microG são apagados.\n\nIsso vale imediatamente."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Аккаунты и данные, добавленные в microG, будут удалены.\n\nИзменение вступит в силу сразу."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG'ye eklediğiniz hesaplar ve veriler silinir.\n\nHemen geçerli olur."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Các tài khoản và dữ liệu bạn đã đưa vào microG sẽ bị xóa.\n\nÁp dụng ngay."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您添加到 microG 的账号和数据将被删除。\n\n立即生效。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您加入 microG 的帳戶和資料將被刪除。\n\n立即生效。"
+          }
+        }
+      }
+    },
+    "FirstSetup_MicrogApp": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Als App installiert. Beim Übernehmen wird es ein Teil von Android; die Daten bleiben erhalten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed as an app. Going through with this makes it part of Android; its data stays."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalado como aplicación. Al aplicar, pasa a formar parte de Android y conserva sus datos."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installé en tant qu'application. En appliquant, il fera partie d'Android et gardera ses données."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terpasang sebagai aplikasi. Setelah diterapkan, menjadi bagian dari Android dan datanya tetap ada."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installato come app. Applicando, diventa parte di Android e i suoi dati restano."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリとしてインストールされています。適用すると Android の一部になり、データはそのまま残ります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱으로 설치되어 있습니다. 적용하면 Android의 일부가 되고 데이터는 그대로 남습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalado como aplicativo. Ao aplicar, ele passa a fazer parte do Android e mantém seus dados."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установлен как приложение. После применения станет частью Android, данные сохранятся."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uygulama olarak yüklü. Uygulandığında Android'in parçası olur, verileri kalır."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã cài như một ứng dụng. Khi áp dụng, nó trở thành một phần của Android và dữ liệu vẫn còn."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已作为应用安装。应用后会成为 Android 的一部分，数据会保留。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已作為應用程式安裝。套用後會成為 Android 的一部分，資料會保留。"
+          }
+        }
+      }
+    },
+    "FirstSetup_Google_Text": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Viele Android-Apps nutzen Google-Dienste für Anmeldung, Benachrichtigungen und Karten. Beide zusammen lassen sich nicht installieren, weil sie dieselben Paketnamen verwenden. DSA liefert sie nicht mit; Ihre Wahl wird von der jeweiligen Quelle geladen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Muchas aplicaciones de Android usan los servicios de Google para iniciar sesión, las notificaciones y los mapas. No se pueden instalar los dos a la vez, porque usan los mismos nombres de paquete. DSA no los incluye: el que elija se descarga de su propia fuente."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De nombreuses applications Android utilisent les services Google pour la connexion, les notifications et les cartes. Les deux ne peuvent pas être installés ensemble, car ils utilisent les mêmes noms de paquet. DSA ne les fournit pas : votre choix est téléchargé depuis sa propre source."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Banyak aplikasi Android memakai layanan Google untuk masuk, notifikasi, dan peta. Keduanya tidak dapat dipasang bersamaan karena memakai nama paket yang sama. DSA tidak menyertakannya; pilihan Anda diunduh dari sumbernya sendiri."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Molte app Android usano i servizi Google per l'accesso, le notifiche e le mappe. I due non si possono installare insieme, perché usano gli stessi nomi di pacchetto. DSA non li include: quello che scegli viene scaricato dalla sua fonte."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "多くの Android アプリは、サインイン、通知、地図に Google サービスを使います。この 2 つは同じパッケージ名を使うため、一緒にインストールすることはできません。DSA には含まれておらず、選んだものをそれぞれの配布元からダウンロードします。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "많은 Android 앱이 로그인, 알림, 지도에 Google 서비스를 씁니다. 둘은 같은 패키지 이름을 쓰므로 함께 설치할 수 없습니다. DSA에는 들어 있지 않고, 고르면 각 배포처에서 받습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Muitos aplicativos Android usam os serviços do Google para login, notificações e mapas. Os dois não podem ser instalados juntos, porque usam os mesmos nomes de pacote. O DSA não os inclui: o que você escolher é baixado da própria fonte."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Многие приложения Android используют сервисы Google для входа, уведомлений и карт. Установить оба варианта вместе нельзя: имена пакетов у них одинаковые. DSA их не содержит: выбранный загружается из своего источника."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Birçok Android uygulaması oturum açma, bildirimler ve haritalar için Google hizmetlerini kullanır. İkisi aynı paket adlarını kullandığı için birlikte yüklenemez. DSA bunları içermez; seçtiğiniz kendi kaynağından indirilir."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nhiều ứng dụng Android dùng dịch vụ Google để đăng nhập, thông báo và bản đồ. Không thể cài cả hai cùng lúc vì chúng dùng cùng tên gói. DSA không kèm sẵn; thứ bạn chọn được tải từ nguồn của nó."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "许多 Android 应用在登录、通知和地图方面使用 Google 服务。两者使用相同的包名，因此不能同时安装。DSA 不附带它们，您选择后会从各自的发布处下载。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "許多 Android 應用程式在登入、通知和地圖方面使用 Google 服務。兩者使用相同的套件名稱，因此不能同時安裝。DSA 不內附它們，您選擇後會從各自的發布處下載。"
+          }
+        }
+      }
+    },
+    "FirstSetup_Rival": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das andere ist bereits in Android, und beide verwenden dieselben Paketnamen. Entfernen Sie es zum Wechseln zuerst in den Einstellungen und starten Sie Android neu. Dabei werden seine Konten und Daten gelöscht."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El otro ya está en Android y ambos usan los mismos nombres de paquete. Para cambiar, quítelo antes en la configuración y reinicie Android. Eso borra sus cuentas y datos."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L'autre est déjà dans Android et les deux utilisent les mêmes noms de paquet. Pour changer, supprimez-le d'abord dans les paramètres et redémarrez Android. Cela efface ses comptes et ses données."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yang lain sudah ada di Android dan keduanya memakai nama paket yang sama. Untuk mengganti, hapus dulu di pengaturan lalu nyalakan ulang Android. Akun dan datanya akan dihapus."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L'altro è già in Android ed entrambi usano gli stessi nomi di pacchetto. Per cambiare, rimuovilo prima nelle impostazioni e riavvia Android. I suoi account e dati vengono eliminati."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "もう一方が Android に入っており、両方とも同じパッケージ名を使います。変更するには、先に設定で削除して Android を再起動してください。そのとき、もう一方のアカウントとデータは削除されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 쪽이 Android에 있습니다. 둘은 같은 패키지 이름을 씁니다. 바꾸려면 먼저 설정에서 제거하고 Android를 다시 시작하세요. 이때 그 계정과 데이터가 지워집니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O outro já está no Android e os dois usam os mesmos nomes de pacote. Para trocar, remova-o antes nas configurações e reinicie o Android. Isso apaga as contas e os dados dele."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Другой вариант уже есть в Android, а имена пакетов у них одинаковые. Чтобы сменить его, сначала удалите его в настройках и перезапустите Android. При этом его аккаунты и данные удалятся."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diğeri zaten Android'de ve ikisi de aynı paket adlarını kullanıyor. Değiştirmek için önce onu ayarlardan kaldırıp Android'i yeniden başlatın. Bu, onun hesaplarını ve verilerini siler."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thứ kia đã có trong Android và cả hai dùng cùng tên gói. Muốn đổi, trước tiên hãy gỡ nó trong cài đặt rồi khởi động lại Android. Tài khoản và dữ liệu của nó sẽ bị xóa."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一个已在 Android 中，两者使用相同的包名。如要更换，请先在设置中将其移除并重新启动 Android。届时其账号和数据会被删除。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一個已在 Android 中，兩者使用相同的套件名稱。如要更換，請先在設定中將其移除並重新啟動 Android。屆時其帳戶和資料會被刪除。"
           }
         }
       }
@@ -72113,95 +72825,6 @@
         }
       }
     },
-    "FirstSetup_Google_Text": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Viele Android-Apps nutzen Google-Dienste für Anmeldung, Benachrichtigungen und Karten. Beide zusammen lassen sich nicht installieren. DSA liefert sie nicht mit; Ihre Wahl wird von der jeweiligen Quelle geladen."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together. DSA ships neither; the one you choose is downloaded from its own source."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Muchas aplicaciones de Android usan los servicios de Google para iniciar sesión, las notificaciones y los mapas. No se pueden instalar los dos a la vez. DSA no los incluye: el que elija se descarga de su propia fuente."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "De nombreuses applications Android utilisent les services Google pour la connexion, les notifications et les cartes. Les deux ne peuvent pas être installés ensemble. DSA ne les fournit pas : votre choix est téléchargé depuis sa propre source."
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Banyak aplikasi Android memakai layanan Google untuk masuk, notifikasi, dan peta. Keduanya tidak dapat dipasang bersamaan. DSA tidak menyertakannya; pilihan Anda diunduh dari sumbernya sendiri."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Molte app Android usano i servizi Google per l'accesso, le notifiche e le mappe. I due non si possono installare insieme. DSA non li include: quello che scegli viene scaricato dalla sua fonte."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "多くの Android アプリは、サインイン、通知、地図に Google サービスを使います。この 2 つを一緒にインストールすることはできません。DSA には含まれておらず、選んだものをそれぞれの配布元からダウンロードします。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "많은 Android 앱이 로그인, 알림, 지도에 Google 서비스를 씁니다. 둘은 함께 설치할 수 없습니다. DSA에는 들어 있지 않고, 고르면 각 배포처에서 받습니다."
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Muitos aplicativos Android usam os serviços do Google para login, notificações e mapas. Os dois não podem ser instalados juntos. O DSA não os inclui: o que você escolher é baixado da própria fonte."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Многие приложения Android используют сервисы Google для входа, уведомлений и карт. Установить оба варианта вместе нельзя. DSA их не содержит: выбранный загружается из своего источника."
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Birçok Android uygulaması oturum açma, bildirimler ve haritalar için Google hizmetlerini kullanır. İkisi birlikte yüklenemez. DSA bunları içermez; seçtiğiniz kendi kaynağından indirilir."
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nhiều ứng dụng Android dùng dịch vụ Google để đăng nhập, thông báo và bản đồ. Không thể cài cả hai cùng lúc. DSA không kèm sẵn; thứ bạn chọn được tải từ nguồn của nó."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "许多 Android 应用在登录、通知和地图方面使用 Google 服务。两者不能同时安装。DSA 不附带它们，您选择后会从各自的发布处下载。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "許多 Android 應用程式在登入、通知和地圖方面使用 Google 服務。兩者不能同時安裝。DSA 不內附它們，您選擇後會從各自的發布處下載。"
-          }
-        }
-      }
-    },
     "FirstSetup_GooglePlay_Text": {
       "extractionState": "manual",
       "localizations": {
@@ -72554,95 +73177,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "只使用不需要 Google 服務的應用程式。"
-          }
-        }
-      }
-    },
-    "FirstSetup_Rival": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das andere ist bereits installiert, und beide verwenden dieselben Paketnamen. Entfernen Sie es zum Wechseln zuerst in den Einstellungen."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The other one is installed, and both take the same package names. To change, remove it in the settings first."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El otro ya está instalado y ambos usan los mismos nombres de paquete. Para cambiar, quítelo antes en la configuración."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L'autre est déjà installé et les deux utilisent les mêmes noms de paquet. Pour changer, supprimez-le d'abord dans les paramètres."
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Yang lain sudah terpasang dan keduanya memakai nama paket yang sama. Untuk mengganti, hapus dulu di pengaturan."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L'altro è già installato ed entrambi usano gli stessi nomi di pacchetto. Per cambiare, rimuovilo prima nelle impostazioni."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "もう一方がすでにインストールされており、両方とも同じパッケージ名を使います。変更するには、先に設定で削除してください。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "다른 쪽이 이미 설치되어 있습니다. 둘은 같은 패키지 이름을 씁니다. 바꾸려면 설정에서 먼저 제거하세요."
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O outro já está instalado e os dois usam os mesmos nomes de pacote. Para trocar, remova-o antes nas configurações."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Другой вариант уже установлен, а имена пакетов у них одинаковые. Чтобы сменить его, сначала удалите его в настройках."
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Diğeri zaten yüklü ve ikisi de aynı paket adlarını kullanıyor. Değiştirmek için önce onu ayarlardan kaldırın."
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Thứ kia đã được cài và cả hai dùng cùng tên gói. Muốn đổi, hãy gỡ nó trong cài đặt trước."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "另一个已经安装，两者使用相同的包名。如要更换，请先在设置中将其移除。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "另一個已經安裝，兩者使用相同的套件名稱。如要更換，請先在設定中將其移除。"
           }
         }
       }

@@ -42,6 +42,7 @@ public struct GuideChoice: Identifiable, Equatable {
         case "installed": note = source.get("AltStore_Installed")
         case "managed": note = source.get("ManagedByOrganization.Text")
         case "rival": note = source.get("FirstSetup_Rival")
+        case "as-app": note = source.get("FirstSetup_MicrogApp")
         default: note = ""
         }
         isChosen = json.bool("chosen")

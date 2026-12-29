@@ -3,16 +3,17 @@
 //!
 //! The signature itself is not checked here; Android checks it when it installs the APK and
 //! refuses one that does not verify. The host reads the certificate only to show it and to
-//! tell, before Android is asked, whether the APK can replace the installed app.
+//! tell, before Android is asked, whether the APK can replace the installed app. An APK that
+//! goes into a system image is never installed by Android, so [`super::verify`] checks that one.
 
 use sha2::{Digest, Sha256};
 
 use super::zip::Archive;
 
 pub(crate) const BLOCK_MAGIC: &[u8; 16] = b"APK Sig Block 42";
-const V2: u32 = 0x7109_871a;
-const V3: u32 = 0xf053_68c0;
-const V31: u32 = 0x1b93_ad61;
+pub(super) const V2: u32 = 0x7109_871a;
+pub(super) const V3: u32 = 0xf053_68c0;
+pub(super) const V31: u32 = 0x1b93_ad61;
 /// The v3 signer's proof of rotation: the chain of earlier signing certificates.
 const PROOF_OF_ROTATION: u32 = 0x3ba0_6f8c;
 
@@ -59,10 +60,10 @@ impl Signer {
 }
 
 /// A length-prefixed (u32, little-endian) sequence, as the signing block nests its parts.
-struct Seq<'a>(&'a [u8]);
+pub(super) struct Seq<'a>(pub(super) &'a [u8]);
 
 impl<'a> Seq<'a> {
-    fn next(&mut self) -> Option<&'a [u8]> {
+    pub(super) fn next(&mut self) -> Option<&'a [u8]> {
         if self.0.len() < 4 {
             return None;
         }
@@ -72,7 +73,7 @@ impl<'a> Seq<'a> {
         Some(item)
     }
 
-    fn u32(&mut self) -> Option<u32> {
+    pub(super) fn u32(&mut self) -> Option<u32> {
         let value = u32::from_le_bytes(self.0.get(..4)?.try_into().unwrap());
         self.0 = &self.0[4..];
         Some(value)
@@ -152,7 +153,10 @@ pub fn signer<R: std::io::Read + std::io::Seek>(archive: &mut Archive<R>) -> Opt
     jar_signer(archive)
 }
 
-fn block_signer<R: std::io::Read + std::io::Seek>(archive: &mut Archive<R>) -> Option<Signer> {
+/// The APK's signing block, whole, and where in the file it starts. None when it has none.
+pub(super) fn signing_block<R: std::io::Read + std::io::Seek>(
+    archive: &mut Archive<R>,
+) -> Option<(Vec<u8>, u64)> {
     let end = archive.central_directory_offset;
     let footer = archive.read_raw(end.checked_sub(24)?, 24).ok()?;
     if &footer[8..] != BLOCK_MAGIC {
@@ -162,7 +166,13 @@ fn block_signer<R: std::io::Read + std::io::Seek>(archive: &mut Archive<R>) -> O
     if size > MAX_BLOCK || size + 8 > end {
         return None;
     }
-    let block = archive.read_raw(end - size - 8, (size + 8) as usize).ok()?;
+    let start = end - size - 8;
+    let block = archive.read_raw(start, (size + 8) as usize).ok()?;
+    Some((block, start))
+}
+
+fn block_signer<R: std::io::Read + std::io::Seek>(archive: &mut Archive<R>) -> Option<Signer> {
+    let (block, _) = signing_block(archive)?;
     let pairs = signing_block_pairs(&block)?;
     for (id, scheme, v3) in [
         (V31, Scheme::V31, true),
@@ -203,9 +213,9 @@ fn jar_signer<R: std::io::Read + std::io::Seek>(archive: &mut Archive<R>) -> Opt
 
 /// One DER element: its tag, its content, and the whole element with its header.
 /// A DER element: its tag, its content, the whole element, and what follows it.
-type Der<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
+pub(super) type Der<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
 
-fn der(data: &[u8]) -> Option<Der<'_>> {
+pub(super) fn der(data: &[u8]) -> Option<Der<'_>> {
     let tag = *data.first()?;
     let first = *data.get(1)?;
     let (length, header) = if first & 0x80 == 0 {

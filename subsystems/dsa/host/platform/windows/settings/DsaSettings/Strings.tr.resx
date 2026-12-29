@@ -2852,6 +2852,15 @@ DSA, Widevine'ı dağıtmaz veya başkasına aktarmaz.</value>
   <data name="AltStore_InstalledVersion" xml:space="preserve">
     <value>Yüklü, sürüm {0}</value>
   </data>
+  <data name="AltStore_WaitsForRestart" xml:space="preserve">
+    <value>Yüklü, sürüm {0}. Uygulamak için Android'i yeniden başlatın.</value>
+  </data>
+  <data name="AltStore_RemovedAtRestart" xml:space="preserve">
+    <value>Kaldırıldı. Uygulamak için Android'i yeniden başlatın.</value>
+  </data>
+  <data name="AltStore_UserApp" xml:space="preserve">
+    <value>Uygulama olarak yüklü, sürüm {0}. Android'in bir parçası yapmak için yeniden yükleyin. Verileri kalır.</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>İndiriliyor ve yükleniyor…</value>
   </data>
@@ -2865,22 +2874,35 @@ DSA, Widevine'ı dağıtmaz veya başkasına aktarmaz.</value>
     <value>Aç</value>
   </data>
   <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
-    <value>Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırın.</value>
+    <value>Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırıp Android'i yeniden başlatın. Bu, hesaplarını ve verilerini siler.</value>
   </data>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
-    <value>microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırın.</value>
+    <value>microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırıp Android'i yeniden başlatın. Bu, hesaplarını ve verilerini siler.</value>
   </data>
   <data name="Foundation_Header" xml:space="preserve">
     <value>Google hizmetlerinin yerine geçen altyapı</value>
   </data>
   <data name="Foundation_Description" xml:space="preserve">
-    <value>microG bir mağaza değildir. Birçok uygulama bildirimler ve konum için Google hizmetlerini kullanır; microG bunların yerini alarak uygulamaların Google Play olmadan çalışmasını sağlar. Bazı uygulamalar onunla çalışmaz. DSA microG'yi içermez, resmi sitesinden indirir.</value>
+    <value>microG bir mağaza değildir. Birçok uygulama bildirimler ve konum için Google hizmetlerini kullanır; microG bunların yerini alarak uygulamaların Google Play olmadan çalışmasını sağlar. Bazı uygulamalar onunla çalışmaz. Android'in bir sonraki başlatılışından itibaren Android'in parçası olur. İkisi de aynı paket adlarını kullandığı için Google Play ile birlikte yüklenemez.</value>
   </data>
-  <data name="AltStore_InstalledPending" xml:space="preserve">
-    <value>Yüklendi. Android'in bir sonraki başlatılışından itibaren kullanılır.</value>
+  <data name="MicrogRemoveCard.Header" xml:space="preserve">
+    <value>microG'yi kaldır</value>
   </data>
-  <data name="AltStore_RemovedPending" xml:space="preserve">
-    <value>Kaldırıldı. Android'in bir sonraki başlatılışında kaybolur.</value>
+  <data name="MicrogRemoveConfirm.Title" xml:space="preserve">
+    <value>microG kaldırılsın mı?</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Body" xml:space="preserve">
+    <value>microG'ye eklediğiniz hesaplar ve veriler silinir.
+
+Android'in bir sonraki başlatılışından itibaren geçerli olur.</value>
+  </data>
+  <data name="MicrogRemoveConfirm.AppBody" xml:space="preserve">
+    <value>microG'ye eklediğiniz hesaplar ve veriler silinir.
+
+Hemen geçerli olur.</value>
+  </data>
+  <data name="FirstSetup_MicrogApp" xml:space="preserve">
+    <value>Uygulama olarak yüklü. Uygulandığında Android'in parçası olur, verileri kalır.</value>
   </data>
   <data name="Guide_Current" xml:space="preserve">
     <value>Geçerli adım</value>
@@ -2937,7 +2959,7 @@ DSA, Widevine'ı dağıtmaz veya başkasına aktarmaz.</value>
     <value>Google hizmetleri</value>
   </data>
   <data name="FirstSetup_Google_Text" xml:space="preserve">
-    <value>Birçok Android uygulaması oturum açma, bildirimler ve haritalar için Google hizmetlerini kullanır. İkisi birlikte yüklenemez. DSA bunları içermez; seçtiğiniz kendi kaynağından indirilir.</value>
+    <value>Birçok Android uygulaması oturum açma, bildirimler ve haritalar için Google hizmetlerini kullanır. İkisi aynı paket adlarını kullandığı için birlikte yüklenemez. DSA bunları içermez; seçtiğiniz kendi kaynağından indirilir.</value>
   </data>
   <data name="FirstSetup_GooglePlay_Text" xml:space="preserve">
     <value>Play Store ve Play hizmetlerini kullanır. Google hesabıyla oturum açılır. Google'ın koşulları geçerlidir.</value>
@@ -2952,7 +2974,7 @@ DSA, Widevine'ı dağıtmaz veya başkasına aktarmaz.</value>
     <value>Yalnızca Google hizmetleri gerektirmeyen uygulamalar için.</value>
   </data>
   <data name="FirstSetup_Rival" xml:space="preserve">
-    <value>Diğeri zaten yüklü ve ikisi de aynı paket adlarını kullanıyor. Değiştirmek için önce onu ayarlardan kaldırın.</value>
+    <value>Diğeri zaten Android'de ve ikisi de aynı paket adlarını kullanıyor. Değiştirmek için önce onu ayarlardan kaldırıp Android'i yeniden başlatın. Bu, onun hesaplarını ve verilerini siler.</value>
   </data>
   <data name="FirstSetup_Stores" xml:space="preserve">
     <value>Diğer mağazalar</value>

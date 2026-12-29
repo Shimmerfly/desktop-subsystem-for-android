@@ -8,7 +8,9 @@
 //! app. The package installer in Android then checks the signature itself. A store is removed
 //! like any other app.
 //!
-//! microG takes the package names of Google Play services and the Play Store, so it cannot be
+//! microG is no store but what apps and stores stand on, and it goes where Google Play goes: into the
+//! system, from the next start of Android ([`crate::gapps::microg`]). It takes the package names of
+//! Google Play services and the Play Store, so it cannot be
 //! installed beside Google Play, nor Google Play beside it ([`Exclusion`]). Apps accept microG
 //! only when Android reports Google's signature for it, and the guest's framework shows that
 //! signature in place of microG's own for a package signed by [`MICROG_CERTIFICATE_SHA256`]
@@ -111,7 +113,7 @@ pub const ALL: [StoreId; 13] = [
 
 /// What one of them is to the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+pub enum Role {
     /// Not a store: it stands in for the Google services apps are built on, as Google Play
     /// services do, and is shown apart from the stores.
     Foundation,
@@ -119,12 +121,12 @@ pub enum Kind {
     Store,
 }
 
-impl Kind {
+impl Role {
     /// The code the command line's JSON gives for it, which the settings apps group by.
     pub fn code(self) -> &'static str {
         match self {
-            Kind::Foundation => "foundation",
-            Kind::Store => "store",
+            Role::Foundation => "foundation",
+            Role::Store => "store",
         }
     }
 }
@@ -193,7 +195,7 @@ impl ReleaseFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Store {
     pub id: StoreId,
-    pub kind: Kind,
+    pub role: Role,
     /// The store's name, a trademark of its owner, written plainly.
     pub name: &'static str,
     /// Its Android package: the one the settings apps open, and the first installed.
@@ -254,7 +256,7 @@ impl StoreId {
         match self {
             StoreId::OneStore => Store {
                 id: self,
-                kind: Kind::Store,
+                role: Role::Store,
                 name: "ONE store",
                 package: "com.skt.skaf.A000Z00040",
                 companions: &[],
@@ -270,7 +272,7 @@ impl StoreId {
             },
             StoreId::Aurora => Store {
                 id: self,
-                kind: Kind::Store,
+                role: Role::Store,
                 name: "Aurora Store",
                 package: "com.aurora.store",
                 companions: &[],
@@ -283,7 +285,7 @@ impl StoreId {
             },
             StoreId::FDroid => Store {
                 id: self,
-                kind: Kind::Store,
+                role: Role::Store,
                 name: "F-Droid",
                 package: "org.fdroid.fdroid",
                 companions: &[],
@@ -300,7 +302,7 @@ impl StoreId {
             // The address Epic's own launcher service gives the newest Android store at.
             StoreId::Epic => Store {
                 id: self,
-                kind: Kind::Store,
+                role: Role::Store,
                 name: "Epic Games Store",
                 package: "com.epicgames.portal",
                 companions: &[],
@@ -316,7 +318,7 @@ impl StoreId {
             // The address Huawei's own page of AppGallery installs it from.
             StoreId::AppGallery => Store {
                 id: self,
-                kind: Kind::Store,
+                role: Role::Store,
                 name: "AppGallery",
                 package: "com.huawei.appmarket",
                 companions: &[],
@@ -332,7 +334,7 @@ impl StoreId {
             // TapTap's edition for everywhere but mainland China, from its download page.
             StoreId::TapTap => Store {
                 id: self,
-                kind: Kind::Store,
+                role: Role::Store,
                 name: "TapTap",
                 package: "com.taptap.global",
                 companions: &[],
@@ -347,7 +349,7 @@ impl StoreId {
             },
             StoreId::QooApp => Store {
                 id: self,
-                kind: Kind::Store,
+                role: Role::Store,
                 name: "QooApp",
                 package: "com.qooapp.qoohelper",
                 companions: &[],
@@ -363,7 +365,7 @@ impl StoreId {
             // Its site refuses curl's own name, but serves DSA under its name.
             StoreId::ApkPure => Store {
                 id: self,
-                kind: Kind::Store,
+                role: Role::Store,
                 name: "APKPure",
                 package: "com.apkpure.aegon",
                 companions: &[],
@@ -378,7 +380,7 @@ impl StoreId {
             },
             StoreId::DroidIfy => Store {
                 id: self,
-                kind: Kind::Store,
+                role: Role::Store,
                 name: "Droid-ify",
                 package: "com.looker.droidify",
                 companions: &[],
@@ -395,7 +397,7 @@ impl StoreId {
             },
             StoreId::NeoStore => Store {
                 id: self,
-                kind: Kind::Store,
+                role: Role::Store,
                 name: "Neo Store",
                 package: "com.machiav3lli.fdroid",
                 companions: &[],
@@ -415,7 +417,7 @@ impl StoreId {
             },
             StoreId::Obtainium => Store {
                 id: self,
-                kind: Kind::Store,
+                role: Role::Store,
                 name: "Obtainium",
                 package: "dev.imranr.obtainium",
                 companions: &[],
@@ -434,7 +436,7 @@ impl StoreId {
             },
             StoreId::Accrescent => Store {
                 id: self,
-                kind: Kind::Store,
+                role: Role::Store,
                 name: "Accrescent",
                 package: "app.accrescent.client",
                 companions: &[],
@@ -453,7 +455,7 @@ impl StoreId {
             },
             StoreId::MicroG => Store {
                 id: self,
-                kind: Kind::Foundation,
+                role: Role::Foundation,
                 name: "microG",
                 // microG Services, then microG Companion: microG's own instructions install
                 // them in this order.
@@ -709,7 +711,16 @@ pub fn apk_urls(store: &Store, fetch: &dyn Fetch) -> Result<Vec<ApkSource>, Stri
 /// are to be installed. Every file is removed when one is not the store's, so nothing unchecked
 /// is left behind and nothing is installed in part.
 pub fn download(store: &Store, fetch: &dyn Fetch, dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let urls = apk_urls(store, fetch)?;
+    download_from(store, &apk_urls(store, fetch)?, fetch, dir)
+}
+
+/// As [`download`], from the addresses [`apk_urls`] gave.
+pub fn download_from(
+    store: &Store,
+    urls: &[ApkSource],
+    fetch: &dyn Fetch,
+    dir: &Path,
+) -> Result<Vec<PathBuf>, String> {
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut paths = Vec::new();
     let result = urls.iter().try_for_each(|source| {
@@ -775,14 +786,19 @@ impl Exclusion {
     pub fn reason(self) -> &'static str {
         match self {
             Exclusion::GooglePlayInstalled => {
-                "Google Play is installed, and microG takes the same package names as Google \
-                 Play services and the Play Store, so microG was not installed. Remove Google \
-                 Play first (dsa gapps remove) and start Android again"
+                "Google Play is installed, or leaves Android at its next start, and microG takes \
+                 the same package names as Google Play services and the Play Store, so microG was \
+                 not installed. To change to microG, remove Google Play (dsa gapps remove) and \
+                 start Android again: that deletes the Google accounts on this Android and the \
+                 data of Google Play services and the Play Store, while your apps stay. Then \
+                 install microG"
             }
             Exclusion::MicrogInstalled => {
-                "microG is installed, and Google Play takes the same package names as microG, \
-                 so Google Play was not installed. Remove microG first (dsa apps uninstall \
-                 com.google.android.gms and com.android.vending)"
+                "microG is installed, or leaves Android at its next start, and Google Play takes \
+                 the same package names as microG, so Google Play was not installed. To change to \
+                 Google Play, remove microG (dsa stores remove microg) and start Android again: \
+                 that deletes the accounts signed in through microG and its data and settings, \
+                 while your apps stay. Then install Google Play"
             }
         }
     }
@@ -841,9 +857,11 @@ pub fn microg_blocked(google_play_installed: bool, play: &PlayPackages) -> Optio
     (google_play_installed || play.other_than_microg()).then_some(Exclusion::GooglePlayInstalled)
 }
 
-/// What stands in the way of installing Google Play, if anything: microG installed.
-pub fn google_play_blocked(play: &PlayPackages) -> Option<Exclusion> {
-    play.microg().then_some(Exclusion::MicrogInstalled)
+/// What stands in the way of installing Google Play, if anything: microG chosen by the user
+/// (`microg_chosen`, also while it waits for Android to start again), or in the user's Android, as
+/// their own app or until Android starts again after it was removed.
+pub fn google_play_blocked(microg_chosen: bool, play: &PlayPackages) -> Option<Exclusion> {
+    (microg_chosen || play.microg()).then_some(Exclusion::MicrogInstalled)
 }
 
 /// What stands in the way of installing `store`, if anything. Only microG has a rival.
@@ -916,12 +934,13 @@ pub fn store_install_blocked(
 /// organization's policy (`google_play_allowed` false), then microG.
 pub fn google_play_install_blocked(
     google_play_allowed: bool,
+    microg_chosen: bool,
     play: &PlayPackages,
 ) -> Option<Block> {
     if !google_play_allowed {
         return Some(Block::OrganizationGooglePlay);
     }
-    google_play_blocked(play).map(Block::Exclusion)
+    google_play_blocked(microg_chosen, play).map(Block::Exclusion)
 }
 
 /// Where one store stands for the user.
@@ -932,20 +951,67 @@ pub enum State {
     Installed {
         version: String,
     },
+    /// microG alone: an app of the user's, as a DSA from before installed it. It goes on as it is,
+    /// without what only a part of the system may do; installing it makes it one, with its data.
+    UserApp {
+        version: String,
+    },
+    /// microG alone: chosen, and a part of the system from the next start of Android.
+    WaitsForRestart {
+        version: String,
+    },
+    /// microG alone: removed, and gone from the next start of Android.
+    LeavesAtRestart,
+}
+
+/// Where microG stands as a part of the system, as the service says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MicrogSystem {
+    /// The version whose image is on the add-on disk, for Android's next start; `None` when the
+    /// user has not chosen microG.
+    pub chosen: Option<String>,
+    /// The running Android has it as a part of its system.
+    pub active: bool,
+    /// The running Android starts with something else next time.
+    pub restart_needed: bool,
+}
+
+/// Where microG stands, from the service's word (`system`) and what Android has of its two packages
+/// (`play`), which is newer than the image's version once an update was installed over it.
+pub fn microg_state(play: &PlayPackages, system: &MicrogSystem) -> State {
+    let version = play.microg_version().map(str::to_string);
+    match (&system.chosen, version) {
+        (Some(_), Some(version)) if system.active && !system.restart_needed => {
+            State::Installed { version }
+        }
+        (Some(chosen), version) if system.restart_needed => State::WaitsForRestart {
+            version: version
+                .filter(|_| system.active)
+                .unwrap_or_else(|| chosen.clone()),
+        },
+        // Android is not running, or has not said.
+        (Some(chosen), version) => State::Installed {
+            version: version.unwrap_or_else(|| chosen.clone()),
+        },
+        (None, _) if system.active => State::LeavesAtRestart,
+        (None, Some(version)) => State::UserApp { version },
+        (None, None) => State::NotInstalled,
+    }
 }
 
 /// Each store's state, in [`ALL`]'s order: the app stores from the apps installed in the
-/// user's Android, microG from what Android has of its packages (`play`), since Google's own
-/// Play services take the same name and microG Services need not show in a launcher.
-pub fn states(installed: &[AppInfo], play: &PlayPackages) -> Vec<(Store, State)> {
+/// user's Android, microG from [`microg_state`], since Google's own Play services take the same
+/// name and microG Services need not show in a launcher.
+pub fn states(
+    installed: &[AppInfo],
+    play: &PlayPackages,
+    microg: &MicrogSystem,
+) -> Vec<(Store, State)> {
     ALL.into_iter()
         .map(|id| {
             let store = id.store();
             let state = if id == StoreId::MicroG {
-                play.microg_version()
-                    .map_or(State::NotInstalled, |version| State::Installed {
-                        version: version.to_string(),
-                    })
+                microg_state(play, microg)
             } else {
                 installed
                     .iter()
@@ -1064,12 +1130,12 @@ mod tests {
     #[test]
     fn fr43_microg_is_a_foundation_shown_before_the_stores() {
         assert_eq!(ALL[0], StoreId::MicroG);
-        assert_eq!(ALL[0].store().kind, Kind::Foundation);
-        assert_eq!(Kind::Foundation.code(), "foundation");
+        assert_eq!(ALL[0].store().role, Role::Foundation);
+        assert_eq!(Role::Foundation.code(), "foundation");
         for id in &ALL[1..] {
-            assert_eq!(id.store().kind, Kind::Store, "{}", id.code());
+            assert_eq!(id.store().role, Role::Store, "{}", id.code());
         }
-        assert_eq!(Kind::Store.code(), "store");
+        assert_eq!(Role::Store.code(), "store");
     }
 
     /// Every store with where it comes from, its package and its certificate, each written a
@@ -1312,7 +1378,7 @@ mod tests {
             version_name: "1.23.1".into(),
             ..AppInfo::default()
         };
-        let states = states(&[app], &PlayPackages::default());
+        let states = states(&[app], &PlayPackages::default(), &MicrogSystem::default());
         assert_eq!(
             states.iter().map(|(s, _)| s.id).collect::<Vec<_>>(),
             ALL.to_vec()
@@ -1584,7 +1650,7 @@ mod tests {
         // Neither installed: both may be.
         let nothing = PlayPackages::default();
         assert_eq!(microg_blocked(false, &nothing), None);
-        assert_eq!(google_play_blocked(&nothing), None);
+        assert_eq!(google_play_blocked(false, &nothing), None);
         assert_eq!(blocked(StoreId::MicroG, false, &nothing), None);
 
         // Google Play installed (or chosen and waiting for Android to start again): microG is
@@ -1604,8 +1670,11 @@ mod tests {
         );
         // Google's Play services are not microG, and do not block Google Play.
         assert!(!play.microg());
-        assert_eq!(google_play_blocked(&play), None);
-        assert_eq!(states(&[], &play)[0].1, State::NotInstalled);
+        assert_eq!(google_play_blocked(false, &play), None);
+        assert_eq!(
+            states(&[], &play, &MicrogSystem::default())[0].1,
+            State::NotInstalled
+        );
 
         // microG installed, either package: Google Play is refused, with the reason, and
         // microG shows as installed.
@@ -1620,13 +1689,13 @@ mod tests {
             },
         ] {
             assert_eq!(
-                google_play_blocked(&installed),
+                google_play_blocked(false, &installed),
                 Some(Exclusion::MicrogInstalled)
             );
             assert_eq!(microg_blocked(false, &installed), None);
             assert_eq!(
-                states(&[], &installed)[0].1,
-                State::Installed {
+                states(&[], &installed, &MicrogSystem::default())[0].1,
+                State::UserApp {
                     version: "0.3.18.252432".into()
                 }
             );
@@ -1645,7 +1714,11 @@ mod tests {
         assert_eq!(play.code(), "google_play");
         let micro = Exclusion::MicrogInstalled;
         assert!(micro.reason().contains("microG is installed"));
-        assert!(micro.reason().contains("com.google.android.gms"));
+        assert!(micro.reason().contains("dsa stores remove microg"));
+        // Both say what changing deletes before it is done.
+        for reason in [play.reason(), micro.reason()] {
+            assert!(reason.contains("deletes the") && reason.contains("accounts"));
+        }
         assert_eq!(micro.code(), "microg");
     }
 
@@ -1670,7 +1743,7 @@ mod tests {
         for id in ALL {
             assert_eq!(store_install_blocked(id, true, false, &nothing), None);
         }
-        assert_eq!(google_play_install_blocked(true, &nothing), None);
+        assert_eq!(google_play_install_blocked(true, false, &nothing), None);
 
         // The lock covers every store and microG, whatever the user's Android has, and it is
         // named first even where Google Play also stands in microG's way.
@@ -1686,7 +1759,7 @@ mod tests {
         }
         // The Google Play lock comes before microG standing in Google Play's way.
         assert_eq!(
-            google_play_install_blocked(false, &microg),
+            google_play_install_blocked(false, false, &microg),
             Some(Block::OrganizationGooglePlay)
         );
 
@@ -1696,7 +1769,7 @@ mod tests {
             Some(Block::Exclusion(Exclusion::GooglePlayInstalled))
         );
         assert_eq!(
-            google_play_install_blocked(true, &microg),
+            google_play_install_blocked(true, false, &microg),
             Some(Block::Exclusion(Exclusion::MicrogInstalled))
         );
 
@@ -1715,6 +1788,72 @@ mod tests {
         assert_eq!(
             Block::Exclusion(Exclusion::MicrogInstalled).reason(),
             Exclusion::MicrogInstalled.reason()
+        );
+    }
+
+    #[test]
+    fn fr43_microg_waits_for_a_restart_as_google_play_does() {
+        let microg = PlayPackages {
+            services: Some(InstalledPackage {
+                version_code: 2,
+                version_name: "0.3.20".into(),
+                signer_sha256: vec![Sha256::digest(microg_certificate()).to_vec()],
+            }),
+            store: None,
+        };
+        let nothing = PlayPackages::default();
+        let system = |chosen: bool, active, restart_needed| MicrogSystem {
+            chosen: chosen.then(|| "0.3.19".to_string()),
+            active,
+            restart_needed,
+        };
+        let version = |version: &str| version.to_string();
+        // Chosen, and waiting; then a part of the system, whose update Android tells.
+        assert_eq!(
+            microg_state(&nothing, &system(true, false, true)),
+            State::WaitsForRestart {
+                version: version("0.3.19")
+            }
+        );
+        assert_eq!(
+            microg_state(&microg, &system(true, true, false)),
+            State::Installed {
+                version: version("0.3.20")
+            }
+        );
+        // Android is stopped.
+        assert_eq!(
+            microg_state(&nothing, &system(true, false, false)),
+            State::Installed {
+                version: version("0.3.19")
+            }
+        );
+        // Removed, until Android starts again.
+        assert_eq!(
+            microg_state(&microg, &system(false, true, true)),
+            State::LeavesAtRestart
+        );
+        // A user's app from before, as it was and once it is chosen for the system.
+        assert_eq!(
+            microg_state(&microg, &system(false, false, false)),
+            State::UserApp {
+                version: version("0.3.20")
+            }
+        );
+        assert_eq!(
+            microg_state(&microg, &system(true, false, true)),
+            State::WaitsForRestart {
+                version: version("0.3.19")
+            }
+        );
+        assert_eq!(
+            microg_state(&nothing, &system(false, false, false)),
+            State::NotInstalled
+        );
+        // Google Play is refused while microG only waits, before Android has anything of it.
+        assert_eq!(
+            google_play_blocked(true, &nothing),
+            Some(Exclusion::MicrogInstalled)
         );
     }
 }

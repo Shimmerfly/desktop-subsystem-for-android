@@ -1980,11 +1980,20 @@ msgstr "Toko alternatif"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA mengunduh toko dari situs resminya, memeriksa siapa yang menandatanganinya, lalu memasangnya seperti aplikasi lain. DSA tidak menyertakan toko-toko ini, dan setiap nama adalah merek dagang pemiliknya. Toko yang terpasang muncul di daftar aplikasi seperti aplikasi lain, dan Anda mencopotnya dari sana."
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "Tidak tersedia selama Google Play terpasang: microG memakai nama paket yang sama. Hapus Google Play terlebih dahulu."
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "Terpasang, versi {0}. Mulai ulang Android untuk menerapkan ini."
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Copot microG terlebih dahulu."
+msgid "Removed. Restart Android to apply this."
+msgstr "Dihapus. Mulai ulang Android untuk menerapkan ini."
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "Terpasang sebagai aplikasi, versi {0}. Pasang lagi untuk menjadikannya bagian dari Android. Datanya tetap ada."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "Tidak tersedia selama Google Play terpasang: microG memakai nama paket yang sama. Hapus Google Play dan mulai ulang Android terlebih dahulu. Akun dan datanya akan terhapus."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Hapus microG dan mulai ulang Android terlebih dahulu. Akun dan datanya akan terhapus."
 
 msgid "Installed, version {0}"
 msgstr "Terpasang, versi {0}"
@@ -2238,15 +2247,6 @@ msgstr "Aplikasi yang mendukung PC menawarkan tata letak mouse dan keyboard, efe
 msgid "Replacement for Google services"
 msgstr "Pengganti layanan Google"
 
-msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it."
-msgstr "microG bukan toko. Banyak aplikasi memakai layanan Google untuk notifikasi dan lokasi, dan microG menggantikannya agar aplikasi itu berjalan tanpa Google Play. Sebagian aplikasi tidak berjalan dengannya. DSA tidak menyertakannya dan mengunduhnya dari situs resmi microG."
-
-msgid "Installed. It is used from the next start of Android."
-msgstr "Terpasang. Dipakai mulai Android dinyalakan berikutnya."
-
-msgid "Removed. It leaves Android at its next start."
-msgstr "Dihapus. Hilang saat Android dinyalakan berikutnya."
-
 msgid "Do this later"
 msgstr "Nanti saja"
 
@@ -2298,9 +2298,6 @@ msgstr "DSA membuka setiap aplikasi Android di jendelanya sendiri, seperti aplik
 msgid "Google services"
 msgstr "Layanan Google"
 
-msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together. DSA ships neither; the one you choose is downloaded from its own source."
-msgstr "Banyak aplikasi Android memakai layanan Google untuk masuk, notifikasi, dan peta. Keduanya tidak dapat dipasang bersamaan. DSA tidak menyertakannya; pilihan Anda diunduh dari sumbernya sendiri."
-
 msgid "Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply."
 msgstr "Memakai Play Store dan layanan Play. Anda masuk dengan akun Google. Ketentuan Google berlaku."
 
@@ -2312,9 +2309,6 @@ msgstr "Tidak memasang keduanya"
 
 msgid "Only for apps that need no Google services."
 msgstr "Hanya untuk aplikasi yang tidak memerlukan layanan Google."
-
-msgid "The other one is installed, and both take the same package names. To change, remove it in the settings first."
-msgstr "Yang lain sudah terpasang dan keduanya memakai nama paket yang sama. Untuk mengganti, hapus dulu di pengaturan."
 
 msgid "Other stores"
 msgstr "Toko lain"
@@ -2462,3 +2456,27 @@ msgstr "Dibatalkan. Yang sudah selesai tetap ada dan dipakai saat Android dinyal
 
 msgid "Current step"
 msgstr "Langkah saat ini"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names."
+msgstr "microG bukan toko. Banyak aplikasi memakai layanan Google untuk notifikasi dan lokasi, dan microG menggantikannya agar aplikasi itu berjalan tanpa Google Play. Sebagian aplikasi tidak berjalan dengannya. microG menjadi bagian dari Android mulai Android dinyalakan berikutnya. microG tidak dapat dipasang bersama Google Play karena keduanya memakai nama paket yang sama."
+
+msgid "Remove microG"
+msgstr "Hapus microG"
+
+msgid "Remove microG?"
+msgstr "Hapus microG?"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android."
+msgstr "Akun dan data yang Anda masukkan ke microG akan dihapus.\n\nBerlaku mulai Android dinyalakan berikutnya."
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies at once."
+msgstr "Akun dan data yang Anda masukkan ke microG akan dihapus.\n\nBerlaku segera."
+
+msgid "Installed as an app. Going through with this makes it part of Android; its data stays."
+msgstr "Terpasang sebagai aplikasi. Setelah diterapkan, menjadi bagian dari Android dan datanya tetap ada."
+
+msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source."
+msgstr "Banyak aplikasi Android memakai layanan Google untuk masuk, notifikasi, dan peta. Keduanya tidak dapat dipasang bersamaan karena memakai nama paket yang sama. DSA tidak menyertakannya; pilihan Anda diunduh dari sumbernya sendiri."
+
+msgid "The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."
+msgstr "Yang lain sudah ada di Android dan keduanya memakai nama paket yang sama. Untuk mengganti, hapus dulu di pengaturan lalu nyalakan ulang Android. Akun dan datanya akan dihapus."

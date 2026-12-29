@@ -2853,6 +2853,15 @@ DSA does not ship or pass on Widevine.</value>
   <data name="AltStore_InstalledVersion" xml:space="preserve">
     <value>Installed, version {0}</value>
   </data>
+  <data name="AltStore_WaitsForRestart" xml:space="preserve">
+    <value>Installed, version {0}. Restart Android to apply this.</value>
+  </data>
+  <data name="AltStore_RemovedAtRestart" xml:space="preserve">
+    <value>Removed. Restart Android to apply this.</value>
+  </data>
+  <data name="AltStore_UserApp" xml:space="preserve">
+    <value>Installed as an app, version {0}. Install it again to make it part of Android. Its data stays.</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>Downloading and installing…</value>
   </data>
@@ -2866,22 +2875,35 @@ DSA does not ship or pass on Widevine.</value>
     <value>Open</value>
   </data>
   <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
-    <value>Not available while Google Play is installed: microG takes the same package names. Remove Google Play first.</value>
+    <value>Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data.</value>
   </data>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
-    <value>Not available while microG is installed: Google Play takes the same package names. Uninstall microG first.</value>
+    <value>Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data.</value>
   </data>
   <data name="Foundation_Header" xml:space="preserve">
     <value>Replacement for Google services</value>
   </data>
   <data name="Foundation_Description" xml:space="preserve">
-    <value>microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it.</value>
+    <value>microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names.</value>
   </data>
-  <data name="AltStore_InstalledPending" xml:space="preserve">
-    <value>Installed. It is used from the next start of Android.</value>
+  <data name="MicrogRemoveCard.Header" xml:space="preserve">
+    <value>Remove microG</value>
   </data>
-  <data name="AltStore_RemovedPending" xml:space="preserve">
-    <value>Removed. It leaves Android at its next start.</value>
+  <data name="MicrogRemoveConfirm.Title" xml:space="preserve">
+    <value>Remove microG?</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Body" xml:space="preserve">
+    <value>The accounts and data you put into microG are deleted.
+
+This applies from the next start of Android.</value>
+  </data>
+  <data name="MicrogRemoveConfirm.AppBody" xml:space="preserve">
+    <value>The accounts and data you put into microG are deleted.
+
+This applies at once.</value>
+  </data>
+  <data name="FirstSetup_MicrogApp" xml:space="preserve">
+    <value>Installed as an app. Going through with this makes it part of Android; its data stays.</value>
   </data>
   <data name="Guide_Current" xml:space="preserve">
     <value>Current step</value>
@@ -2938,7 +2960,7 @@ DSA does not ship or pass on Widevine.</value>
     <value>Google services</value>
   </data>
   <data name="FirstSetup_Google_Text" xml:space="preserve">
-    <value>Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together. DSA ships neither; the one you choose is downloaded from its own source.</value>
+    <value>Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source.</value>
   </data>
   <data name="FirstSetup_GooglePlay_Text" xml:space="preserve">
     <value>Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply.</value>
@@ -2953,7 +2975,7 @@ DSA does not ship or pass on Widevine.</value>
     <value>Only for apps that need no Google services.</value>
   </data>
   <data name="FirstSetup_Rival" xml:space="preserve">
-    <value>The other one is installed, and both take the same package names. To change, remove it in the settings first.</value>
+    <value>The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data.</value>
   </data>
   <data name="FirstSetup_Stores" xml:space="preserve">
     <value>Other stores</value>

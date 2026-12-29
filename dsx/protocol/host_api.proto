@@ -3615,10 +3615,22 @@ message Widevine {
   bool restart_needed = 5;
 }
 
+// Which stand-in for Google Play services an add-on image holds. Both take the same package
+// names, so a user has one of them at most.
+enum GappsKind {
+  // Google Play, as from a client that names none.
+  GAPPS_KIND_UNSPECIFIED = 0;
+  GAPPS_KIND_GOOGLE_PLAY = 1;
+  // microG, the open source one, from its own release.
+  GAPPS_KIND_MICROG = 2;
+}
+
 // The Google apps package a user installed: LiteGapps' Core build for their Android, which the
-// service downloaded from LiteGapps' file host.
+// service downloaded from LiteGapps' file host. Or microG's release, which goes on the same
+// add-on disk in the same place: then variant is "microg", version is microG Services' own, md5
+// is empty, and services is absent.
 message GappsPackage {
-  // LiteGapps' name for the build: "core".
+  // LiteGapps' name for the build: "core", or "microg".
   string variant = 1;
   // The build's date, yyyymmdd, from its file name.
   string version = 2;
@@ -3670,14 +3682,22 @@ message GappsServices {
 // While it works it answers the request id with GappsProgress, as often as there is news; it
 // then answers once more with Gapps, or an error. The connection then ends. Android must be
 // running, because it says which Android version and processor the build is for.
-message InstallGapps {}
+// With kind GAPPS_KIND_MICROG the same is done with microG's newest release. Where the running
+// Android has microG as a part of its system already, a newer release is installed over it, which
+// needs no restart.
+message InstallGapps {
+  GappsKind kind = 1;
+}
 
 // Asks where Google Play stands for the caller. Answered with Gapps.
 message GetGapps {}
 
 // Removes the caller's Google apps. Answered with Gapps. Android goes on using an image it
-// has mounted until it restarts.
-message RemoveGapps {}
+// has mounted until it restarts. Only what kind names is removed: a user who has the other one
+// keeps it.
+message RemoveGapps {
+  GappsKind kind = 1;
+}
 
 // What an InstallGapps is doing.
 enum GappsStage {
@@ -3742,6 +3762,8 @@ message Gapps {
   // does at once. Until then the image stays in use, and a download that fails is tried again
   // later.
   bool services_update_needed = 12;
+  // What the image laid over the running Android holds. Holds only when guest_active.
+  GappsKind active_kind = 13;
 }
 
 // Asks for the device identity of the caller's Android.
