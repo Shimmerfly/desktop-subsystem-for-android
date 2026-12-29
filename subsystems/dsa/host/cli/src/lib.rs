@@ -48,6 +48,7 @@
 //! dsa arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default]
 //! dsa gapps [status | install [--progress] | remove]
 //! dsa drm widevine [status | install [--yes] | remove]
+//! dsa first-setup [status | downloads <choice>... | apply <choice>... | close]
 //! dsa reset-data --yes
 //! dsa backup [status | on | off [--delete-backups] | now | restore | key show |
 //!             key import <recovery key> | key export <file> |
@@ -484,7 +485,7 @@
 //! `dsa stores status` (or `dsa stores`) says whether each alternative store DSA can install
 //! (ONE store, Aurora Store, F-Droid, and microG, the open source stand-in for Google Play
 //! services) is installed, which version, and what stands in its way. `dsa stores install
-//! onestore|aurora|fdroid|microg` downloads the store's newest APKs from the project's official
+//! <store>` downloads the store's newest APKs from the project's official
 //! address, checks that each is the store's package signed by the certificate DSA records for
 //! it, and installs them as `dsa install` does. DSA ships none of them. microG and Google Play
 //! take the same package names, so microG is refused while Google Play is installed (and Google
@@ -642,8 +643,11 @@ pub const USAGE: &str =
      logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...] | logs collect -o <file.zip> | \
      arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default] | \
      files [open | winfsp | install-winfsp] | gapps [status | install [--progress] | remove] | \
-     stores [status | install onestore|aurora|fdroid|microg [--progress]] | \
-     drm widevine [status | install [--yes] | remove] | reset-data --yes | \
+     stores [status | install <store> [--progress]] | \
+     drm widevine [status | install [--yes] | remove] | \
+     first-setup [status | downloads <choice>... | \
+     apply <choice>... [--arm-folder <folder>] [--cancel-with-input] [--yes] | close] | \
+     reset-data --yes | \
      backup [status | on | off [--delete-backups] | now | restore | key show | \
      key import <recovery key> | key export <file> | \
      key restore <file> <recovery key>] | \
@@ -655,6 +659,7 @@ pub const USAGE: &str =
 pub mod app_screen;
 pub mod desktop;
 pub mod device;
+pub mod first_setup;
 pub mod game_controls;
 pub mod logs;
 pub mod mcp;
@@ -740,6 +745,8 @@ pub enum Command {
     /// Download an alternative store, named in [`Invocation::package`], check it, and install
     /// it.
     StoresInstall,
+    /// Go through the recommended first choices ([`Invocation::first_setup`]).
+    FirstSetup,
     /// Say whether Widevine is installed, and from which image.
     WidevineStatus,
     /// Take Widevine out of Google's emulator image and install it.
@@ -1406,6 +1413,8 @@ pub struct Invocation {
     /// What to do in an app's window, for `dsa tree`, `screenshot`, `drag`, `move`, `scroll`,
     /// `text` and `mcp`.
     pub app_screen: Option<app_screen::AppScreen>,
+    /// What to do with the first setup, for `dsa first-setup`.
+    pub first_setup: Option<first_setup::FirstSetupAction>,
 }
 
 impl Command {
@@ -1437,7 +1446,12 @@ fn is_package_name(name: &str) -> bool {
 fn takes_yes(command: Option<Command>) -> bool {
     matches!(
         command,
-        Some(Command::ResetData | Command::ArmTranslationFetchGoogle | Command::WidevineInstall)
+        Some(
+            Command::ResetData
+                | Command::ArmTranslationFetchGoogle
+                | Command::WidevineInstall
+                | Command::FirstSetup
+        )
     )
 }
 
@@ -1464,6 +1478,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut no_start = false;
     let mut if_running = false;
     let mut watch = false;
+    let mut first_setup = None;
     let mut backup_key = None;
     let mut key_file = None;
     let mut delete_backups = false;
@@ -1868,6 +1883,21 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     }
                 });
             }
+            "first-setup" if command.is_none() => {
+                // The words of its own, up to the options every command takes.
+                let mut words = Vec::new();
+                while let Some(word) = args.next_if(|word| {
+                    !word.starts_with("--")
+                        || matches!(word.as_str(), "--arm-folder" | "--cancel-with-input")
+                }) {
+                    words.push(word.clone());
+                    if word == "--arm-folder" {
+                        words.extend(args.next().cloned());
+                    }
+                }
+                first_setup = Some(first_setup::parse(&words)?);
+                command = Some(Command::FirstSetup);
+            }
             "stores" if command.is_none() => {
                 // A bare option such as --json belongs to the default action, status.
                 let action = match args.peek() {
@@ -1879,8 +1909,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     Some("install") => {
                         let name = args.next().ok_or_else(|| {
                             format!(
-                                "dsa stores install needs the store: onestore, aurora, fdroid \
-                                 or microg\n{USAGE}"
+                                "dsa stores install needs the store: {}\n{USAGE}",
+                                alt_stores::StoreId::codes(", ")
                             )
                         })?;
                         let id = alt_stores::StoreId::parse(name)?;
@@ -2473,6 +2503,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         root_approval,
         tap,
         app_screen,
+        first_setup,
     })
 }
 
@@ -6136,13 +6167,14 @@ fn start_for_gapps(
         .map_err(|e| format!("Android did not start: {e}"))
 }
 
-/// `dsa gapps install`: starts Android when it is not running, then has the service download,
-/// check and put Google Play on the add-on disk, printing each step with `--progress`.
-fn install_gapps(
+/// Starts Android when it is not running, then has the service download, check and put Google Play
+/// on the add-on disk, for as long as `told`, which hears each step, answers that it is wanted.
+fn install_gapps_told(
     invocation: &Invocation,
     mut client: HostApiClient,
     connector: &mut dyn Connector,
-) -> Result<String, String> {
+    told: &mut dyn FnMut(gapps::Progress) -> bool,
+) -> Result<GappsStatus, String> {
     // The organization's policy is checked before Android is started for it; the service
     // checks microG once Android runs, in the order every host keeps.
     let (_, google_play_allowed) = policy_allows(&mut client);
@@ -6152,6 +6184,17 @@ fn install_gapps(
     }
     start_for_gapps(invocation, &mut client, connector)?;
     drop(client);
+    connect(connector, None, false, Duration::from_secs(10))?
+        .install_gapps_while(told)
+        .map_err(|e| format!("Google Play was not installed: {e}"))
+}
+
+/// `dsa gapps install`: [`install_gapps_told`], printing each step with `--progress`.
+fn install_gapps(
+    invocation: &Invocation,
+    client: HostApiClient,
+    connector: &mut dyn Connector,
+) -> Result<String, String> {
     let mut shown: Option<(gapps::Stage, u64)> = None;
     let mut step = |news: gapps::Progress| {
         if !invocation.progress {
@@ -6181,9 +6224,10 @@ fn install_gapps(
         };
         let _ = out.flush();
     };
-    let status = connect(connector, None, false, Duration::from_secs(10))?
-        .install_gapps(&mut step)
-        .map_err(|e| format!("Google Play was not installed: {e}"))?;
+    let status = install_gapps_told(invocation, client, connector, &mut |news| {
+        step(news);
+        true
+    })?;
     let done = match &status.package {
         Some(package) => {
             let mut done = format!(
@@ -6581,8 +6625,19 @@ fn current_store_rows(client: &mut HostApiClient) -> Result<Vec<StoreRow>, Strin
 /// which needs Android running to tell.
 fn install_store(
     invocation: &Invocation,
+    client: HostApiClient,
+    connector: &mut dyn Connector,
+) -> Result<String, String> {
+    let web = dsa_host_core::update::web(version());
+    install_store_from(invocation, client, connector, &web)
+}
+
+/// [`install_store`], with `fetch` reading the web.
+fn install_store_from(
+    invocation: &Invocation,
     mut client: HostApiClient,
     connector: &mut dyn Connector,
+    fetch: &dyn dsa_host_core::update::store::Fetch,
 ) -> Result<String, String> {
     let id = alt_stores::StoreId::parse(invocation.package.as_deref().unwrap_or_default())?;
     let store = id.store();
@@ -6611,8 +6666,7 @@ fn install_store(
     }
     let dir = user_tmp()?.join(format!("dsa-store-{}-{}", id.code(), std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let fetch = dsa_host_core::update::web(version());
-    let result = alt_stores::download(&store, &fetch, &dir).and_then(|paths| {
+    let result = alt_stores::download(&store, fetch, &dir).and_then(|paths| {
         paths.into_iter().try_for_each(|path| {
             let mut install_as = invocation.clone();
             install_as.command = Command::Install;
@@ -7631,6 +7685,7 @@ pub fn run_with_starter(
             return Ok(show_stores(invocation, &rows, None));
         }
         Command::StoresInstall => return install_store(invocation, client, connector),
+        Command::FirstSetup => return first_setup::run(invocation, client, connector),
         Command::GappsRemove => return remove_gapps(invocation, client),
         Command::WidevineStatus => {
             let status = client.widevine().map_err(|e| e.to_string())?;

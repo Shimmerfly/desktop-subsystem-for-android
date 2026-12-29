@@ -60,6 +60,7 @@ use serde::{Deserialize, Serialize};
 use crate::android_settings::AndroidSettings;
 use crate::settings::{user_file_stem, SettingsStore};
 use crate::update::store::Fetch;
+use crate::wanted_fetch::WhileWanted;
 
 /// The bootconfig line that lays the Google apps over the system for one boot.
 pub const BOOTCONFIG_ON: &str = "androidboot.dsa.gapps = \"on\"\n";
@@ -621,13 +622,14 @@ impl Source {
     /// off leaves nothing.
     fn download_build(
         &self,
+        fetch: &dyn Fetch,
         dir: &Path,
         from: &Target,
         name: &str,
         stage: Stage,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Download, String> {
-        let build = listing::newest(&*self.fetch, &self.project, from)?;
+        let build = listing::newest(fetch, &self.project, from)?;
         let total = build.size;
         let zip = dir.join(name);
         eprintln!(
@@ -646,19 +648,12 @@ impl Source {
             done: 0,
             total,
         });
-        let package = listing::download(
-            &*self.fetch,
-            &self.project,
-            from,
-            &build,
-            &zip,
-            &mut |done| {
-                if done >= told + NEWS_STEP || done == total {
-                    told = done;
-                    progress(Progress { stage, done, total });
-                }
-            },
-        )?;
+        let package = listing::download(fetch, &self.project, from, &build, &zip, &mut |done| {
+            if done >= told + NEWS_STEP || done == total {
+                told = done;
+                progress(Progress { stage, done, total });
+            }
+        })?;
         Ok(Download { path: zip, package })
     }
 
@@ -667,6 +662,7 @@ impl Source {
     /// one too. When either fails, nothing of either stays.
     fn download_all(
         &self,
+        fetch: &dyn Fetch,
         user: &str,
         target: &Target,
         names: &Names,
@@ -678,7 +674,14 @@ impl Source {
             done: 0,
             total: 0,
         });
-        let build = self.download_build(&dir, target, names.build, Stage::Downloading, progress)?;
+        let build = self.download_build(
+            fetch,
+            &dir,
+            target,
+            names.build,
+            Stage::Downloading,
+            progress,
+        )?;
         let services = match services_sdk(target.sdk) {
             None => None,
             Some(sdk) => {
@@ -694,6 +697,7 @@ impl Source {
                 // On a failure `build` is dropped here, which deletes it.
                 let services = self
                     .download_build(
+                        fetch,
                         &dir,
                         &from,
                         names.services,
@@ -793,8 +797,27 @@ impl Source {
         target: &Target,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Prepared, String> {
+        self.prepare_while(user, target, &|| true, progress)
+    }
+
+    /// [`prepare`](Self::prepare) while `wanted` says yes: once whoever asked is gone, the
+    /// download ends and no image is made.
+    pub fn prepare_while(
+        &self,
+        user: &str,
+        target: &Target,
+        wanted: &dyn Fn() -> bool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Prepared, String> {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let downloaded = self.download_all(user, target, &INSTALL, progress)?;
+        let fetch = WhileWanted {
+            inner: &*self.fetch,
+            wanted,
+        };
+        let downloaded = self.download_all(&fetch, user, target, &INSTALL, progress)?;
+        if !wanted() {
+            return Err("nobody waits for Google Play any more".into());
+        }
         self.build(user, downloaded, progress)
     }
 
@@ -809,7 +832,7 @@ impl Source {
         target: &Target,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Downloaded, String> {
-        self.download_all(user, target, &REBUILD, progress)
+        self.download_all(&*self.fetch, user, target, &REBUILD, progress)
     }
 
     /// Makes `user`'s image again from `downloaded` ([`download_again`](Self::download_again)),

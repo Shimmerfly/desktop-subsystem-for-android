@@ -460,6 +460,19 @@ impl GuestApi<dyn UserAndroid> for AndroidApi {
             Some(request::Body::RemoveArmTranslation(_)) => {
                 self.remove_arm_translation(service, peer)
             }
+            Some(request::Body::GetFirstSetup(_)) => match service.settings_store() {
+                Some((store, _)) => response::Body::FirstSetup(types::FirstSetup {
+                    due: crate::first_setup::due(&**store, &peer.user),
+                }),
+                None => HostApiService::no_settings(),
+            },
+            Some(request::Body::FinishFirstSetup(_)) => match service.settings_store() {
+                Some((store, _)) => match crate::first_setup::seen(&**store, &peer.user) {
+                    Ok(()) => response::Body::Done(types::Done {}),
+                    Err(why) => error(ErrorCode::Unavailable, why),
+                },
+                None => HostApiService::no_settings(),
+            },
             Some(request::Body::GetGapps(_)) => self.get_gapps(service, peer),
             Some(request::Body::RemoveGapps(_)) => self.remove_gapps(service, peer),
             Some(request::Body::GetWidevine(_)) => self.get_widevine(service, peer),
@@ -2243,14 +2256,17 @@ impl AndroidApi {
         peer: &Peer,
         id: u64,
     ) {
+        // Whether the caller is still there: one who closed the connection stopped the install.
+        let waits = std::cell::Cell::new(true);
         let answer = |connection: &mut dyn Connection, body: response::Body| {
-            let _ = send(
+            let sent = send(
                 connection,
                 Body::Response(Response {
                     id,
                     body: Some(body),
                 }),
             );
+            waits.set(waits.get() && sent.is_ok());
         };
         let refuse = |mut connection: Box<dyn Connection>, body: response::Body| {
             answer(&mut *connection, body);
@@ -2316,7 +2332,8 @@ impl AndroidApi {
             peer.user, target.arch, target.sdk
         );
         let _change = self.addon_change.begin();
-        let prepared = source.prepare(&peer.user, &target, &mut |progress| {
+        let wanted = || waits.get();
+        let prepared = source.prepare_while(&peer.user, &target, &wanted, &mut |progress| {
             answer(
                 &mut *connection,
                 response::Body::GappsProgress(gapps_progress_to_wire(progress)),

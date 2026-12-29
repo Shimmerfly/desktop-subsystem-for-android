@@ -5921,6 +5921,7 @@ fn fr43_dsa_stores_install_names_one_of_three_stores() {
         ("onestore", "onestore"),
         ("Aurora", "aurora"),
         ("fdroid", "fdroid"),
+        ("Accrescent", "accrescent"),
         ("microG", "microg"),
     ] {
         let install = parse(&args(&format!("stores install {name} --progress --json"))).unwrap();
@@ -5932,6 +5933,137 @@ fn fr43_dsa_stores_install_names_one_of_three_stores() {
     assert!(parse(&args("stores install")).is_err());
     assert!(parse(&args("stores install playstore")).is_err());
     assert!(parse(&args("stores remove aurora")).is_err());
+}
+
+#[test]
+fn fr17_dsa_first_setup_commands_are_parsed() {
+    use dsa_cli::first_setup::{Choices, FirstSetupAction};
+    let action = |line: &str| {
+        let parsed = parse(&args(line)).unwrap();
+        assert_eq!(parsed.command, Cmd::FirstSetup);
+        parsed.first_setup.unwrap()
+    };
+    assert_eq!(action("first-setup"), FirstSetupAction::Status);
+    assert_eq!(
+        action("first-setup status --json"),
+        FirstSetupAction::Status
+    );
+    assert_eq!(action("first-setup close"), FirstSetupAction::Close);
+    let made = |chosen: &[&str]| Choices {
+        chosen: chosen.iter().map(|id| id.to_string()).collect(),
+        ..Choices::default()
+    };
+    assert_eq!(
+        action("first-setup downloads fdroid widevine --json"),
+        FirstSetupAction::Downloads(made(&["fdroid", "widevine"]))
+    );
+    let line =
+        "first-setup apply arm-own fdroid --arm-folder mine --cancel-with-input --yes --json";
+    assert_eq!(
+        action(line),
+        FirstSetupAction::Apply(Choices {
+            arm_folder: Some("mine".into()),
+            cancel_with_input: true,
+            ..made(&["arm-own", "fdroid"])
+        })
+    );
+    let parsed = parse(&args(line)).unwrap();
+    assert!(parsed.yes && parsed.json);
+    assert!(parse(&args("first-setup finish")).is_err());
+    assert!(parse(&args("first-setup close fdroid")).is_err());
+    assert!(parse(&args("first-setup apply --arm-folder")).is_err());
+}
+
+/// Two choices that take something out of one image of Google's: it is downloaded once.
+#[test]
+fn fr17_dsa_first_setup_says_what_is_downloaded_from_whom_and_how_large() {
+    use dsa_host_core::arm_translation::google::fixture;
+    use dsa_host_core::first_setup::Task;
+    struct Lists;
+    impl dsa_host_core::update::store::Fetch for Lists {
+        fn fetch(&self, url: &str, out: &mut dyn std::io::Write) -> Result<u64, String> {
+            if !url.contains("sys-img") {
+                return Err("away".into());
+            }
+            let mut offer = fixture::offer("36", 7, "x86_64-36_r07.zip");
+            offer.size = 1_800_000_000;
+            offer.sha1 = "0123456789012345678901234567890123456789";
+            let list = fixture::list(&[offer]);
+            out.write_all(list.as_bytes()).map_err(|e| e.to_string())?;
+            Ok(list.len() as u64)
+        }
+    }
+    let tasks = [
+        Task::Store(dsa_host_core::alt_stores::StoreId::FDroid),
+        Task::GooglePlay,
+        Task::ArmGoogle,
+        Task::Widevine,
+        Task::Restart,
+    ];
+    let found = dsa_cli::first_setup::downloads(&tasks, 16, &Lists);
+    let ids: Vec<_> = found.iter().map(|it| it.id).collect();
+    assert_eq!(ids, ["fdroid", "google-play", "arm-google", "widevine"]);
+    assert_eq!(found[0].from, "f-droid.org");
+    assert_eq!(found[0].terms, None);
+    // A list that cannot be read leaves the size out, not the download.
+    assert_eq!(found[1].size, None);
+    assert_eq!(found[1].terms, Some("https://policies.google.com/terms"));
+    #[cfg(target_arch = "x86_64")]
+    {
+        assert_eq!(found[2].size, Some(1_800_000_000));
+        assert_eq!(
+            found[3].size, None,
+            "the same image is not downloaded again"
+        );
+    }
+    assert_eq!(found[3].from, "dl.google.com");
+}
+
+/// What the settings app reads: a new user's steps, a failure's reason, and that closing it is
+/// kept by the service.
+#[test]
+fn fr17_dsa_first_setup_is_due_until_it_is_closed() {
+    use dsa_host_core::first_setup::{State, Task};
+    use dsa_host_core::host_api::{HostApiService, ServiceFacts};
+    use dsa_host_core::settings::FileSettings;
+    let dir = std::env::temp_dir().join(format!("dsa-cli-first-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = FileSettings::new(&dir, &dsa_host_core::android_settings::LAYOUT);
+    dsa_host_core::first_setup::record_installation(&store, &dir).unwrap();
+    let ((listener, _, _), endpoint) = local_pair();
+    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
+        .with_settings(Arc::new(store), ServiceFacts::default());
+    let _service = RunningService::start_service(listener, service);
+
+    let status = json_of(&dsa(&endpoint, "first-setup --json"));
+    assert_eq!(status["due"], true, "{status}");
+    let steps = status["steps"].as_array().unwrap();
+    assert_eq!(steps.first().unwrap()["id"], "welcome");
+    assert_eq!(steps.last().unwrap()["id"], "check");
+    let google = steps.iter().find(|step| step["id"] == "google").unwrap();
+    assert_eq!(google["choices"][0]["id"], "google-play");
+    assert_eq!(google["choices"][0]["recommended"], true);
+    assert_eq!(google["choices"][0]["chosen"], false);
+    assert_eq!(google["choices"][0]["can"], "choose");
+
+    assert_eq!(
+        json_of(&dsa(&endpoint, "first-setup close --json"))["due"],
+        false
+    );
+    assert_eq!(json_of(&dsa(&endpoint, "first-setup --json"))["due"], false);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let line = dsa_cli::first_setup::news_json(&Task::Widevine, &State::Failed("away".into()));
+    assert_eq!(
+        line,
+        serde_json::json!({"task": "widevine", "state": "failed", "problem": "away"})
+    );
+    let line = dsa_cli::first_setup::news_json(&Task::GooglePlay, &State::Working(Some(40)));
+    assert_eq!(
+        line,
+        serde_json::json!({"task": "google-play", "state": "working", "percent": 40})
+    );
 }
 
 #[test]

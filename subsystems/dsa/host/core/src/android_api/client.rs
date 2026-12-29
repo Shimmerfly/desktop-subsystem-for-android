@@ -6,6 +6,7 @@ use std::io::Read;
 use std::time::Duration;
 
 use dsa_protocol::host_api::types::{self, envelope::Body, request, response, ErrorCode};
+use dsa_transport::TransportError;
 
 use crate::apk::{self, InstallOutcome, InstallPart, InstalledPackage};
 use crate::arm_translation::Package;
@@ -86,6 +87,20 @@ pub trait AndroidClient {
         self,
         progress: &mut dyn FnMut(gapps::Progress),
     ) -> Result<GappsStatus, ClientError>;
+
+    /// [`Self::install_gapps`] for as long as `progress` answers that it is still wanted. After
+    /// that the connection closes, which ends the download in the service, and Android gets
+    /// nothing of it.
+    fn install_gapps_while(
+        self,
+        progress: &mut dyn FnMut(gapps::Progress) -> bool,
+    ) -> Result<GappsStatus, ClientError>;
+
+    /// Whether the first setup ([`crate::first_setup`]) is to be shown to the caller now.
+    fn first_setup_due(&mut self) -> Result<bool, ClientError>;
+
+    /// Says that the caller finished the first setup or put it off, so it does not come again.
+    fn finish_first_setup(&mut self) -> Result<(), ClientError>;
 
     /// Installs the app `package` of the caller's Android again with its native code for
     /// arm64-v8a (`on`) or x86_64, keeping its data unless `erase_data`, and says how it went.
@@ -343,15 +358,49 @@ impl AndroidClient for HostApiClient {
     }
 
     fn install_gapps(
-        mut self,
+        self,
         progress: &mut dyn FnMut(gapps::Progress),
+    ) -> Result<GappsStatus, ClientError> {
+        self.install_gapps_while(&mut |news| {
+            progress(news);
+            true
+        })
+    }
+
+    fn first_setup_due(&mut self) -> Result<bool, ClientError> {
+        let wait = self.timeout();
+        match self.exchange(request::Body::GetFirstSetup(types::GetFirstSetup {}), wait)? {
+            response::Body::FirstSetup(first) => Ok(first.due),
+            _ => Err(ClientError::Malformed(
+                "expected whether the first setup is due".into(),
+            )),
+        }
+    }
+
+    fn finish_first_setup(&mut self) -> Result<(), ClientError> {
+        let wait = self.timeout();
+        let body = request::Body::FinishFirstSetup(types::FinishFirstSetup {});
+        match self.exchange(body, wait)? {
+            response::Body::Done(_) => Ok(()),
+            _ => Err(ClientError::Malformed(
+                "expected the first setup to be recorded as seen".into(),
+            )),
+        }
+    }
+
+    fn install_gapps_while(
+        mut self,
+        progress: &mut dyn FnMut(gapps::Progress) -> bool,
     ) -> Result<GappsStatus, ClientError> {
         let id = self.send_request(request::Body::InstallGapps(types::InstallGapps {}))?;
         loop {
             match self.answer(id, INSTALL_ANSWER_WAIT)? {
                 response::Body::GappsProgress(news) => {
                     if let Some(news) = gapps_progress_from_wire(&news) {
-                        progress(news);
+                        if !progress(news) {
+                            self.close();
+                            return Err(ClientError::Transport(TransportError::Closed));
+                        }
                     }
                 }
                 response::Body::Gapps(status) => return Ok(GappsStatus::from_wire(status)),

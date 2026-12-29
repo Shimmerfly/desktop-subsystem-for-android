@@ -463,11 +463,16 @@ pub fn service_file_settings(
     build: &str,
 ) -> FileSettings {
     let files = service_settings(
-        dir,
+        dir.clone(),
         &crate::android_settings::LAYOUT,
         Some(first_channel),
         previous_render_gpu,
     );
+    // Before anything else is written into the folder: a new installation is told by its being
+    // empty.
+    if let Err(why) = crate::first_setup::record_installation(&files, &dir) {
+        eprintln!("{build}: recording whether this installation is new failed: {why}");
+    }
     keep_first_channel_logged(&files, build);
     files
 }
