@@ -185,7 +185,8 @@ void __init setup_arch(char **command_line)
 	if (dac_mmap_min_addr < hosted_user_start)
 		dac_mmap_min_addr = hosted_user_start;
 
-	hosted_labels_start();
+	if (IS_ENABLED(CONFIG_HOSTED_SELINUX_AND_APPARMOR))
+		hosted_labels_start();
 
 	/*
 	 * A host may give a process fewer addresses than the most of its processor. As many bits
