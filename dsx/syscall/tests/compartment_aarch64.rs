@@ -548,6 +548,43 @@ fn nfr1_a_compartment_that_rests_goes_on_where_it_was() {
     );
 }
 
+/// Where any host thread may use a processor, those that nobody uses go while the compartment stands.
+#[cfg(windows)]
+#[test]
+fn nfr1_processors_that_nobody_uses_go_and_come_again_while_others_work() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(&TWO_CALLS, Access::READ_WRITE);
+    let compartment = &compartment;
+    let mut all_gone = 0;
+    for round in 0..3 {
+        let (ran, went) = (&std::sync::Barrier::new(9), &std::sync::Barrier::new(9));
+        std::thread::scope(|scope| {
+            for answer in 0..8 {
+                scope.spawn(move || {
+                    let mut thread = compartment
+                        .thread(CODE_AT, DATA_AT + 0x1000)
+                        .expect("a thread");
+                    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+                    thread.set(&[(Reg::X0, answer)]).unwrap();
+                    ran.wait();
+                    went.wait();
+                    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+                    let ends = thread.get(&[Reg::X8, Reg::X19]).unwrap();
+                    assert_eq!(ends, [u64::from(EXIT), answer], "round {round}");
+                });
+            }
+            ran.wait();
+            let made = compartment.processors();
+            let gone = compartment.give_unused(Duration::ZERO, || true);
+            let left = compartment.processors();
+            went.wait();
+            assert_eq!((gone, left), (Ok(made - 1), 1));
+            all_gone += made - 1;
+        });
+    }
+    assert_ne!(all_gone, 0, "the threads always shared a processor");
+}
+
 /// Where a processor answers only the host thread that made it, each host thread gives its own
 /// up.
 #[cfg(target_os = "macos")]

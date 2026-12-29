@@ -7,6 +7,7 @@
 
 use dsx_syscall::x86_64::{self, Reg, Value};
 use dsx_syscall::{Access, Compartment, Exit, Pages, SyscallTrap};
+use std::sync::Barrier;
 use std::time::Duration;
 
 const CODE_AT: u64 = 0x40_0000;
@@ -919,6 +920,62 @@ fn nfr1_a_compartment_that_rests_goes_on_where_it_was() {
         assert_eq!(frame[15], *number);
         assert_eq!(frame[x86_64::FRAME_FS_BASE], DATA_AT + *number);
     }
+}
+
+#[test]
+fn nfr1_processors_that_nobody_uses_go_and_come_again_while_others_work() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, VECTORS, Access::READ_WRITE);
+    let compartment = &compartment;
+    const THREADS: u64 = 8;
+    let mut all_gone = 0;
+    // Again and again, so that processors are made where others were.
+    for round in 0..3 {
+        let (ran, went) = (&Barrier::new(9), &Barrier::new(9));
+        let (says, place) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            for number in 0..THREADS {
+                let says = says.clone();
+                scope.spawn(move || {
+                    let mut thread = compartment
+                        .thread(CODE_AT, DATA_AT + 0x1000)
+                        .expect("a thread");
+                    thread.set(&[(Reg::R15, Value::Word(number))]).unwrap();
+                    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+                    if number == 0 {
+                        says.send(thread.place()).unwrap();
+                    }
+                    ran.wait();
+                    went.wait();
+                    // All at once, as when a process that waited is used again.
+                    if number == 0 {
+                        assert_eq!(thread.run().unwrap(), Exit::Stopped);
+                    }
+                    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+                    let frame = thread.frame().unwrap();
+                    assert_eq!((frame[0], frame[15]), (0x42, number), "round {round}");
+                    if thread.features() & AVX != 0 {
+                        let area = thread.extended().unwrap();
+                        assert_eq!(area[YMM2_UPPER..][..16], [0xFF; 16], "thread {number}");
+                    }
+                });
+            }
+            ran.wait();
+            let made = compartment.processors();
+            let quiet = Duration::from_secs(60);
+            let none = compartment.give_unused(quiet, || true);
+            let gone = compartment.give_unused(Duration::ZERO, || true);
+            let left = compartment.processors();
+            // One that waits is asked to stop as any other, whether its processor went or not.
+            let stopped = compartment.stop(place.recv().unwrap());
+            went.wait();
+            assert_eq!((none, gone, left), (Ok(0), Ok(made - 1), 1));
+            assert_eq!(stopped, Ok(()));
+            assert!(!compartment.rests());
+            all_gone += made - 1;
+        });
+    }
+    assert_ne!(all_gone, 0, "the threads always shared a processor");
 }
 
 #[test]

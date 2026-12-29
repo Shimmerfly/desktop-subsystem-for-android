@@ -162,8 +162,8 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     /// Makes processor `index`, one where none is.
     fn make(&self, index: u32) -> Result<(), Error>;
 
-    /// Undoes [`Hypervisor::make`], on the host thread that made the processor. Only a
-    /// [`Hypervisor::BOUND`] hypervisor's processors go before their partition.
+    /// Undoes [`Hypervisor::make`], on the host thread that made the processor where it is
+    /// [`Hypervisor::BOUND`]. Nobody uses the processor meanwhile.
     fn unmake(&self, index: u32) -> Result<(), Error>;
 
     /// Takes the thread on processor `index` out of its run, or has its next run return at once.
@@ -612,6 +612,17 @@ impl<H: Hypervisor> Compartment<H> {
         Ok(true)
     }
 
+    /// Has the processors go that no thread used within the last `quiet`, while others of the process
+    /// work and the compartment cannot rest, for as long as `goes_on` says so. Returns how many went
+    /// ([`Processors::give_unused`]).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn give_unused(&self, quiet: Duration, goes_on: impl Fn() -> bool) -> Result<usize, Error> {
+        match &*self.partition() {
+            Some(one) => (one.processors).give_unused(&one.hypervisor, &self.seats, quiet, goes_on),
+            None => Ok(0),
+        }
+    }
+
     /// Folds the page tables again that a change had unfolded, if the compartment still rests.
     pub fn fold(&self) {
         // Whoever has the tables now changes them or makes the compartment stand.
@@ -1049,7 +1060,9 @@ impl<H: Hypervisor> Compartment<H> {
             return Ok(());
         };
         match (seat.ask_stop(), &*partition) {
-            (Some(index), Some(partition)) => partition.hypervisor.cancel(index),
+            (Some(index), Some(partition)) => {
+                (partition.processors).cancel(&partition.hypervisor, index)
+            }
             _ => Ok(()),
         }
     }
@@ -1094,7 +1107,7 @@ impl<H: Hypervisor> Compartment<H> {
             if one.behind(told) {
                 #[cfg(feature = "counts")]
                 self.settling[4].fetch_add(1, Ordering::Relaxed);
-                partition.hypervisor.cancel(index)?;
+                processors.cancel(&partition.hypervisor, index)?;
             }
         }
         let (lock, left) = &self.followed;
@@ -1767,6 +1780,86 @@ mod tests {
             true
         });
         assert!(two, "the threads always shared a processor");
+    }
+
+    /// The processors that a process needed at once go when nobody used them for long, but for the first, and
+    /// threads that run at once have them again. A thread keeps being told to stop through all of it.
+    #[test]
+    fn nfr1_processors_that_nobody_uses_go_while_the_compartment_stands() {
+        MOST.set(4);
+        MADE.set(0);
+        let (compartment, _page) = with_a_page::<false>();
+        let mut threads = [(); 4].map(|()| compartment.thread().unwrap());
+        // On a busy computer one of them may have rested for long enough to be another thread's.
+        let all_run = |threads: &mut [Thread<'_, Fake<false>>; 4]| {
+            let held: Vec<_> = threads.iter().map(|one| one.sit().unwrap()).collect();
+            assert_eq!(compartment.processors(), 4);
+            held.iter().for_each(|held| held.processor().runs());
+        };
+        for _ in 0..3 {
+            all_run(&mut threads);
+            let none = compartment.give_unused(Duration::from_secs(3600), || true);
+            assert_eq!(none, Ok(0), "they were just used");
+            assert_eq!(compartment.give_unused(Duration::ZERO, || false), Ok(0));
+
+            // One in use stays.
+            let held = threads[2].sit().unwrap();
+            let gone = compartment.give_unused(Duration::ZERO, || true).unwrap();
+            let stay = 1 + usize::from(held.index != 0);
+            assert_eq!((gone, compartment.processors()), (4 - stay, stay));
+            drop(held);
+            compartment.give_unused(Duration::ZERO, || true).unwrap();
+            assert_eq!(compartment.processors(), 1);
+            let (waiting, _) = compartment.seats.kept::<Fake<false>>();
+            assert!(waiting >= 3, "the threads have their registers themselves");
+
+            for thread in &threads {
+                compartment.stop(thread.place()).unwrap();
+            }
+            for thread in &mut threads {
+                assert!(thread.seat.take_stop(), "it was told");
+                thread.run().unwrap();
+            }
+        }
+        assert_eq!(MADE.get(), 1, "the partition stood all the time");
+        assert!(compartment.rest(Duration::ZERO).unwrap());
+        assert_eq!(compartment.give_unused(Duration::ZERO, || true), Ok(0));
+    }
+
+    /// A processor that is made later waits for one on which code ran to have run something since. So the last
+    /// of those does not go, even if nobody uses it.
+    #[test]
+    fn x_fr2_the_last_processor_that_ran_code_does_not_go() {
+        MOST.set(3);
+        let (compartment, _page) = with_a_page::<false>();
+        let mut threads = [(); 3].map(|()| compartment.thread().unwrap());
+        // The first two have processors on which nothing ran.
+        let held: Vec<_> = threads.iter().map(|one| one.sit().unwrap()).collect();
+        held[2].processor().runs();
+        drop(held);
+        PASSES.take();
+        assert_eq!(compartment.give_unused(Duration::ZERO, || true), Ok(1));
+        assert_eq!(compartment.processors(), 2);
+        // The new one, where the one that went was, waits for the old one alone.
+        let busy = threads[0].sit().unwrap();
+        let old = threads[2].sit().unwrap();
+        assert_eq!(old.index, 2);
+        let new = threads[1].sit().unwrap();
+        assert!(new.processor().waits_for().is_some());
+        drop((busy, old, new));
+        threads[1].run().unwrap();
+        assert_eq!(PASSES.take(), [2]);
+    }
+
+    /// The host thread that made a bound processor is the only one that can give it up.
+    #[test]
+    fn nfr1_a_bound_processor_goes_with_its_own_thread_alone() {
+        MOST.set(2);
+        let (compartment, _page) = with_a_page::<true>();
+        let mut thread = compartment.thread().unwrap();
+        thread.run().unwrap();
+        assert_eq!(compartment.give_unused(Duration::ZERO, || true), Ok(0));
+        assert_eq!(compartment.processors(), 1);
     }
 
     /// A thread that begins to run need not wait for one that runs already. Whoever took something

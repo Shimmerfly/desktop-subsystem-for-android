@@ -833,9 +833,12 @@ unsafe impl partition::Hypervisor for Partition {
         Ok(())
     }
 
-    /// A processor goes with its partition.
-    fn unmake(&self, _index: u32) -> Result<(), Error> {
-        Ok(())
+    /// The memory that the hypervisor holds for it is the host's again.
+    fn unmake(&self, index: u32) -> Result<(), Error> {
+        // SAFETY: the call takes plain values, and nobody uses the processor.
+        check("WHvDeleteVirtualProcessor", unsafe {
+            WHvDeleteVirtualProcessor(self.handle, index)
+        })
     }
 
     fn cancel(&self, index: u32) -> Result<(), Error> {
@@ -1951,6 +1954,70 @@ mod tests {
             enter_kernel(&thread, &kernel, kernel.base + DATA + page);
             assert!(matches!(thread.run().unwrap(), Exit::Broken { .. }));
         }
+    }
+
+    /// A thread may wait where the kernel's code left the compartment, with all that it has there. It goes on
+    /// at that place when its processor went meanwhile.
+    #[test]
+    fn nfr1_a_thread_in_the_kernels_code_goes_on_there_after_its_processor_went() {
+        const LEAVES: usize = 10;
+        #[rustfmt::skip]
+        const CODE: &[u8] = &[
+            // mov rax, [rbx]; inc rax; mov [rbx], rax; hlt
+            0x48, 0x8B, 0x03, 0x48, 0xFF, 0xC0, 0x48, 0x89, 0x03, 0xF4,
+            // swapgs; add rax, r15; add rax, gs:[0]; mov [rbx], rax; hlt
+            0x0F, 0x01, 0xF8, 0x4C, 0x01, 0xF8,
+            0x65, 0x48, 0x03, 0x04, 0x25, 0, 0, 0, 0,
+            0x48, 0x89, 0x03, 0xF4,
+        ];
+        const HALTED: Exit = Exit::Fault { vector: 13 };
+        const BEHIND_GS: usize = 64;
+        let Some(_turn) = hypervisor() else {
+            return;
+        };
+        let (kernel, mut pieces) = kernel_with(CODE);
+        let compartment = crate::Compartment::resting_with(kernel.clone());
+        let Some(compartment) = compartment.unwrap() else {
+            eprintln!("skipped: this processor has too few addresses");
+            return;
+        };
+        pieces[2].bytes_mut()[BEHIND_GS..][..8].copy_from_slice(&1000u64.to_le_bytes());
+        for (from, piece) in [(0, 0), (DATA, 2)] {
+            let memory = pieces[piece].bytes_mut().as_mut_ptr();
+            // SAFETY: the pieces outlive the threads' last run.
+            unsafe { compartment.attach_kernel(from, memory, PIECE as usize) }.unwrap();
+        }
+        let threads = [(); 3].map(|()| compartment.thread(0x40_0000, 0x60_0000).unwrap());
+        let mut threads: Vec<_> = (1u64..).zip(threads).collect();
+        let mut gone = 0;
+        for _ in 0..20 {
+            for (number, thread) in &mut threads {
+                enter_kernel(thread, &kernel, kernel.base + DATA + 8 * *number);
+                let behind = kernel.base + DATA + BEHIND_GS as u64;
+                (thread.set(&[
+                    (Reg::R15, Value::Word(100 * *number)),
+                    (Reg::KernelGsBase, Value::Word(behind)),
+                ]))
+                .unwrap();
+                assert_eq!(thread.run().unwrap(), HALTED);
+                let next = kernel.base + LEAVES as u64;
+                thread.set(&[(Reg::Rip, Value::Word(next))]).unwrap();
+            }
+            gone += (compartment.give_unused(std::time::Duration::ZERO, || true)).unwrap();
+            assert_eq!(compartment.processors(), 1);
+            for (number, thread) in &mut threads {
+                assert_eq!(thread.run().unwrap(), HALTED, "thread {number}");
+                let place = 8 * *number as usize;
+                // SAFETY: the code that writes there does not run now.
+                let cell = unsafe {
+                    let data = pieces[2].bytes().as_ptr().add(place);
+                    data.cast::<u64>().read_volatile()
+                };
+                assert_eq!(cell, 1 + 100 * *number + 1000, "thread {number}");
+                pieces[2].bytes_mut()[place..][..8].fill(0);
+            }
+        }
+        assert_ne!(gone, 0, "the threads always shared a processor");
     }
 
     #[test]
