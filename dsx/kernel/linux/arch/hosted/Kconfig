@@ -224,7 +224,8 @@ config NR_CPUS
 	  many as the host has processors, in all its groups. 8192 is the most any of Linux's
 	  architectures allows (x86-64 with CPUMASK_OFFSTACK). Above 256 the masks of processors
 	  are allocated, as ARM64 has them, as large as the processors there are, so that one is
-	  not too large for a kernel stack.
+	  not too large for a kernel stack. The record of each thread has a mask of its own that
+	  is as long as this number says, whatever processors there are.
 
 config HOSTED_GRANULE_16K
 	bool "The host maps the kernel's memory in pages of 16 KiB"
